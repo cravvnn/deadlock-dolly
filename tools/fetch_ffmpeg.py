@@ -22,11 +22,11 @@ import zipfile
 
 from release_files import sha256
 
-URL = ("https://github.com/BtbN/FFmpeg-Builds/releases/download/"
-       "autobuild-2026-11-14-12-37/"
-       "ffmpeg-n8.1.3-35-gf1acb0a266-win64-lgpl-shared-8.1.zip")
-SHA256 = "97927ac5391d5e3a11dc3bce679d54f7fde04cf54380a09970c32eea49ba20a2"
-ARCHIVE_NAME = "ffmpeg-n8.1.3-35-gf1acb0a266-win64-lgpl-shared-8.1.zip"
+URL = ("https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/"
+       "autobuild-2026-11-28-13-45/"
+       "ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-shared-8.1.zip")
+SHA256 = "2e38ba854a985c50a7aa75ddff5a7390fb5eadb541854a5e70636eccfdbfdcd3"
+ARCHIVE_NAME = "ffmpeg-n8.1.3-1004-g8524289d26-win64-lgpl-shared-8.1.zip"
 
 
 def download(cache: Path) -> Path:

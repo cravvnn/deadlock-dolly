@@ -11817,7 +11817,7 @@
     },
     {
       "path": "tools/fetch_ffmpeg.py",
-      "sha256": "42b6aa667689c4948edfdf02437cc4aa5e42d9fa029e950296869e7c01f98b14",
+      "sha256": "e1ad34aded134af8be080edf7dcf70e712c83b1503d82ac01fd8bd5f8f44b108",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -11845,7 +11845,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261114": "2026-11-14 FFmpeg pin refresh: the dated autobuild-2026-10-17 asset was pruned upstream (404). Pinned autobuild-2026-11-14-12-37 n8.1.3-35-gf1acb0a266 win64 LGPL shared; SHA-256 matches GitHub's published asset digest, proved from an empty cache; same DLL names and encoder list (NVENC/QSV/AMF/MF/FFV1, no libx264/x265), configuration --enable-version3 without GPL. Constants only; no behavior change.",
-      "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
+      "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log",
+      "reconciliation_20261128": "2026-11-28 FFmpeg pin refresh: autobuild-2026-11-14-12-37 was pruned upstream (404). Pinned FFmpeg-Builds/FFmpeg-Builds autobuild-2026-11-28-13-45 n8.1.3-1004-g8524289d26 win64 LGPL shared; SHA-256 verified against GitHub digest and empty-cache download; configuration --enable-version3 without GPL, encoders NVENC/QSV/AMF/MF/FFV1 and no libx264/x265. Constants only."
     },
     {
       "path": "tools/filter_captured_audio_window.py",

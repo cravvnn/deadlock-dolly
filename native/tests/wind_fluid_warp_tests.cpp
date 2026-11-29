@@ -324,10 +324,11 @@ void synthesize_map_scene_buffers(const dolly::map_grid::MapGrid& g,
             bool hit_hero = false;
             Vec3 hit_n = {0.0f, 0.0f, 1.0f};
 
-            // 1) Ray-cylinder/capsule intersection for moving hero silhouette
+            // 1) Ray-capsule intersection for moving hero silhouette (vertical torso + shoulder/head dome)
             {
-                const Vec3 oc = sub3(eye, {hero_pos[0], hero_pos[1], hero_pos[2] + 42.0f});
                 const float r = 24.0f;
+                const float cap_z = hero_pos[2] + 60.0f;
+                const Vec3 oc = sub3(eye, {hero_pos[0], hero_pos[1], hero_pos[2] + 42.0f});
                 const float a = rd[0] * rd[0] + rd[1] * rd[1];
                 const float b = 2.0f * (oc[0] * rd[0] + oc[1] * rd[1]);
                 const float c = oc[0] * oc[0] + oc[1] * oc[1] - r * r;
@@ -336,10 +337,26 @@ void synthesize_map_scene_buffers(const dolly::map_grid::MapGrid& g,
                     const float t_cyl = (-b - std::sqrt(disc)) / (2.0f * a);
                     if (t_cyl > 24.0f && t_cyl < 4500.0f) {
                         const Vec3 hp = add3(eye, mul3(rd, t_cyl));
-                        if (hp[2] >= hero_pos[2] && hp[2] <= hero_pos[2] + 84.0f) {
+                        if (hp[2] >= hero_pos[2] && hp[2] <= cap_z) {
                             hit_t = t_cyl;
                             hit_hero = true;
                             hit_n = norm3({hp[0] - hero_pos[0], hp[1] - hero_pos[1], 4.0f});
+                        }
+                    }
+                }
+                const Vec3 cap_c = {hero_pos[0], hero_pos[1], cap_z};
+                const Vec3 ocs = sub3(eye, cap_c);
+                const float bs = dot3(ocs, rd);
+                const float cs = dot3(ocs, ocs) - r * r;
+                const float disc_s = bs * bs - cs;
+                if (disc_s >= 0.0f) {
+                    const float t_cap = -bs - std::sqrt(disc_s);
+                    if (t_cap > 24.0f && t_cap < 4500.0f && (hit_t < 0.0f || t_cap < hit_t)) {
+                        const Vec3 hp = add3(eye, mul3(rd, t_cap));
+                        if (hp[2] >= cap_z) {
+                            hit_t = t_cap;
+                            hit_hero = true;
+                            hit_n = norm3(sub3(hp, cap_c));
                         }
                     }
                 }
@@ -538,6 +555,7 @@ int main(int argc, char** argv) {
     std::filesystem::path grid_cache_path;
     std::filesystem::path vpk_path;
     std::filesystem::path out_dir;
+    bool force_synthetic = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -547,13 +565,17 @@ int main(int argc, char** argv) {
             vpk_path = argv[++i];
         else if (arg == "--out-dir" && i + 1 < argc)
             out_dir = argv[++i];
+        else if (arg == "--synthetic")
+            force_synthetic = true;
     }
 
     // 1) Load real dl_midtown.dmapgrid (or bake / fallback synthetic)
     dolly::map_grid::MapGrid map_grid;
     std::string err;
     bool using_real_map = false;
-    if (!grid_cache_path.empty() && std::filesystem::is_regular_file(grid_cache_path)) {
+    if (force_synthetic) {
+        map_grid = make_synthetic_city_grid(128);
+    } else if (!grid_cache_path.empty() && std::filesystem::is_regular_file(grid_cache_path)) {
         CHECK(dolly::map_grid::load_map_grid_cache(grid_cache_path, map_grid, nullptr, &err));
         using_real_map = true;
     } else if (!vpk_path.empty() && std::filesystem::is_regular_file(vpk_path)) {
@@ -1342,15 +1364,30 @@ int main(int argc, char** argv) {
         res.render.heroes[0][0] = hero_pos[0];
         res.render.heroes[0][1] = hero_pos[1];
         res.render.heroes[0][2] = hero_pos[2];
+        {
+            auto hero_check = res.render;
+            hero_check.density_scale = 0.0f; // no haze: isolate the surface coating
+            hero_check.hero_count = 0;
+            hero_check.enable_coating = false;
+            CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                  hero_check, solver, emitters, 0));
+            const auto bare_hero = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+            hero_check.enable_coating = true;
+            CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                  hero_check, solver, emitters, 0));
+            const auto unmasked_hero =
+                readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+            hero_check.hero_count = 1;
+            CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                  hero_check, solver, emitters, 0));
+            const auto masked = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+            const size_t hero_cleaned = changed_pixels(unmasked_hero, masked);
+            std::printf("WARP coating hero mask: %zu pixels cleaned around the hero\n",
+                        hero_cleaned);
+            CHECK(hero_cleaned > 0 &&
+                  changed_pixels(bare_hero, masked) < changed_pixels(bare_hero, unmasked_hero));
+        }
         res.render.hero_count = 1;
-        CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
-                              res.render, solver, emitters, 0));
-        const auto masked = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
-        const size_t hero_cleaned = changed_pixels(drifted, masked);
-        std::printf("WARP coating hero mask: %zu pixels cleaned around the hero\n",
-                    hero_cleaned);
-        CHECK(hero_cleaned > 0 &&
-              changed_pixels(uncoated, masked) < changed_pixels(uncoated, drifted));
 
         // Heroes stand in the blanket: on the hero itself, what lies within a couple of units
         // of the soles turns to snow (the boots sink in) and its body well above stays clean.
