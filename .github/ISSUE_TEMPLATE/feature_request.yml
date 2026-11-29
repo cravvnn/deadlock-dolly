@@ -1,0 +1,44 @@
+name: Feature Request
+description: Suggest a new camera tool, export format, weather/DOF improvement, or workflow enhancement.
+title: "[Feature]: "
+labels:
+  - "enhancement"
+  - "triage"
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Deadlock Dolly does this relate to?
+      options:
+        - Camera, keyframes & curves
+        - In-game overlay & live controls
+        - Video, layer, audio or 3D camera export
+        - Weather, wind fluid & Native DOF
+        - Replay browser & project workflow
+        - Desktop UI & ergonomics
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What editing problem or workflow are you trying to solve?
+      description: Describe the shot or editing workflow that is currently painful or impossible.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How would you expect this to work in Deadlock Dolly?
+    validations:
+      required: true
+
+  - type: textarea
+    id: references
+    attributes:
+      label: References or examples (optional)
+      description: Links, screenshots, or comparisons to tools like HLAE, Blender, After Effects, etc.

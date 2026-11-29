@@ -1,9 +1,17 @@
 # Explicit clean source export; no replays, personal settings or game DLLs.
 .clang-format
 .gitattributes
+.github/CODEOWNERS
+.github/ISSUE_TEMPLATE/bug_report.yml
+.github/ISSUE_TEMPLATE/config.yml
+.github/ISSUE_TEMPLATE/feature_request.yml
+.github/dependabot.yml
+.github/pull_request_template.md
+.github/workflows/ci-checks.yml
 .github/workflows/windows.yml
 .signpath/artifact-configuration.xml
 .gitignore
+CODE_OF_CONDUCT.md
 CONTRIBUTING.md
 CREDITS.md
 LICENSE.txt

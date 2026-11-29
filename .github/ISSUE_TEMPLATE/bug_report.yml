@@ -1,0 +1,83 @@
+name: Bug Report
+description: Report something broken in Deadlock Dolly (crashes, camera/native issues, export bugs, launch or recovery errors).
+title: "[Bug]: "
+labels:
+  - "bug"
+  - "triage"
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please review any diagnostic ZIPs or logs before attaching them publicly—they can contain local Windows paths and replay filenames.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of Deadlock Dolly is affected?
+      options:
+        - Camera, keyframes & curves
+        - Replay launch, gameinfo recovery & mod mounts
+        - Native bridge & in-game overlay
+        - Video, layer, audio or 3D camera export
+        - Weather, wind fluid & Native DOF
+        - Updater, packaging & antivirus
+        - Desktop UI & settings
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: dolly_version
+    attributes:
+      label: Deadlock Dolly version
+      description: Check the window title bar or Help > About.
+      placeholder: "e.g., 0.7.71-beta (portable ZIP or running from source)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Deadlock build
+      description: Windows version (or Linux/Proton) and whether Deadlock recently updated.
+      placeholder: "e.g., Windows 11 24H2, Deadlock build 6883, NVIDIA RTX 4070"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you tried to do, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Short numbered steps to trigger the issue.
+      placeholder: |
+        1. Open replay ...
+        2. Enable ...
+        3. Click ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error text, logs, or diagnostics
+      description: Paste any error message or attach the ZIP from File > Export diagnostics (or logs/Dolly.log and logs/Dolly_startup.log if the app did not open).
+      render: text
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Pre-submission check
+      options:
+        - label: I tested on the latest Deadlock Dolly release (or noted why I couldn't).
+          required: true
+        - label: I checked my attached logs/diagnostics for personal paths or replay names I don't want public.
+          required: true

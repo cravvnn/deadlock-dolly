@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Deadlock Editing Discord (Setup & Editing Help)
+    url: https://discord.gg/deadlockediting
+    about: Ask usage, camera-workflow, or setup questions in the Deadlock Editing Discord.
+  - name: GitHub Discussions
+    url: https://github.com/cravvnn/deadlock-dolly/discussions
+    about: Share ideas, showcases, or general feedback that is not a bug report.
+  - name: Report a Security Vulnerability
+    url: https://github.com/cravvnn/deadlock-dolly/security/advisories/new
+    about: Privately report security vulnerabilities instead of opening a public issue.
