@@ -401,5 +401,62 @@ class BundleManifest(unittest.TestCase):
             self.assertEqual(release_files.bundle_zip(bundle, output), output)
 
 
+class TwoStageSigningTests(unittest.TestCase):
+    def test_signpath_artifact_config_matches_signable_files(self):
+        import xml.etree.ElementTree as ET
+        import build_windows
+        config = ROOT / '.signpath' / 'artifact-configuration.xml'
+        tree = ET.parse(config)
+        ns = {'sp': 'http://signpath.io/artifact-configuration/v1'}
+        paths = [el.attrib['path'] for el in tree.findall('.//sp:pe-file', ns)]
+        self.assertEqual(tuple(paths), build_windows.SIGNABLE_FILES)
+
+    def test_stage_and_apply_signed_files_refreshes_native_hashes(self):
+        import json
+        import build_windows
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            bundle = root / 'bundle'
+            for rel in build_windows.SIGNABLE_FILES:
+                target = bundle / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'unsigned:' + rel.encode())
+            native_meta = bundle / '_internal' / 'native' / 'build_info.json'
+            native_meta.parent.mkdir(parents=True, exist_ok=True)
+            native_meta.write_text(json.dumps({
+                'abi': 4,
+                'sha256': 'old-dll',
+                'game_audio_sha256': 'old-audio',
+                'replay_index_sha256': 'old-index',
+                'replay_tracks_sha256': 'old-tracks',
+            }), encoding='utf-8')
+
+            stage_dir = root / 'stage'
+            meta_path = build_windows.stage_signable_files(bundle, stage_dir, {'version': '1.0.0'})
+            meta = json.loads(meta_path.read_text(encoding='utf-8'))
+            self.assertEqual(tuple(meta['signable_files']), build_windows.SIGNABLE_FILES)
+            for rel in build_windows.SIGNABLE_FILES:
+                self.assertTrue((stage_dir / 'sign-input' / rel).is_file())
+
+            signed_dir = root / 'signed'
+            for rel in build_windows.SIGNABLE_FILES:
+                out = signed_dir / rel
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(b'signed:' + rel.encode())
+
+            signed_hashes = build_windows.apply_signed_files(bundle, signed_dir, meta, require_signed=False)
+            updated = json.loads(native_meta.read_text(encoding='utf-8'))
+            self.assertEqual(updated['sha256'], signed_hashes['_internal/native/bin/win64/DollyNative.dll'])
+            self.assertEqual(updated['game_audio_sha256'], signed_hashes['_internal/native/bin/win64/DollyGameAudio.exe'])
+            self.assertEqual(updated['replay_index_sha256'], signed_hashes['_internal/native/bin/win64/DollyReplayIndex.exe'])
+            self.assertEqual(updated['replay_tracks_sha256'], signed_hashes['_internal/native/bin/win64/DollyReplayTracks.exe'])
+            self.assertEqual((bundle / 'Dolly.exe').read_bytes(), b'signed:Dolly.exe')
+
+            # Missing signed binary must fail closed.
+            (signed_dir / 'Dolly.exe').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'Signed binary missing'):
+                build_windows.apply_signed_files(bundle, signed_dir, meta, require_signed=False)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -23,8 +23,88 @@ from dolly import __version__
 from dolly.launcher import UNLOCKER_SHA256
 from release_files import release_set, sha256, source_files
 from check_release_notes import validate_publish_body
-from build_native import build_native, copy_native_runtime, reject_game_binaries
+from build_native import build_native, copy_native_runtime, reject_game_binaries, verify_native_dll
 from fetch_ffmpeg import download as download_ffmpeg, stage as stage_ffmpeg
+
+# First-party binaries compiled from this repository's source for code signing.
+# Third-party binaries (FFmpeg, cvar_unlocker) are intentionally excluded.
+SIGNABLE_FILES = (
+    "Dolly.exe",
+    "_internal/DollyApp.exe",
+    "_internal/native/bin/win64/DollyNative.dll",
+    "_internal/native/bin/win64/DollyGameAudio.exe",
+    "_internal/native/bin/win64/DollyReplayIndex.exe",
+    "_internal/native/bin/win64/DollyReplayTracks.exe",
+)
+
+NATIVE_HASH_FIELDS = {
+    "_internal/native/bin/win64/DollyNative.dll": "sha256",
+    "_internal/native/bin/win64/DollyGameAudio.exe": "game_audio_sha256",
+    "_internal/native/bin/win64/DollyReplayIndex.exe": "replay_index_sha256",
+    "_internal/native/bin/win64/DollyReplayTracks.exe": "replay_tracks_sha256",
+}
+
+
+def has_authenticode_signature(path: Path) -> bool:
+    """True when a PE binary carries a non-empty Authenticode security directory."""
+    import pefile
+    image = pefile.PE(str(path), fast_load=True)
+    try:
+        index = pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_SECURITY"]
+        if index >= len(image.OPTIONAL_HEADER.DATA_DIRECTORY):
+            return False
+        entry = image.OPTIONAL_HEADER.DATA_DIRECTORY[index]
+        return bool(entry.VirtualAddress and entry.Size)
+    finally:
+        image.close()
+
+
+def stage_signable_files(bundle: Path, stage_dir: Path, meta: dict) -> Path:
+    """Copy first-party PE files into stage_dir/sign-input and write stage-meta.json."""
+    sign_input = stage_dir / "sign-input"
+    if sign_input.exists():
+        shutil.rmtree(sign_input)
+    sign_input.mkdir(parents=True, exist_ok=True)
+    staged_hashes = {}
+    for rel in SIGNABLE_FILES:
+        source = bundle / rel
+        if not source.is_file():
+            raise RuntimeError(f"Expected first-party binary missing before signing: {rel}")
+        destination = sign_input / rel
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+        staged_hashes[rel] = sha256(destination)
+    payload = dict(meta, signable_files=list(SIGNABLE_FILES), unsigned_sha256=staged_hashes)
+    meta_path = stage_dir / "stage-meta.json"
+    meta_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return meta_path
+
+
+def apply_signed_files(bundle: Path, signed_dir: Path, meta: dict, *, require_signed: bool = False) -> dict:
+    """Replace staged first-party binaries with signed outputs and refresh native metadata."""
+    signed_hashes = {}
+    for rel in meta.get("signable_files", SIGNABLE_FILES):
+        signed = signed_dir / rel
+        if not signed.is_file() or signed.is_symlink():
+            raise RuntimeError(f"Signed binary missing: {rel}")
+        if require_signed and not has_authenticode_signature(signed):
+            raise RuntimeError(f"Signed binary does not carry an Authenticode signature: {rel}")
+        target = bundle / rel
+        if not target.is_file():
+            raise RuntimeError(f"Bundle target missing for signed binary: {rel}")
+        shutil.copy2(signed, target)
+        signed_hashes[rel] = sha256(target)
+
+    native_meta_path = bundle / "_internal" / "native" / "build_info.json"
+    if native_meta_path.is_file():
+        native_meta = json.loads(native_meta_path.read_text(encoding="utf-8"))
+        for rel, field in NATIVE_HASH_FIELDS.items():
+            if rel in signed_hashes and (field in native_meta or field == "sha256"):
+                native_meta[field] = signed_hashes[rel]
+        if require_signed:
+            native_meta["code_signed"] = True
+        native_meta_path.write_text(json.dumps(native_meta, indent=2) + "\n", encoding="utf-8")
+    return signed_hashes
 
 
 def write_version(path: Path) -> None:
@@ -149,7 +229,88 @@ def distribution_dir(output_dir: Path | None, version: str) -> Path:
     return destination
 
 
-def main(output_dir: Path | None = None) -> int:
+def run_bundle_smoke(bundle: Path, checks: Path) -> None:
+    """Verify the updater self-test and relocated portable GUI launch on bundle."""
+    (checks / "updater-smoke.json").unlink(missing_ok=True)
+    subprocess.run([str(bundle / "Dolly.exe"), "--updater-self-test", str(checks / "updater-smoke.json")],
+                   check=True, timeout=60)
+    if not json.loads((checks / "updater-smoke.json").read_text()).get("passed"):
+        raise RuntimeError("Embedded updater smoke test failed")
+    print("Checking the actual EXE, icon and editor launch...", flush=True)
+    # Relocate the COMPLETE bundle to a path with spaces and run from another
+    # working directory. This checks the same layout users extract and launch.
+    with tempfile.TemporaryDirectory(prefix="Dolly portable smoke ") as temporary:
+        temporary = Path(temporary)
+        relocated = temporary / "App folder with spaces"
+        shutil.copytree(bundle, relocated)
+        report_path = checks / "windows-smoke.json"
+        if report_path.exists():
+            report_path.unlink()
+        # Use the real Tk application with its root withdrawn. The visible
+        # self-test is for manual diagnostics; build gates must not flash
+        # windows or popups over whatever the maintainer is doing.
+        result = subprocess.run([str(relocated / "Dolly.exe"), "--self-test-hidden", str(report_path)],
+                                cwd=temporary, timeout=60)
+        if result.returncode != 0 or not report_path.is_file():
+            logs = relocated / "logs"
+            if logs.exists():
+                shutil.copytree(logs, checks / "failed-startup", dirs_exist_ok=True)
+            raise RuntimeError("The packaged editor did not pass startup; inspect build/checks")
+        smoke = json.loads(report_path.read_text())
+        if not smoke.get("passed") or not smoke.get("frozen") or smoke.get("game_launched"):
+            raise RuntimeError("Invalid packaged GUI smoke-test report")
+
+
+def finalize_bundle(bundle: Path, dist: Path, checks: Path, *,
+                    pyinstaller_version: str, pe_report: dict,
+                    native_abi: int, native_sha256: str, native_report: dict,
+                    code_signed: bool) -> int:
+    reject_game_binaries(bundle)
+    dll = bundle / "_internal" / "third_party" / "cvar_unlocker" / "bin" / "win64" / "server.dll"
+    if sha256(dll) != UNLOCKER_SHA256:
+        raise RuntimeError("The official unlocker changed during packaging")
+    run_bundle_smoke(bundle, checks)
+    info = {"version": __version__, "built_utc": datetime.now(timezone.utc).isoformat(),
+            "python": platform.python_version(), "pyinstaller": pyinstaller_version,
+            "executable": pe_report, "bundle_gui_smoke_passed": True,
+            "game_runtime_verified": False, "code_signed": code_signed,
+            "unlocker_sha256": UNLOCKER_SHA256,
+            "native_bridge": {"abi": native_abi, "sha256": native_sha256,
+                              "pe": native_report, "game_runtime_verified": False}}
+    (bundle / "BUILD_INFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    from dolly.updater import write_manifest
+    write_manifest(bundle, __version__)
+    windows_zip, sources = release_set(bundle, ROOT, dist, __version__)
+    print(f"Ready: {windows_zip}\nSource: {sources}\nNothing was uploaded or published.")
+    return 0
+
+
+def finalize_signed_release(signed_dir: Path, bundle: Path, stage_meta_path: Path,
+                            output_dir: Path | None = None, *, require_signed: bool = False) -> int:
+    notes = ROOT / "docs" / f"RELEASE_NOTES_{__version__}.md"
+    validate_publish_body(notes.read_text(encoding="utf-8-sig"), __version__)
+    dist = distribution_dir(output_dir, __version__)
+    source_files(ROOT)
+    meta = json.loads(stage_meta_path.read_text(encoding="utf-8"))
+    if meta.get("version") != __version__:
+        raise RuntimeError(f"Staged version {meta.get('version')} does not match {__version__}")
+    signed_hashes = apply_signed_files(bundle, signed_dir, meta, require_signed=require_signed)
+    pe_report = check_executable(bundle / "Dolly.exe", ROOT / "assets" / "dolly.ico")
+    native_report = verify_native_dll(bundle / "_internal" / "native" / "bin" / "win64" / "DollyNative.dll")
+    checks = ROOT / "build" / "checks"
+    checks.mkdir(parents=True, exist_ok=True)
+    return finalize_bundle(
+        bundle, dist, checks,
+        pyinstaller_version=str(meta["pyinstaller"]),
+        pe_report=pe_report,
+        native_abi=int(meta["native_abi"]),
+        native_sha256=signed_hashes["_internal/native/bin/win64/DollyNative.dll"],
+        native_report=native_report,
+        code_signed=bool(require_signed),
+    )
+
+
+def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) -> int:
     if sys.platform != "win32" or struct.calcsize("P") != 8 or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise RuntimeError("Build Dolly.exe on Windows x64 or use the included GitHub Actions workflow")
     if sys.version_info[:2] != (3, 12):
@@ -193,11 +354,6 @@ def main(output_dir: Path | None = None) -> int:
                     "--add-data", str(ROOT / "assets/dolly.ico") + ";assets",
                     str(ROOT / "packaging/bootstrap_entrypoint.py")], cwd=ROOT, check=True)
     shutil.copy2(build / "bootstrap/Dolly.exe", bundle / "Dolly.exe")
-    # A report left by an earlier build must never stand in for this one.
-    (checks / "updater-smoke.json").unlink(missing_ok=True)
-    subprocess.run([str(bundle / "Dolly.exe"), "--updater-self-test", str(checks / "updater-smoke.json")], check=True, timeout=60)
-    if not json.loads((checks / "updater-smoke.json").read_text()).get("passed"):
-        raise RuntimeError("Embedded updater smoke test failed")
     third_party = bundle / "_internal" / "third_party"
     shutil.copytree(ROOT / "third_party", third_party, dirs_exist_ok=True)
     print("Staging bundled FFmpeg (LGPL)...", flush=True)
@@ -225,54 +381,55 @@ def main(output_dir: Path | None = None) -> int:
     reject_game_binaries(bundle)
     executable = bundle / "Dolly.exe"
     pe_report = check_executable(executable, ROOT / "assets" / "dolly.ico")
-    print("Checking the actual EXE, icon and editor launch...", flush=True)
-    # Relocate the COMPLETE bundle to a path with spaces and run from another
-    # working directory. This checks the same layout users extract and launch.
-    with tempfile.TemporaryDirectory(prefix="Dolly portable smoke ") as temporary:
-        temporary = Path(temporary)
-        relocated = temporary / "App folder with spaces"
-        shutil.copytree(bundle, relocated)
-        report_path = checks / "windows-smoke.json"
-        if report_path.exists():
-            report_path.unlink()
-        # Use the real Tk application with its root withdrawn. The visible
-        # self-test is for manual diagnostics; build gates must not flash
-        # windows or popups over whatever the maintainer is doing.
-        result = subprocess.run([str(relocated / "Dolly.exe"), "--self-test-hidden", str(report_path)],
-                                cwd=temporary, timeout=60)
-        if result.returncode != 0 or not report_path.is_file():
-            logs = relocated / "logs"
-            if logs.exists():
-                shutil.copytree(logs, checks / "failed-startup", dirs_exist_ok=True)
-            raise RuntimeError("The packaged editor did not pass startup; inspect build/checks")
-        smoke = json.loads(report_path.read_text())
-        if not smoke.get("passed") or not smoke.get("frozen") or smoke.get("game_launched"):
-            raise RuntimeError("Invalid packaged GUI smoke-test report")
-    info = {"version": __version__, "built_utc": datetime.now(timezone.utc).isoformat(),
-            "python": platform.python_version(), "pyinstaller": PyInstaller.__version__,
-            "executable": pe_report, "bundle_gui_smoke_passed": True,
-            "game_runtime_verified": False, "code_signed": False,
-            "unlocker_sha256": UNLOCKER_SHA256,
-            "native_bridge": {"abi": native_info["abi"], "sha256": native_info["sha256"],
-                              "pe": native_report, "game_runtime_verified": False}}
-    (bundle / "BUILD_INFO.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
-    from dolly.updater import write_manifest
-    write_manifest(bundle, __version__)
-    windows_zip, sources = release_set(bundle, ROOT, dist, __version__)
-    print(f"Ready: {windows_zip}\nSource: {sources}\nNothing was uploaded or published.")
-    return 0
+    if stage_unsigned is not None:
+        run_bundle_smoke(bundle, checks)
+        meta_path = stage_signable_files(bundle, stage_unsigned, {
+            "version": __version__,
+            "pyinstaller": PyInstaller.__version__,
+            "native_abi": native_info["abi"],
+            "bundle_dir": str(bundle),
+        })
+        print(f"Staged unsigned first-party binaries for signing: {stage_unsigned / 'sign-input'}\nMetadata: {meta_path}")
+        return 0
+    return finalize_bundle(
+        bundle, dist, checks,
+        pyinstaller_version=PyInstaller.__version__,
+        pe_report=pe_report,
+        native_abi=native_info["abi"],
+        native_sha256=native_info["sha256"],
+        native_report=native_report,
+        code_signed=False,
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, help="Save release files in a separate directory")
+    parser.add_argument("--stage-unsigned", type=Path,
+                        help="Stage unsigned first-party binaries for CI signing instead of packing ZIPs")
+    parser.add_argument("--finalize-signed", type=Path,
+                        help="Overlay signed binaries from this directory into the staged bundle and pack ZIPs")
+    parser.add_argument("--bundle-dir", type=Path, default=ROOT / "build" / "frozen" / "DeadlockDolly",
+                        help="Staged bundle directory used with --finalize-signed")
+    parser.add_argument("--stage-meta", type=Path,
+                        help="Path to stage-meta.json produced by --stage-unsigned")
+    parser.add_argument("--require-signed", action="store_true",
+                        help="Require every overlaid binary to carry an Authenticode signature")
     arguments = parser.parse_args()
+    if arguments.stage_unsigned and arguments.finalize_signed:
+        parser.error("Use either --stage-unsigned or --finalize-signed, not both")
     try:
         from build_desktop import isolate_build
         status = isolate_build()
         if status is not None:
             raise SystemExit(status)
-        raise SystemExit(main(arguments.output_dir))
+        if arguments.finalize_signed is not None:
+            meta_path = arguments.stage_meta or (arguments.finalize_signed.parent / "stage-meta.json")
+            raise SystemExit(finalize_signed_release(
+                arguments.finalize_signed, arguments.bundle_dir, meta_path,
+                arguments.output_dir, require_signed=arguments.require_signed,
+            ))
+        raise SystemExit(main(arguments.output_dir, stage_unsigned=arguments.stage_unsigned))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         raise SystemExit(1)

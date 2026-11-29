@@ -2,6 +2,7 @@
 .clang-format
 .gitattributes
 .github/workflows/windows.yml
+.signpath/artifact-configuration.xml
 .gitignore
 CONTRIBUTING.md
 CREDITS.md

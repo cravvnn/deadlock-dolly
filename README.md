@@ -192,6 +192,26 @@ replay names.
 See [Credits](CREDITS.md) for the project's creator, each contributor's work,
 HLAE and other references, libraries and development tools from Dolly's history.
 
+## Code Signing Policy
+
+Free code signing is provided by [SignPath.io](https://signpath.io/), using a
+certificate from [SignPath Foundation](https://signpath.org/).
+
+- **Team roles:**
+  - **Committers and Reviewers:** [@cravvnn](https://github.com/cravvnn)
+  - **Approvers:** [@cravvnn](https://github.com/cravvnn)
+- **Scope:** Only first-party Deadlock Dolly executables and DLLs compiled from
+  source in this repository's GitHub Actions workflow are signed
+  (`Dolly.exe`, `DollyApp.exe`, `DollyNative.dll`, `DollyGameAudio.exe`,
+  `DollyReplayIndex.exe`, and `DollyReplayTracks.exe`). Third-party bundled
+  components retain their upstream binaries and license notices under
+  `third_party/`.
+- **Privacy policy:** Deadlock Dolly runs locally on your machine and collects
+  no telemetry, analytics, or personal data. Network access is limited to
+  checking GitHub Releases and the published build-definitions file when you
+  request an update check or enable automatic checking; no replays, game files,
+  or diagnostics are ever uploaded automatically.
+
 ## License
 
 Dolly source uses the [MIT license](LICENSE.txt). Bundled components retain

@@ -1,17 +1,32 @@
 name: Build Windows app
 
 on:
-  # Releases are built and tested locally. Keep hosted builds explicitly opt-in;
-  # publishing a version tag must not spend GitHub Actions minutes.
+  # Keep hosted builds explicitly opt-in; publishing a version tag does not
+  # spend GitHub Actions minutes automatically.
   workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign first-party binaries with SignPath Foundation"
+        type: boolean
+        required: false
+        default: false
+      signing_policy:
+        description: "SignPath signing policy (used when sign=true)"
+        type: choice
+        required: false
+        default: test-signing
+        options:
+          - test-signing
+          - release-signing
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       # The runner profile exposes %TEMP% through its 8.3 alias (RUNNER~1), and
       # tests that compare resolved paths against the temporary directory
@@ -25,14 +40,29 @@ jobs:
       - name: Prepare a plain temporary directory
         shell: pwsh
         run: New-Item -ItemType Directory -Force D:\ci-temp | Out-Null
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e897 # v7
         with:
           python-version: "3.12"
           architecture: x64
           cache: pip
           cache-dependency-path: requirements-build.txt
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/replay_tracks/go.mod
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
       - name: Install pinned build dependencies
         run: python -m pip install -r requirements-build.txt
+      - name: Compile PyInstaller bootloader from source
+        shell: cmd
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\VC\Auxiliary\Build\vcvars64.bat"
+          for /f "tokens=2 delims==" %%v in ('findstr /B "pyinstaller==" requirements-build.txt') do set "PYI_VER=%%v"
+          python -m pip install --no-binary pyinstaller --force-reinstall --no-deps --no-cache-dir "pyinstaller==%PYI_VER%"
       - name: Prepare Windows video encoder tests
         shell: powershell
         run: |
@@ -46,8 +76,42 @@ jobs:
               throw "The runner requires a restart after enabling Media Foundation. Use a runner with this feature preinstalled."
             }
           }
-      - name: Test, build and verify Dolly.exe
+      - name: Rebuild first-party replay helpers from source
+        run: |
+          python tools/build_replay_index.py
+          python tools/build_replay_tracks.py
+      - name: Test, build and verify unsigned Dolly.exe
+        if: ${{ !inputs.sign }}
         run: python tools/build_windows.py
+      - name: Stage unsigned first-party binaries for SignPath
+        if: ${{ inputs.sign }}
+        run: python tools/build_windows.py --stage-unsigned build/signing
+      - name: Upload unsigned first-party binaries for SignPath
+        if: ${{ inputs.sign }}
+        id: unsigned-binaries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: Deadlock-Dolly-Unsigned-Binaries
+          path: build/signing/sign-input/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      - name: Sign first-party binaries with SignPath
+        if: ${{ inputs.sign }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ inputs.signing_policy }}
+          artifact-configuration-slug: default
+          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: build/signing/signed
+      - name: Verify signed binaries and package release
+        if: ${{ inputs.sign }}
+        run: |
+          python tools/build_windows.py --finalize-signed build/signing/signed --stage-meta build/signing/stage-meta.json --require-signed
       - name: Downloadable release files
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:

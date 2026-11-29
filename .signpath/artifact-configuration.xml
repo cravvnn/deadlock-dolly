@@ -1,0 +1,12 @@
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <root-file-element>
+    <zip-file>
+      <pe-file path="Dolly.exe" />
+      <pe-file path="_internal/DollyApp.exe" />
+      <pe-file path="_internal/native/bin/win64/DollyNative.dll" />
+      <pe-file path="_internal/native/bin/win64/DollyGameAudio.exe" />
+      <pe-file path="_internal/native/bin/win64/DollyReplayIndex.exe" />
+      <pe-file path="_internal/native/bin/win64/DollyReplayTracks.exe" />
+    </zip-file>
+  </root-file-element>
+</artifact-configuration>

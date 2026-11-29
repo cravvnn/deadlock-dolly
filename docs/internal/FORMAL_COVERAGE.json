@@ -11549,7 +11549,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "814501df18ff7a33daf193abcde2bd29a02b119983972ffab26103b2fc61c386",
+      "sha256": "8ed5d587973779bb2cac9f99dbf894263dacaf9aba9f2ca340a47a5b12b6a550",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -13432,6 +13432,11 @@
     },
     {
       "path": ".gitignore",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": ".signpath/artifact-configuration.xml",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
