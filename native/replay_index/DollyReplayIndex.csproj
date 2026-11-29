@@ -7,5 +7,5 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier><DebugType>none</DebugType>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
   </PropertyGroup>
-  <ItemGroup><PackageReference Include="DemoFile.Game.Deadlock" Version="0.44.1" /></ItemGroup>
+  <ItemGroup><PackageReference Include="DemoFile.Game.Deadlock" Version="0.47.1" /></ItemGroup>
 </Project>

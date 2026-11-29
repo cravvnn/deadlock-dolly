@@ -4,11 +4,11 @@
     "net10.0": {
       "DemoFile.Game.Deadlock": {
         "type": "Direct",
-        "requested": "[0.44.1, )",
-        "resolved": "0.44.1",
-        "contentHash": "7zCzwb576/oLek+KaTuIEVcOOQ7fAwfcqTHdemCXFdD3X2ION+1hIf2uS3XW3Qm5BPormvz5oA70ahARqjLbsg==",
+        "requested": "[0.47.1, )",
+        "resolved": "0.47.1",
+        "contentHash": "hPJjyuRjwEQlORiZrnmQ9xXCcR75bG5Gy7rwlB+hLben1XXQT9goW3OR17+wRDItzPqkeLO4uKjOFfGth03C7Q==",
         "dependencies": {
-          "DemoFile": "0.44.1",
+          "DemoFile": "0.47.1",
           "Google.Protobuf": "3.22.1",
           "NerdBank.GitVersioning": "3.6.133",
           "protobuf-net": "3.2.16"
@@ -16,14 +16,14 @@
       },
       "Microsoft.NET.ILLink.Tasks": {
         "type": "Direct",
-        "requested": "[10.0.9, )",
-        "resolved": "10.0.9",
-        "contentHash": "4Iw41e2h7I4t70SJcX2GCmbyKJIlA273Cfm9RJMM050/3VBejGAG1KcthP5Z2L6SQcbfbf6BhNWO26+ZG+GzMg=="
+        "requested": "[10.0.11, )",
+        "resolved": "10.0.11",
+        "contentHash": "IBf7lbovvjGWVWXZX5cJ/cO0WXbId0Zq4BuSeT94mGZuOAP66oMeH9PTBZ9Jpp3Jb6jtK0qm/NyUbPRo1gC/wQ=="
       },
       "DemoFile": {
         "type": "Transitive",
-        "resolved": "0.44.1",
-        "contentHash": "G9rp61Yx4F9cnSqpLZpoQD2iiqT+BoibFNoiFWE/uSll6sc9p36SiY2+21Anx+v8T4MRYsoYPpPyMbXLTkdakg==",
+        "resolved": "0.47.1",
+        "contentHash": "+pTpIEceWRK6rpF/u2GB1rmGwcCf/M61aOrlbKm5C9okRH1IvAF9opUwFFxLvfdu/aDRK6Hl23Zrx+XjNN4bjg==",
         "dependencies": {
           "Google.Protobuf": "3.22.1",
           "NerdBank.GitVersioning": "3.6.133",
