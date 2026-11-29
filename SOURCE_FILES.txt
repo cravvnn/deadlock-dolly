@@ -10,6 +10,7 @@ LICENSE.txt
 Launch_Dolly.bat
 README.md
 Recover_Game_Config.bat
+SECURITY.md
 SOURCE_FILES.txt
 Start_Here.txt
 assets/README.md

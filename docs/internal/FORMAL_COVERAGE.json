@@ -13472,6 +13472,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "SECURITY.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "SOURCE_FILES.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
