@@ -16,7 +16,13 @@ a = Analysis(
            (str(root / "assets" / "fonts" / "inter"), "assets/fonts/inter"), *ffmpeg_data],
     hiddenimports=["tools.export_captured_audio", "tools.filter_captured_audio_window",
                    "tools.fit_reference_voices", *ffmpeg_hidden],
-    hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[],
+    hookspath=[], hooksconfig={}, runtime_hooks=[],
+    excludes=[
+        "sqlite3", "setuptools", "pkg_resources",
+        "doctest", "pdb", "pydoc_data", "ftplib", "smtplib", "telnetlib",
+        "xmlrpc", "http.server", "pip", "ensurepip", "venv",
+        "lib2to3", "idlelib", "turtle", "turtledemo", "test", "tkinter.test",
+    ],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

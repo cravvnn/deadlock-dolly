@@ -934,6 +934,25 @@ class UpdaterBoundaries(unittest.TestCase):
             ui.poll()
         ui.app.root.after.assert_called_once()
 
+    def test_antivirus_block_install_error_gives_recovery_guidance(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'Dolly'
+            work = target / '.dolly-update-test'
+            target.mkdir()
+            exe_err = OSError(22, 'Invalid argument', str(work / 'backup' / '_internal' / 'DollyApp.exe'))
+            msg = update_worker._install_error_message(exe_err, work, target)
+            self.assertIn('Windows Security (antivirus)', msg)
+            self.assertIn('Protection history', msg)
+
+            win_err = OSError(22, 'Operation did not complete successfully because the file contains a virus')
+            win_err.winerror = 225
+            self.assertIn('Windows Security (antivirus)',
+                          update_worker._install_error_message(win_err, work, target))
+
+            txt_err = OSError(22, 'Invalid argument', str(work / 'notes.txt'))
+            self.assertNotIn('Windows Security (antivirus)',
+                             update_worker._install_error_message(txt_err, work, target))
+
 
 class LeftoverBoundaries(unittest.TestCase):
     def test_session_log_is_not_written_through_a_link(self):

@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "ac279b6645445643ddad403607b1bcd4db5eee540d1f12dbabd6ab8899b663ae",
+      "sha256": "0df394a29b3ce1d156714283f50aafc256a622135eed780c3cf0ba7f937e4657",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -7030,7 +7030,7 @@
     },
     {
       "path": "dolly/update_worker.py",
-      "sha256": "88b1b2d26d7ab12503a93ce46e3b4a2c51be326ffefabb3ab1df8d64b75d943c",
+      "sha256": "4ec388a9a861f7b41f6405520c5688d60cb8f9d33f351efbbecbe995d177a00c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -11268,7 +11268,7 @@
     },
     {
       "path": "packaging/dolly.spec",
-      "sha256": "f2cc4f1daafc8137423f529e373093bcce935394171cd8fc818edd19dcf0e7cf",
+      "sha256": "f37302bced1ef10d4255d4fb06f8ac27f1b6a5109ef2006240a00c23517728e8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -11549,7 +11549,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "8c1eef4e4ea23fad76d56f9300f7683769aa739dfd4a5b90727b9efb4cbd5886",
+      "sha256": "814501df18ff7a33daf193abcde2bd29a02b119983972ffab26103b2fc61c386",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -12396,7 +12396,7 @@
       "instances": [
         "FileOpsApi"
       ],
-      "owner_utf8_lf_sha256": "88b1b2d26d7ab12503a93ce46e3b4a2c51be326ffefabb3ab1df8d64b75d943c"
+      "owner_utf8_lf_sha256": "4ec388a9a861f7b41f6405520c5688d60cb8f9d33f351efbbecbe995d177a00c"
     },
     "dolly/AtomicMode.tla": {
       "path": "dolly/file_ops.py",
@@ -13147,7 +13147,7 @@
         "FileOpsApi",
         "RollbackApi"
       ],
-      "owner_utf8_lf_sha256": "88b1b2d26d7ab12503a93ce46e3b4a2c51be326ffefabb3ab1df8d64b75d943c"
+      "owner_utf8_lf_sha256": "4ec388a9a861f7b41f6405520c5688d60cb8f9d33f351efbbecbe995d177a00c"
     },
     "dolly/UpdateStart.tla": {
       "path": "dolly/update_ui.py",
@@ -13180,7 +13180,7 @@
       "instances": [
         "RecoveryResourcesApi"
       ],
-      "owner_utf8_lf_sha256": "88b1b2d26d7ab12503a93ce46e3b4a2c51be326ffefabb3ab1df8d64b75d943c"
+      "owner_utf8_lf_sha256": "4ec388a9a861f7b41f6405520c5688d60cb8f9d33f351efbbecbe995d177a00c"
     },
     "dolly/WorkspaceEligibility.tla": {
       "path": "dolly/update_worker.py",
@@ -13191,7 +13191,7 @@
       "instances": [
         "WorkspaceEligibilityApi"
       ],
-      "owner_utf8_lf_sha256": "88b1b2d26d7ab12503a93ce46e3b4a2c51be326ffefabb3ab1df8d64b75d943c"
+      "owner_utf8_lf_sha256": "4ec388a9a861f7b41f6405520c5688d60cb8f9d33f351efbbecbe995d177a00c"
     },
     "dolly/ui/Admission.tla": {
       "path": "dolly/ui/operations.py",
@@ -14680,6 +14680,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.7.70-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.7.71-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

@@ -186,7 +186,7 @@ def main(output_dir: Path | None = None) -> int:
         shutil.rmtree(bundle)
     shutil.copytree(build / "frozen/DollyAppRuntime", bundle / "_internal")
     print("Building Dolly.exe with embedded startup/update recovery...", flush=True)
-    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
+    subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed", "--noupx",
                     "--name", "Dolly", "--paths", str(ROOT), "--distpath", str(build / "bootstrap"),
                     "--workpath", str(build / "bootstrap-work"), "--specpath", str(build / "bootstrap-spec"),
                     "--icon", str(ROOT / "assets/dolly.ico"), "--version-file", str(build / "windows-version.txt"),

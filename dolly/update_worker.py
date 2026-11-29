@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import ctypes
+import errno
 import json
 import os
 from pathlib import Path
@@ -808,6 +809,19 @@ def self_test(report):
     return 0 if result["passed"] else 1
 
 
+def _is_antivirus_block(error):
+    if not isinstance(error, OSError):
+        return False
+    if getattr(error, "winerror", None) in (225, 226):
+        return True
+    if getattr(error, "errno", None) == errno.EINVAL:
+        for name in (getattr(error, "filename", None), getattr(error, "filename2", None)):
+            if isinstance(name, (str, bytes, os.PathLike)):
+                if Path(os.fsdecode(name)).suffix.lower() in (".exe", ".dll", ".pyd"):
+                    return True
+    return False
+
+
 def _install_error_message(error, work, target):
     if not (Path(target) / PENDING).exists():
         message = "Dolly could not finish updating. Your previous files were retained or restored."
@@ -816,7 +830,13 @@ def _install_error_message(error, work, target):
         message = ("The Dolly update is not finished. Open Dolly.exe again and it will restore your "
                    "previous files, or finish the update if it was already installed.")
     message += "\n\n" + str(error)
-    if isinstance(error, PermissionError) or getattr(error, "winerror", None) in (5, 32):
+    if _is_antivirus_block(error):
+        message += ("\n\nWindows Security (antivirus) blocked reading or copying a Dolly "
+                    "executable during the update. Restore or allow the file in Windows "
+                    "Security > Protection history, or download the latest release ZIP "
+                    "from GitHub and extract it into a fresh folder (your shots and "
+                    "settings can be copied over).")
+    elif isinstance(error, PermissionError) or getattr(error, "winerror", None) in (5, 32):
         message += ("\n\nWindows blocked writing to the Dolly folder. Close any other Dolly "
                     "window, and if a security tool or a protected location (for example "
                     "Downloads with Controlled Folder Access) is holding the files, move Dolly "
