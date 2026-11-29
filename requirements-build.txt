@@ -11,4 +11,4 @@ capstone==5.0.9
 numpy==2.4.6
 scipy==1.18.1
 soundfile==0.14.0
-imageio-ffmpeg==0.6.0
+imageio-ffmpeg==0.8.1
