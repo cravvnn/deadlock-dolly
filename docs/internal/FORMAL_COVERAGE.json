@@ -1,14 +1,14 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 347,
+  "accounted_units": 350,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 4,
-    "no independent lifecycle": 43,
-    "stateful partial/open": 126,
+    "no independent lifecycle": 44,
+    "stateful partial/open": 127,
     "generated data/schema": 10,
-    "child-job contract open": 3,
+    "child-job contract open": 4,
     "native owner/delegated contract open": 134,
     "offline-tool scope": 27
   },
@@ -1784,7 +1784,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "c41dcb9d90bb04e6341b539ee3a2edb9390acd1ffe70afadb7b2120c5e910dad",
+      "sha256": "a2bd998204106090dc3a96197b55996f5d0300e59c971d998d98d1c0c9733352",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1850,7 +1850,8 @@
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261122": "2026-11-22: framing grid, pause-after-capture and movement speed save through DollyApp._commit_settings (owned fields over the latest settings) instead of a stale snapshot.",
       "reconciliation_20261123": "2026-11-23: cinematic prepare cleanup keeps the original error",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: Scene weather and Look particle preset/intensity actions update the shot, refresh the desktop Scene page and apply it live."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: Scene weather and Look particle preset/intensity actions update the shot, refresh the desktop Scene page and apply it live.",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -1887,7 +1888,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "f5f5b67e3c1ed64e1e27325ebb2a753428a11c96590839055375e7b4e2cd5ed3",
+      "sha256": "02ebd30f306409bfc81ac75a461468b5a7b80933f08e84c031d7b79993fe419c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1937,7 +1938,9 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261120e": "2026-11-20: DOF blocks publish range-limited values, so an out-of-range saved effect value cannot stop the editor poll.",
       "reconciliation_20261123": "2026-11-23: lost editor discards the picker locally; first picker sequence stored; no republish after close",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: configure publishes the shot weather so the in-game Scene drawer shows it."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: configure publishes the shot weather so the in-game Scene drawer shows it.",
+      "reconciliation_live_circle": "Circle sliders publish a temporary guide and restore the committed path on close.",
+      "reconciliation_circle_accuracy": "Circle aim refinement, stable linked radii, and bounded draft guide publishing."
     },
     {
       "path": "dolly/editor_session.py",
@@ -2033,7 +2036,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "25fd9333823fae0674e6913d58cdcd4680945750faffd2761ef8063e8e3a0d7c",
+      "sha256": "bffcac4d3cbae07e94d95e73d8dd79021310f21409d88d44950226f440d754f2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2081,7 +2084,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261118": "2026-11-18: Camera list publishes the effective roll.",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: WEATHER_ACTIONS (IDs 125-136) and set_particle_preset/intensity (137-138); pack_config carries the particle preset and intensity."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: WEATHER_ACTIONS (IDs 125-136) and set_particle_preset/intensity (137-138); pack_config carries the particle preset and intensity.",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -2737,7 +2741,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b",
+      "sha256": "94b88c988eb046eceeeb6db3157cfa788a7a23d326d552a403f5feb7b5ae0570",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -2896,11 +2900,16 @@
       "reconciliation_20261123": "2026-11-23: only close steps finish a close after a failure; busy close waits (_retry_close); idle work dropped during close; launch options set after save; snap correlation",
       "reconciliation_20261123weather": "2026-11-23 weather branch: the Player POV project carries the shot weather; Scene page between Look and Export edits Project.weather (_weather_changed, _refresh_weather).",
       "reconciliation_20261123capwait": "2026-11-23: Export estimate on the Recording card and recording progress on the card and action bar (routine footer text only); layer passes do not teach the capture rate",
-      "reconciliation_20261126debugview": "2026-11-26 debug-view: added session-only debug_view StringVar, _debug_view_changed, _sync_debug_view_from_status, poll enable/disable & reset on exit."
+      "reconciliation_20261126debugview": "2026-11-26 debug-view: added session-only debug_view StringVar, _debug_view_changed, _sync_debug_view_from_status, poll enable/disable & reset on exit.",
+      "reconciliation_20261130_circle": "2026-11-30: Camera Circle dialog, confirmed range replacement and publication through shot history.",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form.",
+      "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes.",
+      "reconciliation_live_circle": "Circle sliders publish a temporary guide and restore the committed path on close.",
+      "reconciliation_circle_accuracy": "Circle aim refinement, stable linked radii, and bounded draft guide publishing."
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "ca0d430c1f78d6d4c80004e393ea402ed20cdd13a7590e4ace603292282bb749",
+      "sha256": "60c709e66ea548d157ccb7a1879249b4755c211769952136ac74baf12a642900",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -2939,7 +2948,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123weather": "2026-11-23 weather branch: build_scene wires the desktop Scene page.",
-      "reconciliation_20261126debugview": "2026-11-26 debug-view: wired debug_view state/action and debug_card/debug_view_combo in build_look."
+      "reconciliation_20261126debugview": "2026-11-26 debug-view: wired debug_view state/action and debug_card/debug_view_combo in build_look.",
+      "reconciliation_20261130_circle": "2026-11-30: Wire the desktop Camera Circle action."
     },
     {
       "path": "dolly/gui_theme.py",
@@ -3508,7 +3518,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "9a69a919e1e992debf59056455a5486c6a11db62367766e259ce7c86d3553adf",
+      "sha256": "97be8b7420ed0eea7f817f88dcd496c74b215c36c865f2f1c3dc66d4badb86d7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3595,7 +3605,8 @@
       "reconciliation_20261118": "2026-11-18: editor_roster raises NativeStatusBusy when busy (dead raise removed); _wait_editor_input keeps polling through a busy status.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123": "2026-11-23: bone readers raise NativeStatusBusy; configure_editor_attach returns its sequence",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: prepare publishes the shot weather block before arming; set_weather and set_weather_map republish it (seqlocked, 2 MiB + 24480)."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: prepare publishes the shot weather block before arming; set_weather and set_weather_map republish it (seqlocked, 2 MiB + 24480).",
+      "reconciliation_circle_accuracy": "Circle aim refinement, stable linked radii, and bounded draft guide publishing."
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -3943,6 +3954,41 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/circle_path.py",
+      "sha256": "88040cc4f1c298ad9ac0357947a8aecba7d65dd8e930fb90bc51a05f4428ecf5",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "no independent lifecycle",
+      "reason": "Deterministic orbit geometry and interpolation checks over caller-owned shot data.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_shot_edit_fixes.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Bake a horizontal orbit into the standard editable camera keyframes.",
+        "classes": [
+          "Circle"
+        ],
+        "functions": [
+          "circle_duration"
+        ],
+        "imports": [
+          "__future__",
+          "dataclasses",
+          "itertools",
+          "math",
+          "native_path",
+          "path"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes.",
+      "reconciliation_circle_pose": "Circle supports world-space center and camera angle offsets.",
+      "reconciliation_circle_accuracy": "Circle aim refinement, stable linked radii, and bounded draft guide publishing."
     },
     {
       "path": "dolly/path.py",
@@ -5570,7 +5616,7 @@
     },
     {
       "path": "dolly/ui/camera_page.py",
-      "sha256": "160e36aa558592b313b22858070064a08ef115aaed63ae88124f0238643c6d77",
+      "sha256": "334b75f404a26fa9569dcef1e2499ba8efd26591df9fa7a9be872e7c7db161c7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -5606,7 +5652,8 @@
           "mutable instance"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130_circle": "2026-11-30: Expose the Circle tool on the Cameras card."
     },
     {
       "path": "dolly/ui/canvas_controls.py",
@@ -6552,7 +6599,7 @@
     },
     {
       "path": "dolly/ui/shot_commands.py",
-      "sha256": "ecf53fe5bb5ccbe8f888a853fee96bb86075ba973f96d300e8b8d7d6d85447f6",
+      "sha256": "579d151c01b0308483dfe82a0eacb2ce7b2583f5ff3a9a581708f49041dd4cec",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6569,7 +6616,8 @@
       "test_reference_leads": [
         "tests/test_authoring_audit_boundaries.py",
         "tests/test_core_native.py",
-        "tests/test_reviewed_runtime.py"
+        "tests/test_reviewed_runtime.py",
+        "tests/test_shot_edit_fixes.py"
       ],
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "source_structure": {
@@ -6577,6 +6625,7 @@
         "classes": [],
         "functions": [
           "commit_camera",
+          "create_circle",
           "delete_camera",
           "_rebase_track",
           "finish_capture",
@@ -6586,6 +6635,7 @@
           "move_history"
         ],
         "imports": [
+          "native_effects",
           "path"
         ],
         "persistent_state_signals": []
@@ -6593,7 +6643,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261118": "2026-11-18: Deleting the first camera moves the start by whole ticks and keeps every replay tick.",
       "reconciliation_20261120e": "2026-11-20: Replacing a camera's view keeps its source blend, like its tangents.",
-      "reconciliation_20261120d3": "2026-11-20: Replace selected on an attached camera keeps its attach target, point, bone, offsets and options; the captured free pose replaces only the saved pose. A captured key that is itself attached keeps its own attach data."
+      "reconciliation_20261120d3": "2026-11-20: Replace selected on an attached camera keeps its attach target, point, bone, offsets and options; the captured free pose replaces only the saved pose. A captured key that is itself attached keeps its own attach data.",
+      "reconciliation_20261130_circle": "2026-11-30: Validate Circle interpolation and attach capacity before committing the shot."
     },
     {
       "path": "dolly/ui/sidebar.py",
@@ -6715,6 +6766,49 @@
         ]
       },
       "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/ui/circle_dialog.py",
+      "sha256": "7045fc50bb98deaee62d22b220ae911765e99ea30cfb43758db01cfd2878e345",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "stateful partial/open",
+      "reason": "Owns Tk form variables, validation and a modal dialog lifecycle.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Desktop controls for the Circle camera tool.",
+        "classes": [
+          "_CircleDialog"
+        ],
+        "functions": [
+          "ask_circle"
+        ],
+        "imports": [
+          "",
+          "__future__",
+          "chrome",
+          "circle_path",
+          "dataclasses",
+          "math",
+          "question_dialog",
+          "scale",
+          "tkinter"
+        ],
+        "persistent_state_signals": [
+          "mutable instance",
+          "timer/event"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form.",
+      "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes.",
+      "reconciliation_live_circle": "Circle sliders publish a temporary guide and restore the committed path on close.",
+      "reconciliation_circle_pose": "Circle supports world-space center and camera angle offsets.",
+      "reconciliation_circle_sliders": "Every numeric Circle field has a slider and the draft marker animates independently of the saved shot.",
+      "reconciliation_circle_undo": "Circle draft history groups slider gestures, supports Ctrl+Z, and preserves linked radius proportions.",
+      "reconciliation_circle_accuracy": "Circle aim refinement, stable linked radii, and bounded draft guide publishing."
     },
     {
       "path": "dolly/ui/text_dialog.py",
@@ -7646,7 +7740,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "3856027fd97a660d15a27fab7b218387a3349bbd21aea9573d8a5ae6b2bcdfe0",
+      "sha256": "d36d706a8fa45401382d03f771e36389a6e694b30246f88d1d4e758377ad2c6a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -7677,7 +7771,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: SetWeatherPreset..SetWeatherIncludeEffects (125-136) and SetParticlePreset/Intensity (137-138); snapshot carries the particle preset and intensity."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: SetWeatherPreset..SetWeatherIncludeEffects (125-136) and SetParticlePreset/Intensity (137-138); snapshot carries the particle preset and intensity.",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -9442,7 +9537,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "0d5e49ed24998d0f82b66382bda8d0f615b1c9db1c852f5517bedbed59985faf",
+      "sha256": "ad9f20b5b7182c4797066353c86d730853e8045562b37bb2663d54fd95765156",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9483,7 +9578,8 @@
       "reconciliation_20261120e": "2026-11-20: editor_enqueue waits up to 10 ms for the event ring instead of dropping the action when the worker holds it. A shot seek whose float slider value rounds just past the duration is clamped to the duration.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape closes an open picker before drawers or the panel",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: editor_enqueue validates Scene weather values with weather::valid_panel_value."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: editor_enqueue validates Scene weather values with weather::valid_panel_value.",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -9933,7 +10029,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.cpp",
-      "sha256": "654e6b8e65d66bfb73f6dfe071fe65c4f2e8838da599d88cc456a46c077050af",
+      "sha256": "49a95a88a0f5e264f4c445d0b3a1dc40241ee8321d783fbde214807dc5492dfe",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9966,7 +10062,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261119v": "2026-11-19: key-cap chip text extracted to key_cap_label(); F10-F24 now read F10..F24 instead of 'F:' and other punctuation (O4). Alt+drag on the classic shot timeline starts only when the guide snapshot's project_revision matches the camera-list revision, so a stale guide index is never committed against a newer list (O2). the classic 'Reset camera path?' modal opens and draws after the busy-disabled camera cards, so Cancel stays usable when the replay turns busy; Reset here keeps its own busy/playing/recording guard (O3).",
       "reconciliation_20261120e": "2026-11-20: Typed attach position offsets are clamped to the supported limit. The Shot timeline refits its view when the camera range changes.",
-      "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap"
+      "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form."
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
@@ -10223,7 +10320,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "163312660f6b2636f9b6938893581cee6a0d1e7c3d2776e411139c4ed6db7fd8",
+      "sha256": "ed251c8b9e73ee511f13e4d6804699e051dc95892eec147da85eefbd965f26c7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10250,7 +10347,8 @@
       "reconciliation_20261120e": "2026-11-20: Typed attach position offsets are clamped to the supported limit. Campaths rows keep their gesture when the selected camera changes.",
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261123weather": "2026-11-23 weather branch: Scene drawer (weather, wind with hero wakes, precipitation, ground and haze); classic particles stay on Look.",
-      "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height"
+      "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height",
+      "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -12463,7 +12561,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "9a69a919e1e992debf59056455a5486c6a11db62367766e259ce7c86d3553adf"
+      "owner_utf8_lf_sha256": "97be8b7420ed0eea7f817f88dcd496c74b215c36c865f2f1c3dc66d4badb86d7"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -12534,7 +12632,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b"
+      "owner_utf8_lf_sha256": "94b88c988eb046eceeeb6db3157cfa788a7a23d326d552a403f5feb7b5ae0570"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",
@@ -12596,7 +12694,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b"
+      "owner_utf8_lf_sha256": "94b88c988eb046eceeeb6db3157cfa788a7a23d326d552a403f5feb7b5ae0570"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -12674,7 +12772,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "9a69a919e1e992debf59056455a5486c6a11db62367766e259ce7c86d3553adf"
+      "owner_utf8_lf_sha256": "97be8b7420ed0eea7f817f88dcd496c74b215c36c865f2f1c3dc66d4badb86d7"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -12714,7 +12812,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "9a69a919e1e992debf59056455a5486c6a11db62367766e259ce7c86d3553adf"
+      "owner_utf8_lf_sha256": "97be8b7420ed0eea7f817f88dcd496c74b215c36c865f2f1c3dc66d4badb86d7"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -12936,7 +13034,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b"
+      "owner_utf8_lf_sha256": "94b88c988eb046eceeeb6db3157cfa788a7a23d326d552a403f5feb7b5ae0570"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -12989,7 +13087,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "9a69a919e1e992debf59056455a5486c6a11db62367766e259ce7c86d3553adf",
+      "owner_utf8_lf_sha256": "97be8b7420ed0eea7f817f88dcd496c74b215c36c865f2f1c3dc66d4badb86d7",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -13112,7 +13210,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "9a69a919e1e992debf59056455a5486c6a11db62367766e259ce7c86d3553adf"
+      "owner_utf8_lf_sha256": "97be8b7420ed0eea7f817f88dcd496c74b215c36c865f2f1c3dc66d4badb86d7"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -13214,7 +13312,7 @@
       "instances": [
         "CameraOwnershipApi"
       ],
-      "owner_utf8_lf_sha256": "ecf53fe5bb5ccbe8f888a853fee96bb86075ba973f96d300e8b8d7d6d85447f6"
+      "owner_utf8_lf_sha256": "579d151c01b0308483dfe82a0eacb2ce7b2583f5ff3a9a581708f49041dd4cec"
     },
     "dolly/ui/FadeSurface.tla": {
       "path": "dolly/ui/fade.py",
@@ -17326,6 +17424,16 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/circle_path.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/circle_dialog.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ui/sidebar.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20815,12 +20923,12 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 605,
-    "implementation/tool": 347,
+    "metadata/configuration/documentation input": 618,
+    "implementation/tool": 349,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 107,
-    "external dependency/resource": 212
+    "test/support input": 109,
+    "external dependency/resource": 213
   },
   "unclassified": 0,
   "full_program_formal_verified": false,

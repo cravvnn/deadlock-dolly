@@ -1,11 +1,20 @@
 """Shot edits keep their effect: bank with a roll curve, parked framing, rebase, retime."""
 import itertools
+import math
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from test_track_path import _native
+
 from dolly import editor_dispatch, editor_wire, gui
-from dolly.path import AttachKey, Keyframe, Project
+from dolly.camera_export import sample_camera
+from dolly.camera_export import angle_vectors
+from dolly.circle_path import Circle
+from dolly.editor_actions import ACTION_ORDER
+from dolly.native_path import CHANNELS, compile_project
+from dolly.path import AttachKey, CvarTrack, Keyframe, Project, TrackKey
 from dolly.ui import shot_commands
 
 
@@ -31,6 +40,150 @@ class _App:
 
 def _key(time, x=0.0, pitch=0.0, yaw=0.0, roll=0.0, **extra):
     return Keyframe(time, x, 0.0, 0.0, pitch, yaw, roll, **extra)
+
+
+class CircleEditTests(unittest.TestCase):
+    circle = Circle(2.0, 6.0, 2.0, 100.0, 200.0, 300.0, 50.0, 25.0, 0.0, False)
+
+    def test_center_and_camera_offsets_are_independent_of_orbit_rotation(self):
+        original = replace(self.circle, radius_y=35.0, rotation=32.0)
+        moved = replace(original, center_x=1100, center_y=-200, center_z=450,
+                        camera_yaw=45, camera_pitch=-15, camera_roll=23)
+        base, *_ = shot_commands.create_circle(Project(), original)
+        edited, *_ = shot_commands.create_circle(Project(), moved)
+        for time in (2.0, 2.8, 4.0, 6.0):
+            a, b = base.evaluate(time), edited.evaluate(time)
+            for channel, offset in zip(("x", "y", "z", "pitch", "roll"), (1000, -400, 150, -15, 23)):
+                self.assertAlmostEqual(b[channel] - a[channel], offset)
+            self.assertAlmostEqual(math.remainder(b["yaw"] - a["yaw"], 360), 45)
+
+    def test_temporary_guide_is_not_authorable_and_restores_saved_path(self):
+        from dolly.editor_publication import _configure_visualization
+
+        saved = Project(keyframes=[_key(0)])
+        preview = Project(keyframes=[_key(0, x=200)])
+        app = SimpleNamespace(project=saved, _circle_guide=preview,
+                              shot_history=SimpleNamespace(revision=7, session_id=30))
+        published = []
+        bridge = SimpleNamespace(publish_visualization=lambda project, **options: published.append((project, options)))
+        _configure_visualization(app, bridge, True, 0)
+        _configure_visualization(app, bridge, True, 0)
+        app._circle_guide = None
+        _configure_visualization(app, bridge, True, 0)
+        self.assertEqual(published, [(preview, {"enabled": True, "sample_budget": 2}),
+                                     (saved, {"enabled": True, "selected_camera": 0,
+                                              "revision": 7, "session_id": 30})])
+
+    def test_narrow_ellipse_keeps_aim_and_reapplying_roll_is_idempotent(self):
+        narrow = replace(self.circle, turns=1, radius=1000, radius_y=1, camera_roll=20)
+        shot, *_ = shot_commands.create_circle(Project(), narrow)
+        reapplied, *_ = shot_commands.create_circle(shot, narrow)
+        reset, *_ = shot_commands.create_circle(reapplied, replace(narrow, camera_roll=0))
+        self.assertTrue(all(key.roll == 20 for key in reapplied.keyframes))
+        self.assertTrue(all(key.roll == 0 for key in reset.keyframes))
+        sx, sy, yaw = (shot._camera_channel_samples(axis) for axis in ("x", "y", "yaw"))
+        error = []
+        for i in range(4001):
+            time = 2 + i / 1000
+            target = math.degrees(math.atan2(narrow.center_y - sy.evaluate(time), narrow.center_x - sx.evaluate(time)))
+            error.append(abs(math.remainder(yaw.evaluate(time) - target, 360)))
+        self.assertLess(max(error), 0.5)
+
+    def test_rotated_ellipse_has_independent_radii_and_aims_at_center(self):
+        ellipse = replace(self.circle, turns=1.0, radius_y=150.0, rotation=90.0)
+        shot, _, _, _ = shot_commands.create_circle(Project(), ellipse)
+        for time, expected in ((2, (100, 250)), (3, (-50, 200)), (4, (100, 150)), (5, (250, 200))):
+            pose = shot.evaluate(time)
+            for axis, coordinate in zip("xy", expected):
+                self.assertAlmostEqual(pose[axis], coordinate)
+        for time in (2.0, 2.5, 3.0, 4.2, 5.5, 6.0):
+            pose = shot.evaluate(time)
+            aim = tuple(center - pose[axis] for axis, center in zip("xyz", (100, 200, 300)))
+            distance = math.hypot(*aim)
+            forward, _, _ = angle_vectors(pose['pitch'], pose['yaw'], pose['roll'])
+            self.assertAlmostEqual(sum(value * unit for value, unit in zip(aim, forward)) / distance,
+                                   1.0, places=5)
+        with self.assertRaisesRegex(ValueError, "positive radii"):
+            replace(ellipse, radius_y=0.0).camera_keys(Project())
+
+    def test_hud_circle_waits_for_event_ack_and_requires_paused_replay(self):
+        self.assertEqual((ACTION_ORDER + editor_wire.EXTRA_ACTIONS)[149], "open_circle")
+        callbacks, opened = [], []
+        app = SimpleNamespace(busy=False, root=SimpleNamespace(after_idle=callbacks.append),
+                              _shot_edit_ready=lambda: True, _open_circle_from_game=lambda *args: opened.append(args))
+        bridge = object()
+        event = {"action": "open_circle", "tick": 100, "paused": False}
+        self.assertTrue(editor_dispatch.dispatch(app, event, bridge, publish=lambda: None))
+        self.assertEqual(callbacks, [])
+        event = {**event, "paused": True}
+        self.assertTrue(editor_dispatch.dispatch(app, event, bridge, publish=lambda: None))
+        self.assertEqual(opened, [])
+        callbacks.pop()()
+        self.assertEqual(opened, [(event, bridge)])
+
+    def test_orbit_matches_export_and_native_after_round_trip(self):
+        for mode in ("smooth", "linear", "spline", "track"):
+            with self.subTest(mode=mode):
+                original = Project(interpolation=mode)
+                edited, _, _, replaced = shot_commands.create_circle(original, self.circle)
+                self.assertEqual(replaced, 0)
+                project = Project.from_dict(edited.to_dict())
+                self.assertEqual((project.keyframes[0].time, project.duration), (2.0, 6.0))
+                blob = compile_project(project)
+                take = sample_camera(project, fps=100)
+                for frame in (200, 228, 250, 300, 400, 450, 600):
+                    time = frame / 100
+                    phase = math.tau * (time - 2.0) / 2.0
+                    expected = (100 + 50 * math.cos(phase), 200 + 50 * math.sin(phase), 325)
+                    pose = project.evaluate(time)
+                    for name, position in zip("xyz", expected):
+                        self.assertAlmostEqual(pose[name], position, delta=0.06)
+                    self.assertAlmostEqual(pose["pitch"], math.degrees(math.atan(0.5)))
+                    self.assertAlmostEqual(math.remainder(pose["yaw"] - 180 - math.degrees(phase), 360), 0.0)
+                    for actual, name in zip(_native(blob, time), CHANNELS):
+                        self.assertAlmostEqual(actual, pose[name], places=9)
+                    self.assertEqual(take.frames[frame].position, tuple(pose[name] for name in "xyz"))
+
+    def test_clockwise_fractional_turn_replaces_only_closed_range(self):
+        project = Project(start_tick=400, keyframes=[_key(1), _key(2), _key(5), _key(6), _key(7)],
+                          tracks=[CvarTrack("cam_speed", [TrackKey(3, 2)])])
+        circle = replace(self.circle, turns=0.25, clockwise=True)
+        keys, replaced = circle.camera_keys(project)
+        candidate = shot_commands.commit_camera(project, keys)
+        self.assertEqual(replaced, 3)
+        self.assertEqual(len(project.keyframes), 5)
+        self.assertEqual((keys[0], keys[-1]), (project.keyframes[0], project.keyframes[-1]))
+        self.assertEqual((candidate.start_tick, candidate.tracks), (400, project.tracks))
+        end = candidate.evaluate(6.0)
+        self.assertAlmostEqual(end["x"], 100)
+        self.assertAlmostEqual(end["y"], 150)
+        self.assertAlmostEqual(math.remainder(end["yaw"], 360), 90)
+
+    def test_unwrapped_orbit_preserves_later_rotation_without_unwinding(self):
+        project = Project(rotation_mode="unwrapped",
+                          keyframes=[_key(0, yaw=180), _key(8, curve_yaw=180), _key(9, curve_yaw=570)])
+        candidate, _, _, _ = shot_commands.create_circle(project, self.circle)
+        self.assertEqual([candidate.evaluate(time)["yaw"] for time in (2, 6, 7, 8, 9)],
+                         [180, 900, 900, 900, 1290])
+        self.assertEqual(project.keyframes[1].curve_yaw, 180)
+
+    def test_refuses_distorted_spline_or_native_attach_overflow(self):
+        spline = Project(interpolation="spline", keyframes=[_key(1.99, x=400), _key(6.01, x=400)])
+        with self.assertRaisesRegex(ValueError, "Smooth interpolation"):
+            shot_commands.create_circle(spline, self.circle)
+        attach = Project(keyframes=[_key(0, source="attach", attach=AttachKey(handle=1))])
+        with self.assertRaisesRegex(ValueError, "native segments"):
+            shot_commands.create_circle(attach, replace(self.circle, turns=4))
+        self.assertEqual(len(attach.keyframes), 1)
+
+    def test_circle_rejects_invalid_range_geometry_and_key_budget(self):
+        project = Project()
+        for changes in ({"start": -1}, {"end": 2}, {"turns": 0}, {"turns": 100},
+                        {"turns": math.inf}, {"radius": 0}, {"center_z": 1e9},
+                        {"start": 1e12, "end": math.nextafter(1e12, math.inf)}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(self.circle, **changes).camera_keys(project)
+        self.assertEqual(project.keyframes, [])
 
 
 class BankEditTests(unittest.TestCase):

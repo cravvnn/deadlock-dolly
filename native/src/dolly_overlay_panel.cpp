@@ -1117,6 +1117,10 @@ void OverlayPanel::draw_controls(const EditorSnapshot& state) {
                 key_cap(EditorAction::Capture, panel_scale, rail_drawing_);
             }
             ImGui::EndDisabled();
+            ImGui::BeginDisabled(!state.ready || !state.paused || state.busy || state.playing ||
+                                 state.attach_preview || recording_locked);
+            action_button("Circle...", EditorAction::OpenCircle, ImGui::GetContentRegionAvail().x);
+            ImGui::EndDisabled();
             }
             {
             ImGui::BeginDisabled(!state.ready || state.busy || state.playing ||

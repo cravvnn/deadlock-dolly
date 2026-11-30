@@ -89,6 +89,7 @@ class CameraActions:
     tree: Callable[..., object]
     select_key: Callable[..., object]
     delete_key: Callable[..., object]
+    create_circle: Callable[..., object]
     apply_options: Callable[..., object]
     open_coordinates: Callable[..., object]
     update_key: Callable[..., object]
@@ -238,6 +239,7 @@ class CameraPage:
         tree.bind("<Double-1>", lambda _event: self.lens_entry.focus_set())
         tree.bind("<Delete>", lambda _event: commands.delete_key())
         hide_idle_scrollbar(table, tree)
+        card.row().button("Circle…", commands.create_circle)
 
     def _build_curves(self, main, state, commands):
         card = self.curves_card = main.add_card("Camera Curves", info=CURVES_INFO)

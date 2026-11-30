@@ -407,6 +407,41 @@ by the engine's frame-locked WAV and keeps the selected slow-motion speed. See
 [Video and ReShade](VIDEO_AND_RESHADE.md) and [layer export](LAYER_EXPORT.md)
 for the output controls and restrictions.
 
+## Circle camera path
+
+Open **Camera** and choose **Circle…** in the **Cameras** card. Enter the start
+and end in seconds from the start of the shot. Under **Set by**, choose **Turns**
+or **Speed** (turns per second). Dolly calculates the other value from the time
+range. Fractional turns are supported.
+
+In the in-game editor, pause the replay and choose **Circle...** beside
+**Reset camera path** in **Replay and shot**. The button opens the Circle form
+in Dolly and fills in the position from the in-game view. In a shot with no
+cameras, the current replay tick becomes the start of the shot when you apply it.
+
+Set the center in world coordinates, the height offset, and the direction of
+travel. Enter different **Radius X** and **Radius Y** values to stretch the orbit.
+Leave **Radius Y** empty to use **Radius X** on both axes. Set **Axis rotation**
+to turn the ellipse in the XY plane. A start angle of 0° starts at the positive
+end of the rotated X axis. The camera faces the center as it moves. Speed is
+measured in turns per shot second, so travel along an ellipse can vary in world units per second.
+
+Drag the radius or rotation sliders to see the shape change before applying it.
+The preview appears in the form and on the in-game path guides when enabled.
+Every numeric setting has a slider and a field for exact values. The moving dot
+in the preview shows the selected duration, speed and direction before applying.
+Press **Ctrl+Z** in the Circle form to undo a draft change. A slider drag is
+one undo step. After applying, use the shot's normal **Ctrl+Z** to undo the edit.
+**Link Radius X/Y** preserves the ellipse's proportions when changing either
+radius. Turn it off to adjust each axis separately.
+Use **Center X/Y/Z** to move the entire path in world space. Use **Camera yaw**
+and **Camera pitch** to offset the aim from the center, and **Camera roll** to
+set the camera's bank. These angles are separate from **Axis rotation**, which turns the orbit.
+
+**Create Circle** generates editable camera keys. Dolly asks before replacing
+keys at or between the two times. Use **Undo** to restore the previous shot.
+For a precise orbit near other cameras, use **Smooth** interpolation.
+
 ## Framing and rotation curves
 
 Use **CAMERA CURVES** on the desktop **Camera** page, or **Curves** on the

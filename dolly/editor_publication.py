@@ -78,6 +78,16 @@ def _configure_visualization(app, bridge, active, selected):
     publish = getattr(bridge, "publish_visualization", None)
     if publish is None:
         return
+    guide = getattr(app, "_circle_guide", None)
+    if guide is not None:
+        signature = (active, guide)
+        if (getattr(app, "_native_visualization_bridge", None) is not bridge
+                or getattr(app, "_native_visualization_cache", None) != signature):
+            app._native_visualization_bridge = bridge
+            app._native_visualization_cache = signature
+            # The temporary guide has no authoring identity.
+            publish(guide, enabled=active, sample_budget=max(2, len(guide.keyframes)))
+        return
     project = app.project
     revision = getattr(getattr(app, "shot_history", None), "revision", 0)
     session_id = visualization_session(app)
@@ -107,6 +117,20 @@ def _configure_visualization(app, bridge, active, selected):
             LOG.warning("Path guides unavailable: %s", details.get("error") or "publication failed")
     except (RuntimeError, ValueError, OSError) as exc:
         LOG.warning("Path guides unavailable: %s", exc)
+
+
+def configure_path_guide(app):
+    """Publish Circle's guide without recomputing unrelated editor blocks."""
+    if getattr(app, "closed", False) or getattr(app, "_editor_closed", False):
+        return
+    status = app.controller.status()
+    if not status.get("connected") or not (app.native_editor_active or status.get("native_editor_active")):
+        return
+    bridge = app.controller._native_bridge()
+    if bridge is not None:
+        selected = app._selection_index(app.camera_tree)
+        count = len(app.project.keyframes)
+        _configure_visualization(app, bridge, True, selected if selected is not None and 0 <= selected < count else 0)
 
 
 def configure(app):

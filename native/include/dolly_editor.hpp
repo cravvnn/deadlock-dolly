@@ -190,7 +190,8 @@ enum class EditorAction : std::uint32_t {
     // Look drawer: live session-only rendering debug view (index into DEBUG_VIEW_OPTIONS).
     SetDebugView,
     // Scene drawer: live preview weather quality (0 = Standard, 1 = High).
-    SetWeatherQuality
+    SetWeatherQuality,
+    OpenCircle
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -234,8 +235,8 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetDebugView) == 147,
               "Stable Look debug view action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SetWeatherQuality) == 148,
               "Stable Scene weather quality action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SetWeatherQuality;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 148, "Last editor action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::OpenCircle;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 149, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&

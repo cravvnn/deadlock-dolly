@@ -5,6 +5,7 @@ The caller owns prompts, publication, UI refresh and controller capture.
 """
 import copy
 
+from ..native_effects import compile_attach
 from ..path import NEW_SHOT_INTERPOLATION, TrackKey
 
 
@@ -14,6 +15,15 @@ def commit_camera(project, keys):
     if candidate.keyframes:
         candidate.validate()
     return candidate
+
+
+def create_circle(project, circle):
+    keys, replaced = circle.camera_keys(project)
+    candidate = commit_camera(project, keys)
+    circle.check_interpolation(candidate)
+    if any(key.source == "attach" for key in candidate.keyframes):
+        compile_attach(candidate)
+    return candidate, circle.start, len(keys) - len(project.keyframes) + replaced, replaced
 
 
 def delete_camera(project, index):

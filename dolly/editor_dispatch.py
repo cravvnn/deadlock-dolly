@@ -268,7 +268,11 @@ def _dispatch(app, event, bridge, *, publish):
         app.preview_attach = False
         app._native_attach_cache = None
         publish()
-    if action == "clear_camera_path":
+    if action == "open_circle":
+        if event["paused"] and event["tick"] >= 0 and app._shot_edit_ready():
+            # Acknowledge the event before opening a modal Tk dialog.
+            app.root.after_idle(lambda: app._open_circle_from_game(event, bridge))
+    elif action == "clear_camera_path":
         if app.playing:
             app.status_text.set("Stop path playback before clearing cameras.")
             publish()
