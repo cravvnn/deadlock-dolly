@@ -10,6 +10,7 @@ from test_track_path import _native
 
 from dolly import editor_dispatch, editor_wire, gui
 from dolly.camera_export import sample_camera
+from dolly.camera_export import angle_vectors
 from dolly.circle_path import Circle
 from dolly.editor_actions import ACTION_ORDER
 from dolly.native_path import CHANNELS, compile_project
@@ -43,6 +44,23 @@ def _key(time, x=0.0, pitch=0.0, yaw=0.0, roll=0.0, **extra):
 
 class CircleEditTests(unittest.TestCase):
     circle = Circle(2.0, 6.0, 2.0, 100.0, 200.0, 300.0, 50.0, 25.0, 0.0, False)
+
+    def test_rotated_ellipse_has_independent_radii_and_aims_at_center(self):
+        ellipse = replace(self.circle, turns=1.0, radius_y=150.0, rotation=90.0)
+        shot, _, _, _ = shot_commands.create_circle(Project(), ellipse)
+        for time, expected in ((2, (100, 250)), (3, (-50, 200)), (4, (100, 150)), (5, (250, 200))):
+            pose = shot.evaluate(time)
+            for axis, coordinate in zip("xy", expected):
+                self.assertAlmostEqual(pose[axis], coordinate)
+        for time in (2.0, 2.5, 3.0, 4.2, 5.5, 6.0):
+            pose = shot.evaluate(time)
+            aim = tuple(center - pose[axis] for axis, center in zip("xyz", (100, 200, 300)))
+            distance = math.hypot(*aim)
+            forward, _, _ = angle_vectors(pose['pitch'], pose['yaw'], pose['roll'])
+            self.assertAlmostEqual(sum(value * unit for value, unit in zip(aim, forward)) / distance,
+                                   1.0, places=5)
+        with self.assertRaisesRegex(ValueError, "positive radii"):
+            replace(ellipse, radius_y=0.0).camera_keys(Project())
 
     def test_hud_circle_waits_for_event_ack_and_requires_paused_replay(self):
         self.assertEqual((ACTION_ORDER + editor_wire.EXTRA_ACTIONS)[149], "open_circle")

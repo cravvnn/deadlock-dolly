@@ -27,18 +27,20 @@ class _CircleDialog(simpledialog.Dialog):
         scale = ui_scale(self)
         form = ttk.Frame(master, padding=px(scale, (18, 12, 18, 8)))
         form.pack(fill="both", expand=True)
-        self.values = {field.name: tk.StringVar(self, value=getattr(self.initial, field.name))
+        self.values = {field.name: tk.StringVar(self, value=str(getattr(self.initial, field.name)
+                       if getattr(self.initial, field.name) is not None else ""))
                        for field in fields(Circle) if field.name != "clockwise"}
         self.values["speed"] = tk.StringVar(self)
         self.mode = tk.StringVar(self, value="Turns")
-        self.direction = tk.StringVar(self, value="Counterclockwise")
+        self.direction = tk.StringVar(self, value="Clockwise" if self.initial.clockwise else "Counterclockwise")
         self.entries = {}
         for row, pair in enumerate((
             (("start", "Start (shot s)"), ("end", "End (shot s)")),
             (("turns", "Turns"), ("speed", "Speed (turns/s)")),
             (("center_x", "Center X"), ("center_y", "Center Y")),
             (("center_z", "Center Z"), ("height", "Height offset")),
-            (("radius", "Radius"), ("angle", "Start angle (°)")),
+            (("radius", "Radius X"), ("radius_y", "Radius Y")),
+            (("angle", "Start angle (°)"), ("rotation", "Axis rotation (°)")),
         )):
             for column, (name, label) in enumerate(pair):
                 ttk.Label(form, text=label).grid(row=row, column=2 * column, sticky="w",
@@ -49,16 +51,16 @@ class _CircleDialog(simpledialog.Dialog):
             (0, "Set by", self.mode, ("Turns", "Speed")),
             (2, "Direction", self.direction, ("Counterclockwise", "Clockwise")),
         ):
-            ttk.Label(form, text=label).grid(row=5, column=column, sticky="w",
+            ttk.Label(form, text=label).grid(row=6, column=column, sticky="w",
                                             padx=px(scale, (8, 8)), pady=px(scale, 4))
             ttk.Combobox(form, textvariable=variable, values=choices, state="readonly", width=14).grid(
-                row=5, column=column + 1, sticky="ew")
-        ttk.Label(form, text="The camera faces the center. Height is relative to Center Z.",
+                row=6, column=column + 1, sticky="ew")
+        ttk.Label(form, text="Leave Radius Y empty to use Radius X. The camera faces the center.",
                   style="Muted.TLabel", wraplength=px(scale, 400)).grid(
-                      row=6, column=0, columnspan=4, sticky="w", pady=px(scale, (10, 0)))
+                      row=7, column=0, columnspan=4, sticky="w", pady=px(scale, (10, 0)))
         self.error = tk.StringVar(self)
         ttk.Label(form, textvariable=self.error, foreground=ui_theme.TOKENS["warn"],
-                  wraplength=px(scale, 400)).grid(row=7, column=0, columnspan=4, sticky="w")
+                  wraplength=px(scale, 400)).grid(row=8, column=0, columnspan=4, sticky="w")
 
         for name in ("start", "end", "turns", "speed"):
             self.values[name].trace_add("write", lambda *_, name=name: self._sync_speed(name))
@@ -105,17 +107,21 @@ class _CircleDialog(simpledialog.Dialog):
     def validate(self):
         try:
             spec = Circle(**{field.name: self._number(field.name) for field in fields(Circle)
-                             if field.name != "clockwise"},
+                             if field.name not in ("clockwise", "radius_y")},
+                          radius_y=self._number("radius_y") if self.values["radius_y"].get().strip() else None,
                           clockwise=self.direction.get() == "Clockwise")
-            self.result = shot_commands.create_circle(self.project, spec)
+            self.result = (*shot_commands.create_circle(self.project, spec), spec)
         except ValueError as exc:
             self.error.set(str(exc))
             return False
         return True
 
 
-def ask_circle(parent, project, start, *, pose=None):
+def ask_circle(parent, project, start, *, pose=None, initial=None):
     """Open the tool with the initial camera position on the orbit."""
+    if initial is not None:
+        with restoring_grab(parent):
+            return _CircleDialog(parent, project, initial).result
     radius = 200.0
     if pose is None:
         pose = project.evaluate(start) if project.keyframes else dict.fromkeys(("x", "y", "z", "yaw"), 0.0)

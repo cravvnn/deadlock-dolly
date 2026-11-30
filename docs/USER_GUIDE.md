@@ -419,9 +419,12 @@ In the in-game editor, pause the replay and choose **Circle...** beside
 in Dolly and fills in the position from the in-game view. In a shot with no
 cameras, the current replay tick becomes the start of the shot when you apply it.
 
-Set the center in world coordinates, the radius, the height offset above or below
-the center, and the direction of travel. A start angle of 0° places the camera on
-the positive X side of the center. The camera faces the center as it moves.
+Set the center in world coordinates, the height offset, and the direction of
+travel. Enter different **Radius X** and **Radius Y** values to stretch the orbit.
+Leave **Radius Y** empty to use **Radius X** on both axes. Set **Axis rotation**
+to turn the ellipse in the XY plane. A start angle of 0° starts at the positive
+end of the rotated X axis. The camera faces the center as it moves. Speed is
+measured in turns per shot second, so travel along an ellipse can vary in world units per second.
 
 **Create Circle** generates editable camera keys. Dolly asks before replacing
 keys at or between the two times. Use **Undo** to restore the previous shot.

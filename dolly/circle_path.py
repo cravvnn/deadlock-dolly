@@ -38,6 +38,17 @@ class Circle:
     height: float
     angle: float
     clockwise: bool
+    radius_y: float | None = None
+    rotation: float = 0.0
+
+    def _axes(self):
+        radius_x = _finite(self.radius, "Radius X")
+        radius_y = radius_x if self.radius_y is None else _finite(self.radius_y, "Radius Y")
+        if min(radius_x, radius_y) <= 0:
+            raise ValueError("Enter positive radii for both axes.")
+        angle = math.radians(math.remainder(_finite(self.rotation, "Axis rotation"), 360))
+        cosine, sine = math.cos(angle), math.sin(angle)
+        return (radius_x * cosine, radius_x * sine), (-radius_y * sine, radius_y * cosine)
 
     def camera_keys(self, project: Project) -> tuple[list[Keyframe], int]:
         """Return camera keys for the edited shot and the number of replaced keys."""
@@ -58,16 +69,20 @@ class Circle:
         cx = _finite(self.center_x, "Center X")
         cy = _finite(self.center_y, "Center Y")
         cz = _finite(self.center_z, "Center Z")
-        radius = _finite(self.radius, "Radius")
+        (ux, uy), (vx, vy) = self._axes()
         height = _finite(self.height, "Height offset")
-        if radius <= 0:
-            raise ValueError("Enter a positive radius.")
-        if max(abs(cx) + radius, abs(cy) + radius, abs(cz), abs(cz + height)) > AUTHORED_POSITION_LIMIT:
-            raise ValueError("The circle leaves the supported camera position range.")
+        if max(abs(cx) + math.hypot(ux, vx), abs(cy) + math.hypot(uy, vy),
+               abs(cz), abs(cz + height)) > AUTHORED_POSITION_LIMIT:
+            raise ValueError("The orbit leaves the supported camera position range.")
         angle = math.remainder(_finite(self.angle, "Start angle"), 360)
         sweep = (-1 if self.clockwise else 1) * 360 * turns
-        pitch = math.degrees(math.atan2(height, radius))
-        yaw_start = angle + 180
+        rotation = math.remainder(self.rotation, 360)
+        initial_phase = math.radians(angle)
+        initial_x = ux * math.cos(initial_phase) + vx * math.sin(initial_phase)
+        initial_y = uy * math.cos(initial_phase) + vy * math.sin(initial_phase)
+        yaw_start = angle + rotation + 180
+        yaw_start += math.remainder(math.degrees(math.atan2(initial_y, initial_x)) + 180 - yaw_start, 360)
+        yaw_shift = 0.0
         samples = {}
         if project.keyframes:
             for name in ("aspect_ratio", "roll"):
@@ -77,25 +92,30 @@ class Circle:
             # Use the equivalent starting yaw nearest the shot's existing yaw.
             if project.rotation_mode == "unwrapped":
                 reference = project._camera_channel_samples("yaw").evaluate(self.start)
-                yaw_start = reference + math.remainder(yaw_start - reference, 360)
-                if math.ulp(yaw_start) >= abs(sweep / segments):
+                aligned_yaw = reference + math.remainder(yaw_start - reference, 360)
+                yaw_shift = aligned_yaw - yaw_start
+                if math.ulp(aligned_yaw) >= abs(sweep / segments):
                     raise ValueError("The existing unwrapped yaw is too large to represent this circle.")
 
         times = [self.start + duration * (index / segments) for index in range(segments)] + [self.end]
         if any(right <= left for left, right in pairwise(times)):
             raise ValueError("This time range is too short for the requested number of turns.")
-        speed = math.radians(sweep) * radius / duration if project.interpolation == "smooth" else 0.0
+        speed = math.radians(sweep) / duration if project.interpolation == "smooth" else 0.0
         keys = []
         for index, time in enumerate(times):
             delta = sweep * ((time - self.start) / duration)
             phase = math.radians(angle + delta)
             cosine, sine = math.cos(phase), math.sin(phase)
+            dx, dy = ux * cosine + vx * sine, uy * cosine + vy * sine
+            pitch = math.degrees(math.atan2(height, math.hypot(dx, dy)))
+            yaw = angle + rotation + delta + 180
+            yaw += math.remainder(math.degrees(math.atan2(dy, dx)) + 180 - yaw, 360)
             framing = {"roll": 0.0, "aspect_ratio": project.standard_aspect}
             framing.update((name, curve.evaluate(time)) for name, curve in samples.items())
-            key = Keyframe(time, cx + radius * cosine, cy + radius * sine, cz + height,
-                           pitch, yaw_start + delta, **framing)
+            key = Keyframe(time, cx + dx, cy + dy, cz + height, pitch, yaw + yaw_shift, **framing)
             if project.interpolation == "smooth":
-                for axis, slope in zip(("x", "y", "z"), (-speed * sine, speed * cosine, 0.0)):
+                slopes = (speed * (-ux * sine + vx * cosine), speed * (-uy * sine + vy * cosine), 0.0)
+                for axis, slope in zip(("x", "y", "z"), slopes):
                     if index == 0:
                         key.tangents[axis] = CameraTangent("broken", 0.0, slope)
                     elif index == segments:
@@ -122,12 +142,15 @@ class Circle:
         duration = self.end - self.start
         angle = math.remainder(self.angle, 360)
         sweep = (-1 if self.clockwise else 1) * 360 * self.turns
+        (ux, uy), (vx, vy) = self._axes()
+        tolerance = max(math.hypot(ux, uy), math.hypot(vx, vy)) * 0.01
         for begin, end in pairwise(times):
             for fraction in (0.25, 0.5, 0.75):
                 time = begin + (end - begin) * fraction
                 phase = math.radians(angle + sweep * ((time - self.start) / duration))
-                expected = (self.center_x + self.radius * math.cos(phase),
-                            self.center_y + self.radius * math.sin(phase), self.center_z + self.height)
-                if math.dist([curve.evaluate(time) for curve in samples], expected) > self.radius * 0.01:
+                cosine, sine = math.cos(phase), math.sin(phase)
+                expected = (self.center_x + ux * cosine + vx * sine,
+                            self.center_y + uy * cosine + vy * sine, self.center_z + self.height)
+                if math.dist([curve.evaluate(time) for curve in samples], expected) > tolerance:
                     raise ValueError("The current interpolation bends this circle between keys. "
                                      "Adjust its time range or use Smooth interpolation.")

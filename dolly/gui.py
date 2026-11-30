@@ -4850,10 +4850,13 @@ class DollyApp:
                     source.start_tick = tick
                     self._resolve_replay_tick_rate(source, adopt=True)
                     start = 0.0
-            result = ask_circle(self.root, source, start, pose=pose)
+            remembered_session, initial = getattr(self, "_last_circle", (None, None))
+            if remembered_session != self.shot_history.session_id or not project.keyframes:
+                initial = None
+            result = ask_circle(self.root, source, start, pose=pose, initial=initial)
             if result is None:
                 return
-            candidate, start, added, replaced = result
+            candidate, start, added, replaced, spec = result
             if replaced and not messagebox.askyesno(
                     "Replace camera keys?",
                     f"Circle replaces {replaced} camera key(s) in this time range.\n"
@@ -4866,6 +4869,7 @@ class DollyApp:
             self.start_tick.set(_number(candidate.start_tick))
             self.tick_rate.set(_number(candidate.tick_rate))
             self._commit_project(candidate, start)
+            self._last_circle = (self.shot_history.session_id, spec)
             self.status_text.set(f"Circle created with {added} camera keys. Undo restores the previous shot.")
 
         if getattr(self, "_circle_open", False):
