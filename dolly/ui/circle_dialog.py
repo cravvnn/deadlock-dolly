@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import math
 import tkinter as tk
-from dataclasses import fields
+from dataclasses import fields, replace
 from tkinter import simpledialog, ttk
 
 from .. import ui_theme
 from ..circle_path import Circle, circle_duration
+from ..path import AUTHORED_POSITION_LIMIT, Keyframe, Project
 from . import shot_commands
 from .chrome import style_title_bar
 from .question_dialog import restoring_grab
@@ -15,9 +16,12 @@ from .scale import px, ui_scale
 
 
 class _CircleDialog(simpledialog.Dialog):
-    def __init__(self, parent, project, initial):
+    def __init__(self, parent, project, initial, preview):
         self.project = project
         self.initial = initial
+        self.preview = preview
+        self.preview_job = None
+        self.syncing_slider = False
         super().__init__(parent, title="Circle camera path")
 
     def body(self, master):
@@ -66,8 +70,80 @@ class _CircleDialog(simpledialog.Dialog):
             self.values[name].trace_add("write", lambda *_, name=name: self._sync_speed(name))
         self.mode.trace_add("write", lambda *_: self._sync_speed())
         self._sync_speed()
+        controls = ttk.Frame(form)
+        controls.grid(row=9, column=0, columnspan=4, sticky="ew", pady=px(scale, (10, 0)))
+        controls.columnconfigure(1, weight=1)
+        for row, (name, label, low, high) in enumerate((
+            ("radius", "Radius X", 1, max(1000, self.initial.radius * 2)),
+            ("radius_y", "Radius Y", 1, max(1000, (self.initial.radius_y or self.initial.radius) * 2)),
+            ("rotation", "Axis rotation", -180, 180),
+        )):
+            ttk.Label(controls, text=label).grid(row=row, column=0, sticky="w")
+            slider = ttk.Scale(controls, from_=low, to=high)
+            slider.set(float(self.values[name].get() or self.initial.radius))
+            slider.configure(command=lambda value, name=name: self._slide(name, value))
+            slider.grid(row=row, column=1, sticky="ew", padx=px(scale, (8, 0)))
+            self.values[name].trace_add("write", lambda *_, name=name, slider=slider:
+                                        self._sync_slider(name, slider))
+            if name == "radius_y":
+                self.values["radius"].trace_add("write", lambda *_, slider=slider:
+                                                self._sync_slider("radius_y", slider))
+        self.view = tk.Canvas(form, height=px(scale, 132), highlightthickness=0, bg=ui_theme.TOKENS["field"])
+        self.view.grid(row=10, column=0, columnspan=4, sticky="ew", pady=px(scale, (8, 0)))
+        self.view.bind("<Configure>", self._queue_preview)
+        for name in ("center_x", "center_y", "center_z", "height"):
+            self.values[name].trace_add("write", self._queue_preview)
         self.entries["start"].selection_range(0, tk.END)
         return self.entries["start"]
+
+    def _slide(self, name, value):
+        if not self.syncing_slider:
+            self.values[name].set(str(round(float(value), 1)))
+
+    def _sync_slider(self, name, slider):
+        try:
+            value = self._number("radius" if name == "radius_y" and not self.values[name].get().strip() else name)
+            self.syncing_slider = True
+            slider.set(value)
+        except ValueError:
+            pass
+        finally:
+            self.syncing_slider = False
+        self._queue_preview()
+
+    def _queue_preview(self, *_):
+        if self.preview_job is None:
+            self.preview_job = self.after(33, self._draw_preview)
+
+    def _draw_preview(self):
+        self.preview_job = None
+        try:
+            spec = replace(self.initial, radius=self._number("radius"), rotation=self._number("rotation"),
+                           radius_y=self._number("radius_y") if self.values["radius_y"].get().strip() else None)
+            (ux, uy), (vx, vy) = spec._axes()
+            cx, cy, cz, height = (self._number(name) for name in ("center_x", "center_y", "center_z", "height"))
+            if max(abs(cx) + math.hypot(ux, vx), abs(cy) + math.hypot(uy, vy),
+                   abs(cz + height)) > AUTHORED_POSITION_LIMIT:
+                return
+        except ValueError:
+            return
+        points = [(ux * math.cos(i * math.tau / 72) + vx * math.sin(i * math.tau / 72),
+                   uy * math.cos(i * math.tau / 72) + vy * math.sin(i * math.tau / 72)) for i in range(73)]
+        mid_x, mid_y = self.view.winfo_width() / 2, self.view.winfo_height() / 2
+        scale = max(0, min(mid_x - 7, mid_y - 7)) / max(self.initial.radius, spec.radius, spec.radius_y or 0)
+        self.view.delete("all")
+        self.view.create_line(*(coordinate for x, y in points for coordinate in
+                                (mid_x + x * scale, mid_y - y * scale)), fill=ui_theme.TOKENS["accent"], width=2)
+        self.view.create_oval(mid_x-2, mid_y-2, mid_x+2, mid_y+2, fill=ui_theme.TOKENS["text"], outline="")
+        if self.preview is not None:
+            self.preview(Project(interpolation="linear", keyframes=[
+                Keyframe(i / 72, cx + x, cy + y, cz + height, 0, 0, 0)
+                for i, (x, y) in enumerate(points)]))
+
+    def destroy(self):
+        if self.preview_job is not None:
+            self.after_cancel(self.preview_job)
+        super().destroy()
 
     def buttonbox(self):
         dp = px(ui_scale(self), (18, 0, 18, 14))
@@ -117,11 +193,11 @@ class _CircleDialog(simpledialog.Dialog):
         return True
 
 
-def ask_circle(parent, project, start, *, pose=None, initial=None):
+def ask_circle(parent, project, start, *, pose=None, initial=None, preview=None):
     """Open the tool with the initial camera position on the orbit."""
     if initial is not None:
         with restoring_grab(parent):
-            return _CircleDialog(parent, project, initial).result
+            return _CircleDialog(parent, project, initial, preview).result
     radius = 200.0
     if pose is None:
         pose = project.evaluate(start) if project.keyframes else dict.fromkeys(("x", "y", "z", "yaw"), 0.0)
@@ -132,4 +208,4 @@ def ask_circle(parent, project, start, *, pose=None, initial=None):
                      round(pose["y"] + radius * math.sin(heading), 6),
                      round(pose["z"], 6), radius, 0.0, round(yaw + 180, 6), False)
     with restoring_grab(parent):
-        return _CircleDialog(parent, project, initial).result
+        return _CircleDialog(parent, project, initial, preview).result

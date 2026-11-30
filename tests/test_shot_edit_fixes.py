@@ -45,6 +45,23 @@ def _key(time, x=0.0, pitch=0.0, yaw=0.0, roll=0.0, **extra):
 class CircleEditTests(unittest.TestCase):
     circle = Circle(2.0, 6.0, 2.0, 100.0, 200.0, 300.0, 50.0, 25.0, 0.0, False)
 
+    def test_temporary_guide_is_not_authorable_and_restores_saved_path(self):
+        from dolly.editor_publication import _configure_visualization
+
+        saved = Project(keyframes=[_key(0)])
+        preview = Project(keyframes=[_key(0, x=200)])
+        app = SimpleNamespace(project=saved, _circle_guide=preview,
+                              shot_history=SimpleNamespace(revision=7, session_id=30))
+        published = []
+        bridge = SimpleNamespace(publish_visualization=lambda project, **options: published.append((project, options)))
+        _configure_visualization(app, bridge, True, 0)
+        _configure_visualization(app, bridge, True, 0)
+        app._circle_guide = None
+        _configure_visualization(app, bridge, True, 0)
+        self.assertEqual(published, [(preview, {"enabled": True}),
+                                     (saved, {"enabled": True, "selected_camera": 0,
+                                              "revision": 7, "session_id": 30})])
+
     def test_rotated_ellipse_has_independent_radii_and_aims_at_center(self):
         ellipse = replace(self.circle, turns=1.0, radius_y=150.0, rotation=90.0)
         shot, _, _, _ = shot_commands.create_circle(Project(), ellipse)

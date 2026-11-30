@@ -4853,7 +4853,16 @@ class DollyApp:
             remembered_session, initial = getattr(self, "_last_circle", (None, None))
             if remembered_session != self.shot_history.session_id or not project.keyframes:
                 initial = None
-            result = ask_circle(self.root, source, start, pose=pose, initial=initial)
+            def preview(path):
+                if self.project is project and self.shot_history.revision == revision:
+                    self._circle_guide = path
+                    editor_session.configure(self)
+
+            try:
+                result = ask_circle(self.root, source, start, pose=pose, initial=initial, preview=preview)
+            finally:
+                self._circle_guide = None
+                editor_session.configure(self)
             if result is None:
                 return
             candidate, start, added, replaced, spec = result

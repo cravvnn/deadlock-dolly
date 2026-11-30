@@ -78,6 +78,16 @@ def _configure_visualization(app, bridge, active, selected):
     publish = getattr(bridge, "publish_visualization", None)
     if publish is None:
         return
+    guide = getattr(app, "_circle_guide", None)
+    if guide is not None:
+        signature = (active, guide)
+        if (getattr(app, "_native_visualization_bridge", None) is not bridge
+                or getattr(app, "_native_visualization_cache", None) != signature):
+            app._native_visualization_bridge = bridge
+            app._native_visualization_cache = signature
+            # The temporary guide has no authoring identity.
+            publish(guide, enabled=active)
+        return
     project = app.project
     revision = getattr(getattr(app, "shot_history", None), "revision", 0)
     session_id = visualization_session(app)

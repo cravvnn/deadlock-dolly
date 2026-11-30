@@ -426,6 +426,9 @@ to turn the ellipse in the XY plane. A start angle of 0° starts at the positive
 end of the rotated X axis. The camera faces the center as it moves. Speed is
 measured in turns per shot second, so travel along an ellipse can vary in world units per second.
 
+Drag the radius or rotation sliders to see the shape change before applying it.
+The preview appears in the form and on the in-game path guides when enabled.
+
 **Create Circle** generates editable camera keys. Dolly asks before replacing
 keys at or between the two times. Use **Undo** to restore the previous shot.
 For a precise orbit near other cameras, use **Smooth** interpolation.
