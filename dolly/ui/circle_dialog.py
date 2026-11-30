@@ -25,6 +25,10 @@ class _CircleDialog(simpledialog.Dialog):
         self.animation_job = None
         self.preview_started = monotonic()
         self.syncing_slider = False
+        self.undo_job = None
+        self.dragging_slider = False
+        self.restoring = False
+        self.updating_radii = False
         super().__init__(parent, title="Circle camera path")
 
     def body(self, master):
@@ -40,6 +44,8 @@ class _CircleDialog(simpledialog.Dialog):
         self.values["speed"] = tk.StringVar(self)
         self.mode = tk.StringVar(self, value="Turns")
         self.direction = tk.StringVar(self, value="Clockwise" if self.initial.clockwise else "Counterclockwise")
+        self.link_radii = tk.BooleanVar(self, value=True)
+        self.radius_ratio = (self.initial.radius_y or self.initial.radius) / self.initial.radius
         self.entries = {}
         self.sliders = {}
         span = max(1000, self.initial.radius, self.initial.radius_y or 0)
@@ -73,10 +79,14 @@ class _CircleDialog(simpledialog.Dialog):
                 slider = self.sliders[name] = ttk.Scale(form, from_=low, to=high,
                     command=lambda value, name=name: self._slide(name, value))
                 slider.grid(row=row, column=column + 1, sticky="ew", padx=px(scale, (0, 5)))
+                slider.bind("<ButtonPress-1>", self._begin_drag, add="+")
+                slider.bind("<ButtonRelease-1>", self._end_drag, add="+")
                 entry = self.entries[name] = ttk.Entry(form, textvariable=self.values[name], width=10)
                 entry.grid(row=row, column=column + 2, sticky="ew")
                 self.values[name].trace_add("write", lambda *_, name=name, slider=slider:
                                             self._sync_slider(name, slider))
+        ttk.Checkbutton(form, text="Link Radius X/Y", variable=self.link_radii).grid(
+            row=7, column=3, columnspan=3, sticky="w", padx=px(scale, 8))
         for column, label, variable, choices in (
             (0, "Set by", self.mode, ("Turns", "Speed")),
             (3, "Direction", self.direction, ("Counterclockwise", "Clockwise")),
@@ -103,8 +113,100 @@ class _CircleDialog(simpledialog.Dialog):
             self._sync_slider(name, slider)
         self._sync_speed()
         self.direction.trace_add("write", self._queue_preview)
+        self.link_radii.trace_add("write", self._remember_radius_ratio)
+        for name in ("radius", "radius_y"):
+            self.values[name].trace_add("write", lambda *_, name=name: self._match_radius(name))
+        self.undo_states = [self._draft_state()]
+        for variable in self._draft_variables():
+            variable.trace_add("write", self._queue_undo)
         self.entries["start"].selection_range(0, tk.END)
         return self.entries["start"]
+
+    def _draft_variables(self):
+        return (*self.values.values(), self.mode, self.direction, self.link_radii)
+
+    def _draft_state(self):
+        return tuple(variable.get() for variable in self._draft_variables())
+
+    def _remember_radius_ratio(self, *_):
+        if self.restoring:
+            return
+        if not self.link_radii.get():
+            if not self.values["radius_y"].get().strip():
+                self.values["radius_y"].set(self.values["radius"].get())
+            return
+        try:
+            x = self._number("radius")
+            y = self._number("radius_y") if self.values["radius_y"].get().strip() else x
+            if x > 0 and y > 0 and math.isfinite(y / x) and y / x > 0:
+                self.radius_ratio = y / x
+        except ValueError:
+            pass
+
+    def _match_radius(self, name):
+        if self.restoring or self.updating_radii or not self.link_radii.get():
+            return
+        if not self.values["radius_y"].get().strip():
+            if name == "radius_y":
+                self.radius_ratio = 1.0
+            return
+        try:
+            amount = self._number(name)
+            target, value = (("radius_y", amount * self.radius_ratio) if name == "radius"
+                             else ("radius", amount / self.radius_ratio))
+            if value <= 0 or not math.isfinite(value):
+                return
+            self.updating_radii = True
+            self.values[target].set(format(value, ".12g"))
+        except ValueError:
+            pass
+        finally:
+            self.updating_radii = False
+
+    def _begin_drag(self, _event):
+        self._record_undo()
+        self.dragging_slider = True
+
+    def _end_drag(self, _event):
+        self.dragging_slider = False
+        self._queue_undo()
+
+    def _queue_undo(self, *_):
+        if not self.restoring and not self.dragging_slider and self.undo_job is None:
+            self.undo_job = self.after_idle(self._record_undo)
+
+    def _record_undo(self):
+        if self.undo_job is not None:
+            self.after_cancel(self.undo_job)
+            self.undo_job = None
+        state = self._draft_state()
+        if state != self.undo_states[-1]:
+            self.undo_states.append(state)
+            del self.undo_states[:-100]
+
+    def _undo(self, _event=None):
+        self._record_undo()
+        if len(self.undo_states) > 1:
+            self.undo_states.pop()
+            self.restoring = True
+            try:
+                for variable, value in zip(self._draft_variables(), self.undo_states[-1]):
+                    variable.set(value)
+                self.restoring = False
+                if self.link_radii.get():
+                    self._remember_radius_ratio()
+                self._sync_speed()
+                self.error.set("")
+                self._queue_preview()
+            finally:
+                self.restoring = False
+        return "break"
+
+    def _undo_shortcut(self, event):
+        # Windows reports the physical Z key even when the active layout is Cyrillic.
+        if event.keysym.lower() == "z" or (event.keycode == 90 and self.tk.call("tk", "windowingsystem") == "win32"):
+            return self._undo(event)
+        return None
 
     def _slide(self, name, value):
         if not self.syncing_slider and not self.sliders[name].instate(("disabled",)):
@@ -191,6 +293,8 @@ class _CircleDialog(simpledialog.Dialog):
             self.after_cancel(self.preview_job)
         if self.animation_job is not None:
             self.after_cancel(self.animation_job)
+        if self.undo_job is not None:
+            self.after_cancel(self.undo_job)
         super().destroy()
 
     def buttonbox(self):
@@ -199,8 +303,11 @@ class _CircleDialog(simpledialog.Dialog):
         actions.pack(fill="x")
         ttk.Button(actions, text="Create Circle", command=self.ok, style="Primary.TButton").pack(side="right")
         ttk.Button(actions, text="Cancel", command=self.cancel).pack(side="right", padx=(0, 8))
+        ttk.Button(actions, text="Undo (Ctrl+Z)", command=self._undo).pack(side="left")
         self.bind("<Return>", self.ok)
         self.bind("<Escape>", self.cancel)
+        self.bind("<Control-z>", self._undo)
+        self.bind("<Control-KeyPress>", self._undo_shortcut)
 
     def _number(self, name):
         try:
@@ -212,6 +319,8 @@ class _CircleDialog(simpledialog.Dialog):
         raise ValueError(f"Enter a finite number for {name.replace('_', ' ')}.")
 
     def _sync_speed(self, changed=None):
+        if self.restoring:
+            return
         by_turns = self.mode.get() == "Turns"
         derived = "speed" if by_turns else "turns"
         source = "turns" if by_turns else "speed"

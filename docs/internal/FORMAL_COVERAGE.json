@@ -6765,7 +6765,7 @@
     },
     {
       "path": "dolly/ui/circle_dialog.py",
-      "sha256": "de026cff179516c61c9736f8e03ad0a5cd26ed6fc4a5e42a9754fe32193c9955",
+      "sha256": "48154985e527edbae934ad62c16c10a87ceb86cd952304ce0d19fb2c9355f611",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6802,7 +6802,8 @@
       "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes.",
       "reconciliation_live_circle": "Circle sliders publish a temporary guide and restore the committed path on close.",
       "reconciliation_circle_pose": "Circle supports world-space center and camera angle offsets.",
-      "reconciliation_circle_sliders": "Every numeric Circle field has a slider and the draft marker animates independently of the saved shot."
+      "reconciliation_circle_sliders": "Every numeric Circle field has a slider and the draft marker animates independently of the saved shot.",
+      "reconciliation_circle_undo": "Circle draft history groups slider gestures, supports Ctrl+Z, and preserves linked radius proportions."
     },
     {
       "path": "dolly/ui/text_dialog.py",

@@ -430,6 +430,10 @@ Drag the radius or rotation sliders to see the shape change before applying it.
 The preview appears in the form and on the in-game path guides when enabled.
 Every numeric setting has a slider and a field for exact values. The moving dot
 in the preview shows the selected duration, speed and direction before applying.
+Press **Ctrl+Z** in the Circle form to undo a draft change. A slider drag is
+one undo step. After applying, use the shot's normal **Ctrl+Z** to undo the edit.
+**Link Radius X/Y** preserves the ellipse's proportions when changing either
+radius. Turn it off to adjust each axis separately.
 Use **Center X/Y/Z** to move the entire path in world space. Use **Camera yaw**
 and **Camera pitch** to offset the aim from the center, and **Camera roll** to
 add bank. These angles are separate from **Axis rotation**, which turns the orbit.
