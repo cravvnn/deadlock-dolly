@@ -5,6 +5,24 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## November 29 build 6889 review
+
+Build 6889 changes `client.dll`, `server.dll` and the Steam depot manifests;
+`engine2.dll`, `tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll` and the stock
+cfg, video and UI payloads are unchanged from build 6883. The client relocated
+(`SizeOfImage` `0x443b000`): all 57 reviewed contract spans, the camera/clock
+functions, Follow anchors and gameplay-effects hooks were re-anchored by exact
+or relocation-masked comparison, named vtables by RTTI, data globals by
+agreeing relocated RIP consumers, and the pdata-less predicate leaves by their
+owning vtable slots. The minimap initializer was reviewed instruction by
+instruction: one `CHudMinimap` member offset moved (`0xe30` to `0xe50`); the
+consumed icon `+0x80` range read is unchanged. The exact-server unlocker was
+rebuilt against the unchanged 6866–6883 Tier0 binary (`0x2bca9d8`; slots
+`0x9c3324`/`0x9c3330`/`0x9c3c70`), passing 3 compiled suites and 1321
+actual-function pair/table checks; the 6883 predecessor refuses the new pair.
+Offline verification only; no live game run was executed for this update.
+
 ## November 28 build 6883 review
 
 Build 6883 changes `client.dll`, `server.dll` and the Steam depot manifests;

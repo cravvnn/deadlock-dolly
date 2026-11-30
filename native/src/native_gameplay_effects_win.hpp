@@ -38,6 +38,11 @@ struct GameplayEffectsProfile {
     std::array<unsigned char, 5> screen_call;
 };
 constexpr GameplayEffectsProfile kGameplayEffectsProfiles[] = {
+    // Build 6889: reviewed intercepted ABI; controller, hook prologues, weight call site and screen
+    // fragment relocated from 6883 by exact masked whole-function comparison.
+    {"f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050",
+     0x443b000, 0x33ac370, 0x8a4250, 0x8b3545, 0x5da010, 0x63ab69, 36,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0xd9, 0x33}, {0xe8, 0x0b, 0x0d, 0xff, 0xff}, {0x66, 0x0f, 0x6e, 0xca, 0x4c, 0x8d, 0x1d, 0x55, 0xb2, 0xf0, 0x02, 0x66, 0x0f, 0x70, 0xc9, 0x00}, {0xe8, 0xa7, 0xf4, 0xf9, 0xff}},
     // Build 6883: reviewed intercepted ABI; controller pointer, hook prologues, weight call site and screen
     // fragment are byte-identical to 6882 at the same RVAs (exact compare against the installed client).
     {"7e9e58a80b53e38d1f81dbe7fb075a052fe5d0e3c8c06fb18abbfae88e6095d7",
