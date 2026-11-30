@@ -5,6 +5,40 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## November 30 build 6891 review
+
+Build 6891 changes `client.dll`, `server.dll` and the Steam depot manifests;
+`engine2.dll`, `tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `filesystem_stdio.dll` and the
+stock cfg, video and UI payloads Dolly checks are unchanged from build 6890.
+The reviewed 6890 `client.dll` was retained, so build 6891 (`SizeOfImage`
+`0x4434000`) was reviewed directly against it: all 126 reviewed owner regions,
+all 10 Follow anchor spans and 55 of 57 client contract spans relocated by
+exact masked comparison, named vtables by RTTI, data globals by agreeing
+relocated RIP consumers, and the pdata-less predicate leaves by their owning
+vtable slots. The two remaining spans are both `CHudMinimap` and differ only in
+relocation-class operands: the initializer's two image-relative indexed-table
+operands move with the function (`-0x550`, 34 jump-table entries shifted by the
+same delta) and the hooked update's two image-relative `.data` array operands
+move `+0x90` with their independently proven neighbours. No instruction-level
+change was found in any reviewed function; the update's member read stays
+`[rax+0xe30]`, `m_eGameState` stays `+0x74` and the consumed icon `+0x80` range
+read and callers are unchanged. The confetti/particle `kBuilds` row was derived
+and verified against the installed client. The exact-server unlocker was rebuilt
+against the unchanged 6866–6890 Tier0 binary (`0x2bc41d8`, re-resolved from the
+retained 6890 image by unique whole-unwind-family matches of all three
+Config001 methods and a unique 24-entry `.rdata` table; slots
+`0x9bf514`/`0x9bf584`/`0x9c2e90`; the two `this-8` adjustors are now `0x70`
+apart around an unrelated static getter), passing 3 compiled suites and 1341
+actual-function pair/table checks; the 6890 predecessor refuses the new pair.
+
+One bounded local check passed on build 6891: startup, Follow capabilities,
+four exact seeks, camera path playback, a 60-frame Color and paired Depth/EXR
+take, a 60-frame Players export with full decode, and a 24-frame Visibility
+grid take at tick 64964 with clean return to Normal, with normal exit,
+configuration and runtime restored and no new crash. Recorded game audio was
+not exercised live. This does not certify every replay, recording mode or driver.
+
 ## November 30 build 6890 review
 
 Build 6890 changes `client.dll`, `server.dll` and the Steam depot manifests;

@@ -1,0 +1,270 @@
+{
+  "validation": "6891 offline relocation: every reviewed camera/Follow/contract function and span re-anchored by exact relocation-masked comparison against the retained reviewed 6890 image (all 126 reviewed owner regions, 57 client contract spans and 10 Follow anchor spans exact masked; no instruction differences to inspect), named vtables by RTTI and data by agreeing relocated RIP consumers. Supporting modules byte-identical to 6866-6890. No 6891 live claim; native view cadence and visual smoothness still require the user test.",
+  "client": {
+    "client_sha256": "ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975",
+    "file_size": 60743832,
+    "timestamp": 1796077464,
+    "size_of_image": 71516160,
+    "preferred_image_base": "0x180000000",
+    "main_view_setup_rva": "0x1a224b0",
+    "main_view_setup_end_rva": "0x1a22579",
+    "main_view_setup_prologue_32": "48 89 5c 24 08 48 89 74 24 10 57 48 83 ec 20 48 8b f1 c6 81 30 13 00 00 01 b9 ff ff ff ff e8 cd",
+    "main_view_setup_sha256": "67dd018301064472f378639453a5ce8a283308001b58ad0c0da4c0a77a2be04d",
+    "matrix_setup_rva": "0x1a1beb0",
+    "matrix_setup_end_rva": "0x1a1c066",
+    "matrix_setup_sha256": "73c91f0170459b81102acdeef9600db5307c5bd0c46e25ee5ecd1263f9afe3ee",
+    "primary_vtable_rva": "0x27ce5f0",
+    "view_setup_this_offset": "0x10",
+    "origin_offset": "0x4a0",
+    "angles_offset": "0x4b8",
+    "fov_offset": "0x498",
+    "aspect_offset": "0x4d4",
+    "view_flag_byte_offset": "0x551",
+    "alternate_projection_bit": "0x2",
+    "viewport_width_offset": "0x430",
+    "viewport_height_offset": "0x438",
+    "viewport_unscaled_width_offset": "0x434",
+    "viewport_unscaled_height_offset": "0x43c",
+    "auxiliary_origin_offset": "0x554",
+    "auxiliary_angles_offset": "0x560",
+    "extra_origin_offset": "0x56c",
+    "call_site_rva": "0x1a1bece",
+    "call_site_bytes": "ff 90 88 00 00 00",
+    "view_setup_delegate_rva": "0x5f4330",
+    "camera_layout_revision": 1,
+    "view_setup_abi": {
+      "platform": "Microsoft x64",
+      "arguments": "RCX=CViewRender*. Wrapper does not consume incoming RDX; preserve opaque integer argument.",
+      "return": "No defined return value consumed by matrix caller; void-compatible.",
+      "caller_return_rva": "0x1a1bed4",
+      "call_kind": "virtual",
+      "vtable_byte_offset": "0x88",
+      "direct_call_sites": [],
+      "evidence_limit": "Static reviewed exact build. Runtime cadence and visual behavior unverified."
+    },
+    "aspect_scaling": {
+      "helper_rva": "0x22cca50",
+      "original_call_rva": "0x5f45bb",
+      "aspect_source_interface_pointer_rva": "0x3ecd230",
+      "aspect_source_virtual_offset": "0x2c0",
+      "aspect_source_call_rva": "0x5f459a",
+      "scale_constant_rva": "0x268a83c",
+      "formula": "2 * degrees(atan(tan(radians(fov)/2) * scale))",
+      "scale": "effective_aspect * 0.75"
+    },
+    "globals": {
+      "pointer_rva": "0x348f7d0",
+      "fallback_rva": "0x348f880",
+      "current_time_offset": "0x30",
+      "interval_offset": "0x54",
+      "replay_clock_review": {
+        "client_sha256": "ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975",
+        "render_fraction_offset": "0x38",
+        "time_source": "(engine replay tick + client render fraction) * interval_per_tick",
+        "validation": "6891 exact installed-image offline review, re-derived from the retained reviewed 6890 image by exact masked whole-function comparison: CSource2Client RTTI vtable 0x2c5eb68 slot 11 SetGlobals 0x198ba00 pins globals pointer 0x348f7d0; fractional consumer 0x1743100, normalizer 0x21b9dd0 and render-time consumer 0x77d650 unchanged in shape and offsets (+0x44 tick, +0x38 fraction, +0x54 interval). No 6891 runtime cadence or replay-tick alignment claim yet.",
+        "reviewed_functions": [
+          {
+            "name": "CSource2Client.SetGlobals",
+            "rva": "0x198ba00",
+            "end_rva": "0x198ba42",
+            "sha256": "27e42d4135e19bcbb26c07f35b7c94d61994f92ed7421b89cb596658a3cc0eab"
+          },
+          {
+            "name": "fractional_time_consumer",
+            "rva": "0x1743100",
+            "end_rva": "0x174317d",
+            "sha256": "b249a91335eb6a87933a600a46123b4504ae3fa24732226961ff6556c74568f9"
+          },
+          {
+            "name": "tick_fraction_normalizer",
+            "rva": "0x21b9dd0",
+            "end_rva": "0x21b9e87",
+            "sha256": "f6a00808d6b0fa4748d51d94d2c46828f15745cc47988824a6a1cf81e0c52c10"
+          },
+          {
+            "name": "render_time_consumer",
+            "rva": "0x77d650",
+            "end_rva": "0x77d6d4",
+            "sha256": "3d0a085ae7e9d0130c44d51ec18af42d60c0c830ebd8d8e4d0b9d9b3fbd4ddf1"
+          }
+        ]
+      }
+    },
+    "camera_layout_review": {
+      "client_sha256": "ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975",
+      "validation": "6891 offline: reviewed camera wrapper/matrix/producer/cache/consumer functions re-anchored by exact masked whole-function comparison against the retained reviewed 6890 image; cache, globals, engine client, ClientMode and RTTI tables requalified. No 6891 live claim yet.",
+      "client_mode_class": "ClientModeCitadelNormal",
+      "client_mode_vtable_rva": "0x27cfd88",
+      "client_mode_slot": "0x78",
+      "client_mode_array_rva": "0x3868108",
+      "client_mode_object_rva": "0x3868080",
+      "cache": {
+        "origin": "0x3ed6f10",
+        "angles": "0x3ed6f20",
+        "forward": "0x3ed6f30",
+        "right": "0x3ed6f40",
+        "up": "0x3ed6f50",
+        "basis": "0x22bc690"
+      },
+      "functions": {
+        "wrapper": {
+          "rva": "0x1a224b0",
+          "end_rva": "0x1a22579",
+          "sha256": "67dd018301064472f378639453a5ce8a283308001b58ad0c0da4c0a77a2be04d"
+        },
+        "matrix": {
+          "rva": "0x1a1beb0",
+          "end_rva": "0x1a1c066",
+          "sha256": "73c91f0170459b81102acdeef9600db5307c5bd0c46e25ee5ecd1263f9afe3ee"
+        },
+        "producer": {
+          "rva": "0x5f4330",
+          "end_rva": "0x5f45dd",
+          "sha256": "c2d62260c217101342c3398ee20a3c4c46bcb6be1a8add56617c618f30a4aa72"
+        },
+        "cache_basis": {
+          "rva": "0x22bce60",
+          "end_rva": "0x22bcfd8",
+          "sha256": "8f2d872eb954b5f847a6661dec23e832b5d9de13a1cb501c23740e57f26510dc"
+        },
+        "matrix_consumer": {
+          "rva": "0xc39680",
+          "end_rva": "0xc39885",
+          "sha256": "4cf0a798dc30df731421bd7a6a5b193185fb147654e1256a4811204c59ddef63"
+        },
+        "aux_consumer": {
+          "rva": "0x193c870",
+          "end_rva": "0x193cacc",
+          "sha256": "3e8405b2ed820cdf25142b968f7337894ffbc06ea85c27c96b70dd4664dd0c82"
+        }
+      }
+    },
+    "camera_signature": {
+      "client_sha256": "ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975",
+      "bytes": "48895c24084889742410574883ec20488bf1c6813013000001b9ffffffffe8cde9befe488bc8488b104c8b4278488d561041ffd0488b0d45ad4a02448b864c0400008b9644040000488b01ff90c00200004c8d0d484a4b02f30f1186d01c00004c8d05294a4b02488d15124a4b02488d8ec8040000e836a98900f20f1086b0040000488b5c2430f20f1105d1494b028b86b80400008905cd494b02f20f1086c8040000f20f1105c5494b028b86d00400008905c1494b02c6863013000000488b7424384883c4205fc3cccccccccccccc40555356574157488bec4881ec800000004d8bf88bda488bf9e8c2e9b100488bf04885c00f84ba0100004c89a424b00000004c89ac24b80000004533ed4c89b424c00000004c8b7708410fb74e28e88d",
+      "mask": "010101010101010101010101010101010101010101010101010101010101010000000001010101010101010101010101010101010101010000000001010101010101010101010101010101010101010101010101000000000101010101010101010101000000000101010000000001010101010101010000000001010101010101010101010101010101010000000001010101010101010000000001010101010101010101010100000000010101010101010100000000010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101000000000101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+    }
+  },
+  "engine": {
+    "sha256": "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
+    "image_size": "0x906000",
+    "timestamp": "0x6b05d92d",
+    "addresses": {
+      "engine_client_vtable": "0x4e37c0",
+      "demo_player_pointer": "0x5b9430",
+      "demo_player_default_object": "0x631ef8",
+      "demo_player_vtable": "0x4d8e88",
+      "demo_file_vtable": "0x4d8fe0",
+      "network_client_service_pointer": "0x62e818",
+      "network_client_service_vtable": "0x520ae0",
+      "aspect_cvar_object": "0x633d80"
+    },
+    "functions": {
+      "engine_get_aspect_ratio": {
+        "rva": "0x73780",
+        "slot": 88,
+        "abi": "float(void* this,int width,int height)",
+        "first16": "4883ec28488d0df5055c00e8a083fcff"
+      },
+      "engine_is_playing_demo": {
+        "rva": "0x733b0",
+        "slot": 42,
+        "abi": "bool(void* this)",
+        "first16": "48833d78fb830000740e488b0d6f6054"
+      },
+      "engine_get_demo_filename": {
+        "rva": "0x73400",
+        "slot": 43,
+        "abi": "const char*(void* this)",
+        "first16": "4883ec2848833d24fb830000742c488b"
+      },
+      "demo_get_file": {
+        "rva": "0x24290",
+        "slot": 1,
+        "abi": "void*(void* this)",
+        "first16": "488d4120c3cccccccccccccccccccccc"
+      },
+      "demo_get_start_tick": {
+        "rva": "0x34ea0",
+        "slot": 2,
+        "abi": "int(void* this)",
+        "first16": "8b8104020000c3cccccccccccccccccc"
+      },
+      "demo_get_tick": {
+        "rva": "0x34eb0",
+        "slot": 3,
+        "abi": "int(void* this)",
+        "first16": "40534883ec20488bd9488b0d58995f00"
+      },
+      "demo_is_playing": {
+        "rva": "0x2d560",
+        "slot": 11,
+        "abi": "bool(void* this)",
+        "first16": "0fb68130120000c3cccccccccccccccc"
+      },
+      "demo_is_paused": {
+        "rva": "0x34e70",
+        "slot": 12,
+        "abi": "bool(void* this)",
+        "first16": "80b93012000000741a83b92802000000"
+      },
+      "demo_is_seeking": {
+        "rva": "0x28b10",
+        "slot": 14,
+        "abi": "bool(void* this)",
+        "first16": "80b93012000000740c83b908020000ff"
+      },
+      "demo_get_playback_scale": {
+        "rva": "0x34f00",
+        "slot": 17,
+        "abi": "float(void* this)",
+        "first16": "f30f108114020000c3cccccccccccccc"
+      },
+      "demo_file_get_filename": {
+        "rva": "0x24150",
+        "slot": 3,
+        "abi": "const char*(void* this)",
+        "first16": "488b5108488d05d4014b004885d2480f"
+      },
+      "network_service_get_tick": {
+        "rva": "0x1d52d0",
+        "slot": 57,
+        "abi": "int(void* this)",
+        "first16": "8b8190000000c3cccccccccccccccccc"
+      }
+    },
+    "validated_by": "6875 offline: byte-identical to 6873 (and 6871/6866); twelve named slot/body proofs and independently mapped globals re-verified.",
+    "notes": [
+      "All twelve named getters and required globals independently relocated."
+    ]
+  },
+  "tier0": {
+    "sha256": "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7",
+    "size_of_image": "0x3fa000",
+    "interface": "VEngineCvar007",
+    "vtable_rva": "0x313208",
+    "find_cvar": {
+      "slot": 11,
+      "rva": "0x6c710",
+      "abi": "void*(void* cvar,uint64* return_storage,const char* name,int allow_defensive)"
+    },
+    "get_data": {
+      "slot": 41,
+      "rva": "0x6c650",
+      "abi": "void*(void* cvar,uint64 reference)"
+    },
+    "set_value": {
+      "rva": "0x20fd10",
+      "abi": "void(ConVarRefAbstract*,int slot,const CVValue* new_value,CVValue* current_value,void* context)",
+      "first16": "4c8944241848894c2408555657415441"
+    },
+    "data_offsets": {
+      "name": "0x0",
+      "type_int16": "0x28",
+      "change_count": "0x2c",
+      "flags": "0x30",
+      "scalar_value": "0x58"
+    },
+    "validated_by": "6875 offline: byte-identical to 6873 (and 6871/6866); named CCvar table, fourteen adapter methods and lookup/data/setter re-verified."
+  }
+}

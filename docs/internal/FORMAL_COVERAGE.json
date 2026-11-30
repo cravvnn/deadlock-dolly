@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "f0781f4a2a738d42d9da8615fc0c54a3ed28efc5c8a9d16a5bba3aa8e3bab1f0",
+      "sha256": "c76f9d35329c94d4f95e58c86a522b997474059917a578db2cd4277599e73366",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -195,7 +195,7 @@
     },
     {
       "path": "dolly/_runtime_generated.py",
-      "sha256": "aea0aa6e5a59760ed74add68842670f95a169cec217e506c3a3cd8fc0969018f",
+      "sha256": "1e2c7689d41b4cd07da218204f598b615e84557320917656795ae7ce8eb6af27",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -2383,7 +2383,7 @@
     },
     {
       "path": "dolly/follow_target.py",
-      "sha256": "4c286fbf1aaf1d6b610191560f1dfe6c53df393c4459c1f85d1441f9207acd30",
+      "sha256": "2257e1cc787cb494af060bece42e4d22b5e30b210ea41fc1ea3d2add919c814f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -8623,7 +8623,7 @@
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
-      "sha256": "e6f733089d288dc1f476bb6c1103f0ae93ded1bdd3e86ba937ba56f363c8b4c8",
+      "sha256": "4cff52e6731cbd95c984b7bc40aa120ae980d8724c2ff37f065518a83ee9c1a6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9181,7 +9181,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "88ebdb77d7cc15e166c2f1bbd9eef5a23977a8d55f99db80c4ec6b5f64339d1e",
+      "sha256": "edc66040bd0e761cdc860296583f26f80017663c64f2273415917ff2b77452e0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9235,7 +9235,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "20d164a0aded9365f4abb29bb0b9c28864473dc11f7d7e5e1474535b9de02a7e",
+      "sha256": "6fa4678c47822f4291e1061e1b44ac5196e72ae4d10b914d8126b6549659e1d6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9539,7 +9539,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "4b3775ec1cd4c1346d2f170d489c4937d77bf5d4522addb9f1ce59705ee1a940",
+      "sha256": "e06f292e7096c95e51f3d87b94eb1391a61f27c7cf0cf265fd71e3d5f174cbf2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11173,7 +11173,7 @@
     },
     {
       "path": "native/src/native_gameplay_effects_win.hpp",
-      "sha256": "358e793e2555fb30bc279a84c536d795ec186458e1b3b1e6ac7fca2682dc0d36",
+      "sha256": "c825c10699f4c6c78fc3e2fcddf1e8331f69eb98f887538e6366acbf313c7909",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14750,6 +14750,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.7.74-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.7.8-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -18184,6 +18189,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/profiles/deadlock-2026-11-30-6891-complete.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20060,6 +20070,11 @@
     },
     {
       "path": "third_party/cvar_unlocker/unlocker-build-6890.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/unlocker-build-6891.patch",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
