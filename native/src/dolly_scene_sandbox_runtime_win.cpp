@@ -1048,9 +1048,10 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     for (const auto& row : kClientNormalizers) {
         if (client_size != row.image_size)
             continue;
-        if (hash_matches(client, row.hash) && plausible_code(gClientBase + row.rva))
+        if (hash_matches(client, row.hash) && plausible_code(gClientBase + row.rva)) {
             gNormalize = reinterpret_cast<NormalizeFn>(gClientBase + row.rva);
-        break;
+            break;
+        }
     }
     return true;
 }

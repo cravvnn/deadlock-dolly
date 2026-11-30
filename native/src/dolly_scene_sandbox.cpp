@@ -1135,14 +1135,17 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
         }
         if (current.state != LiveState::Spawned)
             continue;  // pending or failed: leave it to the loader/creator
+        bool updated_light = false;
         if (item->is_light) {
             if (!same_transform(current, *item) || !same_light(current, *item) ||
-                ((current.flags ^ item->flags) & (kRowShadows | kRowVisible)) != 0)
+                ((current.flags ^ item->flags) & (kRowShadows | kRowVisible)) != 0) {
                 add_light(plan, current.uid);
+                updated_light = true;
+            }
         } else if (!same_transform(current, *item)) {
             add_transform(plan, current.uid);
         }
-        if (current.flags != item->flags)
+        if (current.flags != item->flags && !updated_light)
             add_flags(plan, current.uid);
     }
     for (std::uint32_t index = 0; index < desired.count; ++index) {

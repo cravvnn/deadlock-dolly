@@ -1069,12 +1069,20 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     sandbox.hover_axis = hover_axis;
+    // Rotate / Scale start their gesture on the selected marker itself:
+    // its 13 px core is a gizmo handle too, so a bone dot never steals hover or click.
+    bool marker_handle = false;
+    if (!move_tool && sandbox.selected < scene_count && markers[sandbox.selected].on_screen) {
+        const float mdx = io.MousePos.x - markers[sandbox.selected].screen.x;
+        const float mdy = io.MousePos.y - markers[sandbox.selected].screen.y;
+        marker_handle = mdx * mdx + mdy * mdy <= (13 * scale) * (13 * scale);
+    }
     // Bone dot under the pointer: gizmo handles keep their hover, and a live
     // gesture or drop never highlights a bone.
     const float bone_radius = 9 * scale;
     int hover_bone = -1;
     if (rig_live && in_scene && !sandbox.drag_active && !sandbox.gizmo.active && hover_axis < 0 &&
-        !hover_center)
+        !hover_center && !marker_handle)
         hover_bone = rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
                                    io.MousePos.y, bone_radius);
     sandbox.rig_hover_bone = hover_bone;
@@ -1151,14 +1159,6 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
             centre_hit = axis_hit < 0 && origin_distance_sq <= (13 * scale) * (13 * scale);
-        }
-        // Rotate / Scale start their gesture on the selected marker itself:
-        // its 13 px core is a gizmo handle too, so a bone dot never steals it.
-        bool marker_handle = false;
-        if (!move_tool && sandbox.selected < scene_count && markers[sandbox.selected].on_screen) {
-            const float mdx = io.MousePos.x - markers[sandbox.selected].screen.x;
-            const float mdy = io.MousePos.y - markers[sandbox.selected].screen.y;
-            marker_handle = mdx * mdx + mdy * mdy <= (13 * scale) * (13 * scale);
         }
         const int bone_hit =
             rig_live ? rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,

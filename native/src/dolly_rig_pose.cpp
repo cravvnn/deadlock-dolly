@@ -737,7 +737,8 @@ const PresetBone* preset_bones(const PresetEntry& entry) noexcept {
 const PresetEntry* find_idle_preset(std::string_view model) noexcept {
     // Normalize: forward slashes, lowercase, drop a compiled "_c" suffix.
     char path[256];
-    if (model.size() >= 2 && model.substr(model.size() - 2) == "_c")
+    if (model.size() >= 2 && model[model.size() - 2] == '_' &&
+        lower(model[model.size() - 1]) == 'c')
         model.remove_suffix(2);
     if (model.empty() || model.size() >= sizeof(path))
         return nullptr;
