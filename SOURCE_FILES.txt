@@ -397,6 +397,7 @@ native/include/dolly_runtime_generated.hpp
 native/include/dolly_sandbox_catalog.hpp
 native/include/dolly_scene_sandbox.hpp
 native/include/dolly_scene_sandbox_runtime.hpp
+native/include/dolly_scrub_math.hpp
 native/include/dolly_sound_capture.hpp
 native/include/dolly_sound_compat.hpp
 native/include/dolly_video.hpp
@@ -593,6 +594,7 @@ native/tests/replay_events_tests.cpp
 native/tests/reviewed_contract_tests.cpp
 native/tests/sandbox_catalog_tests.cpp
 native/tests/scene_sandbox_tests.cpp
+native/tests/scrub_math_tests.cpp
 native/tests/sound_compat_tests.cpp
 native/tests/video_late_fault_smoke.cpp
 native/tests/video_math_tests.cpp

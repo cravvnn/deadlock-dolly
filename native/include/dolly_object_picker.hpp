@@ -76,9 +76,11 @@ bool object_move_along_axis(const VisualizationView& view, const std::array<doub
                             const std::array<double, 3>& axis, double screen_dx,
                             double screen_dy, std::array<double, 3>& delta) noexcept;
 
-// Shift-drag fine precision for every sandbox gizmo gesture (axis move, free
-// move, rotate and scale): the same mouse travel moves 0.2x as far.
+// Ctrl-drag fine precision for every sandbox gizmo gesture (axis move, free
+// move, rotate and scale) and the wheel: the same travel moves 0.2x as far.
+// Shift is the fast counterpart (2.5x). See dolly_scrub_math.hpp.
 inline constexpr double kGizmoFineScale = 0.2;
+inline constexpr double kGizmoFastScale = 2.5;
 
 // Rotate yaw (degrees) from a horizontal drag; positive drag turns right.
 double object_rotate_from_drag(double base_yaw, double screen_dx) noexcept;
@@ -106,6 +108,9 @@ inline constexpr double kPlaceDistanceMax = 4000.0;
 // * 0.10, 16, 200), times kGizmoFineScale with ``fine``; with ``snap`` the step
 // rounds to the 16 u grid (never below one cell). Non-finite input returns 0.
 double object_wheel_step(double distance, bool fine, bool snap) noexcept;
+// The same step times an explicit modifier ``rate`` (kGizmoFineScale,
+// kGizmoFastScale or 1); non-finite or non-positive rates count as 1.
+double object_wheel_step_scaled(double distance, double rate, bool snap) noexcept;
 
 // Push (``wheel`` > 0) or pull (``wheel`` < 0) ``point`` along the ray from
 // ``camera`` through it by ``wheel`` notches. The result stays at least
@@ -114,11 +119,17 @@ double object_wheel_step(double distance, bool fine, bool snap) noexcept;
 // unchanged) for non-finite input, a zero wheel, or a point on the camera.
 bool object_push_pull(const std::array<double, 3>& camera, std::array<double, 3>& point,
                       double wheel, bool fine, bool snap, double position_limit) noexcept;
+bool object_push_pull_scaled(const std::array<double, 3>& camera, std::array<double, 3>& point,
+                             double wheel, double rate, bool snap,
+                             double position_limit) noexcept;
 
 // Tile-drag Distance depth after ``wheel`` notches: the same per-notch step as
 // object_push_pull, clamped to [kPlaceDistanceMin, kPlaceDistanceMax]. A
 // non-finite ``distance`` restarts from kPlaceDistanceDefault.
 double object_place_distance_step(double distance, double wheel, bool fine) noexcept;
+// With an explicit modifier ``rate``; ``snap`` rounds the step to the 16 u grid.
+double object_place_distance_step_scaled(double distance, double wheel, double rate,
+                                         bool snap) noexcept;
 
 // --- Client-side drop physics ---------------------------------------------
 // Dolly's own simple vertical drop, independent of the engine: a paused replay

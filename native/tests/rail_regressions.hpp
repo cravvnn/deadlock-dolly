@@ -7,6 +7,10 @@
 #include <string>
 // Real rail controls and WARP screenshots; synthetic data, no game access.
 #include "../src/dolly_overlay_assets.hpp"
+#pragma push_macro("small") // rpcndr.h defines small as char
+#undef small
+#include "../src/dolly_rail_fields.hpp"
+#pragma pop_macro("small")
 #include "../src/dolly_rail_icons.h"
 #include "dolly_sandbox_catalog.hpp"
 #include "../vendor/imgui/backends/imgui_impl_dx11.h"
@@ -1237,6 +1241,26 @@ static void rail_left_captures(const char* output) {
     frame();
     settle(40);
     capture("left_scene");
+    // 3b. A slider value: the hover pill, then the inline entry typing over it.
+    {
+        dolly::rail_fields::ReadoutRects intensity{};
+        require(dolly::rail_fields::FindReadout("Intensity###sandbox-intensity", &intensity),
+                "Left rail capture: Intensity readout missing");
+        const ImVec2 at = intensity.value.GetCenter();
+        io.AddMousePosEvent(at.x, at.y);
+        settle(4);
+        capture("left_scene_value_hover");
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        settle(3);
+        capture("left_scene_value_typing");
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+    }
     // 4. The compact HSV colour popover over the Colour row.
     ctx->NavNextActivateId = drawer()->GetID("##sandbox-color-swatch");
     frame();
@@ -1285,7 +1309,8 @@ static void rail_left_captures(const char* output) {
     ImGui::SetCurrentContext(previous);
     snapshot = saved_snapshot;
     dolly::scene_sandbox_stub = *saved_stub;
-    std::printf("Left rail captures: closed pill, Library, Scene + gizmo, HSV popover, "
+    std::printf("Left rail captures: closed pill, Library, Scene + gizmo, value hover / typing, "
+                "HSV popover, "
                 "Weather and the mid-drag fade written to %s\n", output);
 }
 
@@ -1388,6 +1413,102 @@ static void rail_regressions(const char* output, bool motion = false) {
                 require(std::abs(find(cards[tab])->Size.x - expected) < 1,
                         "Rail drawer no longer uses Kara's one/two-column width");
             }
+        }
+        if (size.x == 1920) {
+            // Slider readouts: left-click types over the value, Esc cancels without closing the
+            // drawer, Ctrl+drag on the track scrubs finely and never opens typing, right-click resets.
+            namespace rf = dolly::rail_fields;
+            const auto sent = [&](dolly::EditorAction action, double* value) {
+                bool seen = false;
+                for (const auto& event : observed_actions)
+                    if (event.action == action) {
+                        seen = true;
+                        *value = event.value;
+                    }
+                return seen;
+            };
+            const auto typing = [&] {
+                return ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId &&
+                       ctx->InputTextState.ID == ctx->ActiveId;
+            };
+            const auto click = [&](ImVec2 at, int button) {
+                io.AddMousePosEvent(at.x, at.y);
+                frame();
+                io.AddMouseButtonEvent(button, true);
+                frame();
+                io.AddMouseButtonEvent(button, false);
+                frame();
+            };
+            snapshot.speed = 400;
+            activate_tab(0);
+            rf::ReadoutRects speed{};
+            require(rf::FindReadout("Movement speed", &speed), "Movement speed has no readout");
+            require(speed.value.Max.y <= size.y && speed.value.GetWidth() > 0,
+                    "Movement speed readout is off screen");
+            require(speed.value.Max.x <= speed.track.Max.x + 1 &&
+                        speed.value.Max.y <= speed.track.Min.y,
+                    "Movement speed readout left its label row");
+            observed_actions.clear();
+            click(speed.value.GetCenter(), 0);
+            require(typing(), "Left-clicking a slider value did not open typing");
+            frame();
+            require(io.WantTextInput, "Typing over a slider value does not own text input");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            frame();
+            require(!typing(), "Esc did not cancel slider typing");
+            require(panel.rail_drawers_open(), "Esc in slider typing closed the drawer");
+            double value = 0;
+            require(!sent(dolly::EditorAction::SetSpeed, &value) || value == 400,
+                    "Esc in slider typing changed the value");
+            observed_actions.clear();
+            click(speed.value.GetCenter(), 0);
+            require(typing(), "A second click on the value did not reopen typing");
+            io.AddInputCharactersUTF8("1234");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            frame();
+            require(!typing() && sent(dolly::EditorAction::SetSpeed, &value) && value == 1234,
+                    "A typed slider value was not applied on Enter");
+            snapshot.speed = 1234;
+            settle();
+            // Ctrl+press at the far left of the track: absolute positioning would jump to ~1.
+            observed_actions.clear();
+            const float cy = speed.track.GetCenter().y;
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            io.AddMousePosEvent(speed.track.Min.x + 20, cy);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            require(ctx->ActiveId != 0 && !typing(), "Ctrl+press on a slider opened typing");
+            io.AddMousePosEvent(speed.track.Min.x + 60, cy);
+            frame();
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            frame();
+            require(sent(dolly::EditorAction::SetSpeed, &value) && value > 1234 && value < 1500,
+                    "Ctrl+drag did not scrub finely from the current value");
+            snapshot.speed = value;
+            settle();
+            // Right-click on the readout resets to the slider's default.
+            snapshot.citadel_dof_sensor = 2;
+            activate_tab(3);
+            rf::ReadoutRects sensor{};
+            require(rf::FindReadout("Sensor size", &sensor), "Sensor size has no readout");
+            observed_actions.clear();
+            click(sensor.value.GetCenter(), 1);
+            require(!typing() && sent(dolly::EditorAction::SetCitadelDofSensorSize, &value) &&
+                        value == 1,
+                    "Right-clicking a slider value did not reset it");
+            rf::ReadoutRects focus{};
+            require(rf::FindReadout("Focus distance###focus", &focus) && focus.value.GetWidth() > 0,
+                    "Focus distance lost its clickable value readout");
+            observed_actions.clear();
         }
         {
             activate_tab(3);

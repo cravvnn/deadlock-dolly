@@ -6,8 +6,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <vector>
 #include <string>
+#include <unordered_map>
+#include <vector>
 namespace dolly::rail_fields {
 namespace kit = rail_kit;
 namespace theme = rail_theme;
@@ -54,51 +55,42 @@ struct AlphaScope { // the kit's own disabled look: 50 %
     }
 };
 
-// ---- value mapping of the sliders -------------------------------------------------------------------------------
-float ToT(float v, float vmin, float vmax, Map m) {
-    float t = 0.0f;
-    switch (m) {
-    case Map::Log:
-        t = (vmin > 0.0f && vmax > vmin)
-                ? std::log(std::max(v, vmin) / vmin) / std::log(vmax / vmin)
-                : 0.0f;
-        break;
-    case Map::Log1p:
-        t = vmax > 0.0f ? std::log1p(std::max(v, 0.0f)) / std::log1p(vmax) : 0.0f;
-        break;
-    default:
-        t = vmax > vmin ? (v - vmin) / (vmax - vmin) : 0.0f;
-        break;
-    }
-    return std::clamp(t, 0.0f, 1.0f);
-}
-
-float FromT(float t, float vmin, float vmax, Map m) {
-    t = std::clamp(t, 0.0f, 1.0f);
-    switch (m) {
-    case Map::Log:
-        return vmin * std::pow(vmax / vmin, t);
-    case Map::Log1p:
-        return std::expm1(t * std::log1p(vmax));
-    default:
-        return vmin + (vmax - vmin) * t;
-    }
-}
-
+// ---- value mapping and modifiers (scrub::ToT / FromT via the Map type) -------------------------------------------
 // ImGui sliders round a dragged value to the precision its format shows ("%.0f" -> whole numbers).
-float RoundToFormat(float v, const char* fmt) {
-    const char* dot = fmt ? strstr(fmt, "%.") : nullptr;
-    if (!dot)
-        return v;
-    const int digits = std::clamp(dot[2] - '0', 0, 6);
-    const double k = std::pow(10.0, digits);
-    return (float)(std::round(v * k) / k);
+double RoundToFormat(double v, const char* fmt) {
+    return scrub::Snap(v, scrub::FormatQuantum(fmt));
 }
 
-// The inline number entry of a Ctrl+clicked slider / drag field: ImGui's own TempInput (the real overlay's sliders
-// do the same), drawn in the Field look over `bb`.
+// The scrub keys held by the active widget `id`. An Alt held for snapping is claimed until its release, so letting
+// go of it never toggles ImGui's keyboard menu layer.
+scrub::Mods HeldMods(ImGuiID id) {
+    const ImGuiIO& io = ImGui::GetIO();
+    if (io.KeyAlt)
+        ImGui::SetKeyOwner(ImGuiMod_Alt, id, ImGuiInputFlags_LockUntilRelease);
+    return scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+}
+
+// Value text of a readout; never "-0.00".
+void FormatValue(char (&out)[32], const char* fmt, float v) {
+    snprintf(out, sizeof(out), fmt, v);
+    if (!strncmp(out, "-0", 2) && std::atof(out) == 0.0)
+        memmove(out, out + 1, strlen(out));
+}
+
+// Readout and track rects drawn this frame, keyed by the row label (rendered-UI regressions).
+std::unordered_map<ImGuiID, ReadoutRects>& Readouts() {
+    static std::unordered_map<ImGuiID, ReadoutRects> map;
+    return map;
+}
+
+// The inline number entry of a slider readout / drag field: ImGui's own TempInput (the real overlay's sliders do
+// the same), drawn in the Field look over `bb`. `open` starts it this frame without a click inside `bb` (a click
+// on the readout, the release of a click on a drag field): InputText takes the active id from a nav activation
+// that prefers text input, so the text is focused and selected at once. Enter or a click elsewhere applies, Esc
+// cancels; while it is open ImGui reports WantTextInput, so Escape never reaches the drawer or sandbox cancel.
 void TypeIn(const ImRect& bb, ImGuiID id, const char* label, ImGuiDataType type, void* v,
-            const char* fmt, const void* vmin, const void* vmax, float padX) {
+            const char* fmt, const void* vmin, const void* vmax, float padX, bool open) {
+    ImGuiContext& g = *GImGui;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(bb.Min, bb.Max, C(theme::bg_field), 4.0f * S());
     dl->AddRect(bb.Min, bb.Max, C(theme::accent_default), 4.0f * S(), 0, 1.0f * S());
@@ -117,38 +109,95 @@ void TypeIn(const ImRect& bb, ImGuiID id, const char* label, ImGuiDataType type,
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_Text, theme::text_primary);
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, theme::accent_default);
+    const ImGuiID navId = g.NavActivateId;
+    const ImGuiActivateFlags navFlags = g.NavActivateFlags;
+    if (open) {
+        g.NavActivateId = id;
+        g.NavActivateFlags = ImGuiActivateFlags_PreferInput;
+    }
     ImGui::TempInputScalar(bb, id, label, type, v, fmt, vmin, vmax);
+    if (open) {
+        g.NavActivateId = navId;
+        g.NavActivateFlags = navFlags;
+    }
     ImGui::PopStyleColor(5);
     ImGui::PopStyleVar(2);
     ImGui::PopFont();
     ImGui::SetWindowFontScale(previous_scale);
 }
 
-// Hover / press handling shared by the slider and the drag field. Returns true on a Ctrl+click (or a double-click
-// when `doubleClickTypes`): the caller opens the number entry this same frame.
-bool Press(const ImRect& r, ImGuiID id, bool disabled, bool doubleClickTypes, bool* rightClicked) {
+// Hover / press handling shared by the slider and the drag fields. Ctrl is a scrub modifier (fine), so a Ctrl+click
+// starts a drag like any other press and never opens the number entry.
+struct PressResult {
+    bool type = false;  // open the number entry now (keyboard activation, or a double-click on a field)
+    bool right = false; // right-click: reset
+};
+PressResult Press(const ImRect& r, ImGuiID id, bool disabled, bool doubleClickTypes) {
     ImGuiContext& g = *GImGui;
+    PressResult p;
     const bool hovered =
         ImGui::ItemHoverable(r, id, g.LastItemData.ItemFlags); // also claims hover when disabled
-    *rightClicked = false;
     if (disabled || (g.CurrentItemFlags & ImGuiItemFlags_Disabled))
-        return false;
-    if (g.NavActivateId == id)
-        return true;
+        return p;
+    if (g.NavActivateId == id) {
+        p.type = true;
+        return p;
+    }
     if (!hovered)
-        return false;
+        return p;
     if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        *rightClicked = true;
-        return false;
+        p.right = true;
+        return p;
     }
     if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-        return false;
-    if (g.IO.KeyCtrl || (doubleClickTypes && g.IO.MouseClickedCount[ImGuiMouseButton_Left] == 2))
-        return true;
+        return p;
+    if (doubleClickTypes && g.IO.MouseClickedCount[ImGuiMouseButton_Left] == 2) {
+        p.type = true;
+        return p;
+    }
     ImGui::SetActiveID(id, ImGui::GetCurrentWindow());
     ImGui::SetFocusID(id, ImGui::GetCurrentWindow());
     ImGui::FocusWindow(ImGui::GetCurrentWindow());
-    return false;
+    return p;
+}
+
+// A slider's number readout is a click target of its own: left-click opens the number entry, right-click resets.
+struct ReadoutHit {
+    bool left = false;
+    bool right = false;
+    bool hovered = false;
+};
+ReadoutHit ReadoutItem(const ImRect& r, ImGuiID id, bool disabled) {
+    ImGuiContext& g = *GImGui;
+    ReadoutHit h;
+    if (!ImGui::ItemAdd(r, id))
+        return h;
+    if (disabled || (g.CurrentItemFlags & ImGuiItemFlags_Disabled))
+        return h;
+    h.hovered = ImGui::ItemHoverable(r, id, g.LastItemData.ItemFlags) && g.ActiveId == 0;
+    if (!h.hovered)
+        return h;
+    ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+    h.left = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    h.right = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    return h;
+}
+
+// Readout text right-aligned in `r`. Hovered, a quiet pill in the track colour sits behind it and the text goes to
+// full white: a discoverable "click to type" cue that changes no row height or spacing.
+void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hovered) {
+    const float s = S();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const float x = r.Max.x - kit::TextWidth(text) * s;
+    if (hovered) {
+        // The pill may overhang the column by its padding; the drawer has margin to spare.
+        const ImVec2 a(x - 5.0f * s, r.Min.y - 1.0f * s), b(r.Max.x + 5.0f * s, r.Max.y + 1.0f * s);
+        dl->PushClipRect(a, b, false);
+        dl->AddRectFilled(a, b, C(theme::button_default), 4.0f * s);
+        dl->PopClipRect();
+    }
+    kit::PaintText(dl, kit::Role::Body, text, ImVec2(x, r.Min.y), 18.0f,
+                   C(hovered ? theme::text_primary : col));
 }
 
 // Slider look of kit::Slider (Figma: 4 px track radius 2, accent fill up to a 12 px white thumb on whole px).
@@ -165,40 +214,60 @@ void DrawSlider(const ImRect& r, float t) {
                         C(theme::text_primary), 32);
 }
 
-// One slider at `r` (12 tall); the number entry opens over `typeBox`.
+// One slider at `r` (12 tall); the number entry opens over `typeBox` when its `readout` is clicked.
+//   drag           the thumb follows the pointer
+//   Ctrl / Shift   0.1x / 2.5x relative to the press; Alt snaps to clean steps
+//   any modifier change mid-drag re-anchors at the current value and pointer: no jump
+//   right-click    resets (track or readout)
 Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* label, float* v,
-              float vmin, float vmax, const char* fmt, const SliderOpts& o) {
+              float vmin, float vmax, const char* fmt, const SliderOpts& o,
+              const ReadoutHit* readout = nullptr) {
     ImGuiContext& g = *GImGui;
     Edit e;
     if (!ImGui::ItemAdd(r, id))
         return e;
     bool typing = ImGui::TempInputIsActive(id);
-    bool right = false;
-    if (!typing && Press(r, id, o.disabled, false, &right))
-        typing = true;
-    if (right && o.hasReset) {
-        *v = o.reset;
-        e.changed = e.released = true;
+    bool open = false;
+    if (!typing) {
+        const PressResult p = Press(r, id, o.disabled, false);
+        if (p.type || (readout && readout->left)) {
+            typing = open = true;
+        } else if ((p.right || (readout && readout->right)) && o.hasReset) {
+            *v = o.reset;
+            e.changed = e.released = true;
+        }
     }
     if (typing) {
         const float before = *v;
         TypeIn(typeBox, id, label, ImGuiDataType_Float, v, o.typeFmt ? o.typeFmt : fmt,
-               o.unclamped_entry ? nullptr : &vmin, o.unclamped_entry ? nullptr : &vmax, 8.0f);
-        e.active = true;
+               o.unclamped_entry ? nullptr : &vmin, o.unclamped_entry ? nullptr : &vmax, 8.0f,
+               open);
+        e.active = e.typing = true;
         e.changed = *v != before;
         if (ImGui::IsItemDeactivated()) {
-            e.active = false;
+            e.active = e.typing = false;
             e.released = true;
         }
         return e;
     }
     if (g.ActiveId == id) {
+        const float s = S();
+        const float x = g.IO.MousePos.x - r.Min.x - 6.0f * s;
+        const float w = std::max(1.0f, r.GetWidth() - 12.0f * s);
+        const float current = scrub::ToT(*v, vmin, vmax, o.map);
+        const scrub::Mods mods = HeldMods(id);
+        ImGuiStorage* st = ImGui::GetStateStorage();
+        scrub::SliderScrub sc;
+        if (g.ActiveIdIsJustActivated) {
+            sc = scrub::SliderBegin(x, w, current, mods);
+        } else {
+            sc.anchorX = st->GetFloat(id ^ 0x5c01u, x);
+            sc.anchorT = st->GetFloat(id ^ 0x5c02u, current);
+            sc.mods = unsigned(st->GetInt(id ^ 0x5c03u, int(mods.bits())));
+        }
         if (g.IO.MouseDown[ImGuiMouseButton_Left] && !o.disabled) {
-            const float s = S();
-            const float t =
-                (g.IO.MousePos.x - r.Min.x - 6.0f * s) / std::max(1.0f, r.GetWidth() - 12.0f * s);
-            const float nv =
-                std::clamp(RoundToFormat(FromT(t, vmin, vmax, o.map), fmt), vmin, vmax);
+            const float t = scrub::SliderUpdate(sc, x, w, current, mods);
+            const float nv = scrub::SliderValue(t, vmin, vmax, o.map, mods, o.snapStep, fmt);
             if (nv != *v) {
                 *v = nv;
                 e.changed = true;
@@ -208,10 +277,61 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
             ImGui::ClearActiveID();
             e.released = true;
         }
+        st->SetFloat(id ^ 0x5c01u, sc.anchorX);
+        st->SetFloat(id ^ 0x5c02u, sc.anchorT);
+        st->SetInt(id ^ 0x5c03u, int(sc.mods));
     }
     AlphaScope dim(o.disabled);
-    DrawSlider(r, ToT(*v, vmin, vmax, o.map));
+    DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map));
     return e;
+}
+
+// Drag scrub shared by DragField and DragCell. Each screen px past half the drag threshold moves the value by
+// `speed` (Ctrl 0.1x, Shift 10x, Alt snaps; a modifier change re-anchors), then `apply` rounds / clamps it.
+// Returns true when the press was released as a click (under 3 px of travel): the caller opens the number entry.
+template <typename Apply>
+bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabled, Edit& e,
+           Apply apply) {
+    ImGuiContext& g = *GImGui;
+    if (g.ActiveId != id)
+        return false;
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const scrub::Mods mods = HeldMods(id);
+    scrub::FieldScrub sc;
+    double pressValue;
+    if (g.ActiveIdIsJustActivated) {
+        sc = scrub::FieldBegin(*value, mods);
+        pressValue = *value;
+    } else {
+        sc.start = st->GetFloat(id ^ 0x51a1u, float(*value));
+        sc.accum = st->GetFloat(id ^ 0x51a2u, 0.0f);
+        sc.mods = unsigned(st->GetInt(id ^ 0x51a3u, int(mods.bits())));
+        pressValue = st->GetFloat(id ^ 0x51a4u, float(*value));
+    }
+    bool click = false;
+    if (g.IO.MouseDown[ImGuiMouseButton_Left] && !disabled) {
+        if (ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left,
+                                            g.IO.MouseDragThreshold * 0.5f)) {
+            const double nv =
+                apply(scrub::FieldUpdate(sc, *value, g.IO.MouseDelta.x, speed, mods, snapStep));
+            if (nv != *value) {
+                *value = nv;
+                e.changed = true;
+            }
+        }
+        e.active = true;
+    } else {
+        ImGui::ClearActiveID();
+        click = !disabled && !e.changed &&
+                scrub::IsClick(g.IO.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left]) &&
+                float(*value) == float(pressValue);
+        e.released = !click && float(*value) != float(pressValue);
+    }
+    st->SetFloat(id ^ 0x51a1u, float(sc.start));
+    st->SetFloat(id ^ 0x51a2u, float(sc.accum));
+    st->SetInt(id ^ 0x51a3u, int(sc.mods));
+    st->SetFloat(id ^ 0x51a4u, float(pressValue));
+    return click;
 }
 
 } // namespace
@@ -243,6 +363,15 @@ Inert::~Inert() {
     ImGui::PopStyleVar();
 }
 
+bool FindReadout(const char* label, ReadoutRects* out) {
+    const auto found = Readouts().find(ImHashStr(label));
+    if (found == Readouts().end())
+        return false;
+    if (out)
+        *out = found->second;
+    return true;
+}
+
 // ---- widgets ----------------------------------------------------------------------------------------------------
 Edit Slider(const char* id, float* v, float vmin, float vmax, float w, const SliderOpts& o) {
     const ImRect r = kit::Place(w, 12.0f);
@@ -251,112 +380,127 @@ Edit Slider(const char* id, float* v, float vmin, float vmax, float w, const Sli
     return SliderAt(r, box, ImGui::GetID(id), id, v, vmin, vmax, "%.2f", o);
 }
 
+Edit SliderValue(const char* id, float* v, float vmin, float vmax, float w, const char* fmt,
+                 float valueW, const ImVec4& valueColor, const SliderOpts& o) {
+    ImGui::PushID(id);
+    const ImGuiID sid = ImGui::GetID("##slider");
+    const ImRect r = kit::Place(w, 12.0f);
+    const ImRect value = kit::Place(valueW, 18.0f);
+    const ReadoutHit hit = ReadoutItem(value, ImGui::GetID("##value"), o.disabled);
+    const float s = S();
+    const float cy = (r.Min.y + r.Max.y) * 0.5f;
+    const ImRect box(ImVec2(r.Min.x, cy - 11.0f * s), ImVec2(value.Max.x, cy + 11.0f * s));
+    Readouts()[ImHashStr(id)] = ReadoutRects{value, r};
+    const Edit e = SliderAt(r, box, sid, "##slider", v, vmin, vmax, fmt, o, &hit);
+    if (!e.typing) {
+        char text[32];
+        FormatValue(text, fmt, *v);
+        PaintReadout(value, text, o.disabled ? theme::text_dim : valueColor, hit.hovered);
+    }
+    ImGui::PopID();
+    return e;
+}
+
 Edit SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt,
                const SliderOpts& o) {
+    ImGui::PushID(label);
+    const ImGuiID id = ImGui::GetID("##slider");
+    const bool typing = ImGui::TempInputIsActive(id);
+    const float s = S();
+    ReadoutHit hit;
+    ImRect value;
     kit::BeginRow(18.0f, 8.0f);
     kit::Text(label, o.disabled ? theme::text_dim : theme::text_muted);
     if (fmt) {
-        char value[32];
-        snprintf(value, sizeof(value), fmt, *v);
-        const float vw = std::ceil(kit::TextWidth(value));
+        char text[32];
+        FormatValue(text, fmt, *v);
+        const float vw = std::ceil(kit::TextWidth(text));
         kit::Spring(vw);
-        kit::Text(value, theme::text_primary, kit::Role::Body, 18.0f, vw);
+        value = kit::Place(vw, 18.0f);
+        hit = ReadoutItem(value, ImGui::GetID("##value"), o.disabled);
+        if (!typing)
+            PaintReadout(value, text, o.disabled ? theme::text_dim : theme::text_primary,
+                         hit.hovered);
     }
     kit::EndRow();
     kit::VGap(10.0f);
-    ImGui::PushID(label);
     const ImRect r = kit::Place(0.0f, 12.0f);
-    const float s = S();
-    const ImRect box(ImVec2(r.Min.x, r.Min.y - 5.0f * s), ImVec2(r.Max.x, r.Max.y + 5.0f * s));
-    const Edit e = SliderAt(r, box, ImGui::GetID("##slider"), "##slider", v, vmin, vmax,
-                            fmt ? fmt : "%.0f", o);
+    // The entry opens over the value it edits: a right-aligned field on the label row.
+    ImRect box(ImVec2(r.Min.x, r.Min.y - 5.0f * s), ImVec2(r.Max.x, r.Max.y + 5.0f * s));
+    if (fmt) {
+        const float cy = (value.Min.y + value.Max.y) * 0.5f;
+        const float bw = std::max(96.0f * s, value.GetWidth() + 26.0f * s);
+        box = ImRect(ImVec2(value.Max.x - bw, cy - 12.0f * s), ImVec2(value.Max.x, cy + 12.0f * s));
+        Readouts()[ImHashStr(label)] = ReadoutRects{value, r};
+    }
+    const Edit e = SliderAt(r, box, id, "##slider", v, vmin, vmax, fmt ? fmt : "%.0f", o,
+                            fmt ? &hit : nullptr);
     ImGui::PopID();
     return e;
 }
 
 Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char* fmt, float labelW,
                 float indent, const SliderOpts& o) {
-    char value[32];
-    snprintf(value, sizeof(value), fmt, *v);
-    if (!strncmp(value, "-0", 2) && std::atof(value) == 0.0)
-        memmove(value, value + 1, strlen(value)); // no "-0.00"
     kit::BeginRow(18.0f, 10.0f);
     if (indent > 0.0f)
         kit::HGap(indent);
     kit::Text(label, o.disabled ? theme::text_dim : theme::text_muted, kit::Role::Body, 18.0f,
               labelW);
     ImGui::PushID(label);
+    const ImGuiID id = ImGui::GetID("##slider");
     const float sliderW = std::max(80.0f, kit::Avail() - 54.0f);
     const ImRect r = kit::Place(sliderW, 12.0f);
+    const ImRect value = kit::Place(44.0f, 18.0f);
+    const ReadoutHit hit = ReadoutItem(value, ImGui::GetID("##value"), o.disabled);
     const float s = S();
-    const ImRect box(ImVec2(r.Min.x, r.Min.y - 3.0f * s), ImVec2(r.Max.x, r.Max.y + 3.0f * s));
-    const Edit e = SliderAt(r, box, ImGui::GetID("##slider"), "##slider", v, vmin, vmax, fmt, o);
+    // The entry spans the track and the value: room for long numbers, centred on the row.
+    const float cy = (r.Min.y + r.Max.y) * 0.5f;
+    const ImRect box(ImVec2(r.Min.x, cy - 11.0f * s), ImVec2(value.Max.x, cy + 11.0f * s));
+    Readouts()[ImHashStr(label)] = ReadoutRects{value, r};
+    const Edit e = SliderAt(r, box, id, "##slider", v, vmin, vmax, fmt, o, &hit);
+    if (!e.typing) {
+        char text[32];
+        FormatValue(text, fmt, *v);
+        PaintReadout(value, text, o.disabled ? theme::text_dim : theme::text_primary, hit.hovered);
+    }
     ImGui::PopID();
-    kit::Text(value, o.disabled ? theme::text_dim : theme::text_primary, kit::Role::Body, 18.0f,
-              44.0f, kit::Align::Right);
     kit::EndRow();
     return e;
 }
 
-Edit DragField(const char* idStr, double* v, double speed, double reset, float w, bool disabled) {
-    ImGuiContext& g = *GImGui;
+Edit DragField(const char* idStr, double* v, double speed, double reset, float w, bool disabled,
+               double snapStep) {
     Edit e;
     const ImRect r = kit::Place(w, 30.0f);
     const ImGuiID id = ImGui::GetID(idStr);
     if (!ImGui::ItemAdd(r, id))
         return e;
     bool typing = ImGui::TempInputIsActive(id);
-    bool right = false;
-    if (!typing && Press(r, id, disabled, true, &right))
-        typing = true;
-    if (right) {
-        *v = reset;
-        e.changed = e.released = true;
+    bool open = false;
+    if (!typing) {
+        const PressResult p = Press(r, id, disabled, true);
+        if (p.type) {
+            typing = open = true;
+        } else if (p.right) {
+            *v = reset;
+            e.changed = e.released = true;
+        }
+    }
+    if (!typing && Scrub(id, v, speed, snapStep, disabled, e,
+                         [](double nv) { return std::round(nv * 100.0) / 100.0; })) {
+        typing = open = true;
     }
     if (typing) {
         const double before = *v;
-        TypeIn(r, id, idStr, ImGuiDataType_Double, v, "%.2f", nullptr, nullptr, 13.0f);
-        e.active = true;
+        TypeIn(r, id, idStr, ImGuiDataType_Double, v, "%.2f", nullptr, nullptr, 13.0f, open);
+        e.active = e.typing = true;
         e.changed = *v != before;
         if (ImGui::IsItemDeactivated()) {
-            e.active = false;
+            e.active = e.typing = false;
             e.released = true;
         }
         return e;
     }
-    // Drag: after the mouse moved past half the drag threshold, each screen px moves the value by `speed` (Alt
-    // 100x finer, Shift 10x faster), rounded to the shown precision (ImGui DragScalar).
-    auto* storage = ImGui::GetStateStorage();
-    double s_start = storage->GetFloat(id ^ 0x51a1u, float(*v));
-    double s_accum = storage->GetFloat(id ^ 0x51a2u, 0);
-    if (g.ActiveId == id) {
-        if (g.ActiveIdIsJustActivated) {
-            s_start = *v;
-            s_accum = 0.0;
-        }
-        if (g.IO.MouseDown[ImGuiMouseButton_Left] && !disabled) {
-            if (ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left,
-                                                g.IO.MouseDragThreshold * 0.5f)) {
-                double k = speed;
-                if (g.IO.KeyAlt)
-                    k *= 0.01;
-                if (g.IO.KeyShift)
-                    k *= 10.0;
-                s_accum += g.IO.MouseDelta.x * k;
-                const double nv = std::round((s_start + s_accum) * 100.0) / 100.0;
-                if (nv != *v) {
-                    *v = nv;
-                    e.changed = true;
-                }
-            }
-            e.active = true;
-        } else {
-            ImGui::ClearActiveID();
-            e.released = *v != s_start;
-        }
-    }
-    storage->SetFloat(id ^ 0x51a1u, float(s_start));
-    storage->SetFloat(id ^ 0x51a2u, float(s_accum));
     AlphaScope dim(disabled);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * S());
@@ -371,20 +515,29 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
 }
 
 Edit DragCell(const char* idStr, const ImRect& r, float* v, float speed, float vmin, float vmax,
-              const char* fmt, bool disabled) {
+              const char* fmt, bool disabled, float snapStep) {
     ImGuiContext& g = *GImGui;
     Edit e;
     const ImGuiID id = ImGui::GetID(idStr);
     if (!ImGui::ItemAdd(r, id))
         return e;
     bool typing = ImGui::TempInputIsActive(id);
-    bool right = false;
-    if (!typing && Press(r, id, disabled, true, &right))
-        typing = true;
+    bool open = false;
+    if (!typing && Press(r, id, disabled, true).type)
+        typing = open = true;
     e.hovered = !disabled && g.HoveredId == id;
+    if (!typing) {
+        double value = *v;
+        const bool click = Scrub(id, &value, speed, snapStep, disabled, e, [&](double nv) {
+            return double(std::clamp(float(RoundToFormat(nv, fmt)), vmin, vmax));
+        });
+        *v = float(value);
+        if (click)
+            typing = open = true;
+    }
     if (typing) {
         const float before = *v;
-        TypeIn(r, id, idStr, ImGuiDataType_Float, v, fmt, &vmin, &vmax, 4.0f);
+        TypeIn(r, id, idStr, ImGuiDataType_Float, v, fmt, &vmin, &vmax, 4.0f, open);
         e.active = e.typing = true;
         e.changed = *v != before;
         if (ImGui::IsItemDeactivated()) {
@@ -393,37 +546,6 @@ Edit DragCell(const char* idStr, const ImRect& r, float* v, float speed, float v
         }
         return e;
     }
-    auto* storage = ImGui::GetStateStorage();
-    float s_start = storage->GetFloat(id ^ 0x51a1u, *v),
-          s_accum = storage->GetFloat(id ^ 0x51a2u, 0);
-    if (g.ActiveId == id) {
-        if (g.ActiveIdIsJustActivated) {
-            s_start = *v;
-            s_accum = 0.0f;
-        }
-        if (g.IO.MouseDown[ImGuiMouseButton_Left] && !disabled) {
-            if (ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left,
-                                                g.IO.MouseDragThreshold * 0.5f)) {
-                float k = speed;
-                if (g.IO.KeyAlt)
-                    k *= 0.01f;
-                if (g.IO.KeyShift)
-                    k *= 10.0f;
-                s_accum += g.IO.MouseDelta.x * k;
-                const float nv = std::clamp(RoundToFormat(s_start + s_accum, fmt), vmin, vmax);
-                if (nv != *v) {
-                    *v = nv;
-                    e.changed = true;
-                }
-            }
-            e.active = true;
-        } else {
-            ImGui::ClearActiveID();
-            e.released = *v != s_start;
-        }
-    }
-    storage->SetFloat(id ^ 0x51a1u, s_start);
-    storage->SetFloat(id ^ 0x51a2u, s_accum);
     return e;
 }
 

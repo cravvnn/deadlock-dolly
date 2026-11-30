@@ -9,6 +9,7 @@
 #include "dolly_rail_design.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_scrub_math.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -614,23 +615,32 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         } else if (index >= scene_count) {
             cancel();
         } else if (ImGui::IsMouseDown(0)) {
-            // Shift fine precision is live: toggling it mid-drag restarts the
-            // gesture anchor at the current pose so there is never a jump.
-            const bool fine = io.KeyShift;
-            if (fine != gizmo.fine) {
-                gizmo.fine = fine;
+            // The scrub keys are live (Ctrl fine 0.2x, Shift fast 2.5x, Alt snap):
+            // any change mid-drag restarts the gesture anchor at the current pose
+            // so there is never a jump.
+            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
+            if (mods.snap)
+                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
+                                   ImGuiInputFlags_LockUntilRelease);
+            if (mods.bits() != gizmo.mods) {
+                gizmo.mods = mods.bits();
                 gizmo.base_mouse = io.MousePos;
                 for (int axis = 0; axis < 7; ++axis)
                     gizmo.base[axis] = gizmo.live[axis];
             }
+            // Alt snaps even while the persistent grid / angle toggles are off.
+            const bool snap_move = sandbox.snap_grid || mods.snap;
+            const bool snap_turn = sandbox.snap_angle || mods.snap;
             // Wheel push / pull (Move only): slide the held object along the
             // camera ray, then re-anchor the gesture at the new depth so the
             // cursor keeps tracking from here with no jump or drift.
             if (gizmo.mode == 0 && io.MouseWheel != 0.0f) {
                 const Vec3 camera{view.pose[0], view.pose[1], view.pose[2]};
                 Vec3 held{gizmo.live[0], gizmo.live[1], gizmo.live[2]};
-                if (object_push_pull(camera, held, double(io.MouseWheel), fine,
-                                     sandbox.snap_grid, double(ss::kPositionLimit))) {
+                if (object_push_pull_scaled(camera, held, double(io.MouseWheel),
+                                            scrub::GizmoRate(mods), snap_move,
+                                            double(ss::kPositionLimit))) {
                     for (int axis = 0; axis < 3; ++axis)
                         gizmo.live[axis] = held[axis];
                     gizmo.base_mouse = io.MousePos;
@@ -639,12 +649,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
                 consume_wheel();
             }
-            const double factor = fine ? kGizmoFineScale : 1.0;
+            const double factor = scrub::GizmoRate(mods);
             const double dx = (double(io.MousePos.x) - double(gizmo.base_mouse.x)) * factor;
             const double dy = (double(io.MousePos.y) - double(gizmo.base_mouse.y)) * factor;
             // Resolve Move from the gesture's own anchor pose. The published
             // position trails the drag, so using it here would re-derive the
-            // pixel -> world rate whenever Shift toggles and the object would
+            // pixel -> world rate whenever a modifier toggles and the object would
             // drift in perspective instead of moving 1:1.
             const Vec3 origin{gizmo.base[0], gizmo.base[1], gizmo.base[2]};
             double* live = gizmo.live;
@@ -656,17 +666,18 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     if (object_move_along_axis(view, origin, axis, dx, dy, delta)) {
                         for (int component = 0; component < 3; ++component)
                             live[component] = gizmo.base[component] + delta[component];
-                        if (sandbox.snap_grid)
-                            live[gizmo.axis] = std::round(live[gizmo.axis] / 16.0) * 16.0;
+                        if (snap_move)
+                            live[gizmo.axis] =
+                                scrub::Snap(live[gizmo.axis], scrub::kGizmoSnapMove);
                     }
                 } else {
                     Vec3 delta{};
                     if (object_move_in_view_plane(view, origin, dx, dy, delta)) {
                         for (int component = 0; component < 3; ++component)
                             live[component] = gizmo.base[component] + delta[component];
-                        if (sandbox.snap_grid) {
+                        if (snap_move) {
                             Vec3 snapped{live[0], live[1], live[2]};
-                            if (object_snap_point(snapped, 16.0))
+                            if (object_snap_point(snapped, scrub::kGizmoSnapMove))
                                 for (int component = 0; component < 3; ++component)
                                     live[component] = snapped[component];
                         }
@@ -674,11 +685,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             } else if (gizmo.mode == 1) {
                 live[4] = object_rotate_from_drag(gizmo.base[4], dx);
-                if (sandbox.snap_angle)
-                    live[4] = object_snap_angle(live[4], 15.0);
+                if (snap_turn)
+                    live[4] = object_snap_angle(live[4], scrub::kGizmoSnapAngle);
             } else {
                 live[6] = object_scale_from_drag(gizmo.base[6], dy, double(ss::kScaleMin),
                                                  double(ss::kScaleMax));
+                if (mods.snap)
+                    live[6] = scrub::GizmoSnapScale(live[6], double(ss::kScaleMin),
+                                                    double(ss::kScaleMax));
             }
             // Every frame of the gesture: push the live pose to the runtime.
             const float position[3] = {float(live[0]), float(live[1]), float(live[2])};
@@ -780,8 +794,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     sandbox.place_distance = start;
                     sandbox.drag_distance_override = true;
                 }
-                sandbox.place_distance = object_place_distance_step(
-                    sandbox.place_distance, double(io.MouseWheel), io.KeyShift);
+                const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+                sandbox.place_distance = object_place_distance_step_scaled(
+                    sandbox.place_distance, double(io.MouseWheel), scrub::GizmoRate(mods),
+                    mods.snap);
                 drop_ready = sandbox_place_at(sandbox, view, io.MousePos, drop_point);
             }
             if (io.MouseWheel != 0.0f)
@@ -1019,7 +1035,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             gizmo.active = true;
             gizmo.mode = 0;
             gizmo.axis = axis_hit;
-            gizmo.fine = io.KeyShift;
+            gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
             gizmo.uid = item.uid;
             gizmo.base_mouse = io.MousePos;
             if (same_override) {
@@ -1036,7 +1052,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
             for (int axis = 0; axis < 7; ++axis)
                 gizmo.live[axis] = gizmo.base[axis];
-            for (int axis = 0; axis < 3; ++axis)
+            for (int axis = 0; axis < 7; ++axis)
                 gizmo.start[axis] = gizmo.base[axis];
         } else if (hit >= 0) {
             sandbox_pointer_consumed_ = true;
@@ -1060,7 +1076,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.active = true;
                 gizmo.mode = sandbox.tool;
                 gizmo.axis = -1;
-                gizmo.fine = io.KeyShift;
+                gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
                 gizmo.uid = item.uid;
                 gizmo.base_mouse = io.MousePos;
                 if (same_override) {
@@ -1077,7 +1093,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
                 for (int axis = 0; axis < 7; ++axis)
                     gizmo.live[axis] = gizmo.base[axis];
-                for (int axis = 0; axis < 3; ++axis)
+                for (int axis = 0; axis < 7; ++axis)
                     gizmo.start[axis] = gizmo.base[axis];
             }
         }
@@ -1140,7 +1156,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Live numeric readout while a gizmo gesture is in flight.
     if (sandbox.gizmo.active) {
         const auto& gizmo = sandbox.gizmo;
-        char label[96];
+        char label[112];
+        // Which scrub keys shape this gesture.
+        const unsigned held = gizmo.mods;
+        const char* const pace = (held & 1u) ? " (Fine)" : (held & 2u) ? " (Fast)" : "";
+        char suffix[24];
+        std::snprintf(suffix, sizeof(suffix), "%s%s", pace, (held & 4u) ? " (Snap)" : "");
         // Move readouts measure from the gesture start and carry the live
         // camera depth, which is what the wheel pushes and pulls.
         const double depth_x = gizmo.live[0] - view.pose[0];
@@ -1151,21 +1172,21 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const char axis_name = gizmo.axis == 0 ? 'X' : gizmo.axis == 1 ? 'Y' : 'Z';
             std::snprintf(label, sizeof(label), "d%c %+.1f u \xC2\xB7 Dist %.0f u%s", axis_name,
                           gizmo.live[gizmo.axis] - gizmo.start[gizmo.axis], depth,
-                          gizmo.fine ? " (Fine)" : "");
+                          suffix);
         } else if (gizmo.mode == 0) {
             const double dx = gizmo.live[0] - gizmo.start[0];
             const double dy = gizmo.live[1] - gizmo.start[1];
             const double dz = gizmo.live[2] - gizmo.start[2];
             std::snprintf(label, sizeof(label), "Move %.1f u \xC2\xB7 Dist %.0f u%s",
                           std::sqrt(dx * dx + dy * dy + dz * dz), depth,
-                          gizmo.fine ? " (Fine)" : "");
+                          suffix);
         } else if (gizmo.mode == 1) {
             std::snprintf(label, sizeof(label), "Yaw %.1f\xC2\xB0%s",
-                          std::remainder(gizmo.live[4] - gizmo.base[4], 360.0),
-                          gizmo.fine ? " (Fine)" : "");
+                          std::remainder(gizmo.live[4] - gizmo.start[4], 360.0),
+                          suffix);
         } else {
             std::snprintf(label, sizeof(label), "Scale %.2fx%s", gizmo.live[6],
-                          gizmo.fine ? " (Fine)" : "");
+                          suffix);
         }
         readout_pill(dl, io.MousePos, label, io.DisplaySize, scale);
     }

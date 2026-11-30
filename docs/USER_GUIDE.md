@@ -241,8 +241,12 @@ After capturing a camera, **Enable DOF** turns on both native switches and
 initializes **Focus ranges** like the desktop **+ Range DOF** button. Existing
 range edits are preserved when switching off and back on. The four controls
 are grouped into Near and Far columns; **Ground tilt** remains below them.
-Drag and release to apply, hold Alt for fine adjustment or Shift to move faster,
-or Ctrl+click to type an exact value. Numeric bounds are unchanged.
+Drag and release to apply. Every rail slider, number field and Scene gizmo shares
+the same keys: hold Ctrl for fine adjustment, Shift to move faster, or Alt to snap
+to clean steps (Scene gizmos snap 16 u, 15 degrees and 0.25x scale). Changing a key
+mid-drag never makes the value jump. Click a slider's value, or click a number
+field without dragging, to type an exact value; Esc cancels and right-click
+resets. Numeric bounds are unchanged.
 Range edits add/replace a key at the desktop playhead, and the range track and
 its key list stay selected in desktop Look. Preview holds the current camera
 and replay tick. Stop / restore retains the existing restoration behavior.

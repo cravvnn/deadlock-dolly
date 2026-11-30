@@ -332,15 +332,14 @@ void OverlayPanel::draw_object_picker_controls(const EditorSnapshot& state) {
         k::BeginRow(18, 10);
         k::Label(g_place_mode ? "Floor Z" : "Distance", 58);
         auto& distance = g_place_mode ? g_ground_z : g_place_distance;
-        f::Slider("##place-distance", &distance, g_place_mode ? -2048.f : 50.f,
-                  g_place_mode ? 2048.f : 4000.f, 162);
-        char value[40];
-        std::snprintf(value, sizeof(value), "%.0f", distance);
-        k::Text(value, t::text_muted, k::Role::Body, 18, 72, k::Align::Right);
+        // Ahead distance is logarithmic (near placements need the precision); Floor Z is signed and linear.
+        f::SliderValue("##place-distance", &distance, g_place_mode ? -2048.f : 50.f,
+                       g_place_mode ? 2048.f : 4000.f, 162, "%.0f", 72, t::text_muted,
+                       g_place_mode ? f::Snaps(16) : f::Opts(f::Map::Log));
         k::EndRow();
         k::VGap(10);
         auto snap = [&](const char* label, bool& on, float& value, float low, float high,
-                        const char* fmt) {
+                        const char* fmt, f::Map map) {
             k::BeginRow(18, 10);
             k::Label(label == std::string("Grid") ? "Snap" : "", 58);
             k::Checkbox(label, &on);
@@ -349,17 +348,14 @@ void OverlayPanel::draw_object_picker_controls(const EditorSnapshot& state) {
                 k::VGap(8);
                 k::BeginRow(18, 10);
                 k::HGap(68);
-                f::Slider(label, &value, low, high, 162);
-                char text[40];
-                std::snprintf(text, sizeof(text), fmt, value);
-                k::Text(text, t::text_muted, k::Role::Body, 18, 72, k::Align::Right);
+                f::SliderValue(label, &value, low, high, 162, fmt, 72, t::text_muted, f::Opts(map));
                 k::EndRow();
             }
             k::VGap(10);
         };
-        snap("Grid", g_snap_enabled, g_snap_size, 1, 256, "%.0f units");
-        snap("Angle", g_snap_angle_enabled, g_snap_angle, 1, 90, "%.0f deg");
-        snap("Drop on place", g_drop_on_place, g_drop_height, 0, 1500, "%.0f up");
+        snap("Grid", g_snap_enabled, g_snap_size, 1, 256, "%.0f units", f::Map::Log);
+        snap("Angle", g_snap_angle_enabled, g_snap_angle, 1, 90, "%.0f deg", f::Map::Linear);
+        snap("Drop on place", g_drop_on_place, g_drop_height, 0, 1500, "%.0f up", f::Map::Log1p);
         k::BeginRow(30, 8);
         if (k::Button("Close", 152))
             d.send(EditorAction::ObjectPickerCancel);

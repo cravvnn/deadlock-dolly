@@ -215,11 +215,16 @@ double object_scale_from_drag(double base_scale, double screen_dy, double min_sc
 }
 
 double object_wheel_step(double distance, bool fine, bool snap) noexcept {
+    return object_wheel_step_scaled(distance, fine ? kGizmoFineScale : 1.0, snap);
+}
+
+double object_wheel_step_scaled(double distance, double rate, bool snap) noexcept {
     if (!std::isfinite(distance))
         return 0.0;
+    if (!std::isfinite(rate) || rate <= 0.0)
+        rate = 1.0;
     double step = std::clamp(std::abs(distance) * kWheelStepRate, kWheelStepMin, kWheelStepMax);
-    if (fine)
-        step *= kGizmoFineScale;
+    step *= rate;
     if (snap)
         step = std::max(kWheelSnapStep, std::round(step / kWheelSnapStep) * kWheelSnapStep);
     return step;
@@ -227,6 +232,13 @@ double object_wheel_step(double distance, bool fine, bool snap) noexcept {
 
 bool object_push_pull(const std::array<double, 3>& camera, std::array<double, 3>& point,
                       double wheel, bool fine, bool snap, double position_limit) noexcept {
+    return object_push_pull_scaled(camera, point, wheel, fine ? kGizmoFineScale : 1.0, snap,
+                                   position_limit);
+}
+
+bool object_push_pull_scaled(const std::array<double, 3>& camera, std::array<double, 3>& point,
+                             double wheel, double rate, bool snap,
+                             double position_limit) noexcept {
     if (!finite(camera) || !finite(point) || !std::isfinite(wheel) || wheel == 0.0 ||
         !std::isfinite(position_limit) || position_limit <= 0.0)
         return false;
@@ -235,7 +247,7 @@ bool object_push_pull(const std::array<double, 3>& camera, std::array<double, 3>
     if (!std::isfinite(distance) || distance <= 1e-6)
         return false;
     const Vec3 dir{offset[0] / distance, offset[1] / distance, offset[2] / distance};
-    double target = distance + wheel * object_wheel_step(distance, fine, snap);
+    double target = distance + wheel * object_wheel_step_scaled(distance, rate, snap);
     // Stay on the ray inside the editor box: the farthest t keeping every
     // component within +/- limit.
     double far_limit = std::numeric_limits<double>::infinity();
@@ -256,12 +268,17 @@ bool object_push_pull(const std::array<double, 3>& camera, std::array<double, 3>
 }
 
 double object_place_distance_step(double distance, double wheel, bool fine) noexcept {
+    return object_place_distance_step_scaled(distance, wheel, fine ? kGizmoFineScale : 1.0, false);
+}
+
+double object_place_distance_step_scaled(double distance, double wheel, double rate,
+                                         bool snap) noexcept {
     if (!std::isfinite(distance))
         distance = kPlaceDistanceDefault;
     distance = std::clamp(distance, kPlaceDistanceMin, kPlaceDistanceMax);
     if (!std::isfinite(wheel) || wheel == 0.0)
         return distance;
-    const double next = distance + wheel * object_wheel_step(distance, fine, false);
+    const double next = distance + wheel * object_wheel_step_scaled(distance, rate, snap);
     return std::clamp(next, kPlaceDistanceMin, kPlaceDistanceMax);
 }
 

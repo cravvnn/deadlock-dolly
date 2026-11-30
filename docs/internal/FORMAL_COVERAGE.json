@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 360,
+  "accounted_units": 361,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -9,7 +9,7 @@
     "stateful partial/open": 126,
     "generated data/schema": 10,
     "child-job contract open": 3,
-    "native owner/delegated contract open": 144,
+    "native owner/delegated contract open": 145,
     "offline-tool scope": 27
   },
   "families": {
@@ -19,7 +19,7 @@
     "generated": 10,
     "L01": 99,
     "L02": 55,
-    "L04": 71,
+    "L04": 72,
     "L06": 27
   },
   "backlog": {
@@ -8242,7 +8242,7 @@
     },
     {
       "path": "native/include/dolly_object_picker.hpp",
-      "sha256": "8fac8378b66d1a6d3f455a80333417a661eebe95a33e1430cb700327e806f33c",
+      "sha256": "42663d8125ba72e8c576b4bc6ca28d0cce500f031293463943538e5e524eefee",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8263,7 +8263,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
+      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/include/dolly_object_runtime.hpp",
@@ -8922,6 +8923,30 @@
         ],
         "persistent_state_signals": []
       }
+    },
+    {
+      "path": "native/include/dolly_scrub_math.hpp",
+      "sha256": "89c07fa40f7a8bc987f92aad842550007fee9c88392741281fc865c04f38585c",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Desktop input/UI lifetimes and publication. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/scrub_math_tests.cpp",
+        "native/tests/overlay_smoke.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "algorithm",
+          "cmath",
+          "cstring"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130scrub": "2026-11-30: added. Pure scrub math (value mapping, modifier rates, snap steps, click-vs-drag, re-anchoring); no lifecycle state."
     },
     {
       "path": "native/include/dolly_sound_capture.hpp",
@@ -10099,7 +10124,7 @@
     },
     {
       "path": "native/src/dolly_object_picker.cpp",
-      "sha256": "be9c95728e2b398073d87b3aae11d074e7ae16df45300409a5f8960ffcad5d38",
+      "sha256": "18ce1f1a38b6601d409405e3f2a57786d7a4baa5735bcbf9d50c2a1a5dc74bb3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10119,11 +10144,12 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
+      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_object_picker_ui.cpp",
-      "sha256": "1fb5681df478f62584fff0fadf981b018b852456948552295d884f4edcc733fd",
+      "sha256": "83b6443ccbf10435f375d57e9435fece09cbde5738d0359eec9b2efa5315bc02",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10155,7 +10181,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape handled by the key dispatcher only"
+      "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape handled by the key dispatcher only",
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_object_runtime.cpp",
@@ -10494,7 +10521,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "1298561077e36311912f945c545763ac8d42a7c1366f0d2620ef9eb86efd26b9",
+      "sha256": "679782c5a6000720c897d5fc72a160895171ee841c93644ba076b679c3ea572e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10513,11 +10540,12 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: per-tab state sized for seven tabs."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: per-tab state sized for seven tabs.",
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "1f636abb198f6adf0275ff63708adcd47a40ad27811901931bd353cc98c7822b",
+      "sha256": "ec8210e899d6a3339b67d3004735cc546c1a27fa9266a7460b432e8b2213d702",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10544,11 +10572,12 @@
       "reconciliation_20261120e": "2026-11-20: Typed attach position offsets are clamped to the supported limit. Campaths rows keep their gesture when the selected camera changes.",
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261123weather": "2026-11-23 weather branch: Scene drawer (weather, wind with hero wakes, precipitation, ground and haze); classic particles stay on Look.",
-      "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height"
+      "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height",
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
-      "sha256": "ed93436499ddd7868636712660c73e12a238f578527562d50effaa00f05e8874",
+      "sha256": "38285296ad8c636411a7e00081673039b21f3fc7dd95eb537cf73e346faa9968",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10573,11 +10602,12 @@
           "native retained state"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_rail_fields.hpp",
-      "sha256": "16612786d3cfdce4a43f13d1441d8b7c57f4e860d5d9b3b5c1ea31e9cc27f19f",
+      "sha256": "d33a1058caaf4307cfbcb14aaca7bce6f8b2b30c122d577a3de3acbaac770fa2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10591,7 +10621,8 @@
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_rail_fonts.hpp",
@@ -10985,7 +11016,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "7b139eb93576d2090891fa8ae73dd26a9adc1aef63016ad7ae173d164bc64d64",
+      "sha256": "c1e05fbf48f23f816ac27f60248f0038f24939692a826bfd8db6a0ebb75f6456",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11008,7 +11039,8 @@
           "cstdio"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
@@ -13741,7 +13773,7 @@
         "native/src/PickerGizmoSession.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "1fb5681df478f62584fff0fadf981b018b852456948552295d884f4edcc733fd"
+      "owner_utf8_lf_sha256": "83b6443ccbf10435f375d57e9435fece09cbde5738d0359eec9b2efa5315bc02"
     },
     "native/src/VideoCompleteness.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -18181,6 +18213,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/include/dolly_scrub_math.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/include/dolly_sound_capture.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -19588,6 +19625,11 @@
     },
     {
       "path": "native/tests/scene_sandbox_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/scrub_math_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21341,10 +21383,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 611,
-    "implementation/tool": 359,
+    "implementation/tool": 360,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 116,
+    "test/support input": 117,
     "external dependency/resource": 214
   },
   "unclassified": 0,

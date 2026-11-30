@@ -1,5 +1,6 @@
 #pragma once
 #include "dolly_rail_kit.hpp"
+#include "dolly_scrub_math.hpp"
 namespace dolly::rail_fields {
 namespace kit = rail_kit;
 namespace theme = rail_theme;
@@ -33,19 +34,17 @@ struct Edit {
     bool hovered = false;
 };
 
-enum class Map {
-    Linear,
-    Log,
-    Log1p
-}; // Log: ImGui's logarithmic slider (min > 0); Log1p: Citadel focus distance
+// Log: logarithmic track (min > 0); Log1p: logarithmic from 0 (focus distance, wind speed).
+using Map = scrub::Map;
 
 struct SliderOpts {
     Map map = Map::Linear;
     bool hasReset = false; // right-click resets to `reset`
     float reset = 0.0f;
     bool disabled = false;         // the slider's own disabled look (50 %)
-    const char* typeFmt = nullptr; // format of the Ctrl+click entry (default: the value format)
+    const char* typeFmt = nullptr; // format of the typed entry (default: the value format)
     bool unclamped_entry = false;  // Snap can author offsets beyond the fine slider range.
+    float snapStep = 0.0f;         // Alt-drag step; 0 picks scrub::AutoSnapStep from range / format
 };
 inline SliderOpts Opts(Map m = Map::Linear) {
     SliderOpts o;
@@ -59,29 +58,60 @@ inline SliderOpts Resets(float v, bool disabled = false) {
     o.disabled = disabled;
     return o;
 }
+inline SliderOpts Resets(float v, Map m) {
+    SliderOpts o = Resets(v);
+    o.map = m;
+    return o;
+}
+inline SliderOpts Snaps(float step, Map m = Map::Linear) {
+    SliderOpts o;
+    o.map = m;
+    o.snapStep = step;
+    return o;
+}
 
-// Kit slider (Figma 4 px track, 12 px thumb) with the real slider's behaviour: drag, Ctrl+click to type a value
-// (Enter or a click elsewhere applies, Esc cancels), right-click reset. 12 tall, `w` as kit widths.
+// Unified scrub keys on every slider, drag field and drag cell:
+//   Ctrl  slow / fine   (sliders and fields 0.1x)
+//   Shift fast / coarse (sliders 2.5x, fields 10x)
+//   Alt   snap to clean steps while dragging
+// A modifier going down or up mid-drag re-anchors at the current value: nothing jumps. Ctrl never opens typing.
+
+// Kit slider (Figma 4 px track, 12 px thumb) without a readout: drag with the scrub keys, right-click reset.
+// 12 tall, `w` as kit widths.
 Edit Slider(const char* id, float* v, float vmin, float vmax, float w,
             const SliderOpts& o = SliderOpts{});
-// "Movement speed ... 400": label + value row, the slider 10 px below (kit::SliderRow's layout). fmt == nullptr:
-// no value text (the label carries it: "Focus distance · 200 in").
+// Slider `w` wide plus its value readout (`valueW`, right-aligned) in the current row. Left-click the readout to
+// type a value (Enter or a click elsewhere applies, Esc cancels); right-click the track or readout resets.
+Edit SliderValue(const char* id, float* v, float vmin, float vmax, float w, const char* fmt,
+                 float valueW, const ImVec4& valueColor, const SliderOpts& o = SliderOpts{});
+// "Movement speed ... 400": label + value row, the slider 10 px below (kit::SliderRow's layout). Left-click the
+// value to type over it. fmt == nullptr: no value text (the label carries it).
 Edit SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt,
                const SliderOpts& o = SliderOpts{});
 // "Distance | slider | 135": label (labelW), 10, slider 275, 10, value right-aligned in 44 (Follow / Bone rows).
+// Left-click the value to type; the entry spans the track and the value.
 Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char* fmt,
                 float labelW = 64.0f, float indent = 0.0f, const SliderOpts& o = SliderOpts{});
 
-// Field look (Dolly / Field) with the real DragScalar: drag sideways (Alt 100x finer, Shift 10x faster), Ctrl+click or
-// double-click to type, right-click resets to `reset`, applies when released. 30 tall.
+// Field look (Dolly / Field): drag sideways with the scrub keys (Alt snaps to `snapStep`, 0 = speed x 10). A click
+// without dragging (under 3 px) or a double-click types, right-click resets to `reset`, applies when released.
+// 30 tall.
 Edit DragField(const char* id, double* v, double speed, double reset, float w = 0.0f,
-               bool disabled = false);
+               bool disabled = false, double snapStep = 0.0);
 
 // The real overlay's chrome-less DragFloat cells (Campaths Arrive / Bank) over the screen rect `r`: drag sideways
-// (Alt finer, Shift faster), Ctrl+click or double-click to type in a field over the cell, clamped to vmin .. vmax.
-// The caller draws the value text unless e.typing. Call ImGui::SetNextItemAllowOverlap() on the row item first.
+// with the scrub keys, click without dragging or double-click to type in a field over the cell, clamped to
+// vmin .. vmax. The caller draws the value text unless e.typing. Call ImGui::SetNextItemAllowOverlap() on the
+// row item first.
 Edit DragCell(const char* id, const ImRect& r, float* v, float speed, float vmin, float vmax,
-              const char* fmt, bool disabled);
+              const char* fmt, bool disabled, float snapStep = 0.0f);
+
+// Screen rects of the readout and track a labelled slider drew last (rendered-UI regressions).
+struct ReadoutRects {
+    ImRect value;
+    ImRect track;
+};
+bool FindReadout(const char* label, ReadoutRects* out);
 
 // Dropdown with its closed text chosen by the caller (kit::Dropdown shows the item): "Point: Bone" over the items
 // "Eyes", "Weapon", "Bone Picker...". Same look as kit::Dropdown and kit::DropdownListLook(). Returns the picked

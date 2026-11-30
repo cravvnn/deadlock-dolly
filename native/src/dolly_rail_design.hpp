@@ -16,14 +16,16 @@ struct SandboxGizmoDrag {
     int mode = 0; // 0 move, 1 rotate, 2 scale
     // -1 free camera-plane handle, 0/1/2 the selected Move axis.
     int axis = -1;
-    bool fine = false; // Shift fine precision for this gesture
+    // Scrub keys held (scrub::Mods::bits): Ctrl fine 0.2x, Shift fast 2.5x, Alt
+    // snap (16 u move, 15 deg rotate, 0.25x scale). A change re-anchors `base`.
+    unsigned mods = 0;
     std::uint32_t uid = 0;
     double live[7] = {0, 0, 0, 0, 0, 0, 1}; // x, y, z, pitch, yaw, roll, scale
     ImVec2 base_mouse{};
     double base[7] = {0, 0, 0, 0, 0, 0, 1};
-    // Position when the gesture started. `base` re-anchors on Shift and on
-    // every wheel push / pull, so the readout measures from here instead.
-    double start[3] = {0, 0, 0};
+    // Pose when the gesture started. `base` re-anchors on every modifier change
+    // and every wheel push / pull, so the readout measures from here instead.
+    double start[7] = {0, 0, 0, 0, 0, 0, 1};
     // The engine pose keeps following `live` after the mouse release until the
     // published block reflects the commit (or `override_until` passes), so a
     // commit never snaps back for a frame. `override_seq` is the publication

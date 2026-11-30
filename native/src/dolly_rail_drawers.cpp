@@ -505,7 +505,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(15);
             k::Divider();
             k::NextColumn();
-            k::SectionTitle("Frame the camera", "Drag to adjust; Ctrl+click a slider to type.",
+            k::SectionTitle("Frame the camera", "Drag to adjust; click a value to type.",
                             "Offsets");
             k::VGap(15);
             {
@@ -559,7 +559,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     offset(5, 14);
                     k::VGap(10);
                     scalar("Blend in", s.source_blend, 0, 10, "%.2f s",
-                           EditorAction::SetSourceBlend, false);
+                           EditorAction::SetSourceBlend, false, f::Opts(f::Map::Log1p));
                     k::VGap(10);
                 }
                 if (commit && d.send(EditorAction::SetAttachOffsets, 0, &offsets)) {
@@ -640,17 +640,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 scalar("Sensor size", s.citadel_dof_sensor, .5, 3, "%.2f",
                        EditorAction::SetCitadelDofSensorSize, true, f::Resets(1));
                 k::VGap(10);
-                char label[64];
-                std::snprintf(label, sizeof(label), "Focus distance \xC2\xB7 %.0f in###focus",
-                              s.citadel_dof_focus);
-                auto o = f::Resets(200);
-                o.map = f::Map::Log1p;
-                scalar(label, s.citadel_dof_focus, 0, 10000, nullptr,
-                       EditorAction::SetCitadelDofFocusDistance, true, o);
+                scalar("Focus distance###focus", s.citadel_dof_focus, 0, 10000, "%.0f in",
+                       EditorAction::SetCitadelDofFocusDistance, true,
+                       f::Resets(200, f::Map::Log1p));
             };
             k::SectionTitle(
                 "Depth of field",
-                "Alt: fine adjust | Ctrl+click: type. Changes save to Effects at the playhead.",
+                "Ctrl: fine | Shift: fast | Alt: snap | Click: type. Changes save to Effects at "
+                "the playhead.",
                 "Dolly lens");
             k::VGap(15);
             {
@@ -725,7 +722,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                            "%.0f u", EditorAction::SetConfettiSpawnHeight, false);
                     k::VGap(10);
                     scalar("Intensity###particle-intensity", s.confetti_intensity, .25f, 3.f,
-                           "%.2fx", EditorAction::SetParticleIntensity, false, f::Resets(1));
+                           "%.2fx", EditorAction::SetParticleIntensity, false,
+                           f::Resets(1, f::Map::Log));
                     k::VGap(10);
                     check("Despawn on ground", s.confetti_despawn_on_ground,
                           EditorAction::SetConfettiDespawnOnGround);
@@ -1608,7 +1606,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                     k::VGap(10);
                     param("Intensity###sandbox-intensity", item->intensity, ss::kIntensityMin,
-                          ss::kIntensityMax, "%.1f", EditorAction::SceneSandboxSetIntensity);
+                          ss::kIntensityMax, "%.1f", EditorAction::SceneSandboxSetIntensity,
+                          f::Opts(f::Map::Log1p));
                     k::VGap(10);
                     param("Radius###sandbox-radius", item->radius, ss::kRadiusMin,
                           ss::kRadiusMax, "%.0f u", EditorAction::SceneSandboxSetRadius,
@@ -1693,13 +1692,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (sandbox.transform_open) {
                         k::VGap(10);
                         transform("Position X###sandbox-px", item->position[0], -4096.f, 4096.f,
-                                  "%.1f", 0);
+                                  "%.1f", 0, f::Snaps(16));
                         k::VGap(4);
                         transform("Position Y###sandbox-py", item->position[1], -4096.f, 4096.f,
-                                  "%.1f", 1);
+                                  "%.1f", 1, f::Snaps(16));
                         k::VGap(4);
                         transform("Position Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
-                                  "%.1f", 2);
+                                  "%.1f", 2, f::Snaps(16));
                         k::VGap(10);
                         bool visible = item->visible();
                         bool shadows = item->cast_shadows();
@@ -1738,13 +1737,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (sandbox.transform_open) {
                         k::VGap(10);
                         transform("Position X###sandbox-px", item->position[0], -4096.f, 4096.f,
-                                  "%.1f", 0);
+                                  "%.1f", 0, f::Snaps(16));
                         k::VGap(4);
                         transform("Position Y###sandbox-py", item->position[1], -4096.f, 4096.f,
-                                  "%.1f", 1);
+                                  "%.1f", 1, f::Snaps(16));
                         k::VGap(4);
                         transform("Position Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
-                                  "%.1f", 2);
+                                  "%.1f", 2, f::Snaps(16));
                         k::VGap(10);
                         transform("Pitch###sandbox-pitch", item->angles[0], -90.f, 90.f,
                                   "%.0f\xC2\xB0", 3);
@@ -1861,16 +1860,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     // scrolling, and Intensity is the only full-width slider.
                     scalar("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
                            weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity, false,
-                           f::Resets(1));
+                           f::Resets(1, f::Map::Log));
                     k::VGap(10);
                     k::Disclosure("Timing and gusts", &d.weather_timing);
                     if (d.weather_timing) {
                         k::VGap(10);
-                        auto build_up = f::Resets(0);
-                        build_up.map = f::Map::Log1p;
                         line("Build-up###weather-build-up", w.build_up, weather::kBuildUpMin,
                              weather::kBuildUpMax, "%.0f s", EditorAction::SetWeatherBuildUp,
-                             build_up);
+                             f::Resets(0, f::Map::Log1p));
                         k::ItemTooltip("Seconds from the shot start for snow, sand or wetness to "
                                        "settle. 0 starts settled.");
                         k::VGap(10);
@@ -1890,7 +1887,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                          f::Resets(weather::kWindDirectionDefault));
                     k::VGap(10);
                     line("Speed###wind-speed", w.wind_speed, weather::kWindSpeedMin,
-                         weather::kWindSpeedMax, "%.0f u/s", EditorAction::SetWindSpeed);
+                         weather::kWindSpeedMax, "%.0f u/s", EditorAction::SetWindSpeed,
+                         f::Opts(f::Map::Log1p));
                     k::VGap(10);
                     check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
                     k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
@@ -1903,11 +1901,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     f::Greyed off(!on);
                     line("Size###flake-size", w.flake_size, weather::kFlakeSizeMin,
                          weather::kFlakeSizeMax, "%.2fx", EditorAction::SetFlakeSize,
-                         f::Resets(1));
+                         f::Resets(1, f::Map::Log));
                     k::VGap(10);
                     line("Density###flake-density", w.density, weather::kDensityMin,
                          weather::kDensityMax, "%.2fx", EditorAction::SetPrecipitationDensity,
-                         f::Resets(1));
+                         f::Resets(1, f::Map::Log));
                 }
                 weather_split();
                 k::SectionTitle("Ground and haze",
@@ -1939,7 +1937,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::VGap(10);
                         line("Ceiling###weather-ceiling", w.height_ceiling,
                              weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
-                             EditorAction::SetWeatherHeightCeiling);
+                             EditorAction::SetWeatherHeightCeiling, f::Opts(f::Map::Log));
                         k::VGap(10);
                         check("Include in Effects layer", w.include_in_effects,
                               EditorAction::SetWeatherIncludeEffects);
@@ -1975,7 +1973,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     line("Drop size###lens-size", lens.look.size, lens_rain::kRanges[1].low,
                          lens_rain::kRanges[1].high, "%.2fx", EditorAction::SetLensSize,
-                         f::Resets(1));
+                         f::Resets(1, f::Map::Log));
                     k::VGap(10);
                     k::Disclosure("Runoff and glass", &d.lens_detail);
                     if (d.lens_detail) {
@@ -2338,7 +2336,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                         row.Max.y - 2 * scale));
                         auto e =
                             f::DragCell(name, r, &value, bank ? .25f : .01f, bank ? -180.f : 0.f,
-                                        bank ? 180.f : 1e9f, bank ? "%.1f" : "%.2f", !can);
+                                        bank ? 180.f : 1e9f, bank ? "%.1f" : "%.2f", !can,
+                                        bank ? 15.f : 0.f);
                         if (e.active && !n.active) {
                             lite_arrive_edit_revisions_[i] = list.revision;
                             if (bank) {
@@ -2381,8 +2380,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  can ? color : t::text_dim);
                         }
                         if (e.hovered && !e.active)
-                            k::ShowTooltip(bank ? "Drag to rotate; Ctrl+click to type."
-                                                : "Drag to adjust arrival; Ctrl+click to type.");
+                            k::ShowTooltip(bank ? "Drag to rotate; click to type."
+                                                : "Drag to adjust arrival; click to type.");
                     }
                     ImGui::PopID();
                 }
