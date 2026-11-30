@@ -1,18 +1,18 @@
 {
   "format": 1,
-  "description": "6889 reviewed compatibility; offline exact-module review passed (camera/Follow/contract spans relocated from 6883 by exact masked comparison).",
+  "description": "6890 reviewed compatibility; offline exact-module review passed (camera/Follow/contract spans relocated by exact masked comparison against the saved reviewed 6882/6883 image).",
   "gameinfo_sha256": "bb537c9c945c6376ea2e8bba6f2a6c4bf98a715af32786280f6cda2f3b89d70f",
   "modules": {
-    "citadel/bin/win64/client.dll": "f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050",
+    "citadel/bin/win64/client.dll": "404b84b60c7edbbb47ea93d042b78ab0f67e253b092cfa39e3073c02f2b9c28a",
     "bin/win64/engine2.dll": "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
     "bin/win64/tier0.dll": "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7"
   },
-  "unlocker_server_sha256": "efb623a36b6766ba3102ba3f70c4684b699d5146dd72673afcde3283c262d26b",
+  "unlocker_server_sha256": "4a86306b5ea73ecc5df56b3485f2809b5f6dd0451e5891aadbe7e3798d0b1c39",
   "video_sha256": "9d2366e991da6f2a58d2015897b63a1b7934eaa7db482664a7e883844867cc10",
   "cfg_manifest_sha256": "84b104784fa54664738479ce86576a5d2de41988ebd4c4232493acf6d3ba815b",
   "stock_gameinfo_sha1": "79b8f885d86dec21fb9c902266e9daca8f20da42",
-  "stock_gameinfo_depot": "1422456_4055554307294312699",
-  "stock_provenance_sha256": "83f909f259923408dfd3b51aabe2bc319933abae500b34f05ce1647ea4283850",
+  "stock_gameinfo_depot": "1422456_4196380502788925821",
+  "stock_provenance_sha256": "656d541d51270d7ebb49439fad092b1de4ef3e2d11c2dd3df3eb866bda349899",
   "configuration_modules": {
     "bin/win64/engine2.dll": "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
     "bin/win64/tier0.dll": "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7",

@@ -5,6 +5,41 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## November 30 build 6890 review
+
+Build 6890 changes `client.dll`, `server.dll` and the Steam depot manifests;
+`engine2.dll`, `tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `filesystem_stdio.dll` and the
+stock `gameinfo.gi`, cfg, video and UI payloads are unchanged from build 6889.
+Because no 6889 `client.dll` snapshot was retained on disk, build 6890
+(`SizeOfImage` `0x4434000`) was reviewed directly against the saved 6882/6883
+image and cross-checked against the 6889 contracts: 123 of 126 reviewed owner
+regions, 55 of 57 client contract spans, and all 10 Follow anchor spans
+relocated by exact masked comparison, named vtables by RTTI, data globals by
+agreeing relocated RIP consumers, and the pdata-less predicate leaves by their
+owning vtable slots. The four changed functions were inspected instruction by
+instruction: build 6890 removes `C_CitadelGameRules::m_nKothTrailingBonusResist`
+at `+0x210` (shifting 37 later fields, including `CHudMinimap` update
+`+0x240->+0x23c` and `CCitadel_Modifier_PauseUnPause` slot 6 `+0xa010->+0xa008`,
+while leaving Dolly's consumed `m_eGameState` at `+0x74` unchanged); the
+`CHudMinimap` member read at update `+0x200` is `[rax+0xe30]` (matching
+6882/6883 rather than 6889's `0xe50`) and the consumed icon `+0x80` range read
+and callers are unchanged; the gameplay screen-option fragment has one unrelated
+read `+0x1660->+0x1670`. The confetti/particle `kBuilds` row was derived and
+verified against the installed client. The exact-server unlocker was rebuilt
+against the unchanged 6866–6889 Tier0 binary (`0x2bc6168`, independently
+verified from `"Source2ServerConfig001"` factory registration and
+`CCitadelGameConfiguration` RTTI; slots `0x9c0cc0`/`0x9c0cd4`/`0x9c2da0`),
+passing 3 compiled suites and 1331 actual-function pair/table checks; the 6889
+predecessor refuses the new pair.
+
+One bounded local check passed on build 6890: startup, Follow capabilities,
+four exact seeks, camera path playback, a 60-frame Color and paired Depth/EXR
+take, a 60-frame Players export with full decode, and a 24-frame Visibility
+grid take at tick 64964 with clean return to Normal, with normal exit,
+configuration and runtime restored and no new crash. Recorded game audio was
+not exercised live. This does not certify every replay, recording mode or driver.
+
 ## November 29 build 6889 review
 
 Build 6889 changes `client.dll`, `server.dll` and the Steam depot manifests;

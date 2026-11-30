@@ -14,7 +14,7 @@ from ._runtime_generated import FollowTarget as _profile
 # together for build 6812; the 6813/6814 relocations, the 6817 span moves and
 # the subsequent reviewed updates carry that review forward. Update only with an independent
 # target review.
-REVIEWED_CLIENT_SHA256 = 'f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050'
+REVIEWED_CLIENT_SHA256 = '404b84b60c7edbbb47ea93d042b78ab0f67e253b092cfa39e3073c02f2b9c28a'
 
 TARGET_SPANS = _profile.TARGET_SPANS
 # Exact stock HUD getter chain and its entity predicates. Camera mode alone
