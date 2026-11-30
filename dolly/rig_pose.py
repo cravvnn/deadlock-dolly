@@ -2,8 +2,15 @@
 
 A placed character carries an optional ``rig_pose``::
 
-    {"controls": {"head_yaw": 25.0, "elbow_l": 90.0},
+    {"preset": "idle",
+     "controls": {"head_yaw": 25.0, "elbow_l": 90.0},
      "bones": {"9a3c12ef": [pitch, yaw, roll]}}
+
+``preset`` picks the base layer the controls and overrides compose on:
+``"idle"`` is the hero's bundled stand-idle pose (assets/rig_presets, from
+DeadlockRigs), omitted for the bind pose so older shots load unchanged. It
+travels as one DLYRIG01 row (``PRESET_KEY``) however many bones it moves; a
+model without a bundled preset simply stays in its bind pose.
 
 ``controls`` are the Easy-tier sliders (degrees, clamped to each control's
 range). ``bones`` are Deep-tier overrides keyed by the bone key the native
@@ -47,6 +54,10 @@ CONTROL_RANGES = {row[0]: (row[2], row[3]) for row in CONTROLS}
 
 BONE_ANGLE_LIMIT = 180.0
 BONE_KEY_BIT = 0x80000000
+# Base presets in native rig::Preset order (the wire value); "bind" is the
+# default and is never stored.
+PRESETS = ("bind", "idle")
+PRESET_KEY = 0x100
 MAX_BONES_PER_OBJECT = 64
 # DLYRIG01 capacity shared by every placed object.
 MAX_WIRE_ROWS = 152
@@ -93,8 +104,11 @@ def validate(value, label: str = "Rig pose") -> dict:
     """
     if value is None or value == {}:
         return {}
-    if not isinstance(value, dict) or set(value) - {"controls", "bones"}:
-        raise ValueError(f"{label} must hold only controls and bones")
+    if not isinstance(value, dict) or set(value) - {"controls", "bones", "preset"}:
+        raise ValueError(f"{label} must hold only a preset, controls and bones")
+    preset = value.get("preset", "bind")
+    if preset not in PRESETS:
+        raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
     controls_in = value.get("controls", {})
     bones_in = value.get("bones", {})
     if not isinstance(controls_in, dict) or not isinstance(bones_in, dict):
@@ -123,6 +137,8 @@ def validate(value, label: str = "Rig pose") -> dict:
         if any(values):
             bones[key] = values
     result = {}
+    if preset != "bind":
+        result["preset"] = preset
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -131,8 +147,14 @@ def validate(value, label: str = "Rig pose") -> dict:
 
 
 def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
-    """``(key, v0, v1, v2)`` DLYRIG01 rows for one validated pose."""
+    """``(key, v0, v1, v2)`` DLYRIG01 rows for one validated pose.
+
+    A non-bind preset is a single leading row whatever it moves.
+    """
     rows = []
+    preset = (pose or {}).get("preset", "bind")
+    if preset != "bind":
+        rows.append((PRESET_KEY, float(PRESETS.index(preset)), 0.0, 0.0))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -142,7 +164,25 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
 
 def row_count(pose: dict) -> int:
     pose = pose or {}
-    return len(pose.get("controls", {})) + len(pose.get("bones", {}))
+    preset = 1 if pose.get("preset", "bind") != "bind" else 0
+    return preset + len(pose.get("controls", {})) + len(pose.get("bones", {}))
+
+
+def preset_of(pose: dict) -> str:
+    """The pose's base preset name ("bind" when none is stored)."""
+    return validate(pose).get("preset", "bind")
+
+
+def with_preset(pose: dict, preset: str) -> dict:
+    """A new pose with its base preset set; controls and overrides are kept."""
+    if preset not in PRESETS:
+        raise ValueError("Unknown pose preset")
+    result = validate(pose)
+    if preset == "bind":
+        result.pop("preset", None)
+    else:
+        result["preset"] = preset
+    return validate(result)
 
 
 def with_control(pose: dict, name: str, degrees) -> dict:
@@ -189,7 +229,7 @@ def without_bone(pose: dict, key: int) -> dict:
 
 __all__ = [
     "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CONTROLS", "CONTROL_IDS", "CONTROL_INDEX",
-    "CONTROL_RANGES", "MAX_BONES_PER_OBJECT", "MAX_WIRE_ROWS", "bone_key", "clamp_control",
-    "key_text", "row_count", "validate", "wire_rows", "with_bone", "with_control",
-    "without_bone",
+    "CONTROL_RANGES", "MAX_BONES_PER_OBJECT", "MAX_WIRE_ROWS", "PRESETS", "PRESET_KEY",
+    "bone_key", "clamp_control", "key_text", "preset_of", "row_count", "validate",
+    "wire_rows", "with_bone", "with_control", "with_preset", "without_bone",
 ]

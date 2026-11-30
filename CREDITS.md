@@ -30,6 +30,7 @@ diagnostics and helped check how Dolly behaves on different systems.
 | [HLAE / advancedfx](https://github.com/advancedfx/advancedfx) | A major reference for the capture, edit and replay camera-path workflow, paused camera input, and research into Source 2 camera timing and recording. Dolly's Deadlock integration uses its own reviewed hooks; HLAE is credited here as a workflow and technical reference. |
 | Epic Games' [Curve Editor](https://dev.epicgames.com/documentation/en-us/unreal-engine/animation-curve-editor-in-unreal-engine) and [Cinematic Sequence](https://dev.epicgames.com/documentation/en-us/fortnite/using-cinematic-sequence-device-in-unreal-editor-for-fortnite) documentation | References for graph-editor organization and keeping shot authoring separate from playback. |
 | [SOURCE:MVM](https://github.com/Wockstajit/SourceMVM) (MIT) | A reference for Source 2 moviemaking features. Its lens rain and GPU environment weather inspired Dolly's lens rain and weather; Dolly reimplements them for Deadlock with its own code. |
+| [DeadlockRigs](https://github.com/Sirsyorrz/deadlockrigs), Sirsyorzz | The Scene sandbox's hero and NPC **Idle pose** presets are converted from DeadlockRigs' `rigdata/*.json` idle poses, reused and adapted with Sirsyorzz's explicit permission. See [`assets/rig_presets`](assets/rig_presets/README.md). |
 | [SteamDB's Deadlock tracking](https://github.com/SteamDatabase/GameTracking-Deadlock) | Publicly extracted command information used during console research. |
 | [Valve](https://www.valvesoftware.com/) | Deadlock, Source 2, and the game and replay formats Dolly works with. |
 
@@ -59,7 +60,7 @@ The early workflow research is recorded in
 
 | Project or tool | Role in Dolly |
 | --- | --- |
-| [Source 2 Viewer / ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) | An optional, separately installed CLI used to extract assets for reconstructed clip audio. |
+| [Source 2 Viewer / ValveResourceFormat](https://github.com/ValveResourceFormat/ValveResourceFormat) | An optional, separately installed CLI used to extract assets for reconstructed clip audio, and offline to read hero skeletons and idle clips when the bundled idle poses are rebuilt and checked. |
 | [Capstone](https://www.capstone-engine.org/) and [pefile](https://github.com/erocarrera/pefile) | Compatibility research, disassembly and inspection of Windows executables and libraries. |
 | [CMake](https://cmake.org/), [Visual Studio C++ tools](https://visualstudio.microsoft.com/vs/features/cplusplus/) and [clang-format](https://clang.llvm.org/docs/ClangFormat.html) | Building and maintaining the native helper. |
 | [OpenAI ChatGPT](https://openai.com/chatgpt/) and [Codex](https://openai.com/codex/) | Reverse-engineering assistance for analyzing Deadlock binaries and researching camera, rendering and game-update compatibility. |

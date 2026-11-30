@@ -759,12 +759,23 @@ live, and a **Pose / Rig** section under **Transform & layers**:
 - **Quick pose** sliders turn the head, bend and twist the spine, raise and
   swing each arm, bend each elbow and knee, and stride each leg. Each one acts
   on the right bones of every hero skeleton.
-- **Bone control** picks a region (Head, Torso, Left arm, Right arm, Left leg,
-  Right leg, Other) and a bone, then sets its **Pitch**, **Yaw** and **Roll**.
-  A bone override applies on top of the quick pose. **Show bone in viewport**
-  rings the chosen bone in the replay view.
-- **Reset pose** returns the whole character to its rest pose; **Reset bone**
-  removes one bone's override.
+- **Idle pose** and **Bind pose** pick the base the edits start from. Most
+  heroes and NPCs have an idle pose: the first frame of their own stand-idle
+  animation, so the arms hang naturally instead of the T-like bind pose. A
+  character whose model has no bundled idle pose shows neither button.
+- **Bone control** picks a region (All, Head, Torso, Left arm, Right arm, Left
+  leg, Right leg, Other) and a bone, then sets its **Pitch**, **Yaw** and
+  **Roll**. A bone override applies on top of the quick pose. **All** lists the
+  main joints.
+- **Show bone in viewport** draws a dot on each bone of the region (the main
+  joints for **All**) in the replay view. Hover a dot to see the bone's name and
+  click it to pick that bone for the sliders. The Move, Rotate and Scale handles
+  and the drawers always win over a dot under them.
+- **Reset pose** clears the quick pose and every bone override but keeps the
+  Idle or Bind base; **Reset bone** removes one bone's override.
+
+A raised arm or a wide stride stays visible near the edges of the screen: the
+character's culling box grows to cover its posed limbs.
 
 The sliders use the same keys as every rail slider: hold **Ctrl** for fine
 steps, **Shift** for fast steps and **Alt** to snap to 15°. Click a value to

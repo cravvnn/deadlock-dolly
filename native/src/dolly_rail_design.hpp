@@ -1,5 +1,6 @@
 #pragma once
 #include "dolly_rail_fields.hpp"
+#include "dolly_rig_pose.hpp"
 #include "dolly_sandbox_catalog.hpp"
 #include <algorithm>
 #include <array>
@@ -106,12 +107,19 @@ struct SandboxUiState {
     bool placement_open = false;
     bool beam_open = false;
     bool transform_open = false;
-    // Pose / Rig disclosure of a placed character: region filter (rig::Region),
-    // the chosen deep-tier bone key and its optional viewport indicator.
+    // Pose / Rig disclosure of a placed character: region filter (rig::Region;
+    // Region::Count is "All", the main control bones), the chosen deep-tier
+    // bone key and the viewport bone dots (click one to pick it).
     bool rig_open = false;
-    int rig_region = 0;
+    int rig_region = int(rig::Region::Count);
     std::uint32_t rig_bone_key = 0;
     bool rig_show_bone = true;
+    // Bone dot under the pointer (skeleton index, -1 none) for the hover pill.
+    int rig_hover_bone = -1;
+    // Optimistic Idle / Bind base until the DLYRIG01 publication reflects it.
+    int rig_preset_pending = -1;
+    std::uint32_t rig_preset_uid = 0;
+    double rig_preset_until = -1;
     // Throttle for the live HSV popup edits, which otherwise commit per frame.
     // `color_dirty` keeps the final colour of a drag pending so its release is
     // never dropped by the throttle.

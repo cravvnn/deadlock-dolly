@@ -116,6 +116,13 @@ public:
     // Last drawn prop-tile favorite star rect (screen coordinates). The rail
     // regression clicks it through the same manual hit test the user does.
     ImVec4 sandbox_favorite_rect() const noexcept;
+    // Pose / Rig viewport bone dots (tests): the picked bone key, the dot under
+    // the pointer (skeleton index or -1), the region filter and the gizmo state.
+    std::uint32_t sandbox_rig_bone_key() const noexcept;
+    int sandbox_rig_hover_bone() const noexcept;
+    int sandbox_rig_region() const noexcept;
+    void set_sandbox_rig_show_bone(bool show) noexcept;
+    bool sandbox_gizmo_active() const noexcept;
     void reset_guides() noexcept { guide_geometry.line_count = guide_geometry.label_count = 0; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }

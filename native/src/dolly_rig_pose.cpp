@@ -1,5 +1,7 @@
 #include "dolly_rig_pose.hpp"
 
+#include "dolly_rig_presets_generated.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -501,12 +503,14 @@ std::uint32_t bone_key(std::string_view name) noexcept {
     return hash | kBoneKeyBit;
 }
 
-bool Pose::empty() const noexcept {
+bool Pose::edited() const noexcept {
     for (float value : controls)
         if (value != 0.0f)
-            return false;
-    return bones.empty();
+            return true;
+    return !bones.empty();
 }
+
+bool Pose::empty() const noexcept { return preset == Preset::Bind && !edited(); }
 
 const BoneAngles* Pose::find(std::uint32_t key) const noexcept {
     for (const auto& bone : bones)
@@ -716,6 +720,197 @@ bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
     return true;
 }
 
+// ----- idle presets ----------------------------------------------------------------
+
+const PresetEntry* idle_presets(std::size_t& count) noexcept {
+    count = generated::kIdlePresetCount;
+    return generated::kIdlePresets;
+}
+
+const PresetBone* preset_bones(const PresetEntry& entry) noexcept {
+    constexpr std::size_t total = sizeof(generated::kIdleBones) / sizeof(generated::kIdleBones[0]);
+    if (std::size_t(entry.first) + entry.count > total)
+        return nullptr;
+    return generated::kIdleBones + entry.first;
+}
+
+const PresetEntry* find_idle_preset(std::string_view model) noexcept {
+    // Normalize: forward slashes, lowercase, drop a compiled "_c" suffix.
+    char path[256];
+    if (model.size() >= 2 && model.substr(model.size() - 2) == "_c")
+        model.remove_suffix(2);
+    if (model.empty() || model.size() >= sizeof(path))
+        return nullptr;
+    for (std::size_t i = 0; i < model.size(); ++i) {
+        const char c = model[i];
+        if (c == '\0')
+            return nullptr;
+        path[i] = c == '\\' ? '/' : lower(c);
+    }
+    const std::string_view key(path, model.size());
+    const PresetEntry* begin = generated::kIdlePresets;
+    const PresetEntry* end = begin + generated::kIdlePresetCount;
+    const PresetEntry* found = std::lower_bound(
+        begin, end, key,
+        [](const PresetEntry& entry, std::string_view value) { return entry.model < value; });
+    return found != end && key == found->model ? found : nullptr;
+}
+
+std::size_t apply_preset(const Skeleton& bind, const PresetBone* bones, std::size_t count,
+                         Skeleton& out) {
+    if (!bones || !count || !valid_skeleton(bind))
+        return 0;
+    Skeleton result = bind;
+    std::size_t matched = 0;
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const std::uint32_t key = bone_key(result.names[i]);
+        for (std::size_t b = 0; b < count; ++b) {
+            const PresetBone& bone = bones[b];
+            if (bone.key != key)
+                continue;
+            const Quat q{bone.rotation[0], bone.rotation[1], bone.rotation[2], bone.rotation[3]};
+            bool ok = finite(bone.position[0]) && finite(bone.position[1]) &&
+                      finite(bone.position[2]);
+            const float length = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+            ok = ok && finite(length) && std::abs(length - 1.0f) < 1e-2f;
+            if (ok) {
+                auto& local = result.bind_local[i];
+                local.rotation = quat_normalize(q);
+                for (int axis = 0; axis < 3; ++axis)
+                    local.position[axis] = bone.position[axis];
+                ++matched;
+            }
+            break;
+        }
+    }
+    if (matched * 2 < count || !valid_skeleton(result))
+        return 0;
+    out = std::move(result);
+    return matched;
+}
+
+// ----- posed bounds ---------------------------------------------------------------
+
+bool Bounds::valid() const noexcept {
+    for (int axis = 0; axis < 3; ++axis)
+        if (!finite(mins[axis]) || !finite(maxs[axis]) || mins[axis] > maxs[axis])
+            return false;
+    return true;
+}
+
+bool posed_bounds(const Matrix3x4* matrices, std::size_t count, float padding, float scale,
+                  const Bounds* base, Bounds& out) noexcept {
+    if (!matrices || !count || count > kMaxBones)
+        return false;
+    if (!finite(padding) || padding < 0.0f)
+        padding = 0.0f;
+    if (!finite(scale))
+        scale = 1.0f;
+    const float pad = padding * std::clamp(scale, 0.05f, 20.0f);
+    Bounds box{};
+    bool any = false;
+    for (std::size_t bone = 0; bone < count; ++bone) {
+        const float p[3] = {matrices[bone].m[0][3], matrices[bone].m[1][3],
+                            matrices[bone].m[2][3]};
+        if (!finite(p[0]) || !finite(p[1]) || !finite(p[2]))
+            continue;
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!any || p[axis] - pad < box.mins[axis])
+                box.mins[axis] = p[axis] - pad;
+            if (!any || p[axis] + pad > box.maxs[axis])
+                box.maxs[axis] = p[axis] + pad;
+        }
+        any = true;
+    }
+    if (!any)
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!(box.maxs[axis] - box.mins[axis] <= kPoseBoundsMaxExtent))
+            return false;
+    if (base && base->valid()) {
+        for (int axis = 0; axis < 3; ++axis) {
+            box.mins[axis] = std::min(box.mins[axis], base->mins[axis]);
+            box.maxs[axis] = std::max(box.maxs[axis], base->maxs[axis]);
+        }
+    }
+    if (!box.valid())
+        return false;
+    out = box;
+    return true;
+}
+
+bool contains(const Bounds& outer, const Bounds& inner) noexcept {
+    if (!outer.valid() || !inner.valid())
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (inner.mins[axis] < outer.mins[axis] || inner.maxs[axis] > outer.maxs[axis])
+            return false;
+    return true;
+}
+
+// ----- viewport handles -----------------------------------------------------------
+
+std::vector<int> handle_bones(const std::vector<BoneClass>& classes, Region region,
+                              std::size_t cap) {
+    std::vector<int> picked, plain, helpers;
+    const bool all = region == Region::Count;
+    for (std::size_t bone = 0; bone < classes.size(); ++bone) {
+        const BoneClass& cls = classes[bone];
+        const bool role = cls.role != Role::None && !cls.helper;
+        if (all) {
+            if (role)
+                picked.push_back(int(bone));
+            continue;
+        }
+        if (cls.region != region || (cls.helper && region != Region::Other))
+            continue;
+        (role ? picked : cls.helper ? helpers : plain).push_back(int(bone));
+    }
+    // Role bones first, then plain bones, then (under Other) helpers.
+    for (const auto* group : {&plain, &helpers})
+        for (int bone : *group)
+            if (picked.size() < cap)
+                picked.push_back(bone);
+    if (picked.size() > cap)
+        picked.resize(cap);
+    std::sort(picked.begin(), picked.end());
+    return picked;
+}
+
+int pick_dot(const ScreenDot* dots, std::size_t count, float x, float y, float radius) noexcept {
+    if (!dots || !finite(x) || !finite(y) || !(radius > 0.0f))
+        return -1;
+    int best = -1;
+    float best_sq = radius * radius;
+    for (std::size_t i = 0; i < count; ++i) {
+        const ScreenDot& dot = dots[i];
+        if (!dot.visible || dot.bone < 0 || !finite(dot.x) || !finite(dot.y))
+            continue;
+        const float dx = dot.x - x, dy = dot.y - y;
+        const float sq = dx * dx + dy * dy;
+        if (sq <= best_sq) {
+            best_sq = sq;
+            best = dot.bone;
+        }
+    }
+    return best;
+}
+
+ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, int bone_dot,
+                            int object_marker) noexcept {
+    if (over_chrome)
+        return ViewportClick::Chrome;
+    if (dragging)
+        return ViewportClick::Drag;
+    if (gizmo_handle)
+        return ViewportClick::Gizmo;
+    if (bone_dot >= 0)
+        return ViewportClick::Bone;
+    if (object_marker >= 0)
+        return ViewportClick::Object;
+    return ViewportClick::None;
+}
+
 // ----- wire ---------------------------------------------------------------------------
 
 const Pose* PoseConfig::find(std::uint32_t uid) const noexcept {
@@ -758,6 +953,15 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 continue;
             }
             entry->pose.set_bone(row.key, {row.value[0], row.value[1], row.value[2]});
+        } else if (row.key == kPresetKey) {
+            const float id = row.value[0];
+            if (id != std::floor(id) || id < 0.0f || id >= float(Preset::Count) ||
+                row.value[1] != 0.0f || row.value[2] != 0.0f ||
+                entry->pose.preset != Preset::Bind) {
+                ++result.rejected;
+                continue;
+            }
+            entry->pose.preset = Preset(std::uint8_t(id));
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);

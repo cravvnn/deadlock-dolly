@@ -144,6 +144,14 @@ constexpr std::uintptr_t kSceneAnimatableVtable = 0x6128F8;
 constexpr std::size_t kObjectBoneCount = 0xF0;
 constexpr std::size_t kObjectBones = 0xF8;
 constexpr std::size_t kRigNameBytes = 64;
+// Scene slot 28 SetSceneObjectBounds(scene, obj, mins, maxs) (0x0D87A0, the
+// same body on 6883/6889/6890) floors mins and ceils maxs and stores them as two
+// 16-byte vectors in the block at [obj+0x20]: mins at +0x00, maxs at +0x10.
+// meshsystem 0xA3B0 pushes the bind mesh box through it; a posed character
+// reads that box back, unions its posed bone box and pushes the result.
+constexpr std::size_t kObjectBoundsBlock = 0x20;
+constexpr std::size_t kBoundsBlockMins = 0x00;
+constexpr std::size_t kBoundsBlockMaxs = 0x10;
 
 // Engine entry points, resolved only after every gate passes.
 using CreateLightFn = void*(__fastcall*)(void*, const void*, void*);
@@ -165,6 +173,7 @@ using CreateBarnFn = void*(__fastcall*)(void*, const void*, void*);
 using AttributesFn = void*(__fastcall*)(void*, void*);
 using AttributeSyncFn = void(__fastcall*)(void*, void*);
 using ObjectBoundsFn = void(__fastcall*)(void*);
+using SetBoundsFn = void(__fastcall*)(void*, void*, const float*, const float*);
 using CreateInterfaceFn = void*(*)(const char*, int*);
 
 struct ResourceManifestLoadDesc {
@@ -195,9 +204,14 @@ struct LoadSlot {
 // and the bone palette the runtime writes.
 struct RigState {
     rig::Skeleton skeleton;
+    // The bind skeleton with the bundled idle preset's locals swapped in,
+    // built once at spawn (no lookup or I/O per pose); empty when the model
+    // has no preset or it does not fit this skeleton.
+    rig::Skeleton idle;
     std::vector<rig::BoneClass> classes;
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
+    bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
 // barn light; `barn` holds every frustum of a barn light (up to six).
@@ -248,6 +262,7 @@ DeleteObjectFn gDeleteObject = nullptr;
 SyncFlagsFn gSyncFlags = nullptr;
 BoundsRefreshFn gMeshBounds = nullptr;
 LightBoundsFn gLightBounds = nullptr;
+SetBoundsFn gSetBounds = nullptr;
 NormalizeFn gNormalize = nullptr;
 NameInitFn gNameInit = nullptr;
 RequestGroupFn gRequestGroup = nullptr;
@@ -997,6 +1012,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     gDeleteObject = reinterpret_cast<DeleteObjectFn>(gSceneVtable[kSlotDeleteObject]);
     gSyncFlags = reinterpret_cast<SyncFlagsFn>(gSceneVtable[kSlotSyncFlags]);
     gMeshBounds = reinterpret_cast<BoundsRefreshFn>(gMeshBase + kMeshBounds);
+    gSetBounds = reinterpret_cast<SetBoundsFn>(gSceneVtable[kSlotSetBounds]);
     gLightBounds = reinterpret_cast<LightBoundsFn>(gSceneBase + kSceneLightBounds);
     gNameInit = reinterpret_cast<NameInitFn>(gResourceBase + kResourceNameInit);
     gRequestGroup = reinterpret_cast<RequestGroupFn>(gResourceVtable[kResourceSlotRequestGroup]);
@@ -1209,6 +1225,48 @@ void refresh_bounds(void* object) noexcept {
     }
 }
 
+// The culling box slot 28 last stored for `object` (the bind mesh box right
+// after refresh_bounds).
+bool read_bounds(void* object, rig::Bounds& out) noexcept {
+    __try {
+        const auto* block =
+            *reinterpret_cast<const unsigned char* const*>(static_cast<unsigned char*>(object) +
+                                                           kObjectBoundsBlock);
+        if (!block)
+            return false;
+        std::memcpy(out.mins, block + kBoundsBlockMins, sizeof(out.mins));
+        std::memcpy(out.maxs, block + kBoundsBlockMaxs, sizeof(out.maxs));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void push_bounds(void* object, const rig::Bounds& bounds) noexcept {
+    __try {
+        if (gSetBounds)
+            gSetBounds(gScene, object, bounds.mins, bounds.maxs);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// Raised arms, held weapons and striding legs reach past the bind mesh box the
+// engine culls with: grow it to the posed bones (padded, scaled) so a
+// character near the screen edge never loses a limb. Never shrinks the mesh
+// box; an unreadable or implausible box leaves the engine's own in place.
+void refresh_posed_bounds(void* object, const RigState& state, const Item& item) noexcept {
+    refresh_bounds(object);
+    rig::Bounds mesh{};
+    if (!read_bounds(object, mesh) || !mesh.valid())
+        return;
+    rig::Bounds posed{};
+    if (!rig::posed_bounds(state.matrices.data(), state.matrices.size(),
+                           rig::kPoseBoundsPadding, item.scale, &mesh, posed) ||
+        rig::contains(mesh, posed))
+        return;
+    push_bounds(object, posed);
+}
+
 std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
     scene_sandbox::Transform transform{};
     if (!scene_sandbox::build_transform(item, transform))
@@ -1219,13 +1277,18 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
     root.scale = transform.scale;
     root.rotation = {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]};
     const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
+    // The idle preset is the base layer; the quick controls and bone overrides
+    // compose on top of it exactly as they do on the bind pose.
+    const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
     try {
-        const auto deltas = pose ? rig::pose_deltas(state.skeleton, state.map, *pose)
-                                 : std::vector<rig::Quat>{};
-        if (!rig::solve_world(state.skeleton, deltas, root, state.matrices.data(),
-                              state.matrices.size()))
+        const auto deltas = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
+                                                   : std::vector<rig::Quat>{};
+        if (!rig::solve_world(base, deltas, root, state.matrices.data(), state.matrices.size()))
             return {};
         auto info = std::make_shared<RigInfo>();
+        info->idle_available = state.has_idle();
+        info->preset = idle ? rig::Preset::Idle : rig::Preset::Bind;
         info->uid = item.uid;
         info->names = state.skeleton.names;
         info->classes = state.classes;
@@ -1256,7 +1319,7 @@ void apply_rig_pose(Owned& owned, const Item& item) noexcept {
         set_error(Error::CreateFailed, "A character's bone palette no longer matches its skeleton.");
         return;
     }
-    refresh_bounds(owned.object);
+    refresh_posed_bounds(owned.object, state, item);
     publish_rig_info(std::move(info));
 }
 
@@ -1296,6 +1359,18 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     std::shared_ptr<RigState> rig_state;
     if (item.rig())
         rig_state = load_rig(model_data(model));
+    if (rig_state) {
+        // Bundled idle preset (compiled table, O(log n) lookup by model path):
+        // resolved once here, never on a pose update.
+        if (const rig::PresetEntry* preset = rig::find_idle_preset(item.wire_model)) {
+            try {
+                rig::apply_preset(rig_state->skeleton, rig::preset_bones(*preset), preset->count,
+                                  rig_state->idle);
+            } catch (...) {
+                rig_state->idle = {};
+            }
+        }
+    }
     void* object = nullptr;
     if (rig_state) {
         object = create_mesh(model, transform, kAnimatableDesc, item, world);

@@ -1,16 +1,16 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 364,
+  "accounted_units": 366,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 4,
     "no independent lifecycle": 46,
     "stateful partial/open": 126,
-    "generated data/schema": 10,
+    "generated data/schema": 11,
     "child-job contract open": 3,
     "native owner/delegated contract open": 147,
-    "offline-tool scope": 27
+    "offline-tool scope": 28
   },
   "families": {
     "L05": 23,
@@ -1817,7 +1817,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "468e7167afc8c6c5304e65836a3a4d5298ac3a97b67d6ccb064ef410a15653f7",
+      "sha256": "cc749ce1dff93bb9d36a749cff80d17d87970994d1fa2e72ed305ea66b8bd04b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1884,7 +1884,8 @@
       "reconciliation_20261122": "2026-11-22: framing grid, pause-after-capture and movement speed save through DollyApp._commit_settings (owned fields over the latest settings) instead of a stale snapshot.",
       "reconciliation_20261123": "2026-11-23: cinematic prepare cleanup keeps the original error",
       "reconciliation_20261123weather": "2026-11-23 weather branch: Scene weather and Look particle preset/intensity actions update the shot, refresh the desktop Scene page and apply it live.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2067,7 +2068,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "f1724a0bf7569a450e59b68c22058860f89b314f0a61de9b764937ca2f7734ff",
+      "sha256": "8000f0223ad2f9b87504f5a2d8196739969d8e88ce38242b44b9257ddd7c3013",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2116,7 +2117,8 @@
       "reconciliation_20261118": "2026-11-18: Camera list publishes the effective roll.",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
       "reconciliation_20261123weather": "2026-11-23 weather branch: WEATHER_ACTIONS (IDs 125-136) and set_particle_preset/intensity (137-138); pack_config carries the particle preset and intensity.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -3864,7 +3866,7 @@
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "f5762fab85b25e94207871f5b0308f0011a6c2af6d1e4e41e297293b24c8cfbc",
+      "sha256": "5a7799fbedf8c1cda38c9386925129cc0082f8fdd84c1d7a020b6a84a7b76bdd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3891,7 +3893,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/pacing.py",
@@ -4808,7 +4811,7 @@
     },
     {
       "path": "dolly/rig_pose.py",
-      "sha256": "7597ae153cc1e063be0411eabe88a984b032e703a525875498a43a530cab214d",
+      "sha256": "ff432697330aed11900520beccc4a435be6aa49bdd5e81a81ede2e3ca788043a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4840,7 +4843,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/runtime.py",
@@ -7898,7 +7902,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "c89995a8b6c5b243689f405e253f9fa101b30c5f65c24c77be105c6e67bbbd2f",
+      "sha256": "00090cc3cf1ba8ad6c097dbdc4e1643ab30a479bd5493256cbfde97c23600bc0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -7930,7 +7934,8 @@
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
       "reconciliation_20261123weather": "2026-11-23 weather branch: SetWeatherPreset..SetWeatherIncludeEffects (125-136) and SetParticlePreset/Intensity (137-138); snapshot carries the particle preset and intensity.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -8877,7 +8882,7 @@
     },
     {
       "path": "native/include/dolly_rig_pose.hpp",
-      "sha256": "90b00128a3ef4c0705d0b2de20c55a0cf95439674f5a7b8eddc202d0596eae42",
+      "sha256": "d45c7bbb1ad880195b416ef47d76bb952ac8e216b6e930c84acc0d9da59fc0e9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8899,7 +8904,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
@@ -8981,7 +8987,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "f11cc61bc11e0145320701368ee2d256cfec726a7284d6f0f601953b296450a8",
+      "sha256": "722f3796577d197dd2961b07de53d550a6937fb5e0a0c1e30c9258267b899ce7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8997,7 +9003,8 @@
         ],
         "persistent_state_signals": []
       },
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -9835,7 +9842,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "fe2d9ac2f39fb9973241d49adaa20fc90750ce18c453ef4a9e29b25b4b2b69ca",
+      "sha256": "dce935fe85d5ff55d3ca24d3705a029f732854fbb460e02c6010978f75b4c188",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9877,7 +9884,8 @@
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape closes an open picker before drawers or the panel",
       "reconciliation_20261123weather": "2026-11-23 weather branch: editor_enqueue validates Scene weather values with weather::valid_panel_value.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -10367,7 +10375,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "59641df99df432a6bffab36cbde79db8b6218d39f2af38ee91d9b21fd5320742",
+      "sha256": "0f82d43a0fb5d924624e974db64f05810903c5ee6d5bac1bee1481bbcb12425b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10394,7 +10402,8 @@
       "reconciliation_20261119v": "2026-11-19: declares key_cap_label() for the classic key-cap chip text (O4). adds reset_path_confirm_, the deferred open request for the classic reset confirmation (O3).",
       "reconciliation_20261120e": "2026-11-20: Remembers the camera range the Shot timeline view was fitted to.",
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: rail tab arrays sized for seven tabs."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: rail tab arrays sized for seven tabs.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -10597,7 +10606,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "d65bb14f393169283b5030fc6224d021e02459b0924fc0bb87fd7af6fd871c5e",
+      "sha256": "8cfa318390b2fd54c4e27fdada4de3d4559a52de8533a9c1d4b0a7bcda4046f9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10618,11 +10627,12 @@
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: per-tab state sized for seven tabs.",
       "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "1ddb0e5af62a3ca0cb01b43e5ad2cef3498af423c50b5a484ce103f49a92eb8f",
+      "sha256": "afb2892182183bef80285efc0008042b993e6e7dd9ecd222c2349ad63d58b5e6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10651,7 +10661,8 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: Scene drawer (weather, wind with hero wakes, precipitation, ground and haze); classic particles stay on Look.",
       "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height",
       "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -11041,7 +11052,7 @@
     },
     {
       "path": "native/src/dolly_rig_pose.cpp",
-      "sha256": "dfd2f40a04a0a123f76ba9130c87f7d0b92d2ade9a72328a0e8d0eb1a67084b0",
+      "sha256": "8e287c14535562f7148472aef4b8166ddd133c8f3f5b49c78a4a28c0987cd295",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11061,7 +11072,31 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
+    },
+    {
+      "path": "native/src/dolly_rig_presets_generated.hpp",
+      "sha256": "9b46c793caf0966de7969823d78fa218fe138cd3fafbb454c25ea089a28452ce",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "generated",
+      "disposition": "generated data/schema",
+      "reason": "Reviewed generated constants/embedded resource definitions; verification belongs to generator/source/compatibility checks, not an independent runtime owner.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_pose_tests.cpp",
+        "tests/test_rig_pose.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Generated by tools/rig_presets.py header; edit assets/rig_presets/idle_poses.json, not this file.",
+        "classes": [],
+        "functions": [],
+        "imports": [],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130idle": "2026-11-30: added. 2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_sandbox_catalog.cpp",
@@ -11119,7 +11154,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "8f07be9cf5d9b59498a6d56e7042933c07ba77b9640c482ca7487e6df7323237",
+      "sha256": "3d0a3378397914c22c6430263f6a7fa652f8ffa1329b17a9af7e5d66861620f8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11144,7 +11179,8 @@
         "persistent_state_signals": []
       },
       "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
@@ -11174,7 +11210,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "4037d0bca61b9e74b4f8c32f1dd3c44dc0420bf4f5261a039125958afed2ad6d",
+      "sha256": "e37a98ff6f7a3c8bdca19daa6c1e0759b392527fffd80a986cf1101541081f0f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11207,7 +11243,8 @@
       },
       "reconciliation_20261129_6889": "2026-11-29: reviewed Deadlock build 6889 compatibility data; see commit log",
       "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
-      "reconciliation_20261130barn": "2026-11-30 barn lights (stage 5): spot, omni and barn rows build CSceneBarnLightObject frusta through scene slot 37 with the light_omni2 desc generator, castshadows/count attributes and barn type flags; legacy CreateLightObject fallback. Pure generator covered by native/tests/scene_sandbox_tests.cpp against emulator golden vectors."
+      "reconciliation_20261130barn": "2026-11-30 barn lights (stage 5): spot, omni and barn rows build CSceneBarnLightObject frusta through scene slot 37 with the light_omni2 desc generator, castshadows/count attributes and barn type flags; legacy CreateLightObject fallback. Pure generator covered by native/tests/scene_sandbox_tests.cpp against emulator golden vectors.",
+      "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -12841,6 +12878,62 @@
       "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
     },
     {
+      "path": "tools/rig_presets.py",
+      "sha256": "bf0bf5f3c3d00871367594d85dd2efc5794985ddeec78d6c72527a535804837d",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L06",
+      "disposition": "offline-tool scope",
+      "reason": "Invoked as a local tool/job; generated files/processes are checked by build/release owners. No claim of formal tool crash/network correctness.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_rig_pose.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Convert DeadlockRigs idle poses into Dolly's bundled rig presets.",
+        "classes": [],
+        "functions": [
+          "qmul",
+          "qconj",
+          "qnorm",
+          "qrot",
+          "q2m",
+          "m2q",
+          "mmul",
+          "mtrans",
+          "mvec",
+          "parse_skeleton",
+          "model_rotations",
+          "mirror_turns",
+          "convert_bones",
+          "dump_skeleton",
+          "convert",
+          "write_asset",
+          "clip_frame",
+          "verify",
+          "fixture",
+          "bone_key",
+          "render_header",
+          "header",
+          "main"
+        ],
+        "imports": [
+          "__future__",
+          "argparse",
+          "json",
+          "math",
+          "pathlib",
+          "re",
+          "struct",
+          "subprocess",
+          "sys"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130idle": "2026-11-30: added. 2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py."
+    },
+    {
       "path": "tools/tla/check.mjs",
       "sha256": "0d0aaca04344ad0f22883d2efb1732c940a32f6fb3c5ccf794161f403816d614",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -14334,6 +14427,16 @@
     },
     {
       "path": "assets/reshade/Deadlock-Dolly.ini",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "assets/rig_presets/README.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "assets/rig_presets/idle_poses.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -19403,6 +19506,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/src/dolly_rig_presets_generated.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/dolly_sandbox_catalog.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -19744,6 +19852,11 @@
     },
     {
       "path": "native/tests/rig_pose_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/rig_preset_reference.inc",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21485,6 +21598,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tools/rig_presets.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/tla/LICENSE.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -21521,11 +21639,11 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 611,
-    "implementation/tool": 363,
+    "metadata/configuration/documentation input": 613,
+    "implementation/tool": 365,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 119,
+    "test/support input": 120,
     "external dependency/resource": 214
   },
   "unclassified": 0,

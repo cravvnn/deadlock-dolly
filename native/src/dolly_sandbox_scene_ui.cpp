@@ -435,6 +435,22 @@ unsigned OverlayPanel::sandbox_drop_source() const noexcept {
 ImVec4 OverlayPanel::sandbox_favorite_rect() const noexcept {
     return rail_design_ ? rail_design_->sandbox.favorite_rect : ImVec4();
 }
+std::uint32_t OverlayPanel::sandbox_rig_bone_key() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.rig_bone_key : 0u;
+}
+int OverlayPanel::sandbox_rig_hover_bone() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.rig_hover_bone : -1;
+}
+int OverlayPanel::sandbox_rig_region() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.rig_region : -1;
+}
+void OverlayPanel::set_sandbox_rig_show_bone(bool show) noexcept {
+    if (rail_design_)
+        rail_design_->sandbox.rig_show_bone = show;
+}
+bool OverlayPanel::sandbox_gizmo_active() const noexcept {
+    return rail_design_ && rail_design_->sandbox.gizmo.active;
+}
 
 void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Consume the Escape handoff even when this frame cannot draw: the panel
@@ -839,32 +855,97 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
     }
 
-    // Pose / Rig: the bone picked in the drawer, as a ring on its live world
-    // origin joined to its parent. Reads the last solved palette, so it moves
-    // with each committed pose.
-    if (sandbox.rig_open && sandbox.rig_show_bone && sandbox.rig_bone_key &&
-        sandbox.selected < scene_count && scene.items[sandbox.selected].rig()) {
-        if (const auto info = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid)) {
-            const std::size_t bones = std::min(info->names.size(), info->world_origins.size() / 3);
-            for (std::size_t bone = 0; bone < bones; ++bone) {
-                if (rig::bone_key(info->names[bone]) != sandbox.rig_bone_key)
-                    continue;
-                auto origin = [&](std::size_t at) {
-                    return Vec3{info->world_origins[at * 3], info->world_origins[at * 3 + 1],
-                                info->world_origins[at * 3 + 2]};
-                };
-                const ImU32 accent = tint(t::accent_default, 1.0f);
-                ImVec2 at{};
-                if (!project_world(view, origin(bone), at))
+    // Pose / Rig bone dots: the selected character's control bones for the
+    // drawer's region ("All": the main joints), capped so facial and cloth
+    // helpers never flood the stage. Dim dots, a bright accent ring on the
+    // picked bone joined to its parent, a hover ring and a name pill. They read
+    // the last solved palette, so they follow each committed pose. Only shown
+    // while Pose / Rig is open with Show bone in viewport on; otherwise the
+    // viewport picks objects exactly as before.
+    std::shared_ptr<const scene_sandbox_runtime::RigInfo> rig_live;
+    std::vector<rig::ScreenDot> bone_dots;
+    if (sandbox.rig_open && sandbox.rig_show_bone && sandbox.selected < scene_count &&
+        scene.items[sandbox.selected].rig())
+        rig_live = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid);
+    if (!rig_live)
+        sandbox.rig_hover_bone = -1;
+    std::size_t rig_bones = 0;
+    auto rig_origin = [&](std::size_t at) {
+        return Vec3{rig_live->world_origins[at * 3], rig_live->world_origins[at * 3 + 1],
+                    rig_live->world_origins[at * 3 + 2]};
+    };
+    if (rig_live) {
+        rig_bones = std::min({rig_live->names.size(), rig_live->world_origins.size() / 3,
+                              rig_live->classes.size()});
+        const auto region = rig::Region(std::clamp(sandbox.rig_region, 0, int(rig::Region::Count)));
+        std::vector<rig::BoneClass> classes(rig_live->classes.begin(),
+                                            rig_live->classes.begin() + std::ptrdiff_t(rig_bones));
+        std::vector<int> handles = rig::handle_bones(classes, region);
+        int picked = -1;
+        for (std::size_t bone = 0; bone < rig_bones && sandbox.rig_bone_key; ++bone)
+            if (rig::bone_key(rig_live->names[bone]) == sandbox.rig_bone_key)
+                picked = int(bone);
+        if (picked >= 0 && std::find(handles.begin(), handles.end(), picked) == handles.end())
+            handles.push_back(picked);
+        bone_dots.reserve(handles.size());
+        for (int bone : handles) {
+            rig::ScreenDot dot{};
+            dot.bone = bone;
+            ImVec2 at{};
+            dot.visible = project_world(view, rig_origin(std::size_t(bone)), at);
+            dot.x = at.x;
+            dot.y = at.y;
+            bone_dots.push_back(dot);
+        }
+        // Faint sticks from each dot to its nearest shown ancestor read the
+        // skeleton without competing with the scene.
+        for (const auto& dot : bone_dots) {
+            if (!dot.visible)
+                continue;
+            int parent = std::size_t(dot.bone) < rig_live->parents.size()
+                             ? rig_live->parents[std::size_t(dot.bone)]
+                             : -1;
+            for (int guard = 0; parent >= 0 && guard < 1024; ++guard) {
+                const auto shown = std::find_if(bone_dots.begin(), bone_dots.end(),
+                                                [&](const rig::ScreenDot& other) {
+                                                    return other.bone == parent;
+                                                });
+                if (shown != bone_dots.end()) {
+                    if (shown->visible)
+                        dl->AddLine(ImVec2(shown->x, shown->y), ImVec2(dot.x, dot.y),
+                                    tint(t::text_muted, 0.28f), 1.0f * scale);
                     break;
-                const int parent = bone < info->parents.size() ? info->parents[bone] : -1;
+                }
+                parent = std::size_t(parent) < rig_live->parents.size()
+                             ? rig_live->parents[std::size_t(parent)]
+                             : -1;
+            }
+        }
+        for (const auto& dot : bone_dots) {
+            if (!dot.visible || dot.bone == picked)
+                continue;
+            const bool hovered = dot.bone == sandbox.rig_hover_bone;
+            const ImVec2 at(dot.x, dot.y);
+            dl->AddCircleFilled(at, (hovered ? 4.0f : 3.0f) * scale, IM_COL32(8, 10, 12, 150), 12);
+            dl->AddCircleFilled(at, (hovered ? 3.0f : 2.2f) * scale,
+                                hovered ? t::U32(t::text_primary) : tint(t::text_muted, 0.85f),
+                                12);
+            if (hovered)
+                dl->AddCircle(at, 7 * scale, t::U32(t::text_primary), 20, 1.4f * scale);
+        }
+        if (picked >= 0) {
+            const ImU32 accent = tint(t::accent_default, 1.0f);
+            ImVec2 at{};
+            if (project_world(view, rig_origin(std::size_t(picked)), at)) {
+                const int parent = std::size_t(picked) < rig_live->parents.size()
+                                       ? rig_live->parents[std::size_t(picked)]
+                                       : -1;
                 ImVec2 from{};
-                if (parent >= 0 && std::size_t(parent) < bones &&
-                    project_world(view, origin(std::size_t(parent)), from))
+                if (parent >= 0 && std::size_t(parent) < rig_bones &&
+                    project_world(view, rig_origin(std::size_t(parent)), from))
                     dl->AddLine(from, at, tint(t::accent_default, 0.7f), 2 * scale);
                 dl->AddCircle(at, 7 * scale, accent, 20, 2 * scale);
                 dl->AddCircleFilled(at, 2.5f * scale, accent);
-                break;
             }
         }
     }
@@ -988,6 +1069,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     sandbox.hover_axis = hover_axis;
+    // Bone dot under the pointer: gizmo handles keep their hover, and a live
+    // gesture or drop never highlights a bone.
+    const float bone_radius = 9 * scale;
+    int hover_bone = -1;
+    if (rig_live && in_scene && !sandbox.drag_active && !sandbox.gizmo.active && hover_axis < 0 &&
+        !hover_center)
+        hover_bone = rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
+                                   io.MousePos.y, bone_radius);
+    sandbox.rig_hover_bone = hover_bone;
     // Subtle axis label only while the handle is hovered or dragged; it never
     // adds floating text to an idle viewport.
     if (move_tool && origin_visible) {
@@ -1007,7 +1097,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
     // Kara hover name pill for the object under the pointer (its own handle or
     // an axis keeps the stage clean instead).
-    if (hover_object >= 0 && hover_axis < 0 && !hover_center) {
+    if (hover_bone >= 0 && std::size_t(hover_bone) < rig_bones) {
+        const auto dot = std::find_if(bone_dots.begin(), bone_dots.end(),
+                                      [&](const rig::ScreenDot& d) { return d.bone == hover_bone; });
+        if (dot != bone_dots.end()) {
+            const std::string name = fit_label(rig_live->names[std::size_t(hover_bone)].c_str(), 240);
+            name_pill(dl, ImVec2(dot->x, dot->y + 12 * scale), name.c_str(), io.DisplaySize, scale);
+        }
+    } else if (hover_object >= 0 && hover_axis < 0 && !hover_center) {
         const auto& item = scene.items[unsigned(hover_object)];
         const std::string name =
             fit_label(item.name[0] ? item.name : (item.is_light ? "Light" : "Prop"), 240);
@@ -1055,7 +1152,31 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
             centre_hit = axis_hit < 0 && origin_distance_sq <= (13 * scale) * (13 * scale);
         }
-        if (axis_hit >= 0 || centre_hit) {
+        // Rotate / Scale start their gesture on the selected marker itself:
+        // its 13 px core is a gizmo handle too, so a bone dot never steals it.
+        bool marker_handle = false;
+        if (!move_tool && sandbox.selected < scene_count && markers[sandbox.selected].on_screen) {
+            const float mdx = io.MousePos.x - markers[sandbox.selected].screen.x;
+            const float mdy = io.MousePos.y - markers[sandbox.selected].screen.y;
+            marker_handle = mdx * mdx + mdy * mdy <= (13 * scale) * (13 * scale);
+        }
+        const int bone_hit =
+            rig_live ? rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
+                                     io.MousePos.y, bone_radius)
+                     : -1;
+        const rig::ViewportClick click = rig::resolve_click(
+            false, false, axis_hit >= 0 || centre_hit || marker_handle, bone_hit, hit);
+        if (click == rig::ViewportClick::Bone && std::size_t(bone_hit) < rig_bones) {
+            // Pick the bone for the Bone control sliders. Its region stays when
+            // the dot came from it ("All" lists every main joint).
+            sandbox_pointer_consumed_ = true;
+            sandbox.rig_bone_key = rig::bone_key(rig_live->names[std::size_t(bone_hit)]);
+            const auto& cls = rig_live->classes[std::size_t(bone_hit)];
+            const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
+                                cls.role != rig::Role::None && !cls.helper;
+            if (!in_all && sandbox.rig_region != int(cls.region))
+                sandbox.rig_region = int(cls.region);
+        } else if (axis_hit >= 0 || centre_hit) {
             sandbox_pointer_consumed_ = true;
             const auto& item = scene.items[sandbox.selected];
             auto& gizmo = sandbox.gizmo;

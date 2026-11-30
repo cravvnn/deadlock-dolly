@@ -1,7 +1,10 @@
 // Riggable characters: FK math, parent order and cycle guards, the Deadlock
 // hero bone classifier on real bone lists, quick-pose directions, pose
-// clamping and the DLYRIG01 wire decode. Pure functions, no engine.
+// clamping, the DLYRIG01 wire decode, the bundled idle presets against the
+// real Haze and Lash skeletons and clips, posed-limb culling bounds and the
+// viewport bone-dot hit tests. Pure functions, no engine.
 #include "dolly_rig_pose.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -594,6 +597,376 @@ void wire() {
     zeros.rows[0] = {1, std::uint32_t(Control::HeadPitch), {0, 0, 0}};
     require(decode(zeros, config) && config.entries.empty(), "all-zero pose kept an entry");
 }
+struct RefBone {
+    const char* name;
+    int parent;
+    float position[3];
+    float rotation[4];
+    float scale;
+};
+struct RefLocal {
+    const char* name;
+    float rotation[4];
+    float position[3];
+};
+#include "rig_preset_reference.inc"
+
+template <std::size_t N>
+Skeleton from_reference(const RefBone (&bones)[N]) {
+    Skeleton skeleton;
+    for (const auto& bone : bones) {
+        skeleton.names.emplace_back(bone.name);
+        skeleton.parents.push_back(std::int16_t(bone.parent));
+        BoneTransform local{};
+        for (int a = 0; a < 3; ++a)
+            local.position[a] = bone.position[a];
+        local.rotation = {bone.rotation[0], bone.rotation[1], bone.rotation[2], bone.rotation[3]};
+        local.scale = bone.scale;
+        skeleton.bind_local.push_back(local);
+    }
+    return skeleton;
+}
+
+// The bundled DeadlockRigs idle preset, applied to a hero's real VPK bind
+// skeleton, must reproduce the game's own stand-idle clip, frame 0, bone by
+// bone (rotation and position, Source units).
+template <std::size_t B, std::size_t C>
+void real_idle(const char* label, const char* model, const RefBone (&bind)[B],
+               const RefLocal (&clip)[C]) {
+    const Skeleton skeleton = from_reference(bind);
+    require(valid_skeleton(skeleton), "reference skeleton is invalid");
+    const PresetEntry* entry = find_idle_preset(model);
+    require(entry != nullptr, "hero has no bundled idle preset");
+    require(entry->count == C, "preset and clip reference list different bones");
+    Skeleton idle;
+    const std::size_t matched = apply_preset(skeleton, preset_bones(*entry), entry->count, idle);
+    require(matched == entry->count, "a preset bone is missing from the real skeleton");
+    float worst_q = 0, worst_t = 0;
+    for (const auto& expect : clip) {
+        const int bone = index_of(idle, expect.name);
+        require(bone >= 0, "clip bone missing from the skeleton");
+        const Quat& q = idle.bind_local[std::size_t(bone)].rotation;
+        const float same = std::max({std::abs(q.x - expect.rotation[0]),
+                                     std::abs(q.y - expect.rotation[1]),
+                                     std::abs(q.z - expect.rotation[2]),
+                                     std::abs(q.w - expect.rotation[3])});
+        const float flip = std::max({std::abs(q.x + expect.rotation[0]),
+                                     std::abs(q.y + expect.rotation[1]),
+                                     std::abs(q.z + expect.rotation[2]),
+                                     std::abs(q.w + expect.rotation[3])});
+        worst_q = std::max(worst_q, std::min(same, flip));
+        for (int a = 0; a < 3; ++a)
+            worst_t = std::max(worst_t, std::abs(idle.bind_local[std::size_t(bone)].position[a] -
+                                                 expect.position[a]));
+    }
+    require(worst_q < 2e-4f, "idle preset rotation differs from the game clip");
+    require(worst_t < 5e-3f, "idle preset position differs from the game clip");
+    // Bones the preset leaves alone (the face under the head) keep the bind.
+    for (std::size_t i = 0; i < skeleton.size(); ++i) {
+        bool listed = false;
+        for (const auto& expect : clip)
+            listed |= skeleton.names[i] == expect.name;
+        if (listed)
+            continue;
+        for (int a = 0; a < 3; ++a)
+            require(idle.bind_local[i].position[a] == skeleton.bind_local[i].position[a],
+                    "a bone outside the preset moved");
+    }
+    // The idle pose really differs from the bind pose and stays a clean FK
+    // input: the pelvis drops and both hands move.
+    std::vector<BoneTransform> bind_model, idle_model;
+    require(solve_model(skeleton, {}, bind_model) && solve_model(idle, {}, idle_model),
+            "idle skeleton does not solve");
+    const int hand_l = index_of(skeleton, "hand_L"), hand_r = index_of(skeleton, "hand_R");
+    require(distance(bind_model[std::size_t(hand_l)], idle_model[std::size_t(hand_l)]) > 3.0f &&
+                distance(bind_model[std::size_t(hand_r)], idle_model[std::size_t(hand_r)]) > 3.0f,
+            "idle preset did not move the hands");
+    // Quick controls layer on the idle base exactly as on the bind pose.
+    const RigMap map = build_rig_map(idle, classify(idle));
+    require(map.riggable(), "idle skeleton is not riggable");
+    Pose pose;
+    pose.preset = Preset::Idle;
+    pose.set_control(Control::ArmRaiseL, 90);
+    std::vector<BoneTransform> layered;
+    require(solve_model(idle, pose_deltas(idle, map, pose), layered), "layered idle failed");
+    // (Idle arms already reach forward, so the raise is checked as motion.)
+    require(distance(layered[std::size_t(hand_l)], idle_model[std::size_t(hand_l)]) > 5.0f,
+            "arm raise does not move the hand from the idle base");
+    for (int a = 0; a < 3; ++a)
+        require(near(layered[std::size_t(hand_r)].position[a],
+                     idle_model[std::size_t(hand_r)].position[a], 1e-2f),
+                "a left-arm control moved the right hand on the idle base");
+    std::printf("  %s: %zu idle bones match the clip (max quaternion %.1e, position %.1e u)\n",
+                label, matched, double(worst_q), double(worst_t));
+}
+
+void presets() {
+    std::size_t count = 0;
+    const PresetEntry* table = idle_presets(count);
+    require(table && count >= 50, "bundled idle preset table is missing");
+    std::size_t bones = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const PresetEntry& entry = table[i];
+        require(entry.count > 0 && entry.count <= kMaxBones, "preset bone count out of range");
+        require(i == 0 || std::strcmp(table[i - 1].model, entry.model) < 0,
+                "preset table is not sorted by model");
+        require(find_idle_preset(entry.model) == &entry, "preset lookup misses its own model");
+        const PresetBone* list = preset_bones(entry);
+        require(list != nullptr, "preset bones out of range");
+        for (std::size_t b = 0; b < entry.count; ++b) {
+            const PresetBone& bone = list[b];
+            const float length = std::sqrt(bone.rotation[0] * bone.rotation[0] +
+                                           bone.rotation[1] * bone.rotation[1] +
+                                           bone.rotation[2] * bone.rotation[2] +
+                                           bone.rotation[3] * bone.rotation[3]);
+            require(is_bone_key(bone.key) && std::abs(length - 1.0f) < 1e-3f,
+                    "preset bone is not a keyed unit rotation");
+            for (float v : bone.position)
+                require(std::isfinite(v) && std::abs(v) < 2048.0f, "preset bone position");
+        }
+        bones += entry.count;
+    }
+    // Path matching: compiled suffix, either slash, any case.
+    const PresetEntry* haze = find_idle_preset("models/heroes_staging/haze/haze.vmdl_c");
+    require(haze && std::strcmp(haze->slug, "haze") == 0, "haze preset not found by vmdl_c");
+    require(find_idle_preset("MODELS\\heroes_staging\\Haze\\haze.vmdl") == haze,
+            "preset lookup is case or slash sensitive");
+    const PresetEntry* lash = find_idle_preset("models/heroes_wip/lash/lash.vmdl_c");
+    require(lash && std::strcmp(lash->slug, "lash") == 0, "lash preset not found");
+    require(!find_idle_preset("models/props_street/citi_crate_01.vmdl_c") &&
+                !find_idle_preset("") && !find_idle_preset("models/heroes_staging/haze"),
+            "a non-hero model found a preset");
+    // A different skeleton (too few matching bones) never takes a preset.
+    const Skeleton humanoid_rig = humanoid();
+    Skeleton untouched = humanoid_rig;
+    require(apply_preset(humanoid_rig, preset_bones(*haze), haze->count, untouched) == 0 &&
+                untouched.names == humanoid_rig.names,
+            "a foreign skeleton accepted a preset");
+    require(apply_preset(humanoid_rig, nullptr, 0, untouched) == 0, "empty preset applied");
+    std::printf("  %zu bundled idle presets, %zu bones\n", count, bones);
+    real_idle("haze", kHazeModel, kHazeBind, kHazeClip);
+    real_idle("lash", kLashModel, kLashBind, kLashClip);
+}
+
+void preset_wire() {
+    RigWireBlock block = block_with(4);
+    block.rows[0] = {3, kPresetKey, {1, 0, 0}};
+    block.rows[1] = {3, std::uint32_t(Control::HeadYaw), {20, 0, 0}};
+    block.rows[2] = {4, kPresetKey, {1, 0, 0}};
+    block.rows[3] = {5, kPresetKey, {0, 0, 0}};
+    PoseConfig config;
+    require(decode(block, config) && config.rejected == 0, "preset rows rejected");
+    require(config.find(3) && config.find(3)->preset == Preset::Idle &&
+                config.find(3)->edited(),
+            "preset and control did not share one entry");
+    const Pose* idle_only = config.find(4);
+    require(idle_only && idle_only->preset == Preset::Idle && !idle_only->edited() &&
+                !idle_only->empty(),
+            "an idle-only character lost its entry");
+    require(!config.find(5), "a bind preset row kept an entry");
+    RigWireBlock bad = block_with(4);
+    bad.rows[0] = {3, kPresetKey, {2, 0, 0}};    // unknown preset
+    bad.rows[1] = {3, kPresetKey, {0.5f, 0, 0}};  // fractional
+    bad.rows[2] = {3, kPresetKey, {1, 1, 0}};    // stray value
+    bad.rows[3] = {6, kPresetKey, {1, 0, 0}};
+    require(decode(bad, config) && config.rejected == 3 && config.entries.size() == 1,
+            "invalid preset rows not rejected individually");
+    RigWireBlock dup = block_with(2);
+    dup.rows[0] = {3, kPresetKey, {1, 0, 0}};
+    dup.rows[1] = {3, kPresetKey, {1, 0, 0}};
+    require(decode(dup, config) && config.rejected == 1, "duplicate preset row accepted");
+    Pose pose;
+    pose.preset = Preset::Idle;
+    require(!pose.empty() && !pose.edited(), "preset-only pose classified wrongly");
+}
+
+Bounds box_of(const std::vector<Matrix3x4>& world) {
+    Bounds box{};
+    for (int a = 0; a < 3; ++a) {
+        box.mins[a] = std::numeric_limits<float>::max();
+        box.maxs[a] = -std::numeric_limits<float>::max();
+    }
+    for (const auto& m : world)
+        for (int a = 0; a < 3; ++a) {
+            box.mins[a] = std::min(box.mins[a], m.m[a][3]);
+            box.maxs[a] = std::max(box.maxs[a], m.m[a][3]);
+        }
+    return box;
+}
+
+void bounds() {
+    const Skeleton skeleton = humanoid();
+    const RigMap map = build_rig_map(skeleton, classify(skeleton));
+    BoneTransform root{};
+    root.position[0] = 500;
+    root.position[1] = -200;
+    root.position[2] = 64;
+    auto solve = [&](const Pose& pose, float scale) {
+        BoneTransform r = root;
+        r.scale = scale;
+        std::vector<Matrix3x4> world(skeleton.size());
+        require(solve_world(skeleton, pose_deltas(skeleton, map, pose), r, world.data(),
+                            world.size()),
+                "bounds fixture did not solve");
+        return world;
+    };
+    // Rest pose: every origin inside, padded exactly.
+    const auto rest = solve(Pose{}, 1.0f);
+    Bounds out{};
+    require(posed_bounds(rest.data(), rest.size(), kPoseBoundsPadding, 1.0f, nullptr, out),
+            "rest bounds failed");
+    const Bounds joints = box_of(rest);
+    for (int a = 0; a < 3; ++a)
+        require(near(out.mins[a], joints.mins[a] - kPoseBoundsPadding) &&
+                    near(out.maxs[a], joints.maxs[a] + kPoseBoundsPadding),
+                "rest bounds are not the padded joint box");
+    // Raised left arm: the box grows up (+Z) and out to the left (+Y).
+    Pose raise;
+    raise.set_control(Control::ArmRaiseL, 160);
+    const auto raised = solve(raise, 1.0f);
+    Bounds up{};
+    require(posed_bounds(raised.data(), raised.size(), kPoseBoundsPadding, 1.0f, nullptr, up),
+            "raised bounds failed");
+    const int hand = index_of(skeleton, "hand_L");
+    require(up.maxs[2] > out.maxs[2] + 0.5f &&
+                up.maxs[2] >= raised[std::size_t(hand)].m[2][3] + kPoseBoundsPadding - 1e-3f,
+            "raised arm does not extend +Z");
+    Pose out_wide;
+    out_wide.set_control(Control::ArmRaiseL, 90);
+    const auto wide = solve(out_wide, 1.0f);
+    Bounds side{};
+    require(posed_bounds(wide.data(), wide.size(), kPoseBoundsPadding, 1.0f, nullptr, side) &&
+                side.maxs[1] > out.maxs[1] + 10.0f,
+            "raised arm does not extend +Y");
+    // Forward swing extends +X.
+    Pose swing;
+    swing.set_control(Control::ArmSwingR, 90);
+    const auto swung = solve(swing, 1.0f);
+    Bounds forward{};
+    require(posed_bounds(swung.data(), swung.size(), kPoseBoundsPadding, 1.0f, nullptr, forward) &&
+                forward.maxs[0] > out.maxs[0] + 5.0f,
+            "forward swing does not extend +X");
+    // Union with the engine's bind mesh box never shrinks it.
+    Bounds mesh{};
+    for (int a = 0; a < 3; ++a) {
+        mesh.mins[a] = joints.mins[a] - 40.0f;
+        mesh.maxs[a] = joints.maxs[a] + 2.0f;
+    }
+    Bounds merged{};
+    require(posed_bounds(raised.data(), raised.size(), kPoseBoundsPadding, 1.0f, &mesh, merged),
+            "merged bounds failed");
+    require(contains(merged, mesh) && merged.maxs[2] >= up.maxs[2] && contains(merged, up),
+            "posed bounds do not contain the mesh and the posed limbs");
+    require(contains(merged, merged) && !contains(mesh, merged), "contains() is wrong");
+    // A rest pose inside a generous mesh box is fully contained (no update).
+    Bounds big = mesh;
+    for (int a = 0; a < 3; ++a) {
+        big.mins[a] -= 100.0f;
+        big.maxs[a] += 100.0f;
+    }
+    Bounds rest_in_big{};
+    require(posed_bounds(rest.data(), rest.size(), kPoseBoundsPadding, 1.0f, &big, rest_in_big) &&
+                contains(big, rest_in_big),
+            "a contained pose would push redundant bounds");
+    // Scaled hero: the joint box doubles about the root and so does the pad.
+    const auto scaled = solve(Pose{}, 2.0f);
+    Bounds twice{};
+    require(posed_bounds(scaled.data(), scaled.size(), kPoseBoundsPadding, 2.0f, nullptr, twice),
+            "scaled bounds failed");
+    const Bounds scaled_joints = box_of(scaled);
+    require(near(twice.maxs[2], scaled_joints.maxs[2] + 2.0f * kPoseBoundsPadding) &&
+                near(twice.mins[0], scaled_joints.mins[0] - 2.0f * kPoseBoundsPadding),
+            "the pad does not follow the item scale");
+    // Non-finite guard: a NaN bone is skipped, all-NaN or an invalid base
+    // never produces a box, and an absurd pose is refused.
+    auto broken = rest;
+    broken[3].m[0][3] = std::numeric_limits<float>::quiet_NaN();
+    broken[5].m[2][3] = std::numeric_limits<float>::infinity();
+    Bounds guarded{};
+    require(posed_bounds(broken.data(), broken.size(), kPoseBoundsPadding, 1.0f, nullptr, guarded) &&
+                guarded.valid() && guarded.maxs[2] <= out.maxs[2] + 1e-3f,
+            "a non-finite bone leaked into the bounds");
+    auto all_nan = rest;
+    for (auto& m : all_nan)
+        m.m[0][3] = std::numeric_limits<float>::quiet_NaN();
+    Bounds untouched{};
+    untouched.mins[0] = 7.0f;
+    untouched.maxs[0] = 7.0f;
+    require(!posed_bounds(all_nan.data(), all_nan.size(), kPoseBoundsPadding, 1.0f, nullptr,
+                          untouched) &&
+                untouched.mins[0] == 7.0f,
+            "all-NaN bones produced bounds");
+    Bounds bad_base{};
+    bad_base.mins[0] = std::numeric_limits<float>::quiet_NaN();
+    Bounds ignored{};
+    require(posed_bounds(rest.data(), rest.size(), kPoseBoundsPadding, 1.0f, &bad_base, ignored) &&
+                ignored.valid() && near(ignored.mins[0], out.mins[0]),
+            "an invalid mesh box poisoned the bounds");
+    auto far = rest;
+    far[2].m[0][3] = 1.0e6f;
+    require(!posed_bounds(far.data(), far.size(), kPoseBoundsPadding, 1.0f, nullptr, ignored),
+            "an implausible pose produced bounds");
+    require(!posed_bounds(nullptr, 3, kPoseBoundsPadding, 1.0f, nullptr, ignored) &&
+                !posed_bounds(rest.data(), 0, kPoseBoundsPadding, 1.0f, nullptr, ignored),
+            "empty input produced bounds");
+    Bounds nan_scale{};
+    require(posed_bounds(rest.data(), rest.size(), kPoseBoundsPadding,
+                         std::numeric_limits<float>::quiet_NaN(), nullptr, nan_scale) &&
+                near(nan_scale.maxs[2], out.maxs[2]),
+            "a NaN scale was not treated as 1");
+}
+
+void picking() {
+    // Closest visible dot within the radius wins; beyond it nothing.
+    const ScreenDot dots[] = {
+        {4, 100, 100, true}, {7, 108, 100, true}, {9, 104, 96, false}, {11, 300, 300, true}};
+    require(pick_dot(dots, 4, 106, 100, 9) == 7, "closest bone dot not picked");
+    require(pick_dot(dots, 4, 101, 101, 9) == 4, "closest bone dot not picked");
+    require(pick_dot(dots, 4, 104, 96, 3) == -1, "a culled (behind camera) dot was picked");
+    require(pick_dot(dots, 4, 200, 200, 9) == -1, "a far click picked a dot");
+    require(pick_dot(dots, 4, std::numeric_limits<float>::quiet_NaN(), 100, 9) == -1,
+            "a NaN pointer picked a dot");
+    require(pick_dot(nullptr, 0, 0, 0, 9) == -1 && pick_dot(dots, 4, 100, 100, 0) == -1,
+            "degenerate pick returned a dot");
+    // Strict priority: chrome, a live drag, then the gizmo, then bones, then objects.
+    require(resolve_click(true, false, true, 4, 1) == ViewportClick::Chrome,
+            "a click on the rail fell through to the viewport");
+    require(resolve_click(false, true, true, 4, 1) == ViewportClick::Drag,
+            "a live gizmo drag was interrupted");
+    require(resolve_click(false, false, true, 4, 1) == ViewportClick::Gizmo,
+            "a bone dot beat a gizmo handle");
+    require(resolve_click(false, false, false, 4, 1) == ViewportClick::Bone,
+            "an object marker beat a bone dot");
+    require(resolve_click(false, false, false, -1, 1) == ViewportClick::Object,
+            "object picking broke without bone dots");
+    require(resolve_click(false, false, false, -1, -1) == ViewportClick::None,
+            "empty space did something");
+    // Handles: "All" is the main joints only; a region lists its own bones,
+    // helpers only under Other; 200 cloth helpers stay capped.
+    const Skeleton skeleton = humanoid();
+    const auto classes = classify(skeleton);
+    const auto all = handle_bones(classes, Region::Count);
+    require(!all.empty() && all.size() <= kMaxBoneHandles, "All handles empty or uncapped");
+    for (int bone : all)
+        require(classes[std::size_t(bone)].role != Role::None, "All lists a non-control bone");
+    require(std::find(all.begin(), all.end(), index_of(skeleton, "head_end")) == all.end(),
+            "All lists an end bone");
+    const auto arm = handle_bones(classes, Region::LeftArm);
+    require(std::find(arm.begin(), arm.end(), index_of(skeleton, "hand_L")) != arm.end() &&
+                std::find(arm.begin(), arm.end(), index_of(skeleton, "hand_R")) == arm.end(),
+            "Left arm handles are wrong");
+    std::vector<BoneClass> cloth(200);
+    for (auto& cls : cloth) {
+        cls.region = Region::Other;
+        cls.helper = true;
+    }
+    cloth[150].helper = false;
+    const auto other = handle_bones(cloth, Region::Other);
+    require(other.size() == kMaxBoneHandles &&
+                std::find(other.begin(), other.end(), 150) != other.end(),
+            "Other handles are not capped with plain bones first");
+    require(handle_bones(cloth, Region::Head).empty(), "helpers leaked into another region");
+}
 }  // namespace
 
 int main() {
@@ -605,6 +978,10 @@ int main() {
         quick_controls();
         pose_model();
         wire();
+        preset_wire();
+        presets();
+        bounds();
+        picking();
     } catch (const std::exception& error) {
         std::cerr << "rig_pose_tests failed: " << error.what() << "\n";
         return 1;

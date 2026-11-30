@@ -92,8 +92,19 @@ Python publishes it with every sandbox publication; `pack_rig` and
 A key below 14 is a quick control (`rig_pose.CONTROL_IDS` order) with degrees
 in value[0]. A key with bit 31 set is a bone override (pitch, yaw, roll in
 degrees, within +/-180) keyed by FNV-1a 32 of the lowercased bone name OR
-`0x80000000` (`"head"` is `0xb2694bc3`). A row whose uid has no rig-flagged
-object is ignored; a bad row is skipped and counted, never fatal.
+`0x80000000` (`"head"` is `0xb2694bc3`). Key `0x100` is the base preset with
+the preset id in value[0] (`1` idle; the other values `0`); it is written only
+when the base is not bind, so a whole idle pose costs one row per character.
+The idle table itself is compiled in (`dolly_rig_presets_generated.hpp`,
+generated from `assets/rig_presets/idle_poses.json`) and matched by model path
+once at spawn; a model with no preset stays on bind. A row whose uid has no
+rig-flagged object is ignored; a bad row is skipped and counted, never fatal.
+
+After each pose solve the runtime unions the posed bone box (padded 16 units,
+scaled, finite-checked, capped at 8,192) with the mesh bounds and pushes it
+through scene vtable slot 28 (`SetSceneObjectBounds`) only when the mesh box
+does not already contain it, so posed limbs are never culled and the box never
+shrinks below the mesh.
 
 A row with bit4 set asks the runtime to spawn the model through
 `AnimatableSceneObjectDesc` (a `CSceneAnimatableObject` with a bone palette).
@@ -114,8 +125,8 @@ editor's fallback proxy shape. Legacy ids never move.
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 171` (168 before the stage 3
-rig actions).
+`EditorAction` and sets `kEditorActionLast) == 172` (171 before the idle
+preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
 | --- | --- | --- | --- |
@@ -142,6 +153,7 @@ rig actions).
 | 169 | `scene_sandbox_rig_control` | placed index | control id in `pose[0]`, degrees in `pose[1]` |
 | 170 | `scene_sandbox_rig_bone` | placed index | bone key in `pose[0]`, pitch, yaw, roll in `pose[1..3]` |
 | 171 | `scene_sandbox_rig_reset` | placed index | `0` (whole pose) or a bone key in `pose[0]` |
+| 172 | `scene_sandbox_rig_preset` | placed index | preset id in `pose[0]` (`0` bind, `1` idle) |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -176,8 +188,9 @@ single Undo step. Desktop slider releases already produce one edit each.
 
 Actions 169-171 (stage 3) edit a placed character's `rig_pose` in Python, the
 only owner of the pose. A control or bone edit merges per object and control
-(`sandbox:rig:<control or key>:<uid>`); a reset is its own Undo step. Changing
-a character's model clears its pose.
+(`sandbox:rig:<control or key>:<uid>`); a reset is its own Undo step. A whole
+reset keeps the base preset. Action 172 switches the base preset as its own
+Undo step. Changing a character's model clears its pose.
 
 ## Cache files
 

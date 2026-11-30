@@ -37,7 +37,9 @@ and the status tail (``SCENE_RIG_OFFSET`` = page + 25,600)::
     total   24 + 152 * 20 = 3,064 bytes
 
 ``key`` < 14 is a quick control (``dolly.rig_pose.CONTROL_IDS`` order) with the
-degrees in value[0]; a key with bit 31 is a bone override (pitch, yaw, roll).
+degrees in value[0]; a key with bit 31 is a bone override (pitch, yaw, roll);
+``key`` 0x100 is the base preset (value[0] = 1 for the bundled idle pose), one
+row per character however many bones the preset moves.
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 
@@ -217,6 +219,10 @@ def unpack_rig(data):
         pose = poses.setdefault(uid, {})
         if key & rig_pose.BONE_KEY_BIT:
             pose.setdefault("bones", {})[f"{key:08x}"] = [v0, v1, v2]
+        elif key == rig_pose.PRESET_KEY:
+            if v0 != int(v0) or not 0 <= int(v0) < len(rig_pose.PRESETS) or v1 or v2:
+                raise ValueError("Rig pose row names an unknown preset")
+            pose["preset"] = rig_pose.PRESETS[int(v0)]
         elif key < len(rig_pose.CONTROL_IDS):
             pose.setdefault("controls", {})[rig_pose.CONTROL_IDS[key]] = v0
         else:

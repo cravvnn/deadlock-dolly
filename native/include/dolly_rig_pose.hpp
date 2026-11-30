@@ -14,6 +14,8 @@
 //   * Quick-pose controls (head, spine, arms, elbows, legs, knees) and their
 //     clamped ranges.
 //   * The DLYRIG01 wire block (editor -> native sparse overrides).
+//   * Bundled hero / NPC idle poses (a base layer under the quick controls),
+//     the posed-limb culling bounds and the viewport bone-dot hit tests.
 //
 // Rotation convention. Model space is Source: +X forward, +Y left, +Z up (the
 // hero bind poses face +X). A bone override (pitch, yaw, roll) in degrees is a
@@ -194,11 +196,18 @@ struct BoneOverride {
     BoneAngles angles{};
 };
 
+// Base layer under the quick controls and bone overrides.
+enum class Preset : std::uint8_t { Bind = 0, Idle = 1, Count };
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
+    Preset preset = Preset::Bind;
 
+    // No controls, no overrides and the bind base.
     bool empty() const noexcept;
+    // Any quick control or bone override (the base preset is not an edit).
+    bool edited() const noexcept;
     const BoneAngles* find(std::uint32_t key) const noexcept;
     // Insert, replace or (all-zero) erase one override; angles are clamped to
     // +/-kBoneAngleLimit and non-finite values are rejected.
@@ -218,6 +227,78 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
 // CTransform concatenation and matrix layout. `out` must hold size() entries.
 bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  const BoneTransform& root, Matrix3x4* out, std::size_t out_count);
+
+// ----- Idle pose presets ---------------------------------------------------------
+// One bone of a bundled preset: its absolute bone-local transform (the first
+// frame of the hero's stand idle clip), keyed like a bone override.
+struct PresetBone {
+    std::uint32_t key;
+    float rotation[4];  // x, y, z, w
+    float position[3];  // Source units, parent space
+};
+struct PresetEntry {
+    const char* model;  // lowercase "models/.../x.vmdl"
+    const char* slug;
+    std::uint32_t first;
+    std::uint32_t count;
+};
+// Every bundled idle preset, sorted by model path.
+const PresetEntry* idle_presets(std::size_t& count) noexcept;
+const PresetBone* preset_bones(const PresetEntry& entry) noexcept;
+// The idle preset of a model path ("models/heroes_staging/haze/haze.vmdl_c",
+// either slash, any case, with or without "_c"), or null. Binary search, no I/O.
+const PresetEntry* find_idle_preset(std::string_view model) noexcept;
+// `bind` with each matching bone's local swapped for the preset's (rotation and
+// position; the bind scale stays). Returns how many bones matched; fewer than
+// half of the preset (a different skeleton) or an invalid result returns 0 and
+// leaves `out` untouched.
+std::size_t apply_preset(const Skeleton& bind, const PresetBone* bones, std::size_t count,
+                         Skeleton& out);
+
+// ----- Posed-limb culling bounds ---------------------------------------------------
+// Padding around every posed bone origin so the flesh, hands and held weapons
+// past the last joint stay inside the box (Source units at scale 1).
+inline constexpr float kPoseBoundsPadding = 16.0f;
+// A posed box larger than this on any axis is treated as corrupt and never sent.
+inline constexpr float kPoseBoundsMaxExtent = 8192.0f;
+
+struct Bounds {
+    float mins[3]{};
+    float maxs[3]{};
+    bool valid() const noexcept;
+};
+// World box of every finite bone origin in `matrices`, padded by
+// `padding * scale` (scale clamped to [0.05, 20]) and unioned with `base` (the
+// engine's bind-pose mesh box) when it is valid, so it never shrinks below the
+// mesh. False (and `out` untouched) when no origin is finite or the box is
+// implausibly large.
+bool posed_bounds(const Matrix3x4* matrices, std::size_t count, float padding, float scale,
+                  const Bounds* base, Bounds& out) noexcept;
+// Whether `outer` contains `inner` (used to skip a redundant engine update).
+bool contains(const Bounds& outer, const Bounds& inner) noexcept;
+
+// ----- Viewport bone handles -----------------------------------------------------
+// Dots shown in the viewport for one region (Region::Count = "All": the
+// anatomical role bones only). Helpers only appear under Other. Capped, with
+// role and non-helper bones first, then skeleton order.
+inline constexpr std::size_t kMaxBoneHandles = 48;
+std::vector<int> handle_bones(const std::vector<BoneClass>& classes, Region region,
+                              std::size_t cap = kMaxBoneHandles);
+
+struct ScreenDot {
+    int bone = -1;
+    float x = 0, y = 0;
+    bool visible = false;  // projected in front of the camera
+};
+// The closest visible dot within `radius` px of (x, y), else -1.
+int pick_dot(const ScreenDot* dots, std::size_t count, float x, float y, float radius) noexcept;
+
+// Strict viewport click priority. Chrome (rail, drawers, transport) and a live
+// gizmo drag swallow the click; a gizmo handle beats a bone dot; a bone dot
+// beats an object marker.
+enum class ViewportClick : std::uint8_t { None = 0, Chrome, Drag, Gizmo, Bone, Object };
+ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, int bone_dot,
+                            int object_marker) noexcept;
 
 // ----- Math helpers (exposed for tests) ---------------------------------------
 
@@ -239,9 +320,12 @@ Matrix3x4 to_matrix(const BoneTransform& transform) noexcept;
 //   row    <2I3f>  uid, key, value[3]
 // key < kControlCount: quick control, value[0] = degrees (value[1..2] = 0).
 // key with bit 31: bone override, value = pitch, yaw, roll degrees.
+// key == kPresetKey: base preset, value[0] = Preset id (value[1..2] = 0); one
+// row per character however many bones the preset moves.
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'R', 'I', 'G', '0', '1'};
 inline constexpr std::uint32_t kWireAbi = 1;
 inline constexpr std::size_t kWireMaxRows = 152;
+inline constexpr std::uint32_t kPresetKey = 0x100;
 
 #pragma pack(push, 1)
 struct RigWireHeader {

@@ -130,11 +130,13 @@ SANDBOX_WORKFLOW_ACTIONS = ("scene_sandbox_duplicate", "scene_sandbox_clear_all"
 #                order), pose[1] = degrees (clamped to the control's range)
 #   rig_bone: value = placed index, pose[0] = bone key (bit 31 set),
 #             pose[1..3] = pitch, yaw, roll degrees (all zero removes it)
-#   rig_reset: value = placed index, pose[0] = 0 resets the whole pose,
-#              otherwise a bone key whose override is removed
-# Exact ids: 169 rig_control, 170 rig_bone, 171 rig_reset.
+#   rig_reset: value = placed index, pose[0] = 0 resets every quick control
+#              and bone override (the base preset stays), otherwise a bone key
+#              whose override is removed
+#   rig_preset: value = placed index, pose[0] = base preset (0 bind, 1 idle)
+# Exact ids: 169 rig_control, 170 rig_bone, 171 rig_reset, 172 rig_preset.
 SANDBOX_RIG_ACTIONS = ("scene_sandbox_rig_control", "scene_sandbox_rig_bone",
-                       "scene_sandbox_rig_reset")
+                       "scene_sandbox_rig_reset", "scene_sandbox_rig_preset")
 EXTRA_ACTIONS += SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.

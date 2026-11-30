@@ -1,6 +1,8 @@
 """Riggable characters: pose record, DLYRIG01 wire, project round trip, dispatch."""
 from __future__ import annotations
 
+import contextlib
+import io
 from pathlib import Path
 import re
 import struct
@@ -249,7 +251,7 @@ class RigWireTests(unittest.TestCase):
             encoding="utf-8"))
         self.assertEqual(editor_wire.SANDBOX_RIG_ACTIONS,
                          ("scene_sandbox_rig_control", "scene_sandbox_rig_bone",
-                          "scene_sandbox_rig_reset"))
+                          "scene_sandbox_rig_reset", "scene_sandbox_rig_preset"))
 
 
 class RigDispatchTests(unittest.TestCase):
@@ -288,6 +290,27 @@ class RigDispatchTests(unittest.TestCase):
         state = app.shot_history.move(redo=True)
         self.assertEqual(state.project.objects[0].rig_pose, {})
 
+    def test_idle_preset_with_undo_and_reset_keeps_the_base(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [1, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
+        self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 20, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose,
+                         {"preset": "idle", "controls": {"head_yaw": 20.0}})
+        # Reset pose clears the sliders on top and keeps the idle base.
+        self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {})
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose, {"preset": "idle"})
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[0].rig_pose, {})
+        for bad in ([2, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 0, 0], [-1, 0, 0, 0, 0, 0, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_preset", 0, bad)
+
     def test_bad_rig_events_are_rejected(self):
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_prop", 0, [0, 0, 0, 0, 0, 0, 1])
@@ -298,10 +321,248 @@ class RigDispatchTests(unittest.TestCase):
                 ("scene_sandbox_rig_bone", 1, [12, 1, 0, 0, 0, 0, 0]),
                 ("scene_sandbox_rig_reset", 1, [5, 0, 0, 0, 0, 0, 0]),
                 ("scene_sandbox_rig_control", 0, [1, 10, 0, 0, 0, 0, 0]),
-                ("scene_sandbox_rig_control", 7, [1, 10, 0, 0, 0, 0, 0])):
+                ("scene_sandbox_rig_control", 7, [1, 10, 0, 0, 0, 0, 0]),
+                ("scene_sandbox_rig_preset", 0, [1, 0, 0, 0, 0, 0, 0]),
+                ("scene_sandbox_rig_preset", 7, [1, 0, 0, 0, 0, 0, 0])):
             with self.subTest(action=action, value=value, pose=pose), \
                     self.assertRaises(ValueError):
                 self.dispatch(app, action, value, pose)
+
+
+class IdlePresetTests(unittest.TestCase):
+    """Bundled hero / NPC idle poses: the record field, the one-row wire cost,
+    Undo / Redo, the publication cache and the bundled asset / native table."""
+
+    def test_preset_is_optional_and_back_compatible(self):
+        self.assertEqual(rig_pose.PRESETS, ("bind", "idle"))
+        self.assertEqual(rig_pose.validate({"preset": "bind"}), {})
+        self.assertEqual(rig_pose.validate({"preset": "idle"}), {"preset": "idle"})
+        pose = rig_pose.validate({"preset": "idle", "controls": {"head_yaw": 10}})
+        self.assertEqual(list(pose), ["preset", "controls"])
+        for bad in ({"preset": "tpose"}, {"preset": 1}, {"preset": None}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate(bad)
+        self.assertEqual(rig_pose.preset_of({}), "bind")
+        self.assertEqual(rig_pose.preset_of({"preset": "idle"}), "idle")
+        kept = rig_pose.with_preset({"controls": {"knee_l": 20.0}}, "idle")
+        self.assertEqual(kept, {"preset": "idle", "controls": {"knee_l": 20.0}})
+        self.assertEqual(rig_pose.with_preset(kept, "bind"), {"controls": {"knee_l": 20.0}})
+        with self.assertRaises(ValueError):
+            rig_pose.with_preset({}, "tpose")
+
+    def test_idle_costs_one_wire_row(self):
+        self.assertEqual(rig_pose.row_count({"preset": "idle"}), 1)
+        self.assertEqual(rig_pose.wire_rows({"preset": "idle"}),
+                         [(rig_pose.PRESET_KEY, 1.0, 0.0, 0.0)])
+        self.assertEqual(rig_pose.wire_rows({}), [])
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn(f"kPresetKey = 0x{rig_pose.PRESET_KEY:x};", header)
+        self.assertIn("enum class Preset : std::uint8_t { Bind = 0, Idle = 1, Count };", header)
+        # Every hero in a full scene can stand idle and still leave the budget
+        # for posing: 64 idle characters use 64 of the 152 rows.
+        project = Project(name="Crowd")
+        for index in range(3):
+            project = picks.place_stock_prop(project, HAZE, [float(index), 0.0, 0.0])
+            project = picks.set_rig_pose(project, index, {"preset": "idle"})
+        data = object_wire.pack_rig(8, project.objects)
+        self.assertEqual(struct.unpack_from("<8s4I", data)[3], 3)
+        unpacked = object_wire.unpack_rig(data)
+        for obj in project.objects:
+            self.assertEqual(unpacked["poses"][obj.uid], {"preset": "idle"})
+        # The preset row leads, then controls, then bones.
+        key = rig_pose.bone_key("head")
+        project = picks.set_rig_pose(
+            project, 0, {"preset": "idle", "controls": {"head_yaw": 30.0},
+                         "bones": {f"{key:08x}": [5.0, 0.0, 0.0]}})
+        rows = rig_pose.wire_rows(project.objects[0].rig_pose)
+        self.assertEqual([row[0] for row in rows], [rig_pose.PRESET_KEY, 1, key])
+        self.assertEqual(object_wire.unpack_rig(object_wire.pack_rig(10, project.objects))[
+            "poses"][project.objects[0].uid], project.objects[0].rig_pose)
+
+    def test_unpack_rejects_a_bad_preset_row(self):
+        project = picks.set_rig_pose(hero_project(), 0, {"preset": "idle"})
+        data = bytearray(object_wire.pack_rig(4, project.objects))
+        struct.pack_into("<3f", data, 24 + 8, 7.0, 0.0, 0.0)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(bytes(data))
+
+    def test_project_round_trip_keeps_and_omits_the_preset(self):
+        project = picks.set_rig_pose(hero_project(), 0, {"preset": "idle"})
+        data = project.to_dict()
+        self.assertEqual(data["objects"][0]["rig_pose"], {"preset": "idle"})
+        self.assertEqual(Project.from_dict(data).objects[0].rig_pose, {"preset": "idle"})
+        bind = picks.set_rig_pose(project, 0, {"preset": "bind"})
+        self.assertNotIn("rig_pose", bind.to_dict()["objects"][0])
+
+    def test_editor_publication_republishes_when_the_preset_toggles(self):
+        from types import SimpleNamespace
+        from dolly import editor_publication
+        from dolly.settings import AppSettings
+
+        published = []
+        bridge = SimpleNamespace(
+            configure_editor=lambda *args, **kwargs: None,
+            configure_scene_sandbox=lambda objects, **kwargs: published.append(
+                [dict(obj.rig_pose) for obj in objects]),
+        )
+        app = SimpleNamespace(
+            project=hero_project(), app_settings=AppSettings(), camera_tree=SimpleNamespace(),
+            busy=False, closed=False, native_editor_active=True,
+            _selection_index=lambda _tree: 0,
+            scene_mode=SimpleNamespace(get=lambda: "objects"), _scene_selected=0,
+            _vpk_thumbs_warmed=False,
+            controller=SimpleNamespace(
+                status=lambda: {"game_running": True, "connected": True,
+                                "native_editor_active": True},
+                _native_bridge=lambda: bridge, _follow_settings=None, _startup_evidence={}),
+        )
+        editor_publication.configure(app)
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 1)
+        app.project = picks.set_rig_pose(app.project, 0, {"preset": "idle"})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 2)
+        self.assertEqual(published[-1][0], {"preset": "idle"})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 2)
+        app.project = picks.set_rig_pose(app.project, 0, {})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 3)
+        self.assertEqual(published[-1][0], {})
+
+    def test_native_action_172_is_validated(self):
+        source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("action == EditorAction::SceneSandboxRigPreset", source)
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxRigPreset) == 172", header)
+        drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        self.assertIn("Idle pose##sandbox-rig-idle", drawer)
+        self.assertIn("Bind pose##sandbox-rig-bind", drawer)
+        self.assertIn("EditorAction::SceneSandboxRigPreset", drawer)
+
+
+class IdlePresetAssetTests(unittest.TestCase):
+    ASSET = ROOT / "assets" / "rig_presets" / "idle_poses.json"
+
+    def test_asset_shape_and_credit(self):
+        import json
+        import math
+        document = json.loads(self.ASSET.read_text(encoding="utf-8"))
+        self.assertEqual(document["format"], 1)
+        self.assertIn("Sirsyorrz/deadlockrigs", document["source"])
+        self.assertRegex(document["commit"], r"^[0-9a-f]{40}$")
+        presets = document["presets"]
+        self.assertGreaterEqual(len(presets), 50)
+        models = [preset["model"] for preset in presets]
+        self.assertEqual(len(set(models)), len(models))
+        slugs = {preset["slug"]: preset["model"] for preset in presets}
+        self.assertEqual(slugs["haze"], "models/heroes_staging/haze/haze.vmdl")
+        self.assertEqual(slugs["lash"], "models/heroes_wip/lash/lash.vmdl")
+        for preset in presets:
+            with self.subTest(slug=preset["slug"]):
+                self.assertTrue(is_character_model(preset["model"]))
+                self.assertTrue(preset["model"].endswith(".vmdl"))
+                self.assertEqual(preset["model"], preset["model"].lower())
+                self.assertTrue(0 < len(preset["bones"]) <= 400)
+                keys = {rig_pose.bone_key(name) for name in preset["bones"]}
+                self.assertEqual(len(keys), len(preset["bones"]))
+                for name, values in preset["bones"].items():
+                    self.assertFalse(name.startswith("$"))
+                    self.assertEqual(len(values), 7)
+                    self.assertTrue(all(math.isfinite(v) for v in values))
+                    self.assertAlmostEqual(math.sqrt(sum(v * v for v in values[:4])), 1.0,
+                                           places=3)
+        credits = (ROOT / "CREDITS.md").read_text(encoding="utf-8")
+        self.assertIn("Sirsyorzz", credits)
+        self.assertIn("deadlockrigs", credits.lower())
+
+    def test_native_table_is_generated_from_the_asset(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import rig_presets
+        finally:
+            sys.path.remove(str(ROOT / "tools"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(rig_presets.main(["header", "--check"]), 0)
+        self.assertEqual(rig_presets.bone_key("head"), rig_pose.bone_key("head"))
+
+    def test_rigdata_tuple_conversion(self):
+        """DeadlockRigs keys a bone as Blender pose channels relative to rest:
+        (loc, quat w-first, scale), metres; a mirror-turned right bone stores
+        C^-1 D C. Rebuild both from a known Source delta and convert back."""
+        import math
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import rig_presets as rp
+        finally:
+            sys.path.remove(str(ROOT / "tools"))
+        half = math.sqrt(0.5)
+        # Mirror pair: arm_L bind identity; arm_R turned 180 degrees about local X
+        # so its rest frame is not the mirror of the left one.
+        skeleton = {
+            "names": ["pelvis", "arm_L", "arm_R"],
+            "parents": [-1, 0, 0],
+            "positions": [(0.0, 0.0, 40.0), (0.0, 8.0, 10.0), (0.0, -8.0, 10.0)],
+            "rotations": [(0.0, 0.0, 0.0, 1.0), (0.0, 0.0, 0.0, 1.0), (1.0, 0.0, 0.0, 0.0)],
+            "scales": [1.0, 1.0, 1.0],
+        }
+        turns = rp.mirror_turns(skeleton)
+        self.assertEqual(set(turns), {"arm_R"})
+        delta_q = (0.0, 0.0, half, half)       # 90 degrees about local Z
+        delta_t = (2.0, 0.0, 0.0)              # Source units
+        c = turns["arm_R"]
+        cq = rp.m2q(c)
+        stored_q = rp.qmul(rp.qmul(rp.qconj(cq), delta_q), cq)
+        stored_t = rp.mvec(rp.mtrans(c), delta_t)
+
+        def tuple_of(q, t):
+            return [*(v * rp.METRES_PER_UNIT for v in t), q[3], q[0], q[1], q[2], 1, 1, 1]
+
+        bones, skipped = rp.convert_bones(skeleton, {
+            "arm_L": tuple_of(delta_q, delta_t),
+            "arm_R": tuple_of(stored_q, stored_t),
+            "missing_bone": tuple_of(delta_q, delta_t),
+        })
+        self.assertEqual(skipped, ["missing_bone"])
+        left_q, left_t = bones["arm_L"]
+        for got, want in zip(left_q, delta_q):
+            self.assertAlmostEqual(got, want, places=6)
+        for got, want in zip(left_t, (2.0, 8.0, 10.0)):
+            self.assertAlmostEqual(got, want, places=5)
+        right_q, right_t = bones["arm_R"]
+        want_q = rp.qmul((1.0, 0.0, 0.0, 0.0), delta_q)
+        sign = 1 if sum(a * b for a, b in zip(right_q, want_q)) >= 0 else -1
+        for got, want in zip(right_q, want_q):
+            self.assertAlmostEqual(got, sign * want, places=6)
+        want_t = rp.qrot((1.0, 0.0, 0.0, 0.0), delta_t)
+        for got, want in zip(right_t, (want_t[0], -8.0 + want_t[1], 10.0 + want_t[2])):
+            self.assertAlmostEqual(got, want, places=5)
+
+    def test_skeleton_dump_parser(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "tools"))
+        try:
+            import rig_presets as rp
+        finally:
+            sys.path.remove(str(ROOT / "tools"))
+        text = """
+        m_modelSkeleton =
+        {
+            m_boneName = [ "root", "pelvis" ]
+            m_nParent = [ -1, 0 ]
+            m_bonePosParent = [ [ 0.0, 0.0, 0.0 ], [ 1.5, -2.0, 3e1 ] ]
+            m_boneRotParent = [ [ 0.0, 0.0, 0.0, 1.0 ], [ 0.0, 0.0, 0.0, 2.0 ] ]
+            m_boneScaleParent = [ 1.0, 1.0 ]
+        }
+        """
+        skeleton = rp.parse_skeleton(text)
+        self.assertEqual(skeleton["names"], ["root", "pelvis"])
+        self.assertEqual(skeleton["positions"][1], (1.5, -2.0, 30.0))
+        self.assertEqual(skeleton["rotations"][1], (0.0, 0.0, 0.0, 1.0))
+        with self.assertRaises(ValueError):
+            rp.parse_skeleton(text.replace("[ -1, 0 ]", "[ 1, 0 ]"))
 
 
 if __name__ == "__main__":

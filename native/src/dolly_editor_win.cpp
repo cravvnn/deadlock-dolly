@@ -1201,7 +1201,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxAimFromCamera ||
         action == EditorAction::SceneSandboxRigControl ||
         action == EditorAction::SceneSandboxRigBone ||
-        action == EditorAction::SceneSandboxRigReset;
+        action == EditorAction::SceneSandboxRigReset ||
+        action == EditorAction::SceneSandboxRigPreset;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1233,6 +1234,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             const double control = (*pose_override)[0];
             if (control < 0 || control >= double(rig::kControlCount) ||
                 control != std::floor(control) || std::abs((*pose_override)[1]) > 360.0)
+                return false;
+        } else if (action == EditorAction::SceneSandboxRigPreset) {
+            // pose[0] is the base preset id: 0 bind, 1 idle.
+            const double preset = (*pose_override)[0];
+            if (preset < 0 || preset >= double(rig::Preset::Count) ||
+                preset != std::floor(preset))
                 return false;
         } else if (action == EditorAction::SceneSandboxRigBone ||
                    action == EditorAction::SceneSandboxRigReset) {

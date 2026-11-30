@@ -223,7 +223,9 @@ enum class EditorAction : std::uint32_t {
     // Python owns the pose record; see dolly/rig_pose.py.
     SceneSandboxRigControl,
     SceneSandboxRigBone,
-    SceneSandboxRigReset
+    SceneSandboxRigReset,
+    // Base pose preset (0 bind, 1 idle), appended strictly after 171.
+    SceneSandboxRigPreset
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -285,8 +287,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigControl) =
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigBone) == 170 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigReset) == 171,
               "Stable Scene sandbox rig action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigReset;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 171, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigPreset) == 172,
+              "Stable Scene sandbox rig preset action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigPreset;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 172, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&

@@ -1322,16 +1322,29 @@ static void rail_left_captures(const char* output) {
                             "leg_upper_R", "leg_lower_R", "ankle_R",    "ball_R"};
         const std::int16_t parents[]{-1, 0, 1, 2, 3, 4, 5, 6, 5, 8, 9, 10,
                                      5, 12, 13, 14, 1, 16, 17, 18, 1, 20, 21, 22};
+        // A small idle-ish stance in hero space (+X forward, +Y left, +Z up);
+        // the hero is yawed 180 degrees to face the camera.
+        const float stance[][3]{{0, 0, 0},      {0, 0, 40},    {0, 0, 46},    {0, 0, 52},
+                                {0, 0, 57},     {0, 0, 62},    {0, 0, 67},    {0, 0, 73},
+                                {0, 4, 64},     {0, 9, 63},    {1, 13, 50},   {3, 16, 38},
+                                {0, -4, 64},    {0, -9, 63},   {1, -13, 50},  {3, -16, 38},
+                                {0, 5, 39},     {1, 6, 21},    {0, 6, 4},     {4, 2, 0.5f},
+                                {0, -5, 39},    {1, -6, 21},   {0, -6, 4},    {4, -2, 0.5f}};
+        static_assert(std::size(stance) == std::size(bones), "One stance point per bone");
         for (std::size_t bone = 0; bone < std::size(bones); ++bone) {
             info->names.emplace_back(bones[bone]);
             info->classes.push_back(dolly::rig::classify_name(bones[bone]));
             info->parents.push_back(parents[bone]);
-            const float height = 4.0f * float(bone % 12);
             info->world_origins.insert(info->world_origins.end(),
-                                       {hero.position[0], hero.position[1],
-                                        hero.position[2] + height});
+                                       {hero.position[0] - stance[bone][0],
+                                        hero.position[1] - stance[bone][1],
+                                        hero.position[2] + stance[bone][2]});
         }
+        // classify_name alone cannot see that ball/ankle bones sit under a leg
+        // chain the way classify() does; the drawer only needs the regions.
         info->control_mask = (1u << dolly::rig::kControlCount) - 1;
+        info->idle_available = true;
+        info->preset = dolly::rig::Preset::Idle;
         dolly::scene_sandbox_runtime::rig_info_stub = info;
         auto poses = std::make_shared<dolly::rig::PoseConfig>();
         dolly::rig::PoseEntry entry;
@@ -1340,6 +1353,7 @@ static void rail_left_captures(const char* output) {
         entry.pose.set_control(dolly::rig::Control::ArmRaiseL, 75.0f);
         entry.pose.set_control(dolly::rig::Control::ElbowL, 45.0f);
         entry.pose.set_bone(dolly::rig::bone_key("neck_0"), {10.0f, 0.0f, 0.0f});
+        entry.pose.preset = dolly::rig::Preset::Idle;
         poses->entries.push_back(std::move(entry));
         dolly::rig_pose_stub = poses;
         ctx->NavNextActivateId = drawer()->GetID("Scene (5)##scene-page");
@@ -1363,6 +1377,98 @@ static void rail_left_captures(const char* output) {
             settle(6);
         }
         capture("left_scene_rig_bones");
+        // 7b. Idle pose / Bind pose sit beside Reset pose; Bind sends action
+        //     172 with preset 0, and an idle base with no edits keeps Reset
+        //     pose enabled only while controls or overrides exist.
+        if (auto* scroll = find("##drawer-scroll")) {
+            ImGui::SetScrollY(scroll, std::min(scroll->ScrollMax.y, 330.0f));
+            settle(6);
+        }
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Bind pose##sandbox-rig-bind");
+        frame();
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigPreset &&
+                    observed_actions[0].value == 4.0 && observed_actions[0].pose[0] == 0.0,
+                "Bind pose did not send the rig preset action");
+        settle(70);  // the optimistic Bind highlight expires back to the publication
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Idle pose##sandbox-rig-idle");
+        frame();
+        require(observed_actions.empty(), "The active Idle pose tab re-sent its preset");
+        settle(4);
+        capture("left_scene_rig_presets");
+
+        // 7c. Viewport bone dots ("All": the main joints). Hover a dot for its
+        //     name pill, click it to pick the bone for the sliders.
+        dolly::VisualizationView rig_view{};
+        rig_view.pose = snapshot.pose;
+        rig_view.horizontal_fov = snapshot.horizontal_fov;
+        rig_view.width = 1920;
+        rig_view.height = 1080;
+        rig_view.near_plane = 1;
+        auto dot = [&](std::size_t bone) {
+            dolly::VisualizationPoint point{};
+            const std::array<double, 3> world{info->world_origins[bone * 3],
+                                              info->world_origins[bone * 3 + 1],
+                                              info->world_origins[bone * 3 + 2]};
+            require(dolly::project_visualization_point(rig_view, world, point),
+                    "Rig capture: bone dot off screen");
+            return ImVec2(point.x, point.y);
+        };
+        require(panel.sandbox_rig_region() == int(dolly::rig::Region::Count),
+                "Bone control does not open on All");
+        const ImVec2 hand = dot(11);
+        io.AddMousePosEvent(hand.x + 3, hand.y - 2);
+        settle(4);
+        require(panel.sandbox_rig_hover_bone() == 11, "Hovering a bone dot did not highlight it");
+        capture("left_scene_rig_viewport_hover");
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(panel.sandbox_rig_bone_key() == dolly::rig::bone_key("hand_L") &&
+                    !panel.sandbox_gizmo_active() && panel.sandbox_selection() == 4,
+                "Clicking a bone dot did not pick the bone");
+        require(observed_actions.empty(), "Picking a bone dot sent an editor action");
+        settle(6);
+        capture("left_scene_rig_viewport_pick");
+        // The Move gizmo centre beats the ball dots tucked inside it.
+        dolly::VisualizationPoint feet{};
+        require(dolly::project_visualization_point(
+                    rig_view, {hero.position[0], hero.position[1], hero.position[2]}, feet),
+                "Rig capture: hero origin off screen");
+        const ImVec2 ball = dot(19);
+        require(std::hypot(ball.x - feet.x, ball.y - feet.y) < 13.0f,
+                "Rig capture: ball dot is not inside the gizmo centre");
+        io.AddMousePosEvent(feet.x, feet.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        require(panel.sandbox_gizmo_active() &&
+                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("hand_L"),
+                "A bone dot stole the gizmo centre handle");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        panel.cancel_sandbox_interaction();
+        settle(2);
+        // A click on the drawer over the stage never reaches a dot behind it,
+        // and with Show bone in viewport off the dots neither draw nor pick.
+        panel.set_sandbox_rig_show_bone(false);
+        const ImVec2 other = dot(15);
+        io.AddMousePosEvent(other.x, other.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(panel.sandbox_rig_hover_bone() == -1 &&
+                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("hand_L"),
+                "Hidden bone dots still picked a bone");
+        panel.set_sandbox_rig_show_bone(true);
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
         dolly::scene_sandbox_runtime::rig_info_stub.reset();
         dolly::rig_pose_stub.reset();
     }
@@ -1381,8 +1487,8 @@ static void rail_left_captures(const char* output) {
     snapshot = saved_snapshot;
     dolly::scene_sandbox_stub = *saved_stub;
     std::printf("Left rail captures: closed pill, Library, Scene + gizmo, value hover / typing, "
-                "HSV popover, "
-                "Weather and the mid-drag fade written to %s\n", output);
+                "HSV popover, Weather, the mid-drag fade, Pose / Rig with Idle / Bind pose and "
+                "the viewport bone dots (hover, pick, gizmo priority) written to %s\n", output);
 }
 
 static void rail_regressions(const char* output, bool motion = false) {

@@ -70,6 +70,8 @@ assets/editing/video.txt
 assets/logo-original.png
 assets/reshade/Deadlock-AO.ini
 assets/reshade/Deadlock-Dolly.ini
+assets/rig_presets/README.md
+assets/rig_presets/idle_poses.json
 definitions.json
 docs/BONE_PICKER.md
 docs/BUILDING.md
@@ -533,6 +535,7 @@ native/src/dolly_render_class_win.cpp
 native/src/dolly_renderer_diagnostics_win.cpp
 native/src/dolly_reshade_win.cpp
 native/src/dolly_rig_pose.cpp
+native/src/dolly_rig_presets_generated.hpp
 native/src/dolly_sandbox_catalog.cpp
 native/src/dolly_sandbox_catalog_win.cpp
 native/src/dolly_sandbox_scene_ui.cpp
@@ -596,6 +599,7 @@ native/tests/replay_clock_tests.cpp
 native/tests/replay_events_tests.cpp
 native/tests/reviewed_contract_tests.cpp
 native/tests/rig_pose_tests.cpp
+native/tests/rig_preset_reference.inc
 native/tests/sandbox_catalog_tests.cpp
 native/tests/scene_sandbox_barn_reference.inc
 native/tests/scene_sandbox_tests.cpp
@@ -797,6 +801,7 @@ tools/generate_ui_tokens.py
 tools/publish_definitions.py
 tools/release_files.py
 tools/release_status.py
+tools/rig_presets.py
 tools/stage_ci_release.py
 tools/update_game.py
 assets/fonts/inter/Inter-Bold.ttf

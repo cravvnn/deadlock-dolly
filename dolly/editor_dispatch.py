@@ -533,10 +533,29 @@ def _scene_rig_reset(app, event, publish):
         pose = rig_pose.without_bone(current[index].rig_pose, key)
         message = f"Reset one bone of {label}."
     else:
-        pose = {}
+        # The quick controls and overrides go; the chosen base (idle) stays.
+        pose = rig_pose.with_preset({}, rig_pose.preset_of(current[index].rig_pose))
         message = f"Reset the pose of {label}."
     app.project = picks.set_rig_pose(app.project, index, pose)
     _scene_changed(app, publish, message)
+
+
+def _scene_rig_preset(app, event, publish):
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    value = _scene_pose_values(event, 1)[0]
+    if value != int(value) or not 0 <= int(value) < len(rig_pose.PRESETS):
+        raise ValueError("Choose Idle pose or Bind pose")
+    preset = rig_pose.PRESETS[int(value)]
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    pose = rig_pose.with_preset(current[index].rig_pose, preset)
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    label = current[index].name or "the character"
+    _scene_changed(app, publish,
+                   f"{label} now stands in its {'idle' if preset == 'idle' else 'bind'} pose.")
 
 
 def _native_operation(app, label, function, bridge, *, complete=None):
@@ -959,6 +978,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_bone(app, event, publish)
     elif action == "scene_sandbox_rig_reset":
         _scene_rig_reset(app, event, publish)
+    elif action == "scene_sandbox_rig_preset":
+        _scene_rig_preset(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

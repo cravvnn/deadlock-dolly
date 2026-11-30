@@ -72,6 +72,10 @@ struct RigInfo {
     std::vector<float> world_origins;
     // Which quick controls this skeleton can drive (bit per rig::Control).
     std::uint32_t control_mask = 0;
+    // The model has a bundled idle preset that fits this skeleton, and the
+    // base the last solve used.
+    bool idle_available = false;
+    rig::Preset preset = rig::Preset::Bind;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
