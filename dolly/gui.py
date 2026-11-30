@@ -4818,6 +4818,33 @@ class DollyApp:
             self._commit_camera([*self.project.keyframes, key], key.time)
         self._guard("Add keyframe", operation)
 
+    def _create_circle(self):
+        from .ui.circle_dialog import ask_circle
+
+        def operation():
+            if not self._shot_edit_ready():
+                return
+            self._sync_options()
+            project = self.project
+            revision = self.shot_history.revision
+            result = ask_circle(self.root, project, self._current_time())
+            if result is None:
+                return
+            candidate, start, added, replaced = result
+            if replaced and not messagebox.askyesno(
+                    "Replace camera keys?",
+                    f"Circle replaces {replaced} camera key(s) in this time range.\n"
+                    "Undo restores the previous shot.", parent=self.root):
+                return
+            if not self._shot_edit_ready():
+                return
+            if self.project is not project or self.shot_history.revision != revision:
+                raise ValueError("The shot changed while Circle was open. Open Circle again.")
+            self._commit_project(candidate, start)
+            self.status_text.set(f"Circle created with {added} camera keys. Undo restores the previous shot.")
+
+        self._guard("Create Circle", operation)
+
     def _update_key(self):
         def operation():
             index = self._selection_index(self.camera_tree)

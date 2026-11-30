@@ -1,11 +1,18 @@
 """Shot edits keep their effect: bank with a roll curve, parked framing, rebase, retime."""
 import itertools
+import math
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from test_track_path import _native
+
 from dolly import editor_dispatch, editor_wire, gui
-from dolly.path import AttachKey, Keyframe, Project
+from dolly.camera_export import sample_camera
+from dolly.circle_path import Circle
+from dolly.native_path import CHANNELS, compile_project
+from dolly.path import AttachKey, CvarTrack, Keyframe, Project, TrackKey
 from dolly.ui import shot_commands
 
 
@@ -31,6 +38,74 @@ class _App:
 
 def _key(time, x=0.0, pitch=0.0, yaw=0.0, roll=0.0, **extra):
     return Keyframe(time, x, 0.0, 0.0, pitch, yaw, roll, **extra)
+
+
+class CircleEditTests(unittest.TestCase):
+    circle = Circle(2.0, 6.0, 2.0, 100.0, 200.0, 300.0, 50.0, 25.0, 0.0, False)
+
+    def test_orbit_matches_export_and_native_after_round_trip(self):
+        for mode in ("smooth", "linear", "spline", "track"):
+            with self.subTest(mode=mode):
+                original = Project(interpolation=mode)
+                edited, _, _, replaced = shot_commands.create_circle(original, self.circle)
+                self.assertEqual(replaced, 0)
+                project = Project.from_dict(edited.to_dict())
+                self.assertEqual((project.keyframes[0].time, project.duration), (2.0, 6.0))
+                blob = compile_project(project)
+                take = sample_camera(project, fps=100)
+                for frame in (200, 228, 250, 300, 400, 450, 600):
+                    time = frame / 100
+                    phase = math.tau * (time - 2.0) / 2.0
+                    expected = (100 + 50 * math.cos(phase), 200 + 50 * math.sin(phase), 325)
+                    pose = project.evaluate(time)
+                    for name, position in zip("xyz", expected):
+                        self.assertAlmostEqual(pose[name], position, delta=0.06)
+                    self.assertAlmostEqual(pose["pitch"], math.degrees(math.atan(0.5)))
+                    self.assertAlmostEqual(math.remainder(pose["yaw"] - 180 - math.degrees(phase), 360), 0.0)
+                    for actual, name in zip(_native(blob, time), CHANNELS):
+                        self.assertAlmostEqual(actual, pose[name], places=9)
+                    self.assertEqual(take.frames[frame].position, tuple(pose[name] for name in "xyz"))
+
+    def test_clockwise_fractional_turn_replaces_only_closed_range(self):
+        project = Project(start_tick=400, keyframes=[_key(1), _key(2), _key(5), _key(6), _key(7)],
+                          tracks=[CvarTrack("cam_speed", [TrackKey(3, 2)])])
+        circle = replace(self.circle, turns=0.25, clockwise=True)
+        keys, replaced = circle.camera_keys(project)
+        candidate = shot_commands.commit_camera(project, keys)
+        self.assertEqual(replaced, 3)
+        self.assertEqual(len(project.keyframes), 5)
+        self.assertEqual((keys[0], keys[-1]), (project.keyframes[0], project.keyframes[-1]))
+        self.assertEqual((candidate.start_tick, candidate.tracks), (400, project.tracks))
+        end = candidate.evaluate(6.0)
+        self.assertAlmostEqual(end["x"], 100)
+        self.assertAlmostEqual(end["y"], 150)
+        self.assertAlmostEqual(math.remainder(end["yaw"], 360), 90)
+
+    def test_unwrapped_orbit_preserves_later_rotation_without_unwinding(self):
+        project = Project(rotation_mode="unwrapped",
+                          keyframes=[_key(0, yaw=180), _key(8, curve_yaw=180), _key(9, curve_yaw=570)])
+        candidate, _, _, _ = shot_commands.create_circle(project, self.circle)
+        self.assertEqual([candidate.evaluate(time)["yaw"] for time in (2, 6, 7, 8, 9)],
+                         [180, 900, 900, 900, 1290])
+        self.assertEqual(project.keyframes[1].curve_yaw, 180)
+
+    def test_refuses_distorted_spline_or_native_attach_overflow(self):
+        spline = Project(interpolation="spline", keyframes=[_key(1.99, x=400), _key(6.01, x=400)])
+        with self.assertRaisesRegex(ValueError, "Smooth interpolation"):
+            shot_commands.create_circle(spline, self.circle)
+        attach = Project(keyframes=[_key(0, source="attach", attach=AttachKey(handle=1))])
+        with self.assertRaisesRegex(ValueError, "native segments"):
+            shot_commands.create_circle(attach, replace(self.circle, turns=4))
+        self.assertEqual(len(attach.keyframes), 1)
+
+    def test_circle_rejects_invalid_range_geometry_and_key_budget(self):
+        project = Project()
+        for changes in ({"start": -1}, {"end": 2}, {"turns": 0}, {"turns": 100},
+                        {"turns": math.inf}, {"radius": 0}, {"center_z": 1e9},
+                        {"start": 1e12, "end": math.nextafter(1e12, math.inf)}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replace(self.circle, **changes).camera_keys(project)
+        self.assertEqual(project.keyframes, [])
 
 
 class BankEditTests(unittest.TestCase):

@@ -81,6 +81,7 @@ def build_camera(app):
         tree=app._tree,
         select_key=app._select_key,
         delete_key=app._delete_key,
+        create_circle=app._create_circle,
         apply_options=app._apply_options,
         open_coordinates=app._open_coordinates,
         update_key=app._update_key,

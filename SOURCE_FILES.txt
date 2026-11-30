@@ -320,6 +320,8 @@ dolly/ui/operations.py
 dolly/ui/scene_page.py
 dolly/ui/settings_page.py
 dolly/ui/shot_commands.py
+dolly/circle_path.py
+dolly/ui/circle_dialog.py
 dolly/ui/update_notice.py
 dolly/ui/widgets.py
 dolly/ui_theme.py

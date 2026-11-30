@@ -1,14 +1,14 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 347,
+  "accounted_units": 350,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 4,
-    "no independent lifecycle": 43,
-    "stateful partial/open": 126,
+    "no independent lifecycle": 44,
+    "stateful partial/open": 127,
     "generated data/schema": 10,
-    "child-job contract open": 3,
+    "child-job contract open": 4,
     "native owner/delegated contract open": 134,
     "offline-tool scope": 27
   },
@@ -2737,7 +2737,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b",
+      "sha256": "f92fc11afb5187bef26f6948be9c912243a8437ad8681a7b6d27fc0dc3c44637",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -2896,11 +2896,12 @@
       "reconciliation_20261123": "2026-11-23: only close steps finish a close after a failure; busy close waits (_retry_close); idle work dropped during close; launch options set after save; snap correlation",
       "reconciliation_20261123weather": "2026-11-23 weather branch: the Player POV project carries the shot weather; Scene page between Look and Export edits Project.weather (_weather_changed, _refresh_weather).",
       "reconciliation_20261123capwait": "2026-11-23: Export estimate on the Recording card and recording progress on the card and action bar (routine footer text only); layer passes do not teach the capture rate",
-      "reconciliation_20261126debugview": "2026-11-26 debug-view: added session-only debug_view StringVar, _debug_view_changed, _sync_debug_view_from_status, poll enable/disable & reset on exit."
+      "reconciliation_20261126debugview": "2026-11-26 debug-view: added session-only debug_view StringVar, _debug_view_changed, _sync_debug_view_from_status, poll enable/disable & reset on exit.",
+      "reconciliation_20261130_circle": "2026-11-30: Camera Circle dialog, confirmed range replacement and publication through shot history."
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "ca0d430c1f78d6d4c80004e393ea402ed20cdd13a7590e4ace603292282bb749",
+      "sha256": "60c709e66ea548d157ccb7a1879249b4755c211769952136ac74baf12a642900",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -2939,7 +2940,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123weather": "2026-11-23 weather branch: build_scene wires the desktop Scene page.",
-      "reconciliation_20261126debugview": "2026-11-26 debug-view: wired debug_view state/action and debug_card/debug_view_combo in build_look."
+      "reconciliation_20261126debugview": "2026-11-26 debug-view: wired debug_view state/action and debug_card/debug_view_combo in build_look.",
+      "reconciliation_20261130_circle": "2026-11-30: Wire the desktop Camera Circle action."
     },
     {
       "path": "dolly/gui_theme.py",
@@ -3939,6 +3941,38 @@
         ],
         "imports": [
           "__future__"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/circle_path.py",
+      "sha256": "63801ccd5e9e84a78703f409272f12f0369adbbe3c6942d5f4ff103aff1a28f0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "no independent lifecycle",
+      "reason": "Deterministic orbit geometry and interpolation checks over caller-owned shot data.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_shot_edit_fixes.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Bake a horizontal orbit into the standard editable camera keyframes.",
+        "classes": [
+          "Circle"
+        ],
+        "functions": [
+          "circle_duration"
+        ],
+        "imports": [
+          "__future__",
+          "dataclasses",
+          "itertools",
+          "math",
+          "native_path",
+          "path"
         ],
         "persistent_state_signals": []
       },
@@ -5570,7 +5604,7 @@
     },
     {
       "path": "dolly/ui/camera_page.py",
-      "sha256": "160e36aa558592b313b22858070064a08ef115aaed63ae88124f0238643c6d77",
+      "sha256": "334b75f404a26fa9569dcef1e2499ba8efd26591df9fa7a9be872e7c7db161c7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -5606,7 +5640,8 @@
           "mutable instance"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130_circle": "2026-11-30: Expose the Circle tool on the Cameras card."
     },
     {
       "path": "dolly/ui/canvas_controls.py",
@@ -6552,7 +6587,7 @@
     },
     {
       "path": "dolly/ui/shot_commands.py",
-      "sha256": "ecf53fe5bb5ccbe8f888a853fee96bb86075ba973f96d300e8b8d7d6d85447f6",
+      "sha256": "579d151c01b0308483dfe82a0eacb2ce7b2583f5ff3a9a581708f49041dd4cec",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6569,7 +6604,8 @@
       "test_reference_leads": [
         "tests/test_authoring_audit_boundaries.py",
         "tests/test_core_native.py",
-        "tests/test_reviewed_runtime.py"
+        "tests/test_reviewed_runtime.py",
+        "tests/test_shot_edit_fixes.py"
       ],
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "source_structure": {
@@ -6577,6 +6613,7 @@
         "classes": [],
         "functions": [
           "commit_camera",
+          "create_circle",
           "delete_camera",
           "_rebase_track",
           "finish_capture",
@@ -6586,6 +6623,7 @@
           "move_history"
         ],
         "imports": [
+          "native_effects",
           "path"
         ],
         "persistent_state_signals": []
@@ -6593,7 +6631,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261118": "2026-11-18: Deleting the first camera moves the start by whole ticks and keeps every replay tick.",
       "reconciliation_20261120e": "2026-11-20: Replacing a camera's view keeps its source blend, like its tangents.",
-      "reconciliation_20261120d3": "2026-11-20: Replace selected on an attached camera keeps its attach target, point, bone, offsets and options; the captured free pose replaces only the saved pose. A captured key that is itself attached keeps its own attach data."
+      "reconciliation_20261120d3": "2026-11-20: Replace selected on an attached camera keeps its attach target, point, bone, offsets and options; the captured free pose replaces only the saved pose. A captured key that is itself attached keeps its own attach data.",
+      "reconciliation_20261130_circle": "2026-11-30: Validate Circle interpolation and attach capacity before committing the shot."
     },
     {
       "path": "dolly/ui/sidebar.py",
@@ -6712,6 +6751,42 @@
         ],
         "persistent_state_signals": [
           "mutable instance"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/ui/circle_dialog.py",
+      "sha256": "8928287283a82a8d8901920d497211e9beb60f11ad87482b78901af0a8a9457b",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L04",
+      "disposition": "stateful partial/open",
+      "reason": "Owns Tk form variables, validation and a modal dialog lifecycle.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Desktop controls for the Circle camera tool.",
+        "classes": [
+          "_CircleDialog"
+        ],
+        "functions": [
+          "ask_circle"
+        ],
+        "imports": [
+          "",
+          "__future__",
+          "chrome",
+          "circle_path",
+          "dataclasses",
+          "math",
+          "question_dialog",
+          "scale",
+          "tkinter"
+        ],
+        "persistent_state_signals": [
+          "mutable instance",
+          "timer/event"
         ]
       },
       "full_formal_signoff": false
@@ -12534,7 +12609,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b"
+      "owner_utf8_lf_sha256": "f92fc11afb5187bef26f6948be9c912243a8437ad8681a7b6d27fc0dc3c44637"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",
@@ -12596,7 +12671,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b"
+      "owner_utf8_lf_sha256": "f92fc11afb5187bef26f6948be9c912243a8437ad8681a7b6d27fc0dc3c44637"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -12936,7 +13011,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "cdf8c1445117a61d31eb54c3f1905fc558897cad52ce4d7b903834e94511549b"
+      "owner_utf8_lf_sha256": "f92fc11afb5187bef26f6948be9c912243a8437ad8681a7b6d27fc0dc3c44637"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -13214,7 +13289,7 @@
       "instances": [
         "CameraOwnershipApi"
       ],
-      "owner_utf8_lf_sha256": "ecf53fe5bb5ccbe8f888a853fee96bb86075ba973f96d300e8b8d7d6d85447f6"
+      "owner_utf8_lf_sha256": "579d151c01b0308483dfe82a0eacb2ce7b2583f5ff3a9a581708f49041dd4cec"
     },
     "dolly/ui/FadeSurface.tla": {
       "path": "dolly/ui/fade.py",
@@ -17326,6 +17401,16 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/circle_path.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/ui/circle_dialog.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/ui/sidebar.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20815,12 +20900,12 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 605,
-    "implementation/tool": 347,
+    "metadata/configuration/documentation input": 618,
+    "implementation/tool": 349,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 107,
-    "external dependency/resource": 212
+    "test/support input": 109,
+    "external dependency/resource": 213
   },
   "unclassified": 0,
   "full_program_formal_verified": false,
