@@ -16,6 +16,7 @@ from .path import (
 )
 
 _SEGMENTS_PER_TURN = 72
+_MAX_AIM_STEP = 6.0
 
 
 def circle_duration(start: float, end: float) -> float:
@@ -99,8 +100,7 @@ class Circle:
         yaw_shift = 0.0
         samples = {}
         if project.keyframes:
-            for name in ("aspect_ratio", "roll"):
-                samples[name] = project._camera_channel_samples(name)
+            samples["aspect_ratio"] = project._camera_channel_samples("aspect_ratio")
             if any(key.lens_scale is not None for key in project.keyframes):
                 samples["lens_scale"] = project._camera_channel_samples("lens_scale")
             # Use the equivalent starting yaw nearest the shot's existing yaw.
@@ -111,27 +111,46 @@ class Circle:
                 if math.ulp(aligned_yaw) >= abs(sweep / segments):
                     raise ValueError("The existing unwrapped yaw is too large to represent this circle.")
 
-        times = [self.start + duration * (index / segments) for index in range(segments)] + [self.end]
+        def sample(fraction):
+            degrees = angle + sweep * fraction
+            phase = math.radians(degrees)
+            cosine, sine = math.cos(phase), math.sin(phase)
+            dx, dy = ux * cosine + vx * sine, uy * cosine + vy * sine
+            pitch, yaw = self.camera_angles(dx, dy, yaw_reference=degrees + rotation + 180)
+            return fraction, cosine, sine, dx, dy, pitch, yaw
+
+        # On narrow ellipses the viewing angle changes much faster near the
+        # minor axis. Refine those intervals without increasing every step.
+        knots = [sample(0.0)]
+        pending = [sample(index / segments) for index in range(segments, 0, -1)]
+        while pending:
+            right = pending.pop()
+            left = knots[-1]
+            middle = sample((left[0] + right[0]) * 0.5)
+            if (abs(right[-1] - left[-1]) > _MAX_AIM_STEP
+                    or abs(right[-2] - left[-2]) > _MAX_AIM_STEP
+                    or abs(middle[-2] - (left[-2] + right[-2]) * 0.5) > 0.3):
+                if len(knots) + len(pending) >= available or not left[0] < middle[0] < right[0]:
+                    raise ValueError("This orbit needs too many keys for accurate aim. Use fewer turns or a wider ellipse.")
+                pending.extend((right, middle))
+            else:
+                knots.append(right)
+
+        times = [self.start + duration * knot[0] for knot in knots[:-1]] + [self.end]
         if any(right <= left for left, right in pairwise(times)):
             raise ValueError("This time range is too short for the requested number of turns.")
         speed = math.radians(sweep) / duration if project.interpolation == "smooth" else 0.0
         keys = []
-        for index, time in enumerate(times):
-            delta = sweep * ((time - self.start) / duration)
-            phase = math.radians(angle + delta)
-            cosine, sine = math.cos(phase), math.sin(phase)
-            dx, dy = ux * cosine + vx * sine, uy * cosine + vy * sine
-            pitch, yaw = self.camera_angles(dx, dy, yaw_reference=angle + rotation + delta + 180)
-            framing = {"roll": 0.0, "aspect_ratio": project.standard_aspect}
+        for index, (time, (_, cosine, sine, dx, dy, pitch, yaw)) in enumerate(zip(times, knots)):
+            framing = {"roll": self.camera_roll, "aspect_ratio": project.standard_aspect}
             framing.update((name, curve.evaluate(time)) for name, curve in samples.items())
-            framing["roll"] += self.camera_roll
             key = Keyframe(time, cx + dx, cy + dy, cz + height, pitch, yaw + yaw_shift, **framing)
             if project.interpolation == "smooth":
                 slopes = (speed * (-ux * sine + vx * cosine), speed * (-uy * sine + vy * cosine), 0.0)
                 for axis, slope in zip(("x", "y", "z"), slopes):
                     if index == 0:
                         key.tangents[axis] = CameraTangent("broken", 0.0, slope)
-                    elif index == segments:
+                    elif index == len(knots) - 1:
                         key.tangents[axis] = CameraTangent("broken", slope, 0.0)
                     else:
                         key.tangents[axis] = CameraTangent("linked", slope, slope)

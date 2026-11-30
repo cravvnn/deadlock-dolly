@@ -22,6 +22,7 @@ class _CircleDialog(simpledialog.Dialog):
         self.initial = initial
         self.preview = preview
         self.preview_job = None
+        self.preview_spec = None
         self.animation_job = None
         self.preview_started = monotonic()
         self.syncing_slider = False
@@ -126,7 +127,7 @@ class _CircleDialog(simpledialog.Dialog):
         return (*self.values.values(), self.mode, self.direction, self.link_radii)
 
     def _draft_state(self):
-        return tuple(variable.get() for variable in self._draft_variables())
+        return (*[variable.get() for variable in self._draft_variables()], self.radius_ratio)
 
     def _remember_radius_ratio(self, *_):
         if self.restoring:
@@ -190,11 +191,10 @@ class _CircleDialog(simpledialog.Dialog):
             self.undo_states.pop()
             self.restoring = True
             try:
-                for variable, value in zip(self._draft_variables(), self.undo_states[-1]):
+                *values, self.radius_ratio = self.undo_states[-1]
+                for variable, value in zip(self._draft_variables(), values):
                     variable.set(value)
                 self.restoring = False
-                if self.link_radii.get():
-                    self._remember_radius_ratio()
                 self._sync_speed()
                 self.error.set("")
                 self._queue_preview()
@@ -216,6 +216,8 @@ class _CircleDialog(simpledialog.Dialog):
         try:
             value = self._number("radius" if name == "radius_y" and not self.values[name].get().strip() else name)
             self.syncing_slider = True
+            if name in ("radius", "radius_y") and float(slider.cget("to")) < value <= AUTHORED_POSITION_LIMIT:
+                slider.configure(to=value)
             slider.set(value)
         except ValueError:
             pass
@@ -242,27 +244,35 @@ class _CircleDialog(simpledialog.Dialog):
                 raise ValueError("Invalid preview geometry")
         except ValueError:
             self.view.delete("all")
-            if self.preview is not None:
+            if self.preview is not None and self.preview_spec is not None:
                 self.preview(None)
+            self.preview_spec = None
             return
         angle = math.remainder(spec.angle, 360)
         sweep = (-1 if spec.clockwise else 1) * 360 * spec.turns
         rotation = math.remainder(spec.rotation, 360)
         points, keys = [], []
+        publish = self.preview is not None and self.preview_spec != spec
         def at(phase):
             theta = math.radians(phase)
             cosine, sine = math.cos(theta), math.sin(theta)
             return ux * cosine + vx * sine, uy * cosine + vy * sine
 
-        segments = max(4, min(512, math.ceil(72 * spec.turns)))
+        # Consecutive laps overlap on screen. Publish one lap of geometry;
+        # the animated marker still follows the full authored duration and sweep.
+        guide_turns = min(1.0, spec.turns)
+        guide_duration = duration * guide_turns / spec.turns
+        guide_sweep = math.copysign(360 * guide_turns, sweep)
+        segments = max(4, math.ceil(72 * guide_turns))
         for i in range(segments + 1):
             fraction = i / segments
-            phase = angle + sweep * fraction
+            phase = angle + guide_sweep * fraction
             x, y = at(phase)
-            pitch, yaw = spec.camera_angles(x, y, yaw_reference=phase + rotation + 180)
             points.append((x, y))
-            keys.append(Keyframe(spec.end if i == segments else spec.start + duration * fraction,
-                                 cx + x, cy + y, z, pitch, yaw, spec.camera_roll))
+            if publish:
+                pitch, yaw = spec.camera_angles(x, y, yaw_reference=phase + rotation + 180)
+                key_time = spec.end if i == segments and spec.turns <= 1 else spec.start + guide_duration * fraction
+                keys.append(Keyframe(key_time, cx + x, cy + y, z, pitch, yaw, spec.camera_roll))
         mid_x, mid_y = self.view.winfo_width() / 2, self.view.winfo_height() / 2
         scale = max(0, min(mid_x - 7, mid_y - 7)) / max(self.initial.radius, spec.radius, spec.radius_y or 0)
         self.view.delete("all")
@@ -270,7 +280,8 @@ class _CircleDialog(simpledialog.Dialog):
                                 (mid_x + x * scale, mid_y - y * scale)), fill=ui_theme.TOKENS["accent"], width=2)
         self.view.create_oval(mid_x-2, mid_y-2, mid_x+2, mid_y+2, fill=ui_theme.TOKENS["text"], outline="")
         first_x, first_y = points[0]
-        aim = math.radians(keys[0].yaw)
+        _, yaw = spec.camera_angles(first_x, first_y, yaw_reference=angle + rotation + 180)
+        aim = math.radians(yaw)
         x, y = mid_x + first_x * scale, mid_y - first_y * scale
         self.view.create_line(x, y, x + 20 * math.cos(aim), y - 20 * math.sin(aim),
                               fill=ui_theme.TOKENS["text"], arrow=tk.LAST)
@@ -285,8 +296,9 @@ class _CircleDialog(simpledialog.Dialog):
             self.animation_job = self.after(33, animate)
 
         animate()
-        if self.preview is not None:
+        if publish:
             self.preview(Project(interpolation="linear", keyframes=keys))
+        self.preview_spec = spec
 
     def destroy(self):
         if self.preview_job is not None:

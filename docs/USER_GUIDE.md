@@ -436,7 +436,7 @@ one undo step. After applying, use the shot's normal **Ctrl+Z** to undo the edit
 radius. Turn it off to adjust each axis separately.
 Use **Center X/Y/Z** to move the entire path in world space. Use **Camera yaw**
 and **Camera pitch** to offset the aim from the center, and **Camera roll** to
-add bank. These angles are separate from **Axis rotation**, which turns the orbit.
+set the camera's bank. These angles are separate from **Axis rotation**, which turns the orbit.
 
 **Create Circle** generates editable camera keys. Dolly asks before replacing
 keys at or between the two times. Use **Undo** to restore the previous shot.

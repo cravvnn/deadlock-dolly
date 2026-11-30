@@ -4829,6 +4829,7 @@ class DollyApp:
         self._create_circle(native_snapshot=event)
 
     def _create_circle(self, *, native_snapshot=None):
+        from .editor_publication import configure_path_guide
         from .ui.circle_dialog import ask_circle
 
         def operation():
@@ -4856,13 +4857,13 @@ class DollyApp:
             def preview(path):
                 if self.project is project and self.shot_history.revision == revision:
                     self._circle_guide = path
-                    editor_session.configure(self)
+                    configure_path_guide(self)
 
             try:
                 result = ask_circle(self.root, source, start, pose=pose, initial=initial, preview=preview)
             finally:
                 self._circle_guide = None
-                editor_session.configure(self)
+                configure_path_guide(self)
             if result is None:
                 return
             candidate, start, added, replaced, spec = result

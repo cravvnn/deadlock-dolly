@@ -70,9 +70,24 @@ class CircleEditTests(unittest.TestCase):
         _configure_visualization(app, bridge, True, 0)
         app._circle_guide = None
         _configure_visualization(app, bridge, True, 0)
-        self.assertEqual(published, [(preview, {"enabled": True}),
+        self.assertEqual(published, [(preview, {"enabled": True, "sample_budget": 2}),
                                      (saved, {"enabled": True, "selected_camera": 0,
                                               "revision": 7, "session_id": 30})])
+
+    def test_narrow_ellipse_keeps_aim_and_reapplying_roll_is_idempotent(self):
+        narrow = replace(self.circle, turns=1, radius=1000, radius_y=1, camera_roll=20)
+        shot, *_ = shot_commands.create_circle(Project(), narrow)
+        reapplied, *_ = shot_commands.create_circle(shot, narrow)
+        reset, *_ = shot_commands.create_circle(reapplied, replace(narrow, camera_roll=0))
+        self.assertTrue(all(key.roll == 20 for key in reapplied.keyframes))
+        self.assertTrue(all(key.roll == 0 for key in reset.keyframes))
+        sx, sy, yaw = (shot._camera_channel_samples(axis) for axis in ("x", "y", "yaw"))
+        error = []
+        for i in range(4001):
+            time = 2 + i / 1000
+            target = math.degrees(math.atan2(narrow.center_y - sy.evaluate(time), narrow.center_x - sx.evaluate(time)))
+            error.append(abs(math.remainder(yaw.evaluate(time) - target, 360)))
+        self.assertLess(max(error), 0.5)
 
     def test_rotated_ellipse_has_independent_radii_and_aims_at_center(self):
         ellipse = replace(self.circle, turns=1.0, radius_y=150.0, rotation=90.0)
