@@ -40,6 +40,16 @@ class Circle:
     clockwise: bool
     radius_y: float | None = None
     rotation: float = 0.0
+    camera_yaw: float = 0.0
+    camera_pitch: float = 0.0
+    camera_roll: float = 0.0
+
+    def camera_angles(self, dx, dy, *, yaw_reference):
+        """Aim at the center with offsets, keeping yaw on the orbit's branch."""
+        pitch = math.degrees(math.atan2(self.height, math.hypot(dx, dy))) + self.camera_pitch
+        bearing = math.degrees(math.atan2(dy, dx)) + 180
+        yaw = yaw_reference + math.remainder(bearing - yaw_reference, 360)
+        return pitch, yaw + self.camera_yaw
 
     def _axes(self):
         radius_x = _finite(self.radius, "Radius X")
@@ -71,6 +81,10 @@ class Circle:
         cz = _finite(self.center_z, "Center Z")
         (ux, uy), (vx, vy) = self._axes()
         height = _finite(self.height, "Height offset")
+        for label, value in (("Camera yaw", self.camera_yaw), ("Camera pitch", self.camera_pitch),
+                             ("Camera roll", self.camera_roll)):
+            if not -180 <= _finite(value, label) <= 180:
+                raise ValueError(f"{label} offset must be between -180 and 180 degrees.")
         if max(abs(cx) + math.hypot(ux, vx), abs(cy) + math.hypot(uy, vy),
                abs(cz), abs(cz + height)) > AUTHORED_POSITION_LIMIT:
             raise ValueError("The orbit leaves the supported camera position range.")
@@ -107,11 +121,10 @@ class Circle:
             phase = math.radians(angle + delta)
             cosine, sine = math.cos(phase), math.sin(phase)
             dx, dy = ux * cosine + vx * sine, uy * cosine + vy * sine
-            pitch = math.degrees(math.atan2(height, math.hypot(dx, dy)))
-            yaw = angle + rotation + delta + 180
-            yaw += math.remainder(math.degrees(math.atan2(dy, dx)) + 180 - yaw, 360)
+            pitch, yaw = self.camera_angles(dx, dy, yaw_reference=angle + rotation + delta + 180)
             framing = {"roll": 0.0, "aspect_ratio": project.standard_aspect}
             framing.update((name, curve.evaluate(time)) for name, curve in samples.items())
+            framing["roll"] += self.camera_roll
             key = Keyframe(time, cx + dx, cy + dy, cz + height, pitch, yaw + yaw_shift, **framing)
             if project.interpolation == "smooth":
                 slopes = (speed * (-ux * sine + vx * cosine), speed * (-uy * sine + vy * cosine), 0.0)

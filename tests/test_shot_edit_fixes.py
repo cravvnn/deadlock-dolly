@@ -45,6 +45,18 @@ def _key(time, x=0.0, pitch=0.0, yaw=0.0, roll=0.0, **extra):
 class CircleEditTests(unittest.TestCase):
     circle = Circle(2.0, 6.0, 2.0, 100.0, 200.0, 300.0, 50.0, 25.0, 0.0, False)
 
+    def test_center_and_camera_offsets_are_independent_of_orbit_rotation(self):
+        original = replace(self.circle, radius_y=35.0, rotation=32.0)
+        moved = replace(original, center_x=1100, center_y=-200, center_z=450,
+                        camera_yaw=45, camera_pitch=-15, camera_roll=23)
+        base, *_ = shot_commands.create_circle(Project(), original)
+        edited, *_ = shot_commands.create_circle(Project(), moved)
+        for time in (2.0, 2.8, 4.0, 6.0):
+            a, b = base.evaluate(time), edited.evaluate(time)
+            for channel, offset in zip(("x", "y", "z", "pitch", "roll"), (1000, -400, 150, -15, 23)):
+                self.assertAlmostEqual(b[channel] - a[channel], offset)
+            self.assertAlmostEqual(math.remainder(b["yaw"] - a["yaw"], 360), 45)
+
     def test_temporary_guide_is_not_authorable_and_restores_saved_path(self):
         from dolly.editor_publication import _configure_visualization
 

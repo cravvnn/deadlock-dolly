@@ -3954,7 +3954,7 @@
     },
     {
       "path": "dolly/circle_path.py",
-      "sha256": "b70dfebc469d4c59b8adec9028de4e4bdfffdf52965ac1b95c9bf7c3746e4d29",
+      "sha256": "80404b54c762811f017846f433d0daca454703999397bbe46547f0f4ff256a57",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "no independent lifecycle",
@@ -3983,7 +3983,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes."
+      "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes.",
+      "reconciliation_circle_pose": "Circle supports world-space center and camera angle offsets."
     },
     {
       "path": "dolly/path.py",
@@ -6764,7 +6765,7 @@
     },
     {
       "path": "dolly/ui/circle_dialog.py",
-      "sha256": "4fe7238d88a87208dea950a3a60f1ea930f4404eaf040f5091bcb979d23847f4",
+      "sha256": "01d237d7f5d48a8801695e7d31fdae0ae2f5b5592d03c9dfa123e60f361cb150",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6799,7 +6800,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261130_circle_hud": "2026-11-30: Route the paused HUD Circle action to the shared shot authoring form.",
       "reconciliation_ellipse": "Circle supports independently scaled and rotated horizontal axes.",
-      "reconciliation_live_circle": "Circle sliders publish a temporary guide and restore the committed path on close."
+      "reconciliation_live_circle": "Circle sliders publish a temporary guide and restore the committed path on close.",
+      "reconciliation_circle_pose": "Circle supports world-space center and camera angle offsets."
     },
     {
       "path": "dolly/ui/text_dialog.py",
