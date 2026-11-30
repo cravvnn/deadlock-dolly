@@ -1473,7 +1473,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                               item->is_light ? sc::light_label(item->light_type)
                               : item->rig()
                                   ? (scene_sandbox_runtime::rig_info(item->uid)
-                                         ? "Character Â· Rig"
+                                         ? "Character \xC2\xB7 Rig"
                                          : "Character")
                                   : "Prop");
                 const std::string inspector_title = sandbox_fit(

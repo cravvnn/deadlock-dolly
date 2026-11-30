@@ -178,6 +178,70 @@ class RigWireTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             picks.set_rig_pose(project, 2, big)
 
+    def test_validate_objects_enforces_global_rig_row_budget(self):
+        project = Project(name="Crowd")
+        for index in range(3):
+            project = picks.place_stock_prop(project, HAZE, [float(index), 0.0, 0.0])
+        data = project.to_dict()
+        for index, count in enumerate((60, 60, 33)):
+            bones = {f"{rig_pose.bone_key(f'b{index}_{bone}'):08x}": [1.0, 0.0, 0.0]
+                     for bone in range(count)}
+            data["objects"][index]["rig_pose"] = {"bones": bones}
+        with self.assertRaises(ValueError):
+            Project.from_dict(data)
+
+    def test_editor_publication_republishes_on_rig_pose_changes(self):
+        from types import SimpleNamespace
+        from dolly import editor_publication
+        from dolly.settings import AppSettings
+
+        published = []
+        bridge = SimpleNamespace(
+            configure_editor=lambda *args, **kwargs: None,
+            configure_scene_sandbox=lambda objects, **kwargs: published.append(
+                [dict(obj.rig_pose) for obj in objects]),
+        )
+        project = hero_project()
+        app = SimpleNamespace(
+            project=project,
+            app_settings=AppSettings(),
+            camera_tree=SimpleNamespace(),
+            busy=False,
+            closed=False,
+            native_editor_active=True,
+            _selection_index=lambda _tree: 0,
+            scene_mode=SimpleNamespace(get=lambda: "objects"),
+            _scene_selected=0,
+            _vpk_thumbs_warmed=False,
+            controller=SimpleNamespace(
+                status=lambda: {"game_running": True, "connected": True,
+                                "native_editor_active": True},
+                _native_bridge=lambda: bridge,
+                _follow_settings=None,
+                _startup_evidence={},
+            ),
+        )
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 1)
+        # No-op configure stays cached.
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 1)
+        # Quick-control edit must invalidate the sandbox signature and republish.
+        app.project = picks.set_rig_pose(app.project, 0, {"controls": {"head_yaw": 45.0}})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 2)
+        self.assertEqual(published[-1][0], {"controls": {"head_yaw": 45.0}})
+        # Bone edit and reset must also republish.
+        key = rig_pose.bone_key("head")
+        app.project = picks.set_rig_pose(
+            app.project, 0, rig_pose.with_bone(app.project.objects[0].rig_pose, key, (10, 0, 0)))
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 3)
+        app.project = picks.set_rig_pose(app.project, 0, {})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 4)
+        self.assertEqual(published[-1][0], {})
+
     def test_status_reports_rigged_characters(self):
         source = (ROOT / "dolly" / "object_wire.py").read_text(encoding="utf-8")
         self.assertIn('"rigged_characters": fields[16]', source)

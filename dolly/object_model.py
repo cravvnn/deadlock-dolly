@@ -231,14 +231,19 @@ def validate_objects(objects, label: str = "Objects") -> None:
     if not isinstance(objects, list):
         raise ValueError(f"{label} must be a list")
     seen = set()
+    rig_rows = 0
     for index, obj in enumerate(objects):
         if not isinstance(obj, PlacedObject):
             raise ValueError(f"{label} entry {index} must be a PlacedObject")
         obj.validate(f"{label} entry {index}")
+        rig_rows += rig_pose.row_count(obj.rig_pose)
         if obj.uid:
             if obj.uid in seen:
                 raise ValueError(f"{label} entry {index} has a duplicate uid")
             seen.add(obj.uid)
+    if rig_rows > rig_pose.MAX_WIRE_ROWS:
+        raise ValueError(
+            f"{label} can store at most {rig_pose.MAX_WIRE_ROWS} pose entries across all characters")
 
 
 def assign_uids(objects) -> None:

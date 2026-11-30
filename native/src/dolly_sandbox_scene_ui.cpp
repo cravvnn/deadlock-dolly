@@ -795,6 +795,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     sandbox.drag_distance_override = true;
                 }
                 const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+                if (mods.snap)
+                    ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-drag-snap"),
+                                       ImGuiInputFlags_LockUntilRelease);
                 sandbox.place_distance = object_place_distance_step_scaled(
                     sandbox.place_distance, double(io.MouseWheel), scrub::GizmoRate(mods),
                     mods.snap);

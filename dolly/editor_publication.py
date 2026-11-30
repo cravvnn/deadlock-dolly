@@ -300,7 +300,7 @@ def configure(app):
             app._native_object_bridge, app._native_object_cache = bridge, payload
     publish_sandbox = getattr(bridge, "configure_scene_sandbox", None)
     if callable(publish_sandbox) and active:
-        from . import vpk_models
+        from . import rig_pose, vpk_models
         objects = list(getattr(app.project, "objects", None) or [])
         mode = getattr(app, "scene_mode", None)
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
@@ -310,7 +310,8 @@ def configure(app):
                             tuple(obj.angles), obj.scale, obj.name, obj.light_type,
                             tuple(obj.color), obj.intensity, obj.radius, obj.inner_cone,
                             obj.outer_cone, obj.cast_shadows, obj.include_in_players,
-                            obj.visible) for obj in objects),
+                            obj.visible, tuple(rig_pose.wire_rows(obj.rig_pose)))
+                           for obj in objects),
                      sandbox_active, selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)))
         if (getattr(app, "_native_sandbox_bridge", None) is not bridge

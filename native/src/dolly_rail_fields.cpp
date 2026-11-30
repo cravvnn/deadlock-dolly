@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -214,6 +215,49 @@ void DrawSlider(const ImRect& r, float t) {
                         C(theme::text_primary), 32);
 }
 
+void SavePreType(ImGuiID id, float v) {
+    ImGui::GetStateStorage()->SetFloat(id ^ 0x51e0u, v);
+}
+float LoadPreType(ImGuiID id, float fallback) {
+    return ImGui::GetStateStorage()->GetFloat(id ^ 0x51e0u, fallback);
+}
+void SavePreType(ImGuiID id, double v) {
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &v, sizeof(bits));
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    st->SetInt(id ^ 0x51e0u, int(bits & 0xFFFFFFFFu));
+    st->SetInt(id ^ 0x51e1u, int(bits >> 32));
+}
+double LoadPreType(ImGuiID id, double fallback) {
+    std::uint64_t fb = 0;
+    std::memcpy(&fb, &fallback, sizeof(fb));
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const std::uint64_t lo = std::uint32_t(st->GetInt(id ^ 0x51e0u, int(fb & 0xFFFFFFFFu)));
+    const std::uint64_t hi = std::uint32_t(st->GetInt(id ^ 0x51e1u, int(fb >> 32)));
+    const std::uint64_t bits = lo | (hi << 32);
+    double out = fallback;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+template <typename T>
+void FinishTypeIn(ImGuiID id, T* v, T before, Edit& e) {
+    if (!std::isfinite(*v))
+        *v = before;
+    e.active = e.typing = true;
+    e.changed = *v != before;
+    if (ImGui::IsItemDeactivated()) {
+        e.active = e.typing = false;
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            *v = LoadPreType(id, before);
+            e.changed = false;
+            e.released = false;
+        } else {
+            e.released = true;
+        }
+    }
+}
+
 // One slider at `r` (12 tall); the number entry opens over `typeBox` when its `readout` is clicked.
 //   drag           the thumb follows the pointer
 //   Ctrl / Shift   0.1x / 2.5x relative to the press; Alt snaps to clean steps
@@ -239,15 +283,12 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
     }
     if (typing) {
         const float before = *v;
+        if (open)
+            SavePreType(id, before);
         TypeIn(typeBox, id, label, ImGuiDataType_Float, v, o.typeFmt ? o.typeFmt : fmt,
                o.unclamped_entry ? nullptr : &vmin, o.unclamped_entry ? nullptr : &vmax, 8.0f,
                open);
-        e.active = e.typing = true;
-        e.changed = *v != before;
-        if (ImGui::IsItemDeactivated()) {
-            e.active = e.typing = false;
-            e.released = true;
-        }
+        FinishTypeIn(id, v, before, e);
         return e;
     }
     if (g.ActiveId == id) {
@@ -492,13 +533,10 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
     }
     if (typing) {
         const double before = *v;
+        if (open)
+            SavePreType(id, before);
         TypeIn(r, id, idStr, ImGuiDataType_Double, v, "%.2f", nullptr, nullptr, 13.0f, open);
-        e.active = e.typing = true;
-        e.changed = *v != before;
-        if (ImGui::IsItemDeactivated()) {
-            e.active = e.typing = false;
-            e.released = true;
-        }
+        FinishTypeIn(id, v, before, e);
         return e;
     }
     AlphaScope dim(disabled);
@@ -537,13 +575,10 @@ Edit DragCell(const char* idStr, const ImRect& r, float* v, float speed, float v
     }
     if (typing) {
         const float before = *v;
+        if (open)
+            SavePreType(id, before);
         TypeIn(r, id, idStr, ImGuiDataType_Float, v, fmt, &vmin, &vmax, 4.0f, open);
-        e.active = e.typing = true;
-        e.changed = *v != before;
-        if (ImGui::IsItemDeactivated()) {
-            e.active = e.typing = false;
-            e.released = true;
-        }
+        FinishTypeIn(id, v, before, e);
         return e;
     }
     return e;
@@ -581,12 +616,24 @@ int Combo(const char* idStr, int current, const char* const* items, int count,
     const bool empty = count <= 0;
     const int rows = empty ? 1 : count;
     const float pad = L.pad * s, rowH = L.rowH * s, pitch = rowH + L.rowGap * s;
-    const float popW = r.GetWidth(),
-                popH = rowH * rows + (rows > 1 ? L.rowGap * s * (rows - 1) : 0.0f) + pad * 2.0f;
+    const float popW = r.GetWidth();
+    const float innerH = rowH * rows + (rows > 1 ? L.rowGap * s * (rows - 1) : 0.0f);
+    const float contentH = innerH + pad * 2.0f;
+    const float displayH = ImGui::GetIO().DisplaySize.y;
+    const float maxPopH =
+        displayH > 40.0f * s ? std::min(320.0f * s, displayH - 24.0f * s) : 320.0f * s;
+    const float popH = std::min(contentH, maxPopH);
+    const bool scrollable = contentH > popH + 0.5f;
     ImVec2 pos(r.Min.x, r.Max.y + L.gap * s);
-    if (pos.y + popH > ImGui::GetIO().DisplaySize.y)
+    if (displayH > 0.0f && pos.y + popH > displayH - 8.0f * s)
         pos.y = r.Min.y - L.gap * s - popH;
+    if (displayH > 0.0f) {
+        const float minY = 8.0f * s;
+        const float maxY = std::max(minY, displayH - popH - 8.0f * s);
+        pos.y = std::clamp(pos.y, minY, maxY);
+    }
     ImGui::SetNextWindowPos(pos);
+    ImGui::SetNextWindowSize(ImVec2(popW, popH));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
     if (ImGui::BeginPopup(popupId, ImGuiWindowFlags_NoBackground |
@@ -605,32 +652,56 @@ int Combo(const char* idStr, int current, const char* const* items, int count,
                         C(L.border), L.radius * s - t * 0.5f, 0, t);
         }
         const float textY = (L.rowH - 18.0f) * 0.5f * s;
-        if (empty) {
-            kit::PaintText(dl, L.role, emptyText ? emptyText : "",
-                           ImVec2(box.Min.x + pad + L.textX * s, box.Min.y + pad + textY), 18.0f,
-                           C(L.textEmpty));
-        }
-        for (int i = 0; i < count; ++i) {
-            const ImRect ir(ImVec2(box.Min.x + pad, box.Min.y + pad + pitch * i),
-                            ImVec2(box.Max.x - pad, box.Min.y + pad + pitch * i + rowH));
-            ImGui::PushID(i);
-            const ImGuiID iid = ImGui::GetID("##item");
-            ImGui::ItemAdd(ir, iid);
-            bool ih = false, ihd = false;
-            if (SafeButtonBehavior(ir, iid, &ih, &ihd)) {
-                picked = i;
-                ImGui::CloseCurrentPopup();
+        auto draw_rows = [&](ImDrawList* list, float originX, float originY, float rightX) {
+            if (empty) {
+                kit::PaintText(list, L.role, emptyText ? emptyText : "",
+                               ImVec2(originX + L.textX * s, originY + textY), 18.0f,
+                               C(L.textEmpty));
+                return;
             }
-            ImGui::PopID();
-            const bool sel = i == current;
-            if (ih || sel)
-                dl->AddRectFilled(ir.Min, ir.Max, C(ih ? L.rowHover : L.rowSelected),
-                                  L.rowRadius * s);
-            kit::PaintText(dl, L.role, items[i], ImVec2(ir.Min.x + L.textX * s, ir.Min.y + textY),
-                           18.0f, C(ih || sel ? L.textSelected : L.text));
+            for (int i = 0; i < count; ++i) {
+                const ImRect ir(ImVec2(originX, originY + pitch * i),
+                                ImVec2(rightX, originY + pitch * i + rowH));
+                ImGui::PushID(i);
+                const ImGuiID iid = ImGui::GetID("##item");
+                ImGui::ItemAdd(ir, iid);
+                bool ih = false, ihd = false;
+                if (SafeButtonBehavior(ir, iid, &ih, &ihd)) {
+                    picked = i;
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::PopID();
+                const bool sel = i == current;
+                if (ih || sel)
+                    list->AddRectFilled(ir.Min, ir.Max, C(ih ? L.rowHover : L.rowSelected),
+                                        L.rowRadius * s);
+                list->PushClipRect(ir.Min, ImVec2(ir.Max.x - L.textX * s, ir.Max.y), true);
+                kit::PaintText(list, L.role, items[i], ImVec2(ir.Min.x + L.textX * s, ir.Min.y + textY),
+                               18.0f, C(ih || sel ? L.textSelected : L.text));
+                list->PopClipRect();
+            }
+        };
+        if (scrollable) {
+            const float viewH = std::max(1.0f, popH - pad * 2.0f);
+            ImGui::SetCursorScreenPos(ImVec2(box.Min.x, box.Min.y + pad));
+            if (ImGui::BeginChild("##combo-scroll", ImVec2(popW, viewH), 0,
+                                  ImGuiWindowFlags_NoBackground)) {
+                if (ImGui::IsWindowAppearing() && current >= 0 && current < count) {
+                    const float target = std::max(0.0f, pitch * current - (viewH - rowH) * 0.5f);
+                    ImGui::SetScrollY(target);
+                }
+                const ImVec2 cp = ImGui::GetCursorScreenPos();
+                const float sbW = ImGui::GetStyle().ScrollbarSize;
+                draw_rows(ImGui::GetWindowDrawList(), cp.x + pad, cp.y, cp.x + popW - pad - sbW);
+                ImGui::SetCursorScreenPos(cp);
+                ImGui::Dummy(ImVec2(std::max(1.0f, popW - sbW), innerH));
+            }
+            ImGui::EndChild();
+        } else {
+            draw_rows(dl, box.Min.x + pad, box.Min.y + pad, box.Max.x - pad);
+            ImGui::SetCursorScreenPos(p);
+            ImGui::Dummy(ImVec2(popW, popH));
         }
-        ImGui::SetCursorScreenPos(p);
-        ImGui::Dummy(ImVec2(popW, popH));
         ImGui::EndPopup();
     }
     ImGui::PopStyleVar(2);

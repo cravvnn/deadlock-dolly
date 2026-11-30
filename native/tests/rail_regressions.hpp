@@ -1531,11 +1531,22 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(!typing(), "Esc did not cancel slider typing");
             require(panel.rail_drawers_open(), "Esc in slider typing closed the drawer");
             double value = 0;
-            require(!sent(dolly::EditorAction::SetSpeed, &value) || value == 400,
-                    "Esc in slider typing changed the value");
+            require(!sent(dolly::EditorAction::SetSpeed, &value),
+                    "Esc in slider typing should cancel without emitting an action");
             observed_actions.clear();
             click(speed.value.GetCenter(), 0);
             require(typing(), "A second click on the value did not reopen typing");
+            io.AddInputCharactersUTF8("nan");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            frame();
+            require(!typing() && (!sent(dolly::EditorAction::SetSpeed, &value) || std::isfinite(value)),
+                    "Typing nan into a slider emitted a non-finite value");
+            observed_actions.clear();
+            click(speed.value.GetCenter(), 0);
+            require(typing(), "A third click on the value did not reopen typing");
             io.AddInputCharactersUTF8("1234");
             frame();
             io.AddKeyEvent(ImGuiKey_Enter, true);
