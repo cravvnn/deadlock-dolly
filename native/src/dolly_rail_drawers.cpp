@@ -192,11 +192,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::ShortcutChip(cap.c_str(), cap_width);
             k::EndRow();
             k::VGap(10);
+            k::BeginRow(30, 8);
+            button("Circle...", EditorAction::OpenCircle, 197.5f, 0,
+                   !live || !s.paused || s.playing || s.attach_preview || locked);
             if (k::Button("Reset camera path", 0, k::Btn::Secondary,
                           s.playing || !s.camera_count || locked)) {
                 d.reset = true;
                 d.confirm_revision = list_ok ? list.revision : 0;
             }
+            k::EndRow();
             split();
             k::BeginRow(30, 8);
             button("Previous view", EditorAction::PreviousView, 197.5f, 0,

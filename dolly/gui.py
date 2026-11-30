@@ -4818,7 +4818,17 @@ class DollyApp:
             self._commit_camera([*self.project.keyframes, key], key.time)
         self._guard("Add keyframe", operation)
 
-    def _create_circle(self):
+    def _open_circle_from_game(self, event, bridge):
+        if (not self._shot_edit_ready() or getattr(self, "_circle_open", False)
+                or bridge is not self.controller._native_bridge()):
+            return
+        self.root.deiconify()
+        self.root.lift()
+        focus_window(os.getpid())
+        self._select_page(self.camera_tab)
+        self._create_circle(native_snapshot=event)
+
+    def _create_circle(self, *, native_snapshot=None):
         from .ui.circle_dialog import ask_circle
 
         def operation():
@@ -4827,7 +4837,20 @@ class DollyApp:
             self._sync_options()
             project = self.project
             revision = self.shot_history.revision
-            result = ask_circle(self.root, project, self._current_time())
+            source = project
+            pose = None
+            if native_snapshot is None:
+                start = self._current_time()
+            else:
+                tick = native_snapshot["tick"]
+                pose = dict(zip(FIELDS[1:], native_snapshot["pose"]))
+                start = max(0.0, (tick - project.start_tick) / project.tick_rate)
+                if not project.keyframes:
+                    source = copy.deepcopy(project)
+                    source.start_tick = tick
+                    self._resolve_replay_tick_rate(source, adopt=True)
+                    start = 0.0
+            result = ask_circle(self.root, source, start, pose=pose)
             if result is None:
                 return
             candidate, start, added, replaced = result
@@ -4840,10 +4863,18 @@ class DollyApp:
                 return
             if self.project is not project or self.shot_history.revision != revision:
                 raise ValueError("The shot changed while Circle was open. Open Circle again.")
+            self.start_tick.set(_number(candidate.start_tick))
+            self.tick_rate.set(_number(candidate.tick_rate))
             self._commit_project(candidate, start)
             self.status_text.set(f"Circle created with {added} camera keys. Undo restores the previous shot.")
 
-        self._guard("Create Circle", operation)
+        if getattr(self, "_circle_open", False):
+            return
+        self._circle_open = True
+        try:
+            self._guard("Create Circle", operation)
+        finally:
+            self._circle_open = False
 
     def _update_key(self):
         def operation():

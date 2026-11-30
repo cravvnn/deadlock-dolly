@@ -414,6 +414,11 @@ and end in seconds from the start of the shot. Under **Set by**, choose **Turns*
 or **Speed** (turns per second). Dolly calculates the other value from the time
 range. Fractional turns are supported.
 
+In the in-game editor, pause the replay and choose **Circle...** beside
+**Reset camera path** in **Replay and shot**. The button opens the Circle form
+in Dolly and fills in the position from the in-game view. In a shot with no
+cameras, the current replay tick becomes the start of the shot when you apply it.
+
 Set the center in world coordinates, the radius, the height offset above or below
 the center, and the direction of travel. A start angle of 0° places the camera on
 the positive X side of the center. The camera faces the center as it moves.

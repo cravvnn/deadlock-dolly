@@ -1280,6 +1280,11 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if (action == EditorAction::SetWeatherQuality && value != 0.0 && value != 1.0)
         return false;
+    if (action == EditorAction::OpenCircle &&
+        (!state.ready || !state.paused || state.busy || state.playing || state.attach_preview ||
+         state.bone_picker || state.renderlock_exporting || state.owner != EditorOwner::Panel ||
+         editor_recording_locks_cameras(editor_recording_status().state) || pose_override || value != 0))
+        return false;
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.renderlock_exporting ||

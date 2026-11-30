@@ -114,10 +114,11 @@ class _CircleDialog(simpledialog.Dialog):
         return True
 
 
-def ask_circle(parent, project, start):
+def ask_circle(parent, project, start, *, pose=None):
     """Open the tool with the initial camera position on the orbit."""
     radius = 200.0
-    pose = project.evaluate(start) if project.keyframes else {"x": 0.0, "y": 0.0, "z": 0.0, "yaw": 0.0}
+    if pose is None:
+        pose = project.evaluate(start) if project.keyframes else dict.fromkeys(("x", "y", "z", "yaw"), 0.0)
     yaw = math.remainder(pose["yaw"], 360)
     heading = math.radians(yaw)
     initial = Circle(start, start + 4, 1.0,

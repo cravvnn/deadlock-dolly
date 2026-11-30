@@ -582,6 +582,18 @@ static void rail_regressions(const char* output, bool motion = false) {
                     observed_actions.back().action == dolly::EditorAction::Capture,
                 "Kara's Capture button does not call Dolly");
         observed_actions.clear();
+        snapshot.paused = true;
+        ctx->NavNextActivateId = camera->GetID("Circle...");
+        frame();
+        require(observed_actions.size() == 1 &&
+                    observed_actions.back().action == dolly::EditorAction::OpenCircle,
+                "The paused rail cannot open Circle");
+        observed_actions.clear();
+        snapshot.paused = false;
+        ctx->NavNextActivateId = camera->GetID("Circle...");
+        frame();
+        require(observed_actions.empty(), "Circle opened during an unpaused replay");
+        snapshot.paused = true;
         dolly::recording_status_stub.state = dolly::video::State::recording;
         ctx->NavNextActivateId = camera->GetID("Capture camera here");
         frame();

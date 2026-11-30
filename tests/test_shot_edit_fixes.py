@@ -11,6 +11,7 @@ from test_track_path import _native
 from dolly import editor_dispatch, editor_wire, gui
 from dolly.camera_export import sample_camera
 from dolly.circle_path import Circle
+from dolly.editor_actions import ACTION_ORDER
 from dolly.native_path import CHANNELS, compile_project
 from dolly.path import AttachKey, CvarTrack, Keyframe, Project, TrackKey
 from dolly.ui import shot_commands
@@ -42,6 +43,21 @@ def _key(time, x=0.0, pitch=0.0, yaw=0.0, roll=0.0, **extra):
 
 class CircleEditTests(unittest.TestCase):
     circle = Circle(2.0, 6.0, 2.0, 100.0, 200.0, 300.0, 50.0, 25.0, 0.0, False)
+
+    def test_hud_circle_waits_for_event_ack_and_requires_paused_replay(self):
+        self.assertEqual((ACTION_ORDER + editor_wire.EXTRA_ACTIONS)[149], "open_circle")
+        callbacks, opened = [], []
+        app = SimpleNamespace(busy=False, root=SimpleNamespace(after_idle=callbacks.append),
+                              _shot_edit_ready=lambda: True, _open_circle_from_game=lambda *args: opened.append(args))
+        bridge = object()
+        event = {"action": "open_circle", "tick": 100, "paused": False}
+        self.assertTrue(editor_dispatch.dispatch(app, event, bridge, publish=lambda: None))
+        self.assertEqual(callbacks, [])
+        event = {**event, "paused": True}
+        self.assertTrue(editor_dispatch.dispatch(app, event, bridge, publish=lambda: None))
+        self.assertEqual(opened, [])
+        callbacks.pop()()
+        self.assertEqual(opened, [(event, bridge)])
 
     def test_orbit_matches_export_and_native_after_round_trip(self):
         for mode in ("smooth", "linear", "spline", "track"):

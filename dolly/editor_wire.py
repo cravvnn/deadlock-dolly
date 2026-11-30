@@ -84,6 +84,7 @@ EXTRA_ACTIONS += LENS_ACTIONS
 EXTRA_ACTIONS += ("set_weather_hero_tracks",)  # ID 146 (dolly_editor.hpp SetWeatherHeroTracks)
 EXTRA_ACTIONS += ("set_debug_view",)  # ID 147 (dolly_editor.hpp SetDebugView)
 EXTRA_ACTIONS += ("set_weather_quality",)  # ID 148 (dolly_editor.hpp SetWeatherQuality)
+EXTRA_ACTIONS += ("open_circle",)  # ID 149 (dolly_editor.hpp OpenCircle)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
