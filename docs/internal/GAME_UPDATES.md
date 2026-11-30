@@ -148,6 +148,13 @@ grid take at tick 64964 with clean return to Normal, with normal exit,
 configuration and runtime restored and no new crash. Recorded game audio was
 not exercised live. This does not certify every replay, recording mode or driver.
 
+The Scene Sandbox light normalizer relocates to `0x22d4d90` on the 6890
+client: the 6883 body (`0x22d58f0..0x22d5b63`, taken from the retained 6882
+image) has exactly one relocation-masked whole-function match in
+`0x22d0000..0x22f0000`, and its single direct callee keeps its length. The
+6890 row is keyed by the full `client.dll` SHA-256; any other client still
+takes the pure fallback.
+
 ## November 29 build 6889 review
 
 Build 6889 changes `client.dll`, `server.dll` and the Steam depot manifests;

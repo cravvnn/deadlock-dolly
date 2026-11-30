@@ -91,6 +91,8 @@ struct ClientNormalizer {
     std::uintptr_t rva;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6890: the 6883 body relocated by exact masked whole-function match.
+    {"404b84b60c7edbbb47ea93d042b78ab0f67e253b092cfa39e3073c02f2b9c28a", 0x04434000, 0x22D4D90},
     // Build 6889: the 6883 body relocated by exact masked whole-function match.
     {"f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050", 0x0443B000, 0x22D7A20},
     {"7e9e58a80b53e38d1f81dbe7fb075a052fe5d0e3c8c06fb18abbfae88e6095d7", 0x04438000, 0x22D58F0},

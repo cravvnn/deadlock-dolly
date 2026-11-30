@@ -11174,7 +11174,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "cbddef9b2b5822cf4e0cbc52ce05ccf4fc24a27f066bfa130fa02328dbdb2eea",
+      "sha256": "4037d0bca61b9e74b4f8c32f1dd3c44dc0420bf4f5261a039125958afed2ad6d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
