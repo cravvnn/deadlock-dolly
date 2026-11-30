@@ -428,6 +428,8 @@ measured in turns per shot second, so travel along an ellipse can vary in world 
 
 Drag the radius or rotation sliders to see the shape change before applying it.
 The preview appears in the form and on the in-game path guides when enabled.
+Every numeric setting has a slider and a field for exact values. The moving dot
+in the preview shows the selected duration, speed and direction before applying.
 Use **Center X/Y/Z** to move the entire path in world space. Use **Camera yaw**
 and **Camera pitch** to offset the aim from the center, and **Camera roll** to
 add bank. These angles are separate from **Axis rotation**, which turns the orbit.

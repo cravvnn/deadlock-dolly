@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import tkinter as tk
 from dataclasses import fields
+from time import monotonic
 from tkinter import simpledialog, ttk
 
 from .. import ui_theme
@@ -21,6 +22,8 @@ class _CircleDialog(simpledialog.Dialog):
         self.initial = initial
         self.preview = preview
         self.preview_job = None
+        self.animation_job = None
+        self.preview_started = monotonic()
         self.syncing_slider = False
         super().__init__(parent, title="Circle camera path")
 
@@ -38,6 +41,20 @@ class _CircleDialog(simpledialog.Dialog):
         self.mode = tk.StringVar(self, value="Turns")
         self.direction = tk.StringVar(self, value="Clockwise" if self.initial.clockwise else "Counterclockwise")
         self.entries = {}
+        self.sliders = {}
+        span = max(1000, self.initial.radius, self.initial.radius_y or 0)
+        time_end = max(30, self.project.duration, self.initial.end + 15)
+        bounds = {
+            "start": (0, time_end), "end": (0, time_end),
+            "turns": (.01, max(10, self.initial.turns)),
+            "speed": (.01, max(4, self.initial.turns / (self.initial.end - self.initial.start))),
+            "radius": (1, max(1000, self.initial.radius * 2)),
+            "radius_y": (1, max(1000, (self.initial.radius_y or self.initial.radius) * 2)),
+        }
+        for name in ("center_x", "center_y", "center_z", "height"):
+            reference = getattr(self.initial, name)
+            bounds[name] = (reference - span, reference + span)
+        form.columnconfigure((1, 4), weight=1, minsize=px(scale, 85))
         for row, pair in enumerate((
             (("start", "Start (shot s)"), ("end", "End (shot s)")),
             (("turns", "Turns"), ("speed", "Speed (turns/s)")),
@@ -49,66 +66,49 @@ class _CircleDialog(simpledialog.Dialog):
             (("camera_roll", "Camera roll (°)"),),
         )):
             for column, (name, label) in enumerate(pair):
-                ttk.Label(form, text=label).grid(row=row, column=2 * column, sticky="w",
+                column *= 3
+                ttk.Label(form, text=label).grid(row=row, column=column, sticky="w",
                                                 padx=px(scale, (8, 8)), pady=px(scale, 4))
-                entry = self.entries[name] = ttk.Entry(form, textvariable=self.values[name], width=16)
-                entry.grid(row=row, column=2 * column + 1, sticky="ew")
+                low, high = bounds.get(name, (-180, 180))
+                slider = self.sliders[name] = ttk.Scale(form, from_=low, to=high,
+                    command=lambda value, name=name: self._slide(name, value))
+                slider.grid(row=row, column=column + 1, sticky="ew", padx=px(scale, (0, 5)))
+                entry = self.entries[name] = ttk.Entry(form, textvariable=self.values[name], width=10)
+                entry.grid(row=row, column=column + 2, sticky="ew")
+                self.values[name].trace_add("write", lambda *_, name=name, slider=slider:
+                                            self._sync_slider(name, slider))
         for column, label, variable, choices in (
             (0, "Set by", self.mode, ("Turns", "Speed")),
-            (2, "Direction", self.direction, ("Counterclockwise", "Clockwise")),
+            (3, "Direction", self.direction, ("Counterclockwise", "Clockwise")),
         ):
             ttk.Label(form, text=label).grid(row=8, column=column, sticky="w",
                                             padx=px(scale, (8, 8)), pady=px(scale, 4))
             ttk.Combobox(form, textvariable=variable, values=choices, state="readonly", width=14).grid(
-                row=8, column=column + 1, sticky="ew")
+                row=8, column=column + 1, columnspan=2, sticky="ew")
         ttk.Label(form, text="Blank Radius Y uses Radius X. Camera angles are offsets from center-facing aim.",
                   style="Muted.TLabel", wraplength=px(scale, 400)).grid(
-                      row=9, column=0, columnspan=4, sticky="w", pady=px(scale, (10, 0)))
+                      row=9, column=0, columnspan=6, sticky="w", pady=px(scale, (10, 0)))
         self.error = tk.StringVar(self)
         ttk.Label(form, textvariable=self.error, foreground=ui_theme.TOKENS["warn"],
-                  wraplength=px(scale, 400)).grid(row=10, column=0, columnspan=4, sticky="w")
+                  wraplength=px(scale, 400)).grid(row=10, column=0, columnspan=6, sticky="w")
 
         for name in ("start", "end", "turns", "speed"):
             self.values[name].trace_add("write", lambda *_, name=name: self._sync_speed(name))
         self.mode.trace_add("write", lambda *_: self._sync_speed())
-        self._sync_speed()
-        controls = ttk.Frame(form)
-        controls.grid(row=11, column=0, columnspan=4, sticky="ew", pady=px(scale, (6, 0)))
-        controls.columnconfigure((0, 1, 2), weight=1, uniform="sliders")
-        span = max(1000, self.initial.radius, self.initial.radius_y or 0)
-        for index, (name, label, low, high) in enumerate((
-            ("radius", "Radius X", 1, max(1000, self.initial.radius * 2)),
-            ("radius_y", "Radius Y", 1, max(1000, (self.initial.radius_y or self.initial.radius) * 2)),
-            ("rotation", "Axis rotation", -180, 180),
-            *((name, label, getattr(self.initial, name) - span, getattr(self.initial, name) + span)
-              for name, label in (("center_x", "Center X"), ("center_y", "Center Y"), ("center_z", "Center Z"))),
-            ("camera_yaw", "Camera yaw", -180, 180),
-            ("camera_pitch", "Camera pitch", -180, 180),
-            ("camera_roll", "Camera roll", -180, 180),
-        )):
-            row, column = divmod(index, 3)
-            ttk.Label(controls, text=label).grid(row=row * 2, column=column, sticky="w")
-            slider = ttk.Scale(controls, from_=low, to=high)
-            slider.set(float(self.values[name].get() or self.initial.radius))
-            slider.configure(command=lambda value, name=name: self._slide(name, value))
-            slider.grid(row=row * 2 + 1, column=column, sticky="ew", padx=px(scale, (0, 8)))
-            self.values[name].trace_add("write", lambda *_, name=name, slider=slider:
-                                        self._sync_slider(name, slider))
-            if name == "radius_y":
-                self.values["radius"].trace_add("write", lambda *_, slider=slider:
-                                                self._sync_slider("radius_y", slider))
         self.view = tk.Canvas(form, height=px(scale, 132), highlightthickness=0, bg=ui_theme.TOKENS["field"])
-        self.view.grid(row=12, column=0, columnspan=4, sticky="ew", pady=px(scale, (8, 0)))
+        self.view.grid(row=11, column=0, columnspan=6, sticky="ew", pady=px(scale, (8, 0)))
         self.view.bind("<Configure>", self._queue_preview)
-        for name in ("angle", "height", "turns"):
-            self.values[name].trace_add("write", self._queue_preview)
+        self.values["radius"].trace_add("write", lambda *_: self._sync_slider("radius_y", self.sliders["radius_y"]))
+        for name, slider in self.sliders.items():
+            self._sync_slider(name, slider)
+        self._sync_speed()
         self.direction.trace_add("write", self._queue_preview)
         self.entries["start"].selection_range(0, tk.END)
         return self.entries["start"]
 
     def _slide(self, name, value):
-        if not self.syncing_slider:
-            self.values[name].set(str(round(float(value), 1)))
+        if not self.syncing_slider and not self.sliders[name].instate(("disabled",)):
+            self.values[name].set(str(round(float(value), 2 if name in ("turns", "speed") else 1)))
 
     def _sync_slider(self, name, slider):
         try:
@@ -127,12 +127,16 @@ class _CircleDialog(simpledialog.Dialog):
 
     def _draw_preview(self):
         self.preview_job = None
+        if self.animation_job is not None:
+            self.after_cancel(self.animation_job)
+            self.animation_job = None
         try:
             spec = self._spec()
+            duration = circle_duration(spec.start, spec.end)
             (ux, uy), (vx, vy) = spec._axes()
             cx, cy, z = spec.center_x, spec.center_y, spec.center_z + spec.height
             if max(abs(cx) + math.hypot(ux, vx), abs(cy) + math.hypot(uy, vy),
-                   abs(z)) > AUTHORED_POSITION_LIMIT or spec.turns <= 0:
+                   abs(z)) > AUTHORED_POSITION_LIMIT or not 0 < spec.turns <= 57:
                 raise ValueError("Invalid preview geometry")
         except ValueError:
             self.view.delete("all")
@@ -140,16 +144,23 @@ class _CircleDialog(simpledialog.Dialog):
                 self.preview(None)
             return
         angle = math.remainder(spec.angle, 360)
-        sweep = (-1 if spec.clockwise else 1) * 360 * min(spec.turns, 1)
+        sweep = (-1 if spec.clockwise else 1) * 360 * spec.turns
         rotation = math.remainder(spec.rotation, 360)
         points, keys = [], []
-        for i in range(73):
-            phase = angle + sweep * i / 72
-            cosine, sine = math.cos(math.radians(phase)), math.sin(math.radians(phase))
-            x, y = ux * cosine + vx * sine, uy * cosine + vy * sine
+        def at(phase):
+            theta = math.radians(phase)
+            cosine, sine = math.cos(theta), math.sin(theta)
+            return ux * cosine + vx * sine, uy * cosine + vy * sine
+
+        segments = max(4, min(512, math.ceil(72 * spec.turns)))
+        for i in range(segments + 1):
+            fraction = i / segments
+            phase = angle + sweep * fraction
+            x, y = at(phase)
             pitch, yaw = spec.camera_angles(x, y, yaw_reference=phase + rotation + 180)
             points.append((x, y))
-            keys.append(Keyframe(i / 72, cx + x, cy + y, z, pitch, yaw, spec.camera_roll))
+            keys.append(Keyframe(spec.end if i == segments else spec.start + duration * fraction,
+                                 cx + x, cy + y, z, pitch, yaw, spec.camera_roll))
         mid_x, mid_y = self.view.winfo_width() / 2, self.view.winfo_height() / 2
         scale = max(0, min(mid_x - 7, mid_y - 7)) / max(self.initial.radius, spec.radius, spec.radius_y or 0)
         self.view.delete("all")
@@ -161,12 +172,25 @@ class _CircleDialog(simpledialog.Dialog):
         x, y = mid_x + first_x * scale, mid_y - first_y * scale
         self.view.create_line(x, y, x + 20 * math.cos(aim), y - 20 * math.sin(aim),
                               fill=ui_theme.TOKENS["text"], arrow=tk.LAST)
+        marker = self.view.create_oval(0, 0, 0, 0, fill=ui_theme.TOKENS["accent"], outline="")
+
+        def animate():
+            # Use the dialog clock so changing a slider doesn't stop the marker.
+            fraction = ((monotonic() - self.preview_started) % duration) / duration
+            x, y = at(angle + sweep * fraction)
+            px_x, px_y = mid_x + x * scale, mid_y - y * scale
+            self.view.coords(marker, px_x - 4, px_y - 4, px_x + 4, px_y + 4)
+            self.animation_job = self.after(33, animate)
+
+        animate()
         if self.preview is not None:
             self.preview(Project(interpolation="linear", keyframes=keys))
 
     def destroy(self):
         if self.preview_job is not None:
             self.after_cancel(self.preview_job)
+        if self.animation_job is not None:
+            self.after_cancel(self.animation_job)
         super().destroy()
 
     def buttonbox(self):
@@ -195,6 +219,8 @@ class _CircleDialog(simpledialog.Dialog):
             return
         self.entries[derived].state(("readonly",))
         self.entries[source].state(("!readonly",))
+        self.sliders[derived].state(("disabled",))
+        self.sliders[source].state(("!disabled",))
         try:
             duration = circle_duration(self._number("start"), self._number("end"))
             amount = self._number(source)
