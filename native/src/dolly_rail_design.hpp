@@ -106,6 +106,12 @@ struct SandboxUiState {
     bool placement_open = false;
     bool beam_open = false;
     bool transform_open = false;
+    // Pose / Rig disclosure of a placed character: region filter (rig::Region),
+    // the chosen deep-tier bone key and its optional viewport indicator.
+    bool rig_open = false;
+    int rig_region = 0;
+    std::uint32_t rig_bone_key = 0;
+    bool rig_show_bone = true;
     // Throttle for the live HSV popup edits, which otherwise commit per frame.
     // `color_dirty` keeps the final colour of a drag pending so its release is
     // never dropped by the throttle.

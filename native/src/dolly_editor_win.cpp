@@ -51,6 +51,8 @@ std::shared_ptr<const EditorCameraList> gCameraList;
 // decoded snapshot is what the UI and the runtime read.
 std::shared_ptr<const SceneSandboxWireBlock> gSceneSandboxWire;
 std::shared_ptr<const SceneSandboxConfig> gSceneSandboxConfig;
+std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
+std::uint32_t gSceneRigSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
@@ -932,6 +934,12 @@ std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexce
         return {};
     return config;
 }
+std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept {
+    auto config = std::atomic_load(&gSceneRigConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
 }
@@ -1190,7 +1198,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxSetCone ||
         action == EditorAction::SceneSandboxSetFlags ||
         action == EditorAction::SceneSandboxSetModel ||
-        action == EditorAction::SceneSandboxAimFromCamera;
+        action == EditorAction::SceneSandboxAimFromCamera ||
+        action == EditorAction::SceneSandboxRigControl ||
+        action == EditorAction::SceneSandboxRigBone ||
+        action == EditorAction::SceneSandboxRigReset;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1218,6 +1229,23 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             for (unsigned i = 0; i < 6; ++i)
                 if (std::abs((*pose_override)[i]) > 1.0e6)
                     return false;
+        } else if (action == EditorAction::SceneSandboxRigControl) {
+            const double control = (*pose_override)[0];
+            if (control < 0 || control >= double(rig::kControlCount) ||
+                control != std::floor(control) || std::abs((*pose_override)[1]) > 360.0)
+                return false;
+        } else if (action == EditorAction::SceneSandboxRigBone ||
+                   action == EditorAction::SceneSandboxRigReset) {
+            // pose[0] is a bone key (bit 31) or, for a whole-pose reset, 0.
+            const double key = (*pose_override)[0];
+            const bool whole = action == EditorAction::SceneSandboxRigReset && key == 0;
+            if (!whole && (key < double(rig::kBoneKeyBit) || key > 4294967295.0 ||
+                           key != std::floor(key)))
+                return false;
+            if (action == EditorAction::SceneSandboxRigBone)
+                for (unsigned i = 1; i < 4; ++i)
+                    if (std::abs((*pose_override)[i]) > 360.0)
+                        return false;
         }
     }
     if (action == EditorAction::FinishBonePicker &&
@@ -1935,6 +1963,32 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYRIG01: sparse character pose overrides, keyed by row uid.
+            {
+                auto* rig_source = memory + kEditorSceneRigOffset;
+                auto* rig_sequence = reinterpret_cast<volatile LONG*>(rig_source + 8);
+                const LONG rig_first = InterlockedCompareExchange(rig_sequence, 0, 0);
+                if (!(rig_first & 1) && rig_first &&
+                    std::uint32_t(rig_first) != gSceneRigSequence) {
+                    rig::RigWireBlock rig_block{};
+                    std::memcpy(&rig_block, rig_source, sizeof(rig_block));
+                    MemoryBarrier();
+                    if (rig_first == InterlockedCompareExchange(rig_sequence, 0, 0)) {
+                        gSceneRigSequence = std::uint32_t(rig_first);
+                        try {
+                            rig::PoseConfig pose{};
+                            if (rig::decode(rig_block, pose)) {
+                                std::atomic_store(
+                                    &gSceneRigConfig,
+                                    std::make_shared<const rig::PoseConfig>(pose));
+                                scene_sandbox_runtime::submit_pose(pose);
+                                gSceneSandboxCleared = false;
+                            }
+                        } catch (...) {
+                        }
+                    }
+                }
+            }
             // Publish live runtime diagnostics in the unused tail of the sandbox page.
             {
                 static std::uint32_t gSandboxStatusSeq = 0;
@@ -1956,6 +2010,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 wire.ticks = st.ticks;
                 wire.model_cache_entries = st.model_cache_entries;
                 wire.last_owner_handle = st.last_owner_handle;
+                wire.rigged_characters = st.rigged_characters;
                 wire.world_ptr = st.world_ptr;
                 const char* err = scene_sandbox_runtime::last_error();
                 if (err)
@@ -2098,6 +2153,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gSceneSandboxConfig,
                               std::shared_ptr<const SceneSandboxConfig>{});
             scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
+            std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
+            scene_sandbox_runtime::submit_pose(rig::PoseConfig{});
+            gSceneRigSequence = 0;
             gSceneSandboxCleared = true;
         }
     std::atomic_store(&gLiteReplay, std::shared_ptr<const EditorLiteReplayInfo>{});

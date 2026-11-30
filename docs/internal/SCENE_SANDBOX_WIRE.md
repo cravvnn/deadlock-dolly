@@ -54,7 +54,7 @@ then copy rows.
 | byte | field | type | meaning |
 | --- | --- | --- | --- |
 | 0 | `uid` | `uint32` | stable non-zero identity; reconcile transforms/params by uid |
-| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light |
+| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3) |
 | 8 | `library_index` | `uint32` | index in `object_library.OBJECT_IDS` |
 | 12 | `light_type` | `uint32` | 0 omni, 1 spot, 2 directional, 3 ortho, 4 barn |
 | 16 | `position[0]` | `float` | world X |
@@ -76,6 +76,32 @@ then copy rows.
 
 Row block: `296 + 64 * 392 = 25,384` bytes, inside the 32,768-byte page.
 
+### Character poses: `DLYRIG01` at page + 25,600 — 3,064 bytes
+
+Riggable characters (stage 3) add one more seqlocked block between the rows and
+the status tail (`kEditorSceneRigOffset = kEditorSceneSandboxOffset + 25600`).
+Python publishes it with every sandbox publication; `pack_rig` and
+`unpack_rig` in `object_wire.py`, `rig::decode` in `dolly_rig_pose.cpp`.
+
+| part | format | meaning |
+| --- | --- | --- |
+| header | `<8s4I>` | magic `DLYRIG01`, sequence, abi `1`, row count, reserved `0` |
+| row | `<2I3f>` | uid, key, value[3] |
+
+`24 + 152 * 20 = 3,064` bytes; at most 152 rows across every placed character.
+A key below 14 is a quick control (`rig_pose.CONTROL_IDS` order) with degrees
+in value[0]. A key with bit 31 set is a bone override (pitch, yaw, roll in
+degrees, within +/-180) keyed by FNV-1a 32 of the lowercased bone name OR
+`0x80000000` (`"head"` is `0xb2694bc3`). A row whose uid has no rig-flagged
+object is ignored; a bad row is skipped and counted, never fatal.
+
+A row with bit4 set asks the runtime to spawn the model through
+`AnimatableSceneObjectDesc` (a `CSceneAnimatableObject` with a bone palette).
+When the skeleton is not a character, or the animatable path fails, the row
+falls back to the static prop path. The status tail's former reserved field
+(`fields[16]` in `unpack_sandbox_status`) is now `rigged_characters`, the count
+of live posable characters.
+
 ### Library indices
 
 `0 marker, 1 arrow, 2 sphere, 3 crate, 4 barrel, 5 pillar, 6 poster,
@@ -87,8 +113,9 @@ editor's fallback proxy shape. Legacy ids never move.
 
 ## Editor actions
 
-Appended after `set_weather_quality` (148). C++ Stage 2 appends the same names
-to `EditorAction` and sets `kEditorActionLast) == 168`.
+Appended after `set_weather_quality` (148). C++ appends the same names to
+`EditorAction` and sets `kEditorActionLast) == 171` (168 before the stage 3
+rig actions).
 
 | id | action | value | pose |
 | --- | --- | --- | --- |
@@ -112,6 +139,9 @@ to `EditorAction` and sets `kEditorActionLast) == 168`.
 | 166 | `scene_sandbox_toggle_favorite` | catalog id | - |
 | 167 | `scene_sandbox_focus_camera` | placed index | - |
 | 168 | `scene_sandbox_aim_from_camera` | placed index | x, y, z, pitch, yaw, roll |
+| 169 | `scene_sandbox_rig_control` | placed index | control id in `pose[0]`, degrees in `pose[1]` |
+| 170 | `scene_sandbox_rig_bone` | placed index | bone key in `pose[0]`, pitch, yaw, roll in `pose[1..3]` |
+| 171 | `scene_sandbox_rig_reset` | placed index | `0` (whole pose) or a bone key in `pose[0]` |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -144,6 +174,11 @@ Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 object and control (`sandbox:<kind>:<uid>`), so a continuous native drag is a
 single Undo step. Desktop slider releases already produce one edit each.
 
+Actions 169-171 (stage 3) edit a placed character's `rig_pose` in Python, the
+only owner of the pose. A control or bone edit merges per object and control
+(`sandbox:rig:<control or key>:<uid>`); a reset is its own Undo step. Changing
+a character's model clears its pose.
+
 ## Cache files
 
 The header's `cache_dir` names the folder. The native helper reads it directly;
@@ -151,7 +186,7 @@ no JSON parser is needed.
 
 ```
 vpk_models.idx   UTF-8, LF, tab separated
-  line 1: DLYVMIDX <format=2> <vpk_bytes> <vpk_mtime_ns> <row_count> <vpk_path>
+  line 1: DLYVMIDX <format=3> <vpk_bytes> <vpk_mtime_ns> <row_count> <vpk_path>
   line n: <id> <category> <favorite 0|1> <display_name> <vmdl_path> <thumb_relpath>
 user_favorites.json   Python-only favorite overrides (native ignores it)
   {"format": 1, "added": [...], "removed": [...]}
@@ -165,6 +200,13 @@ header carries both values so native code can compare them cheaply. Row `id`
 is the catalog index (`0..row_count-1`) and is what `scene_sandbox_place_prop`,
 `set_model`, `request_thumbnail`, `duplicate` (indirectly) and
 `toggle_favorite` pass as `value`.
+
+### Format 3: Characters category
+
+`CACHE_FORMAT` is 3. Hero and NPC bodies (`models/heroes/`,
+`models/heroes_wip/`, `models/heroes_staging/`, `models/npc/`,
+`models/npc_units/`) moved from `Misc` to a new `Characters` category, so a
+format-2 index rebuilds once. The native reader accepts formats up to 3.
 
 ### Format 2: junk filter, stable order and user favorites
 

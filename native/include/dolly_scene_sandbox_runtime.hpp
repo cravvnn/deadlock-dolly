@@ -18,6 +18,10 @@
 // pointers and reviewed slot RVAs. When any check fails the runtime does
 // nothing: no allocation, no engine call and no hook.
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+#include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
 
 namespace dolly::scene_sandbox_runtime {
@@ -52,12 +56,35 @@ struct SceneSandboxRuntimeStatus {
     std::uint32_t model_cache_entries = 0;
     std::uint32_t last_owner_handle = scene_sandbox::kNoOwner;
     std::uint64_t world_ptr = 0;
+    // Rig rows spawned as live posable CSceneAnimatableObjects.
+    std::uint32_t rigged_characters = 0;
+};
+
+// Overlay thread: what the runtime learned about one live rigged row, for the
+// Pose / Rig drawer and the viewport bone indicator. Published on the game
+// thread after a successful animatable spawn and after every pose write.
+struct RigInfo {
+    std::uint32_t uid = 0;
+    std::vector<std::string> names;
+    std::vector<rig::BoneClass> classes;
+    std::vector<std::int16_t> parents;
+    // Last written world-space bone origins (x, y, z per bone).
+    std::vector<float> world_origins;
+    // Which quick controls this skeleton can drive (bit per rig::Control).
+    std::uint32_t control_mask = 0;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
 // config removes every spawned object on the next game-thread tick.
 void submit_desired(const SceneSandboxConfig& config) noexcept;
 void clear_desired() noexcept;
+// Bridge worker: the editor's last accepted DLYRIG01 pose block. Rigged rows
+// with no entry rest in their bind pose.
+void submit_pose(const rig::PoseConfig& config) noexcept;
+
+// Overlay thread: the live rig of `uid`, or null when the row is not a live
+// rigged character (static fallback, pending load, deleted, other world).
+std::shared_ptr<const RigInfo> rig_info(std::uint32_t uid) noexcept;
 
 // Bridge worker: verify modules, start the loader and install the teardown
 // hook. Idempotent; safe to retry while a module has not loaded yet.

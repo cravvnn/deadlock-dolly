@@ -33,7 +33,8 @@ inline constexpr char kHeaderMagic[] = "DLYVMIDX";
 // format-1 index from an older cache still parses (the desktop rebuilds it).
 inline constexpr std::uint32_t kFormat = 2;
 inline constexpr std::uint32_t kFormatMin = 1;
-inline constexpr std::uint32_t kFormatMax = 2;
+// Format 3 adds the Characters category (hero and NPC bodies).
+inline constexpr std::uint32_t kFormatMax = 3;
 // The stock archive has ~6.5k placeable models; the ceiling only bounds a
 // malformed or malicious index, never a real game build.
 inline constexpr std::size_t kMaxRows = 200000;
@@ -44,15 +45,24 @@ inline constexpr std::size_t kMaxThumbBytes = 260;
 
 // dolly/vpk_models.py CATEGORIES, in wire order (the display strings are the
 // same as the Python names).
-enum class Category : std::uint32_t { Props = 0, Street, Architecture, Vehicles, Foliage, Misc, Count };
-inline constexpr std::uint32_t kCategoryCount = 6;
-constexpr const char* kCategoryNames[kCategoryCount] = {"Props",  "Street", "Architecture",
-                                                        "Vehicles", "Foliage", "Misc"};
+enum class Category : std::uint32_t {
+    Props = 0,
+    Street,
+    Architecture,
+    Vehicles,
+    Foliage,
+    Misc,
+    Characters,
+    Count
+};
+inline constexpr std::uint32_t kCategoryCount = 7;
+constexpr const char* kCategoryNames[kCategoryCount] = {
+    "Props", "Street", "Architecture", "Vehicles", "Foliage", "Misc", "Characters"};
 bool parse_category(std::string_view text, Category& out) noexcept;
 const char* category_name(Category category) noexcept;
 
 // Drawer filter strip, in Kara's two-row order: All, Favorites, Props, Street,
-// Architecture, Vehicles, Foliage, Misc.
+// Architecture, Vehicles, Foliage, Misc, Characters (category order + 2).
 enum class Filter : std::uint32_t {
     All = 0,
     Favorites,
@@ -62,12 +72,13 @@ enum class Filter : std::uint32_t {
     Vehicles,
     Foliage,
     Misc,
+    Characters,
     Count
 };
-inline constexpr std::uint32_t kFilterCount = 8;
-constexpr const char* kFilterLabels[kFilterCount] = {"All",      "Favorites", "Props",
-                                                     "Street",   "Architecture",
-                                                     "Vehicles", "Foliage",   "Misc"};
+inline constexpr std::uint32_t kFilterCount = 9;
+constexpr const char* kFilterLabels[kFilterCount] = {
+    "All",      "Favorites", "Props", "Street",    "Architecture",
+    "Vehicles", "Foliage",   "Misc",  "Characters"};
 bool filter_matches(Filter filter, const struct Row& row) noexcept;
 
 // Wire light order from scene_sandbox::kWire* and dolly/vpk_thumbnails.py.

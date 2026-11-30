@@ -836,6 +836,36 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
     }
 
+    // Pose / Rig: the bone picked in the drawer, as a ring on its live world
+    // origin joined to its parent. Reads the last solved palette, so it moves
+    // with each committed pose.
+    if (sandbox.rig_open && sandbox.rig_show_bone && sandbox.rig_bone_key &&
+        sandbox.selected < scene_count && scene.items[sandbox.selected].rig()) {
+        if (const auto info = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid)) {
+            const std::size_t bones = std::min(info->names.size(), info->world_origins.size() / 3);
+            for (std::size_t bone = 0; bone < bones; ++bone) {
+                if (rig::bone_key(info->names[bone]) != sandbox.rig_bone_key)
+                    continue;
+                auto origin = [&](std::size_t at) {
+                    return Vec3{info->world_origins[at * 3], info->world_origins[at * 3 + 1],
+                                info->world_origins[at * 3 + 2]};
+                };
+                const ImU32 accent = tint(t::accent_default, 1.0f);
+                ImVec2 at{};
+                if (!project_world(view, origin(bone), at))
+                    break;
+                const int parent = bone < info->parents.size() ? info->parents[bone] : -1;
+                ImVec2 from{};
+                if (parent >= 0 && std::size_t(parent) < bones &&
+                    project_world(view, origin(std::size_t(parent)), from))
+                    dl->AddLine(from, at, tint(t::accent_default, 0.7f), 2 * scale);
+                dl->AddCircle(at, 7 * scale, accent, 20, 2 * scale);
+                dl->AddCircleFilled(at, 2.5f * scale, accent);
+                break;
+            }
+        }
+    }
+
     // Markers, the selected object's clickable axis gizmo and its free handle.
     const bool move_tool = sandbox.tool == 0;
     // Generous world hover pick: 28 px around an object marker, nearest wins.

@@ -1295,6 +1295,77 @@ static void rail_left_captures(const char* output) {
     capture("left_drag_fade");
     io.AddMouseButtonEvent(0, false);
     frame();
+    // 7. A placed character: the Pose / Rig disclosure with its quick pose
+    //    sliders, then Bone control further down the same drawer.
+    {
+        auto& hero = sb.items[4];
+        hero = sb.items[0];
+        hero.uid = 5;
+        hero.flags = dolly::scene_sandbox::kRowVisible | dolly::scene_sandbox::kRowShadows |
+                     dolly::scene_sandbox::kRowRig;
+        hero.scale = 1.0f;
+        hero.angles[1] = 180.0f;
+        std::snprintf(hero.name, sizeof(hero.name), "Haze");
+        std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/haze/haze.vmdl");
+        std::snprintf(hero.wire_model, sizeof(hero.wire_model),
+                      "models/heroes_staging/haze/haze.vmdl_c");
+        sb.count = 5;
+        sb.selected = 4;
+        sb.sequence = 14;
+        auto info = std::make_shared<dolly::scene_sandbox_runtime::RigInfo>();
+        info->uid = hero.uid;
+        const char* bones[]{"root",       "pelvis",      "spine_0",     "spine_1",
+                            "spine_2",    "spine_3",     "neck_0",      "head",
+                            "clavicle_L", "arm_upper_L", "arm_lower_L", "hand_L",
+                            "clavicle_R", "arm_upper_R", "arm_lower_R", "hand_R",
+                            "leg_upper_L", "leg_lower_L", "ankle_L",    "ball_L",
+                            "leg_upper_R", "leg_lower_R", "ankle_R",    "ball_R"};
+        const std::int16_t parents[]{-1, 0, 1, 2, 3, 4, 5, 6, 5, 8, 9, 10,
+                                     5, 12, 13, 14, 1, 16, 17, 18, 1, 20, 21, 22};
+        for (std::size_t bone = 0; bone < std::size(bones); ++bone) {
+            info->names.emplace_back(bones[bone]);
+            info->classes.push_back(dolly::rig::classify_name(bones[bone]));
+            info->parents.push_back(parents[bone]);
+            const float height = 4.0f * float(bone % 12);
+            info->world_origins.insert(info->world_origins.end(),
+                                       {hero.position[0], hero.position[1],
+                                        hero.position[2] + height});
+        }
+        info->control_mask = (1u << dolly::rig::kControlCount) - 1;
+        dolly::scene_sandbox_runtime::rig_info_stub = info;
+        auto poses = std::make_shared<dolly::rig::PoseConfig>();
+        dolly::rig::PoseEntry entry;
+        entry.uid = hero.uid;
+        entry.pose.set_control(dolly::rig::Control::HeadYaw, 30.0f);
+        entry.pose.set_control(dolly::rig::Control::ArmRaiseL, 75.0f);
+        entry.pose.set_control(dolly::rig::Control::ElbowL, 45.0f);
+        entry.pose.set_bone(dolly::rig::bone_key("neck_0"), {10.0f, 0.0f, 0.0f});
+        poses->entries.push_back(std::move(entry));
+        dolly::rig_pose_stub = poses;
+        ctx->NavNextActivateId = drawer()->GetID("Scene (5)##scene-page");
+        frame();
+        settle(30);
+        ctx->NavNextActivateId = drawer()->GetID("Pose / Rig##sandbox-rig");
+        frame();
+        settle(20);
+        require(find("##drawer-scroll") != nullptr,
+                "Left rail capture: Pose / Rig drawer missing");
+        if (auto* scroll = find("##drawer-scroll")) {
+            ImGui::SetScrollY(scroll, 0.0f);
+            settle(4);
+            // Bring the disclosure header to the top of the drawer.
+            ImGui::SetScrollY(scroll, std::min(scroll->ScrollMax.y, 330.0f));
+            settle(6);
+        }
+        capture("left_scene_rig");
+        if (auto* scroll = find("##drawer-scroll")) {
+            ImGui::SetScrollY(scroll, scroll->ScrollMax.y);
+            settle(6);
+        }
+        capture("left_scene_rig_bones");
+        dolly::scene_sandbox_runtime::rig_info_stub.reset();
+        dolly::rig_pose_stub.reset();
+    }
 
     dolly::sandbox_catalog::textures::release_device_resources();
     std::memset(&dolly::scene_sandbox_stub, 0, sizeof(dolly::scene_sandbox_stub));

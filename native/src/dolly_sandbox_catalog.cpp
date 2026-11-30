@@ -191,6 +191,7 @@ bool filter_matches(Filter filter, const Row& row) noexcept {
     case Filter::Vehicles:
     case Filter::Foliage:
     case Filter::Misc:
+    case Filter::Characters:
         return row.category == static_cast<Category>(static_cast<std::uint32_t>(filter) -
                                                      static_cast<std::uint32_t>(Filter::Props));
     default:

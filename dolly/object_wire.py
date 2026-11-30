@@ -25,7 +25,19 @@ little-endian and tightly packed (no struct alignment padding)::
       char model[256], char name[64]
     total   296 + 64 * 392 = 25,384 bytes (inside its 32,768-byte page)
 
-Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light.
+Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light,
+16 rig (a character model path; the runtime spawns it as a posable animatable
+object when its skeleton is a character, else as a static prop).
+
+Riggable characters add a DLYRIG01 block inside the same page, between the rows
+and the status tail (``SCENE_RIG_OFFSET`` = page + 25,600)::
+
+    header  <8s4I>   magic "DLYRIG01", sequence, abi=1, count, reserved=0
+    row     <2I3f>   uid, key, value[3]
+    total   24 + 152 * 20 = 3,064 bytes
+
+``key`` < 14 is a quick control (``dolly.rig_pose.CONTROL_IDS`` order) with the
+degrees in value[0]; a key with bit 31 is a bone override (pitch, yaw, roll).
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 
@@ -41,8 +53,10 @@ import math
 import struct
 
 from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, is_light_id)
+from . import rig_pose
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
-                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES)
+                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES,
+                           is_character_model)
 from .native_effects import model_token
 
 CONTROL_BYTES = 2 * 1024 * 1024
@@ -103,7 +117,8 @@ SCENE_SANDBOX_ROW_FLAG_VISIBLE = 1
 SCENE_SANDBOX_ROW_FLAG_SHADOWS = 2
 SCENE_SANDBOX_ROW_FLAG_PLAYERS = 4
 SCENE_SANDBOX_ROW_FLAG_LIGHT = 8
-SCENE_SANDBOX_ROW_FLAGS = 0b1111
+SCENE_SANDBOX_ROW_FLAG_RIG = 16
+SCENE_SANDBOX_ROW_FLAGS = 0b11111
 
 SCENE_SANDBOX_HEADER = struct.Struct("<8s7I260s")
 SCENE_SANDBOX_ROW = struct.Struct("<4I14f256s64s")
@@ -115,6 +130,16 @@ SCENE_SANDBOX_STATUS_OFFSET = SCENE_SANDBOX_OFFSET + 28672
 SCENE_SANDBOX_STATUS_MAGIC = b"DLYSNS01"
 SCENE_SANDBOX_STATUS_ABI = 1
 SCENE_SANDBOX_STATUS = struct.Struct("<8s16IQ192s")
+# Editor -> native riggable-character poses (dolly_rig_pose.hpp RigWireBlock).
+SCENE_RIG_OFFSET = SCENE_SANDBOX_OFFSET + 25600
+SCENE_RIG_MAGIC = b"DLYRIG01"
+SCENE_RIG_ABI = 1
+SCENE_RIG_MAX_ROWS = rig_pose.MAX_WIRE_ROWS
+SCENE_RIG_HEADER = struct.Struct("<8s4I")
+SCENE_RIG_ROW = struct.Struct("<2I3f")
+SCENE_RIG = struct.Struct("<8s4I" + "2I3f" * SCENE_RIG_MAX_ROWS)
+assert SCENE_SANDBOX.size <= 25600 and SCENE_RIG.size == 3064
+assert SCENE_RIG_OFFSET + SCENE_RIG.size <= SCENE_SANDBOX_STATUS_OFFSET
 
 
 def object_payload_bytes() -> int:
@@ -138,7 +163,65 @@ def scene_row_flags(obj) -> int:
     if (obj.kind if hasattr(obj, "kind") else obj.get("kind", "")) == "light" \
             or is_light_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
+    elif is_character_model(_attr(obj, "model", "") or ""):
+        flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     return flags
+
+
+def pack_rig(sequence, objects):
+    """Pack the DLYRIG01 pose block: every placed character's sparse pose rows.
+
+    Rows follow the object order; uids are resolved exactly as ``pack_sandbox``
+    resolves them. A light or a non-character row never contributes rows.
+    """
+    sequence = _uint(sequence, "sequence")
+    if not isinstance(objects, (list, tuple)) or len(objects) > MAX_OBJECTS:
+        raise ValueError(f"At most {MAX_OBJECTS} objects can be placed")
+    rows = []
+    for index, obj in enumerate(objects):
+        pose = rig_pose.validate(_attr(obj, "rig_pose", {}) or {})
+        if not pose:
+            continue
+        if scene_row_flags(obj) & SCENE_SANDBOX_ROW_FLAG_LIGHT \
+                or not is_character_model(_attr(obj, "model", "") or ""):
+            raise ValueError("Only a character can carry a rig pose")
+        uid = _uint(_attr(obj, "uid", 0) or index + 1, "uid")
+        for key, v0, v1, v2 in rig_pose.wire_rows(pose):
+            rows.append((uid, key, v0, v1, v2))
+    if len(rows) > SCENE_RIG_MAX_ROWS:
+        raise ValueError("The scene holds too many posed bones")
+    data = bytearray(SCENE_RIG.size)
+    SCENE_RIG_HEADER.pack_into(data, 0, SCENE_RIG_MAGIC, sequence, SCENE_RIG_ABI, len(rows), 0)
+    offset = SCENE_RIG_HEADER.size
+    for row in rows:
+        SCENE_RIG_ROW.pack_into(data, offset, *row)
+        offset += SCENE_RIG_ROW.size
+    return bytes(data)
+
+
+def unpack_rig(data):
+    """Parse a DLYRIG01 block back into ``{uid: rig_pose}`` (tests, diagnostics)."""
+    if len(data) != SCENE_RIG.size:
+        raise ValueError("Rig pose block returned the wrong size")
+    if not any(data):
+        return None
+    magic, sequence, abi, count, reserved = SCENE_RIG_HEADER.unpack_from(data)
+    if magic != SCENE_RIG_MAGIC or abi != SCENE_RIG_ABI or sequence & 1 \
+            or count > SCENE_RIG_MAX_ROWS or reserved:
+        raise ValueError("Rig pose block does not match this build")
+    poses = {}
+    offset = SCENE_RIG_HEADER.size
+    for _index in range(count):
+        uid, key, v0, v1, v2 = SCENE_RIG_ROW.unpack_from(data, offset)
+        offset += SCENE_RIG_ROW.size
+        pose = poses.setdefault(uid, {})
+        if key & rig_pose.BONE_KEY_BIT:
+            pose.setdefault("bones", {})[f"{key:08x}"] = [v0, v1, v2]
+        elif key < len(rig_pose.CONTROL_IDS):
+            pose.setdefault("controls", {})[rig_pose.CONTROL_IDS[key]] = v0
+        else:
+            raise ValueError("Rig pose row names an unknown control")
+    return {"sequence": sequence, "poses": poses}
 
 
 def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
@@ -290,6 +373,7 @@ def unpack_sandbox_status(data):
         "ticks": fields[13],
         "model_cache_entries": fields[14],
         "last_owner_handle": fields[15],
+        "rigged_characters": fields[16],
         "world_ptr": fields[17],
         "last_error_text": fields[18].split(b"\0", 1)[0].decode("utf-8", errors="replace"),
     }

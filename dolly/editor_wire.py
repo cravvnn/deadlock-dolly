@@ -125,7 +125,17 @@ SANDBOX_ACTIONS = ("scene_sandbox_active", "scene_sandbox_place_prop",
 SANDBOX_WORKFLOW_ACTIONS = ("scene_sandbox_duplicate", "scene_sandbox_clear_all",
                             "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
                             "scene_sandbox_aim_from_camera")
-EXTRA_ACTIONS += SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS
+# Riggable characters, appended strictly after 168:
+#   rig_control: value = placed index, pose[0] = control id (rig_pose.CONTROL_IDS
+#                order), pose[1] = degrees (clamped to the control's range)
+#   rig_bone: value = placed index, pose[0] = bone key (bit 31 set),
+#             pose[1..3] = pitch, yaw, roll degrees (all zero removes it)
+#   rig_reset: value = placed index, pose[0] = 0 resets the whole pose,
+#              otherwise a bone key whose override is removed
+# Exact ids: 169 rig_control, 170 rig_bone, 171 rig_reset.
+SANDBOX_RIG_ACTIONS = ("scene_sandbox_rig_control", "scene_sandbox_rig_bone",
+                       "scene_sandbox_rig_reset")
+EXTRA_ACTIONS += SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

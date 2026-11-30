@@ -294,6 +294,7 @@ dolly/replay_repair.py
 dolly/replay_tracks.py
 dolly/replay_warmup.py
 dolly/replays.py
+dolly/rig_pose.py
 dolly/reshade_setup.py
 dolly/runtime.py
 dolly/screenshot.py
@@ -393,6 +394,7 @@ native/include/dolly_renderer_diagnostics.hpp
 native/include/dolly_replay_clock.hpp
 native/include/dolly_replay_events.hpp
 native/include/dolly_reshade.hpp
+native/include/dolly_rig_pose.hpp
 native/include/dolly_runtime_generated.hpp
 native/include/dolly_sandbox_catalog.hpp
 native/include/dolly_scene_sandbox.hpp
@@ -530,6 +532,7 @@ native/src/dolly_remote_definitions.hpp
 native/src/dolly_render_class_win.cpp
 native/src/dolly_renderer_diagnostics_win.cpp
 native/src/dolly_reshade_win.cpp
+native/src/dolly_rig_pose.cpp
 native/src/dolly_sandbox_catalog.cpp
 native/src/dolly_sandbox_catalog_win.cpp
 native/src/dolly_sandbox_scene_ui.cpp
@@ -592,6 +595,7 @@ native/tests/player_vertex_guard_tests.cpp
 native/tests/replay_clock_tests.cpp
 native/tests/replay_events_tests.cpp
 native/tests/reviewed_contract_tests.cpp
+native/tests/rig_pose_tests.cpp
 native/tests/sandbox_catalog_tests.cpp
 native/tests/scene_sandbox_tests.cpp
 native/tests/scrub_math_tests.cpp
@@ -1510,6 +1514,7 @@ dolly/vpk_thumbnails.py
 tests/test_vpk_models.py
 tests/test_vpk_thumbnails.py
 tests/test_scene_sandbox_wire.py
+tests/test_rig_pose.py
 docs/internal/SCENE_SANDBOX_WIRE.md
 tests/test_scene_sandbox_ui.py
 native/include/dolly_vmdl_thumb.hpp

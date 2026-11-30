@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from . import rig_pose
 from .object_library import (OBJECT_IDS, SCALE_MAX, SCALE_MIN, is_light_id,
                              light_type_for)
 
@@ -37,7 +38,17 @@ LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
 _LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
 _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
-                   "visible", "uid")
+                   "visible", "uid", "rig_pose")
+# Stock model folders whose skinned models are posable characters (heroes, their
+# work-in-progress and staging variants, NPCs). A model here that turns out to
+# carry no character skeleton is spawned as an ordinary static prop.
+CHARACTER_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_staging/",
+                      "models/npc/", "models/npc_units/")
+
+
+def is_character_model(model) -> bool:
+    """Whether a stock model path is a (possibly) riggable character."""
+    return isinstance(model, str) and model.casefold().startswith(CHARACTER_PREFIXES)
 
 
 @dataclass
@@ -61,6 +72,9 @@ class PlacedObject:
     include_in_players: bool = False
     visible: bool = True
     uid: int = 0
+    # Riggable characters only (see dolly/rig_pose.py); empty for every other
+    # object, and omitted from the saved JSON while empty.
+    rig_pose: dict = field(default_factory=dict)
 
     @property
     def resolved_kind(self) -> str:
@@ -72,6 +86,10 @@ class PlacedObject:
     @property
     def is_light(self) -> bool:
         return self.resolved_kind == "light"
+
+    @property
+    def is_character(self) -> bool:
+        return not self.is_light and is_character_model(self.model)
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -113,10 +131,15 @@ class PlacedObject:
             raise ValueError(f"{label} light cannot name a model")
         if self.model:
             _model_path(self.model, label + " model path")
+        if not isinstance(self.rig_pose, dict):
+            raise ValueError(f"{label} rig pose must be an object")
+        pose = rig_pose.validate(self.rig_pose, label + " rig pose")
+        if pose and not self.is_character:
+            raise ValueError(f"{label} only a character model can hold a rig pose")
 
     def to_dict(self) -> dict:
         self.validate()
-        return {
+        result = {
             "library_id": self.library_id,
             "model": self.model,
             "position": [float(v) for v in self.position],
@@ -135,6 +158,10 @@ class PlacedObject:
             "visible": bool(self.visible),
             "uid": int(self.uid),
         }
+        pose = rig_pose.validate(self.rig_pose)
+        if pose:
+            result["rig_pose"] = pose
+        return result
 
     @classmethod
     def from_dict(cls, value) -> "PlacedObject":
@@ -154,6 +181,8 @@ class PlacedObject:
             for name in _SANDBOX_FIELDS:
                 if name in value:
                     fields[name] = list(value[name]) if name == "color" else value[name]
+            if "rig_pose" in fields:
+                fields["rig_pose"] = rig_pose.validate(fields["rig_pose"])
             if "light_type" not in fields:
                 fields["light_type"] = light_type_for(value["library_id"])
             obj = cls(**fields)

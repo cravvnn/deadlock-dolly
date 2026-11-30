@@ -273,6 +273,7 @@ class NativeBridge(MediaTransport):
         self._editor_debug_view_sequence = 0
         self._editor_object_sequence = 0
         self._editor_scene_sandbox_sequence = 0
+        self._editor_scene_rig_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1094,6 +1095,10 @@ class NativeBridge(MediaTransport):
                 wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
                 lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,
                                               cache_dir=cache_dir, prewarmed=prewarmed))
+            # Character poses ride in their own seqlocked block of the same page.
+            self._publish_block(
+                wire.SCENE_RIG_OFFSET, "_editor_scene_rig_sequence",
+                lambda odd: wire.pack_rig(odd, objects))
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""

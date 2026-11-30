@@ -9,6 +9,7 @@
 #include "dolly_object_picker.hpp"
 #include "dolly_renderer_diagnostics.hpp"
 #include "dolly_visualization_runtime.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_media.hpp"
 #include "dolly_video.hpp"
@@ -993,6 +994,11 @@ std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexce
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return SceneSandboxRuntimeStatus{};
 }
+// DLYRIG01 poses the Pose / Rig disclosure reads back (empty unless a test sets it).
+std::shared_ptr<const rig::PoseConfig> rig_pose_stub;
+std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept {
+    return rig_pose_stub;
+}
 } // namespace dolly
 
 namespace dolly::scene_sandbox_runtime {
@@ -1016,6 +1022,11 @@ void set_drag_override(std::uint32_t uid, const float position[3], const float a
 void clear_drag_override() noexcept {
     drag_override_uid = 0;
     ++drag_override_clears;
+}
+// Live skeleton of a spawned character (none unless a test sets it).
+std::shared_ptr<const RigInfo> rig_info_stub;
+std::shared_ptr<const RigInfo> rig_info(std::uint32_t uid) noexcept {
+    return rig_info_stub && rig_info_stub->uid == uid ? rig_info_stub : nullptr;
 }
 } // namespace dolly::scene_sandbox_runtime
 

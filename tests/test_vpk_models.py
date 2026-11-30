@@ -99,7 +99,7 @@ class CatalogScanTests(unittest.TestCase):
         self.assertEqual(categories[MODELS[3]], "Vehicles")
         self.assertEqual(categories[MODELS[4]], "Foliage")
         self.assertEqual(categories[MODELS[5]], "Architecture")
-        self.assertEqual(categories[MODELS[6]], "Misc")
+        self.assertEqual(categories[MODELS[6]], "Characters")
         self.assertEqual([row.id for row in catalog.rows], list(range(len(MODELS))))
         self.assertEqual(catalog.fingerprint, vpk_models.vpk_fingerprint(self.vpk))
 

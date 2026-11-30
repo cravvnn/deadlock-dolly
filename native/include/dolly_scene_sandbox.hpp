@@ -36,12 +36,15 @@ inline constexpr std::uint32_t kHeaderThumbs = 2;
 inline constexpr std::uint32_t kHeaderFlagMask = 3;
 
 // Row flags: bit 0 visible, bit 1 cast_shadows, bit 2 include_in_players,
-// bit 3 is_light (derived from the library index by the editor).
+// bit 3 is_light (derived from the library index by the editor), bit 4 rig (a
+// character model the runtime spawns as a posable CSceneAnimatableObject; the
+// editor derives it from the model path, never on a light).
 inline constexpr std::uint32_t kRowVisible = 1;
 inline constexpr std::uint32_t kRowShadows = 2;
 inline constexpr std::uint32_t kRowPlayers = 4;
 inline constexpr std::uint32_t kRowLight = 8;
-inline constexpr std::uint32_t kRowFlagMask = 15;
+inline constexpr std::uint32_t kRowRig = 16;
+inline constexpr std::uint32_t kRowFlagMask = 31;
 
 // Library order from dolly/object_library.py; light types from
 // dolly/object_model.py LIGHT_TYPES. Both are protocol-stable.
@@ -184,6 +187,7 @@ struct Item {
     bool cast_shadows() const noexcept { return (flags & kRowShadows) != 0; }
     bool include_in_players() const noexcept { return (flags & kRowPlayers) != 0; }
     bool has_model() const noexcept { return model[0] != '\0'; }
+    bool rig() const noexcept { return (flags & kRowRig) != 0; }
 };
 
 struct Config {

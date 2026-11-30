@@ -223,6 +223,11 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "row light bit does not match its library entry";
         return false;
     }
+    if (light && (row.flags & kRowRig)) {
+        if (error)
+            *error = "a light row cannot be a rig";
+        return false;
+    }
     if (!finite3(row.position) || !finite3(row.angles) || !finite3(row.color) ||
         !finite(row.scale) || !finite(row.intensity) || !finite(row.radius) ||
         !finite(row.inner_cone) || !finite(row.outer_cone)) {
@@ -731,8 +736,10 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
             continue;
         }
         if (current.is_light != item->is_light || !same_model(current, *item) ||
-            (item->is_light && current.light_type != item->light_type)) {
-            // A different kind, model or light class is a different engine object.
+            (item->is_light && current.light_type != item->light_type) ||
+            ((current.flags ^ item->flags) & kRowRig) != 0) {
+            // A different kind, model, light class or object desc (static vs
+            // animatable) is a different engine object.
             add_delete(plan, current.uid);
             add_create(plan, current.uid);
             continue;

@@ -167,6 +167,10 @@ def duplicate(project, index, *, offset=DUPLICATE_OFFSET):
     clone.position = [offset_x if abs(offset_x) <= POSITION_LIMIT else source.position[0],
                       source.position[1], source.position[2]]
     clone.name = _next_name(source.name)
+    from . import rig_pose
+    if sum(rig_pose.row_count(obj.rig_pose) for obj in existing)             + rig_pose.row_count(clone.rig_pose) > rig_pose.MAX_WIRE_ROWS:
+        # The shared pose block is full: the copy starts at rest.
+        clone.rig_pose = {}
     existing.append(clone)
     candidate.objects = existing
     candidate.validate()
@@ -305,8 +309,29 @@ def set_model(project, index, model, *, name=None):
         raise ValueError("Choose a stock model from the catalog")
     candidate = deepcopy(project)
     item = candidate.objects[index]
+    if item.model != model:
+        # A pose belongs to one skeleton; a different model starts at rest.
+        item.rig_pose = {}
     item.model = model
     item.name = str(name) if name is not None else _model_label(model)
+    candidate.validate()
+    return candidate
+
+
+def set_rig_pose(project, index, pose):
+    """Return a new project with one character's validated rig pose replaced."""
+    from . import rig_pose
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if not current[index].is_character:
+        raise ValueError("Only a placed character can be posed")
+    normalized = rig_pose.validate(pose)
+    others = sum(rig_pose.row_count(obj.rig_pose) for i, obj in enumerate(current) if i != index)
+    if others + rig_pose.row_count(normalized) > rig_pose.MAX_WIRE_ROWS:
+        raise ValueError("The scene holds too many posed bones; reset a pose first")
+    candidate = deepcopy(project)
+    candidate.objects[index].rig_pose = normalized
     candidate.validate()
     return candidate
 

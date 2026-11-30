@@ -63,6 +63,7 @@ _CATEGORY_TINTS = {
     "Vehicles": (176, 138, 62),
     "Foliage": (79, 138, 79),
     "Misc": (122, 90, 154),
+    "Characters": (178, 86, 92),
 }
 _BOUNDS_LIMIT_BYTES = 8 * 1024 * 1024
 # The thumbnail folder is bounded: the oldest model tiles are dropped once it

@@ -746,6 +746,37 @@ native typed setters with readback. **Updates / s** affects editor monitoring
 only. See [native DOF support](internal/NATIVE_EFFECTS.md) for the exact controls and
 restoration behavior. Other camera cvars require Console mode.
 
+## Pose a placed character
+
+The Scene drawer's **Library** has a **Characters** category with the hero and
+NPC bodies from your own Deadlock install. Dolly never ships game models; the
+list and every skeleton come from your local `pak01_dir.vpk`. Drag a character
+into the replay like any other prop, then select it on the **Scene** page.
+
+A placed character's inspector shows **Character · Rig** once its skeleton is
+live, and a **Pose / Rig** section under **Transform & layers**:
+
+- **Quick pose** sliders turn the head, bend and twist the spine, raise and
+  swing each arm, bend each elbow and knee, and stride each leg. Each one acts
+  on the right bones of every hero skeleton.
+- **Bone control** picks a region (Head, Torso, Left arm, Right arm, Left leg,
+  Right leg, Other) and a bone, then sets its **Pitch**, **Yaw** and **Roll**.
+  A bone override applies on top of the quick pose. **Show bone in viewport**
+  rings the chosen bone in the replay view.
+- **Reset pose** returns the whole character to its rest pose; **Reset bone**
+  removes one bone's override.
+
+The sliders use the same keys as every rail slider: hold **Ctrl** for fine
+steps, **Shift** for fast steps and **Alt** to snap to 15°. Click a value to
+type it, and right-click a slider to set it back to 0. Every pose edit is one
+Undo step and is saved with the shot. Changing a character's model clears its
+pose. **Cast shadows** uses the same switch as every other prop, and toggling it
+keeps the character posable.
+
+A pose is a still: characters hold it for the whole shot. The scene can hold
+152 posed controls and bones in total, and one character up to 64 bone
+overrides.
+
 ## Playback behavior
 
 - Smooth, Spline or Linear camera paths (choose **Path curve** in the Camera

@@ -4,6 +4,8 @@
 #include "dolly_object_picker.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_sandbox_catalog.hpp"
+#include "dolly_rig_pose.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
@@ -183,6 +185,138 @@ void scene_send_place(RailDesignState& d, const SandboxUiState& sandbox, const E
     pose[2] = point[2];
     d.send(kind ? EditorAction::SceneSandboxPlaceLight : EditorAction::SceneSandboxPlaceProp,
            double(id), &pose);
+}
+// Pose / Rig body: Quick pose sliders, then Bone Control (region, bone and
+// pitch / yaw / roll). Angles snap to 15 degrees with Alt and right-click
+// resets a slider to the rest pose. Without a live skeleton only the quick
+// controls are offered; they are kept in the project and apply on spawn.
+void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                       unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
+                       const rig::Pose* pose) {
+    auto angle_opts = [] {
+        f::SliderOpts opt = f::Resets(0);
+        opt.snapStep = 15;
+        return opt;
+    };
+    k::VGap(10);
+    k::Label("Quick pose");
+    k::VGap(4);
+    const std::uint32_t mask = info ? info->control_mask : ~0u;
+    for (std::size_t index = 0; index < rig::kControlCount; ++index) {
+        if (!(mask & (1u << index)))
+            continue;
+        const auto control = rig::Control(index);
+        const auto& meta = rig::control_info(control);
+        char label[96];
+        std::snprintf(label, sizeof(label), "%s###rig-%u-c%zu", meta.label, item.uid, index);
+        auto& n = d.number(label, pose ? pose->controls[index] : 0.0);
+        float value = float(n.value);
+        auto e = f::SliderLine(label, &value, meta.min_deg, meta.max_deg, "%.0f\xC2\xB0", 76, 0,
+                               angle_opts());
+        n.value = value;
+        n.active = e.active;
+        if (e.released) {
+            CameraPose p{};
+            p[0] = double(index);
+            p[1] = n.value;
+            if (d.send(EditorAction::SceneSandboxRigControl, selected_index, &p))
+                n.pending_until = ImGui::GetTime() + 1;
+        }
+        k::VGap(4);
+    }
+    k::VGap(6);
+    k::BeginRow(30, 6);
+    if (k::Button("Reset pose##sandbox-rig-reset", k::HUG, k::Btn::Secondary,
+                  !pose || pose->empty())) {
+        CameraPose p{};
+        d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
+    }
+    k::EndRow();
+    k::VGap(10);
+    k::Label("Bone control");
+    k::VGap(4);
+    if (!info) {
+        f::Wrapped("Bone control lists the skeleton once the character is live in the replay.",
+                   t::text_dim, k::Role::Small);
+        return;
+    }
+    int region = std::clamp(sandbox.rig_region, 0, int(rig::Region::Count) - 1);
+    if (row_dropdown("Region", "##sandbox-rig-region", &region, rig::kRegionLabels,
+                     int(rig::Region::Count)))
+        sandbox.rig_bone_key = 0;
+    sandbox.rig_region = region;
+    // Helpers (IK targets, attachments, cloth) only show under Other.
+    std::vector<int> bones;
+    std::vector<const char*> names;
+    for (std::size_t bone = 0; bone < info->names.size() && bone < info->classes.size(); ++bone) {
+        const auto& cls = info->classes[bone];
+        if (int(cls.region) != region || (cls.helper && cls.region != rig::Region::Other))
+            continue;
+        bones.push_back(int(bone));
+        names.push_back(info->names[bone].c_str());
+    }
+    k::VGap(4);
+    if (bones.empty()) {
+        sandbox.rig_bone_key = 0;
+        f::Wrapped("No bones in this region.", t::text_dim, k::Role::Small);
+        return;
+    }
+    int current = 0;
+    for (std::size_t index = 0; index < bones.size(); ++index)
+        if (rig::bone_key(names[index]) == sandbox.rig_bone_key)
+            current = int(index);
+    k::BeginRow(30, 10);
+    k::Label("Bone", 84);
+    const int picked = f::Combo("##sandbox-rig-bone", current, names.data(), int(names.size()),
+                                names[current]);
+    if (picked >= 0)
+        current = picked;
+    k::EndRow();
+    const std::uint32_t key = rig::bone_key(names[current]);
+    sandbox.rig_bone_key = key;
+    const rig::BoneAngles* published = pose ? pose->find(key) : nullptr;
+    const rig::BoneAngles rest{};
+    const rig::BoneAngles& angles = published ? *published : rest;
+    const char* axes[3]{"Pitch", "Yaw", "Roll"};
+    const float values[3]{angles.pitch, angles.yaw, angles.roll};
+    double edited[3]{};
+    bool commit = false;
+    k::VGap(6);
+    for (int axis = 0; axis < 3; ++axis) {
+        char label[64];
+        std::snprintf(label, sizeof(label), "%s###rig-%u-b%08x-%d", axes[axis], item.uid, key,
+                      axis);
+        auto& n = d.number(label, values[axis]);
+        float value = float(n.value);
+        auto e = f::SliderLine(label, &value, -rig::kBoneAngleLimit, rig::kBoneAngleLimit,
+                               "%.0f\xC2\xB0", 76, 0, angle_opts());
+        n.value = value;
+        n.active = e.active;
+        edited[axis] = n.value;
+        if (e.released) {
+            commit = true;
+            n.pending_until = ImGui::GetTime() + 1;
+        }
+        k::VGap(4);
+    }
+    if (commit) {
+        CameraPose p{};
+        p[0] = double(key);
+        p[1] = edited[0];
+        p[2] = edited[1];
+        p[3] = edited[2];
+        d.send(EditorAction::SceneSandboxRigBone, selected_index, &p);
+    }
+    k::VGap(6);
+    k::BeginRow(30, 6);
+    if (k::Button("Reset bone##sandbox-rig-bone-reset", k::HUG, k::Btn::Secondary, !published)) {
+        CameraPose p{};
+        p[0] = double(key);
+        d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
+    }
+    k::EndRow();
+    k::VGap(10);
+    k::Checkbox("Show bone in viewport##sandbox-rig", &sandbox.rig_show_bone);
 }
 }
 void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action) {
@@ -1336,7 +1470,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 };
                 char kind_detail[32];
                 std::snprintf(kind_detail, sizeof(kind_detail), "%s",
-                              item->is_light ? sc::light_label(item->light_type) : "Prop");
+                              item->is_light ? sc::light_label(item->light_type)
+                              : item->rig()
+                                  ? (scene_sandbox_runtime::rig_info(item->uid)
+                                         ? "Character Â· Rig"
+                                         : "Character")
+                                  : "Prop");
                 const std::string inspector_title = sandbox_fit(
                     item->name[0] ? item->name : (item->is_light ? "Light" : "Prop"),
                     k::Avail() - 80, k::Role::Title);
@@ -1768,6 +1907,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::ItemTooltip(
                             "Off by default: custom lights and props stay in Color and World, "
                             "never the Players layer.");
+                    }
+                    if (item->rig()) {
+                        // Pose / Rig: quick body controls and per-bone FK
+                        // overrides. Python owns the pose; the drawer edits it
+                        // through the rig actions and reads it back from the
+                        // DLYRIG01 snapshot, the skeleton from the live runtime.
+                        const auto rig_info = scene_sandbox_runtime::rig_info(item->uid);
+                        const auto rig_poses = editor_scene_rig_snapshot();
+                        const rig::Pose* rig_pose = rig_poses ? rig_poses->find(item->uid)
+                                                              : nullptr;
+                        const bool posed = rig_pose && !rig_pose->empty();
+                        char rig_detail[64];
+                        if (rig_info)
+                            std::snprintf(rig_detail, sizeof(rig_detail),
+                                          "%zu bones \xC2\xB7 %s", rig_info->names.size(),
+                                          posed ? "Posed" : "Rest");
+                        else
+                            std::snprintf(rig_detail, sizeof(rig_detail), "%s",
+                                          posed ? "Posed \xC2\xB7 Not live" : "Not live");
+                        k::VGap(10);
+                        k::BeginRow(18, 6);
+                        disclosure_row("Pose / Rig##sandbox-rig", &sandbox.rig_open, rig_detail);
+                        k::EndRow();
+                        if (sandbox.rig_open)
+                            draw_rig_controls(d, sandbox, *item, selected_index, rig_info.get(),
+                                              rig_pose);
                     }
                 }
             }

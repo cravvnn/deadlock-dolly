@@ -478,6 +478,67 @@ def _scene_aim_from_camera(app, event, publish):
     _scene_changed(app, publish, f"Aimed {label} from the camera.")
 
 
+def _scene_rig_key(value, *, allow_zero=False):
+    from . import rig_pose
+    if value != int(value):
+        raise ValueError("Choose a bone from the list")
+    key = int(value)
+    if allow_zero and key == 0:
+        return 0
+    if not rig_pose.BONE_KEY_BIT <= key <= 0xFFFFFFFF:
+        raise ValueError("Choose a bone from the list")
+    return key
+
+
+def _scene_rig_control(app, event, publish):
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    control, degrees = _scene_pose_values(event, 2)
+    if control != int(control) or not 0 <= int(control) < len(rig_pose.CONTROL_IDS):
+        raise ValueError("Choose a pose control")
+    name = rig_pose.CONTROL_IDS[int(control)]
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    pose = rig_pose.with_control(current[index].rig_pose, name, degrees)
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{name}"))
+
+
+def _scene_rig_bone(app, event, publish):
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    key, pitch, yaw, roll = _scene_pose_values(event, 4)
+    key = _scene_rig_key(key)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    pose = rig_pose.with_bone(current[index].rig_pose, key, (pitch, yaw, roll))
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{key:08x}"))
+
+
+def _scene_rig_reset(app, event, publish):
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    key = _scene_rig_key(_scene_pose_values(event, 1)[0], allow_zero=True)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    label = current[index].name or "the character"
+    if key:
+        pose = rig_pose.without_bone(current[index].rig_pose, key)
+        message = f"Reset one bone of {label}."
+    else:
+        pose = {}
+        message = f"Reset the pose of {label}."
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    _scene_changed(app, publish, message)
+
+
 def _native_operation(app, label, function, bridge, *, complete=None):
     def run():
         try:
@@ -892,6 +953,12 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_focus_camera(app, event, publish)
     elif action == "scene_sandbox_aim_from_camera":
         _scene_aim_from_camera(app, event, publish)
+    elif action == "scene_sandbox_rig_control":
+        _scene_rig_control(app, event, publish)
+    elif action == "scene_sandbox_rig_bone":
+        _scene_rig_bone(app, event, publish)
+    elif action == "scene_sandbox_rig_reset":
+        _scene_rig_reset(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

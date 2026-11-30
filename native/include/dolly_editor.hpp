@@ -218,7 +218,12 @@ enum class EditorAction : std::uint32_t {
     SceneSandboxClearAll,
     SceneSandboxToggleFavorite,
     SceneSandboxFocusCamera,
-    SceneSandboxAimFromCamera
+    SceneSandboxAimFromCamera,
+    // Riggable characters (Pose / Rig drawer), appended strictly after 168.
+    // Python owns the pose record; see dolly/rig_pose.py.
+    SceneSandboxRigControl,
+    SceneSandboxRigBone,
+    SceneSandboxRigReset
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -276,8 +281,12 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxPrewarm) == 1
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxFocusCamera) == 167 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxAimFromCamera) == 168,
               "Stable Scene sandbox workflow action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxAimFromCamera;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 168, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigControl) == 169 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigBone) == 170 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigReset) == 171,
+              "Stable Scene sandbox rig action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigReset;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 171, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&
@@ -554,6 +563,12 @@ static_assert(sizeof(EditorObjectConfig) == 32 + 8 + 64 * 40, "Object config lay
 // live verification inspect module readiness, captured world, spawned counts,
 // loader state and owner handle without growing the shared mapping.
 constexpr std::size_t kEditorSceneSandboxStatusOffset = kEditorSceneSandboxOffset + 28672;
+// Editor -> native DLYRIG01 sparse character pose overrides, in the gap between
+// the DLYSCN01 rows (25,384 bytes) and the status tail (dolly_rig_pose.hpp).
+constexpr std::size_t kEditorSceneRigOffset = kEditorSceneSandboxOffset + 25600;
+static_assert(kEditorSceneRigOffset + sizeof(rig::RigWireBlock) <= kEditorSceneSandboxStatusOffset,
+              "DLYRIG01 fits between the sandbox rows and the status tail");
+static_assert(sizeof(SceneSandboxWireBlock) <= 25600, "DLYSCN01 ends before DLYRIG01");
 constexpr std::uint32_t kEditorSceneSandboxStatusAbi = 1;
 #pragma pack(push, 1)
 struct EditorSceneSandboxStatus {
@@ -565,7 +580,7 @@ struct EditorSceneSandboxStatus {
     std::uint32_t pending_items, rejected_rows;
     std::uint32_t world_generation, last_error;
     std::uint32_t ticks, model_cache_entries;
-    std::uint32_t last_owner_handle, reserved;
+    std::uint32_t last_owner_handle, rigged_characters;  // was reserved (always 0)
     std::uint64_t world_ptr;
     char last_error_text[192];
 };
@@ -814,6 +829,8 @@ bool editor_object_config(EditorObjectConfig& out) noexcept;
 bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept;
 // Same snapshot without the 25 KiB copy; null while none is available.
 std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexcept;
+// Last accepted DLYRIG01 pose block (null before the editor publishes one).
+std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
 // Live sandbox runtime diagnostics for the overlay: module availability, world,
 // spawned props/lights, loading and failed models, and the last error.
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;

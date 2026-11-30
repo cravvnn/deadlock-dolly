@@ -1,23 +1,23 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 361,
+  "accounted_units": 364,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 4,
-    "no independent lifecycle": 45,
+    "no independent lifecycle": 46,
     "stateful partial/open": 126,
     "generated data/schema": 10,
     "child-job contract open": 3,
-    "native owner/delegated contract open": 145,
+    "native owner/delegated contract open": 147,
     "offline-tool scope": 27
   },
   "families": {
     "L05": 23,
     "L03": 29,
-    "value": 45,
+    "value": 46,
     "generated": 10,
-    "L01": 99,
+    "L01": 101,
     "L02": 55,
     "L04": 72,
     "L06": 27
@@ -1817,7 +1817,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "ef5923230a4b46c141a2583a493e14f80c583a65cbb5fe8ba412c88ff44919b7",
+      "sha256": "468e7167afc8c6c5304e65836a3a4d5298ac3a97b67d6ccb064ef410a15653f7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1883,7 +1883,8 @@
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261122": "2026-11-22: framing grid, pause-after-capture and movement speed save through DollyApp._commit_settings (owned fields over the latest settings) instead of a stale snapshot.",
       "reconciliation_20261123": "2026-11-23: cinematic prepare cleanup keeps the original error",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: Scene weather and Look particle preset/intensity actions update the shot, refresh the desktop Scene page and apply it live."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: Scene weather and Look particle preset/intensity actions update the shot, refresh the desktop Scene page and apply it live.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2066,7 +2067,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "43064e759e44f1a318f4497d18f2bed7c032a2a2d30cba1eee90f93d15ec4076",
+      "sha256": "f1724a0bf7569a450e59b68c22058860f89b314f0a61de9b764937ca2f7734ff",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2114,7 +2115,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261118": "2026-11-18: Camera list publishes the effective roll.",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: WEATHER_ACTIONS (IDs 125-136) and set_particle_preset/intensity (137-138); pack_config carries the particle preset and intensity."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: WEATHER_ACTIONS (IDs 125-136) and set_particle_preset/intensity (137-138); pack_config carries the particle preset and intensity.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -3542,7 +3544,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "017bf8350cbac3da98e24a3951537abe1686563a3f64f4054299cd09e488f437",
+      "sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3629,7 +3631,8 @@
       "reconciliation_20261118": "2026-11-18: editor_roster raises NativeStatusBusy when busy (dead raise removed); _wait_editor_input keeps polling through a busy status.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123": "2026-11-23: bone readers raise NativeStatusBusy; configure_editor_attach returns its sequence",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: prepare publishes the shot weather block before arming; set_weather and set_weather_map republish it (seqlocked, 2 MiB + 24480)."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: prepare publishes the shot weather block before arming; set_weather and set_weather_map republish it (seqlocked, 2 MiB + 24480).",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -3798,7 +3801,7 @@
     },
     {
       "path": "dolly/object_model.py",
-      "sha256": "c64a6f2920c43b2bcb715c3a10660ab88d53661b8100f0da213472e8184ffaa3",
+      "sha256": "608b322fbf8cca323581be7c5f93fa28db5fafeb4c28ea28966e9952ee2630ed",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3824,11 +3827,12 @@
           "mutable instance"
         ]
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/object_picker.py",
-      "sha256": "4f80af152d50cbce2ff0ee8eb7e53a8f5e0aef7bd7d4034d34dc01ad5307b8dd",
+      "sha256": "0aa7734e0eaf57dacedaf36d143b8314b1f55314631ff70631bdaabac9f37c8c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3855,11 +3859,12 @@
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "ceabadff147440608e527735cb80d4a6a76fc00912a0ad68e732b417308afd9f",
+      "sha256": "f5762fab85b25e94207871f5b0308f0011a6c2af6d1e4e41e297293b24c8cfbc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3885,7 +3890,8 @@
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/pacing.py",
@@ -4799,6 +4805,42 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261122": "2026-11-22: ReShade.ini is flushed and fsynced before a retried replace; no-overwrite publish uses file_ops.publish_new. ReShade.ini read-only state is still respected."
+    },
+    {
+      "path": "dolly/rig_pose.py",
+      "sha256": "7597ae153cc1e063be0411eabe88a984b032e703a525875498a43a530cab214d",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_rig_pose.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Riggable-character pose record: validation, editing and DLYRIG01 rows.",
+        "classes": [],
+        "functions": [
+          "bone_key",
+          "key_text",
+          "clamp_control",
+          "validate",
+          "wire_rows",
+          "row_count",
+          "with_control",
+          "with_bone",
+          "without_bone"
+        ],
+        "imports": [
+          "__future__",
+          "math",
+          "re"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/runtime.py",
@@ -7432,7 +7474,7 @@
     },
     {
       "path": "dolly/vpk_models.py",
-      "sha256": "aa1f30cd717e83505084bfb915c509e1fcd1a8034b406fdc96082cd961ce9182",
+      "sha256": "2cb4e03560c22bbaec6b404203ca6a2c2fe92eb5b273aa7bd42a87143c6c4b49",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -7495,11 +7537,12 @@
           "threading"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/vpk_thumbnails.py",
-      "sha256": "c2402ebebf3463407eef560937b1b28802e5c48df94dc5c478cf334a4c5f6ac7",
+      "sha256": "1696a6fe9d8ac186123292a19631e87b4fc439d3f15bc6be878982605667beb7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -7563,7 +7606,8 @@
           "zlib"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "dolly/weather.py",
@@ -7854,7 +7898,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "037b920b99976d826c4f98885911e5a2965be533d50bd37ba0fb0bc6951ebbcd",
+      "sha256": "c89995a8b6c5b243689f405e253f9fa101b30c5f65c24c77be105c6e67bbbd2f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -7885,7 +7929,8 @@
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: SetWeatherPreset..SetWeatherIncludeEffects (125-136) and SetParticlePreset/Intensity (137-138); snapshot carries the particle preset and intensity."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: SetWeatherPreset..SetWeatherIncludeEffects (125-136) and SetParticlePreset/Intensity (137-138); snapshot carries the particle preset and intensity.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -8831,6 +8876,32 @@
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
     },
     {
+      "path": "native/include/dolly_rig_pose.hpp",
+      "sha256": "90b00128a3ef4c0705d0b2de20c55a0cf95439674f5a7b8eddc202d0596eae42",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_pose_tests.cpp",
+        "native/tests/overlay_smoke.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "array",
+          "cstddef",
+          "cstdint",
+          "string_view",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+    },
+    {
       "path": "native/include/dolly_runtime_generated.hpp",
       "sha256": "4cff52e6731cbd95c984b7bc40aa120ae980d8724c2ff37f065518a83ee9c1a6",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -8863,7 +8934,7 @@
     },
     {
       "path": "native/include/dolly_sandbox_catalog.hpp",
-      "sha256": "dde8e44978736f624a158d2809a8956d1819fc4a276be18eeb1199f272de6bc6",
+      "sha256": "e966aa3b1ac8feff925f56f3c9b0ec4883af1e07b0942e5639c58962d642f50a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -8881,11 +8952,12 @@
           "vector"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_scene_sandbox.hpp",
-      "sha256": "ddd36e055de179b33e93a9703a5aed30f56d25514553b084b28c27e02ee45674",
+      "sha256": "9693c8f39f941a78d5ad55273fb93c5e23c386601ae2d8984fdbdc4df5055f70",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8903,11 +8975,12 @@
           "string_view"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "61a7bc0a5c46b08b967c46ba4a3eee19e74f765c36edec34f7fb7432da34a43a",
+      "sha256": "f11cc61bc11e0145320701368ee2d256cfec726a7284d6f0f601953b296450a8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8922,7 +8995,8 @@
           "dolly_scene_sandbox.hpp"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -9760,7 +9834,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "01fdfb3ad942b6e1fb974d50f479a6865a59b42520c3efdd5fa51096332fbebb",
+      "sha256": "fe2d9ac2f39fb9973241d49adaa20fc90750ce18c453ef4a9e29b25b4b2b69ca",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9801,7 +9875,8 @@
       "reconciliation_20261120e": "2026-11-20: editor_enqueue waits up to 10 ms for the event ring instead of dropping the action when the worker holds it. A shot seek whose float slider value rounds just past the duration is clamped to the duration.",
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log; Escape closes an open picker before drawers or the panel",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: editor_enqueue validates Scene weather values with weather::valid_panel_value."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: editor_enqueue validates Scene weather values with weather::valid_panel_value.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -10521,7 +10596,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "679782c5a6000720c897d5fc72a160895171ee841c93644ba076b679c3ea572e",
+      "sha256": "d65bb14f393169283b5030fc6224d021e02459b0924fc0bb87fd7af6fd871c5e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10541,11 +10616,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123weather": "2026-11-23 weather branch: per-tab state sized for seven tabs.",
-      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "ec8210e899d6a3339b67d3004735cc546c1a27fa9266a7460b432e8b2213d702",
+      "sha256": "e15139c4d5745a9e1b603ba7c87855b5e582d270c2e2dd2897cd24f378e6a72b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10573,7 +10649,8 @@
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261123weather": "2026-11-23 weather branch: Scene drawer (weather, wind with hero wakes, precipitation, ground and haze); classic particles stay on Look.",
       "reconciliation_20261123capwait": "2026-11-23: Export drawer shows the take estimate under Export speed and frames/time-left progress while recording, two-line reserved height",
-      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -10962,8 +11039,32 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/src/dolly_rig_pose.cpp",
+      "sha256": "dfd2f40a04a0a123f76ba9130c87f7d0b92d2ade9a72328a0e8d0eb1a67084b0",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_pose_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_rig_pose.hpp",
+          "algorithm",
+          "cmath",
+          "cstring"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130rig": "2026-11-30: added. 2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+    },
+    {
       "path": "native/src/dolly_sandbox_catalog.cpp",
-      "sha256": "16650f7774e7e344045c4e32d0c4a990ecd3a7715176ed66316f75ee12e8a17f",
+      "sha256": "23575cd812c8553b9dcc79f0ea9f08a57ccccbf55f6ba7c3313e783ebd7f5e87",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -10985,7 +11086,8 @@
           "system_error"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_sandbox_catalog_win.cpp",
@@ -11016,7 +11118,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "c1e05fbf48f23f816ac27f60248f0038f24939692a826bfd8db6a0ebb75f6456",
+      "sha256": "0fc43f600958baf8717664d71a1c696fa5b56b95b75f01ff3b50d837ea4b5503",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11040,11 +11142,12 @@
         ],
         "persistent_state_signals": []
       },
-      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp."
+      "reconciliation_20261130scrub": "2026-11-30 unified scrub keys: Ctrl fine, Shift fast, Alt snap on rail sliders, drag fields, drag cells, Scene gizmos and the wheel; click a value to type; zero-jump re-anchoring. Pure math in dolly_scrub_math.hpp, covered by native/tests/scrub_math_tests.cpp.",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
-      "sha256": "a2d37c444f49a197412dd92cd8cc6b84859aba89e70f38f689e4fde60d7f7d34",
+      "sha256": "564038d4639c5b1a4387557496eecf74e4435ed4e4bd0c3592f51a92c9c1eb1e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11063,11 +11166,12 @@
           "string"
         ],
         "persistent_state_signals": []
-      }
+      },
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "0ab907dc2b13d3b032d4a4e73256e42d79a30cce536cb9d5541633049f9bec69",
+      "sha256": "db8acfbfac858301603b8c3df8e0c602e2856e4a53809ab11cccef83e574b8c0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11098,7 +11202,8 @@
         ],
         "persistent_state_signals": []
       },
-      "reconciliation_20261129_6889": "2026-11-29: reviewed Deadlock build 6889 compatibility data; see commit log"
+      "reconciliation_20261129_6889": "2026-11-29: reviewed Deadlock build 6889 compatibility data; see commit log",
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -12890,7 +12995,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "017bf8350cbac3da98e24a3951537abe1686563a3f64f4054299cd09e488f437"
+      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -13101,7 +13206,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "017bf8350cbac3da98e24a3951537abe1686563a3f64f4054299cd09e488f437"
+      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -13141,7 +13246,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "017bf8350cbac3da98e24a3951537abe1686563a3f64f4054299cd09e488f437"
+      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -13416,7 +13521,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "017bf8350cbac3da98e24a3951537abe1686563a3f64f4054299cd09e488f437",
+      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -13539,7 +13644,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "017bf8350cbac3da98e24a3951537abe1686563a3f64f4054299cd09e488f437"
+      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -17408,6 +17513,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/rig_pose.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/runtime.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -18189,6 +18299,11 @@
     },
     {
       "path": "native/include/dolly_reshade.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/include/dolly_rig_pose.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -19279,6 +19394,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/src/dolly_rig_pose.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/dolly_sandbox_catalog.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -19615,6 +19735,11 @@
     },
     {
       "path": "native/tests/reviewed_contract_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/rig_pose_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -20171,6 +20296,11 @@
     },
     {
       "path": "tests/test_reviewed_runtime.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_rig_pose.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21383,10 +21513,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 611,
-    "implementation/tool": 360,
+    "implementation/tool": 363,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 117,
+    "test/support input": 119,
     "external dependency/resource": 214
   },
   "unclassified": 0,

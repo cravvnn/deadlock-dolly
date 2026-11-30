@@ -316,11 +316,14 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(len(ACTION_ORDER), 26)
         self.assertEqual(names.index("set_weather_quality"), 148)
         self.assertEqual(names[149:164], editor_wire.SANDBOX_ACTIONS)
-        self.assertEqual(names[164:], editor_wire.SANDBOX_WORKFLOW_ACTIONS)
-        self.assertEqual(len(names), 169)
+        self.assertEqual(names[164:169], editor_wire.SANDBOX_WORKFLOW_ACTIONS)
+        self.assertEqual(names[169:], editor_wire.SANDBOX_RIG_ACTIONS)
+        self.assertEqual(len(names), 172)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
                          [164, 165, 166, 167, 168])
-        self.assertEqual(names[-1], "scene_sandbox_aim_from_camera")
+        self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_RIG_ACTIONS],
+                         [169, 170, 171])
+        self.assertEqual(names[-1], "scene_sandbox_rig_reset")
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(editor_wire.SANDBOX_WORKFLOW_ACTIONS,
                          ("scene_sandbox_duplicate", "scene_sandbox_clear_all",
@@ -332,7 +335,10 @@ class ActionAbiTests(unittest.TestCase):
                                 (165, "scene_sandbox_clear_all"),
                                 (166, "scene_sandbox_toggle_favorite"),
                                 (167, "scene_sandbox_focus_camera"),
-                                (168, "scene_sandbox_aim_from_camera")):
+                                (168, "scene_sandbox_aim_from_camera"),
+                                (169, "scene_sandbox_rig_control"),
+                                (170, "scene_sandbox_rig_bone"),
+                                (171, "scene_sandbox_rig_reset")):
             with self.subTest(action=name):
                 data = bytearray(editor_wire.STATUS_BYTES)
                 editor_wire.HEADER.pack_into(

@@ -101,6 +101,27 @@ constexpr std::size_t kModelSlots = 96;
 constexpr std::size_t kQueueCapacity = 128;
 constexpr std::uint32_t kMaxRegistryWorlds = 4096;
 
+// Riggable characters (analysis/scene-sandbox-6883/RIG_RE_NOTES.md). MeshSystem001
+// slot 19 resolves its 4th argument through ISceneSystem::GetSceneObjectDesc
+// (scene slot 17, meshsystem 0x28345); "AnimatableSceneObjectDesc" yields a
+// CSceneAnimatableObject, and meshsystem 0x26670 then sizes the world-space
+// bone palette CUtlVector<matrix3x4_t> at obj+0xF0 (count) / obj+0xF8 (data)
+// from the model skeleton at model+0x130 (0x3A330 FK, 0x3A0E0 to 3x4).
+constexpr const char* kAnimatableDesc = "AnimatableSceneObjectDesc";
+constexpr std::size_t kModelSkeleton = 0x130;
+// ModelSkeletonData_t vectors ({int32 count; pad; T* data}, 0x18 apart).
+constexpr std::size_t kSkeletonNames = 0x30;
+constexpr std::size_t kSkeletonParents = 0x48;
+constexpr std::size_t kSkeletonPositions = 0x90;
+constexpr std::size_t kSkeletonRotations = 0xA8;
+constexpr std::size_t kSkeletonScales = 0xC0;
+// CSceneAnimatableObject vtable (RTTI .?AVCSceneAnimatableObject@@); a base
+// CSceneObject carries scenesystem+0x611198 instead.
+constexpr std::uintptr_t kSceneAnimatableVtable = 0x6128F8;
+constexpr std::size_t kObjectBoneCount = 0xF0;
+constexpr std::size_t kObjectBones = 0xF8;
+constexpr std::size_t kRigNameBytes = 64;
+
 // Engine entry points, resolved only after every gate passes.
 using CreateLightFn = void*(__fastcall*)(void*, const void*, void*);
 using DeleteObjectFn = void(__fastcall*)(void*, void*);
@@ -143,9 +164,18 @@ struct LoadSlot {
     std::uint32_t start_tick = 0;
     char path[scene_sandbox::kModelBytes]{};
 };
+// A live CSceneAnimatableObject: its copied skeleton, the classifier output
+// and the bone palette the runtime writes.
+struct RigState {
+    rig::Skeleton skeleton;
+    std::vector<rig::BoneClass> classes;
+    rig::RigMap map;
+    std::vector<rig::Matrix3x4> matrices;
+};
 struct Owned {
     LiveItem state{};
     void* object = nullptr;
+    std::shared_ptr<RigState> rig;
 };
 
 enum class LoadState : std::uint32_t { Empty = 0, Pending = 1, Ready = 2, Failed = 3 };
@@ -224,6 +254,46 @@ std::uint64_t gAppliedDragRevision = 0;
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
+
+// Riggable characters: the last accepted DLYRIG01 pose block and the overlay's
+// read-only view of every live rig.
+std::shared_ptr<const rig::PoseConfig> gDesiredPose;
+std::atomic<std::uint32_t> gPoseRevision{0};
+std::uint32_t gAppliedPoseRevision = 0;
+std::shared_ptr<const rig::PoseConfig> gAppliedPose;
+std::atomic<std::uint32_t> gRiggedCount{0};
+std::mutex gRigInfoMutex;
+std::array<std::shared_ptr<const RigInfo>, scene_sandbox::kMaxItems> gRigInfos;
+
+void publish_rig_info(std::shared_ptr<const RigInfo> info) noexcept {
+    if (!info)
+        return;
+    std::lock_guard<std::mutex> lock(gRigInfoMutex);
+    std::shared_ptr<const RigInfo>* empty = nullptr;
+    for (auto& slot : gRigInfos) {
+        if (slot && slot->uid == info->uid) {
+            slot = std::move(info);
+            return;
+        }
+        if (!slot && !empty)
+            empty = &slot;
+    }
+    if (empty)
+        *empty = std::move(info);
+}
+
+void erase_rig_info(std::uint32_t uid) noexcept {
+    std::lock_guard<std::mutex> lock(gRigInfoMutex);
+    for (auto& slot : gRigInfos)
+        if (slot && slot->uid == uid)
+            slot.reset();
+}
+
+void clear_rig_infos() noexcept {
+    std::lock_guard<std::mutex> lock(gRigInfoMutex);
+    for (auto& slot : gRigInfos)
+        slot.reset();
+}
 
 void set_error(Error error, const char* text) noexcept {
     gLastError.store(std::uint32_t(error), std::memory_order_relaxed);
@@ -347,6 +417,8 @@ void __fastcall destroy_hook(void* world) {
                 gLive[index] = Owned{};
             }
             gLiveCount = 0;
+            clear_rig_infos();
+            gRiggedCount.store(0, std::memory_order_relaxed);
             gSpawnedProps.store(0, std::memory_order_relaxed);
             gSpawnedLights.store(0, std::memory_order_relaxed);
             gPendingItems.store(0, std::memory_order_relaxed);
@@ -470,16 +542,23 @@ Owned* find_owned(std::uint32_t uid, std::size_t* index = nullptr) noexcept {
 void remove_owned(std::size_t index) noexcept {
     if (index >= gLiveCount)
         return;
+    if (gLive[index].rig)
+        erase_rig_info(gLive[index].state.uid);
     for (std::size_t position = index; position + 1 < gLiveCount; ++position)
         gLive[position] = gLive[position + 1];
     gLive[--gLiveCount] = Owned{};
 }
 
-void add_owned(void* object, const Item& item, LiveState state) noexcept {
+// `rig_state` is a pointer so callers that hold SEH frames (create_item) never
+// construct a shared_ptr temporary.
+void add_owned(void* object, const Item& item, LiveState state,
+               const std::shared_ptr<RigState>* rig_state = nullptr) noexcept {
     if (find_owned(item.uid) || gLiveCount >= gLive.size())
         return;
     Owned owned{};
     owned.object = object;
+    if (rig_state)
+        owned.rig = *rig_state;
     owned.state.uid = item.uid;
     owned.state.flags = item.flags;
     owned.state.light_type = item.light_type;
@@ -506,6 +585,8 @@ void drop_all(bool objects_invalid) noexcept {
         gLive[index] = Owned{};
     }
     gLiveCount = 0;
+    clear_rig_infos();
+    gRiggedCount.store(0, std::memory_order_relaxed);
     gSpawnedProps.store(0, std::memory_order_relaxed);
     gSpawnedLights.store(0, std::memory_order_relaxed);
     gPendingItems.store(0, std::memory_order_relaxed);
@@ -895,6 +976,263 @@ void uninstall_destroy_hook() noexcept {
     gOriginalDestroy = nullptr;
 }
 
+// ----- riggable characters -------------------------------------------------
+
+// Raw ModelSkeletonData_t view, read under SEH. Every vector must report the
+// same bone count and a non-null data pointer before anything is copied.
+struct SkeletonView {
+    std::int32_t count = 0;
+    const void* names = nullptr;
+    const void* parents = nullptr;
+    const void* positions = nullptr;
+    const void* rotations = nullptr;
+    const void* scales = nullptr;
+};
+
+std::int32_t skeleton_count(const unsigned char* skeleton, std::size_t offset) noexcept {
+    return *reinterpret_cast<const std::int32_t*>(skeleton + offset);
+}
+
+const void* skeleton_data(const unsigned char* skeleton, std::size_t offset) noexcept {
+    return *reinterpret_cast<const void* const*>(skeleton + offset + 8);
+}
+
+bool read_skeleton_view(const void* model, SkeletonView& view) noexcept {
+    if (!model)
+        return false;
+    __try {
+        const auto* skeleton = static_cast<const unsigned char*>(model) + kModelSkeleton;
+        view.count = skeleton_count(skeleton, kSkeletonParents);
+        if (view.count < 2 || view.count > std::int32_t(rig::kMaxBones) ||
+            skeleton_count(skeleton, kSkeletonNames) != view.count ||
+            skeleton_count(skeleton, kSkeletonPositions) != view.count ||
+            skeleton_count(skeleton, kSkeletonRotations) != view.count ||
+            skeleton_count(skeleton, kSkeletonScales) != view.count)
+            return false;
+        view.names = skeleton_data(skeleton, kSkeletonNames);
+        view.parents = skeleton_data(skeleton, kSkeletonParents);
+        view.positions = skeleton_data(skeleton, kSkeletonPositions);
+        view.rotations = skeleton_data(skeleton, kSkeletonRotations);
+        view.scales = skeleton_data(skeleton, kSkeletonScales);
+        return view.names && view.parents && view.positions && view.rotations && view.scales;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Copy the raw arrays into caller-owned buffers (POD only, so SEH is legal).
+bool copy_skeleton(const SkeletonView& view, std::int16_t* parents, float* positions,
+                   float* rotations, float* scales, char* names) noexcept {
+    const std::size_t count = std::size_t(view.count);
+    __try {
+        std::memcpy(parents, view.parents, count * sizeof(std::int16_t));
+        std::memcpy(positions, view.positions, count * 3 * sizeof(float));
+        std::memcpy(rotations, view.rotations, count * 4 * sizeof(float));
+        std::memcpy(scales, view.scales, count * sizeof(float));
+        const auto* table = static_cast<const char* const*>(view.names);
+        for (std::size_t bone = 0; bone < count; ++bone) {
+            const char* text = table[bone];
+            char* out = names + bone * kRigNameBytes;
+            std::memset(out, 0, kRigNameBytes);
+            if (!text)
+                return false;
+            for (std::size_t c = 0; c + 1 < kRigNameBytes && text[c]; ++c)
+                out[c] = text[c];
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The model's skeleton when it is a posable character, else null.
+std::shared_ptr<RigState> load_rig(const void* model) noexcept {
+    SkeletonView view{};
+    if (!read_skeleton_view(model, view))
+        return {};
+    try {
+        const std::size_t count = std::size_t(view.count);
+        std::vector<std::int16_t> parents(count);
+        std::vector<float> positions(count * 3), rotations(count * 4), scales(count);
+        std::vector<char> names(count * kRigNameBytes);
+        if (!copy_skeleton(view, parents.data(), positions.data(), rotations.data(),
+                           scales.data(), names.data()))
+            return {};
+        auto state = std::make_shared<RigState>();
+        auto& skeleton = state->skeleton;
+        skeleton.names.reserve(count);
+        skeleton.parents = std::move(parents);
+        skeleton.bind_local.resize(count);
+        for (std::size_t bone = 0; bone < count; ++bone) {
+            skeleton.names.emplace_back(names.data() + bone * kRigNameBytes);
+            auto& local = skeleton.bind_local[bone];
+            for (int axis = 0; axis < 3; ++axis)
+                local.position[axis] = positions[bone * 3 + axis];
+            local.rotation = {rotations[bone * 4 + 0], rotations[bone * 4 + 1],
+                              rotations[bone * 4 + 2], rotations[bone * 4 + 3]};
+            local.scale = scales[bone];
+        }
+        if (!rig::valid_skeleton(skeleton))
+            return {};
+        state->classes = rig::classify(skeleton);
+        state->map = rig::build_rig_map(skeleton, state->classes);
+        if (!state->map.riggable())
+            return {};
+        state->matrices.resize(count);
+        return state;
+    } catch (...) {
+        return {};
+    }
+}
+
+// The animatable object's palette must still be the one meshsystem sized for
+// this skeleton before any write.
+bool palette(void* object, std::size_t bones, unsigned char*& data) noexcept {
+    data = nullptr;
+    __try {
+        auto* bytes = static_cast<unsigned char*>(object);
+        if (*reinterpret_cast<const std::uintptr_t*>(bytes) != gSceneBase + kSceneAnimatableVtable)
+            return false;
+        const auto count = *reinterpret_cast<const std::int32_t*>(bytes + kObjectBoneCount);
+        data = *reinterpret_cast<unsigned char**>(bytes + kObjectBones);
+        return data && count == std::int32_t(bones);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        data = nullptr;
+        return false;
+    }
+}
+
+bool write_palette(unsigned char* data, const rig::Matrix3x4* matrices,
+                   std::size_t bones) noexcept {
+    __try {
+        std::memcpy(data, matrices, bones * sizeof(rig::Matrix3x4));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void refresh_bounds(void* object) noexcept {
+    __try {
+        if (gMeshBounds)
+            gMeshBounds(object);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
+    scene_sandbox::Transform transform{};
+    if (!scene_sandbox::build_transform(item, transform))
+        return {};
+    rig::BoneTransform root{};
+    for (int axis = 0; axis < 3; ++axis)
+        root.position[axis] = transform.position[axis];
+    root.scale = transform.scale;
+    root.rotation = {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]};
+    const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
+    try {
+        const auto deltas = pose ? rig::pose_deltas(state.skeleton, state.map, *pose)
+                                 : std::vector<rig::Quat>{};
+        if (!rig::solve_world(state.skeleton, deltas, root, state.matrices.data(),
+                              state.matrices.size()))
+            return {};
+        auto info = std::make_shared<RigInfo>();
+        info->uid = item.uid;
+        info->names = state.skeleton.names;
+        info->classes = state.classes;
+        info->parents = state.skeleton.parents;
+        info->control_mask = rig::control_mask(state.map);
+        info->world_origins.resize(state.matrices.size() * 3);
+        for (std::size_t bone = 0; bone < state.matrices.size(); ++bone)
+            for (int axis = 0; axis < 3; ++axis)
+                info->world_origins[bone * 3 + axis] = state.matrices[bone].m[axis][3];
+        return info;
+    } catch (...) {
+        return {};
+    }
+}
+
+// Solve the row's pose (bind pose when it has no DLYRIG01 entry) into
+// world-space bone matrices and write the animatable object's palette.
+void apply_rig_pose(Owned& owned, const Item& item) noexcept {
+    if (!owned.object || !owned.rig)
+        return;
+    RigState& state = *owned.rig;
+    auto info = solve_rig(state, item);
+    if (!info)
+        return;
+    unsigned char* data = nullptr;
+    if (!palette(owned.object, state.matrices.size(), data) ||
+        !write_palette(data, state.matrices.data(), state.matrices.size())) {
+        set_error(Error::CreateFailed, "A character's bone palette no longer matches its skeleton.");
+        return;
+    }
+    refresh_bounds(owned.object);
+    publish_rig_info(std::move(info));
+}
+
+void count_rigs() noexcept {
+    std::uint32_t rigs = 0;
+    for (std::size_t index = 0; index < gLiveCount; ++index)
+        if (gLive[index].object && gLive[index].rig)
+            ++rigs;
+    gRiggedCount.store(rigs, std::memory_order_relaxed);
+}
+
+void* model_data(void* handle) noexcept {
+    __try {
+        return handle ? *reinterpret_cast<void**>(handle) : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+void* create_mesh(void* model, const scene_sandbox::Transform& transform, const char* desc,
+                  const Item& item, void* world) noexcept {
+    __try {
+        return gCreateMesh(gMesh, model, &transform, desc, scene_sandbox::kPropObjectFlags,
+                           scene_sandbox::prop_type_flags(item.cast_shadows()), world);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// Spawn one resolved prop model. No SEH here (it owns a shared_ptr); every
+// engine call goes through the SEH-guarded helpers above.
+void create_prop(const Item& item, void* model, const scene_sandbox::Transform& transform,
+                 void* world) noexcept {
+    // A rig row whose model carries a posable character skeleton becomes a
+    // CSceneAnimatableObject; anything else stays the reviewed static
+    // CSceneObject path.
+    std::shared_ptr<RigState> rig_state;
+    if (item.rig())
+        rig_state = load_rig(model_data(model));
+    void* object = nullptr;
+    if (rig_state) {
+        object = create_mesh(model, transform, kAnimatableDesc, item, world);
+        unsigned char* data = nullptr;
+        if (object && !palette(object, rig_state->skeleton.size(), data)) {
+            // meshsystem fell back to its base desc (0x28396) or sized a
+            // different palette: keep the object as a static prop rather
+            // than writing into an unknown layout.
+            rig_state.reset();
+        }
+    }
+    if (!object)
+        object = create_mesh(model, transform, nullptr, item, world);
+    if (!object) {
+        add_owned(nullptr, item, LiveState::Failed);
+        set_error(Error::CreateFailed, "MeshSystem001 refused a static prop.");
+        return;
+    }
+    sync_flags(object, item);
+    add_owned(object, item, LiveState::Spawned, &rig_state);
+    if (rig_state) {
+        if (Owned* owned = find_owned(item.uid))
+            apply_rig_pose(*owned, item);
+    }
+}
+
 // Create one light or prop. A prop whose model is still loading leaves no live
 // entry so the next load revision retries it; a failed model records Failed so
 // the reconciler never spins on a bad path.
@@ -925,20 +1263,7 @@ void create_item(const Item& item, void* world) noexcept {
             add_owned(nullptr, item, LiveState::Failed);
             return;
         }
-        void* object = nullptr;
-        __try {
-            object = gCreateMesh(gMesh, model, &transform, nullptr, scene_sandbox::kPropObjectFlags,
-                                 scene_sandbox::prop_type_flags(item.cast_shadows()), world);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            object = nullptr;
-        }
-        if (!object) {
-            add_owned(nullptr, item, LiveState::Failed);
-            set_error(Error::CreateFailed, "MeshSystem001 refused a static prop.");
-            return;
-        }
-        sync_flags(object, item);
-        add_owned(object, item, LiveState::Spawned);
+        create_prop(item, model, transform, world);
         return;
     }
     alignas(16) unsigned char desc[scene_sandbox::kLightDescBytes]{};
@@ -1028,6 +1353,9 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         const Item* item = desired.find(plan.transforms[index]);
         if (owned && item) {
             update_transform(owned->object, *item);
+            // Bone palettes are world space: a moved character re-solves.
+            if (owned->rig)
+                apply_rig_pose(*owned, *item);
             for (int axis = 0; axis < 3; ++axis) {
                 owned->state.position[axis] = item->position[axis];
                 owned->state.angles[axis] = item->angles[axis];
@@ -1082,6 +1410,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
     for (std::uint32_t index = 0; index < desired.count; ++index)
         if (scene_sandbox::spawnable(desired.items[index]))
             ++spawnable;
+    count_rigs();
     gSpawnedProps.store(props, std::memory_order_relaxed);
     gSpawnedLights.store(lights, std::memory_order_relaxed);
     gPendingItems.store(spawnable > props + lights + failed
@@ -1115,6 +1444,25 @@ void submit_desired(const Config& config) noexcept {
 
 void clear_desired() noexcept {
     submit_desired(Config{});
+}
+
+void submit_pose(const rig::PoseConfig& config) noexcept {
+    try {
+        std::atomic_store(&gDesiredPose, std::make_shared<const rig::PoseConfig>(config));
+    } catch (...) {
+        return;
+    }
+    gPoseRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+std::shared_ptr<const RigInfo> rig_info(std::uint32_t uid) noexcept {
+    if (!uid)
+        return {};
+    std::lock_guard<std::mutex> lock(gRigInfoMutex);
+    for (const auto& slot : gRigInfos)
+        if (slot && slot->uid == uid)
+            return slot;
+    return {};
 }
 
 bool initialize(std::uintptr_t client_base) noexcept {
@@ -1254,11 +1602,16 @@ void tick_on_game_thread() noexcept {
     }
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
+    const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
     // Nothing changed: leave before the 42 KiB private copy. A stationary frame
     // of a 120 fps drag must stay cheap.
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
-        gHandlesGeneration == generation && drag_revision == gAppliedDragRevision)
+        gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
+        pose_revision == gAppliedPoseRevision)
         return;
+    const bool pose_changed = pose_revision != gAppliedPoseRevision;
+    if (pose_changed)
+        gAppliedPose = std::atomic_load(&gDesiredPose);
     static Config override_config;
     const Config* effective = desired.get();
     if (drag.active) {
@@ -1272,6 +1625,17 @@ void tick_on_game_thread() noexcept {
     const Plan plan = scene_sandbox::reconcile(*effective, gReconcileInput.data(), gLiveCount,
                                                gHandlesGeneration, generation);
     apply_plan(plan, *effective, world);
+    if (pose_changed) {
+        // A pose edit re-solves every live character; a row the plan just
+        // created or moved was already solved with the same pose.
+        for (std::size_t index = 0; index < gLiveCount; ++index) {
+            if (!gLive[index].rig || !gLive[index].object)
+                continue;
+            if (const Item* item = effective->find(gLive[index].state.uid))
+                apply_rig_pose(gLive[index], *item);
+        }
+        gAppliedPoseRevision = pose_revision;
+    }
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;
@@ -1322,6 +1686,9 @@ void shutdown() noexcept {
     uninstall_destroy_hook();
     clear_drag_override();
     std::atomic_store(&gDesired, std::shared_ptr<const Config>{});
+    std::atomic_store(&gDesiredPose, std::shared_ptr<const rig::PoseConfig>{});
+    gPoseRevision.fetch_add(1, std::memory_order_acq_rel);
+    clear_rig_infos();
 }
 
 SceneSandboxRuntimeStatus status() noexcept {
@@ -1336,6 +1703,7 @@ SceneSandboxRuntimeStatus status() noexcept {
     result.last_error = gLastError.load(std::memory_order_relaxed);
     result.ticks = gTicks.load(std::memory_order_relaxed);
     result.last_owner_handle = gLastOwnerHandle.load(std::memory_order_relaxed);
+    result.rigged_characters = gRiggedCount.load(std::memory_order_relaxed);
     result.world_ptr = reinterpret_cast<std::uint64_t>(gWorld.load(std::memory_order_acquire));
     std::uint32_t loading = 0, failed = 0, cached = 0;
     for (const auto& slot : gSlots) {

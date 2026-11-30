@@ -52,7 +52,8 @@ import threading
 
 from . import panorama_assets
 
-CACHE_FORMAT = 2
+# 3: hero and NPC bodies moved from Misc to the new Characters category.
+CACHE_FORMAT = 3
 CACHE_DIR_NAME = "scene_sandbox"
 JSON_NAME = "vpk_models.json"
 INDEX_NAME = "vpk_models.idx"
@@ -64,7 +65,7 @@ INDEX_HEADER_MAGIC = "DLYVMIDX"
 INDEX_HEADER_COLUMNS = ("id", "category", "favorite", "display_name", "vmdl_path", "thumb_relpath")
 STOCK_VPK_NAME = "pak01_dir.vpk"
 
-CATEGORIES = ("Props", "Street", "Architecture", "Vehicles", "Foliage", "Misc")
+CATEGORIES = ("Props", "Street", "Architecture", "Vehicles", "Foliage", "Misc", "Characters")
 CATEGORY_FILTERS = ("All", "Favorites") + CATEGORIES
 
 # Curated starter list of reviewed stock props. Every path was checked against
@@ -356,7 +357,10 @@ def _parent_stem(parent: str) -> str:
 
 def category_for(model: str) -> str:
     """One of :data:`CATEGORIES` for a stock model path."""
+    from .object_model import is_character_model
     lower = model.casefold()
+    if is_character_model(lower):
+        return "Characters"
     if lower.startswith(_VEHICLE_PREFIXES) or "/vehicle" in lower:
         return "Vehicles"
     if lower.startswith(_FOLIAGE_PREFIXES) or any(word in lower for word in _FOLIAGE_WORDS):

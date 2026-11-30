@@ -212,7 +212,12 @@ class BlockPublishTests(unittest.TestCase):
              lambda odd: object_wire.pack_config(odd, [], active=True, distance=object_wire.DISTANCE_DEFAULT)),
             ("scene_sandbox", lambda b: b.configure_scene_sandbox([], active=True),
              object_wire.SCENE_SANDBOX_OFFSET,
-             lambda odd: object_wire.pack_sandbox(odd, [], active=True)),
+             # The DLYRIG01 pose block rides in the same page, after a gap,
+             # with its own sequence (also 4 after two publications).
+             lambda odd: object_wire.pack_sandbox(odd, [], active=True)
+             + bytes(object_wire.SCENE_RIG_OFFSET - object_wire.SCENE_SANDBOX_OFFSET
+                     - object_wire.SCENE_SANDBOX.size)
+             + object_wire.pack_rig(4, [])),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),
             ("prop_probe", lambda b: b.set_prop_probe("create"), editor_wire.PROP_PROBE_OFFSET,

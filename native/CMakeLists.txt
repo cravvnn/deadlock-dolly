@@ -426,7 +426,9 @@ endif()
 # Scene sandbox core: DLYSCN01 wire decode, model path normalization, transform
 # and CLightObjectDesc math and the reconciler. Engine-free, so it builds and
 # tests anywhere; the Windows runtime and the editor wire binding use it.
-add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp)
+# The riggable-character FK solver, bone classifier and DLYRIG01 decode live in
+# the same engine-free library.
+add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -439,6 +441,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_scene_sandbox_tests COMMAND scene_sandbox_tests)
     set_tests_properties(native_scene_sandbox_tests PROPERTIES TIMEOUT 15)
+    add_executable(rig_pose_tests tests/rig_pose_tests.cpp)
+    target_link_libraries(rig_pose_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(rig_pose_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_pose_tests COMMAND rig_pose_tests)
+    set_tests_properties(native_rig_pose_tests PROPERTIES TIMEOUT 15)
 endif()
 
 # Self-contained compiled-model thumbnail renderer: Source 2 resource blocks,
