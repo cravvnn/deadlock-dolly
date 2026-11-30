@@ -597,6 +597,7 @@ native/tests/replay_events_tests.cpp
 native/tests/reviewed_contract_tests.cpp
 native/tests/rig_pose_tests.cpp
 native/tests/sandbox_catalog_tests.cpp
+native/tests/scene_sandbox_barn_reference.inc
 native/tests/scene_sandbox_tests.cpp
 native/tests/scrub_math_tests.cpp
 native/tests/sound_compat_tests.cpp

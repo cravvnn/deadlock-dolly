@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 
 namespace dolly::scene_sandbox {
@@ -675,6 +676,394 @@ void normalize_light_desc(unsigned char* desc) noexcept {
             store_f32(desc, kDescBoundsMaxs + std::size_t(index) * 4, pos + range);
         }
     }
+}
+
+namespace {
+// CBarnLightObjectDesc_t fields written by light_omni2 (client 0x22E1150).
+constexpr std::size_t kBarnDescProjection = 0x00;  // float[4][4], light-local -> clip
+constexpr std::size_t kBarnDescInverse = 0x40;     // float[4][4]
+constexpr std::size_t kBarnDescNearPlane = 0x80;   // normal + distance
+constexpr std::size_t kBarnDescLuminaireScale = 0x9C;
+constexpr std::size_t kBarnDescSoftX = 0xA0;
+constexpr std::size_t kBarnDescSoftY = 0xA4;
+constexpr std::size_t kBarnDescRangeFade = 0xC8;  // r / (r - fade), 1 / (fade - r)
+constexpr std::size_t kBarnDescConstant = 0xD0;   // (0, 0, 0, 1)
+constexpr std::size_t kBarnDescCone = 0xE0;       // cos(o)/(cos(o)-cos(i)), 1/(...), size y
+constexpr std::uint32_t kBarnSoftHard = 0x3F7FFFFEu;  // clamp(1 - soft, 0, 0.9999999)
+constexpr std::uint8_t kBarnFlagLit = 2;
+constexpr std::uint8_t kBarnFlagBox = 1;
+constexpr float kHalfPi = 1.57079637f;
+constexpr float kQuarterPi = 0.785398185f;
+constexpr float kThreeQuarterPi = 2.35619450f;
+constexpr float kPi = 3.14159274f;
+
+using Mat4 = std::array<std::array<float, 4>, 4>;
+
+Mat4 identity4() noexcept {
+    Mat4 m{};
+    for (int i = 0; i < 4; ++i)
+        m[i][i] = 1.0f;
+    return m;
+}
+
+Mat4 multiply(const Mat4& a, const Mat4& b) noexcept {
+    Mat4 out{};
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column) {
+            float sum = 0.0f;
+            for (int k = 0; k < 4; ++k)
+                sum += a[row][k] * b[k][column];
+            out[row][column] = sum;
+        }
+    return out;
+}
+
+// Gauss-Jordan with partial pivoting in double, like the reference port.
+bool invert(const Mat4& m, Mat4& out) noexcept {
+    double a[4][8]{};
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column)
+            a[row][column] = m[row][column];
+        a[row][4 + row] = 1.0;
+    }
+    for (int column = 0; column < 4; ++column) {
+        int pivot = column;
+        for (int row = column + 1; row < 4; ++row)
+            if (std::abs(a[row][column]) > std::abs(a[pivot][column]))
+                pivot = row;
+        if (!(std::abs(a[pivot][column]) > 1e-30))
+            return false;
+        if (pivot != column)
+            for (int k = 0; k < 8; ++k)
+                std::swap(a[pivot][k], a[column][k]);
+        const double scale = 1.0 / a[column][column];
+        for (int k = 0; k < 8; ++k)
+            a[column][k] *= scale;
+        for (int row = 0; row < 4; ++row) {
+            if (row == column)
+                continue;
+            const double factor = a[row][column];
+            if (factor != 0.0)
+                for (int k = 0; k < 8; ++k)
+                    a[row][k] -= factor * a[column][k];
+        }
+    }
+    for (int row = 0; row < 4; ++row)
+        for (int column = 0; column < 4; ++column) {
+            out[row][column] = float(a[row][4 + column]);
+            if (!std::isfinite(out[row][column]))
+                return false;
+        }
+    return true;
+}
+
+// Plane through the unprojected clip-space points (-1,-1,0), (1,-1,0) and
+// (-1,1,0) (client 0x22E0190): unit normal and its dot with the first point.
+bool near_plane(const Mat4& inverse, float out[4]) noexcept {
+    double points[3][3]{};
+    const double clip[3][2] = {{-1, -1}, {1, -1}, {-1, 1}};
+    for (int p = 0; p < 3; ++p) {
+        double v[4]{};
+        for (int row = 0; row < 4; ++row)
+            v[row] = inverse[row][0] * clip[p][0] + inverse[row][1] * clip[p][1] +
+                     inverse[row][3];
+        if (!(std::abs(v[3]) > 1e-30))
+            return false;
+        for (int axis = 0; axis < 3; ++axis)
+            points[p][axis] = v[axis] / v[3];
+    }
+    double u[3], w[3];
+    for (int axis = 0; axis < 3; ++axis) {
+        u[axis] = points[2][axis] - points[0][axis];
+        w[axis] = points[1][axis] - points[0][axis];
+    }
+    double n[3] = {u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2],
+                   u[0] * w[1] - u[1] * w[0]};
+    const double length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    if (!(length > 1e-30))
+        return false;
+    for (double& value : n)
+        value /= length;
+    out[0] = float(n[0]);
+    out[1] = float(n[1]);
+    out[2] = float(n[2]);
+    out[3] = float(n[0] * points[0][0] + n[1] * points[0][1] + n[2] * points[0][2]);
+    return true;
+}
+
+struct BarnHeader {
+    float color[3]{};
+    float fade[2]{};
+    float cone[3]{};
+    std::uint8_t flags = kBarnFlagLit;
+};
+
+// Fill one desc from its projection: inverse, near plane and the shared fields
+// the generator writes before splitting into frusta (client 0x22E1303..0x22E147F).
+bool write_barn_desc(const Mat4& projection, const BarnHeader& header,
+                     unsigned char* out) noexcept {
+    Mat4 inverse{};
+    float plane[4]{};
+    if (!invert(projection, inverse) || !near_plane(inverse, plane))
+        return false;
+    std::memset(out, 0, kBarnDescBytes);
+    std::memcpy(out + kBarnDescProjection, projection.data(), 64);
+    std::memcpy(out + kBarnDescInverse, inverse.data(), 64);
+    std::memcpy(out + kBarnDescNearPlane, plane, sizeof(plane));
+    store_f32(out, kBarnDescLuminaireScale, 1.0f);
+    store_u32(out, kBarnDescSoftX, kBarnSoftHard);
+    store_u32(out, kBarnDescSoftY, kBarnSoftHard);
+    for (int axis = 0; axis < 3; ++axis) {
+        store_f32(out, kBarnDescColor + std::size_t(axis) * 4, header.color[axis]);
+        store_f32(out, kBarnDescCone + std::size_t(axis) * 4, header.cone[axis]);
+    }
+    store_i32(out, kBarnDescCookie, -1);
+    store_f32(out, kBarnDescRangeFade, header.fade[0]);
+    store_f32(out, kBarnDescRangeFade + 4, header.fade[1]);
+    store_f32(out, kBarnDescConstant + 12, 1.0f);
+    out[kBarnDescFlags] = header.flags;
+    return true;
+}
+
+// Range window: full light to (1 - skirt) * range, then a linear fade to range.
+void range_fade(float range, float skirt, float out[2]) noexcept {
+    const float start = (1.0f - skirt) * range;
+    const float end = std::max(range, std::nextafter(start, std::numeric_limits<float>::max()));
+    out[0] = end / (end - start);
+    out[1] = 1.0f / (start - end);
+}
+
+// Perspective frustum for one view basis: x' = r0.p - near, y' = r1.p,
+// z' = r2.p; D3D depth with the given far plane (client 0x22E1C40 for near 1).
+Mat4 face_projection(const float r0[3], const float r1[3], const float r2[3],
+                     float far_plane) noexcept {
+    Mat4 view = identity4();
+    for (int axis = 0; axis < 3; ++axis) {
+        view[0][axis] = r0[axis];
+        view[1][axis] = r1[axis];
+        view[2][axis] = r2[axis];
+    }
+    view[0][3] = -kBarnNear;
+    const float depth = 1.0f / kBarnNear + std::max(1.0f / (far_plane - kBarnNear), 0.0f);
+    Mat4 projection{};
+    projection[0][1] = -1.0f;
+    projection[1][2] = 1.0f;
+    projection[2][0] = depth;
+    projection[3][0] = 1.0f;
+    projection[3][3] = kBarnNear;
+    return multiply(projection, view);
+}
+
+bool finite_color(const float color[3]) noexcept {
+    return color && std::isfinite(color[0]) && std::isfinite(color[1]) &&
+           std::isfinite(color[2]);
+}
+} // namespace
+
+bool uses_barn_light(std::uint32_t wire_type) noexcept {
+    return wire_type == kWireOmni || wire_type == kWireSpot || wire_type == kWireBarn;
+}
+
+std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, float range,
+                                   float outer, float inner, float skirt,
+                                   unsigned char (*out)[kBarnDescBytes]) noexcept {
+    if (!out || !finite_color(color) || !std::isfinite(range) || !(range > kBarnNear) ||
+        !std::isfinite(outer) || !std::isfinite(inner) || !std::isfinite(skirt) ||
+        skirt < 0.0f || skirt >= 1.0f)
+        return 0;
+    const float size_y = 0.0f;
+    const float clamped_outer = std::min(std::max(outer, 1.0f), 180.0f);
+    const float outer_radians = clamped_outer * kDegreesToRadians;
+    const float sin_outer = std::max(std::sin(outer_radians), 0.0f);
+    const float cos_outer = std::cos(outer_radians);
+    float angle = outer_radians;
+    float reach = range;
+    if (kHalfPi > angle)
+        reach = std::max(range - size_y, 0.0f) * sin_outer + size_y;
+    if (angle > kHalfPi)
+        angle = std::atan2(sin_outer * 0.707106769f, cos_outer);
+    float back = 0.0f;
+    if (angle > kHalfPi)
+        back = std::cos(kPi - angle) * range;
+    std::uint32_t count = 1;
+    if (cast_shadows) {
+        count = 6;
+        if (kThreeQuarterPi >= angle)
+            count = 5;
+        if (kQuarterPi >= angle)
+            count = 1;
+    }
+    BarnHeader header{};
+    for (int axis = 0; axis < 3; ++axis)
+        header.color[axis] = color[axis];
+    range_fade(range, skirt, header.fade);
+    if (inner >= 180.0f) {
+        header.cone[0] = 1.0f;
+        header.cone[1] = 0.0f;
+    } else {
+        const float cos_inner = 0.0f >= inner ? 1.0f : std::cos(inner * kDegreesToRadians);
+        float cos_edge = clamped_outer >= 180.0f ? -1.0f : cos_outer;
+        cos_edge = std::min(cos_edge, std::nextafter(cos_inner, -std::numeric_limits<float>::max()));
+        const float difference = cos_edge - cos_inner;
+        header.cone[0] = cos_edge / difference;
+        header.cone[1] = 1.0f / difference;
+    }
+    header.cone[2] = size_y;
+    // Side-face scale for a cone wider than one face (client 0x22E147F).
+    float side = std::numeric_limits<float>::infinity();
+    float front = 1.0f;
+    if (angle >= kThreeQuarterPi)
+        side = 1.0f;
+    else if (angle > kHalfPi)
+        side = 1.0f / (std::tan(angle - kHalfPi) * 0.5f + 0.5f);
+    else if (angle > kQuarterPi)
+        side = 1.0f / (0.5f - std::tan(kHalfPi - angle) * 0.5f);
+    else
+        front = 1.0f / std::tan(angle);
+
+    if (!cast_shadows) {
+        // One box around the lit volume (client 0x22E1523).
+        header.flags = kBarnFlagLit | kBarnFlagBox;
+        Mat4 box{};
+        const float inverse_reach = 1.0f / reach;
+        const float inverse_depth = 1.0f / (back + range);
+        box[0][2] = inverse_reach;
+        box[1][1] = inverse_reach;
+        box[2][0] = inverse_depth;
+        box[2][3] = inverse_depth * back;
+        box[3][3] = 1.0f;
+        return write_barn_desc(box, header, out[0]) ? 1u : 0u;
+    }
+    struct Face {
+        float r0[3], r1[3], r2[3];
+    };
+    static constexpr Face kFaces[6] = {
+        {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},  {{0, 0, -1}, {0, 1, 0}, {1, 0, 0}},
+        {{0, 0, 1}, {0, 1, 0}, {-1, 0, 0}}, {{0, 1, 0}, {-1, 0, 0}, {0, 0, 1}},
+        {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}}, {{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}},
+    };
+    for (std::uint32_t face = 0; face < count; ++face) {
+        const float far_plane = face == 0 ? range : face == 5 ? back : reach;
+        Mat4 scale = identity4();
+        if (face == 0) {
+            scale[0][0] = front;
+            scale[1][1] = front;
+        } else if (face == 1 || face == 2) {
+            scale[1][1] = side;
+            scale[1][3] = face == 1 ? 1.0f - side : side - 1.0f;
+        } else if (face == 3 || face == 4) {
+            scale[0][0] = side;
+            scale[0][3] = face == 3 ? 1.0f - side : side - 1.0f;
+        }
+        const Mat4 projection = multiply(
+            scale, face_projection(kFaces[face].r0, kFaces[face].r1, kFaces[face].r2, far_plane));
+        if (!write_barn_desc(projection, header, out[face]))
+            return 0;
+    }
+    return count;
+}
+
+bool generate_barn_projector_desc(const float color[3], float range, float half_width,
+                                  float half_height, float skirt,
+                                  unsigned char* out) noexcept {
+    if (!out || !finite_color(color) || !std::isfinite(range) || !(range > kBarnNear) ||
+        !std::isfinite(half_width) || !std::isfinite(half_height) || !std::isfinite(skirt) ||
+        skirt < 0.0f || skirt >= 1.0f)
+        return false;
+    BarnHeader header{};
+    for (int axis = 0; axis < 3; ++axis)
+        header.color[axis] = color[axis];
+    range_fade(range, skirt, header.fade);
+    header.cone[0] = 1.0f;  // flat: the frustum edges are the aperture
+    const auto cotangent = [](float degrees) noexcept {
+        return 1.0f / std::tan(std::clamp(degrees, 1.0f, 89.5f) * kDegreesToRadians);
+    };
+    Mat4 scale = identity4();
+    scale[0][0] = cotangent(half_width);
+    scale[1][1] = cotangent(half_height);
+    static constexpr float r0[3] = {1, 0, 0}, r1[3] = {0, 1, 0}, r2[3] = {0, 0, 1};
+    return write_barn_desc(multiply(scale, face_projection(r0, r1, r2, range)), header, out);
+}
+
+bool build_barn_light(const Item& item, BarnLight& out) noexcept {
+    if (!item.is_light || !uses_barn_light(item.light_type))
+        return false;
+    if (!finite3(item.position) || !finite3(item.angles) || !finite3(item.color) ||
+        !finite(item.intensity) || !finite(item.radius) || !finite(item.inner_cone) ||
+        !finite(item.outer_cone))
+        return false;
+    Item unit = item;
+    unit.scale = 1.0f;
+    Transform transform{};
+    if (!build_transform(unit, transform))
+        return false;
+    BarnLight result{};
+    std::memcpy(result.matrix, transform.matrix, sizeof(result.matrix));
+    const bool visible = item.visible();
+    result.cast_shadows = visible && item.cast_shadows();
+    const float emit = visible ? std::max(item.intensity, 0.0f) * kBarnIntensityScale : 0.0f;
+    const float color[3] = {std::max(item.color[0], 0.0f) * emit,
+                            std::max(item.color[1], 0.0f) * emit,
+                            std::max(item.color[2], 0.0f) * emit};
+    const float range = std::clamp(item.radius, kRadiusMin, kRadiusMax);
+    const float outer = std::clamp(item.outer_cone, kOuterConeMin, kOuterConeMax);
+    const float inner = std::clamp(item.inner_cone, kInnerConeMin, outer);
+    unsigned char (*descs)[kBarnDescBytes] =
+        reinterpret_cast<unsigned char (*)[kBarnDescBytes]>(result.descs.data());
+    switch (item.light_type) {
+    case kWireOmni:
+        result.count =
+            generate_omni2_descs(color, item.cast_shadows(), range, 180.0f, 180.0f, kBarnSkirt, descs);
+        break;
+    case kWireSpot:
+        result.count =
+            generate_omni2_descs(color, item.cast_shadows(), range, outer, inner, kBarnSkirt, descs);
+        break;
+    case kWireBarn:
+        result.count = generate_barn_projector_desc(color, range, outer, std::max(inner, 1.0f),
+                                                    kBarnSkirt, descs[0])
+                           ? 1u
+                           : 0u;
+        break;
+    default:
+        return false;
+    }
+    if (!result.count)
+        return false;
+    out = result;
+    return true;
+}
+
+void copy_barn_desc(unsigned char* destination, const unsigned char* source) noexcept {
+    if (!destination || !source || destination == source)
+        return;
+    std::memcpy(destination, source, kBarnDescFlags);
+    destination[kBarnDescFlags] = std::uint8_t((destination[kBarnDescFlags] & ~3u) |
+                                               (source[kBarnDescFlags] & 3u));
+    std::memcpy(destination + 0xF0, source + 0xF0, kBarnDescBytes - 0xF0);
+}
+
+bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
+                              std::int32_t value) noexcept {
+    if (!table || !key)
+        return false;
+    for (std::size_t slot = 0; slot < kAttributeInlineSlots; ++slot)
+        if (load_u32(table, slot * 4) == key) {
+            store_i32(table, kAttributeValues + slot * 4, value);
+            return true;
+        }
+    void* overflow = nullptr;
+    std::memcpy(&overflow, table + kAttributeOverflow, sizeof(overflow));
+    if (overflow)
+        return false;
+    for (std::size_t slot = 0; slot < kAttributeInlineSlots; ++slot)
+        if (load_u32(table, slot * 4) == 0) {
+            // Value first: a reader that finds the key always sees its value.
+            store_i32(table, kAttributeValues + slot * 4, value);
+            store_u32(table, slot * 4, key);
+            return true;
+        }
+    return false;
 }
 
 bool spawnable(const Item& item) noexcept {

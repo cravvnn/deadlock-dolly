@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include "scene_sandbox_barn_reference.inc"
 using namespace dolly;
 using namespace dolly::scene_sandbox;
 
@@ -833,6 +834,175 @@ void test_shadow_flags() {
     require(plan.flags_count == 1 && plan.flags[0] == 2, "prop shadow toggle syncs flags");
 }
 
+float desc_f32(const unsigned char* desc, std::size_t offset) {
+    float value = 0;
+    std::memcpy(&value, desc + offset, sizeof(value));
+    return value;
+}
+
+void test_barn_lights() {
+    // The omni2 generator port matches the client function field by field.
+    for (const auto& reference : kBarnReference) {
+        unsigned char descs[kMaxBarnFrusta][kBarnDescBytes]{};
+        const auto count = generate_omni2_descs(reference.color, reference.cast, reference.range,
+                                                reference.outer, reference.inner,
+                                                reference.skirt, descs);
+        require(count == reference.count, "omni2 frustum count matches the client");
+        for (std::uint32_t face = 0; face < count; ++face) {
+            for (std::size_t field = 0; field < 59; ++field) {
+                float expected = 0;
+                std::memcpy(&expected, &reference.bits[face][field], sizeof(expected));
+                if (std::isnan(expected)) {
+                    std::uint32_t bits = 0;
+                    std::memcpy(&bits, descs[face] + field * 4, 4);
+                    require(bits == reference.bits[face][field], "omni2 integer field matches");
+                    continue;
+                }
+                const float actual = desc_f32(descs[face], field * 4);
+                const double tolerance = 2e-4 * std::max(1.0, double(std::abs(expected)));
+                require(std::abs(double(actual) - double(expected)) <= tolerance,
+                        "omni2 desc field matches the client generator");
+            }
+            require(descs[face][0xEC] == reference.tail[face][0] &&
+                        descs[face][kBarnDescFlags] == reference.tail[face][1],
+                    "omni2 flag bytes match");
+            for (std::size_t offset = 0xEE; offset < kBarnDescBytes; ++offset)
+                require(descs[face][offset] == 0, "luminaire tail stays zero");
+        }
+    }
+
+    // Frustum count rules: <= 45 degrees one face, <= 135 five, else six.
+    const float white[3] = {1, 1, 1};
+    unsigned char descs[kMaxBarnFrusta][kBarnDescBytes]{};
+    require(generate_omni2_descs(white, true, 512, 45, 10, kBarnSkirt, descs) == 1, "45 deg spot");
+    require(generate_omni2_descs(white, true, 512, 46, 10, kBarnSkirt, descs) == 5, "46 deg spot");
+    require(generate_omni2_descs(white, true, 512, 89.5f, 10, kBarnSkirt, descs) == 5,
+            "widest spot");
+    require(generate_omni2_descs(white, true, 512, 180, 180, kBarnSkirt, descs) == 6, "omni");
+    require(generate_omni2_descs(white, false, 512, 180, 180, kBarnSkirt, descs) == 1,
+            "unshadowed omni is one box");
+    require(descs[0][kBarnDescFlags] == 3, "box desc flag");
+    require(generate_omni2_descs(white, true, 1, 30, 10, kBarnSkirt, descs) == 0,
+            "range inside the near plane is rejected");
+    require(generate_omni2_descs(white, true, 512, 30, 10, 1.0f, descs) == 0,
+            "skirt of 1 is rejected");
+
+    // Light type routing.
+    require(uses_barn_light(kWireOmni) && uses_barn_light(kWireSpot) &&
+                uses_barn_light(kWireBarn) && !uses_barn_light(kWireDirectional) &&
+                !uses_barn_light(kWireOrtho),
+            "spot, omni and barn are barn lights");
+
+    // Item -> barn light: color, shadow attribute, layout and unscaled matrix.
+    auto omni_row = light_row(70, kWireOmni);
+    omni_row.scale = 3;
+    omni_row.angles[0] = 20;
+    omni_row.angles[1] = 35;
+    Item omni = decoded_item(omni_row);
+    BarnLight light{};
+    require(build_barn_light(omni, light), "omni barn light builds");
+    require(light.count == 6 && light.cast_shadows, "shadowed omni is six frusta");
+    for (int axis = 0; axis < 3; ++axis)
+        close_to(desc_f32(light.descs[0].data(), kBarnDescColor + std::size_t(axis) * 4),
+                 omni.color[axis] * omni.intensity * kBarnIntensityScale, "omni color", 1e-2);
+    Item unit = omni;
+    unit.scale = 1;
+    Transform transform{};
+    require(build_transform(unit, transform), "unit transform");
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 4; ++column)
+            close_to(light.matrix[row][column], transform.matrix[row][column],
+                     "barn matrix is the unscaled light transform");
+    for (int row = 0; row < 3; ++row)
+        close_to(light.matrix[row][0], transform.forward[row], "local +X is the light forward");
+
+    Item hidden = omni;
+    hidden.flags &= ~kRowVisible;
+    BarnLight dark{};
+    require(build_barn_light(hidden, dark), "hidden omni builds");
+    require(dark.count == 6 && !dark.cast_shadows, "hide keeps the layout, drops the shadow");
+    for (std::uint32_t face = 0; face < dark.count; ++face)
+        for (int axis = 0; axis < 3; ++axis)
+            require(desc_f32(dark.descs[face].data(), kBarnDescColor + std::size_t(axis) * 4) ==
+                        0.0f,
+                    "hidden barn light emits nothing");
+    Item unshadowed = omni;
+    unshadowed.flags &= ~kRowShadows;
+    require(build_barn_light(unshadowed, dark) && dark.count == 1 && !dark.cast_shadows,
+            "unshadowed omni is one box");
+
+    Item spot = decoded_item(light_row(71, kWireSpot));
+    require(build_barn_light(spot, light), "spot barn light builds");
+    require(light.count == 5, "50 degree shadowed spot is five frusta");
+    const double pi = 3.14159265358979323846;
+    const double cos_outer = std::cos(50 * pi / 180), cos_inner = std::cos(20 * pi / 180);
+    close_to(desc_f32(light.descs[0].data(), 0xE0), cos_outer / (cos_outer - cos_inner),
+             "spot cone falloff", 1e-3);
+
+    Item barn = decoded_item(light_row(72, kWireBarn));
+    require(build_barn_light(barn, light), "barn light builds");
+    require(light.count == 1 && light.cast_shadows, "barn is one projector");
+    close_to(desc_f32(light.descs[0].data(), 0x04), -1.0 / std::tan(50 * pi / 180),
+             "barn width from outer", 1e-4);
+    close_to(desc_f32(light.descs[0].data(), 0x18), 1.0 / std::tan(20 * pi / 180),
+             "barn height from inner", 1e-4);
+    close_to(desc_f32(light.descs[0].data(), 0xE0), 1.0, "barn has no radial cone");
+    close_to(desc_f32(light.descs[0].data(), 0xE4), 0.0, "barn has no radial cone");
+    close_to(desc_f32(light.descs[0].data(), 0x80), 1.0, "barn near plane faces +X");
+    close_to(desc_f32(light.descs[0].data(), 0x8C), kBarnNear, "barn near plane distance");
+    require(!build_barn_light(decoded_item(light_row(73, kWireDirectional)), light),
+            "directional stays a CreateLightObject light");
+    Item broken = spot;
+    broken.intensity = std::numeric_limits<float>::quiet_NaN();
+    require(!build_barn_light(broken, light), "non-finite rows are rejected");
+
+    // Attribute table: insert, update, full and overflow cases never allocate.
+    unsigned char table[0x70]{};
+    require(set_inline_int_attribute(table, kBarnAttrCastShadows, 0), "insert attribute");
+    std::uint32_t key = 0;
+    std::int32_t value = -1;
+    std::memcpy(&key, table, 4);
+    std::memcpy(&value, table + kAttributeValues, 4);
+    require(key == kBarnAttrCastShadows && value == 0, "key and value written");
+    require(set_inline_int_attribute(table, kBarnAttrFrustumCount, 6), "second attribute");
+    require(set_inline_int_attribute(table, kBarnAttrCastShadows, 1), "update attribute");
+    std::memcpy(&value, table + kAttributeValues, 4);
+    require(value == 1, "update rewrites the same slot");
+    std::memcpy(&key, table + 8, 4);
+    require(key == 0, "update adds no slot");
+    require(!set_inline_int_attribute(table, 0, 1), "zero key rejected");
+    unsigned char full[0x70]{};
+    for (std::uint32_t slot = 0; slot < kAttributeInlineSlots; ++slot) {
+        const std::uint32_t other = 100 + slot;
+        std::memcpy(full + slot * 4, &other, 4);
+    }
+    require(!set_inline_int_attribute(full, kBarnAttrCastShadows, 1), "full table refused");
+    require(set_inline_int_attribute(full, 105, 9), "existing key in a full table updates");
+    unsigned char spilled[0x70]{};
+    const std::uint64_t node = 0x1000;
+    std::memcpy(spilled + kAttributeOverflow, &node, sizeof(node));
+    require(!set_inline_int_attribute(spilled, kBarnAttrCastShadows, 1),
+            "a block with overflow nodes is never extended");
+
+    // Desc copy keeps the destination's engine-owned +0xED bits.
+    unsigned char source[kBarnDescBytes]{}, destination[kBarnDescBytes]{};
+    std::memset(source, 0x11, sizeof(source));
+    source[kBarnDescFlags] = 0x02;
+    destination[kBarnDescFlags] = 0xF1;
+    destination[0xEE] = 0x77;
+    copy_barn_desc(destination, source);
+    require(destination[kBarnDescFlags] == 0xF2, "low flag bits from the source");
+    require(destination[0xEE] == 0x77, "padding is not copied");
+    require(destination[0] == 0x11 && destination[kBarnDescBytes - 1] == 0x11,
+            "desc payload copied");
+
+    // Type flags: no fog, no bounce, not baked; everything else untouched.
+    constexpr std::uint64_t engine =
+        0x2000000000000000ULL | kBarnTypeBounce | kBarnTypeBakedDirect | 0x5;
+    static_assert(barn_type_flags(engine) == (0x2000000000000000ULL | kBarnTypeNoFog | 0x5),
+                  "barn type flags");
+}
+
 int main() {
     try {
         test_wire_layout();
@@ -846,6 +1016,7 @@ int main() {
         test_drag_override();
         test_drag_override_reconcile();
         test_reconciler();
+        test_barn_lights();
         std::cout << "scene sandbox tests passed\n";
         return 0;
     } catch (const std::exception& error) {

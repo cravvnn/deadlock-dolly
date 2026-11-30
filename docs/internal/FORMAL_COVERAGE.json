@@ -8957,7 +8957,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox.hpp",
-      "sha256": "9693c8f39f941a78d5ad55273fb93c5e23c386601ae2d8984fdbdc4df5055f70",
+      "sha256": "dd525a60cce49b03637c6314558088cd9f547b4b2f52669e71890e5638f50f1b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8976,7 +8976,8 @@
         ],
         "persistent_state_signals": []
       },
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130barn": "2026-11-30 barn lights (stage 5): spot, omni and barn rows build CSceneBarnLightObject frusta through scene slot 37 with the light_omni2 desc generator, castshadows/count attributes and barn type flags; legacy CreateLightObject fallback. Pure generator covered by native/tests/scene_sandbox_tests.cpp against emulator golden vectors."
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
@@ -11147,7 +11148,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
-      "sha256": "564038d4639c5b1a4387557496eecf74e4435ed4e4bd0c3592f51a92c9c1eb1e",
+      "sha256": "69ba6f5148d3524857bb88eb7804e2639764c70a51eb87f56edbc98198ff8ec1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11163,15 +11164,17 @@
           "algorithm",
           "cmath",
           "cstring",
+          "limits",
           "string"
         ],
         "persistent_state_signals": []
       },
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130barn": "2026-11-30 barn lights (stage 5): spot, omni and barn rows build CSceneBarnLightObject frusta through scene slot 37 with the light_omni2 desc generator, castshadows/count attributes and barn type flags; legacy CreateLightObject fallback. Pure generator covered by native/tests/scene_sandbox_tests.cpp against emulator golden vectors."
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "db8acfbfac858301603b8c3df8e0c602e2856e4a53809ab11cccef83e574b8c0",
+      "sha256": "cbddef9b2b5822cf4e0cbc52ce05ccf4fc24a27f066bfa130fa02328dbdb2eea",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11203,7 +11206,8 @@
         "persistent_state_signals": []
       },
       "reconciliation_20261129_6889": "2026-11-29: reviewed Deadlock build 6889 compatibility data; see commit log",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261130barn": "2026-11-30 barn lights (stage 5): spot, omni and barn rows build CSceneBarnLightObject frusta through scene slot 37 with the light_omni2 desc generator, castshadows/count attributes and barn type flags; legacy CreateLightObject fallback. Pure generator covered by native/tests/scene_sandbox_tests.cpp against emulator golden vectors."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -19745,6 +19749,11 @@
     },
     {
       "path": "native/tests/sandbox_catalog_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/scene_sandbox_barn_reference.inc",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

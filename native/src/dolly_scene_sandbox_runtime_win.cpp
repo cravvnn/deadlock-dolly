@@ -67,6 +67,22 @@ constexpr std::size_t kResourceSlotBlockingLoad = 40;
 constexpr std::size_t kResourceSlotStatusName = 51;
 constexpr std::size_t kResourceSlotHandle = 79;
 constexpr std::size_t kMeshSlotCreateSceneObject = 19;
+// CSceneBarnLightObject (analysis/scene-sandbox-6883/SHADOW_RE_NOTES.md §5).
+// Slot 37 CreateBarnLightObject(desc, world); slot 127 GetOrCreateAttributes;
+// slot 138 the attribute sync the client calls after a transform write when
+// [attrs+0x3F8] != 0; 0x4E670 the generic bounds refresh (desc vtable slot 14
+// for a barn light).
+constexpr std::uintptr_t kSceneCreateBarnSlot = 0x0D3690;
+constexpr std::uintptr_t kSceneAttributesSlot = 0x0D6EB0;
+constexpr std::uintptr_t kSceneAttributeSyncSlot = 0x0DBB20;
+constexpr std::uintptr_t kSceneObjectBounds = 0x04E670;
+constexpr std::uintptr_t kSceneBarnVtable = 0x61AF18;
+constexpr std::size_t kSlotCreateBarn = 37;
+constexpr std::size_t kSlotAttributes = 127;
+constexpr std::size_t kSlotAttributeSync = 138;
+constexpr unsigned char kSceneObjectBoundsPrologue[] = {
+    0x48, 0x89, 0x7C, 0x24, 0x10, 0x55, 0x48, 0x8D, 0x6C,
+    0x24, 0xA9, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00};
 // Optional client CLightObjectDesc normalizer, one exact reviewed client per
 // row. Any other client keeps the module gate and uses the pure fallback.
 struct ClientNormalizer {
@@ -92,6 +108,11 @@ constexpr std::size_t kObjectLightPositionB = 0x1E0;
 constexpr std::size_t kObjectLightCastShadows = 0x221;
 constexpr std::size_t kLightDescCastShadows = 0x3D;
 constexpr std::size_t kObjectPropMatrix = 0x30;
+constexpr std::size_t kObjectAttributes = 0xC0;
+constexpr std::size_t kObjectBarnDesc = 0x110;
+// The client raises this byte around every desc rewrite (client 0x139D7B4).
+constexpr std::size_t kObjectBarnWriting = 0x270;
+constexpr std::size_t kAttributesPendingSync = 0x3F8;
 constexpr std::size_t kObjectRenderHiddenBit = 0x10;
 constexpr std::uint32_t kNoOwner = 0xFFFFFFFFu;
 constexpr std::int32_t kResourceStatusResident = 3;
@@ -138,6 +159,10 @@ using GetHandleFn = void*(__fastcall*)(void*, const void*, bool);
 using CreateMeshFn = void*(__fastcall*)(void*, void*, const void*, const char*, std::uint64_t,
                                          std::uint64_t, void*);
 using DestroyFn = void(__fastcall*)(void*);
+using CreateBarnFn = void*(__fastcall*)(void*, const void*, void*);
+using AttributesFn = void*(__fastcall*)(void*, void*);
+using AttributeSyncFn = void(__fastcall*)(void*, void*);
+using ObjectBoundsFn = void(__fastcall*)(void*);
 using CreateInterfaceFn = void*(*)(const char*, int*);
 
 struct ResourceManifestLoadDesc {
@@ -172,10 +197,14 @@ struct RigState {
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
 };
+// `object` is the prop, the CreateLightObject light, or the first frustum of a
+// barn light; `barn` holds every frustum of a barn light (up to six).
 struct Owned {
     LiveItem state{};
     void* object = nullptr;
     std::shared_ptr<RigState> rig;
+    std::array<void*, scene_sandbox::kMaxBarnFrusta> barn{};
+    std::uint32_t barn_count = 0;
 };
 
 enum class LoadState : std::uint32_t { Empty = 0, Pending = 1, Ready = 2, Failed = 3 };
@@ -227,6 +256,13 @@ GetHandleFn gGetHandle = nullptr;
 CreateMeshFn gCreateMesh = nullptr;
 DestroyFn gOriginalDestroy = nullptr;
 bool gDestroyHooked = false;
+// Barn lights are optional: without every reviewed entry point, spot, omni and
+// barn rows keep the CreateLightObject path.
+CreateBarnFn gCreateBarn = nullptr;
+AttributesFn gAttributes = nullptr;
+AttributeSyncFn gAttributeSync = nullptr;
+ObjectBoundsFn gObjectBounds = nullptr;
+bool gBarnReady = false;
 
 // Game-thread reconcile state. `Owned` adds the engine handle to the pure
 // LiveItem; the reconciler receives a compact copy of the pure part only.
@@ -391,6 +427,17 @@ bool plausible_code(std::uintptr_t address) noexcept {
     return varied;
 }
 
+bool bytes_match(std::uintptr_t address, const unsigned char* expected,
+                 std::size_t size) noexcept {
+    if (!address || !expected)
+        return false;
+    __try {
+        return std::memcmp(reinterpret_cast<const void*>(address), expected, size) == 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 void* scene_interface(const char* name, HMODULE module) noexcept {
     const auto create = reinterpret_cast<CreateInterfaceFn>(
         GetProcAddress(module, "CreateInterface"));
@@ -403,6 +450,29 @@ void* scene_interface(const char* name, HMODULE module) noexcept {
     }
 }
 
+void delete_object(void* object) noexcept {
+    if (!object || !gDeleteObject)
+        return;
+    __try {
+        gDeleteObject(gScene, object);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// Delete every engine object a row owns (all barn frusta, or the single
+// prop/light object) and forget the handles.
+void delete_engine_objects(Owned& owned) noexcept {
+    if (owned.barn_count) {
+        for (std::uint32_t face = 0; face < owned.barn_count; ++face)
+            delete_object(owned.barn[face]);
+    } else {
+        delete_object(owned.object);
+    }
+    owned.barn = {};
+    owned.barn_count = 0;
+    owned.object = nullptr;
+}
+
 // CSceneWorld vtable slot 1 (0x14CC00) detour: drop every Dolly handle that
 // belongs to the dying world before the engine frees it.
 void __fastcall destroy_hook(void* world) {
@@ -412,8 +482,7 @@ void __fastcall destroy_hook(void* world) {
         if (locked) {
             const auto generation = gWorldGeneration.load(std::memory_order_relaxed);
             for (std::size_t index = 0; index < gLiveCount; ++index) {
-                if (gLive[index].object && gDeleteObject)
-                    gDeleteObject(gScene, gLive[index].object);
+                delete_engine_objects(gLive[index]);
                 gLive[index] = Owned{};
             }
             gLiveCount = 0;
@@ -580,8 +649,8 @@ void add_owned(void* object, const Item& item, LiveState state,
 
 void drop_all(bool objects_invalid) noexcept {
     for (std::size_t index = 0; index < gLiveCount; ++index) {
-        if (!objects_invalid && gLive[index].object && gDeleteObject)
-            gDeleteObject(gScene, gLive[index].object);
+        if (!objects_invalid)
+            delete_engine_objects(gLive[index]);
         gLive[index] = Owned{};
     }
     gLiveCount = 0;
@@ -935,6 +1004,24 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     gStatusName = reinterpret_cast<StatusNameFn>(gResourceVtable[kResourceSlotStatusName]);
     gGetHandle = reinterpret_cast<GetHandleFn>(gResourceVtable[kResourceSlotHandle]);
     gCreateMesh = reinterpret_cast<CreateMeshFn>(gMeshVtable[kMeshSlotCreateSceneObject]);
+    // Barn lights need three more exact scene slots and the reviewed bounds
+    // refresh body; scenesystem alone is enough, no client code is called.
+    gBarnReady = false;
+    gCreateBarn = nullptr;
+    gAttributes = nullptr;
+    gAttributeSync = nullptr;
+    gObjectBounds = nullptr;
+    if (exact_slot(gSceneVtable, kSlotCreateBarn, gSceneBase, kSceneCreateBarnSlot) &&
+        exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, kSceneAttributesSlot) &&
+        exact_slot(gSceneVtable, kSlotAttributeSync, gSceneBase, kSceneAttributeSyncSlot) &&
+        bytes_match(gSceneBase + kSceneObjectBounds, kSceneObjectBoundsPrologue,
+                    sizeof(kSceneObjectBoundsPrologue))) {
+        gCreateBarn = reinterpret_cast<CreateBarnFn>(gSceneVtable[kSlotCreateBarn]);
+        gAttributes = reinterpret_cast<AttributesFn>(gSceneVtable[kSlotAttributes]);
+        gAttributeSync = reinterpret_cast<AttributeSyncFn>(gSceneVtable[kSlotAttributeSync]);
+        gObjectBounds = reinterpret_cast<ObjectBoundsFn>(gSceneBase + kSceneObjectBounds);
+        gBarnReady = true;
+    }
     // The client normalizer is optional: hashing client.dll is only worth it
     // when the image size already matches a reviewed row, and the pure fallback
     // covers any other build without weakening the module gate above.
@@ -1233,6 +1320,141 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     }
 }
 
+// ----- barn lights (CSceneBarnLightObject) ---------------------------------
+
+void* create_barn_object(const unsigned char* desc, void* world) noexcept {
+    __try {
+        void* object = gCreateBarn(gScene, desc, world);
+        if (object && *reinterpret_cast<std::uintptr_t*>(object) != gSceneBase + kSceneBarnVtable) {
+            // Not the reviewed class: never write into an unknown layout.
+            gDeleteObject(gScene, object);
+            return nullptr;
+        }
+        return object;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+
+// Mirror of the client's per-object barn update (client 0x139D7A3..0x139E14E):
+// desc rewrite bracketed by obj+0x270, the unscaled world matrix at obj+0x30,
+// the bounds refresh (also the fix for the post-create hotspot), the owner
+// handle, the castshadows/count attributes and the barn type flags.
+bool configure_barn_object(void* object, const scene_sandbox::BarnLight& light,
+                           std::uint32_t face, std::uint32_t owner, bool fresh) noexcept {
+    __try {
+        auto* bytes = static_cast<unsigned char*>(object);
+        const unsigned char* desc = light.descs[face].data();
+        bool refresh = fresh;
+        if (!fresh && std::memcmp(bytes + kObjectBarnDesc, desc, scene_sandbox::kBarnDescBytes)) {
+            bytes[kObjectBarnWriting] = 1;
+            scene_sandbox::copy_barn_desc(bytes + kObjectBarnDesc, desc);
+            bytes[kObjectBarnWriting] = 0;
+            refresh = true;
+        }
+        if (fresh || std::memcmp(bytes + kObjectPropMatrix, light.matrix, sizeof(light.matrix))) {
+            std::memcpy(bytes + kObjectPropMatrix, light.matrix, sizeof(light.matrix));
+            refresh = true;
+        }
+        if (refresh) {
+            gObjectBounds(object);
+            const auto* attributes = *reinterpret_cast<unsigned char* const*>(bytes + kObjectAttributes);
+            if (attributes &&
+                *reinterpret_cast<const std::int32_t*>(attributes + kAttributesPendingSync))
+                gAttributeSync(gScene, object);
+        }
+        *reinterpret_cast<std::uint32_t*>(bytes + kObjectOwner) = owner;
+        gAttributes(gScene, object);
+        auto* attributes = *reinterpret_cast<unsigned char**>(bytes + kObjectAttributes);
+        if (!attributes)
+            return false;
+        auto* table = attributes + scene_sandbox::kBarnAttributeIntTable;
+        if (!scene_sandbox::set_inline_int_attribute(table, scene_sandbox::kBarnAttrCastShadows,
+                                                     light.cast_shadows ? 1 : 0) ||
+            !scene_sandbox::set_inline_int_attribute(table, scene_sandbox::kBarnAttrFrustumCount,
+                                                     std::int32_t(light.count)))
+            return false;
+        auto* type_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags);
+        const std::uint64_t next = scene_sandbox::barn_type_flags(*type_flags);
+        if (next != *type_flags) {
+            *type_flags = next;
+            gSyncFlags(gScene, object);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Create every frustum of `light` into `owned`. All or nothing: a partial set
+// is deleted again.
+bool spawn_barn_frusta(Owned& owned, const scene_sandbox::BarnLight& light, const Item& item,
+                       void* world) noexcept {
+    const auto owner =
+        scene_sandbox::owner_handle(item, gPlayerHandle.load(std::memory_order_relaxed));
+    owned.barn = {};
+    owned.barn_count = 0;
+    owned.object = nullptr;
+    for (std::uint32_t face = 0; face < light.count; ++face) {
+        void* object = create_barn_object(light.descs[face].data(), world);
+        if (!object) {
+            delete_engine_objects(owned);
+            return false;
+        }
+        owned.barn[face] = object;
+        owned.barn_count = face + 1;
+        if (!configure_barn_object(object, light, face, owner, true)) {
+            delete_engine_objects(owned);
+            return false;
+        }
+    }
+    owned.object = owned.barn[0];
+    gLastOwnerHandle.store(owner, std::memory_order_relaxed);
+    return true;
+}
+
+void create_barn_light(const Item& item, void* world) noexcept {
+    scene_sandbox::BarnLight light{};
+    if (!scene_sandbox::build_barn_light(item, light)) {
+        add_owned(nullptr, item, LiveState::Failed);
+        return;
+    }
+    Owned staged{};
+    if (!spawn_barn_frusta(staged, light, item, world)) {
+        add_owned(nullptr, item, LiveState::Failed);
+        set_error(Error::CreateFailed, "SceneSystem_002 refused a barn light object.");
+        return;
+    }
+    add_owned(staged.object, item, LiveState::Spawned);
+    if (Owned* owned = find_owned(item.uid)) {
+        owned->barn = staged.barn;
+        owned->barn_count = staged.barn_count;
+    } else {
+        delete_engine_objects(staged);  // the live table is full
+    }
+}
+
+// Live edit: rewrite each frustum in place; a changed frustum count (shadow
+// toggle on a wide light) re-creates the set.
+void update_barn_light(Owned& owned, const Item& item, void* world) noexcept {
+    scene_sandbox::BarnLight light{};
+    if (!scene_sandbox::build_barn_light(item, light))
+        return;
+    if (light.count != owned.barn_count) {
+        delete_engine_objects(owned);
+        if (!world_alive(world) || !spawn_barn_frusta(owned, light, item, world)) {
+            owned.state.state = LiveState::Failed;
+            set_error(Error::CreateFailed, "SceneSystem_002 refused a barn light object.");
+        }
+        return;
+    }
+    const auto owner =
+        scene_sandbox::owner_handle(item, gPlayerHandle.load(std::memory_order_relaxed));
+    for (std::uint32_t face = 0; face < owned.barn_count; ++face)
+        configure_barn_object(owned.barn[face], light, face, owner, false);
+    gLastOwnerHandle.store(owner, std::memory_order_relaxed);
+}
+
 // Create one light or prop. A prop whose model is still loading leaves no live
 // entry so the next load revision retries it; a failed model records Failed so
 // the reconciler never spins on a bad path.
@@ -1264,6 +1486,10 @@ void create_item(const Item& item, void* world) noexcept {
             return;
         }
         create_prop(item, model, transform, world);
+        return;
+    }
+    if (gBarnReady && scene_sandbox::uses_barn_light(item.light_type)) {
+        create_barn_light(item, world);
         return;
     }
     alignas(16) unsigned char desc[scene_sandbox::kLightDescBytes]{};
@@ -1303,7 +1529,7 @@ void update_transform(void* object, const Item& item) noexcept {
     }
 }
 
-void update_light(void* object, const Item& item) noexcept {
+void update_light_object(void* object, const Item& item) noexcept {
     alignas(16) unsigned char desc[scene_sandbox::kLightDescBytes]{};
     if (!object || !scene_sandbox::build_light_desc(item, desc))
         return;
@@ -1322,6 +1548,13 @@ void update_light(void* object, const Item& item) noexcept {
     }
 }
 
+void update_light(Owned& owned, const Item& item, void* world) noexcept {
+    if (owned.barn_count)
+        update_barn_light(owned, item, world);
+    else
+        update_light_object(owned.object, item);
+}
+
 void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
     if (!world_alive(world)) {
         // The world died between the tick's validation and this call. Drop the
@@ -1335,12 +1568,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         std::size_t position = 0;
         if (!find_owned(plan.deletes[index], &position))
             continue;
-        if (gLive[position].object && gDeleteObject) {
-            __try {
-                gDeleteObject(gScene, gLive[position].object);
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-            }
-        }
+        delete_engine_objects(gLive[position]);
         remove_owned(position);
     }
     for (std::size_t index = 0; index < plan.create_count; ++index) {
@@ -1367,7 +1595,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         Owned* owned = find_owned(plan.lights[index]);
         const Item* item = desired.find(plan.lights[index]);
         if (owned && item) {
-            update_light(owned->object, *item);
+            update_light(*owned, *item, world);
             owned->state.light_type = item->light_type;
             owned->state.flags = item->flags;
             owned->state.scale = item->scale;
@@ -1389,7 +1617,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             // A light's visibility and shadow flags live in its desc (color,
             // +0x3D): rewrite the whole desc so a hide really silences it.
             if (item->is_light)
-                update_light(owned->object, *item);
+                update_light(*owned, *item, world);
             else
                 sync_flags(owned->object, *item);
             owned->state.flags = item->flags;

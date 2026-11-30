@@ -66,8 +66,9 @@ inline constexpr std::uint32_t kWireLightTypeCount = 5;
 // +/-range box light with no direct illumination (the client only uses it for
 // the WorldRenderer/EnvironmentMaps path at client 0xA96BD0). Real barn lights
 // are CSceneBarnLightObject, created through CBarnLightObjectDesc, not through
-// CreateLightObject. The wire barn light is therefore an engine ortho light: a
-// rectangular parallel beam whose aperture is +0x84/+0x88.
+// CreateLightObject (see build_barn_light below). Only when the barn-light
+// entry points are unavailable does the wire barn fall back to an engine ortho
+// light: a rectangular parallel beam whose aperture is +0x84/+0x88.
 inline constexpr std::uint32_t kEngineOmni = 1;
 inline constexpr std::uint32_t kEngineDirectional = 2;
 inline constexpr std::uint32_t kEngineSpot = 3;
@@ -320,6 +321,86 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept;
 // cos(inner), cos(min(outer, 89.9)), 1/(outer_cos - inner_cos), the final linear
 // color, the basis direction (negated for directional) and the +0xD0 flag bits.
 void normalize_light_desc(unsigned char* desc) noexcept;
+
+// ----- CSceneBarnLightObject (SHADOW_RE_NOTES.md §5) ------------------------
+// Deadlock's lightmapped world shader samples dynamic shadow maps only from
+// barn lights (light_omni2 / light_barn), never from a CreateLightObject light.
+// Spot, omni and barn rows therefore become CSceneBarnLightObjects:
+//   * scene slot 37 CreateBarnLightObject(desc, world) (0xD3690) copies one
+//     0x12C-byte CBarnLightObjectDesc_t to obj+0x110 (copy helper 0x8EE10);
+//   * the desc is light-local (projection looks down local +X); the world
+//     transform is the unscaled matrix3x4 at obj+0x30, followed by the bounds
+//     refresh 0x4E670 (desc vtable slot 14, 0xD1BA0). Slot 37 refreshes before
+//     any matrix exists, which is why a new barn light only lights a tiny
+//     hotspot until its bounds are refreshed once;
+//   * cast shadows and the frustum count are int attributes in the object's
+//     attribute block ([obj+0xC0]+0x110, read by the barn binner 0x1B5490 with
+//     defaults castshadows = 1, count = 1).
+// generate_omni2_descs() is a port of the client's light_omni2 desc generator
+// (client 6889 0x22E1150), checked field by field against the real function.
+inline constexpr std::size_t kBarnDescBytes = 0x12C;
+inline constexpr std::size_t kMaxBarnFrusta = 6;
+inline constexpr std::size_t kBarnDescColor = 0xB4;
+inline constexpr std::size_t kBarnDescCookie = 0xC4;
+inline constexpr std::size_t kBarnDescFlags = 0xED;
+// Attribute block: CUtlStringToken-keyed int table, 12 inline keys at +0x00,
+// values at +0x30, overflow node list at +0x68.
+inline constexpr std::size_t kBarnAttributeIntTable = 0x110;
+inline constexpr std::size_t kAttributeInlineSlots = 12;
+inline constexpr std::size_t kAttributeValues = 0x30;
+inline constexpr std::size_t kAttributeOverflow = 0x68;
+inline constexpr std::uint32_t kBarnAttrCastShadows = 0xDEE74B50u;
+inline constexpr std::uint32_t kBarnAttrFrustumCount = 0xFD982DCBu;
+// Type flags the client rewrites on every barn object (client 0x139DA42):
+// 0x40 = no volumetric fog, bit 7 = bounce light, bit 22 = baked direct light.
+inline constexpr std::uint64_t kBarnTypeNoFog = 0x40;
+inline constexpr std::uint64_t kBarnTypeBounce = 0x80;
+inline constexpr std::uint64_t kBarnTypeBakedDirect = 1ULL << 22;
+// Inverse-square normalisation at 100 units, as light_omni2 (client 0x138FA9C)
+// and the legacy CLightObjectDesc path, so saved scenes keep their brightness.
+inline constexpr float kBarnIntensityScale = 10000.0f;
+inline constexpr float kBarnSkirt = 0.1f;
+inline constexpr float kBarnNear = 1.0f;
+
+// Spot, omni and barn use CSceneBarnLightObject; directional and ortho keep
+// the CreateLightObject path.
+bool uses_barn_light(std::uint32_t wire_type) noexcept;
+
+// light_omni2 generator. `outer`/`inner` are cone half-angles in degrees (180
+// for an omni). With shadows a cone up to 45 degrees is one frustum, up to 135
+// five, else six cube faces; without shadows it is one bounding box. Returns
+// the desc count (0 on invalid input).
+std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, float range,
+                                   float outer, float inner, float skirt,
+                                   unsigned char (*out)[kBarnDescBytes]) noexcept;
+// Rectangular projector: one light_omni2 face-0 frustum whose horizontal and
+// vertical half-angles are independent and whose cone falloff is flat.
+bool generate_barn_projector_desc(const float color[3], float range, float half_width,
+                                  float half_height, float skirt,
+                                  unsigned char* out) noexcept;
+
+struct BarnLight {
+    std::uint32_t count = 0;
+    bool cast_shadows = false;  // the castshadows attribute (visible && cast)
+    float matrix[3][4]{};       // obj+0x30, unscaled
+    std::array<std::array<unsigned char, kBarnDescBytes>, kMaxBarnFrusta> descs{};
+};
+// The full barn-light state for a spot, omni or barn row. The frustum layout
+// follows the row's cast_shadows flag only, so hide/show is an in-place desc
+// update (a hidden light has zero color, which the binner skips outright).
+bool build_barn_light(const Item& item, BarnLight& out) noexcept;
+
+// scenesystem 0x8EE10: copy a desc, keeping the destination's +0xED bits 2..7.
+void copy_barn_desc(unsigned char* destination, const unsigned char* source) noexcept;
+// Write an int attribute into the inline table of an attribute block. Never
+// allocates: fails when the key is absent and all 12 inline slots are used,
+// or when the block already has overflow nodes.
+bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
+                              std::int32_t value) noexcept;
+constexpr std::uint64_t barn_type_flags(std::uint64_t type_flags) noexcept {
+    return (type_flags & ~(kBarnTypeNoFog | kBarnTypeBounce | kBarnTypeBakedDirect)) |
+           kBarnTypeNoFog;
+}
 
 // Whether a row owns a real engine object. Lights always do; a prop needs a
 // resolved stock model, otherwise the desktop overlay's proxy is all there is.
