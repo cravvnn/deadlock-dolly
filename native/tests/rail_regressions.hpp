@@ -1,8 +1,14 @@
 #include "dolly_weather_runtime.hpp"
 #include <cstring>
 #include <vector>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <string>
 // Real rail controls and WARP screenshots; synthetic data, no game access.
 #include "../src/dolly_overlay_assets.hpp"
+#include "../src/dolly_rail_icons.h"
+#include "dolly_sandbox_catalog.hpp"
 #include "../vendor/imgui/backends/imgui_impl_dx11.h"
 // The expected timings come from Kara's supplied rail.cpp (EaseAnim and Frame),
 // checked against the actual window geometry and emitted text, not a test tween.
@@ -178,8 +184,1114 @@ static void rail_motion_regressions() {
     ImGui::SetCurrentContext(previous);
     snapshot = saved;
 }
+static void sandbox_regressions() {
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_actions = observed_actions;
+    auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+    observed_actions.clear();
+    SetEnvironmentVariableA("DOLLY_UI_LAYOUT_FILE", "none");
+    std::error_code error;
+    const auto directory = std::filesystem::temp_directory_path(error) /
+                           ("DollySandboxRail-" + std::to_string(GetTickCount64()));
+    require(!error, "Sandbox rail fixture directory unavailable");
+    std::filesystem::remove_all(directory, error);
+    require(std::filesystem::create_directories(directory, error) && !error,
+            "Sandbox rail fixture directory could not be created");
+    {
+        std::string text = "DLYVMIDX\t1\t10\t20\t4\tC:/game/citadel/pak01_dir.vpk\n";
+        const char* categories[]{"Street", "Props", "Architecture", "Vehicles"};
+        const char* names[]{"Citi Crate 01", "Gold Crate", "Arch Bench", "Car 01"};
+        const char* models[]{"models/props_street/citi_crate_01.vmdl_c",
+                             "models/props_gameplay/gold_crate.vmdl_c",
+                             "models/architecture/arch_gov/chair_bank_01.vmdl_c",
+                             "models/props_vehicles/car_01.vmdl_c"};
+        constexpr char hex[] = "0123456789abcdef";
+        for (unsigned index = 0; index < 4; ++index) {
+            std::string thumb = "thumbs/";
+            for (int digit = 0; digit < 16; ++digit)
+                thumb.push_back(hex[(index + digit) % 16]);
+            thumb += ".png";
+            text += std::to_string(index) + "\t" + categories[index] + "\t" +
+                    (index == 0 ? "1" : "0") + "\t" + names[index] + "\t" + models[index] + "\t" +
+                    thumb + "\n";
+        }
+        std::ofstream file(directory / "vpk_models.idx", std::ios::binary | std::ios::trunc);
+        require(bool(file), "Sandbox rail index could not be opened");
+        file.write(text.data(), std::streamsize(text.size()));
+        require(bool(file), "Sandbox rail index could not be written");
+    }
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    dolly::OverlayPanel panel;
+    panel.style_panel();
+    panel.load_panel_fonts(1.5f);
+    io.Fonts->Build();
+    snapshot = {};
+    snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+    snapshot.manual_active = true;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 2;
+    snapshot.horizontal_fov = 90;
+    snapshot.duration = 3;
+    snapshot.speed = 400;
+    snapshot.pose[2] = 200;
+    snapshot.pose[3] = 30; // look down at the ground plane
+    snapshot.pose[6] = 1;  // published framing factor; guides reject 0
+    auto& stub = dolly::scene_sandbox_stub;
+    std::memset(&stub, 0, sizeof(stub));
+    stub.sequence = 2;
+    stub.flags = 0;
+    stub.count = 6;
+    stub.selected = 0;
+    std::snprintf(stub.cache_dir.data(), stub.cache_dir.size(), "%s",
+                  directory.u8string().c_str());
+    for (unsigned index = 0; index < 6; ++index) {
+        auto& placed = stub.items[index];
+        placed.uid = index + 1;
+        placed.flags = dolly::scene_sandbox::kRowVisible | dolly::scene_sandbox::kRowShadows;
+        if (index == 0) {
+            placed.library_index = dolly::scene_sandbox::kStockPropIndex;
+            placed.position[0] = 300;
+            placed.position[1] = -150;
+            placed.position[2] = -20;
+            placed.angles[1] = 90;
+            placed.scale = 1;
+            std::snprintf(placed.name, sizeof(placed.name), "Citi Crate 01");
+            std::snprintf(placed.model, sizeof(placed.model),
+                          "models/props_street/citi_crate_01.vmdl");
+            std::snprintf(placed.wire_model, sizeof(placed.wire_model),
+                          "models/props_street/citi_crate_01.vmdl_c");
+        } else {
+            placed.flags |= dolly::scene_sandbox::kRowLight;
+            placed.library_index = dolly::scene_sandbox::kFirstLightIndex + index - 1;
+            placed.light_type = index - 1;
+            placed.is_light = true;
+            placed.position[0] = 120.0f * float(index);
+            placed.position[1] = -60.0f * float(index);
+            placed.position[2] = 40.0f * float(index);
+            placed.color[0] = 1;
+            placed.color[1] = .85f;
+            placed.color[2] = .65f;
+            placed.intensity = 3;
+            placed.radius = 640;
+            placed.inner_cone = 22;
+            placed.outer_cone = 42;
+            std::snprintf(placed.name, sizeof(placed.name), "Lamp %u", index);
+        }
+    }
+    auto frame = [&] {
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot);
+        ImGui::Render();
+    };
+    auto settle = [&] {
+        for (int count = 0; count < 60; ++count)
+            frame();
+    };
+    auto find = [&](const char* part) -> ImGuiWindow* {
+        for (auto* window : ctx->Windows)
+            if (window->Active && std::strstr(window->Name, part))
+                return window;
+        return nullptr;
+    };
+    auto action_seen = [&](dolly::EditorAction action) {
+        for (const auto& event : observed_actions)
+            if (event.action == action)
+                return true;
+        return false;
+    };
+    // The stacked Model 4 Scene icon: 20x44, horizontal rule, no protrusion.
+    {
+        ImGui::NewFrame();
+        auto* draw = ImGui::GetBackgroundDrawList();
+        const int before = draw->VtxBuffer.Size;
+        for (const float scale : {.75f, 1.0f, 1.5f})
+            dolly::rail_icons::DrawRail(draw, dolly::rail_icons::Rail::Scene,
+                                        ImVec2(200 * scale, 200 * scale), scale,
+                                        IM_COL32(255, 255, 255, 255));
+        require(draw->VtxBuffer.Size - before > 120, "Scene icon drew no geometry");
+        ImGui::Render();
+    }
+    {
+        ImGui::NewFrame();
+        auto* draw = ImGui::GetBackgroundDrawList();
+        dolly::rail_icons::DrawRail(draw, dolly::rail_icons::Rail::Scene, ImVec2(200, 200),
+                                    1.0f, IM_COL32(255, 255, 255, 255));
+        bool divider = false, dim_rule = false, inside = true;
+        for (int vertex = 0; vertex < draw->VtxBuffer.Size; ++vertex) {
+            const ImDrawVert& entry = draw->VtxBuffer[vertex];
+            const float dx = std::abs(entry.pos.x - 200.0f);
+            const float dy = std::abs(entry.pos.y - 200.0f);
+            if (dx > 10.5f || dy > 22.5f)
+                inside = false;
+            if (dy <= 1.0f && dx <= 8.5f)
+                divider = true;
+            if (dy <= 1.0f && dx <= 8.5f && ((entry.col >> IM_COL32_A_SHIFT) & 0xFF) < 160)
+                dim_rule = true;
+        }
+        require(divider && dim_rule, "Scene icon lost its faded horizontal divider");
+        require(inside, "Scene icon protrudes from its 20x44 frame");
+        ImGui::Render();
+    }
+    settle();
+    require(panel.rail_enabled() && !panel.rail_drawers_open(), "Sandbox rail did not start closed");
+    // The closed pill: flush at x = 0, 104 tall, 65 wide, centred at 45 %.
+    {
+        const ImVec4 pill = panel.rail_drawer_rect(6);
+        const ImVec4 handle = panel.rail_tab_rect(6);
+        require(pill.x == 0 && handle.x == 0, "Left Scene pill is not flush at x = 0");
+        require(std::abs((pill.w - pill.y) - 104) <= 1.5f, "Left Scene pill is not 104 px tall");
+        require(std::abs((pill.z - pill.x) - 65) <= 1.5f, "Left Scene pill is not 65 px wide");
+        require(std::abs(pill.y - (1080 * .45f - 52)) <= 1.5f,
+                "Left Scene pill is not vertically centred at 45 %");
+        require(std::abs((handle.z - handle.x) - (pill.z - pill.x)) <= .01f,
+                "Closed Scene handle is not the whole pill");
+        // Hover peeks the closed pill out to 90 px.
+        io.AddMousePosEvent(32, 486);
+        for (int count = 0; count < 24; ++count)
+            frame();
+        const ImVec4 peek = panel.rail_drawer_rect(6);
+        require(peek.z - peek.x > 87, "Left Scene pill did not peek to 90 px on hover");
+        io.AddMousePosEvent(-100, -100);
+        settle();
+    }
+    // Open the left-edge drawer: 444 wide, clearing the rail and the transport.
+    auto* scene = find("##rail-tab6");
+    require(scene != nullptr, "Scene rail pill missing");
+    // Kit controls live in the drawer's scroll child when the page is tall.
+    auto drawer = [&]() -> ImGuiWindow* {
+        if (auto* child = find("##drawer-scroll"))
+            return child;
+        return scene;
+    };
+    ctx->NavNextActivateId = scene->GetID("##rail-button");
+    frame();
+    settle();
+    require(panel.rail_drawers_open() && panel.sandbox_page() == 0,
+            "Scene drawer did not open on the Weather page");
+    {
+        const ImVec4 open = panel.rail_drawer_rect(6);
+        require(open.x == 0, "Scene drawer is not anchored at x = 0");
+        require(std::abs((open.z - open.x) - 444) <= 1.5f, "Scene drawer is not 444 px wide");
+        require(std::abs(open.y - 84) <= 1.5f, "Scene drawer does not start at y = 84");
+        require(open.y >= 74, "Scene drawer overlaps the top rail");
+        require(open.w <= 884, "Scene drawer overlaps the bottom transport bar");
+        require(open.w - open.y <= 786 + 1.5f, "Scene drawer exceeds its maximum height");
+        const ImVec4 handle = panel.rail_tab_rect(6);
+        require(std::abs((handle.z - handle.x) - 44) <= 1.5f,
+                "Open Scene handle is not the 44 px strip");
+        require(std::abs(handle.x - 400) <= 1.5f,
+                "The handle strip does not start right after the 22 + 378 px body");
+    }
+    // Library: one switch, one action pair, stays after a drop.
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+    frame();
+    stub.flags |= dolly::scene_sandbox::kHeaderActive;
+    settle();
+    bool active_on = false, prewarm = false;
+    for (const auto& event : observed_actions) {
+        active_on |= event.action == dolly::EditorAction::SceneSandboxActive && event.value == 1;
+        prewarm |= event.action == dolly::EditorAction::SceneSandboxPrewarm && event.value == 0;
+    }
+    require(active_on, "Library did not emit SceneSandboxActive 1");
+    require(prewarm, "Library did not prewarm once");
+    require(panel.sandbox_page() == 1, "Library did not select its page");
+    require(find("##sandbox-grid") != nullptr, "The asset browser grid did not draw");
+    // Collapsed by default; the placement controls only exist once opened.
+    require(!panel.sandbox_disclosure(0), "Placement options is not collapsed by default");
+    ctx->NavNextActivateId = drawer()->GetID("Placement options");
+    frame();
+    require(panel.sandbox_disclosure(0), "Placement options did not open");
+    ctx->NavNextActivateId = drawer()->GetID("Snap grid (16 u)##sandbox-snap");
+    frame();
+    require(!panel.sandbox_disclosure(1) && !panel.sandbox_disclosure(2),
+            "Inspector disclosures must stay collapsed");
+    ctx->NavNextActivateId = drawer()->GetID("Placement options");
+    frame();
+    require(!panel.sandbox_disclosure(0), "Placement options did not close");
+    // Drag the first prop tile into the world: one place action, Library stays.
+    const float scale = 1.0f;
+    auto* grid = find("##sandbox-grid");
+    require(grid != nullptr, "The asset browser grid disappeared");
+    io.AddMousePosEvent(grid->Pos.x + 12 * scale, grid->Pos.y + 12 * scale);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    // The chrome fades smoothly to 14 % while the tile owns the pointer.
+    for (int count = 0; count < 12; ++count)
+        frame();
+    require(panel.sandbox_drag_active(), "The tile drag did not start");
+    require(panel.rail_chrome_alpha() < .2f,
+            "UI chrome did not fade during a tile drag");
+    // A frame that skips the scene overlay must be able to release the gesture:
+    // no drag left behind and the chrome fades back. Pressing again then drops
+    // the tile normally.
+    panel.cancel_sandbox_interaction();
+    frame();
+    require(!panel.sandbox_drag_active(),
+            "cancel_sandbox_interaction left the tile drag active");
+    io.AddMouseButtonEvent(0, false);
+    io.AddMousePosEvent(1600, 820);
+    // Leave the tile long enough to miss ImGui's double-click window.
+    for (int count = 0; count < 20; ++count)
+        frame();
+    io.AddMousePosEvent(grid->Pos.x + 12 * scale, grid->Pos.y + 12 * scale);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(1600, 820);
+    frame();
+    observed_actions.clear();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(panel.rail_drawers_open(), "Dropping a tile closed the Scene drawer");
+    require(!panel.sandbox_drag_active(), "The tile drag did not finish");
+    require(panel.sandbox_page() == 1, "Dropping a tile switched away from Library");
+    bool placed = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxPlaceProp && event.value == 0) {
+            placed = true;
+            require(std::isfinite(event.pose[0]) && std::isfinite(event.pose[1]) &&
+                        std::isfinite(event.pose[2]) && std::abs(event.pose[2]) < .001,
+                    "Ground drop did not resolve on the ground plane");
+        }
+    require(placed, "Dropping a tile did not place it");
+    require(panel.sandbox_drop_source() == 1,
+            "Surface placement did not fall back to map ground without live depth");
+    // Wheel during a tile drag: the first notch lifts the drop off the ground
+    // into Distance at the ground hit's own depth, then pushes it one step.
+    // The overlay consumes the wheel so nothing drawn after it can scroll.
+    {
+        const auto depth_of = [&](const dolly::CameraPose& pose) {
+            const double dx = pose[0] - snapshot.pose[0];
+            const double dy = pose[1] - snapshot.pose[1];
+            const double dz = pose[2] - snapshot.pose[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        double ground_depth = -1;
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxPlaceProp && event.value == 0)
+                ground_depth = depth_of(event.pose);
+        require(ground_depth > 48, "The ground drop depth was not measurable");
+        const auto tile_drag_to = [&](float x, float y) {
+            io.AddMousePosEvent(1600, 820);
+            for (int count = 0; count < 20; ++count)
+                frame();
+            io.AddMousePosEvent(grid->Pos.x + 12 * scale, grid->Pos.y + 12 * scale);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMousePosEvent(x, y);
+            frame();
+            require(panel.sandbox_drag_active(), "The wheel tile drag did not start");
+        };
+        tile_drag_to(1600, 820);
+        require(panel.sandbox_drop_source() == 1, "The wheel tile drag did not start on ground");
+        io.AddMouseWheelEvent(0, 1);
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        require(io.MouseWheel == 0.0f, "The tile drag leaked its wheel to the drawers");
+        panel.draw_rail(snapshot);
+        ImGui::Render();
+        require(panel.sandbox_drop_source() == 2, "The wheel did not switch the drop to Distance");
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        double pushed_depth = -1;
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxPlaceProp && event.value == 0)
+                pushed_depth = depth_of(event.pose);
+        const double step = std::clamp(ground_depth * .10, 16.0, 200.0);
+        require(std::abs(pushed_depth - (ground_depth + step)) < .05,
+                "The wheel did not push the drop one notch past the ground depth");
+        // The Distance override belongs to that drag only.
+        tile_drag_to(1600, 820);
+        require(panel.sandbox_drop_source() == 1,
+                "The Distance override leaked into the next tile drag");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+    }
+    settle();
+    require(panel.rail_chrome_alpha() > .9f, "UI chrome did not recover after the drop");
+    // Scene page: outliner, inspector, tools, two-click Clear.
+    observed_actions.clear();
+    char scene_tab[48];
+    std::snprintf(scene_tab, sizeof(scene_tab), "Scene (%u)##scene-page", 6u);
+    ctx->NavNextActivateId = drawer()->GetID(scene_tab);
+    frame();
+    settle();
+    require(panel.sandbox_page() == 2, "Scene did not select its page");
+    auto* objects = find("##sandbox-objects");
+    require(objects != nullptr, "The outliner did not draw");
+    // Eye toggle (160) without losing the selection.
+    io.AddMousePosEvent(objects->Pos.x + 18 * scale, objects->Pos.y + 15 * scale);
+    frame();
+    observed_actions.clear();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    bool visibility = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxSetFlags && event.value == 0) {
+            visibility = true;
+            require((unsigned(event.pose[0]) & dolly::scene_sandbox::kRowVisible) == 0,
+                    "The eye toggle did not hide the row");
+            require((unsigned(event.pose[0]) & dolly::scene_sandbox::kRowShadows) != 0,
+                    "The eye toggle lost the row's shadow flag");
+        }
+    require(visibility, "The outliner eye did not emit action 160");
+    // Two-click Clear.
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("Clear##sandbox-clear");
+    frame();
+    require(!action_seen(dolly::EditorAction::SceneSandboxClearAll),
+            "Clear emitted on the first press");
+    frame();
+    ctx->NavNextActivateId = drawer()->GetID("Confirm clear##sandbox-clear");
+    frame();
+    require(action_seen(dolly::EditorAction::SceneSandboxClearAll),
+            "Confirm clear did not emit action 165");
+    // Prop inspector: Duplicate, Focus, Aim from camera.
+    stub.selected = 0;
+    settle();
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("Duplicate##sandbox-duplicate");
+    frame();
+    require(action_seen(dolly::EditorAction::SceneSandboxDuplicate),
+            "Duplicate did not emit action 164");
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("Focus##sandbox-focus");
+    frame();
+    require(action_seen(dolly::EditorAction::SceneSandboxFocusCamera),
+            "Focus did not emit action 167");
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("Aim from camera##sandbox-aim");
+    frame();
+    bool aimed = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxAimFromCamera) {
+            aimed = true;
+            require(event.value == 0, "Aim from camera lost the selected index");
+            for (int axis = 0; axis < 7; ++axis)
+                require(std::abs(event.pose[axis] - snapshot.pose[axis]) < 1e-12,
+                        "Aim from camera lost the live camera pose");
+        }
+    require(aimed, "Aim from camera did not emit action 168");
+    // The prop tile favorite star: a click toggles 166 and never starts a drag.
+    ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+    frame();
+    settle();
+    const ImVec4 star = panel.sandbox_favorite_rect();
+    require(star.z > star.x && star.w > star.y, "The prop tile favorite star did not draw");
+    io.AddMousePosEvent((star.x + star.z) * .5f, (star.y + star.w) * .5f);
+    frame();
+    observed_actions.clear();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    bool favorite = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxToggleFavorite) {
+            favorite = true;
+            require(event.value == 0, "Favorite star sent the wrong catalog id");
+        }
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(favorite, "The favorite star did not emit action 166");
+    require(!panel.sandbox_drag_active(), "Clicking the favorite star started a tile drag");
+    require(panel.rail_drawers_open(), "Clicking the favorite star closed the Scene drawer");
+    // Light inspector: HSV popup and temperature presets.
+    ctx->NavNextActivateId = drawer()->GetID(scene_tab);
+    frame();
+    stub.selected = 1; // Spot light
+    settle();
+    require(!panel.sandbox_disclosure(1) && !panel.sandbox_disclosure(2),
+            "Inspector disclosures are not collapsed by default");
+    ctx->NavNextActivateId = drawer()->GetID("Beam & shadows");
+    frame();
+    require(panel.sandbox_disclosure(1), "Beam & shadows did not open");
+    ctx->NavNextActivateId = drawer()->GetID("Transform & layers");
+    frame();
+    require(panel.sandbox_disclosure(2), "Transform & layers did not open");
+    // Both disclosures close again so the capture sees the calm default.
+    ctx->NavNextActivateId = drawer()->GetID("Beam & shadows");
+    frame();
+    ctx->NavNextActivateId = drawer()->GetID("Transform & layers");
+    frame();
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("##sandbox-color-swatch");
+    frame();
+    frame();
+    require(panel.sandbox_color_popup(), "The HSV colour popup did not open");
+    ImGuiWindow* popup = nullptr;
+    for (auto* window : ctx->Windows)
+        if (window->Active && (window->Flags & ImGuiWindowFlags_Popup) &&
+            std::strstr(window->Name, "##Popup_"))
+            popup = window;
+    require(popup != nullptr, "The HSV colour popup window is missing");
+    ctx->NavNextActivateId = popup->GetID("3200K##sandbox-temperature0");
+    frame();
+    bool colour = false;
+    char colour_detail[160] = "no SetColor";
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxSetColor && event.value == 1) {
+            const bool match = std::abs(event.pose[0] - 1.0) < .01 &&
+                               std::abs(event.pose[1] - 0.85098) < .01 &&
+                               std::abs(event.pose[2] - 0.65098) < .01;
+            colour |= match;
+            if (!match)
+                std::snprintf(colour_detail, sizeof(colour_detail), "got %.4f %.4f %.4f",
+                              event.pose[0], event.pose[1], event.pose[2]);
+        }
+    require(colour, colour_detail);
+    // Every temperature preset owns its id and emits its own colour: with a
+    // shared id, presses 1-3 would all land on 3200K.
+    {
+        struct PresetCase {
+            const char* id;
+            double r, g, b;
+        };
+        const PresetCase presets[] = {
+            {"3200K##sandbox-temperature0", 1.0, 217.0 / 255.0, 166.0 / 255.0},
+            {"5600K##sandbox-temperature1", 244.0 / 255.0, 247.0 / 255.0, 1.0},
+            {"8000K##sandbox-temperature2", 158.0 / 255.0, 200.0 / 255.0, 1.0},
+            {"2200K##sandbox-temperature3", 1.0, 159.0 / 255.0, 74.0 / 255.0}};
+        double emitted[4][3]{};
+        for (int index = 0; index < 4; ++index) {
+            observed_actions.clear();
+            ctx->NavNextActivateId = popup->GetID(presets[index].id);
+            frame();
+            bool matched = false;
+            for (const auto& event : observed_actions)
+                if (event.action == dolly::EditorAction::SceneSandboxSetColor &&
+                    event.value == 1) {
+                    matched |= std::abs(event.pose[0] - presets[index].r) < .01 &&
+                               std::abs(event.pose[1] - presets[index].g) < .01 &&
+                               std::abs(event.pose[2] - presets[index].b) < .01;
+                    for (int channel = 0; channel < 3; ++channel)
+                        emitted[index][channel] = event.pose[channel];
+                }
+            char message[128];
+            std::snprintf(message, sizeof(message), "Preset %s did not emit its colour",
+                          presets[index].id);
+            require(matched, message);
+            require(panel.sandbox_color_popup(), "A temperature preset closed the colour popup");
+        }
+        for (int a = 0; a < 4; ++a)
+            for (int b = a + 1; b < 4; ++b) {
+                const double distance = std::abs(emitted[a][0] - emitted[b][0]) +
+                                        std::abs(emitted[a][1] - emitted[b][1]) +
+                                        std::abs(emitted[a][2] - emitted[b][2]);
+                char message[96];
+                std::snprintf(message, sizeof(message),
+                              "Temperature presets %d and %d emitted the same colour", a, b);
+                require(distance > .01, message);
+            }
+    }
+    // A click outside closes the popup without closing the drawer.
+    io.AddMousePosEvent(20, 20);
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    settle();
+    require(!panel.sandbox_color_popup(), "The colour popup did not close");
+    // Viewport gizmo: the drag streams a live override and commits once.
+    dolly::VisualizationView view{};
+    view.pose = snapshot.pose;
+    view.horizontal_fov = 90;
+    view.width = 1920;
+    view.height = 1080;
+    view.near_plane = 1;
+    dolly::VisualizationPoint marker{};
+    require(dolly::project_visualization_point(view, std::array<double, 3>{300, -150, -20}, marker),
+            "The selected object did not project");
+    require(marker.x > 1000, "The selected object is not in the free scene area");
+    stub.selected = 0;
+    frame();
+    settle();
+    io.AddMousePosEvent(marker.x, marker.y);
+    frame();
+    observed_actions.clear();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(marker.x + 40, marker.y + 20);
+    frame();
+    require(dolly::scene_sandbox_runtime::drag_override_uid == 1,
+            "The live gizmo drag did not reach the runtime");
+    require(dolly::scene_sandbox_runtime::drag_override_sets >= 1,
+            "The live gizmo drag streamed no override");
+    require(panel.rail_chrome_alpha() < .9f, "UI chrome did not fade during a gizmo drag");
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(!panel.sandbox_interaction_active(), "The gizmo drag did not finish");
+    require(panel.rail_drawers_open(), "A viewport gizmo drag closed the Scene drawer");
+    bool transformed = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxTransform && event.value == 0) {
+            transformed = true;
+            require(std::isfinite(event.pose[0]) && std::isfinite(event.pose[1]) &&
+                        std::isfinite(event.pose[2]),
+                    "The gizmo committed a non-finite transform");
+        }
+    require(transformed, "The viewport gizmo did not commit a transform");
+    // The commit holds its override until the publication lands. The marker is
+    // already drawn at the override pose, so clicking it must start a gesture on
+    // the same object; a stale (published) marker would be 40 px away and miss.
+    require(panel.sandbox_override_active(), "The gizmo commit did not hold its override");
+    dolly::VisualizationPoint held_marker{};
+    require(dolly::project_visualization_point(
+                view,
+                std::array<double, 3>{
+                    double(dolly::scene_sandbox_runtime::drag_override_position[0]),
+                    double(dolly::scene_sandbox_runtime::drag_override_position[1]),
+                    double(dolly::scene_sandbox_runtime::drag_override_position[2])},
+                held_marker),
+            "The held gizmo pose did not project");
+    const float held_dx = held_marker.x - marker.x, held_dy = held_marker.y - marker.y;
+    require(std::sqrt(held_dx * held_dx + held_dy * held_dy) > 30.f,
+            "The gizmo override pose barely moved from the published one");
+    io.AddMousePosEvent(held_marker.x, held_marker.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    require(panel.sandbox_interaction_active(),
+            "The held override marker was not pickable during the handoff");
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    // A newer publication supersedes the held pose immediately.
+    stub.sequence += 2;
+    frame();
+    require(!panel.sandbox_override_active() && !panel.sandbox_interaction_active(),
+            "A newer publication did not end the override hold");
+    require(dolly::scene_sandbox_runtime::drag_override_uid == 0,
+            "A newer publication left the engine override behind");
+    // The override is held briefly, then cleared once the pose is published.
+    settle();
+    require(dolly::scene_sandbox_runtime::drag_override_uid == 0,
+            "The gizmo override was not cleared");
+    require(dolly::scene_sandbox_runtime::drag_override_clears > 0,
+            "The gizmo override never called clear_drag_override");
+    for (int count = 0; count < 30; ++count)
+        frame();
+    require(panel.rail_chrome_alpha() > .9f, "UI chrome did not recover after the gizmo");
+    // Escape cancels a drag with no transform.
+    io.AddMousePosEvent(marker.x, marker.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(marker.x + 30, marker.y);
+    frame();
+    observed_actions.clear();
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(!panel.sandbox_interaction_active(), "Escape left the gizmo drag active");
+    require(!action_seen(dolly::EditorAction::SceneSandboxTransform),
+            "Escape still committed a transform");
+    // Wheel push / pull while holding the object: up pushes it away along the
+    // camera ray, down pulls it back, and the cursor keeps tracking at the new
+    // depth with no jump. The wheel never reaches the widgets drawn after.
+    {
+        const auto override_depth = [&] {
+            const double dx = double(dolly::scene_sandbox_runtime::drag_override_position[0]) -
+                              snapshot.pose[0];
+            const double dy = double(dolly::scene_sandbox_runtime::drag_override_position[1]) -
+                              snapshot.pose[1];
+            const double dz = double(dolly::scene_sandbox_runtime::drag_override_position[2]) -
+                              snapshot.pose[2];
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        const auto wheel_frame = [&](float notches) {
+            io.AddMouseWheelEvent(0, notches);
+            ImGui::NewFrame();
+            panel.draw_sandbox_scene(snapshot);
+            require(io.MouseWheel == 0.0f, "The held gizmo leaked its wheel to the drawers");
+            panel.draw_rail(snapshot);
+            ImGui::Render();
+        };
+        io.AddMousePosEvent(marker.x, marker.y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMousePosEvent(marker.x + 1, marker.y);
+        frame();
+        require(panel.sandbox_interaction_active(), "The push / pull gesture did not start");
+        const double held_depth = override_depth();
+        wheel_frame(1);
+        const double pushed = override_depth();
+        // Snap grid is on: the 10 % step rounds to the 16 u grid.
+        const double step = std::max(16.0, std::round(std::clamp(held_depth * .10, 16.0, 200.0) /
+                                                      16.0) * 16.0);
+        require(pushed > held_depth + step - 24.0, "Wheel up did not push the object away");
+        dolly::VisualizationPoint pushed_marker{};
+        require(dolly::project_visualization_point(
+                    view,
+                    std::array<double, 3>{
+                        double(dolly::scene_sandbox_runtime::drag_override_position[0]),
+                        double(dolly::scene_sandbox_runtime::drag_override_position[1]),
+                        double(dolly::scene_sandbox_runtime::drag_override_position[2])},
+                    pushed_marker),
+                "The pushed object did not project");
+        require(std::abs(pushed_marker.x - (marker.x + 1)) < 24.f &&
+                    std::abs(pushed_marker.y - marker.y) < 24.f,
+                "Pushing moved the object off the cursor");
+        // Moving the cursor afterwards tracks from the new depth: no snap back.
+        io.AddMousePosEvent(marker.x + 2, marker.y);
+        frame();
+        require(std::abs(override_depth() - pushed) < 24.0,
+                "Moving after a push snapped the object back to its old depth");
+        wheel_frame(-3);
+        require(override_depth() < pushed - 16.0, "Wheel down did not pull the object closer");
+        require(override_depth() >= 32.0 - 1e-3, "Pull crossed the 32 u near limit");
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool pushed_commit = false;
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxTransform && event.value == 0)
+                pushed_commit = std::isfinite(event.pose[0]) && std::isfinite(event.pose[1]) &&
+                                std::isfinite(event.pose[2]);
+        require(pushed_commit, "The push / pull gesture did not commit once on release");
+        stub.sequence += 2;
+        settle();
+        for (int count = 0; count < 30; ++count)
+            frame();
+    }
+    // A frame that skips the scene overlay (playback, pickers, renderer
+    // pressure) releases the gesture from outside the panel.
+    io.AddMousePosEvent(marker.x, marker.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(marker.x + 30, marker.y + 6);
+    frame();
+    require(panel.sandbox_interaction_active() && panel.sandbox_override_active(),
+            "The cancel check did not start a gesture");
+    panel.cancel_sandbox_interaction();
+    frame();
+    require(!panel.sandbox_interaction_active() && !panel.sandbox_override_active(),
+            "cancel_sandbox_interaction left the gizmo gesture active");
+    require(dolly::scene_sandbox_runtime::drag_override_uid == 0,
+            "cancel_sandbox_interaction left the engine override behind");
+    io.AddMouseButtonEvent(0, false);
+    for (int count = 0; count < 30; ++count)
+        frame();
+    require(panel.rail_chrome_alpha() > .9f,
+            "Cancelling the gizmo did not let the chrome fade recover");
+    // World click-to-select while the Scene drawer is CLOSED: the named object
+    // is unselected, so the pick selects rather than grabbing its gizmo. This
+    // also covers the Weather page (page 0), where the viewport is the only
+    // selection surface.
+    ctx->NavNextActivateId = drawer()->GetID("Weather##scene-page");
+    frame();
+    stub.flags &= ~dolly::scene_sandbox::kHeaderActive;
+    settle();
+    require(panel.sandbox_page() == 0, "Weather did not select its page");
+    panel.close_rail_drawers();
+    settle();
+    require(!panel.rail_drawers_open(), "The rail did not close");
+    // A shut drawer still tracks the engine's selection.
+    stub.selected = 4;
+    frame();
+    require(panel.sandbox_selection() == 4,
+            "A closed Scene drawer stopped tracking the published selection");
+    stub.selected = 2;
+    frame();
+    settle();
+    dolly::VisualizationPoint lamp_marker{};
+    require(dolly::project_visualization_point(
+                view, std::array<double, 3>{360, -180, 120}, lamp_marker),
+            "The unselected object did not project");
+    io.AddMousePosEvent(lamp_marker.x, lamp_marker.y);
+    frame();
+    observed_actions.clear();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    bool world_select = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::SceneSandboxSelect && event.value == 3)
+            world_select = true;
+    require(world_select, "A closed Scene drawer blocked world click-to-select");
+    require(panel.sandbox_selection() == 3,
+            "The world pick did not update the closed drawer's selection");
+    require(!panel.rail_drawers_open(), "A world pick opened a drawer");
+    // Viewport hotkeys: Ctrl+D duplicate, Delete, F focus.
+    observed_actions.clear();
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_D, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_D, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frame();
+    require(action_seen(dolly::EditorAction::SceneSandboxDuplicate),
+            "Ctrl+D did not duplicate with a closed Scene drawer");
+    observed_actions.clear();
+    io.AddKeyEvent(ImGuiKey_F, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_F, false);
+    frame();
+    require(action_seen(dolly::EditorAction::SceneSandboxFocusCamera),
+            "F did not focus the camera on the selected object");
+    // Delete publishes a new list: the held gizmo pose must go with it.
+    io.AddMousePosEvent(lamp_marker.x, lamp_marker.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(lamp_marker.x + 24, lamp_marker.y + 12);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(panel.sandbox_override_active(), "The Delete check has no held override");
+    observed_actions.clear();
+    io.AddKeyEvent(ImGuiKey_Delete, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Delete, false);
+    frame();
+    require(action_seen(dolly::EditorAction::SceneSandboxDelete),
+            "Delete did not remove the selected object");
+    require(!panel.sandbox_override_active() &&
+                dolly::scene_sandbox_runtime::drag_override_uid == 0,
+            "Delete left the held gizmo pose behind");
+    // Undo restores a whole shot, so it releases the held pose as well.
+    stub.selected = 0;
+    stub.sequence += 2; // the deletion's publication lands first
+    settle();
+    io.AddMousePosEvent(marker.x, marker.y);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(marker.x + 24, marker.y + 10);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(panel.sandbox_override_active(), "The Undo check has no held override");
+    snapshot.camera_count = 0;
+    observed_actions.clear();
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_Z, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Z, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frame();
+    bool undo = false;
+    for (const auto& event : observed_actions)
+        if (event.action == dolly::EditorAction::UndoShot) {
+            undo = true;
+            require(event.pose[0] == double(camera_revision_stub),
+                    "Undo lost the reviewed camera revision");
+        }
+    require(undo, "Ctrl+Z did not fire with zero cameras");
+    require(!panel.sandbox_override_active() &&
+                dolly::scene_sandbox_runtime::drag_override_uid == 0,
+            "Undo left the held gizmo pose behind");
+    snapshot.camera_count = 2;
+    settle();
+    // The Scene drawer keeps its page open through the Weather switch.
+    ctx->NavNextActivateId = scene->GetID("##rail-button");
+    frame();
+    settle();
+    require(panel.rail_drawers_open(), "Scene drawer did not reopen");
+    ctx->NavNextActivateId = drawer()->GetID("Weather##scene-page");
+    frame();
+    stub.flags &= ~dolly::scene_sandbox::kHeaderActive;
+    settle();
+    require(panel.sandbox_page() == 0 && panel.rail_drawers_open(),
+            "Weather did not return to the same Scene drawer");
+    require(panel.rail_drawer_rect(6).x == 0, "The left drawer lost its anchor");
+    // The folded Lens section keeps the whole Weather page inside 786 px at
+    // 1080p, so Stop / restore is always visible without a scroller.
+    char weather_fit[160];
+    std::snprintf(weather_fit, sizeof(weather_fit),
+                  "The Weather page does not fit the drawer without scrolling: body %.0f px",
+                  panel.rail_body_height(6));
+    require(find("##drawer-scroll") == nullptr, weather_fit);
+    std::snprintf(weather_fit, sizeof(weather_fit),
+                  "The Weather page body %.0f px exceeds the drawer maximum with the tracks note",
+                  panel.rail_body_height(6));
+    // Reserve the transient hero-tracks note (~38 px) too, so Stop / restore
+    // stays visible in every published state, not just the calm one.
+    require(panel.rail_body_height(6) + 38 + 2 * 28 <= 786.f, weather_fit);
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    observed_actions = saved_actions;
+    dolly::scene_sandbox_stub = *saved_stub;
+    std::filesystem::remove_all(directory, error);
+    std::printf("Scene sandbox rail: left-edge pill/slide-out, 3 pages, calm inspector, "
+                "HSV colour, drag fade, live override and closed-drawer picking passed.\n");
+}
+// Fresh WARP captures of the left-edge Scene slide-out for visual review:
+// the closed pill, Library, Scene with its 3D gizmo, the HSV popover, Weather
+// and a mid-drag fade with the drop reticle at full opacity.
+static void rail_left_captures(const char* output) {
+    if (!output)
+        return;
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+    std::error_code error;
+    const auto directory = std::filesystem::path(output);
+    std::filesystem::create_directories(directory, error);
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.style_panel();
+    panel.load_panel_fonts(1.5f);
+    io.Fonts->Build();
+    snapshot = {};
+    snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+    snapshot.manual_active = true;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 4;
+    snapshot.horizontal_fov = 90;
+    snapshot.duration = 8;
+    snapshot.speed = 400;
+    snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+    std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Ready.");
+    auto& sb = dolly::scene_sandbox_stub;
+    std::memset(&sb, 0, sizeof(sb));
+    sb.sequence = 8;
+    sb.flags = dolly::scene_sandbox::kHeaderActive | dolly::scene_sandbox::kHeaderThumbs;
+    sb.count = 4;
+    sb.selected = 1;
+    if (const char* local = std::getenv("LOCALAPPDATA")) {
+        std::snprintf(sb.cache_dir.data(), sb.cache_dir.size(),
+                      "%s\\DeadlockDolly\\cache\\scene_sandbox", local);
+    }
+    for (unsigned idx = 0; idx < 4; ++idx) {
+        auto& it = sb.items[idx];
+        it.uid = idx + 1;
+        it.flags = dolly::scene_sandbox::kRowVisible | dolly::scene_sandbox::kRowShadows;
+        if (idx == 0) {
+            it.library_index = dolly::scene_sandbox::kStockPropIndex;
+            it.position[0] = 170.0f;
+            it.position[1] = -210.0f;
+            it.position[2] = 35.0f;
+            it.scale = 1.25f;
+            it.angles[1] = 45.0f;
+            std::snprintf(it.name, sizeof(it.name), "Citi Crate 01");
+            std::snprintf(it.model, sizeof(it.model),
+                          "models/props_street/citi_crate_01.vmdl");
+            std::snprintf(it.wire_model, sizeof(it.wire_model),
+                          "models/props_street/citi_crate_01.vmdl_c");
+        } else {
+            it.flags |= dolly::scene_sandbox::kRowLight;
+            it.library_index = dolly::scene_sandbox::kFirstLightIndex + idx;
+            it.light_type = idx == 1 ? 1u : (idx == 2 ? 0u : 4u);
+            it.is_light = true;
+            it.scale = 1.0f;
+            if (idx == 1) {
+                it.position[0] = 220.0f;
+                it.position[1] = -150.0f;
+                it.position[2] = 140.0f;
+                it.angles[0] = 28.0f;
+                it.angles[1] = 200.0f;
+            } else if (idx == 2) {
+                it.position[0] = 300.0f;
+                it.position[1] = -280.0f;
+                it.position[2] = 70.0f;
+            } else {
+                it.position[0] = 260.0f;
+                it.position[1] = -90.0f;
+                it.position[2] = 180.0f;
+                it.angles[0] = 35.0f;
+                it.angles[1] = 225.0f;
+            }
+            it.color[0] = 1.0f;
+            it.color[1] = 0.85f;
+            it.color[2] = 0.65f;
+            it.intensity = 6.5f;
+            it.radius = 220.0f;
+            it.inner_cone = 22.0f;
+            it.outer_cone = 42.0f;
+            std::snprintf(it.name, sizeof(it.name),
+                          idx == 1 ? "Key Spot" : (idx == 2 ? "Warm Fill" : "Rim Barn"));
+        }
+    }
+    ImTextureID background = 0;
+    bool backend = false;
+    auto frame = [&] {
+        if (backend)
+            ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+    };
+    auto settle = [&](int count) {
+        for (int index = 0; index < count; ++index)
+            frame();
+    };
+    auto find = [&](const char* part) -> ImGuiWindow* {
+        for (auto* window : ctx->Windows)
+            if (window->Active && std::strstr(window->Name, part))
+                return window;
+        return nullptr;
+    };
+    auto drawer = [&]() -> ImGuiWindow* {
+        if (auto* child = find("##drawer-scroll"))
+            return child;
+        return find("##rail-tab6");
+    };
+    settle(20);
+
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    D3D_FEATURE_LEVEL level{};
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                        D3D11_SDK_VERSION, &device, &level, &context)),
+            "Left rail capture WARP device failed");
+    require(ImGui_ImplDX11_Init(device, context), "Left rail capture renderer failed");
+    ImGui_ImplDX11_NewFrame();
+    background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+    require(background != 0, "Left rail capture background missing");
+    dolly::sandbox_catalog::textures::attach(device);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = 1920;
+    desc.Height = 1080;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* view = nullptr;
+    require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)),
+            "Left rail capture target failed");
+    require(SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+            "Left rail capture view failed");
+    backend = true;
+
+    auto capture = [&](const char* name) {
+        // Warm one frame so ##sandbox-scene is past ImGui's appearing frame,
+        // then draw and read the real WARP target back.
+        frame();
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+        const float clear[] = {.08f, .09f, .1f, 1};
+        context->ClearRenderTargetView(view, clear);
+        context->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        D3D11_TEXTURE2D_DESC staging = desc;
+        staging.BindFlags = 0;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)),
+                "Left rail capture readback failed");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)),
+                "Left rail capture map failed");
+        std::ofstream file(directory / (std::string(name) + ".ppm"), std::ios::binary);
+        file << "P6\n" << 1920u << " " << 1080u << "\n255\n";
+        for (unsigned y = 0; y < 1080; ++y)
+            for (unsigned x = 0; x < 1920; ++x)
+                file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4,
+                           3);
+        context->Unmap(readback, 0);
+        readback->Release();
+        std::printf("Left rail capture: %s\n", (directory / (std::string(name) + ".ppm")).u8string().c_str());
+    };
+    auto open_scene = [&] {
+        panel.close_rail_drawers();
+        settle(40);
+        auto* pill = find("##rail-tab6");
+        require(pill != nullptr, "Left rail capture pill missing");
+        ctx->NavNextActivateId = pill->GetID("##rail-button");
+        frame();
+        settle(40);
+    };
+
+    // 1. Closed stacked pill, flush on the left edge.
+    capture("left_closed");
+    // 2. Library: real 3D thumbnails, one-row search and category.
+    open_scene();
+    ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+    frame();
+    settle(40);
+    capture("left_library");
+    // 3. Scene: selected light with its 3D gizmo and light helper.
+    sb.selected = 1;
+    sb.sequence = 12;
+    ctx->NavNextActivateId = drawer()->GetID("Scene (4)##scene-page");
+    frame();
+    settle(40);
+    capture("left_scene");
+    // 4. The compact HSV colour popover over the Colour row.
+    ctx->NavNextActivateId = drawer()->GetID("##sandbox-color-swatch");
+    frame();
+    settle(6);
+    capture("left_scene_hsv");
+    // Close the popover, then show Weather inside the 444 px drawer.
+    io.AddMousePosEvent(20, 20);
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    settle(6);
+    sb.flags &= ~dolly::scene_sandbox::kHeaderActive;
+    ctx->NavNextActivateId = drawer()->GetID("Weather##scene-page");
+    frame();
+    settle(20);
+    capture("left_weather");
+    // 6. Mid-drag: the chrome is faded to 14 %, the drop reticle stays at 100 %.
+    sb.flags |= dolly::scene_sandbox::kHeaderActive;
+    ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+    frame();
+    settle(30);
+    auto* grid = find("##sandbox-grid");
+    require(grid != nullptr, "Left rail capture grid missing");
+    io.AddMousePosEvent(grid->Pos.x + 14, grid->Pos.y + 14);
+    frame();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMousePosEvent(1500, 760);
+    for (int index = 0; index < 16; ++index)
+        frame();
+    capture("left_drag_fade");
+    io.AddMouseButtonEvent(0, false);
+    frame();
+
+    dolly::sandbox_catalog::textures::release_device_resources();
+    std::memset(&dolly::scene_sandbox_stub, 0, sizeof(dolly::scene_sandbox_stub));
+    reinterpret_cast<ID3D11ShaderResourceView*>(background)->Release();
+    view->Release();
+    target->Release();
+    ImGui_ImplDX11_Shutdown();
+    context->ClearState();
+    context->Release();
+    device->Release();
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    dolly::scene_sandbox_stub = *saved_stub;
+    std::printf("Left rail captures: closed pill, Library, Scene + gizmo, HSV popover, "
+                "Weather and the mid-drag fade written to %s\n", output);
+}
+
 static void rail_regressions(const char* output, bool motion = false) {
     rail_motion_regressions();
+    sandbox_regressions();
     SyntheticViewer viewer;
     SetEnvironmentVariableA("DOLLY_OVERLAY_UI", nullptr);
     auto* previous = ImGui::GetCurrentContext();
@@ -266,8 +1378,16 @@ static void rail_regressions(const char* output, bool motion = false) {
                     "Drawing or opening a rail drawer emitted an editor action");
             const float expected =
                 (tab == 0 || tab == 1 || tab == 5 ? 444.f : 897.f) * size.y / 1080;
-            require(std::abs(find(cards[tab])->Size.x - expected) < 1,
-                    "Rail drawer no longer uses Kara's one/two-column width");
+            if (tab == 6) {
+                // Scene is the left-edge slide-out: 444 px flush at x = 0.
+                require(std::abs(find(cards[tab])->Size.x - 444.f * size.y / 1080) < 1,
+                        "Left Scene slide-out is not 444 px wide");
+                require(panel.rail_drawer_rect(6).x == 0,
+                        "Left Scene slide-out is not flush at x = 0");
+            } else {
+                require(std::abs(find(cards[tab])->Size.x - expected) < 1,
+                        "Rail drawer no longer uses Kara's one/two-column width");
+            }
         }
         {
             activate_tab(3);
@@ -860,7 +1980,8 @@ static void rail_regressions(const char* output, bool motion = false) {
                 io.DeltaTime = 1.f / 60;
                 settle();
             }
-            for (unsigned shot = 0; shot < (motion ? 180u : 14u); ++shot) {
+            dolly::sandbox_catalog::textures::attach(device);
+            for (unsigned shot = 0; shot < (motion ? 180u : 16u); ++shot) {
                 const unsigned tab = motion ? 0 : shot;
                 if (motion) {
                     const float scale = size.y / 1080;
@@ -884,15 +2005,102 @@ static void rail_regressions(const char* output, bool motion = false) {
                     }
                 } else if (tab < 6)
                     activate_tab(tab);
-                else if (tab == 13) { // the Scene drawer, drawn between Look and Export
+                else if (tab == 13) { // the left-edge Scene drawer (Weather page)
                     // Publish a shot's weather the way the editor does, so the drawer shows it.
-                    static std::vector<unsigned char> mapping(dolly::weather::kWireOffset + 4096);
+                    // The full mapping is read: poll_editor_block also accepts the hero-trails
+                    // block that follows the weather page.
+                    static std::vector<unsigned char> mapping(dolly::kMappingBytes);
                     const auto wire = dolly::weather::encode(
                         dolly::weather::preset_settings(dolly::weather::Preset::Blizzard), 2u,
                         "dl_midtown", 0);
                     std::memcpy(mapping.data() + dolly::weather::kWireOffset, &wire, sizeof(wire));
                     dolly::weather_runtime::poll_editor_block(mapping.data());
                     activate_tab(6);
+                } else if (tab == 14 || tab == 15) {
+                    // Scene -> Library / Scene: shot 14 = Props + selected Spot
+                    // light, shot 15 = Lights + selected Prop.
+                    snapshot.busy = snapshot.renderlock_exporting = false;
+                    snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+                    std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Ready.");
+                    auto& sb = dolly::scene_sandbox_stub;
+                    std::memset(&sb, 0, sizeof(sb));
+                    sb.sequence = tab == 14 ? 4 : 6;
+                    sb.flags = dolly::scene_sandbox::kHeaderActive | dolly::scene_sandbox::kHeaderThumbs;
+                    sb.count = 4;
+                    sb.selected = tab == 14 ? 1 : 0;
+                    if (const char* local = std::getenv("LOCALAPPDATA")) {
+                        std::snprintf(sb.cache_dir.data(), sb.cache_dir.size(),
+                                      "%s\\DeadlockDolly\\cache\\scene_sandbox", local);
+                    }
+                    for (unsigned idx = 0; idx < 4; ++idx) {
+                        auto& it = sb.items[idx];
+                        it.uid = idx + 1;
+                        it.flags = dolly::scene_sandbox::kRowVisible | dolly::scene_sandbox::kRowShadows;
+                        if (idx == 0) {
+                            it.library_index = dolly::scene_sandbox::kStockPropIndex;
+                            it.position[0] = 170.0f;
+                            it.position[1] = -210.0f;
+                            it.position[2] = 35.0f;
+                            it.scale = 1.25f;
+                            it.angles[1] = 45.0f;
+                            std::snprintf(it.name, sizeof(it.name), "Citi Crate 01");
+                            std::snprintf(it.model, sizeof(it.model), "models/props_street/citi_crate_01.vmdl");
+                            std::snprintf(it.wire_model, sizeof(it.wire_model), "models/props_street/citi_crate_01.vmdl_c");
+                        } else {
+                            it.flags |= dolly::scene_sandbox::kRowLight;
+                            it.library_index = dolly::scene_sandbox::kFirstLightIndex + idx;
+                            it.light_type = idx == 1 ? 1u : (idx == 2 ? 0u : 4u);
+                            it.is_light = true;
+                            it.scale = 1.0f;
+                            if (idx == 1) {
+                                it.position[0] = 220.0f;
+                                it.position[1] = -150.0f;
+                                it.position[2] = 140.0f;
+                                it.angles[0] = 28.0f;
+                                it.angles[1] = 200.0f;
+                            } else if (idx == 2) {
+                                it.position[0] = 300.0f;
+                                it.position[1] = -280.0f;
+                                it.position[2] = 70.0f;
+                            } else {
+                                it.position[0] = 260.0f;
+                                it.position[1] = -90.0f;
+                                it.position[2] = 180.0f;
+                                it.angles[0] = 35.0f;
+                                it.angles[1] = 225.0f;
+                            }
+                            it.color[0] = 1.0f;
+                            it.color[1] = 0.85f;
+                            it.color[2] = 0.65f;
+                            it.intensity = 6.5f;
+                            it.radius = 220.0f;
+                            it.inner_cone = 22.0f;
+                            it.outer_cone = 42.0f;
+                            std::snprintf(it.name, sizeof(it.name), idx == 1 ? "Key Spot" : (idx == 2 ? "Warm Fill" : "Rim Barn"));
+                        }
+                    }
+                    if (auto* timeline = find("##lite-timeline")) {
+                        ctx->NavNextActivateId = timeline->GetID("Replay");
+                        frame();
+                        settle();
+                    }
+                    activate_tab(6);
+                    auto* scene_win = find("##rail-tab6");
+                    if (scene_win) {
+                        auto target_win = [&]() -> ImGuiWindow* {
+                            if (auto* child = find("##drawer-scroll"))
+                                return child;
+                            return scene_win;
+                        };
+                        ctx->NavNextActivateId = target_win()->GetID(
+                            "Library##scene-page");
+                        frame();
+                        settle();
+                        ctx->NavNextActivateId = target_win()->GetID(
+                            tab == 14 ? "Props##sandbox-source" : "Lights##sandbox-source");
+                        frame();
+                        settle();
+                    }
                 }
                 else if (tab == 6) {
                     panel.close_rail_drawers();
@@ -956,8 +2164,18 @@ static void rail_regressions(const char* output, bool motion = false) {
                     panel.draw_object_picker(snapshot);
                 else if (tab == 10)
                     panel.draw_shader_notice();
-                else
+                else {
+                    if (tab == 14 || tab == 15) {
+                        // Warm one frame so ##sandbox-scene is past ImGui's appearing frame.
+                        panel.draw_sandbox_scene(snapshot);
+                        panel.draw_rail(snapshot, reinterpret_cast<ImTextureID>(background));
+                        ImGui::Render();
+                        ImGui_ImplDX11_NewFrame();
+                        ImGui::NewFrame();
+                        panel.draw_sandbox_scene(snapshot);
+                    }
                     panel.draw_rail(snapshot, reinterpret_cast<ImTextureID>(background));
+                }
                 ImGui::Render();
                 const float clear[] = {.08f, .09f, .1f, 1};
                 context->ClearRenderTargetView(view, clear);
@@ -984,6 +2202,8 @@ static void rail_regressions(const char* output, bool motion = false) {
                 context->Unmap(readback, 0);
                 readback->Release();
             }
+            dolly::sandbox_catalog::textures::release_device_resources();
+            std::memset(&dolly::scene_sandbox_stub, 0, sizeof(dolly::scene_sandbox_stub));
             background->Release();
             view->Release();
             target->Release();
@@ -996,7 +2216,8 @@ static void rail_regressions(const char* output, bool motion = false) {
                              nullptr);
         ImGui::DestroyContext(ctx);
         std::printf(
-            "Rail %.0fx%.0f: six drawers, live transport, keyboard, state guards, vertical aim revision and close passed.\n",
+            "Rail %.0fx%.0f: six top drawers, the left Scene slide-out, live transport, "
+            "keyboard, state guards, vertical aim revision and close passed.\n",
             size.x, size.y);
     }
     ImGui::SetCurrentContext(previous);

@@ -1,7 +1,9 @@
 // Kara's production component/layout port. All values come from editor publications;
 // all changes use the existing bounded editor action queue, never preview simulation.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_object_picker.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_sandbox_catalog.hpp"
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
@@ -9,6 +11,7 @@
 #include "dolly_capture_estimate.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -18,6 +21,8 @@ namespace dolly {
 namespace k = rail_kit;
 namespace f = rail_fields;
 namespace t = rail_theme;
+namespace sc = sandbox_catalog;
+namespace ss = scene_sandbox;
 namespace {
 // Frames of the take the current Export settings would record; 0 when its
 // length is unknown (a free-camera take). Same rule as the desktop estimate.
@@ -85,6 +90,100 @@ bool row_dropdown(const char* label, const char* id, int* value, const char* con
     k::EndRow();
     return changed;
 }
+// Truncate a catalog label to the width a tile actually has. Cuts whole UTF-8
+// code points so a display name with "Â·" never renders a broken glyph.
+std::string sandbox_fit(std::string_view text, float width_design,
+                        k::Role role = k::Role::Small) {
+    std::string fitted(text);
+    if (fitted.size() > 512)
+        fitted.resize(512);
+    while (!fitted.empty() && k::TextWidth(fitted.c_str(), role) > width_design) {
+        fitted.pop_back();
+        while (!fitted.empty() && (static_cast<unsigned char>(fitted.back()) & 0xC0) == 0x80)
+            fitted.pop_back();
+    }
+    return fitted;
+}
+// A five-point star, drawn as a bounded triangle fan. Kara uses a single flat
+// glyph: gold when favorited, a muted outline while hovered.
+void sandbox_star(ImDrawList* dl, ImVec2 centre, float radius, ImU32 colour, bool filled,
+                  float thickness) {
+    std::array<ImVec2, 10> points{};
+    for (int index = 0; index < 10; ++index) {
+        const float angle = -1.5707963267948966f + float(index) * 0.6283185307179586f;
+        const float r = index % 2 ? radius * 0.45f : radius;
+        points[std::size_t(index)] =
+            ImVec2(centre.x + std::cos(angle) * r, centre.y + std::sin(angle) * r);
+    }
+    if (filled) {
+        for (int index = 0; index < 10; ++index)
+            dl->AddTriangleFilled(centre, points[std::size_t(index)],
+                                  points[std::size_t((index + 1) % 10)], colour);
+    } else {
+        dl->AddPolyline(points.data(), 10, colour, ImDrawFlags_Closed, thickness);
+    }
+}
+// Same view the guides and the Object Picker use: ImGui coordinates are in
+// DisplaySize space. A drawer tile drop and a viewport gizmo must agree on it.
+VisualizationView scene_view(const EditorSnapshot& state) {
+    VisualizationView view{};
+    view.pose = state.pose;
+    view.horizontal_fov = state.horizontal_fov;
+    view.width = double(ImGui::GetIO().DisplaySize.x);
+    view.height = double(ImGui::GetIO().DisplaySize.y);
+    view.near_plane = 1;
+    return view;
+}
+bool scene_place(const EditorSnapshot& state, const SandboxUiState& sandbox, ImVec2 screen,
+                 std::array<double, 3>& point) {
+    if (!state.ready || state.horizontal_fov <= 1)
+        return false;
+    const auto view = scene_view(state);
+    const PlaceMode mode = sandbox.ground ? PlaceMode::Ground : PlaceMode::Distance;
+    double plane_z = 0.0;
+    if (sandbox.ground) {
+        float map_z = 0.0f;
+        if (weather_runtime::ground_height_at(float(view.pose[0]), float(view.pose[1]),
+                                              float(view.pose[2]), map_z)) {
+            plane_z = double(map_z);
+        } else if (view.pose[2] <= 0.0 || view.pose[2] > 512.0) {
+            plane_z = view.pose[2] - 128.0;
+        }
+    }
+    if (!object_place_view(view, screen.x, screen.y, mode, sandbox.place_distance, plane_z,
+                           point))
+        return false;
+    if (sandbox.ground) {
+        for (int step = 0; step < 3; ++step) {
+            float hit_z = 0.0f;
+            if (!weather_runtime::ground_height_at(float(point[0]), float(point[1]),
+                                                   float(view.pose[2]), hit_z))
+                break;
+            if (std::abs(double(hit_z) - point[2]) < 1.0)
+                break;
+            std::array<double, 3> refined{};
+            if (!object_place_view(view, screen.x, screen.y, PlaceMode::Ground, 600.0,
+                                   double(hit_z), refined))
+                break;
+            point = refined;
+        }
+    }
+    if (sandbox.snap_grid)
+        object_snap_point(point, 16.0);
+    return true;
+}
+void scene_send_place(RailDesignState& d, const SandboxUiState& sandbox, const EditorSnapshot& state,
+                      ImVec2 screen, int kind, std::uint32_t id) {
+    std::array<double, 3> point{};
+    if (!scene_place(state, sandbox, screen, point))
+        return;
+    CameraPose pose{};
+    pose[0] = point[0];
+    pose[1] = point[1];
+    pose[2] = point[2];
+    d.send(kind ? EditorAction::SceneSandboxPlaceLight : EditorAction::SceneSandboxPlaceProp,
+           double(id), &pose);
+}
 }
 void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action) {
     auto& d = *rail_design_;
@@ -113,9 +212,39 @@ void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action)
         d.send(EditorAction::Console);
     k::EndRow();
 }
+void OverlayPanel::sync_sandbox_selection(const SceneSandboxConfig& scene, unsigned scene_count,
+                                          bool published, double now) {
+    if (!rail_design_)
+        return;
+    auto& sandbox = rail_design_->sandbox;
+    const unsigned published_selected =
+        published && scene.selected != ss::kAllSelected && scene.selected < scene_count
+            ? scene.selected
+            : ~0u;
+    // A click or delete updates the inspector immediately; a lagging
+    // publication must not snap it back, and a newer sequence ends the guard.
+    if (sandbox.select_pending) {
+        if (published_selected == sandbox.selected ||
+            (published && sandbox.select_pending_seq &&
+             scene.sequence != sandbox.select_pending_seq) ||
+            now > sandbox.select_pending_until) {
+            sandbox.select_pending = false;
+            sandbox.select_pending_seq = 0;
+            sandbox.selected = published_selected;
+        }
+    } else if (sandbox.selected != published_selected) {
+        sandbox.selected = published_selected;
+    }
+    if (sandbox.selected != ~0u && sandbox.selected >= scene_count)
+        sandbox.selected = ~0u;
+}
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
     d.measuring = measuring;
+    // A popup cannot outlive the page or object that opened it, and a stale
+    // flag would make the viewport think a popup still owns the pointer.
+    if (!measuring)
+        sandbox_color_popup_ = false;
     const auto rec = editor_recording_status();
     const bool locked = editor_recording_locks_cameras(rec.state);
     const bool live = s.ready && !s.busy;
@@ -667,209 +796,1210 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         k::VGap(15);
         draw_kara_footer(s);
     } else if (tab == 6) {
-        {
-            f::Greyed dim(!live);
-            weather::Settings w;
-            const bool published = weather_runtime::panel_settings(w);
-            const bool on = published && w.enabled();
-            static const char* const presets[]{"Off##weather",       "Light snow##weather",
-                                               "Blizzard##weather",  "Rain storm##weather",
-                                               "Sandstorm##weather", "Dust haze##weather",
-                                               "Ground fog##weather", "Ash##weather"};
-            static const char* const names[]{"Off",       "Light snow", "Blizzard",
-                                             "Rain storm", "Sandstorm",  "Dust haze",
-                                             "Ground fog", "Ash"};
-            const int preset = int(w.preset);
-            // Compact one-line rows (Follow's rig style); Intensity stays the full row.
-            auto line = [&](const char* label, double value, float low, float high, const char* fmt,
-                            EditorAction action, f::SliderOpts opt = f::SliderOpts{}) {
-                scalar(label, value, low, high, fmt, action, false, opt);
-            };
-            char wind_detail[48], flakes_detail[24], ground_detail[32];
-            std::snprintf(wind_detail, sizeof(wind_detail), "%.0f\xC2\xB0 \xC2\xB7 %.0f u/s",
-                          w.wind_direction, w.wind_speed);
-            const char* kinds[]{"None", "Snow", "Snow", "Rain", "Sand", "Sand", "None", "Ash"};
-            std::snprintf(flakes_detail, sizeof(flakes_detail), "%s",
-                          kinds[std::clamp(preset, 0, 7)]);
-            // Tracks: ready over the whole shot, or filling in as it plays.
-            const bool tracks_here = w.hero_tracks && w.coating > 0.0f &&
-                                     weather::takes_tracks(static_cast<weather::Preset>(preset));
-            const double track_cover =
-                tracks_here ? weather_runtime::hero_track_coverage() : -1.0;
-            std::snprintf(ground_detail, sizeof(ground_detail), "%.0f%% coating%s",
-                          w.coating * 100.0, track_cover >= 1.0 ? " \xC2\xB7 tracks" : "");
-            k::BeginColumns(30);
-            k::SectionTitle("Weather",
-                            "Saved with the shot. Playback, scrubbing and export match exactly.",
-                            published ? names[std::clamp(preset, 0, 7)] : "Dolly weather");
-            k::VGap(15);
-            {
-                f::Greyed none(!published);
-                // All eight presets visible at once: two rows of four Kara tabs.
-                for (int row = 0; row < 2; ++row) {
-                    if (row)
-                        k::VGap(4);
-                    k::BeginRow(30, 4);
-                    const float width = (k::Avail() - 3 * 4) / 4;
-                    for (int i = row * 4; i < row * 4 + 4; ++i)
-                        if (k::Tab(presets[i], i == preset, width) && i != preset)
-                            d.send(EditorAction::SetWeatherPreset, i);
-                    k::EndRow();
+        auto& sandbox = d.sandbox;
+        const double now = ImGui::GetTime();
+        const auto scene_ptr = editor_scene_sandbox_snapshot();
+        static const SceneSandboxConfig kEmptyScene{};
+        const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
+        const bool scene_published = scene_ptr != nullptr;
+        if (scene_published)
+            sandbox.catalog_cache.update(std::string_view(scene.cache_dir.data()), now);
+        const unsigned scene_count =
+            std::min<unsigned>(scene_published ? scene.count : 0u, ss::kMaxItems);
+        if (!measuring) {
+            if (scene_published) {
+                const bool active = (scene.flags & ss::kHeaderActive) != 0;
+                if (sandbox.mode_request_pending) {
+                    if (active == (sandbox.mode_request != 0) ||
+                        now > sandbox.mode_request_until)
+                        sandbox.mode_request_pending = false;
+                }
+                if (!sandbox.mode_request_pending && active != sandbox.published_active) {
+                    sandbox.published_active = active;
+                    if (!active)
+                        sandbox.page = 0;
+                    else if (sandbox.page == 0)
+                        sandbox.page = 1;
                 }
             }
-            if (published && !on) {
-                k::VGap(10);
-                k::Notice("Pick a preset to turn on wind, flakes and haze.", t::text_dim);
+            // Shared with the viewport overlay: the same reconcile runs while
+            // the drawer is shut, so its inspector opens on the live selection.
+            sync_sandbox_selection(scene, scene_count, scene_published, now);
+        }
+        auto prewarm = [&] {
+            if (measuring || sandbox.prewarm_sent || !scene_published ||
+                (scene.flags & ss::kHeaderThumbs) != 0)
+                return;
+            if (d.send(EditorAction::SceneSandboxPrewarm, 0))
+                sandbox.prewarm_sent = true;
+        };
+        // Kara's calm pro layout: one column, three equal pages. Active stays 1
+        // for both Library and Scene so a drop never races the mode publication.
+        {
+            f::Greyed dim(!live);
+            auto switch_page = [&](int page) {
+                sandbox.page = page;
+                sandbox.mode_request = page == 0 ? 0 : 1;
+                sandbox.mode_request_until = now + 1.5;
+                sandbox.mode_request_pending =
+                    d.send(EditorAction::SceneSandboxActive, sandbox.mode_request);
+                if (page != 0)
+                    prewarm();
+            };
+            k::BeginRow(30, 4);
+            const float page_width = (k::Avail() - 2 * 4) / 3;
+            if (k::Tab("Weather##scene-page", sandbox.page == 0, page_width) &&
+                sandbox.page != 0)
+                switch_page(0);
+            if (k::Tab("Library##scene-page", sandbox.page == 1, page_width) &&
+                sandbox.page != 1)
+                switch_page(1);
+            char scene_label[48];
+            if (scene_count)
+                std::snprintf(scene_label, sizeof(scene_label), "Scene (%u)##scene-page",
+                              scene_count);
+            else
+                std::snprintf(scene_label, sizeof(scene_label), "Scene##scene-page");
+            if (k::Tab(scene_label, sandbox.page == 2, page_width) && sandbox.page != 2)
+                switch_page(2);
+            k::EndRow();
+        }
+        split();
+        // A disclosure with Kara's dim right-hand summary, 18 px tall.
+        auto disclosure_row = [&](const char* label, bool* open, const char* summary) {
+            const bool changed = k::Disclosure(label, open);
+            const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
+            k::Spring(width);
+            k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+            return changed;
+        };
+        if (sandbox.page == 1) {
+            const sc::Catalog& catalog = sandbox.catalog_cache.catalog();
+            const std::string& cache_dir = sandbox.catalog_cache.cache_dir();
+            const float scale = k::Scale();
+            const auto& io = ImGui::GetIO();
+            char query_key[128];
+            std::snprintf(query_key, sizeof(query_key), "%d|%s", int(sandbox.filter),
+                          sandbox.search);
+            if (sandbox.visible_key != query_key ||
+                sandbox.visible_generation != sandbox.catalog_cache.generation()) {
+                sc::Query query;
+                query.text = sandbox.search;
+                query.filter = sandbox.filter;
+                sc::search(catalog, query, sandbox.visible);
+                sandbox.visible_key = query_key;
+                sandbox.visible_generation = sandbox.catalog_cache.generation();
             }
+            // If the block arrives after the click, its thumbnail flag decides
+            // the one prewarm request.
+            prewarm();
+            k::SectionTitle("Asset browser",
+                            "Search Deadlock stock models or lights and drag into the replay.",
+                            "Drag into world");
             k::VGap(15);
+            k::BeginRow(30, 4);
             {
-                f::Greyed off(!on);
-                const int quality = int(w.quality == weather::Quality::High);
-                static const char* const qualities[]{"Standard##weather-quality",
-                                                     "High##weather-quality"};
-                k::BeginRow(26, 4);
-                const float qwidth = (k::Avail() - 4) / 2;
-                for (int i = 0; i < 2; ++i) {
-                    if (k::Tab(qualities[i], i == quality, qwidth) && i != quality)
-                        d.send(EditorAction::SetWeatherQuality, i);
-                    k::ItemTooltip("Weather detail for live preview and video exports. High adds "
-                                   "finer sand, reflections and puddle ripples.");
+                const float source_width = (k::Avail() - 4) / 2;
+                if (k::Tab("Props##sandbox-source", sandbox.source == 0, source_width) &&
+                    sandbox.source != 0)
+                    sandbox.source = 0;
+                if (k::Tab("Lights##sandbox-source", sandbox.source == 1, source_width) &&
+                    sandbox.source != 1)
+                    sandbox.source = 1;
+            }
+            k::EndRow();
+            k::VGap(10);
+            // One row: search plus Kara's flat category dropdown (no tab wall).
+            k::BeginRow(30, 8);
+            {
+                constexpr float filter_width = 128;
+                k::InputField("##sandbox-search", sandbox.search, int(sizeof(sandbox.search)),
+                              k::Avail() - filter_width - 8);
+                if (!sandbox.search[0] && !ImGui::IsItemActive()) {
+                    auto* dl = ImGui::GetWindowDrawList();
+                    const ImVec2 min = ImGui::GetItemRectMin();
+                    k::PaintText(dl, k::Role::BodyMedium, "Search models",
+                                 ImVec2(min.x + 13 * scale, min.y + 6 * scale), 18,
+                                 t::U32(t::text_dim));
+                }
+                k::Spring(filter_width);
+                int filter = int(std::min<std::uint32_t>(std::uint32_t(sandbox.filter),
+                                                         sc::kFilterCount - 1));
+                if (f::Combo("##sandbox-filter", filter, sc::kFilterLabels,
+                             int(sc::kFilterCount), sc::kFilterLabels[filter], filter_width))
+                    sandbox.filter = sc::Filter(filter);
+            }
+            k::EndRow();
+            k::VGap(10);
+            // One flat tile: thumbnail, centered name, Kara's selected fill and
+            // inset accent stroke. A press starts the drag; a double-click
+            // places at the view center. A prop tile carries a favorite star in
+            // its top-right corner; clicking it never starts a drag.
+            auto tile = [&](const ImRect& rect, const char* label, std::string_view thumb,
+                            bool selected, bool favorite, int kind, std::uint32_t id,
+                            const char* place_name) {
+                ImGui::PushID(int(id) + 1 + kind * 100000);
+                ImGui::SetCursorScreenPos(rect.Min);
+                ImGui::InvisibleButton("##sandbox-tile", rect.GetSize());
+                const bool hovered = ImGui::IsItemHovered();
+                const ImVec2 star_centre(rect.Max.x - 14 * scale, rect.Min.y + 14 * scale);
+                const ImRect star_rect(
+                    ImVec2(star_centre.x - 10 * scale, star_centre.y - 10 * scale),
+                    ImVec2(star_centre.x + 10 * scale, star_centre.y + 10 * scale));
+                const bool star_hover =
+                    kind == 0 && hovered && ImGui::IsMouseHoveringRect(star_rect.Min, star_rect.Max);
+                if (kind == 0 && !measuring && sandbox.favorite_rect.z <= sandbox.favorite_rect.x) {
+                    sandbox.favorite_rect = ImVec4(star_rect.Min.x, star_rect.Min.y, star_rect.Max.x,
+                                                   star_rect.Max.y);
+                    sandbox.favorite_id = id;
+                }
+                if (star_hover && ImGui::IsMouseClicked(0)) {
+                    d.send(EditorAction::SceneSandboxToggleFavorite, double(id));
+                    sandbox.drag_active = false;
+                } else if (ImGui::IsItemClicked(0)) {
+                    sandbox.drag_active = true;
+                    sandbox.drag_distance_override = false;
+                    sandbox.drag_kind = kind;
+                    sandbox.drag_id = id;
+                    std::snprintf(sandbox.drag_name, sizeof(sandbox.drag_name), "%s",
+                                  place_name);
+                }
+                if (hovered && !star_hover && ImGui::IsMouseDoubleClicked(0)) {
+                    scene_send_place(d, sandbox, s,
+                                     ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f), kind,
+                                     id);
+                    sandbox.drag_active = false;
+                }
+                ID3D11ShaderResourceView* texture = nullptr;
+                if (!measuring && !cache_dir.empty()) {
+                    texture = sc::textures::find(cache_dir, thumb);
+                    if (!texture && kind == 0 &&
+                        sc::textures::request_missing(cache_dir, thumb))
+                        d.send(EditorAction::SceneSandboxRequestThumbnail, double(id));
+                }
+                ImGui::PopID();
+                auto* dl = ImGui::GetWindowDrawList();
+                const ImVec4 fill = selected
+                                        ? t::button_default
+                                        : hovered ? t::Mix(t::bg_field, t::button_hover, .55f)
+                                                  : t::bg_field;
+                dl->AddRectFilled(rect.Min, rect.Max, t::U32(fill), 4 * scale);
+                if (selected)
+                    dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
+                                ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
+                                t::U32(t::accent_default), 3.5f * scale, 0, 1.0f * scale);
+                const float image_size = 72 * scale;
+                const ImVec2 a(rect.Min.x + (rect.GetWidth() - image_size) * .5f,
+                               rect.Min.y + 6 * scale);
+                const ImVec2 b(a.x + image_size, a.y + image_size);
+                dl->AddRectFilled(a, b, t::U32(t::bg_surface), 3 * scale);
+                if (texture)
+                    dl->AddImage(reinterpret_cast<ImTextureID>(texture), a, b, ImVec2(0, 0),
+                                 ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)));
+                else {
+                    // Clean placeholder while the desktop renders the PNG.
+                    const ImU32 ink = t::U32(t::text_dim);
+                    const ImVec2 c((a.x + b.x) * .5f, (a.y + b.y) * .5f);
+                    const float r = 11 * scale;
+                    const ImVec2 top(c.x, c.y - r), right(c.x + r, c.y - r * .5f),
+                        bottom(c.x, c.y + r), left(c.x - r, c.y - r * .5f);
+                    dl->AddLine(left, top, ink, 1 * scale);
+                    dl->AddLine(top, right, ink, 1 * scale);
+                    dl->AddLine(right, bottom, ink, 1 * scale);
+                    dl->AddLine(bottom, left, ink, 1 * scale);
+                    dl->AddLine(c, top, ink, 1 * scale);
+                    dl->AddLine(c, bottom, ink, 1 * scale);
+                    dl->AddLine(c, left, ink, 1 * scale);
+                    dl->AddLine(c, right, ink, 1 * scale);
+                }
+                const std::string fitted =
+                    sandbox_fit(label, (rect.GetWidth() - 12 * scale) / scale);
+                const float text_width = k::TextWidth(fitted.c_str(), k::Role::Small);
+                k::PaintText(dl, k::Role::Small, fitted.c_str(),
+                             ImVec2(rect.Min.x + (rect.GetWidth() - text_width * scale) * .5f,
+                                    rect.Max.y - 20 * scale),
+                             14, t::U32(selected ? t::text_primary : t::text_muted));
+                if (kind == 0 && (favorite || star_hover)) {
+                    sandbox_star(dl, star_centre, 6.5f * scale,
+                                 t::U32(favorite ? t::camera_marker_selected : t::text_muted),
+                                 favorite, 1.0f * scale);
+                }
+            };
+            const float tile_gap = 6;
+            const float tile_height = 102;
+            auto grid = [&](int count, auto&& draw_one) {
+                const int rows = (count + 2) / 3;
+                const float content_height =
+                    rows ? rows * (tile_height + tile_gap) - tile_gap : 0;
+                // Three full thumbnail rows (3 * 102 + 2 * 6 = 318) so the last
+                // row is never sliced in half; the drawer still stays inside its
+                // 786 px maximum height.
+                const float view_height = std::min(318.f, std::max(tile_height, content_height));
+                const bool scrolls = content_height > view_height + 0.5f;
+                const float usable_width = k::Avail() - (scrolls ? 14.f : 0.f);
+                const float tile_width = (usable_width - 2 * tile_gap) / 3;
+                auto box = k::Place(0, view_height);
+                ImGui::SetCursorScreenPos(box.Min);
+                ImGui::BeginChild("##sandbox-grid", box.GetSize(), ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoBackground |
+                                      (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
+                const ImVec2 base = ImGui::GetCursorScreenPos();
+                const float row_height = (tile_height + tile_gap) * scale;
+                const float scroll = ImGui::GetScrollY();
+                const int first = std::max(0, int(scroll / row_height));
+                const int last =
+                    std::min(rows, int((scroll + box.GetHeight()) / row_height) + 1);
+                for (int row = first; row < last; ++row)
+                    for (int column = 0; column < 3; ++column) {
+                        const int index = row * 3 + column;
+                        if (index >= count)
+                            break;
+                        const ImVec2 min(base.x + column * (tile_width + tile_gap) * scale,
+                                         base.y + row * row_height);
+                        draw_one(index, ImRect(min, ImVec2(min.x + tile_width * scale,
+                                                           min.y + tile_height * scale)));
+                    }
+                if (scrolls) {
+                    ImGui::SetCursorPos(ImVec2(0, content_height * scale));
+                    ImGui::Dummy(ImVec2(1, 0));
+                }
+                ImGui::EndChild();
+            };
+            if (!measuring)
+                sandbox.favorite_rect = ImVec4();
+            if (sandbox.source == 0) {
+                const int count = int(sandbox.visible.size());
+                if (count) {
+                    grid(count, [&](int index, const ImRect& rect) {
+                        const sc::Row& row = catalog.rows[sandbox.visible[std::size_t(index)]];
+                        tile(rect, row.name.c_str(), row.thumb,
+                             sandbox.drag_active && sandbox.drag_kind == 0 &&
+                                 sandbox.drag_id == row.id,
+                             row.favorite, 0, row.id, row.name.c_str());
+                    });
+                } else {
+                    k::Notice(sandbox.catalog_cache.loaded()
+                                  ? "No stock models match this search."
+                                  : "Waiting for the stock model catalog...",
+                              t::text_dim);
+                }
+            } else {
+                static constexpr int kLightCount = int(sc::kLightTypeCount);
+                grid(kLightCount, [&](int index, const ImRect& rect) {
+                    tile(rect, sc::kLightLabels[index],
+                         sc::light_thumb_relpath(std::uint32_t(index)),
+                         sandbox.drag_active && sandbox.drag_kind == 1 &&
+                             sandbox.drag_id == std::uint32_t(index),
+                         false, 1, std::uint32_t(index), sc::kLightLabels[index]);
+                });
+            }
+            split();
+            {
+                char placement_detail[64];
+                std::snprintf(placement_detail, sizeof(placement_detail),
+                              "%s \xC2\xB7 Snap %s", sandbox.ground ? "Surface" : "Distance",
+                              sandbox.snap_grid ? "16 u" : "off");
+                k::BeginRow(18, 6);
+                disclosure_row("Placement options", &sandbox.placement_open,
+                               placement_detail);
+                k::EndRow();
+                if (sandbox.placement_open) {
+                    k::VGap(10);
+                    k::BeginRow(30, 4);
+                    {
+                        const float mode_width = (k::Avail() - 4) / 2;
+                        if (k::Tab("Surface##sandbox-place", sandbox.ground, mode_width))
+                            sandbox.ground = true;
+                        k::ItemTooltip(
+                            "Lands on roofs, stairs, props and streets using live scene depth, "
+                            "falling back to map ground.");
+                        if (k::Tab("Distance##sandbox-place", !sandbox.ground, mode_width))
+                            sandbox.ground = false;
+                    }
+                    k::EndRow();
+                    k::VGap(10);
+                    k::Checkbox("Snap grid (16 u)##sandbox-snap", &sandbox.snap_grid);
+                    k::VGap(10);
+                    k::Checkbox("Snap angle (15\xC2\xB0)##sandbox-snap", &sandbox.snap_angle);
+                }
+            }
+        } else if (sandbox.page == 2) {
+            const float scale = k::Scale();
+            const unsigned selected_index = sandbox.selected;
+            const SceneSandboxItem* item =
+                selected_index < scene_count ? &scene.items[selected_index] : nullptr;
+            char count_detail[32];
+            std::snprintf(count_detail, sizeof(count_detail), "%u / %u", scene_count,
+                          unsigned(ss::kMaxItems));
+            // Kara's header row with the Clear control inline: one compact row
+            // with the count, no orphaned button block below it. `k::HUG` sizes
+            // the button to its label, so "Confirm clear" never cramps.
+            {
+                // Two-click confirmation: the first press only relabels the
+                // button, the second clears every row as one Undo step.
+                if (sandbox.clear_confirm && now > sandbox.clear_confirm_until)
+                    sandbox.clear_confirm = false;
+                if (!scene_count)
+                    sandbox.clear_confirm = false;
+                const char* clear_label = sandbox.clear_confirm ? "Confirm clear##sandbox-clear"
+                                                                : "Clear##sandbox-clear";
+                const float detail_width = std::ceil(k::TextWidth(count_detail));
+                const float clear_width =
+                    std::ceil(k::TextWidth(sandbox.clear_confirm ? "Confirm clear" : "Clear")) +
+                    26;
+                k::BeginRow(30, 8);
+                k::Text("Scene objects", t::text_primary, k::Role::Title, 18);
+                k::InfoIcon("Saved with the shot. Lights and props stay out of Players matte "
+                            "by default.");
+                k::Spring(clear_width + 8 + detail_width);
+                k::Text(count_detail, t::text_dim, k::Role::Body, 18, detail_width);
+                if (k::Button(clear_label, k::HUG, k::Btn::Secondary, scene_count == 0)) {
+                    if (sandbox.clear_confirm) {
+                        if (d.send(EditorAction::SceneSandboxClearAll, 0))
+                            clear_sandbox_override();
+                        sandbox.clear_confirm = false;
+                    } else {
+                        sandbox.clear_confirm = true;
+                        sandbox.clear_confirm_until = now + 3.0;
+                    }
+                }
+                k::ItemTooltip(
+                    "Removes every placed light and prop as one Undo step. The second click "
+                    "confirms.");
+                k::EndRow();
+            }
+            k::VGap(10);
+            if (!scene_published) {
+                k::Notice("Waiting for the Scene sandbox...", t::text_dim);
+            } else if (!scene_count) {
+                k::Notice("Drag a prop or light into the scene to place it.", t::text_dim);
+            } else {
+                const float content_list_height = float(scene_count) * 34.f - 4.f;
+                const float list_height = std::min(166.f, content_list_height);
+                const bool list_scrolls = content_list_height > list_height + 0.5f;
+                const float column_width = k::Avail() - (list_scrolls ? 14.f : 0.f);
+                auto list = k::Place(0, list_height);
+                ImGui::SetCursorScreenPos(list.Min);
+                ImGui::BeginChild("##sandbox-objects", list.GetSize(), ImGuiChildFlags_None,
+                                  ImGuiWindowFlags_NoBackground |
+                                      (list_scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
+                // Do not call k::BeginRegion inside an active drawer region:
+                // rail_kit holds a single region state, so nesting it would
+                // wipe the drawer's column stack and used_height measurement.
+                const ImVec2 list_base = ImGui::GetCursorScreenPos();
+                for (unsigned index = 0; index < scene_count; ++index) {
+                    const SceneSandboxItem& placed = scene.items[index];
+                    const float y_off = float(index) * 34.f * scale;
+                    const ImRect row(ImVec2(list_base.x, list_base.y + y_off),
+                                     ImVec2(list_base.x + column_width * scale,
+                                            list_base.y + y_off + 30.f * scale));
+                    ImGui::PushID(int(index));
+                    const ImGuiID row_id = ImGui::GetID("##sandbox-object");
+                    ImGui::SetNextItemAllowOverlap();
+                    ImGui::ItemAdd(row, row_id);
+                    bool hovered = false, held = false;
+                    const bool pressed = !measuring &&
+                                         ImGui::ButtonBehavior(row, row_id, &hovered, &held,
+                                                               ImGuiButtonFlags_PressedOnClickRelease |
+                                                                   ImGuiButtonFlags_PressedOnDoubleClick);
+                    // Eye toggle: the row's leading visibility dot. Clicking it
+                    // toggles visible without changing the selection.
+                    const ImVec2 eye_centre(row.Min.x + 18 * scale,
+                                            (row.Min.y + row.Max.y) * .5f);
+                    const float eye_dx = ImGui::GetIO().MousePos.x - eye_centre.x;
+                    const float eye_dy = ImGui::GetIO().MousePos.y - eye_centre.y;
+                    const bool eye_hover = hovered && eye_dx * eye_dx + eye_dy * eye_dy <=
+                                                        (12 * scale) * (12 * scale);
+                    if (pressed) {
+                        if (eye_hover) {
+                            const bool make_visible = !placed.visible();
+                            CameraPose p{};
+                            p[0] = double((make_visible ? ss::kRowVisible : 0u) |
+                                          (placed.cast_shadows() ? ss::kRowShadows : 0u) |
+                                          (placed.include_in_players() ? ss::kRowPlayers : 0u) |
+                                          (placed.is_light ? ss::kRowLight : 0u));
+                            d.send(EditorAction::SceneSandboxSetFlags, index, &p);
+                        } else {
+                            sandbox.selected = index;
+                            sandbox.select_pending = true;
+                            sandbox.select_pending_seq = 0;
+                            sandbox.select_pending_until = now + 1;
+                            d.send(EditorAction::SceneSandboxSelect, index);
+                        }
+                    }
+                    auto* dl = ImGui::GetWindowDrawList();
+                    const bool selected = index == selected_index;
+                    const ImVec4 fill = selected
+                                            ? t::button_default
+                                            : hovered ? t::Mix(t::bg_field, t::button_hover, .55f)
+                                                      : t::bg_field;
+                    dl->AddRectFilled(row.Min, row.Max, t::U32(fill), 4 * scale);
+                    // Flat dot toggle: filled when visible, an outline with a
+                    // slash when hidden; the eye itself never takes the row's fill.
+                    const bool visible_now = placed.visible();
+                    dl->AddCircle(eye_centre, 6 * scale,
+                                  t::U32(eye_hover ? t::text_primary : t::text_dim), 16,
+                                  (eye_hover ? 1.3f : 1.0f) * scale);
+                    if (visible_now)
+                        dl->AddCircleFilled(eye_centre, 3 * scale,
+                                            t::U32(eye_hover ? t::text_primary : t::text_muted),
+                                            12);
+                    else
+                        dl->AddLine(ImVec2(eye_centre.x - 4 * scale, eye_centre.y + 4 * scale),
+                                    ImVec2(eye_centre.x + 4 * scale, eye_centre.y - 4 * scale),
+                                    t::U32(t::text_dim), scale);
+                    const char* type = placed.is_light ? sc::light_label(placed.light_type)
+                                                       : "Prop";
+                    const float type_width = std::ceil(k::TextWidth(type, k::Role::Small));
+                    const std::string name = sandbox_fit(
+                        placed.name[0] ? placed.name : (placed.is_light ? "Light" : "Prop"),
+                        column_width - type_width - 58, k::Role::BodyMedium);
+                    k::PaintText(dl, k::Role::BodyMedium, name.c_str(),
+                                 ImVec2(row.Min.x + 34 * scale, row.Min.y + 6 * scale), 16,
+                                 t::U32(selected ? t::text_primary : t::text_muted));
+                    k::PaintText(dl, k::Role::Small, type,
+                                 ImVec2(row.Max.x - (type_width + 12) * scale,
+                                        row.Min.y + 8 * scale),
+                                 14, t::U32(t::text_dim));
+                    ImGui::PopID();
+                }
+                if (list_scrolls) {
+                    ImGui::SetCursorPosY(content_list_height * scale);
+                    ImGui::Dummy(ImVec2(1, 0));
+                }
+                ImGui::EndChild();
+            }
+            split();
+            if (!item) {
+                k::Notice("Select an object to edit it.", t::text_dim);
+            } else {
+                if (sandbox.mirror_uid != item->uid) {
+                    sandbox.mirror_uid = item->uid;
+                    sandbox.pose_editing = false;
+                    sandbox.color_editing = false;
+                    sandbox.pose_pending_until = -1;
+                    sandbox.color_pending_until = -1;
+                }
+                if (!sandbox.pose_editing && now > sandbox.pose_pending_until) {
+                    for (int axis = 0; axis < 3; ++axis) {
+                        sandbox.pose[axis] = item->position[axis];
+                        sandbox.pose[axis + 3] = item->angles[axis];
+                    }
+                    sandbox.pose[6] = item->scale;
+                }
+                if (!sandbox.color_editing && now > sandbox.color_pending_until)
+                    for (int axis = 0; axis < 3; ++axis)
+                        sandbox.color[axis] = item->color[axis];
+                sandbox.pose_editing = false;
+                sandbox.color_editing = false;
+                auto transform = [&](const char* label, double published, float low, float high,
+                                     const char* fmt, int slot,
+                                     f::SliderOpts opt = f::SliderOpts{}) {
+                    auto& n = d.number(label, published);
+                    float value = float(n.value);
+                    auto e = f::SliderLine(label, &value, low, high, fmt, 76, 0, opt);
+                    n.value = value;
+                    n.active = e.active;
+                    sandbox.pose[slot] = value;
+                    sandbox.pose_editing |= e.active;
+                    if (e.released) {
+                        CameraPose p{};
+                        for (int axis = 0; axis < 7; ++axis)
+                            p[axis] = sandbox.pose[axis];
+                        if (d.send(EditorAction::SceneSandboxTransform, selected_index, &p)) {
+                            sandbox.pose_pending_until = now + 1;
+                            // The inspector's pose is authoritative again.
+                            clear_sandbox_override();
+                        }
+                    }
+                };
+                auto param = [&](const char* label, double published, float low, float high,
+                                 const char* fmt, EditorAction action,
+                                 f::SliderOpts opt = f::SliderOpts{}) {
+                    auto& n = d.number(label, published);
+                    float value = float(n.value);
+                    auto e = f::SliderLine(label, &value, low, high, fmt, 76, 0, opt);
+                    n.value = value;
+                    n.active = e.active;
+                    if (e.released) {
+                        CameraPose p{};
+                        p[0] = n.value;
+                        if (d.send(action, selected_index, &p))
+                            n.pending_until = ImGui::GetTime() + 1;
+                    }
+                };
+                auto send_flags = [&](bool visible, bool shadows, bool players) {
+                    CameraPose p{};
+                    p[0] = double((visible ? ss::kRowVisible : 0u) |
+                                  (shadows ? ss::kRowShadows : 0u) |
+                                  (players ? ss::kRowPlayers : 0u) |
+                                  (item->is_light ? ss::kRowLight : 0u));
+                    d.send(EditorAction::SceneSandboxSetFlags, selected_index, &p);
+                };
+                char kind_detail[32];
+                std::snprintf(kind_detail, sizeof(kind_detail), "%s",
+                              item->is_light ? sc::light_label(item->light_type) : "Prop");
+                const std::string inspector_title = sandbox_fit(
+                    item->name[0] ? item->name : (item->is_light ? "Light" : "Prop"),
+                    k::Avail() - 80, k::Role::Title);
+                k::SectionTitle(inspector_title.c_str(),
+                                item->is_light
+                                    ? "Drawn by Dolly and saved with the shot."
+                                    : "Places the stock model in the scene.",
+                                kind_detail);
+                k::VGap(15);
+                k::BeginRow(30, 4);
+                {
+                    constexpr const char* tools[]{"Move##sandbox-tool",
+                                                  "Rotate##sandbox-tool",
+                                                  "Scale##sandbox-tool"};
+                    constexpr float delete_width = 72;
+                    const float tab_width =
+                        (k::Avail() - 3 * 4 - delete_width) / 3;
+                    for (int tool = 0; tool < 3; ++tool)
+                        if (k::Tab(tools[tool], sandbox.tool == tool, tab_width))
+                            sandbox.tool = tool;
+                    if (k::Button("Delete##sandbox-delete", delete_width) &&
+                        d.send(EditorAction::SceneSandboxDelete, selected_index)) {
+                        // The row is gone: drop the held engine pose immediately.
+                        clear_sandbox_override();
+                        sandbox.selected = ~0u;
+                        sandbox.select_pending = true;
+                        sandbox.select_pending_seq = scene.sequence;
+                        sandbox.select_pending_until = now + 1;
+                    }
                 }
                 k::EndRow();
                 k::VGap(10);
-                scalar("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
-                       weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity, true,
-                       f::Resets(1));
-                k::VGap(10);
-                k::Disclosure("Timing and gusts", &d.weather_timing);
-                if (d.weather_timing) {
-                    k::VGap(10);
-                    auto build_up = f::Resets(0);
-                    build_up.map = f::Map::Log1p;
-                    line("Build-up###weather-build-up", w.build_up, weather::kBuildUpMin,
-                         weather::kBuildUpMax, "%.0f s", EditorAction::SetWeatherBuildUp,
-                         build_up);
-                    k::ItemTooltip("Seconds from the shot start for snow, sand or wetness to "
-                                   "settle. 0 starts settled.");
-                    k::VGap(10);
-                    line("Gusts###wind-gusts", w.gusts, weather::kGustsMin, weather::kGustsMax,
-                         "%.2f", EditorAction::SetWindGusts, f::Resets(1));
-                }
-            }
-            split();
-            k::SectionTitle("Wind", "Moves haze, flakes and drifts around the map.",
-                            on ? wind_detail : "Wind sim");
-            k::VGap(15);
-            {
-                f::Greyed off(!on);
-                line("Direction###wind-direction", w.wind_direction, 0, 360, "%.0f\xC2\xB0",
-                     EditorAction::SetWindDirection, f::Resets(weather::kWindDirectionDefault));
-                k::VGap(10);
-                line("Speed###wind-speed", w.wind_speed, weather::kWindSpeedMin,
-                     weather::kWindSpeedMax, "%.0f u/s", EditorAction::SetWindSpeed);
-                k::VGap(10);
-                check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
-                k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
-            }
-            k::VGap(15);
-            k::Divider();
-            k::NextColumn();
-            k::SectionTitle("Precipitation", "Snow, rain, sand and ash flakes.",
-                            on ? flakes_detail : "Flakes");
-            k::VGap(15);
-            {
-                f::Greyed off(!on);
-                line("Size###flake-size", w.flake_size, weather::kFlakeSizeMin,
-                     weather::kFlakeSizeMax, "%.2fx", EditorAction::SetFlakeSize, f::Resets(1));
-                k::VGap(10);
-                line("Density###flake-density", w.density, weather::kDensityMin,
-                     weather::kDensityMax, "%.2fx", EditorAction::SetPrecipitationDensity,
-                     f::Resets(1));
-            }
-            split();
-            k::SectionTitle("Ground and haze",
-                            "Coating settles where open sky is above; haze rises to the ceiling.",
-                            on ? ground_detail : "Surfaces");
-            k::VGap(15);
-            {
-                f::Greyed off(!on);
-                line("Coating###weather-coating", w.coating, weather::kCoatingMin,
-                     weather::kCoatingMax, "%.2f", EditorAction::SetWeatherCoating);
-                k::VGap(10);
+                k::BeginRow(30, 10);
                 {
-                    f::Greyed no_cover(!weather::takes_tracks(static_cast<weather::Preset>(preset)));
-                    check("Hero tracks", w.hero_tracks, EditorAction::SetWeatherHeroTracks);
-                    k::ItemTooltip("Heroes leave footprints in snow, sand, dust and ash. Dolly "
-                                   "keeps where they walk while the replay plays.");
-                }
-                if (on && tracks_here && track_cover >= 0.0 && track_cover < 1.0) {
-                    k::VGap(6);
-                    char note[64];
-                    std::snprintf(note, sizeof(note),
-                                  "Tracks here appear once the replay is read or played.");
-                    k::Notice(note, t::text_dim);
-                }
-                k::VGap(10);
-                k::Disclosure("Haze and layers", &d.weather_haze);
-                if (d.weather_haze) {
-                    k::VGap(10);
-                    line("Ceiling###weather-ceiling", w.height_ceiling,
-                         weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
-                         EditorAction::SetWeatherHeightCeiling);
-                    k::VGap(10);
-                    check("Include in Effects layer", w.include_in_effects,
-                          EditorAction::SetWeatherIncludeEffects);
+                    const float action_width = (k::Avail() - 2 * 10) / 3;
+                    if (k::Button("Aim from camera##sandbox-aim", action_width)) {
+                        if (d.send(EditorAction::SceneSandboxAimFromCamera, selected_index,
+                                   &s.pose))
+                            clear_sandbox_override();
+                    }
+                    k::ItemTooltip(item->is_light
+                                       ? "Moves the light to the camera and points it along the "
+                                         "current view, so a spot, barn or directional light shines "
+                                         "where you are looking."
+                                       : "Moves the prop to the camera and keeps the current view "
+                                         "angles, so it frames exactly what you see.");
+                    if (k::Button("Duplicate##sandbox-duplicate", action_width, k::Btn::Secondary,
+                                  selected_index >= scene_count))
+                        d.send(EditorAction::SceneSandboxDuplicate, selected_index);
                     k::ItemTooltip(
-                        "Weather is always in Color and World, never in Players or Depth.");
+                        "Clones the selected object beside it and selects the new copy.");
+                    if (k::Button("Focus##sandbox-focus", action_width, k::Btn::Secondary,
+                                  selected_index >= scene_count))
+                        d.send(EditorAction::SceneSandboxFocusCamera, selected_index);
+                    k::ItemTooltip(
+                        "Moves only the paused camera to a framed view of the selected object.");
+                }
+                k::EndRow();
+                k::VGap(15);
+                if (item->is_light) {
+                    static const char* const types[]{"Spot", "Omni", "Barn", "Directional",
+                                                     "Ortho"};
+                    constexpr std::uint32_t wire[] = {ss::kWireSpot, ss::kWireOmni, ss::kWireBarn,
+                                                      ss::kWireDirectional, ss::kWireOrtho};
+                    int type = 0;
+                    for (int index = 0; index < 5; ++index)
+                        if (wire[index] == item->light_type)
+                            type = index;
+                    if (row_dropdown("Light type", "##sandbox-type", &type, types, 5, false, 0,
+                                     76)) {
+                        CameraPose p{};
+                        p[0] = wire[type];
+                        d.send(EditorAction::SceneSandboxSetLightType, selected_index, &p);
+                    }
+                    k::VGap(10);
+                    // Colour: a clickable swatch (#HEX) opens Kara's compact HSV
+                    // popup, and four cinematic temperature dots commit at once.
+                    static const ImVec4 temperatures[4] = {
+                        t::Rgb(0xFFD9A6), t::Rgb(0xF4F7FF), t::Rgb(0x9EC8FF), t::Rgb(0xFF9F4A)};
+                    static const char* const temperature_names[4] = {"3200K", "5600K", "8000K",
+                                                                     "2200K"};
+                    auto send_colour = [&](const double colour[3]) {
+                        CameraPose p{};
+                        for (int channel = 0; channel < 3; ++channel)
+                            p[channel] = colour[channel];
+                        if (d.send(EditorAction::SceneSandboxSetColor, selected_index, &p)) {
+                            sandbox.color_editing = true;
+                            sandbox.color_pending_until = now + 1;
+                        }
+                    };
+                    k::BeginRow(30, 6);
+                    k::Label("Colour", 76);
+                    {
+                        const ImRect swatch = k::Place(78, 30);
+                        ImGui::SetCursorScreenPos(swatch.Min);
+                        const ImGuiID swatch_id = ImGui::GetID("##sandbox-color-swatch");
+                        ImGui::ItemAdd(swatch, swatch_id);
+                        bool swatch_hovered = false, swatch_held = false;
+                        const bool swatch_pressed =
+                            !measuring && ImGui::ButtonBehavior(swatch, swatch_id,
+                                                                &swatch_hovered, &swatch_held);
+                        auto* dl = ImGui::GetWindowDrawList();
+                        const ImVec4 fill(
+                            float(std::clamp(sandbox.color[0], 0.0, 1.0)),
+                            float(std::clamp(sandbox.color[1], 0.0, 1.0)),
+                            float(std::clamp(sandbox.color[2], 0.0, 1.0)), 1);
+                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(fill), 4 * scale);
+                        dl->AddRect(ImVec2(swatch.Min.x + .5f * scale,
+                                           swatch.Min.y + .5f * scale),
+                                    ImVec2(swatch.Max.x - .5f * scale,
+                                           swatch.Max.y - .5f * scale),
+                                    t::U32(swatch_hovered ? t::accent_default : t::border_default),
+                                    4 * scale, 0, scale);
+                        char hex[16];
+                        std::snprintf(hex, sizeof(hex), "#%02X%02X%02X",
+                                      int(std::lround(std::clamp(sandbox.color[0], 0.0, 1.0) *
+                                                      255.0)),
+                                      int(std::lround(std::clamp(sandbox.color[1], 0.0, 1.0) *
+                                                      255.0)),
+                                      int(std::lround(std::clamp(sandbox.color[2], 0.0, 1.0) *
+                                                      255.0)));
+                        // The hex reads on both light and dark swatches.
+                        const float luminance =
+                            float(.2126 * fill.x + .7152 * fill.y + .0722 * fill.z);
+                        k::PaintText(dl, k::Role::Small, hex,
+                                     ImVec2(swatch.Min.x + 9 * scale,
+                                            swatch.Min.y + 7 * scale),
+                                     16,
+                                     t::U32(luminance > .55f ? t::bg_window : t::text_primary));
+                        if (swatch_pressed)
+                            ImGui::OpenPopup("##sandbox-color-popup");
+                        if (swatch_hovered)
+                            k::ShowTooltip("Pick a light colour");
+                        // Kara's popup: an elevated surface with a crisp 1 px
+                        // border, so it separates cleanly from the drawer. It
+                        // opens below the swatch, or above it near the bottom so
+                        // it never clips off-screen.
+                        constexpr float kPopupWidth = 242;  // picker + presets
+                        constexpr float kPopupHeight = 322; // full picker stack
+                        const float popup_w = (kPopupWidth + 20) * scale;
+                        const float popup_h = kPopupHeight * scale;
+                        float popup_x = swatch.Min.x;
+                        float popup_y = swatch.Max.y + 6 * scale;
+                        const ImVec2 display = ImGui::GetIO().DisplaySize;
+                        if (popup_y + popup_h > display.y - 4 * scale)
+                            popup_y = std::max(4 * scale, swatch.Min.y - 6 * scale - popup_h);
+                        if (popup_x + popup_w > display.x - 4 * scale)
+                            popup_x = std::max(4 * scale, display.x - popup_w - 4 * scale);
+                        ImGui::SetNextWindowPos(ImVec2(popup_x, popup_y));
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                            ImVec2(10 * scale, 10 * scale));
+                        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,
+                                            ImVec2(6 * scale, 6 * scale));
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * scale);
+                        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
+                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+                        ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+                        const bool popup_open =
+                            ImGui::BeginPopup("##sandbox-color-popup");
+                        if (!measuring)
+                            sandbox_color_popup_ = popup_open;
+                        if (popup_open) {
+                            // Keep a measured popup inside the stage even when the
+                            // estimate above was short.
+                            const ImVec2 popup_size = ImGui::GetWindowSize();
+                            const ImVec2 popup_pos = ImGui::GetWindowPos();
+                            if (popup_size.y > 0 &&
+                                popup_pos.y + popup_size.y > display.y - 4 * scale)
+                                ImGui::SetWindowPos(ImVec2(
+                                    popup_pos.x,
+                                    std::max(4 * scale,
+                                             display.y - popup_size.y - 4 * scale)));
+                            float hsv[3] = {float(sandbox.color[0]),
+                                            float(sandbox.color[1]),
+                                            float(sandbox.color[2])};
+                            ImGui::SetNextItemWidth(kPopupWidth * scale);
+                            if (ImGui::ColorPicker3(
+                                    "##sandbox-hsv", hsv,
+                                    ImGuiColorEditFlags_NoSidePreview |
+                                        ImGuiColorEditFlags_NoSmallPreview |
+                                        ImGuiColorEditFlags_NoLabel |
+                                        ImGuiColorEditFlags_NoOptions |
+                                        ImGuiColorEditFlags_PickerHueBar |
+                                        ImGuiColorEditFlags_DisplayHex)) {
+                                for (int channel = 0; channel < 3; ++channel)
+                                    sandbox.color[channel] = hsv[channel];
+                                // The picker reports every frame of a drag, so the
+                                // final colour is held dirty and committed at a
+                                // bounded rate, on release, or when the drag ends.
+                                sandbox.color_dirty = true;
+                            }
+                            if (!measuring && sandbox.color_dirty &&
+                                (now >= sandbox.color_commit_at ||
+                                 ImGui::IsItemDeactivatedAfterEdit() ||
+                                 !ImGui::IsMouseDown(0))) {
+                                send_colour(sandbox.color);
+                                sandbox.color_dirty = false;
+                                sandbox.color_commit_at = now + .08;
+                            }
+                            ImGui::Dummy(ImVec2(1, 2 * scale));
+                            ImGui::PushStyleColor(ImGuiCol_Button, t::bg_field);
+                            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t::button_hover);
+                            ImGui::PushStyleColor(ImGuiCol_ButtonActive, t::button_default);
+                            ImGui::PushStyleColor(ImGuiCol_Text, t::text_primary);
+                            for (int preset = 0; preset < 4; ++preset) {
+                                if (preset)
+                                    ImGui::SameLine();
+                                char id[40];
+                                // Distinct ids: every preset must press on its own.
+                                std::snprintf(id, sizeof(id), "%s##sandbox-temperature%d",
+                                              temperature_names[preset], preset);
+                                if (ImGui::Button(id, ImVec2(56 * scale, 26 * scale)) &&
+                                    !measuring) {
+                                    for (int channel = 0; channel < 3; ++channel)
+                                        sandbox.color[channel] =
+                                            channel == 0   ? temperatures[preset].x
+                                            : channel == 1 ? temperatures[preset].y
+                                                           : temperatures[preset].z;
+                                    sandbox.color_dirty = false;
+                                    send_colour(sandbox.color);
+                                }
+                            }
+                            ImGui::PopStyleColor(4);
+                            ImGui::EndPopup();
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::PopStyleVar(4);
+                        // A popup dismissed by a click outside still commits the
+                        // final colour the throttle was holding.
+                        if (!measuring && !popup_open && sandbox.color_dirty) {
+                            send_colour(sandbox.color);
+                            sandbox.color_dirty = false;
+                            sandbox.color_commit_at = now + .08;
+                        }
+                    }
+                    for (int preset = 0; preset < 4; ++preset) {
+                        const ImRect cell = k::Place(22, 30);
+                        const ImVec2 centre((cell.Min.x + cell.Max.x) * .5f,
+                                            (cell.Min.y + cell.Max.y) * .5f);
+                        char id[32];
+                        std::snprintf(id, sizeof(id), "##sandbox-temp%d", preset);
+                        ImGui::SetCursorScreenPos(ImVec2(centre.x - 8 * scale,
+                                                         centre.y - 8 * scale));
+                        if (ImGui::InvisibleButton(id, ImVec2(16 * scale, 16 * scale)) &&
+                            !measuring) {
+                            for (int channel = 0; channel < 3; ++channel)
+                                sandbox.color[channel] =
+                                    channel == 0   ? temperatures[preset].x
+                                    : channel == 1 ? temperatures[preset].y
+                                                   : temperatures[preset].z;
+                            send_colour(sandbox.color);
+                        }
+                        const bool hovered = ImGui::IsItemHovered();
+                        auto* dl = ImGui::GetWindowDrawList();
+                        const bool current =
+                            std::abs(sandbox.color[0] - temperatures[preset].x) < .5 / 255.0 &&
+                            std::abs(sandbox.color[1] - temperatures[preset].y) < .5 / 255.0 &&
+                            std::abs(sandbox.color[2] - temperatures[preset].z) < .5 / 255.0;
+                        dl->AddCircleFilled(centre, (hovered ? 5.5f : 4.5f) * scale,
+                                            t::U32(temperatures[preset]), 16);
+                        dl->AddCircle(centre, 7.5f * scale,
+                                      t::U32(current ? t::accent_default : t::border_default),
+                                      16, (current ? 1.4f : 1.0f) * scale);
+                        if (hovered)
+                            k::ShowTooltip(temperature_names[preset]);
+                    }
+                    k::EndRow();
+                    k::VGap(10);
+                    param("Intensity###sandbox-intensity", item->intensity, ss::kIntensityMin,
+                          ss::kIntensityMax, "%.1f", EditorAction::SceneSandboxSetIntensity);
+                    k::VGap(10);
+                    param("Radius###sandbox-radius", item->radius, ss::kRadiusMin,
+                          ss::kRadiusMax, "%.0f u", EditorAction::SceneSandboxSetRadius,
+                          f::Opts(f::Map::Log));
+                    k::VGap(10);
+                    // Beam and shadows: collapsed until the user needs the cones.
+                    const bool cone = item->light_type == ss::kWireSpot ||
+                                      item->light_type == ss::kWireBarn;
+                    char beam_detail[64];
+                    if (cone)
+                        std::snprintf(beam_detail, sizeof(beam_detail),
+                                      "%.0f\xC2\xB0 / %.0f\xC2\xB0 \xC2\xB7 Shadows %s",
+                                      item->inner_cone, item->outer_cone,
+                                      item->cast_shadows() ? "on" : "off");
+                    else if (item->light_type == ss::kWireOmni)
+                        std::snprintf(beam_detail, sizeof(beam_detail),
+                                      "360\xC2\xB0 \xC2\xB7 Shadows %s",
+                                      item->cast_shadows() ? "on" : "off");
+                    else
+                        std::snprintf(beam_detail, sizeof(beam_detail),
+                                      "Parallel \xC2\xB7 Shadows %s",
+                                      item->cast_shadows() ? "on" : "off");
+                    k::BeginRow(18, 6);
+                    disclosure_row("Beam & shadows", &sandbox.beam_open, beam_detail);
+                    k::EndRow();
+                    if (sandbox.beam_open) {
+                        k::VGap(10);
+                        if (cone) {
+                            constexpr const char* labels[]{"Inner cone###sandbox-inner",
+                                                           "Outer cone###sandbox-outer"};
+                            auto& inner = d.number(labels[0], item->inner_cone);
+                            auto& outer = d.number(labels[1], item->outer_cone);
+                            float inner_value = float(inner.value);
+                            float outer_value = float(outer.value);
+                            auto inner_edit = f::SliderLine(labels[0], &inner_value, 0.f, 89.f,
+                                                            "%.1f\xC2\xB0", 76, 0);
+                            k::VGap(4);
+                            auto outer_edit = f::SliderLine(labels[1], &outer_value, 1.f, 89.5f,
+                                                            "%.1f\xC2\xB0", 76, 0);
+                            inner.value = inner_value;
+                            inner.active = inner_edit.active;
+                            outer.value = outer_value;
+                            outer.active = outer_edit.active;
+                            if (inner_edit.released || outer_edit.released) {
+                                CameraPose p{};
+                                p[0] = inner.value;
+                                p[1] = std::max(inner.value, outer.value);
+                                if (d.send(EditorAction::SceneSandboxSetCone, selected_index,
+                                           &p)) {
+                                    inner.pending_until = ImGui::GetTime() + 1;
+                                    outer.pending_until = ImGui::GetTime() + 1;
+                                }
+                            }
+                            k::VGap(10);
+                        }
+                        k::Label("Aim & direction", 76);
+                        k::VGap(4);
+                        transform("Pitch###sandbox-light-pitch", item->angles[0], -90.f, 90.f,
+                                  "%.0f\xC2\xB0", 3);
+                        k::VGap(4);
+                        transform("Yaw###sandbox-light-yaw", item->angles[1], -180.f, 180.f,
+                                  "%.0f\xC2\xB0", 4);
+                        k::VGap(4);
+                        transform("Roll###sandbox-light-roll", item->angles[2], -180.f, 180.f,
+                                  "%.0f\xC2\xB0", 5);
+                        k::VGap(10);
+                        bool shadows = item->cast_shadows();
+                        bool visible = item->visible();
+                        bool players = item->include_in_players();
+                        if (k::Checkbox("Cast shadows##sandbox-flag", &shadows))
+                            send_flags(visible, shadows, players);
+                    }
+                    char layers_detail[64];
+                    std::snprintf(layers_detail, sizeof(layers_detail), "%s \xC2\xB7 %s",
+                                  item->visible() ? "Visible" : "Hidden",
+                                  item->include_in_players() ? "Players + World" : "World only");
+                    k::VGap(10);
+                    k::BeginRow(18, 6);
+                    disclosure_row("Transform & layers", &sandbox.transform_open,
+                                   layers_detail);
+                    k::EndRow();
+                    if (sandbox.transform_open) {
+                        k::VGap(10);
+                        transform("Position X###sandbox-px", item->position[0], -4096.f, 4096.f,
+                                  "%.1f", 0);
+                        k::VGap(4);
+                        transform("Position Y###sandbox-py", item->position[1], -4096.f, 4096.f,
+                                  "%.1f", 1);
+                        k::VGap(4);
+                        transform("Position Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
+                                  "%.1f", 2);
+                        k::VGap(10);
+                        bool visible = item->visible();
+                        bool shadows = item->cast_shadows();
+                        bool players = item->include_in_players();
+                        if (k::Checkbox("Visible##sandbox-flag", &visible))
+                            send_flags(visible, shadows, players);
+                        k::VGap(10);
+                        if (k::Checkbox("Include in Players##sandbox-flag", &players))
+                            send_flags(visible, shadows, players);
+                        k::ItemTooltip(
+                            "Off by default: custom lights and props stay in Color and World, "
+                            "never the Players layer.");
+                    }
+                } else {
+                    bool visible = item->visible();
+                    bool players = item->include_in_players();
+                    k::Label("Model path", 84);
+                    k::VGap(4);
+                    k::Field(item->wire_model[0] ? item->wire_model : item->model);
+                    k::VGap(10);
+                    transform("Scale###sandbox-scale", item->scale, ss::kScaleMin,
+                              ss::kScaleMax, "%.2f", 6, f::Opts(f::Map::Log));
+                    // Props cast real-time shadows through CSceneObject type flag
+                    // 0x4000000000, so the summary reports it next to visibility.
+                    char layers_detail[80];
+                    std::snprintf(layers_detail, sizeof(layers_detail),
+                                  "%s \xC2\xB7 Shadows %s \xC2\xB7 %s",
+                                  item->visible() ? "Visible" : "Hidden",
+                                  item->cast_shadows() ? "on" : "off",
+                                  item->include_in_players() ? "Players + World" : "World only");
+                    k::VGap(10);
+                    k::BeginRow(18, 6);
+                    disclosure_row("Transform & layers", &sandbox.transform_open,
+                                   layers_detail);
+                    k::EndRow();
+                    if (sandbox.transform_open) {
+                        k::VGap(10);
+                        transform("Position X###sandbox-px", item->position[0], -4096.f, 4096.f,
+                                  "%.1f", 0);
+                        k::VGap(4);
+                        transform("Position Y###sandbox-py", item->position[1], -4096.f, 4096.f,
+                                  "%.1f", 1);
+                        k::VGap(4);
+                        transform("Position Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
+                                  "%.1f", 2);
+                        k::VGap(10);
+                        transform("Pitch###sandbox-pitch", item->angles[0], -90.f, 90.f,
+                                  "%.0f\xC2\xB0", 3);
+                        k::VGap(4);
+                        transform("Yaw###sandbox-yaw", item->angles[1], -180.f, 180.f,
+                                  "%.0f\xC2\xB0", 4);
+                        k::VGap(4);
+                        transform("Roll###sandbox-roll", item->angles[2], -180.f, 180.f,
+                                  "%.0f\xC2\xB0", 5);
+                        k::VGap(10);
+                        bool shadows = item->cast_shadows();
+                        if (k::Checkbox("Visible##sandbox-prop", &visible))
+                            send_flags(visible, shadows, players);
+                        k::VGap(10);
+                        if (k::Checkbox("Cast shadows##sandbox-prop", &shadows))
+                            send_flags(visible, shadows, players);
+                        k::ItemTooltip(
+                            "Sun and custom lights draw this prop into their shadow maps.");
+                        k::VGap(10);
+                        if (k::Checkbox("Include in Players##sandbox-prop", &players))
+                            send_flags(visible, shadows, players);
+                        k::ItemTooltip(
+                            "Off by default: custom lights and props stay in Color and World, "
+                            "never the Players layer.");
+                    }
                 }
             }
-            split();
-            lens_rain::Controls lens;
-            const bool lens_published = lens_rain_runtime::panel_settings(lens);
-            const bool raining = on && preset == int(weather::Preset::RainStorm);
-            k::SectionTitle("Lens", "Water on the camera lens while the shot rains.",
-                            lens_published && lens.enabled ? (raining ? "Rain on lens" : "Waiting for rain")
-                                                           : "Dry lens");
-            k::VGap(15);
+        } else {
+            // Weather: the same controls, folded into the 444 px single column.
             {
-                f::Greyed off(!on || !lens_published);
-                check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
-                k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "
-                               "land. Drawn on Color and World only.");
-                k::VGap(10);
-                f::Greyed lens_off(!lens.enabled);
-                line("Amount###lens-amount", lens.look.amount, lens_rain::kRanges[0].low,
-                     lens_rain::kRanges[0].high, "%.2f", EditorAction::SetLensAmount,
-                     f::Resets(.35));
-                k::VGap(10);
-                line("Drop size###lens-size", lens.look.size, lens_rain::kRanges[1].low,
-                     lens_rain::kRanges[1].high, "%.2fx", EditorAction::SetLensSize, f::Resets(1));
-                k::VGap(10);
-                k::Disclosure("Runoff and glass", &d.lens_detail);
-                if (d.lens_detail) {
+                // Five sections share one narrow column and the page must hold
+                // every row, the transient hero-tracks note, and Stop / restore
+                // inside the 786 px drawer at 1080p. A 10 px divider gap keeps
+                // that promise without touching the other pages' rhythm.
+                auto weather_split = [&] {
                     k::VGap(10);
-                    line("Slide###lens-slide", lens.look.slide, lens_rain::kRanges[2].low,
-                         lens_rain::kRanges[2].high, "%.2f", EditorAction::SetLensSlide,
+                    k::Divider();
+                    k::VGap(10);
+                };
+                f::Greyed dim(!live);
+                weather::Settings w;
+                const bool published = weather_runtime::panel_settings(w);
+                const bool on = published && w.enabled();
+                static const char* const presets[]{"Off##weather",       "Light snow##weather",
+                                                   "Blizzard##weather",  "Rain storm##weather",
+                                                   "Sandstorm##weather", "Dust haze##weather",
+                                                   "Ground fog##weather", "Ash##weather"};
+                static const char* const names[]{"Off",       "Light snow", "Blizzard",
+                                                 "Rain storm", "Sandstorm",  "Dust haze",
+                                                 "Ground fog", "Ash"};
+                const int preset = int(w.preset);
+                // Compact one-line rows (Follow's rig style); Intensity stays the full row.
+                auto line = [&](const char* label, double value, float low, float high,
+                                const char* fmt, EditorAction action,
+                                f::SliderOpts opt = f::SliderOpts{}) {
+                    scalar(label, value, low, high, fmt, action, false, opt);
+                };
+                char wind_detail[48], flakes_detail[24], ground_detail[32];
+                std::snprintf(wind_detail, sizeof(wind_detail), "%.0f\xC2\xB0 \xC2\xB7 %.0f u/s",
+                              w.wind_direction, w.wind_speed);
+                const char* kinds[]{"None", "Snow", "Snow", "Rain", "Sand", "Sand", "None", "Ash"};
+                std::snprintf(flakes_detail, sizeof(flakes_detail), "%s",
+                              kinds[std::clamp(preset, 0, 7)]);
+                // Tracks: ready over the whole shot, or filling in as it plays.
+                const bool tracks_here = w.hero_tracks && w.coating > 0.0f &&
+                                         weather::takes_tracks(static_cast<weather::Preset>(preset));
+                const double track_cover =
+                    tracks_here ? weather_runtime::hero_track_coverage() : -1.0;
+                std::snprintf(ground_detail, sizeof(ground_detail), "%.0f%% coating%s",
+                              w.coating * 100.0, track_cover >= 1.0 ? " \xC2\xB7 tracks" : "");
+                // The Weather page stacks five sections in one 444 px column.
+                // A 10 px title gap (instead of the usual 15) keeps every row
+                // plus Stop / restore inside the 786 px drawer at 1080p.
+                constexpr float kWeatherTitleGap = 10;
+                k::SectionTitle("Weather",
+                                "Saved with the shot. Playback, scrubbing and export match exactly.",
+                                published ? names[std::clamp(preset, 0, 7)] : "Dolly weather");
+                k::VGap(kWeatherTitleGap);
+                {
+                    f::Greyed none(!published);
+                    // All eight presets visible at once: two rows of four Kara tabs.
+                    for (int row = 0; row < 2; ++row) {
+                        if (row)
+                            k::VGap(2);
+                        k::BeginRow(30, 4);
+                        const float width = (k::Avail() - 3 * 4) / 4;
+                        for (int i = row * 4; i < row * 4 + 4; ++i)
+                            if (k::Tab(presets[i], i == preset, width) && i != preset)
+                                d.send(EditorAction::SetWeatherPreset, i);
+                        k::EndRow();
+                    }
+                }
+                if (published && !on) {
+                    k::VGap(10);
+                    k::Notice("Pick a preset to turn on wind, flakes and haze.", t::text_dim);
+                }
+                k::VGap(kWeatherTitleGap);
+                {
+                    f::Greyed off(!on);
+                    const int quality = int(w.quality == weather::Quality::High);
+                    static const char* const qualities[]{"Standard##weather-quality",
+                                                         "High##weather-quality"};
+                    k::BeginRow(26, 4);
+                    const float qwidth = (k::Avail() - 4) / 2;
+                    for (int i = 0; i < 2; ++i) {
+                        if (k::Tab(qualities[i], i == quality, qwidth) && i != quality)
+                            d.send(EditorAction::SetWeatherQuality, i);
+                        k::ItemTooltip("Weather detail for live preview and video exports. High adds "
+                                       "finer sand, reflections and puddle ripples.");
+                    }
+                    k::EndRow();
+                    k::VGap(10);
+                    // One clean row: the Weather page must fit 1080p without
+                    // scrolling, and Intensity is the only full-width slider.
+                    scalar("Intensity###weather-intensity", w.intensity, weather::kIntensityMin,
+                           weather::kIntensityMax, "%.2f", EditorAction::SetWeatherIntensity, false,
+                           f::Resets(1));
+                    k::VGap(10);
+                    k::Disclosure("Timing and gusts", &d.weather_timing);
+                    if (d.weather_timing) {
+                        k::VGap(10);
+                        auto build_up = f::Resets(0);
+                        build_up.map = f::Map::Log1p;
+                        line("Build-up###weather-build-up", w.build_up, weather::kBuildUpMin,
+                             weather::kBuildUpMax, "%.0f s", EditorAction::SetWeatherBuildUp,
+                             build_up);
+                        k::ItemTooltip("Seconds from the shot start for snow, sand or wetness to "
+                                       "settle. 0 starts settled.");
+                        k::VGap(10);
+                        line("Gusts###wind-gusts", w.gusts, weather::kGustsMin,
+                             weather::kGustsMax, "%.2f", EditorAction::SetWindGusts,
+                             f::Resets(1));
+                    }
+                }
+                weather_split();
+                k::SectionTitle("Wind", "Moves haze, flakes and drifts around the map.",
+                                on ? wind_detail : "Wind sim");
+                k::VGap(kWeatherTitleGap);
+                {
+                    f::Greyed off(!on);
+                    line("Direction###wind-direction", w.wind_direction, 0, 360, "%.0f\xC2\xB0",
+                         EditorAction::SetWindDirection,
+                         f::Resets(weather::kWindDirectionDefault));
+                    k::VGap(10);
+                    line("Speed###wind-speed", w.wind_speed, weather::kWindSpeedMin,
+                         weather::kWindSpeedMax, "%.0f u/s", EditorAction::SetWindSpeed);
+                    k::VGap(10);
+                    check("Hero wakes", w.hero_wakes, EditorAction::SetWeatherHeroWakes);
+                    k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
+                }
+                weather_split();
+                k::SectionTitle("Precipitation", "Snow, rain, sand and ash flakes.",
+                                on ? flakes_detail : "Flakes");
+                k::VGap(kWeatherTitleGap);
+                {
+                    f::Greyed off(!on);
+                    line("Size###flake-size", w.flake_size, weather::kFlakeSizeMin,
+                         weather::kFlakeSizeMax, "%.2fx", EditorAction::SetFlakeSize,
                          f::Resets(1));
                     k::VGap(10);
-                    line("Trails###lens-trails", lens.look.trails, lens_rain::kRanges[3].low,
-                         lens_rain::kRanges[3].high, "%.2f", EditorAction::SetLensTrails,
+                    line("Density###flake-density", w.density, weather::kDensityMin,
+                         weather::kDensityMax, "%.2fx", EditorAction::SetPrecipitationDensity,
+                         f::Resets(1));
+                }
+                weather_split();
+                k::SectionTitle("Ground and haze",
+                                "Coating settles where open sky is above; haze rises to the ceiling.",
+                                on ? ground_detail : "Surfaces");
+                k::VGap(kWeatherTitleGap);
+                {
+                    f::Greyed off(!on);
+                    line("Coating###weather-coating", w.coating, weather::kCoatingMin,
+                         weather::kCoatingMax, "%.2f", EditorAction::SetWeatherCoating);
+                    k::VGap(10);
+                    {
+                        f::Greyed no_cover(
+                            !weather::takes_tracks(static_cast<weather::Preset>(preset)));
+                        check("Hero tracks", w.hero_tracks, EditorAction::SetWeatherHeroTracks);
+                        k::ItemTooltip("Heroes leave footprints in snow, sand, dust and ash. Dolly "
+                                       "keeps where they walk while the replay plays.");
+                    }
+                    if (on && tracks_here && track_cover >= 0.0 && track_cover < 1.0) {
+                        k::VGap(6);
+                        char note[64];
+                        std::snprintf(note, sizeof(note),
+                                      "Tracks here appear once the replay is read or played.");
+                        k::Notice(note, t::text_dim);
+                    }
+                    k::VGap(10);
+                    k::Disclosure("Haze and layers", &d.weather_haze);
+                    if (d.weather_haze) {
+                        k::VGap(10);
+                        line("Ceiling###weather-ceiling", w.height_ceiling,
+                             weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
+                             EditorAction::SetWeatherHeightCeiling);
+                        k::VGap(10);
+                        check("Include in Effects layer", w.include_in_effects,
+                              EditorAction::SetWeatherIncludeEffects);
+                        k::ItemTooltip(
+                            "Weather is always in Color and World, never in Players or Depth.");
+                    }
+                }
+                weather_split();
+                lens_rain::Controls lens;
+                const bool lens_published = lens_rain_runtime::panel_settings(lens);
+                const bool raining = on && preset == int(weather::Preset::RainStorm);
+                // Lens is a staging extra, so it collapses to one summary row:
+                // the Weather page then fits 1080p with the footer always visible.
+                char lens_detail[64];
+                std::snprintf(lens_detail, sizeof(lens_detail), "%s",
+                              lens_published && lens.enabled
+                                  ? (raining ? "Rain on lens" : "Waiting for rain")
+                                  : "Dry lens");
+                k::BeginRow(18, 6);
+                disclosure_row("Lens", &d.lens_open, lens_detail);
+                k::EndRow();
+                if (d.lens_open) {
+                    k::VGap(10);
+                    f::Greyed off(!on || !lens_published);
+                    check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
+                    k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "
+                                   "land. Drawn on Color and World only.");
+                    k::VGap(10);
+                    f::Greyed lens_off(!lens.enabled);
+                    line("Amount###lens-amount", lens.look.amount, lens_rain::kRanges[0].low,
+                         lens_rain::kRanges[0].high, "%.2f", EditorAction::SetLensAmount,
                          f::Resets(.35));
                     k::VGap(10);
-                    line("Refraction###lens-refraction", lens.look.refraction,
-                         lens_rain::kRanges[4].low, lens_rain::kRanges[4].high, "%.2f",
-                         EditorAction::SetLensRefraction, f::Resets(.75));
+                    line("Drop size###lens-size", lens.look.size, lens_rain::kRanges[1].low,
+                         lens_rain::kRanges[1].high, "%.2fx", EditorAction::SetLensSize,
+                         f::Resets(1));
                     k::VGap(10);
-                    line("Softness###lens-softness", lens.look.softness,
-                         lens_rain::kRanges[5].low, lens_rain::kRanges[5].high, "%.2f",
-                         EditorAction::SetLensSoftness, f::Resets(.5));
+                    k::Disclosure("Runoff and glass", &d.lens_detail);
+                    if (d.lens_detail) {
+                        k::VGap(10);
+                        line("Slide###lens-slide", lens.look.slide, lens_rain::kRanges[2].low,
+                             lens_rain::kRanges[2].high, "%.2f", EditorAction::SetLensSlide,
+                             f::Resets(1));
+                        k::VGap(10);
+                        line("Trails###lens-trails", lens.look.trails, lens_rain::kRanges[3].low,
+                             lens_rain::kRanges[3].high, "%.2f", EditorAction::SetLensTrails,
+                             f::Resets(.35));
+                        k::VGap(10);
+                        line("Refraction###lens-refraction", lens.look.refraction,
+                             lens_rain::kRanges[4].low, lens_rain::kRanges[4].high, "%.2f",
+                             EditorAction::SetLensRefraction, f::Resets(.75));
+                        k::VGap(10);
+                        line("Softness###lens-softness", lens.look.softness,
+                             lens_rain::kRanges[5].low, lens_rain::kRanges[5].high, "%.2f",
+                             EditorAction::SetLensSoftness, f::Resets(.5));
+                    }
                 }
             }
-            k::VGap(15);
-            k::Divider();
-            k::EndColumns();
         }
-        k::VGap(15);
+        split();
         draw_kara_footer(s);
     } else if (tab == 4) {
         {
@@ -889,7 +2019,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (recording) {
                 char line[80];
                 if (const auto total = export_take_frames(s)) {
-                    // "1,810 / 15,720 frames · about 21 min left" from this take's own rate.
+                    // "1,810 / 15,720 frames Â· about 21 min left" from this take's own rate.
                     LARGE_INTEGER now{};
                     QueryPerformanceCounter(&now);
                     const double rate = estimate::capture_rate(
@@ -960,7 +2090,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (row_dropdown("Export speed", "##speed", &speed, speed_labels, 7))
                     d.send(EditorAction::SetVideoSpeed, speeds[speed]);
                 if (const auto frames = export_take_frames(s)) {
-                    // "15,720 frames · 26.2 s of video · about 24 min to record"; the
+                    // "15,720 frames Â· 26.2 s of video Â· about 24 min to record"; the
                     // time appears once a fixed-step color take of this kind has
                     // finished. Layered exports give the per-pass size only.
                     k::VGap(10);

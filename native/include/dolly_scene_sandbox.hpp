@@ -1,0 +1,399 @@
+#pragma once
+// Scene sandbox core: the DLYSCN01 wire block, the editor's placed items, the
+// Source-space transform and light parameter math, and the pure reconciler.
+//
+// Nothing here touches Windows, the engine or shared memory. The native runtime
+// (dolly_scene_sandbox_runtime_win.cpp) and the editor wire binding
+// (dolly_editor_win.cpp) are the only code that does, and both are built on
+// these functions so the engine-facing behaviour stays unit-testable:
+//
+//   * wire decode + per-row validation (docs/internal/SCENE_SANDBOX_WIRE.md),
+//   * models/.../*.vmdl_c -> models/.../*.vmdl source path normalization,
+//   * Source (pitch, yaw, roll) + position + scale -> CTransform, matrix3x4
+//     and forward direction,
+//   * CLightObjectDesc (0x120) construction and the pure cone/color fallback
+//     for the client normalizer,
+//   * the desired-list -> live-handle reconciler.
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace dolly::scene_sandbox {
+
+inline constexpr char kMagic[8] = {'D', 'L', 'Y', 'S', 'C', 'N', '0', '1'};
+inline constexpr std::uint32_t kAbi = 1;
+inline constexpr std::size_t kMaxItems = 64;
+inline constexpr std::size_t kModelBytes = 256;
+inline constexpr std::size_t kNameBytes = 64;
+inline constexpr std::size_t kCacheDirBytes = 260;
+inline constexpr std::uint32_t kAllSelected = 0xFFFFFFFFu;
+
+// Header flags: bit 0 sandbox open/active, bit 1 favorite thumbnails warmed.
+inline constexpr std::uint32_t kHeaderActive = 1;
+inline constexpr std::uint32_t kHeaderThumbs = 2;
+inline constexpr std::uint32_t kHeaderFlagMask = 3;
+
+// Row flags: bit 0 visible, bit 1 cast_shadows, bit 2 include_in_players,
+// bit 3 is_light (derived from the library index by the editor).
+inline constexpr std::uint32_t kRowVisible = 1;
+inline constexpr std::uint32_t kRowShadows = 2;
+inline constexpr std::uint32_t kRowPlayers = 4;
+inline constexpr std::uint32_t kRowLight = 8;
+inline constexpr std::uint32_t kRowFlagMask = 15;
+
+// Library order from dolly/object_library.py; light types from
+// dolly/object_model.py LIGHT_TYPES. Both are protocol-stable.
+inline constexpr std::uint32_t kLibraryCount = 15;
+inline constexpr std::uint32_t kFirstLightIndex = 7;
+inline constexpr std::uint32_t kLastLightIndex = 13;
+inline constexpr std::uint32_t kStockPropIndex = 14;
+inline constexpr std::uint32_t kWireOmni = 0;
+inline constexpr std::uint32_t kWireSpot = 1;
+inline constexpr std::uint32_t kWireDirectional = 2;
+inline constexpr std::uint32_t kWireOrtho = 3;
+inline constexpr std::uint32_t kWireBarn = 4;
+inline constexpr std::uint32_t kWireLightTypeCount = 5;
+
+// Engine CLightObjectDesc light types (SHADOW_RE_NOTES.md §3). The wire order is
+// 0 omni, 1 spot, 2 directional, 3 ortho, 4 barn; the engine order is
+// 1 omni, 2 directional, 3 spot, 4 ortho. They are NOT the same.
+// CreateLightObject (scene 0xD31A0) case 5 is not a barn light: it builds a
+// +/-range box light with no direct illumination (the client only uses it for
+// the WorldRenderer/EnvironmentMaps path at client 0xA96BD0). Real barn lights
+// are CSceneBarnLightObject, created through CBarnLightObjectDesc, not through
+// CreateLightObject. The wire barn light is therefore an engine ortho light: a
+// rectangular parallel beam whose aperture is +0x84/+0x88.
+inline constexpr std::uint32_t kEngineOmni = 1;
+inline constexpr std::uint32_t kEngineDirectional = 2;
+inline constexpr std::uint32_t kEngineSpot = 3;
+inline constexpr std::uint32_t kEngineOrtho = 4;
+inline constexpr std::uint32_t kEngineEnvironmentBox = 5;  // never emitted
+
+// Editor value limits, mirrored from dolly/object_model.py.
+inline constexpr float kPositionLimit = 1.0e6f;
+inline constexpr float kAngleLimit = 1.0e5f;
+inline constexpr float kScaleMin = 0.05f;
+inline constexpr float kScaleMax = 20.0f;
+inline constexpr float kIntensityMin = 0.0f;
+inline constexpr float kIntensityMax = 100.0f;
+inline constexpr float kRadiusMin = 16.0f;
+inline constexpr float kRadiusMax = 16384.0f;
+inline constexpr float kInnerConeMin = 0.0f;
+inline constexpr float kInnerConeMax = 89.0f;
+inline constexpr float kOuterConeMin = 1.0f;
+inline constexpr float kOuterConeMax = 89.5f;
+
+inline constexpr std::size_t kHeaderBytes = 296;
+inline constexpr std::size_t kRowBytes = 392;
+inline constexpr std::size_t kBlockBytes = kHeaderBytes + kMaxItems * kRowBytes;
+
+// CLightObjectDesc (scenesystem, build 6883): 0x120 bytes, copied into the
+// light object at +0x100. CLightObjectDesc::Normalize lives in client.dll.
+inline constexpr std::size_t kLightDescBytes = 0x120;
+
+// CTransform (meshsystem build 6883): pos[3], scale, quat[4] = 32 bytes.
+inline constexpr std::size_t kEngineTransformBytes = 32;
+
+#pragma pack(push, 1)
+// `<8s7I260s>` from the wire contract.
+struct SceneSandboxWireHeader {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t count;
+    std::uint32_t selected;
+    std::uint32_t capacity;
+    std::uint32_t reserved;
+    char cache_dir[kCacheDirBytes];
+};
+// `<4I14f256s64s>` from the wire contract.
+struct SceneSandboxWireRow {
+    std::uint32_t uid;
+    std::uint32_t flags;
+    std::uint32_t library_index;
+    std::uint32_t light_type;
+    float position[3];
+    float angles[3];
+    float scale;
+    float color[3];
+    float intensity;
+    float radius;
+    float inner_cone;
+    float outer_cone;
+    char model[kModelBytes];
+    char name[kNameBytes];
+};
+struct SceneSandboxWireBlock {
+    SceneSandboxWireHeader header;
+    SceneSandboxWireRow rows[kMaxItems];
+};
+#pragma pack(pop)
+
+static_assert(sizeof(SceneSandboxWireHeader) == kHeaderBytes, "DLYSCN01 header is 296 bytes");
+static_assert(sizeof(SceneSandboxWireRow) == kRowBytes, "DLYSCN01 row is 392 bytes");
+static_assert(sizeof(SceneSandboxWireBlock) == kBlockBytes, "DLYSCN01 block is 25384 bytes");
+static_assert(offsetof(SceneSandboxWireHeader, sequence) == 8, "Seqlock sequence offset");
+static_assert(offsetof(SceneSandboxWireHeader, abi) == 12, "Header ABI offset");
+static_assert(offsetof(SceneSandboxWireHeader, flags) == 16, "Header flags offset");
+static_assert(offsetof(SceneSandboxWireHeader, count) == 20, "Header count offset");
+static_assert(offsetof(SceneSandboxWireHeader, selected) == 24, "Header selected offset");
+static_assert(offsetof(SceneSandboxWireHeader, capacity) == 28, "Header capacity offset");
+static_assert(offsetof(SceneSandboxWireHeader, reserved) == 32, "Header reserved offset");
+static_assert(offsetof(SceneSandboxWireHeader, cache_dir) == 36, "Header cache dir offset");
+static_assert(offsetof(SceneSandboxWireRow, uid) == 0, "Row uid offset");
+static_assert(offsetof(SceneSandboxWireRow, flags) == 4, "Row flags offset");
+static_assert(offsetof(SceneSandboxWireRow, library_index) == 8, "Row library offset");
+static_assert(offsetof(SceneSandboxWireRow, light_type) == 12, "Row light type offset");
+static_assert(offsetof(SceneSandboxWireRow, position) == 16, "Row position offset");
+static_assert(offsetof(SceneSandboxWireRow, angles) == 28, "Row angles offset");
+static_assert(offsetof(SceneSandboxWireRow, scale) == 40, "Row scale offset");
+static_assert(offsetof(SceneSandboxWireRow, color) == 44, "Row color offset");
+static_assert(offsetof(SceneSandboxWireRow, intensity) == 56, "Row intensity offset");
+static_assert(offsetof(SceneSandboxWireRow, radius) == 60, "Row radius offset");
+static_assert(offsetof(SceneSandboxWireRow, inner_cone) == 64, "Row inner cone offset");
+static_assert(offsetof(SceneSandboxWireRow, outer_cone) == 68, "Row outer cone offset");
+static_assert(offsetof(SceneSandboxWireRow, model) == 72, "Row model offset");
+static_assert(offsetof(SceneSandboxWireRow, name) == 328, "Row name offset");
+
+// One decoded, validated placed item. `model` is the normalized engine source
+// path (models/.../*.vmdl), empty for a light or a proxy-only prop row;
+// `wire_model` keeps the exact published text (models/.../*.vmdl_c) for the
+// editor's thumbnail cache and labels.
+struct Item {
+    std::uint32_t uid = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t library_index = 0;
+    std::uint32_t light_type = 0;
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1;
+    float color[3]{};
+    float intensity = 0;
+    float radius = 0;
+    float inner_cone = 0;
+    float outer_cone = 0;
+    char model[kModelBytes]{};
+    char wire_model[kModelBytes]{};
+    char name[kNameBytes]{};
+    bool is_light = false;
+
+    bool visible() const noexcept { return (flags & kRowVisible) != 0; }
+    bool cast_shadows() const noexcept { return (flags & kRowShadows) != 0; }
+    bool include_in_players() const noexcept { return (flags & kRowPlayers) != 0; }
+    bool has_model() const noexcept { return model[0] != '\0'; }
+};
+
+struct Config {
+    std::uint32_t sequence = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t selected = kAllSelected;
+    std::uint32_t count = 0;
+    std::uint32_t rejected = 0;  // rows dropped by per-row validation
+    bool active = false;
+    bool prewarmed = false;
+    std::array<char, kCacheDirBytes> cache_dir{};
+    std::array<Item, kMaxItems> items{};
+
+    const Item* find(std::uint32_t uid) const noexcept {
+        for (std::uint32_t index = 0; index < count; ++index)
+            if (items[index].uid == uid)
+                return &items[index];
+        return nullptr;
+    }
+};
+
+// Header validation only: magic, ABI, even sequence, capacity, count, selection,
+// flags and the NUL-terminated cache directory.
+bool valid_header(const SceneSandboxWireHeader& header) noexcept;
+
+// Whole-block decode. A bad header rejects the block; a bad row is skipped and
+// counted in Config::rejected so one unresolved model cannot drop the list.
+bool decode(const SceneSandboxWireBlock& block, Config& out) noexcept;
+bool decode(const void* bytes, std::size_t size, Config& out) noexcept;
+
+// One row, already validated against the library order and light ranges.
+// `out` receives the normalized model path. `error` is optional.
+bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error = nullptr) noexcept;
+
+// models/.../foo.vmdl_c -> models/.../foo.vmdl. Rejects a leading '/', a
+// backslash, a drive/absolute path, an empty component, any ".." component, a
+// non-"models/" prefix, and any extension other than .vmdl / .vmdl_c. `out` is
+// left untouched on failure.
+bool normalize_vmdl_source_path(std::string_view path, std::string& out) noexcept;
+// Same, into the fixed row field. Returns false when the path is invalid or
+// does not fit with its NUL terminator.
+bool normalize_vmdl_source_path(std::string_view path, char (&out)[kModelBytes]) noexcept;
+
+// Source (pitch, yaw, roll) degrees + position + scale. The first 32 bytes are
+// exactly the engine CTransform (pos[3], scale, quat[4]); matrix is the scaled
+// row-major 3x4 (rows forward/left/up, column 3 translation) the mesh system
+// writes to obj + 0x30.
+struct Transform {
+    float position[3]{};
+    float scale = 1;
+    float quat[4]{};      // x, y, z, w
+    float matrix[3][4]{}; // row-major, scaled rotation + translation
+    float forward[3]{};   // unit Source forward direction
+};
+static_assert(offsetof(Transform, quat) == 16, "CTransform quat offset");
+static_assert(offsetof(Transform, matrix) == kEngineTransformBytes, "CTransform prefix size");
+
+bool build_transform(const Item& item, Transform& out) noexcept;
+// Write the row-major 3x4 as the 48 bytes the mesh system reads at obj + 0x30.
+bool write_matrix3x4(const Transform& transform, unsigned char* out) noexcept;
+
+// Static-prop CSceneObject flags (SHADOW_RE_NOTES.md). The client model entity
+// creates every scene object with type flags 0x4100000001; its EF_NOSHADOW sync
+// (client 0xC70E57..0xC70ECA, fed by the "disableshadows" input at 0xAB0A0E)
+// clears or sets bit 38 (0x4000000000) in [obj+0x98] and calls
+// SyncSceneObjectFlags (scene slot 141). Shadow-depth views (map sun CSM and
+// every dynamic light) only collect objects that carry that bit.
+// Object flags ([obj+0x90]) for a model-entity scene object: client
+// 0x18C5820..0x18C583E passes 0x2000000000 (+8 for one model class) to
+// MeshSystem001 slot 19. Bit 37 makes the per-frame visibility walk
+// (scene 0xF1921) stamp [obj+0xB0], as for every client prop.
+inline constexpr std::uint64_t kPropObjectFlags = 0x2000000000ULL;
+inline constexpr std::uint64_t kPropTypeFlagsBase = 0x0100000001ULL;
+inline constexpr std::uint64_t kPropTypeCastShadows = 0x4000000000ULL;
+inline constexpr std::uint64_t kPropTypeFlags = kPropTypeFlagsBase | kPropTypeCastShadows;
+static_assert(kPropTypeFlags == 0x4100000001ULL, "client model-entity type flags");
+// Type flags for a new prop, and the live [obj+0x98] rewrite for a toggle that
+// leaves every other engine-owned bit untouched.
+constexpr std::uint64_t prop_type_flags(bool cast_shadows) noexcept {
+    return cast_shadows ? kPropTypeFlags : kPropTypeFlagsBase;
+}
+constexpr std::uint64_t apply_prop_shadow_flag(std::uint64_t type_flags,
+                                               bool cast_shadows) noexcept {
+    return cast_shadows ? (type_flags | kPropTypeCastShadows)
+                        : (type_flags & ~kPropTypeCastShadows);
+}
+
+// CLightObjectDesc shadow fields (SHADOW_RE_NOTES.md). CLightBinner::AddLight
+// (scenesystem 0x1B6EF0) reads +0x3D each frame from the light's embedded desc,
+// so a live toggle needs no re-create. +0x74 is the baked shadow channel: 0xFF
+// means dynamic-only; any other value routes the light to a baked channel and
+// requests a shadow map even when +0x3D is 0. +0x40/+0x44 are the shadow map
+// size; the binner keeps max(x, y) and falls back to 1024 when both are 0.
+inline constexpr std::size_t kLightDescShadowWidth = 0x40;
+inline constexpr std::size_t kLightDescShadowHeight = 0x44;
+inline constexpr std::size_t kLightDescShadowChannel = 0x74;
+inline constexpr std::uint8_t kLightShadowChannelDynamic = 0xFFu;
+inline constexpr std::int32_t kLightShadowResolution = 1024;
+// Ortho/barn aperture (CLightObjectDesc +0x84/+0x88). The client copies
+// m_flOrthoLightWidth/Height (light component +0xCC/+0xD0) here for type 4
+// (client 0xA22A51..0xA22A73) and sizes the shadow map from their aspect.
+// A zero aperture lights nothing.
+inline constexpr std::size_t kLightDescOrthoWidth = 0x84;
+inline constexpr std::size_t kLightDescOrthoHeight = 0x88;
+inline constexpr float kLightApertureMin = 8.0f;
+inline constexpr float kLightApertureMax = 8192.0f;
+inline constexpr std::int32_t kLightShadowResolutionMin = 64;
+
+struct LightAperture {
+    float width = 0;
+    float height = 0;
+    std::int32_t shadow_width = kLightShadowResolution;
+    std::int32_t shadow_height = kLightShadowResolution;
+};
+// Ortho: a square beam radius*sin(outer) wide. Barn: a rectangle
+// radius*sin(outer) wide and radius*sin(max(inner, 1)) tall. Lengths are
+// clamped to [kLightApertureMin, kLightApertureMax]; the long side gets the
+// full shadow resolution and the short side keeps the aspect.
+LightAperture light_aperture(std::uint32_t wire_type, float radius, float inner_cone,
+                             float outer_cone) noexcept;
+
+// Wire light type (0..4) -> engine CLightObjectDesc type (1..5); 0 when unknown.
+std::uint8_t engine_light_type(std::uint32_t wire_type) noexcept;
+
+// Fill a zeroed CLightObjectDesc with the verified raw fields from
+// RE_REPORT.md §4.2-4.3. Cone cosines and color/flag bits are derived by
+// normalize_light_desc() (or the client normalizer when it is available).
+bool build_light_desc(const Item& item, unsigned char* out) noexcept;
+// Pure fallback for client.dll CLightObjectDesc::Normalize: cos(outer),
+// cos(inner), cos(min(outer, 89.9)), 1/(outer_cos - inner_cos), the final linear
+// color, the basis direction (negated for directional) and the +0xD0 flag bits.
+void normalize_light_desc(unsigned char* desc) noexcept;
+
+// Whether a row owns a real engine object. Lights always do; a prop needs a
+// resolved stock model, otherwise the desktop overlay's proxy is all there is.
+bool spawnable(const Item& item) noexcept;
+
+// Live gizmo preview: copy the drag pose onto the row with `uid` (clamped to the
+// editor limits). The runtime applies this to a private copy of the desired
+// list before reconciling, so the engine object follows the cursor. Returns
+// false when no such row exists or any value is not finite.
+bool apply_drag_override(Config& config, std::uint32_t uid, const float position[3],
+                         const float angles[3], float scale) noexcept;
+
+// `[CSceneObject + 0xD8]` owner handle for a spawned row. The engine's "no
+// entity" constant is 0xFFFFFFFF (0 is a valid handle), and every Dolly object
+// defaults to it so dolly_player_capture's owner_is_player never classifies it
+// into the Players matte. Only a row with include_in_players and a known target
+// receives that target instead.
+inline constexpr std::uint32_t kNoOwner = 0xFFFFFFFFu;
+std::uint32_t owner_handle(const Item& item, std::uint32_t player_handle) noexcept;
+
+// Applied state of one live engine object. `state` lets the reconciler leave a
+// pending or failed model alone instead of retrying it every frame.
+enum class LiveState : std::uint32_t { Pending = 0, Spawned = 1, Failed = 2 };
+
+struct LiveItem {
+    std::uint32_t uid = 0;
+    std::uint32_t flags = 0;
+    std::uint32_t light_type = 0;
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1;
+    float color[3]{};
+    float intensity = 0;
+    float radius = 0;
+    float inner_cone = 0;
+    float outer_cone = 0;
+    char model[kModelBytes]{};
+    bool is_light = false;
+    LiveState state = LiveState::Pending;
+};
+
+struct Plan {
+    bool world_reset = false;
+    std::uint32_t rejected = 0;
+    std::size_t delete_count = 0;
+    std::uint32_t deletes[kMaxItems]{};
+    std::size_t create_count = 0;
+    std::uint32_t creates[kMaxItems]{};
+    std::size_t transform_count = 0;
+    std::uint32_t transforms[kMaxItems]{};
+    std::size_t light_count = 0;
+    std::uint32_t lights[kMaxItems]{};
+    std::size_t flags_count = 0;
+    std::uint32_t flags[kMaxItems]{};
+
+    bool empty() const noexcept {
+        return !delete_count && !create_count && !transform_count && !light_count &&
+               !flags_count;
+    }
+};
+
+// Diff the desired list against the live handles, keyed by uid. A changed row
+// model is a delete + create (same uid) so the runtime processes the delete
+// first. A world-generation bump deletes and recreates everything and sets
+// Plan::world_reset, which tells the runtime to drop the old handles without
+// calling into the destroyed world.
+Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_count,
+               std::uint32_t live_world_generation, std::uint32_t world_generation) noexcept;
+
+} // namespace dolly::scene_sandbox
+
+namespace dolly {
+using SceneSandboxConfig = scene_sandbox::Config;
+using SceneSandboxItem = scene_sandbox::Item;
+using SceneSandboxLiveItem = scene_sandbox::LiveItem;
+using SceneSandboxPlan = scene_sandbox::Plan;
+using SceneSandboxTransform = scene_sandbox::Transform;
+using SceneSandboxWireHeader = scene_sandbox::SceneSandboxWireHeader;
+using SceneSandboxWireRow = scene_sandbox::SceneSandboxWireRow;
+using SceneSandboxWireBlock = scene_sandbox::SceneSandboxWireBlock;
+} // namespace dolly

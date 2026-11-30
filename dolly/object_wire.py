@@ -1,4 +1,4 @@
-"""Versioned wire block for the Object Picker, separate from camera payload.
+"""Versioned wire blocks for the Object Picker and the Scene sandbox.
 
 Two blocks live at the start of one appended 4 KiB page after the legacy tail
 (which ends at 2 MiB + 24448 with the old MAPPING_BYTES 2 MiB + 24576), so every
@@ -10,17 +10,39 @@ existing offset is preserved:
   index. Placement itself comes back through the editor event ring, so no new
   status channel is needed.
 
+The Scene sandbox then appends its own 32 KiB page after the replay-event
+block (``2 MiB + 24576 + 4096 + 32768 = 2 MiB + 61440``). Its block is a
+seqlocked header plus up to 64 fixed 392-byte rows; every field is
+little-endian and tightly packed (no struct alignment padding)::
+
+    header  <8s7I260s>                       296 bytes
+      magic[8] "DLYSCN01", sequence, abi=1, flags, count, selected,
+      capacity (=64), reserved, char cache_dir[260] (UTF-8, NUL-terminated)
+    row     <4I14f256s64s>                   392 bytes
+      uid, flags, library_index, light_type,
+      position[3], angles[3], scale,
+      color[3], intensity, radius, inner_cone, outer_cone,
+      char model[256], char name[64]
+    total   296 + 64 * 392 = 25,384 bytes (inside its 32,768-byte page)
+
+Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light.
+Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
+``selected`` is 0xFFFFFFFF for "nothing selected".
+
 All fields are validated the way ``editor_wire`` blocks are: magic, ABI,
 sequence parity, finite numbers, bounded indices. A torn or malformed block is
-never accepted. ``native_bridge.MAPPING_BYTES`` and ``dolly_protocol.hpp``
-``kMappingBytes`` grow to ``OBJECT_MAPPING_BYTES`` in step with this module.
+never accepted. ``native_bridge.MAPPING_BYTES`` must grow to
+``SCENE_SANDBOX_MAPPING_BYTES``; the C++ ``dolly_protocol.hpp``
+``kMappingBytes`` follows in the Stage 2 native change.
 """
 from __future__ import annotations
 
 import math
 import struct
 
-from .object_library import MAX_OBJECTS, OBJECT_IDS
+from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, is_light_id)
+from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
+                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES)
 from .native_effects import model_token
 
 CONTROL_BYTES = 2 * 1024 * 1024
@@ -63,9 +85,214 @@ OBJECT_STATUS_OFFSET = OBJECT_BASE + OBJECT_CONFIG.size
 
 _OBJECT_INDEX = {name: index for index, name in enumerate(OBJECT_IDS)}
 
+# -- Scene sandbox v2 -------------------------------------------------------
+# After the replay-event page: OBJECT_MAPPING_BYTES + 32 KiB.
+SCENE_SANDBOX_OFFSET = OBJECT_MAPPING_BYTES + 32768    # 2 MiB + 61440
+SCENE_SANDBOX_PAGE_BYTES = 32768
+SCENE_SANDBOX_MAPPING_BYTES = SCENE_SANDBOX_OFFSET + SCENE_SANDBOX_PAGE_BYTES
+SCENE_SANDBOX_MAGIC = b"DLYSCN01"
+SCENE_SANDBOX_ABI = 1
+SCENE_SANDBOX_MODEL_BYTES = 256
+SCENE_SANDBOX_NAME_BYTES = 64
+SCENE_SANDBOX_CACHE_BYTES = 260
+SCENE_SANDBOX_ALL_SELECTED = 0xFFFFFFFF
+SCENE_SANDBOX_FLAG_ACTIVE = 1
+SCENE_SANDBOX_FLAG_THUMBS = 2
+SCENE_SANDBOX_FLAGS = 0b11
+SCENE_SANDBOX_ROW_FLAG_VISIBLE = 1
+SCENE_SANDBOX_ROW_FLAG_SHADOWS = 2
+SCENE_SANDBOX_ROW_FLAG_PLAYERS = 4
+SCENE_SANDBOX_ROW_FLAG_LIGHT = 8
+SCENE_SANDBOX_ROW_FLAGS = 0b1111
+
+SCENE_SANDBOX_HEADER = struct.Struct("<8s7I260s")
+SCENE_SANDBOX_ROW = struct.Struct("<4I14f256s64s")
+SCENE_SANDBOX = struct.Struct(
+    "<8s7I260s" + "4I14f256s64s" * MAX_OBJECTS)
+# Native -> editor Scene sandbox runtime status in the unused tail of the
+# 32 KiB sandbox page (matches dolly_editor.hpp EditorSceneSandboxStatus).
+SCENE_SANDBOX_STATUS_OFFSET = SCENE_SANDBOX_OFFSET + 28672
+SCENE_SANDBOX_STATUS_MAGIC = b"DLYSNS01"
+SCENE_SANDBOX_STATUS_ABI = 1
+SCENE_SANDBOX_STATUS = struct.Struct("<8s16IQ192s")
+
 
 def object_payload_bytes() -> int:
     return OBJECT_CONFIG.size + OBJECT_STATUS.size
+
+
+def scene_sandbox_payload_bytes() -> int:
+    return SCENE_SANDBOX.size
+
+
+def scene_row_flags(obj) -> int:
+    """The row flags for a ``PlacedObject`` (or an equivalent dict)."""
+    flags = 0
+    if _truth(obj, "visible", True):
+        flags |= SCENE_SANDBOX_ROW_FLAG_VISIBLE
+    if _truth(obj, "cast_shadows", True):
+        flags |= SCENE_SANDBOX_ROW_FLAG_SHADOWS
+    if _truth(obj, "include_in_players", False):
+        flags |= SCENE_SANDBOX_ROW_FLAG_PLAYERS
+    library_id = obj.library_id if hasattr(obj, "library_id") else obj["library_id"]
+    if (obj.kind if hasattr(obj, "kind") else obj.get("kind", "")) == "light" \
+            or is_light_id(library_id):
+        flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
+    return flags
+
+
+def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
+                 prewarmed=False):
+    """Pack the Scene sandbox v2 config block.
+
+    ``objects`` may be ``PlacedObject`` instances or equivalent dicts. Every
+    row is re-validated here, so a corrupt caller can never publish a malformed
+    mapping even if ``object_model.validate`` was skipped. ``uid`` is stable and
+    non-zero: a legacy row with uid 0 gets its 1-based index, new rows carry the
+    uid assigned when they were placed.
+    """
+    sequence = _uint(sequence, "sequence")
+    if not isinstance(objects, (list, tuple)) or len(objects) > MAX_OBJECTS:
+        raise ValueError(f"At most {MAX_OBJECTS} objects can be placed")
+    count = len(objects)
+    if isinstance(selected, bool) or not isinstance(selected, int) \
+            or not (selected == -1 or 0 <= selected < count):
+        raise ValueError("Selected object is out of range")
+    if type(active) is not bool or type(prewarmed) is not bool:
+        raise ValueError("Sandbox switches must be booleans")
+    root = _text(cache_dir, SCENE_SANDBOX_CACHE_BYTES, "cache directory", truncate=False)
+    flags = (SCENE_SANDBOX_FLAG_ACTIVE if active else 0) \
+        | (SCENE_SANDBOX_FLAG_THUMBS if prewarmed else 0)
+
+    data = bytearray(SCENE_SANDBOX.size)
+    SCENE_SANDBOX_HEADER.pack_into(
+        data, 0, SCENE_SANDBOX_MAGIC, sequence, SCENE_SANDBOX_ABI, flags, count,
+        SCENE_SANDBOX_ALL_SELECTED if selected < 0 else selected, MAX_OBJECTS, 0, root)
+    offset = SCENE_SANDBOX_HEADER.size
+    seen_uids = set()
+    for index, obj in enumerate(objects):
+        library_id = obj.library_id if hasattr(obj, "library_id") else obj["library_id"]
+        if library_id not in _OBJECT_INDEX:
+            raise ValueError("Object names an entry outside the library")
+        kind = obj.kind if hasattr(obj, "kind") else obj.get("kind", "")
+        if kind and kind not in ("prop", "light"):
+            raise ValueError("Object kind must be prop or light")
+        library_light = is_light_id(library_id)
+        if kind and (kind == "light") != library_light:
+            raise ValueError("Object kind does not match its library entry")
+        light = kind == "light" or library_light
+        uid = _uint(_attr(obj, "uid", 0) or index + 1, "uid")
+        if not uid or uid in seen_uids:
+            raise ValueError("Object uids must be distinct and non-zero")
+        seen_uids.add(uid)
+        position = _vec(_attr(obj, "position", (0.0, 0.0, 0.0)), "position")
+        angles = _vec(_attr(obj, "angles", (0.0, 0.0, 0.0)), "angles")
+        if any(abs(v) > POSITION_LIMIT for v in position) \
+                or any(abs(v) > ANGLE_LIMIT for v in angles):
+            raise ValueError("Object transform is outside the reviewed range")
+        scale = _finite(_attr(obj, "scale", 1.0), SCALE_MIN, SCALE_MAX, "scale")
+        color = _color(_attr(obj, "color", DEFAULT_COLOR))
+        intensity = _finite(_attr(obj, "intensity", DEFAULT_INTENSITY), 0.0, 100.0,
+                            "intensity")
+        radius = _finite(_attr(obj, "radius", DEFAULT_RADIUS), 16.0, 16384.0, "radius")
+        inner = _finite(_attr(obj, "inner_cone", DEFAULT_INNER_CONE), 0.0, 89.0,
+                        "inner cone")
+        outer = _finite(_attr(obj, "outer_cone", DEFAULT_OUTER_CONE), 1.0, 89.5,
+                        "outer cone")
+        if outer < inner:
+            raise ValueError("Object outer cone must be at least its inner cone")
+        light_type = _attr(obj, "light_type", "spot")
+        if light_type not in LIGHT_TYPE_IDS:
+            raise ValueError("Object light type is unknown")
+        model = _attr(obj, "model", "") or ""
+        if light and model:
+            raise ValueError("A light cannot name a model")
+        if model:
+            _model(model)
+        name = str(_attr(obj, "name", "") or "")
+        SCENE_SANDBOX_ROW.pack_into(
+            data, offset, uid, scene_row_flags(obj), _OBJECT_INDEX[library_id],
+            LIGHT_TYPE_IDS[light_type], *position, *angles, scale, *color,
+            intensity, radius, inner, outer, model.encode("utf-8"),
+            _text(name, SCENE_SANDBOX_NAME_BYTES, "name"))
+        offset += SCENE_SANDBOX_ROW.size
+    return bytes(data)
+
+
+def unpack_sandbox(data):
+    """Parse a Scene sandbox block back (used by tests and diagnostics)."""
+    if len(data) != SCENE_SANDBOX.size:
+        raise ValueError("Scene sandbox block returned the wrong size")
+    if not any(data):
+        return None
+    (magic, sequence, abi, flags, count, selected, capacity, reserved,
+     cache_dir) = SCENE_SANDBOX_HEADER.unpack_from(data)
+    if (magic != SCENE_SANDBOX_MAGIC or abi != SCENE_SANDBOX_ABI or sequence & 1
+            or flags & ~SCENE_SANDBOX_FLAGS or count > MAX_OBJECTS
+            or capacity != MAX_OBJECTS or reserved
+            or (selected != SCENE_SANDBOX_ALL_SELECTED and selected >= count)):
+        raise ValueError("Scene sandbox block does not match this build")
+    rows = []
+    offset = SCENE_SANDBOX_HEADER.size
+    for _index in range(count):
+        values = SCENE_SANDBOX_ROW.unpack_from(data, offset)
+        uid, row_flags, library_index, light_type = values[:4]
+        if not uid or row_flags & ~SCENE_SANDBOX_ROW_FLAGS \
+                or library_index >= len(OBJECT_IDS) or light_type >= len(LIGHT_TYPES):
+            raise ValueError("Scene sandbox row is invalid")
+        position, angles = values[4:7], values[7:10]
+        scale = values[10]
+        color = values[11:14]
+        intensity, radius, inner, outer = values[14:18]
+        model = values[18].split(b"\0", 1)[0].decode("utf-8", errors="replace")
+        name = values[19].split(b"\0", 1)[0].decode("utf-8", errors="replace")
+        if not all(math.isfinite(value) for value in
+                   (*position, *angles, scale, *color, intensity, radius, inner, outer)):
+            raise ValueError("Scene sandbox row contains a non-finite value")
+        rows.append({"uid": uid, "flags": row_flags, "library_index": library_index,
+                     "library_id": OBJECT_IDS[library_index], "light_type": light_type,
+                     "position": position, "angles": angles, "scale": scale,
+                     "color": color, "intensity": intensity, "radius": radius,
+                     "inner_cone": inner, "outer_cone": outer, "model": model,
+                     "name": name})
+        offset += SCENE_SANDBOX_ROW.size
+    return {"sequence": sequence, "abi": abi,
+            "active": bool(flags & SCENE_SANDBOX_FLAG_ACTIVE),
+            "prewarmed": bool(flags & SCENE_SANDBOX_FLAG_THUMBS),
+            "count": count, "selected": -1 if selected == SCENE_SANDBOX_ALL_SELECTED
+            else selected, "capacity": capacity,
+            "cache_dir": cache_dir.split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+            "objects": rows}
+
+
+def unpack_sandbox_status(data):
+    """Parse the native Scene sandbox runtime status block (or None if unpublished)."""
+    if len(data) != SCENE_SANDBOX_STATUS.size:
+        raise ValueError("Scene sandbox status block returned the wrong size")
+    if not any(data):
+        return None
+    fields = SCENE_SANDBOX_STATUS.unpack(data)
+    magic, sequence, abi = fields[0], fields[1], fields[2]
+    if magic != SCENE_SANDBOX_STATUS_MAGIC or abi != SCENE_SANDBOX_STATUS_ABI or (sequence & 1):
+        raise ValueError("Scene sandbox status block does not match this build")
+    return {
+        "sequence": sequence,
+        "available": bool(fields[3]),
+        "world_ready": bool(fields[4]),
+        "spawned_props": fields[5],
+        "spawned_lights": fields[6],
+        "loading_models": fields[7],
+        "failed_models": fields[8],
+        "pending_items": fields[9],
+        "rejected_rows": fields[10],
+        "world_generation": fields[11],
+        "last_error": fields[12],
+        "ticks": fields[13],
+        "model_cache_entries": fields[14],
+        "last_owner_handle": fields[15],
+        "world_ptr": fields[17],
+        "last_error_text": fields[18].split(b"\0", 1)[0].decode("utf-8", errors="replace"),
+    }
 
 
 def pack_config(sequence, objects, *, active=False, preview=False, selected=-1,
@@ -148,3 +375,46 @@ def _vec(value, name):
             raise ValueError(f"Object {name} must be three finite numbers")
         result.append(float(item))
     return result
+
+
+def _color(value):
+    result = []
+    for item in _vec(value, "color"):
+        if not 0.0 <= item <= 1.0:
+            raise ValueError("Object color must be between 0 and 1")
+        result.append(item)
+    return result
+
+
+def _attr(obj, name, default):
+    return getattr(obj, name, default) if hasattr(obj, name) else obj.get(name, default)
+
+
+def _truth(obj, name, default):
+    value = _attr(obj, name, default)
+    if type(value) is not bool:
+        raise ValueError(f"Object {name.replace('_', ' ')} must be true or false")
+    return value
+
+
+def _model(value):
+    """One stock compiled model path, exactly fitting the 256-byte row field."""
+    if not isinstance(value, str) or not value.casefold().endswith(".vmdl_c") \
+            or not value.casefold().startswith("models/") \
+            or "\\" in value or "\0" in value or value.startswith("/") \
+            or ".." in value.split("/"):
+        raise ValueError("Object model must be a stock .vmdl_c path")
+    raw = value.encode("utf-8")
+    if len(raw) >= SCENE_SANDBOX_MODEL_BYTES:
+        raise ValueError("Object model path is too long for the scene sandbox row")
+    return raw
+
+
+def _text(value, capacity, label, *, truncate=True):
+    """UTF-8 text in a NUL-terminated field; ``str`` is never split mid-codepoint."""
+    raw = str(value).replace("\0", "").encode("utf-8")
+    if len(raw) >= capacity:
+        if not truncate:
+            raise ValueError(f"Object {label} is too long for the scene sandbox row")
+        raw = raw[:capacity - 1].decode("utf-8", errors="ignore").encode("utf-8")
+    return raw

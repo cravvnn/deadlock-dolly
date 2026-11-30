@@ -168,7 +168,7 @@ def build_look(app):
 
 
 def build_scene(app):
-    """The Scene page: the shot's weather, mirroring the in-game Scene drawer section by section."""
+    """The Scene page: the shot's weather or its objects and lights, mirroring the in-game drawer."""
     from . import weather as w
     from .ui.scene_page import BUILD_UP_INFO, Control, SceneActions, ScenePage, SceneState
 
@@ -209,8 +209,30 @@ def build_scene(app):
         quality_labels=tuple(w.WEATHER_QUALITY_LABELS[q] for q in w.WEATHER_QUALITY_IDS),
         preset_labels=tuple(w.WEATHER_LABELS[preset] for preset in w.WEATHER_IDS),
         controls=controls,
+        mode=app.scene_mode,
+        category=app.scene_object_category,
+        catalog_status=app.scene_catalog_status,
+        object_count=app.scene_object_count,
+        object_vars=app.scene_object_vars,
     )
-    view = ScenePage(app.scene_tab, state, SceneActions(weather_changed=app._weather_changed))
+    view = ScenePage(app.scene_tab, state, SceneActions(
+        weather_changed=app._weather_changed,
+        mode_changed=app._scene_mode_changed,
+        catalog_changed=app._scene_catalog_changed,
+        add_prop=app._scene_add_prop,
+        add_light=app._scene_add_light,
+        select_object=app._scene_select_object,
+        delete_object=app._scene_delete_object,
+        duplicate_object=app._scene_duplicate_object,
+        clear_objects=app._scene_clear_objects,
+        confirm_clear=app._scene_confirm_clear,
+        toggle_favorite=app._scene_toggle_favorite,
+        focus_camera=app._scene_focus_camera,
+        aim_from_camera=app._scene_aim_from_camera,
+        object_changed=app._scene_object_changed,
+        request_thumbnails=app._scene_request_thumbnails,
+        thumbnail_file=app._scene_thumbnail_file,
+    ))
     app.scene_view = view
     app.scene_page = view.scene_page
     app._playback_hosts[str(app.scene_tab)] = view.playback_host

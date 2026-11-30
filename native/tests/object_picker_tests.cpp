@@ -124,6 +124,70 @@ int main() {
         require(std::abs(delta[0]) + std::abs(delta[1]) + std::abs(delta[2]) < 1e-9,
                 "Zero drag is no movement");
 
+        // --- Axis-constrained gizmo move ---
+        // At yaw 0 the world +X axis points straight at the camera, so its
+        // projected span collapses and the axis drag is rejected rather than
+        // producing an unbounded world step.
+        require(!object_move_along_axis(gview, ahead, {1, 0, 0}, 120, 0, delta),
+                "Grazing camera-facing axis is rejected");
+        // +Y projects to screen-left (camera right is -Y): a rightward drag
+        // moves the object -Y, strictly on Y.
+        require(object_move_along_axis(gview, ahead, {0, 1, 0}, 100, 0, delta), "Axis Y drag");
+        require(delta[1] < -1 && std::abs(delta[0]) < 1e-9 && std::abs(delta[2]) < 1e-9,
+                "Y axis drag moves only -Y");
+        // +Z projects to screen-up: an upward drag moves +Z, strictly on Z.
+        require(object_move_along_axis(gview, ahead, {0, 0, 1}, 0, -100, delta), "Axis Z drag");
+        require(delta[2] > 1 && std::abs(delta[0]) < 1e-9 && std::abs(delta[1]) < 1e-9,
+                "Z axis drag moves only +Z");
+        // A drag perpendicular to the projected axis is ignored on that axis.
+        require(object_move_along_axis(gview, ahead, {0, 1, 0}, 0, -100, delta), "Axis Y vertical");
+        require(std::abs(delta[1]) < 0.01, "Perpendicular drag does not slide along Y");
+        // The signed world step is the least-squares projection of the mouse
+        // delta onto the axis's screen direction, in world units.
+        {
+            VisualizationPoint base{}, tip{};
+            require(project_visualization_point(gview, ahead, base), "Axis base projects");
+            const std::array<double, 3> y_tip{ahead[0], ahead[1] + 50, ahead[2]};
+            require(project_visualization_point(gview, y_tip, tip), "Axis tip projects");
+            const double sx = (double(tip.x) - double(base.x)) / 50.0;
+            const double sy = (double(tip.y) - double(base.y)) / 50.0;
+            const double expected = (80.0 * sx + 30.0 * sy) / (sx * sx + sy * sy);
+            require(object_move_along_axis(gview, ahead, {0, 1, 0}, 80, 30, delta),
+                    "Axis Y mixed drag");
+            require(std::abs(delta[1] - expected) < 1e-6,
+                    "Axis move is not the exact screen-projected world step");
+            // The axis is normalized: a scaled axis vector gives the same step.
+            std::array<double, 3> scaled{};
+            require(object_move_along_axis(gview, ahead, {0, 2.5, 0}, 80, 30, scaled),
+                    "Scaled axis drag");
+            require(std::abs(scaled[1] - delta[1]) < 1e-6 && std::abs(scaled[2]) < 1e-9,
+                    "Axis move depends on direction, not length");
+        }
+        // Shift fine precision: 0.2x the mouse travel is 0.2x the world step.
+        {
+            std::array<double, 3> full{}, fine{};
+            require(object_move_along_axis(gview, ahead, {0, 0, 1}, 100, -80, full) &&
+                        object_move_along_axis(gview, ahead, {0, 0, 1},
+                                               100 * kGizmoFineScale, -80 * kGizmoFineScale,
+                                               fine),
+                    "Fine axis drags");
+            require(full[2] > 1 && std::abs(fine[2] - full[2] * kGizmoFineScale) < 1e-6,
+                    "Shift fine precision scales the axis step by 0.2");
+            require(std::abs(kGizmoFineScale - 0.2) < 1e-12, "Fine precision factor is 0.2x");
+        }
+        // Non-finite and degenerate inputs are rejected.
+        require(!object_move_along_axis(gview, ahead, {0, 0, 0}, 10, 10, delta),
+                "Zero axis rejected");
+        require(!object_move_along_axis(gview, ahead, {0, 0, 1},
+                                        std::numeric_limits<double>::quiet_NaN(), 0, delta),
+                "Nonfinite axis drag rejected");
+        {
+            VisualizationView behind{pose, 90, 1600, 900, 1};
+            const std::array<double, 3> behind_origin{50, 200, 300};
+            require(!object_move_along_axis(behind, behind_origin, {0, 0, 1}, 10, 10, delta),
+                    "Origin behind the camera rejected");
+        }
+
         // Rotate: drag right increases yaw, wraps at 360.
         require(std::abs(object_rotate_from_drag(0, 100) - 50.0) < 1e-9, "Rotate right");
         require(std::abs(object_rotate_from_drag(0, -100) + 50.0) < 1e-9, "Rotate left");
@@ -136,6 +200,68 @@ int main() {
         require(object_scale_from_drag(1.0, 200, 0.05, 20) < 1.0, "Drag down shrinks");
         require(object_scale_from_drag(1.0, -100000, 0.05, 20) == 20.0, "Scale clamps high");
         require(object_scale_from_drag(1.0, 100000, 0.05, 20) == 0.05, "Scale clamps low");
+
+        // --- Wheel push / pull ---
+        const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
+        // The per-notch step grows with distance between 16 and 200 u.
+        require(near(object_wheel_step(50, false, false), 16), "Near step floors at 16 u");
+        require(near(object_wheel_step(380, false, false), 38), "Step is 10 % of the distance");
+        require(near(object_wheel_step(9000, false, false), 200), "Far step caps at 200 u");
+        require(near(object_wheel_step(380, true, false), 38 * kGizmoFineScale),
+                "Shift scales the step by 0.2");
+        require(near(object_wheel_step(380, false, true), 32), "Snap rounds the step to 16 u");
+        require(near(object_wheel_step(380, true, true), 16), "Snapped fine step is one cell");
+        require(object_wheel_step(std::numeric_limits<double>::quiet_NaN(), false, false) == 0,
+                "Non-finite distance has no step");
+        {
+            const std::array<double, 3> camera{0, 0, 0};
+            std::array<double, 3> held{400, 0, 0};
+            // Wheel up pushes away along the camera ray.
+            require(object_push_pull(camera, held, 1, false, false, 1.0e6), "Push applies");
+            require(near(held[0], 440) && near(held[1], 0) && near(held[2], 0),
+                    "Push moves 10 % further along the ray");
+            // Wheel down pulls closer, never inside 32 u.
+            held = {300, 400, 0}; // 500 u away
+            require(object_push_pull(camera, held, -1, false, false, 1.0e6), "Pull applies");
+            require(near(std::hypot(held[0], held[1]), 450) && near(held[0] / held[1], 0.75),
+                    "Pull stays on the ray");
+            held = {40, 0, 0};
+            require(object_push_pull(camera, held, -5, false, false, 1.0e6), "Deep pull applies");
+            require(near(held[0], kWheelNearLimit), "Pull clamps at 32 u in front of the camera");
+            // The editor box shortens the ray instead of bending it.
+            held = {900, 900, 0};
+            require(object_push_pull(camera, held, 40, false, false, 1000), "Boxed push applies");
+            require(near(held[0], 1000) && near(held[1], 1000), "Push stops at the position limit");
+            // Shift fine and grid snap shape the step.
+            held = {380, 0, 0};
+            require(object_push_pull(camera, held, 1, true, false, 1.0e6), "Fine push applies");
+            require(near(held[0], 380 + 38 * kGizmoFineScale), "Fine push is 0.2x");
+            held = {380, 0, 0};
+            require(object_push_pull(camera, held, 1, false, true, 1.0e6), "Snapped push applies");
+            require(near(held[0], 412), "Snapped push moves one 32 u step");
+            // Degenerate input leaves the point alone.
+            held = {0, 0, 0};
+            require(!object_push_pull(camera, held, 1, false, false, 1.0e6),
+                    "A point on the camera is rejected");
+            held = {100, 0, 0};
+            require(!object_push_pull(camera, held, 0, false, false, 1.0e6), "Zero wheel is a no-op");
+            require(!object_push_pull(camera, held, std::numeric_limits<double>::infinity(), false,
+                                      false, 1.0e6),
+                    "Non-finite wheel rejected");
+            require(near(held[0], 100), "Rejected push leaves the point unchanged");
+        }
+        // Tile-drag Distance depth: same step, clamped to 48..4000 u.
+        require(near(object_place_distance_step(600, 1, false), 660), "Distance push");
+        require(near(object_place_distance_step(600, -1, false), 540), "Distance pull");
+        require(near(object_place_distance_step(600, 1, true), 600 + 60 * kGizmoFineScale),
+                "Distance fine push");
+        require(near(object_place_distance_step(60, -10, false), kPlaceDistanceMin),
+                "Distance clamps at 48 u");
+        require(near(object_place_distance_step(3990, 10, false), kPlaceDistanceMax),
+                "Distance clamps at 4000 u");
+        require(near(object_place_distance_step(std::numeric_limits<double>::quiet_NaN(), 0, false),
+                     kPlaceDistanceDefault),
+                "Non-finite distance restarts at 600 u");
 
         // --- Client-side drop physics ---
         // Started above the floor, the object falls, bounces, and settles.

@@ -19,7 +19,7 @@ from typing import Any, Iterable
 
 from .particles import (PARTICLE_DEFAULT, PARTICLE_IDS, PARTICLE_INTENSITY_DEFAULT,
                         PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN)
-from .object_model import PlacedObject, validate_objects
+from .object_model import PlacedObject, assign_uids, validate_objects
 from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
 from .file_ops import replace_retrying
@@ -43,7 +43,11 @@ TANGENTS_FORMAT_VERSION = 12
 RIGID_ATTACH_FORMAT_VERSION = 13
 WEATHER_FORMAT_VERSION = 14
 TRACK_FORMAT_VERSION = 15
-LATEST_FORMAT_VERSION = TRACK_FORMAT_VERSION
+# Scene sandbox: placed objects carry stable uids, stock model paths and light
+# parameters. Version 16 writes the full object record; older versions still
+# load (their objects use the legacy fields only).
+SANDBOX_FORMAT_VERSION = 16
+LATEST_FORMAT_VERSION = SANDBOX_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -959,9 +963,6 @@ class Project:
         if self.interpolation == "spline":
             version = SPLINE_FORMAT_VERSION
             particles_used = True  # New-format files include the existing optional-setting schema.
-        if self.objects:
-            version = OBJECTS_FORMAT_VERSION
-            particles_used = True  # New-format files include the existing optional-setting schema.
         if any(_authored_tangents(key) for key in self.keyframes):
             version = TANGENTS_FORMAT_VERSION
             particles_used = True
@@ -978,6 +979,11 @@ class Project:
             particles_used = True
         if self.interpolation == "track":
             version = TRACK_FORMAT_VERSION
+            particles_used = True
+        # Scene sandbox is the newest object record: it wins over every earlier
+        # feature version because its placed objects carry the extra fields.
+        if self.objects:
+            version = SANDBOX_FORMAT_VERSION
             particles_used = True
         return {
             "format": FORMAT_NAME,
@@ -1130,6 +1136,7 @@ class Project:
                 objects.append(PlacedObject.from_dict(raw))
             except ValueError as exc:
                 raise ValueError(f"Placed object {i} is invalid: {exc}") from exc
+        assign_uids(objects)
         project = cls(name=obj.get("name", "Untitled"), keyframes=keyframes, tracks=tracks,
                       objects=objects,
                       interpolation=obj.get("interpolation", "smooth"),

@@ -63,6 +63,23 @@ public:
     bool rail_drawers_open() const noexcept { return rail_selected_ >= 0 || rail_paths_open_; }
     void close_rail_drawers() noexcept { rail_selected_ = -1; rail_paths_open_ = false; }
     ImVec4 rail_tab_rect(unsigned tab) const noexcept { return tab < 7 ? rail_tab_rects_[tab] : ImVec4(); }
+    // Full visible rect of a drawer (the closed pill for a closed Scene drawer).
+    ImVec4 rail_drawer_rect(unsigned tab) const noexcept {
+        return tab < 7 ? rail_drawer_rects_[tab] : ImVec4();
+    }
+    bool rail_scene_drawer_open() const noexcept { return rail_selected_ == 6; }
+    // Last measured content height of a drawer in design pixels (the drawer's
+    // open height is this plus its 2 * 28 px padding).
+    float rail_body_height(unsigned tab) const noexcept {
+        return tab < 7 ? rail_body_height_[tab] : 0.f;
+    }
+    // True while a top rail drawer or Campaths owns the top edge.
+    bool rail_other_drawer_open() const noexcept {
+        return (rail_selected_ >= 0 && rail_selected_ != 6) || rail_paths_open_;
+    }
+    // Smoothed chrome opacity during a tile/gizmo gesture (test + capture probe).
+    float rail_chrome_alpha() const noexcept { return rail_chrome_alpha_; }
+    bool sandbox_pointer_consumed() const noexcept { return sandbox_pointer_consumed_; }
     ImVec4 main_tab_rect(unsigned page) const noexcept { return page<5 ? main_tab_rects_[page] : ImVec4(); }
     ImVec4 main_card_heights(unsigned index) const noexcept {
         return index<4 ? ImVec4(section_heights_[lite_page_][index],section_draw_heights_[index],
@@ -72,6 +89,33 @@ public:
     // The Object Picker is its own mode and its own right-side window, entered
     // only by its bindable key. It needs no GPU resource (proxy wireframes).
     void draw_object_picker(const EditorSnapshot& state);
+    // Scene sandbox viewport overlay: placed lights/props, the drag reticle and
+    // the 3D gizmo. Created before the rail so the rail and its drawers stay on
+    // top; it owns the full-stage hit surface and never blocks rail input.
+    void draw_sandbox_scene(const EditorSnapshot& state);
+    // Release every gesture the scene overlay owns (tile drag, gizmo drag and
+    // its post-release engine override). Called whenever the overlay will not
+    // draw so `gDrag` and the chrome fade can never be stranded.
+    void cancel_sandbox_interaction() noexcept;
+    // Drop the post-release engine override only. Used by Undo/Redo and the
+    // inspector edits that publish a pose the hold would otherwise fight.
+    void clear_sandbox_override() noexcept;
+    bool sandbox_interaction_active() const noexcept;
+    bool sandbox_drag_active() const noexcept;
+    bool sandbox_override_active() const noexcept;
+    unsigned sandbox_page() const noexcept;
+    // The drawer's live selection, after the shared publication reconcile.
+    unsigned sandbox_selection() const noexcept;
+    // Calm pro disclosure state: 0 Placement options, 1 Beam & shadows,
+    // 2 Transform & layers. The rail regression asserts the defaults.
+    bool sandbox_disclosure(unsigned index) const noexcept;
+    bool sandbox_color_popup() const noexcept { return sandbox_color_popup_; }
+    // 0 Surface (live depth), 1 Ground (map fallback), 2 Distance: what the
+    // last resolved drop reticle used.
+    unsigned sandbox_drop_source() const noexcept;
+    // Last drawn prop-tile favorite star rect (screen coordinates). The rail
+    // regression clicks it through the same manual hit test the user does.
+    ImVec4 sandbox_favorite_rect() const noexcept;
     void reset_guides() noexcept { guide_geometry.line_count = guide_geometry.label_count = 0; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }
@@ -122,6 +166,10 @@ private:
     int rail_selected_ = -1;
     float rail_body_height_[7]{654,390,314,536,399,480,520};
     ImVec4 rail_tab_rects_[7]{};
+    ImVec4 rail_drawer_rects_[7]{};
+    float rail_chrome_alpha_ = 1.f;
+    bool sandbox_pointer_consumed_ = false;
+    bool sandbox_color_popup_ = false;
     ImVec2 rail_paths_position_{}, rail_paths_size_{};
     ImVec2 rail_bar_offset_{};
     ImVec4 rail_track_rect_{};
@@ -135,6 +183,11 @@ private:
     float rail_font_dpi_=1;
     std::shared_ptr<RailDesignState> rail_design_;
     void draw_kara_drawer(const EditorSnapshot& state, unsigned tab, bool measuring = false);
+    // Reconcile the drawer's optimistic selection with the published block.
+    // Shared by the Scene page and the viewport overlay so a closed drawer
+    // still tracks the engine's selection.
+    void sync_sandbox_selection(const SceneSandboxConfig& scene, unsigned scene_count,
+                                bool published, double now);
     void draw_kara_footer(const EditorSnapshot& state, bool record_action = true);
     void draw_kara_transport(const EditorSnapshot& state);
     void draw_controls(const EditorSnapshot& state);

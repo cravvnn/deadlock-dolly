@@ -84,6 +84,48 @@ EXTRA_ACTIONS += LENS_ACTIONS
 EXTRA_ACTIONS += ("set_weather_hero_tracks",)  # ID 146 (dolly_editor.hpp SetWeatherHeroTracks)
 EXTRA_ACTIONS += ("set_debug_view",)  # ID 147 (dolly_editor.hpp SetDebugView)
 EXTRA_ACTIONS += ("set_weather_quality",)  # ID 148 (dolly_editor.hpp SetWeatherQuality)
+# Scene sandbox (custom lights + stock VPK props), IDs 149-163. Appended after
+# every existing action, so all earlier action IDs stay stable. The native
+# drawer emits these; the editor publishes the placed list in the seqlocked
+# object_wire.SCENE_SANDBOX block. Value/pose conventions:
+#   active: value 0|1
+#   place_prop: value = catalog id, pose[0..2] = world position
+#   place_light: value = light type index, pose[0..2] = world position
+#   select/delete: value = placed index
+#   transform: value = placed index, pose = position[3], angles[3], scale
+#   set_light_type: value = index, pose[0] = light type index
+#   set_color: value = index, pose[0..2] = red, green, blue (0..1)
+#   set_intensity/set_radius: value = index, pose[0] = new value
+#   set_cone: value = index, pose[0] = inner, pose[1] = outer
+#   set_flags: value = index, pose[0] = row flags (1 visible, 2 shadows,
+#              4 players, 8 light; the light bit is derived and ignored here)
+#   set_model: value = index, pose[0] = catalog id
+#   request_thumbnail: value = catalog id
+#   prewarm: value = 0 (queue the favorites' thumbnails)
+# Exact ids: 149 active, 150 place_prop, 151 place_light, 152 select,
+# 153 delete, 154 transform, 155 set_light_type, 156 set_color,
+# 157 set_intensity, 158 set_radius, 159 set_cone, 160 set_flags,
+# 161 set_model, 162 request_thumbnail, 163 prewarm.
+SANDBOX_ACTIONS = ("scene_sandbox_active", "scene_sandbox_place_prop",
+                   "scene_sandbox_place_light", "scene_sandbox_select",
+                   "scene_sandbox_delete", "scene_sandbox_transform",
+                   "scene_sandbox_set_light_type", "scene_sandbox_set_color",
+                   "scene_sandbox_set_intensity", "scene_sandbox_set_radius",
+                   "scene_sandbox_set_cone", "scene_sandbox_set_flags",
+                   "scene_sandbox_set_model", "scene_sandbox_request_thumbnail",
+                   "scene_sandbox_prewarm")
+# Workflow actions appended after 163, so every earlier action ID stays stable:
+#   duplicate: value = placed index (clone offset +24 X, new uid, new name)
+#   clear_all: value = 0 (one undoable ShotHistory step)
+#   toggle_favorite: value = catalog id (rewrites vpk_models.idx)
+#   focus_camera: value = placed index (paused camera only)
+#   aim_from_camera: value = placed index, pose = x, y, z, pitch, yaw, roll
+# Exact ids: 164 duplicate, 165 clear_all, 166 toggle_favorite,
+# 167 focus_camera, 168 aim_from_camera.
+SANDBOX_WORKFLOW_ACTIONS = ("scene_sandbox_duplicate", "scene_sandbox_clear_all",
+                            "scene_sandbox_toggle_favorite", "scene_sandbox_focus_camera",
+                            "scene_sandbox_aim_from_camera")
+EXTRA_ACTIONS += SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

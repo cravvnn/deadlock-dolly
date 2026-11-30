@@ -10,7 +10,6 @@ struct ID3D11Device;
 struct ID3D11DeviceContext;
 struct ID3D11RenderTargetView;
 struct IDXGISwapChain;
-
 namespace dolly::depth {
 struct SceneFrame;
 }
@@ -56,6 +55,38 @@ struct LensInputs {
 };
 // `camera` is the rendered camera position in world units.
 LensInputs lens_inputs(const float camera[3]) noexcept;
+
+// Present thread: best walkable floor height at world (x, y) near or below
+// `ref_z`, using the baked map collision grid when resident. Returns false when
+// no map grid is loaded or (x, y) lies off the map.
+bool ground_height_at(float x, float y, float ref_z, float& out_z) noexcept;
+
+// --- Live depth surface probe ----------------------------------------------
+// A single staged 1x1 depth texel, requested only while a tile is dragged in
+// Surface placement mode. Nothing is copied when no probe is requested, so an
+// idle editor pays no GPU cost at all. The request is published atomically from
+// the UI thread; the Present thread services it from the verified scene depth.
+struct SurfaceProbeResult {
+    bool valid = false;
+    float world_pos[3] = {};
+    // The request serial this sample answers. Callers compare it with
+    // surface_probe_serial() to reject a stale sample (older than 3 frames).
+    std::uint64_t frame = 0;
+};
+// UI thread: ask for the surface under a screen point (CSS pixels). Coordinates
+// outside the view are clamped by the Present side.
+void request_surface_probe(float screen_x, float screen_y, float view_w, float view_h) noexcept;
+// UI thread: stop probing (drag ended or left the viewport). A copy already in
+// flight still completes; it is simply not requested again.
+void clear_surface_probe() noexcept;
+bool wants_surface_probe() noexcept;
+std::uint64_t surface_probe_serial() noexcept;
+SurfaceProbeResult surface_probe_result() noexcept;
+// Present thread: service the request with this Present's verified scene depth.
+// Called from render() before the weather gate so depth-driven placement works
+// with weather off.
+void surface_probe_present(ID3D11Device* device, ID3D11DeviceContext* context,
+                           const depth::SceneFrame* frame) noexcept;
 
 // Present thread, inside a dedicated device-state scope before ReShade and capture.
 // Composites the weather into `target` (the back buffer) using the frame's verified

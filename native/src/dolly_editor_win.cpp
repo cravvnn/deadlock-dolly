@@ -47,6 +47,11 @@ std::atomic<bool> gLevelViewRequest{false};
 std::shared_ptr<const EditorObjectConfig> gObjectConfig;
 std::uint32_t gPropProbeSequence = 0;  // last consumed prop-probe request sequence
 std::shared_ptr<const EditorCameraList> gCameraList;
+// Scene sandbox v2: the raw wire block keeps the seqlock discipline and the
+// decoded snapshot is what the UI and the runtime read.
+std::shared_ptr<const SceneSandboxWireBlock> gSceneSandboxWire;
+std::shared_ptr<const SceneSandboxConfig> gSceneSandboxConfig;
+bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
 std::shared_ptr<const EditorCinematicStatus> gCinematicStatus;
@@ -445,10 +450,14 @@ void dispatch_key_press(unsigned vk) noexcept {
         enter_game_menu();
         return;
     }
-    // Escape closes an open picker first, then rail drawers. With neither open
-    // it behaves like F8. Text edits and modal popups keep Escape; game
-    // UI/console own their Escape.
+    // Escape closes an open picker first, then rail drawers. A live Scene
+    // sandbox tile or gizmo gesture outranks both: Escape cancels just that
+    // gesture and never closes drawers or hands the camera back to flight.
+    // With neither open it behaves like F8. Text edits and modal popups keep
+    // Escape; game UI/console own their Escape.
     if (vk == VK_ESCAPE && gOwner.load() == EditorOwner::Panel && !gTextInput.load()) {
+        if (overlay_request_sandbox_cancel())
+            return;
         const auto state = editor_snapshot();
         if (state.bone_picker || state.object_picker) {
             editor_enqueue(state.bone_picker ? EditorAction::CancelBonePicker
@@ -910,6 +919,22 @@ bool editor_object_config(EditorObjectConfig& out) noexcept {
     out = *objects;
     return true;
 }
+bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept {
+    auto config = std::atomic_load(&gSceneSandboxConfig);
+    if (!config || !gConnected.load())
+        return false;
+    out = *config;
+    return true;
+}
+std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexcept {
+    auto config = std::atomic_load(&gSceneSandboxConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
+    return scene_sandbox_runtime::status();
+}
 bool editor_attach_config(EditorAttachConfig& out) noexcept {
     auto attach = std::atomic_load(&gAttachConfig);
     if (!attach || !gConnected.load())
@@ -1151,6 +1176,50 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if ((*pose_override)[6] < 0.05 || (*pose_override)[6] > 20.0)
             return false;
     }
+    // Scene sandbox v2 actions (149..163). Actions that carry a world point or
+    // parameter payload pass it in `pose_override`; validate index and finite
+    // ranges here so every real drawer gesture reaches the editor cleanly.
+    const bool sandbox_pose_action =
+        action == EditorAction::SceneSandboxPlaceProp ||
+        action == EditorAction::SceneSandboxPlaceLight ||
+        action == EditorAction::SceneSandboxTransform ||
+        action == EditorAction::SceneSandboxSetLightType ||
+        action == EditorAction::SceneSandboxSetColor ||
+        action == EditorAction::SceneSandboxSetIntensity ||
+        action == EditorAction::SceneSandboxSetRadius ||
+        action == EditorAction::SceneSandboxSetCone ||
+        action == EditorAction::SceneSandboxSetFlags ||
+        action == EditorAction::SceneSandboxSetModel ||
+        action == EditorAction::SceneSandboxAimFromCamera;
+    if (sandbox_pose_action) {
+        if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
+            return false;
+        const bool index_action = action != EditorAction::SceneSandboxPlaceProp &&
+                                  action != EditorAction::SceneSandboxPlaceLight;
+        if (index_action && value >= 64)
+            return false;
+        for (unsigned i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+        if (action == EditorAction::SceneSandboxTransform) {
+            for (unsigned i = 0; i < 6; ++i)
+                if (std::abs((*pose_override)[i]) > 1.0e6)
+                    return false;
+            if ((*pose_override)[6] < 0.05 || (*pose_override)[6] > 20.0)
+                return false;
+        } else if (action == EditorAction::SceneSandboxPlaceProp ||
+                   action == EditorAction::SceneSandboxPlaceLight) {
+            for (unsigned i = 0; i < 3; ++i)
+                if (std::abs((*pose_override)[i]) > 1.0e6)
+                    return false;
+        } else if (action == EditorAction::SceneSandboxAimFromCamera) {
+            // pose carries the live camera x, y, z, pitch, yaw, roll; the object
+            // inherits it (lights drop roll) in Python.
+            for (unsigned i = 0; i < 6; ++i)
+                if (std::abs((*pose_override)[i]) > 1.0e6)
+                    return false;
+        }
+    }
     if (action == EditorAction::FinishBonePicker &&
         (!state.bone_picker || !pose_override || !std::isfinite((*pose_override)[0]) ||
          (*pose_override)[0] < 0 || (*pose_override)[0] > 4294967295.0 ||
@@ -1325,7 +1394,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                action != EditorAction::SetAttachBone && action != EditorAction::SetAttachVerticalAimLock &&
                action != EditorAction::FinishBonePicker &&
                action != EditorAction::StartGameFollow && action != EditorAction::ObjectPlace &&
-               action != EditorAction::ObjectTransform && action != EditorAction::ClearCameraPath &&
+               action != EditorAction::ObjectTransform &&
+               !sandbox_pose_action && action != EditorAction::ClearCameraPath &&
                action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
         return false;
     if (action == EditorAction::SetSpeed) {
@@ -1833,6 +1903,66 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             publish_seqlocked(memory + kEditorPropProbeOffset + sizeof(EditorPropProbeConfig),
                               status);
         }
+        // Scene sandbox v2: header + up to 64 rows in its own 32 KiB page. The
+        // seqlock lives in the header, so this block has its own reader instead
+        // of accept_seqlocked (which requires a top-level `sequence` member).
+        // The decoded snapshot carries normalized model source paths; the
+        // runtime reconciles engine objects from it on the game/render thread.
+        {
+            auto* source = memory + kEditorSceneSandboxOffset;
+            auto* sequence = reinterpret_cast<volatile LONG*>(source + 8);
+            const LONG first = InterlockedCompareExchange(sequence, 0, 0);
+            auto previous = std::atomic_load(&gSceneSandboxWire);
+            if (!(first & 1) && first &&
+                (!previous || previous->header.sequence != std::uint32_t(first))) {
+                SceneSandboxWireBlock block{};
+                std::memcpy(&block, source, sizeof(block));
+                MemoryBarrier();
+                if (first == InterlockedCompareExchange(sequence, 0, 0)) {
+                    SceneSandboxConfig decoded{};
+                    if (scene_sandbox::decode(block, decoded)) {
+                        try {
+                            std::atomic_store(
+                                &gSceneSandboxWire,
+                                std::make_shared<const SceneSandboxWireBlock>(block));
+                            std::atomic_store(
+                                &gSceneSandboxConfig,
+                                std::make_shared<const SceneSandboxConfig>(decoded));
+                        } catch (...) {
+                        }
+                        scene_sandbox_runtime::submit_desired(decoded);
+                        gSceneSandboxCleared = false;
+                    }
+                }
+            }
+            // Publish live runtime diagnostics in the unused tail of the sandbox page.
+            {
+                static std::uint32_t gSandboxStatusSeq = 0;
+                const auto st = scene_sandbox_runtime::status();
+                EditorSceneSandboxStatus wire{};
+                std::memcpy(wire.magic, "DLYSNS01", 8);
+                wire.sequence = (gSandboxStatusSeq += 2);
+                wire.abi = kEditorSceneSandboxStatusAbi;
+                wire.available = st.available;
+                wire.world_ready = st.world_ready;
+                wire.spawned_props = st.spawned_props;
+                wire.spawned_lights = st.spawned_lights;
+                wire.loading_models = st.loading_models;
+                wire.failed_models = st.failed_models;
+                wire.pending_items = st.pending_items;
+                wire.rejected_rows = st.rejected_rows;
+                wire.world_generation = st.world_generation;
+                wire.last_error = st.last_error;
+                wire.ticks = st.ticks;
+                wire.model_cache_entries = st.model_cache_entries;
+                wire.last_owner_handle = st.last_owner_handle;
+                wire.world_ptr = st.world_ptr;
+                const char* err = scene_sandbox_runtime::last_error();
+                if (err)
+                    std::snprintf(wire.last_error_text, sizeof(wire.last_error_text), "%s", err);
+                publish_seqlocked(memory + kEditorSceneSandboxStatusOffset, wire);
+            }
+        }
         accept_seqlocked(memory + kEditorAttachOffset, gAttachConfig, [](const EditorAttachConfig& attach) {
             bool valid =
                 std::memcmp(attach.magic, "DLYATTC1", 8) == 0 &&
@@ -1962,6 +2092,14 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         gLevelViewRequest.store(false, std::memory_order_release);
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});
+        if (!gSceneSandboxCleared) {
+            std::atomic_store(&gSceneSandboxWire,
+                              std::shared_ptr<const SceneSandboxWireBlock>{});
+            std::atomic_store(&gSceneSandboxConfig,
+                              std::shared_ptr<const SceneSandboxConfig>{});
+            scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
+            gSceneSandboxCleared = true;
+        }
     std::atomic_store(&gLiteReplay, std::shared_ptr<const EditorLiteReplayInfo>{});
     std::atomic_store(&gReplayEvents, std::shared_ptr<const EditorReplayEvents>{});
     std::atomic_store(&gCinematicStatus, std::shared_ptr<const EditorCinematicStatus>{});

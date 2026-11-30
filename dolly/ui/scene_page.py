@@ -1,38 +1,50 @@
-"""Scene page view: the shot's weather, the desktop twin of the in-game Scene drawer.
+"""Scene page view: the shot's weather or its objects and lights.
 
-Built on the page kit (:mod:`.kit_page`) like Look: the same two columns and 20 px bento
-gutters, with the shared Shot Playback card pinned at the bottom. The cards follow the
-in-game drawer's sections one to one, so a setting has the same name and place in both:
-Weather (preset, intensity, build-up and gusts) beside Precipitation (flake size and
-density), then Wind (direction, speed and hero wakes) beside Ground and Haze (coating, height ceiling
-and the Effects layer toggle), then Lens (water on the camera lens while it rains).
+Built on the page kit (:mod:`.kit_page`) like Look: two columns and 20 px bento
+gutters, with the shared Shot Playback card pinned at the bottom. A Scene-mode
+card at the top switches between the two halves of the in-game Scene drawer:
 
-Each slider shows its value in its caption, reports while it moves and commits on release
-(or on a key), like the Citadel DOF sliders on Look. While the preset is Off the controls
-below it are disabled, as the drawer greys them.
+- **Weather**: the cards mirror the drawer's sections one to one (preset,
+  intensity, build-up and gusts; precipitation; wind; ground and haze; lens).
+- **Objects and lights**: a searchable stock VPK catalog (category filter,
+  thumbnail rows, light tiles), the shot's placed-object list and a selected
+  object inspector for transform and light parameters.
 
-Both editors change the same per-shot ``Project.weather``: an edit in game updates this
-page and an edit here reaches the game straight away.
+Both editors change the same per-shot ``Project.weather`` and
+``Project.objects``: an edit in game updates this page and an edit here reaches
+the game straight away.
 
-Wiring lives in ``gui_layout.py``; this module never imports the application controller.
+Wiring lives in ``gui_layout.py``; this module never imports the application
+controller.
 """
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import tkinter as tk
 from tkinter import ttk
 
 from . import art, fonts
+from .. import ui_theme
 from .kit_controls import KitSlider
 from .kit_page import ColumnSpec, KitPage
+from .scale import px
 
 TITLE = "Scene"
-SUBTITLE = "Weather for the shot: wind, snow, rain, haze and ground coating, drawn by Dolly in game."
+SUBTITLE = "Weather, props and lights for the shot, drawn by Dolly in game."
 SCENE_COLUMNS = ColumnSpec(main=613, side=297, gap=20, main_min=520, side_min=297)
 BENTO_GAP = 20
 CAPTION_MIN = 120
+# Kara's uniform spacing rules for both Scene halves (Law of Proximity):
+#   TIGHT_GAP   = 4  only inside an atomic cluster (2nd row of filter tabs)
+#   CLUSTER_GAP = 6  horizontal spacing inside an atomic cluster (tabs, XYZ, RGB)
+#   ROW_GAP     = 6  sibling controls in the same section
+#   SECTION_GAP = 12 distinct control groups inside one card
+TIGHT_GAP = 4
+CLUSTER_GAP = 6
+ROW_GAP = 6
+SECTION_GAP = 12
 
 WEATHER_INFO = "Saved with the shot. Playback, scrubbing and export match exactly."
 QUALITY_INFO = "Weather detail for live preview and video exports. High adds finer sand, reflections and puddle ripples."
@@ -51,6 +63,17 @@ TRAILS_NONE = "Hero tracks: appear as the shot plays."
 OFF_NOTICE = "Pick a preset to turn on wind, flakes and haze."
 ON_NOTICE = "Also in game: F8 → Scene. Both edit the same shot."
 
+CATALOG_INFO = ("Only Deadlock's stock pak01_dir.vpk is browsed. Models are cached in "
+                "Dolly's local folder and thumbnails render in the background.")
+PLACED_INFO = "Also in game: F8 → Scene → Objects and lights. Both edit the same shot."
+INSPECTOR_INFO = "Lights are drawn by Dolly; props place the stock model in the scene."
+CAMERA_INFO = ("Focus camera moves only the paused view to frame this object. "
+               "Aim from camera points this object along your current view.")
+PLAYERS_INFO = "Off by default: custom lights stay in Color and World, never the Players layer."
+
+MODE_WEATHER = "weather"
+MODE_OBJECTS = "objects"
+
 
 @dataclass(frozen=True)
 class Control:
@@ -65,7 +88,7 @@ class Control:
     info: str = ""      # the caption's info bubble, if any
 
 
-@dataclass(frozen=True)
+@dataclass
 class SceneState:
     preset: tk.Variable
     values: dict        # Control.key -> tk.DoubleVar
@@ -77,11 +100,37 @@ class SceneState:
     hero_tracks: tk.Variable | None = None
     quality: tk.Variable | None = None
     quality_labels: tuple = ("Standard", "High")
+    # Scene sandbox (Objects and lights). Every field is optional so an older
+    # embedder that only knows weather still builds a page.
+    mode: tk.Variable | None = None
+    category: tk.Variable | None = None
+    catalog_status: tk.Variable | None = None
+    object_count: tk.Variable | None = None
+    object_vars: dict = field(default_factory=dict)
+    category_labels: tuple = ("All", "Favorites", "Props", "Street", "Architecture",
+                              "Vehicles", "Foliage", "Misc")
+    light_labels: tuple = ("Omni", "Spot", "Directional", "Ortho", "Barn")
+    max_objects: int = 64
 
 
 @dataclass(frozen=True)
 class SceneActions:
     weather_changed: Callable[..., object]
+    mode_changed: Callable[..., object] = lambda *_a: None
+    catalog_changed: Callable[..., object] = lambda *_a: None
+    add_prop: Callable[..., object] = lambda *_a: None
+    add_light: Callable[..., object] = lambda *_a: None
+    select_object: Callable[..., object] = lambda *_a: None
+    delete_object: Callable[..., object] = lambda *_a: None
+    duplicate_object: Callable[..., object] = lambda *_a: None
+    clear_objects: Callable[..., object] = lambda *_a: None
+    confirm_clear: Callable[..., object] = lambda *_a: False
+    toggle_favorite: Callable[..., object] = lambda *_a: None
+    focus_camera: Callable[..., object] = lambda *_a: None
+    aim_from_camera: Callable[..., object] = lambda *_a: None
+    object_changed: Callable[..., object] = lambda *_a: None
+    request_thumbnails: Callable[..., object] = lambda *_a: None
+    thumbnail_file: Callable[..., object] = lambda *_a: ""
 
 
 class ScenePage:
@@ -94,7 +143,29 @@ class ScenePage:
         self.sliders: dict[str, KitSlider] = {}
         self.captions: dict[str, tk.StringVar] = {}
         self._state = state
+        self._commands = commands
+        self._mode = MODE_WEATHER
+        self._thumb_images: dict[str, tk.Image] = {}
+        self._preview_image = None
+        self._thumb_job = None
+        self._thumb_polls = 0
+        self._refreshing = False
+        self._selected_object = -1
+        self._catalog: dict[int, object] = {}
         body = fonts.font(page, "body")
+
+        mode_card = self.mode_card = main.add_card("Scene", info=SUBTITLE)
+        row = mode_card.row(height=30)
+        self.weather_tab = row.widget(
+            ttk.Button(row.host, text="Weather", style="Kit.Tab.Selected.TButton",
+                       command=lambda: self._mode_changed(MODE_WEATHER)), width=110)
+        row.gap(CLUSTER_GAP)
+        self.objects_tab = row.widget(
+            ttk.Button(row.host, text="Objects and lights", style="Kit.Tab.TButton",
+                       command=lambda: self._mode_changed(MODE_OBJECTS)), width=170)
+        row.gap(14)
+        self.mode_hint = tk.StringVar(page, "Weather for the shot.")
+        row.label(textvariable=self.mode_hint, tone="dim")
 
         def caption_width(controls):
             widest = max(body.measure(self._caption(c, c.widest or c.fmt.format(c.high))) for c in controls)
@@ -174,10 +245,545 @@ class ScenePage:
                             command=commands.weather_changed, style="Kit.TCheckbutton"))
         sliders(lens, state.controls["Lens"], first_top=10)
 
-        page.bento([((weather,), (precip,)), ((wind, lens), (ground,))])
-        self.playback_host = page.host_card("Shot Playback", where="dock", art=art.playback_art)
-        page.watch_focus()
+        page.bento([((mode_card, weather), (precip,)), ((wind, lens), (ground,))])
 
+        self._build_objects(page, state, commands)
+        self.playback_host = page.host_card("Shot Playback", where="dock", art=art.playback_art)
+        page.bind("<Destroy>", self._cancel_thumbs, add="+")
+        page.watch_focus()
+        self.set_mode(MODE_WEATHER)
+
+    # -- objects and lights ---------------------------------------------------------------------
+    def _object_var(self, state, name, factory, value):
+        variable = state.object_vars.get(name)
+        if variable is None:
+            variable = state.object_vars[name] = factory(self.scene_page, value=value)
+        return variable
+
+    def _build_objects(self, page, state, commands):
+        s = page.scale
+        self._catalog_status = state.catalog_status or tk.StringVar(page, "Open Objects and lights.")
+        self._object_count = state.object_count or tk.StringVar(page, "0 / 64")
+
+        catalog = self.catalog_card = page.add_card("Stock models", info=CATALOG_INFO,
+                                                    edge="card_edge_pinned")
+        row = catalog.row()
+        row.label("Search", width=55)
+        row.gap(10)
+        self.catalog_search = row.widget(
+            ttk.Entry(row.host, textvariable=self._object_var(state, "search", tk.StringVar, "")),
+            width="fill")
+        self.catalog_search.bind("<KeyRelease>", lambda _event: commands.catalog_changed(), add="+")
+        self._category = state.category or tk.StringVar(page, "All")
+        self.category_buttons: dict[str, ttk.Button] = {}
+        for index, label in enumerate(state.category_labels):
+            if index % 4 == 0:
+                row = catalog.row(top=SECTION_GAP if index == 0 else TIGHT_GAP)
+                row.label("Filter" if index == 0 else "", width=55)
+                row.gap(10)
+            button = row.widget(
+                ttk.Button(row.host, text=label, style="Kit.Tab.TButton",
+                           command=lambda value=label: self._category_changed(value)), width=92)
+            self.category_buttons[label] = button
+            row.gap(CLUSTER_GAP)
+        row = catalog.row(top=SECTION_GAP)
+        row.label("", width=55)
+        row.gap(10)
+        row.label(textvariable=self._catalog_status, tone="dim", wrap=True)
+
+        self.catalog_tree = ttk.Treeview(catalog.host, columns=("category",),
+                                         show="tree headings", height=6,
+                                         selectmode="browse")
+        self.catalog_tree.heading("#0", text="Model", anchor="w")
+        self.catalog_tree.heading("category", text="Category", anchor="w")
+        self.catalog_tree.column("#0", width=px(s, 260), minwidth=px(s, 180), stretch=True)
+        self.catalog_tree.column("category", width=px(s, 90), minwidth=px(s, 70), stretch=False)
+        self.catalog_tree.configure(style="Kit.Treeview")
+        self.catalog_tree.bind("<<TreeviewSelect>>", self._catalog_selected)
+        catalog.block(self.catalog_tree, top=SECTION_GAP, height=170, bleed_left=0)
+
+        row = catalog.row(top=SECTION_GAP, height=96)
+        row.label("Preview", width=55)
+        row.gap(10)
+        self.preview_label = tk.Label(row.host, background=ui_theme.TOKENS["field"], borderwidth=0,
+                                      highlightthickness=0)
+        row.widget(self.preview_label, width=96, height=96)
+        row.gap(14)
+        self.add_prop_button = row.button("Add prop", lambda: commands.add_prop(), kind="primary")
+        row.gap(CLUSTER_GAP)
+        self.favorite_button = row.button(
+            "☆ Favorite", lambda: self._toggle_favorite(), state="disabled")
+
+        row = catalog.row(top=SECTION_GAP)
+        row.label("Add light", width=55)
+        row.gap(10)
+        for label in state.light_labels:
+            row.widget(
+                ttk.Button(row.host, text=label, style="Kit.Tab.TButton",
+                           command=lambda value=label: commands.add_light(value)), width=84)
+            row.gap(CLUSTER_GAP)
+
+        placed = self.placed_card = page.add_card("Placed objects", info=PLACED_INFO,
+                                                  edge="card_edge_pinned")
+        row = placed.trailing
+        self.placed_count = row.label("", textvariable=self._object_count, tone="dim")
+        self.placed_tree = ttk.Treeview(placed.host, columns=("kind", "name"), show="headings",
+                                        height=5, selectmode="browse")
+        self.placed_tree.heading("kind", text="Type", anchor="w")
+        self.placed_tree.heading("name", text="Name", anchor="w")
+        self.placed_tree.column("kind", width=px(s, 90), minwidth=px(s, 70), stretch=False)
+        self.placed_tree.column("name", width=px(s, 460), minwidth=px(s, 200), stretch=True)
+        self.placed_tree.configure(style="Kit.Treeview")
+        self.placed_tree.bind("<<TreeviewSelect>>", self._placed_selected)
+        placed.block(self.placed_tree, top=SECTION_GAP, height=130)
+        row = placed.row(top=SECTION_GAP)
+        self.delete_object_button = row.button("Delete selected object",
+                                               lambda: commands.delete_object())
+        row.gap(CLUSTER_GAP)
+        self.duplicate_object_button = row.button("Duplicate",
+                                                  lambda: commands.duplicate_object())
+        row.gap(14)
+        self.clear_objects_button = row.button("Clear all", lambda: self._clear_objects())
+        placed.row(top=ROW_GAP, height=18).label(
+            text="Select a row to inspect it. Include in Players is off unless you turn it on.",
+            tone="dim")
+
+        inspector = self.inspector_card = page.add_card("Selected object", info=INSPECTOR_INFO,
+                                                        edge="card_edge_pinned")
+        self._entries = {}
+        variables = {}
+        for name, factory, value in (
+            ("name", tk.StringVar, ""),
+            ("pos_x", tk.StringVar, "0"), ("pos_y", tk.StringVar, "0"),
+            ("pos_z", tk.StringVar, "0"), ("ang_pitch", tk.StringVar, "0"),
+            ("ang_yaw", tk.StringVar, "0"), ("ang_roll", tk.StringVar, "0"),
+            ("scale", tk.StringVar, "1"),
+            ("light_type", tk.StringVar, "Spot"),
+            ("color_r", tk.StringVar, "1.00"), ("color_g", tk.StringVar, "0.85"),
+            ("color_b", tk.StringVar, "0.65"),
+            ("intensity", tk.DoubleVar, 3.0), ("radius", tk.DoubleVar, 640.0),
+            ("inner_cone", tk.DoubleVar, 22.0), ("outer_cone", tk.DoubleVar, 42.0),
+            ("cast_shadows", tk.BooleanVar, True),
+            ("include_in_players", tk.BooleanVar, False),
+            ("visible", tk.BooleanVar, True),
+        ):
+            variables[name] = self._object_var(state, name, factory, value)
+
+        row = inspector.row()
+        row.label("Name", width=55)
+        row.gap(10)
+        self.name_entry = row.widget(ttk.Entry(row.host, textvariable=variables["name"],
+                                                style="Kit.TEntry"), width="fill")
+        row = inspector.row(top=SECTION_GAP)
+        row.label("Light", width=55)
+        row.gap(10)
+        self.light_combo = row.widget(
+            ttk.Combobox(row.host, textvariable=variables["light_type"],
+                         values=tuple(state.light_labels), state="readonly",
+                         style="Kit.TCombobox"), width=110)
+        row.gap(14)
+        self.visible_checkbox = row.widget(
+            ttk.Checkbutton(row.host, text="Visible", variable=variables["visible"],
+                            command=lambda: commands.object_changed("flags"),
+                            style="Kit.TCheckbutton"))
+        row.gap(10)
+        self.shadows_checkbox = row.widget(
+            ttk.Checkbutton(row.host, text="Shadows", variable=variables["cast_shadows"],
+                            command=lambda: commands.object_changed("flags"),
+                            style="Kit.TCheckbutton"))
+
+        for title, keys, top, with_scale in (
+            ("Position", ("pos_x", "pos_y", "pos_z"), SECTION_GAP, False),
+            ("Angles", ("ang_pitch", "ang_yaw", "ang_roll"), ROW_GAP, True),
+        ):
+            row = inspector.row(top=top)
+            row.label(title, width=55)
+            row.gap(10)
+            for key in keys:
+                self._entries[key] = row.widget(
+                    ttk.Entry(row.host, textvariable=variables[key], style="Kit.TEntry"), width=80)
+                row.gap(CLUSTER_GAP)
+            if with_scale:
+                row.gap(8)
+                row.label("Scale", width=40)
+                row.gap(CLUSTER_GAP)
+                self._entries["scale"] = row.widget(
+                    ttk.Entry(row.host, textvariable=variables["scale"], style="Kit.TEntry"),
+                    width=70)
+
+        for key in ("pos_x", "pos_y", "pos_z", "ang_pitch", "ang_yaw", "ang_roll", "scale"):
+            entry = self._entries[key]
+            entry.bind("<Return>", lambda _event: commands.object_changed("transform"), add="+")
+            entry.bind("<FocusOut>", lambda _event: commands.object_changed("transform"), add="+")
+        self.name_entry.bind("<Return>", lambda _event: commands.object_changed("transform"), add="+")
+        self.name_entry.bind("<FocusOut>", lambda _event: commands.object_changed("transform"), add="+")
+
+        row = inspector.row(top=SECTION_GAP)
+        row.label("Camera", width=55, info=CAMERA_INFO)
+        row.gap(10)
+        self.focus_camera_button = row.button("Focus camera", lambda: commands.focus_camera())
+        row.gap(CLUSTER_GAP)
+        self.aim_from_camera_button = row.button("Aim from camera",
+                                                 lambda: commands.aim_from_camera())
+
+        row = inspector.row(top=SECTION_GAP, height=18)
+        row.label("Include in Players layer", width=170, info=PLAYERS_INFO)
+        row.gap(8)
+        self.players_checkbox = row.widget(
+            ttk.Checkbutton(row.host, text="", variable=variables["include_in_players"],
+                            command=lambda: commands.object_changed("flags"),
+                            style="Kit.TCheckbutton"))
+
+        self.light_combo.bind("<<ComboboxSelected>>",
+                              lambda _event: commands.object_changed("light_type"), add="+")
+        row = inspector.row(top=SECTION_GAP)
+        row.label("Colour", width=55)
+        row.gap(10)
+        for key in ("color_r", "color_g", "color_b"):
+            entry = self._entries[key] = row.widget(
+                ttk.Entry(row.host, textvariable=variables[key], style="Kit.TEntry"), width=70)
+            entry.bind("<Return>", lambda _event: commands.object_changed("color"), add="+")
+            entry.bind("<FocusOut>", lambda _event: commands.object_changed("color"), add="+")
+            row.gap(CLUSTER_GAP)
+        row.label("0–1", width=30, tone="dim")
+
+        sliders = []
+        for idx, (key, label, low, high) in enumerate((
+            ("intensity", "Intensity", 0.0, 100.0),
+            ("radius", "Radius", 16.0, 16384.0),
+            ("inner_cone", "Inner cone", 0.0, 89.0),
+            ("outer_cone", "Outer cone", 1.0, 89.5),
+        )):
+            row = inspector.row(top=SECTION_GAP if idx == 0 else ROW_GAP)
+            row.label(label, width=80)
+            row.gap(10)
+            slider = row.widget(
+                KitSlider(row.host, from_=low, to=high, variable=variables[key],
+                          command=lambda _value: None), width="fill")
+            sliders.append(slider)
+            slider.bind("<ButtonRelease-1>",
+                        lambda _event, name=key: commands.object_changed(name), add="+")
+            slider.bind("<KeyRelease>",
+                        lambda _event, name=key: commands.object_changed(name), add="+")
+
+        self._inspector_controls = [self.name_entry, self.light_combo, self.visible_checkbox,
+                                    self.shadows_checkbox, self.players_checkbox,
+                                    self.focus_camera_button, self.aim_from_camera_button,
+                                    *self._entries.values()]
+        self._inspector_sliders = sliders
+        self.catalog_rows = []
+        self._set_inspector_enabled(False)
+        self._sync_category_styles()
+
+    def _set_inspector_enabled(self, enabled: bool):
+        state = "normal" if enabled else "disabled"
+        for widget in getattr(self, "_inspector_controls", []):
+            if widget is None:
+                continue
+            try:
+                widget.configure(state="readonly" if enabled and isinstance(widget, ttk.Combobox)
+                                 else state)
+            except tk.TclError:
+                pass
+        for slider in getattr(self, "_inspector_sliders", []):
+            try:
+                slider.configure(state=state)
+            except tk.TclError:
+                pass
+
+    # -- mode ------------------------------------------------------------------------------------
+    def _mode_changed(self, mode):
+        self._commands.mode_changed(mode)
+
+    def set_mode(self, mode: str) -> None:
+        mode = MODE_OBJECTS if str(mode) == MODE_OBJECTS else MODE_WEATHER
+        self._mode = mode
+        objects = mode == MODE_OBJECTS
+        for card in (self.weather_card, self.precip_card, self.wind_card, self.ground_card,
+                     self.lens_card):
+            card.set_visible(not objects)
+        for card in (self.catalog_card, self.placed_card, self.inspector_card):
+            card.set_visible(objects)
+        try:
+            self.weather_tab.configure(style="Kit.Tab.TButton" if objects else "Kit.Tab.Selected.TButton")
+            self.objects_tab.configure(style="Kit.Tab.Selected.TButton" if objects else "Kit.Tab.TButton")
+        except tk.TclError:
+            pass
+        self.mode_hint.set("Stock props and Dolly lights." if objects else "Weather for the shot.")
+        self.scene_page.layout()
+
+    def mode(self) -> str:
+        return self._mode
+
+    # -- catalog ---------------------------------------------------------------------------------
+    def refresh_catalog(self, rows, total: int, message: str = "") -> None:
+        tree = getattr(self, "catalog_tree", None)
+        if tree is None:
+            return
+        self._sync_category_styles()
+        self._refreshing = True
+        try:
+            for item in tree.get_children():
+                tree.delete(item)
+            self._catalog = {}
+            self._thumb_images = {}
+            self._thumb_polls = 0
+            for row in list(rows)[:200]:
+                self._catalog[row.id] = row
+                label = f"★ {row.name}" if row.favorite else row.name
+                tree.insert("", "end", iid=str(row.id), text=label,
+                            values=(row.category,))
+            if self._thumb_job is not None:
+                try:
+                    self.scene_page.after_cancel(self._thumb_job)
+                except (tk.TclError, ValueError):
+                    pass
+                self._thumb_job = None
+            status = message or f"{total:,} stock models. Showing {len(self._catalog)}."
+            if self._catalog_status.get() != status:
+                self._catalog_status.set(status)
+            if self._catalog:
+                self._commands.request_thumbnails(list(self._catalog.values())[:40])
+                self._schedule_thumbs()
+            self._sync_favorite_button()
+        finally:
+            self._refreshing = False
+
+    def selected_catalog(self):
+        tree = getattr(self, "catalog_tree", None)
+        if tree is None:
+            return None
+        selection = tree.selection()
+        if not selection:
+            return None
+        try:
+            return self._catalog.get(int(selection[0]))
+        except ValueError:
+            return None
+
+    def select_catalog(self, model_id):
+        """Select one catalog row by id (used after a favorite toggle)."""
+        tree = getattr(self, "catalog_tree", None)
+        if tree is None:
+            return None
+        try:
+            iid = str(int(model_id))
+        except (TypeError, ValueError):
+            return None
+        if iid not in tree.get_children():
+            self._sync_favorite_button()
+            return None
+        self._refreshing = True
+        try:
+            tree.selection_set(iid)
+            tree.see(iid)
+        finally:
+            self._refreshing = False
+        row = self._catalog.get(int(iid))
+        if row is not None:
+            self._show_preview(row)
+            self._load_thumbs()
+        self._sync_favorite_button()
+        return row
+
+    def _toggle_favorite(self):
+        row = self.selected_catalog()
+        if row is not None:
+            self._commands.toggle_favorite(row)
+
+    def _sync_favorite_button(self):
+        button = getattr(self, "favorite_button", None)
+        if button is None:
+            return
+        row = self.selected_catalog()
+        try:
+            if row is None:
+                button.configure(text="☆ Favorite", state="disabled")
+            else:
+                button.configure(text="★ Favorited" if row.favorite else "☆ Favorite",
+                                 state="normal")
+        except tk.TclError:
+            pass
+
+    def _clear_objects(self):
+        tree = getattr(self, "placed_tree", None)
+        if tree is None or not tree.get_children():
+            return
+        if not self._commands.confirm_clear():
+            return
+        self._commands.clear_objects()
+
+    def _category_changed(self, label):
+        self._category.set(label)
+        self._sync_category_styles()
+        self._commands.catalog_changed()
+
+    def _sync_category_styles(self):
+        current = str(self._category.get()) if getattr(self, "_category", None) else "All"
+        for label, button in self.category_buttons.items():
+            try:
+                button.configure(style="Kit.Tab.Selected.TButton" if label == current
+                                 else "Kit.Tab.TButton")
+            except tk.TclError:
+                pass
+
+    def _catalog_selected(self, _event=None):
+        if self._refreshing:
+            return
+        row = self.selected_catalog()
+        self._sync_favorite_button()
+        if row is None:
+            return
+        self._show_preview(row)
+        self._load_thumbs()
+
+    def _show_preview(self, row) -> None:
+        self._preview_image = None
+        self.preview_label.configure(image="")
+        path = self._commands.thumbnail_file(row.model, row.category)
+        if not path:
+            return
+        try:
+            image = tk.PhotoImage(master=self.scene_page, file=str(path))
+        except tk.TclError:
+            return
+        self._preview_image = image
+        self.preview_label.configure(image=image)
+
+    def _cancel_thumbs(self, _event=None):
+        if self._thumb_job is not None:
+            try:
+                self.scene_page.after_cancel(self._thumb_job)
+            except (tk.TclError, ValueError):
+                pass
+            self._thumb_job = None
+
+    def _schedule_thumbs(self):
+        if self._thumb_job is not None:
+            return
+        self._thumb_job = self.scene_page.after(150, self._load_thumbs)
+
+    def _load_thumbs(self):
+        self._thumb_job = None
+        tree = getattr(self, "catalog_tree", None)
+        if tree is None or self._mode != MODE_OBJECTS:
+            return
+        pending = False
+        for iid in tree.get_children()[:80]:
+            if iid in self._thumb_images:
+                continue
+            row = self._catalog.get(int(iid))
+            if row is None:
+                continue
+            path = self._commands.thumbnail_file(row.model, row.category)
+            if not path:
+                pending = True
+                continue
+            try:
+                image = tk.PhotoImage(master=self.scene_page, file=str(path)).subsample(4)
+            except tk.TclError:
+                continue
+            self._thumb_images[iid] = image
+            tree.item(iid, image=image)
+        selected = self.selected_catalog()
+        if selected is not None and self._preview_image is None:
+            self._show_preview(selected)
+        if pending and self._thumb_polls < 20:
+            self._thumb_polls += 1
+            self._thumb_job = self.scene_page.after(200, self._load_thumbs)
+
+    # -- placed objects --------------------------------------------------------------------------
+    def refresh_objects(self, objects, selected: int = -1) -> None:
+        count = getattr(self, "_object_count", None)
+        if count is not None:
+            count.set(f"{len(objects)} / {self._state.max_objects}")
+        tree = getattr(self, "placed_tree", None)
+        if tree is None:
+            return
+        self._refreshing = True
+        self._selected_object = selected
+        try:
+            for item in tree.get_children():
+                tree.delete(item)
+            for index, obj in enumerate(objects):
+                label = getattr(obj, "name", "") or self._object_name(obj)
+                kind = "Light" if getattr(obj, "is_light", False) else "Prop"
+                if kind == "Light":
+                    from ..vpk_thumbnails import LIGHT_LABELS
+                    kind = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Light")
+                tree.insert("", "end", iid=str(index), values=(kind, label))
+            if 0 <= selected < len(objects):
+                tree.selection_set(str(selected))
+                tree.see(str(selected))
+                self._fill_object(objects[selected])
+                self._set_inspector_enabled(True)
+            else:
+                tree.selection_remove(*tree.selection())
+                self._set_inspector_enabled(False)
+        finally:
+            self._refreshing = False
+
+    @staticmethod
+    def _object_name(obj) -> str:
+        model = getattr(obj, "model", "") or ""
+        if model:
+            from ..vpk_models import display_name
+            return display_name(model)
+        from ..object_library import object_label
+        return object_label(getattr(obj, "library_id", "object"))
+
+    def _fill_object(self, obj) -> None:
+        variables = self._state.object_vars
+        values = {
+            "name": getattr(obj, "name", ""),
+            "pos_x": getattr(obj, "position", [0, 0, 0])[0],
+            "pos_y": getattr(obj, "position", [0, 0, 0])[1],
+            "pos_z": getattr(obj, "position", [0, 0, 0])[2],
+            "ang_pitch": getattr(obj, "angles", [0, 0, 0])[0],
+            "ang_yaw": getattr(obj, "angles", [0, 0, 0])[1],
+            "ang_roll": getattr(obj, "angles", [0, 0, 0])[2],
+            "scale": getattr(obj, "scale", 1.0),
+            "color_r": getattr(obj, "color", [1, .85, .65])[0],
+            "color_g": getattr(obj, "color", [1, .85, .65])[1],
+            "color_b": getattr(obj, "color", [1, .85, .65])[2],
+            "intensity": getattr(obj, "intensity", 3.0),
+            "radius": getattr(obj, "radius", 640.0),
+            "inner_cone": getattr(obj, "inner_cone", 22.0),
+            "outer_cone": getattr(obj, "outer_cone", 42.0),
+            "cast_shadows": getattr(obj, "cast_shadows", True),
+            "include_in_players": getattr(obj, "include_in_players", False),
+            "visible": getattr(obj, "visible", True),
+        }
+        from ..vpk_thumbnails import LIGHT_LABELS
+        values["light_type"] = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Spot")
+        for name, value in values.items():
+            variable = variables.get(name)
+            if variable is None:
+                continue
+            try:
+                variable.set(f"{value:g}" if isinstance(value, (int, float))
+                             and not isinstance(value, bool) else value)
+            except (tk.TclError, ValueError):
+                pass
+
+    def _placed_selected(self, _event=None):
+        if self._refreshing:
+            return
+        tree = getattr(self, "placed_tree", None)
+        if tree is None:
+            return
+        selection = tree.selection()
+        if not selection:
+            return
+        try:
+            index = int(selection[0])
+        except ValueError:
+            return
+        if index == self._selected_object:
+            return
+        self._commands.select_object(index)
+
+    # -- weather compatibility -------------------------------------------------------------------
     @staticmethod
     def _safe(variable, control):
         try:
@@ -195,7 +801,7 @@ class ScenePage:
     @staticmethod
     def _caption(control: Control, value) -> str:
         text = value if isinstance(value, str) else control.fmt.format(float(value))
-        return f"{control.label} · {text}{control.unit}"
+        return f"{control.label} \u00b7 {text}{control.unit}"
 
     def set_enabled(self, enabled: bool) -> None:
         """Grey every control below the preset while the weather is Off (the drawer does the same)."""

@@ -40,6 +40,15 @@ void overlay_set_renderer_pressure(bool high) noexcept;
 bool overlay_renderer_pressure() noexcept;
 // Presentation-only Escape handoff; never changes the shared-memory action ABI.
 bool overlay_close_drawers_on_escape() noexcept;
+// True while a Scene sandbox tile or gizmo gesture owns the pointer. Escape
+// consults this first, so a gesture is cancelled instead of closing drawers or
+// handing the camera back to flight.
+bool overlay_sandbox_interaction_active() noexcept;
+// Ask the scene overlay to cancel its active gesture. False when none is
+// active, so Escape keeps its ordinary drawer/flight meaning.
+bool overlay_request_sandbox_cancel() noexcept;
+// Consumed once by the next drawn scene-overlay frame.
+bool overlay_take_sandbox_cancel() noexcept;
 
 // Raw-input games may suppress legacy window mouse/key messages. Input hooks
 // enqueue these events; only the render/window callback accesses ImGui.

@@ -12,14 +12,29 @@ live project.
 from __future__ import annotations
 
 from copy import deepcopy
+import math
+import re
 
-from .object_library import OBJECT_DEFAULT, OBJECT_IDS
-from .object_model import PlacedObject
+from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, OBJECT_LABELS,
+                             STOCK_PROP_ID, is_light_id, light_library_id, light_type_for)
+from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
+                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, NAME_MAX, POSITION_LIMIT,
+                           PlacedObject, assign_uids)
 
-MAX_OBJECTS = 64
 DISTANCE_MIN = 10.0
 DISTANCE_MAX = 20000.0
 DISTANCE_DEFAULT = 600.0
+
+# "Duplicate" nudges the clone so it is visibly distinct from its source.
+DUPLICATE_OFFSET = 24.0
+# "Focus camera" frames the selected object from a 3/4 view at a distance that
+# suits a person-sized prop; the height keeps the object around frame centre.
+FOCUS_DISTANCE = 210.0
+FOCUS_DISTANCE_MIN = 180.0
+FOCUS_DISTANCE_MAX = 240.0
+FOCUS_SIDE_DEGREES = 25.0
+FOCUS_HEIGHT = 64.0
+FOCUS_LOOK_HEIGHT = 32.0
 
 
 def objects(project) -> list:
@@ -27,22 +42,71 @@ def objects(project) -> list:
     return list(getattr(project, "objects", None) or [])
 
 
-def place(project, library_id, position, *, angles=None, scale=1.0):
+def _next_uid(items) -> int:
+    """A stable non-zero identity for a new row (legacy rows may still carry 0)."""
+    highest = max((getattr(item, "uid", 0) for item in items), default=0)
+    return min(0xFFFFFFFF, max(1, highest + 1))
+
+
+def place(project, library_id, position, *, angles=None, scale=1.0, model="", name="",
+          light_type=None):
     """Return a new project with one object appended. Rejects unknown ids."""
     if library_id not in OBJECT_IDS:
         raise ValueError("Choose an object from the library")
-    if len(objects(project)) >= MAX_OBJECTS:
+    current = objects(project)
+    if len(current) >= MAX_OBJECTS:
         raise ValueError(f"Place at most {MAX_OBJECTS} objects in a shot")
     if not isinstance(position, (list, tuple)) or len(position) != 3:
         raise ValueError("Placement needs a world position")
     candidate = deepcopy(project)
-    item = PlacedObject(library_id=library_id, model="",
+    existing = list(getattr(candidate, "objects", None) or [])
+    assign_uids(existing)
+    light = is_light_id(library_id)
+    item = PlacedObject(library_id=library_id, model="" if light else str(model),
                         position=[float(v) for v in position],
                         angles=[float(v) for v in (angles or (0.0, 0.0, 0.0))],
-                        scale=float(scale))
-    candidate.objects = objects(project) + [item]
+                        scale=float(scale), kind="light" if light else "prop",
+                        name=str(name), uid=_next_uid(existing),
+                        light_type=str(light_type or light_type_for(library_id)))
+    candidate.objects = existing + [item]
     candidate.validate()
     return candidate
+
+
+def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.0):
+    """Place one stock VPK model; its path is the wire row's model field."""
+    if not isinstance(model, str) or not model.casefold().endswith(".vmdl_c"):
+        raise ValueError("Choose a stock model from the catalog")
+    return place(project, STOCK_PROP_ID, position, angles=angles, scale=scale,
+                 model=model, name=name or _model_label(model))
+
+
+def place_light(project, light_type, position, *, name="", angles=None, scale=1.0,
+                color=None, intensity=None, radius=None, inner_cone=None, outer_cone=None):
+    """Place one of the five sandbox light types at a world point."""
+    if light_type not in LIGHT_TYPE_IDS:
+        raise ValueError("Choose a light type from the library")
+    candidate = place(project, light_library_id(light_type), position, angles=angles,
+                      scale=scale, name=name or OBJECT_LABELS[light_library_id(light_type)],
+                      light_type=light_type)
+    item = candidate.objects[-1]
+    if color is not None:
+        item.color = [float(v) for v in color]
+    if intensity is not None:
+        item.intensity = float(intensity)
+    if radius is not None:
+        item.radius = float(radius)
+    if inner_cone is not None:
+        item.inner_cone = float(inner_cone)
+    if outer_cone is not None:
+        item.outer_cone = float(outer_cone)
+    candidate.validate()
+    return candidate
+
+
+def _model_label(model: str) -> str:
+    from .vpk_models import display_name
+    return display_name(model)
 
 
 def remove(project, index):
@@ -54,6 +118,110 @@ def remove(project, index):
     candidate.objects = current[:index] + current[index + 1:]
     candidate.validate()
     return candidate
+
+
+def clear_objects(project):
+    """Return a new project with no placed objects (one undoable edit)."""
+    if not objects(project):
+        return deepcopy(project)
+    candidate = deepcopy(project)
+    candidate.objects = []
+    candidate.validate()
+    return candidate
+
+
+def _next_name(name: str) -> str:
+    """``Key Spot`` -> ``Key Spot 2``; ``Citi Crate 01`` -> ``Citi Crate 02``."""
+    if not isinstance(name, str) or not name:
+        return ""
+    match = re.search(r"(\d+)$", name)
+    if match is None:
+        return (name + " 2")[:NAME_MAX]
+    digits = match.group(1)
+    value = int(digits) + 1
+    replacement = str(value).zfill(len(digits)) if digits.startswith("0") else str(value)
+    return (name[:match.start()] + replacement)[:NAME_MAX]
+
+
+def duplicate(project, index, *, offset=DUPLICATE_OFFSET):
+    """Clone one placed object with a fresh uid, a small X offset and a new name.
+
+    The clone is appended and becomes the last row, which is what both the
+    desktop list and the in-game drawer select afterwards.
+    """
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if len(current) >= MAX_OBJECTS:
+        raise ValueError(f"Place at most {MAX_OBJECTS} objects in a shot")
+    if isinstance(offset, bool) or not isinstance(offset, (int, float)) \
+            or not math.isfinite(offset) or not 0 <= offset <= POSITION_LIMIT:
+        raise ValueError("Duplicate offset is invalid")
+    candidate = deepcopy(project)
+    existing = list(getattr(candidate, "objects", None) or [])
+    assign_uids(existing)
+    source = existing[index]
+    clone = deepcopy(source)
+    clone.uid = _next_uid(existing)
+    offset_x = source.position[0] + float(offset)
+    clone.position = [offset_x if abs(offset_x) <= POSITION_LIMIT else source.position[0],
+                      source.position[1], source.position[2]]
+    clone.name = _next_name(source.name)
+    existing.append(clone)
+    candidate.objects = existing
+    candidate.validate()
+    return candidate
+
+
+def aim_from_camera(project, index, position, angles):
+    """Point one placed object along the live camera pose.
+
+    Lights keep the camera's pitch and yaw (so a spot/barn/directional light
+    shines exactly where the camera looks) with roll flattened; props also take
+    the camera's roll so the object aligns with the view.
+    """
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if not isinstance(position, (list, tuple)) or len(position) != 3 \
+            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) for value in position):
+        raise ValueError("Camera aim needs a world position")
+    if not isinstance(angles, (list, tuple)) or len(angles) != 3 \
+            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) for value in angles):
+        raise ValueError("Camera aim needs three camera angles")
+    values = [float(value) for value in angles]
+    if current[index].is_light:
+        values[2] = 0.0
+    return set_transform(project, index, position=[float(v) for v in position], angles=values)
+
+
+def focus_pose(obj, distance=FOCUS_DISTANCE):
+    """A paused-camera pose that frames ``obj`` from a 3/4 front view.
+
+    Returns the six camera channels only; the caller keeps the shot's lens.
+    Source pitch is positive looking down, so the small downward angle from the
+    slightly raised camera is positive.
+    """
+    if isinstance(distance, bool) or not isinstance(distance, (int, float)) \
+            or not math.isfinite(distance) \
+            or not FOCUS_DISTANCE_MIN <= distance <= FOCUS_DISTANCE_MAX:
+        raise ValueError(f"Focus distance must be between {FOCUS_DISTANCE_MIN:g} "
+                         f"and {FOCUS_DISTANCE_MAX:g} units")
+    position = list(getattr(obj, "position", (0.0, 0.0, 0.0)) or ())
+    angles = list(getattr(obj, "angles", (0.0, 0.0, 0.0)) or ())
+    if len(position) != 3 or len(angles) != 3 \
+            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) for value in (*position, *angles)):
+        raise ValueError("Placed object transform is invalid")
+    radians = math.radians(float(angles[1]) + FOCUS_SIDE_DEGREES)
+    x = float(position[0]) + math.cos(radians) * float(distance)
+    y = float(position[1]) + math.sin(radians) * float(distance)
+    z = float(position[2]) + FOCUS_HEIGHT
+    look = math.degrees(math.atan2(position[1] - y, position[0] - x)) % 360.0
+    pitch = math.degrees(math.atan2(z - (position[2] + FOCUS_LOOK_HEIGHT), float(distance)))
+    return {"x": x, "y": y, "z": z, "pitch": pitch, "yaw": look, "roll": 0.0}
 
 
 def select(project, index):
@@ -79,6 +247,78 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
         item.scale = float(scale)
     candidate.validate()
     return candidate
+
+
+_LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
+                           "outer_cone", "cast_shadows", "include_in_players", "visible",
+                           "name"))
+
+
+def set_properties(project, index, **changes):
+    """Return a new project with validated light/prop properties edited.
+
+    ``light_type`` also updates the library id to the matching preset, so the
+    native library index and the light type never disagree.
+    """
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    unknown = set(changes) - _LIGHT_FIELDS
+    if unknown:
+        raise ValueError("Unknown object property: " + ", ".join(sorted(unknown)))
+    if not changes:
+        return deepcopy(project)
+    candidate = deepcopy(project)
+    item = candidate.objects[index]
+    for name, value in changes.items():
+        if name == "light_type":
+            if value not in LIGHT_TYPE_IDS:
+                raise ValueError("Choose a light type from the library")
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            item.light_type = value
+            item.library_id = light_library_id(value)
+        elif name == "color":
+            item.color = [float(v) for v in value]
+        elif name in ("cast_shadows", "include_in_players", "visible"):
+            if type(value) is not bool:
+                raise ValueError(f"{name.replace('_', ' ')} must be true or false")
+            setattr(item, name, value)
+        elif name == "name":
+            item.name = str(value)
+        elif name in ("intensity", "radius", "inner_cone", "outer_cone"):
+            setattr(item, name, float(value))
+        else:
+            raise ValueError(f"Unsupported object property: {name}")
+    candidate.validate()
+    return candidate
+
+
+def set_model(project, index, model, *, name=None):
+    """Change a placed prop's stock model path (and optionally its label)."""
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if current[index].is_light:
+        raise ValueError("A placed light has no model")
+    if not isinstance(model, str) or not model.casefold().endswith(".vmdl_c"):
+        raise ValueError("Choose a stock model from the catalog")
+    candidate = deepcopy(project)
+    item = candidate.objects[index]
+    item.model = model
+    item.name = str(name) if name is not None else _model_label(model)
+    candidate.validate()
+    return candidate
+
+
+def light_defaults(light_type):
+    """The inspector's starting values for a type (also used by the desktop UI)."""
+    if light_type not in LIGHT_TYPE_IDS:
+        raise ValueError("Choose a light type from the library")
+    return {"color": list(DEFAULT_COLOR), "intensity": DEFAULT_INTENSITY,
+            "radius": DEFAULT_RADIUS, "inner_cone": DEFAULT_INNER_CONE,
+            "outer_cone": DEFAULT_OUTER_CONE, "cast_shadows": True,
+            "include_in_players": False, "visible": True}
 
 
 def clamp_distance(value) -> float:

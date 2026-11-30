@@ -286,7 +286,8 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
     kit::Text(label, o.disabled ? theme::text_dim : theme::text_muted, kit::Role::Body, 18.0f,
               labelW);
     ImGui::PushID(label);
-    const ImRect r = kit::Place(275.0f, 12.0f);
+    const float sliderW = std::max(80.0f, kit::Avail() - 54.0f);
+    const ImRect r = kit::Place(sliderW, 12.0f);
     const float s = S();
     const ImRect box(ImVec2(r.Min.x, r.Min.y - 3.0f * s), ImVec2(r.Max.x, r.Max.y + 3.0f * s));
     const Edit e = SliderAt(r, box, ImGui::GetID("##slider"), "##slider", v, vmin, vmax, fmt, o);

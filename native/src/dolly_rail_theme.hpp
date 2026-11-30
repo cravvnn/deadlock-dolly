@@ -43,6 +43,10 @@ constexpr ImVec4 status_error = Rgb(ui::rail::STATUS_ERROR);
 constexpr ImVec4 timeline_stroke = Rgb(ui::rail::CARD_EDGE_PINNED); // replay bar outline
 constexpr ImVec4 camera_marker_selected =
     Rgb(ui::rail::CAMERA_MARKER_SELECTED); // selected camera tick on the replay bar
+// Scene sandbox gizmo axes (the same three colours the curve workspace uses).
+constexpr ImVec4 curve_x = Rgb(ui::rail::CURVE_X);
+constexpr ImVec4 curve_y = Rgb(ui::rail::CURVE_Y);
+constexpr ImVec4 curve_z = Rgb(ui::rail::CURVE_Z);
 
 inline ImVec4 Mix(const ImVec4& a, const ImVec4& b, float t) {
     return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t,

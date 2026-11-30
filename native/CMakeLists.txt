@@ -191,6 +191,15 @@ if(WIN32)
     add_library(dolly_depth_scene STATIC src/dolly_depth_scene_win.cpp src/dolly_depth_hooks_win.cpp
         src/dolly_render_class_win.cpp src/dolly_player_capture.cpp)
     target_link_libraries(dolly_depth_scene PUBLIC dolly_depth_readback minhook dxguid)
+
+    # DX11 half of the Scene sandbox catalog: lazy WIC-decoded 96x96 PNGs in a
+    # bounded LRU cache, released with the overlay device.
+    add_library(dolly_sandbox_catalog_dx11 STATIC src/dolly_sandbox_catalog_win.cpp)
+    target_link_libraries(dolly_sandbox_catalog_dx11 PUBLIC dolly_sandbox_catalog d3d11
+        windowscodecs ole32)
+    if(MSVC)
+        target_compile_options(dolly_sandbox_catalog_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
     if(BUILD_TESTING)
         add_executable(player_draw_slots_tests tests/player_draw_slots_tests.cpp)
         target_include_directories(player_draw_slots_tests PRIVATE include)
@@ -212,6 +221,7 @@ if(WIN32)
         src/dolly_overlay_panel.cpp src/dolly_lite_panel.cpp src/dolly_curve_panel.cpp src/dolly_ui_layout.cpp src/dolly_ui_storage.cpp
         src/dolly_bone_picker_ui.cpp
         src/dolly_object_picker_ui.cpp
+        src/dolly_sandbox_scene_ui.cpp
         src/dolly_renderer_diagnostics_win.cpp
         src/dolly_video_win.cpp
         src/dolly_reshade_win.cpp
@@ -228,16 +238,21 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_lens_rain_dx11)
+        dolly_env_dx11 dolly_weather dolly_lens_rain_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
-        src/dolly_confetti.cpp src/dolly_prop_runtime.cpp)
+        src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
+        src/dolly_scene_sandbox_runtime_win.cpp)
     set(DOLLY_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
     set(DOLLY_NATIVE_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/assets")
     configure_file(src/dolly_overlay_assets.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc" @ONLY)
     target_sources(DollyNative PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc")
     target_include_directories(DollyNative PRIVATE include)
-    target_link_libraries(DollyNative PRIVATE dolly_path dolly_overlay minhook bcrypt shell32)
+    target_link_libraries(DollyNative PRIVATE dolly_path dolly_scene_sandbox dolly_vmdl_thumb dolly_overlay minhook bcrypt shell32)
+    if(MSVC)
+        # The renderer lives in a static library; force its C ABI into the DLL.
+        target_link_options(DollyNative PRIVATE "/INCLUDE:dolly_render_vmdl_thumbnail")
+    endif()
     target_compile_definitions(DollyNative PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     set_target_properties(DollyNative PROPERTIES
         PREFIX ""
@@ -255,10 +270,10 @@ if(WIN32)
         add_test(NAME native_module_residency_tests COMMAND module_residency_tests "$<TARGET_FILE:module_residency_fixture>")
         set_tests_properties(native_module_residency_tests PROPERTIES TIMEOUT 10)
         add_executable(bridge_smoke tests/bridge_smoke.cpp src/dolly_confetti.cpp
-            src/dolly_prop_runtime.cpp)
+            src/dolly_prop_runtime.cpp src/dolly_scene_sandbox_runtime_win.cpp)
         target_compile_definitions(bridge_smoke PRIVATE NOMINMAX)
         target_include_directories(bridge_smoke PRIVATE include)
-        target_link_libraries(bridge_smoke PRIVATE dolly_path dolly_overlay minhook bcrypt shell32)
+        target_link_libraries(bridge_smoke PRIVATE dolly_path dolly_scene_sandbox dolly_overlay minhook bcrypt shell32)
         add_test(NAME native_bridge_callback_smoke COMMAND bridge_smoke)
         set_tests_properties(native_bridge_callback_smoke PROPERTIES TIMEOUT 30)
         add_executable(overlay_smoke tests/overlay_smoke.cpp)
@@ -403,6 +418,64 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_lens_rain_tests COMMAND lens_rain_tests)
     set_tests_properties(native_lens_rain_tests PROPERTIES TIMEOUT 30)
+endif()
+
+# Scene sandbox core: DLYSCN01 wire decode, model path normalization, transform
+# and CLightObjectDesc math and the reconciler. Engine-free, so it builds and
+# tests anywhere; the Windows runtime and the editor wire binding use it.
+add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp)
+target_include_directories(dolly_scene_sandbox PUBLIC include)
+if(MSVC)
+    target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(scene_sandbox_tests tests/scene_sandbox_tests.cpp)
+    target_link_libraries(scene_sandbox_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(scene_sandbox_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_scene_sandbox_tests COMMAND scene_sandbox_tests)
+    set_tests_properties(native_scene_sandbox_tests PROPERTIES TIMEOUT 15)
+endif()
+
+# Self-contained compiled-model thumbnail renderer: Source 2 resource blocks,
+# binary KV3, LZ4, MeshOptimizer codecs and a shaded software rasterizer.
+# Engine-free, so it builds and tests anywhere; DollyNative exports its C ABI.
+add_library(dolly_vmdl_thumb STATIC src/dolly_vmdl_thumb.cpp)
+target_include_directories(dolly_vmdl_thumb PUBLIC include)
+if(MSVC)
+    target_compile_options(dolly_vmdl_thumb PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(vmdl_thumb_tests tests/vmdl_thumb_tests.cpp)
+    target_include_directories(vmdl_thumb_tests PRIVATE include)
+    target_link_libraries(vmdl_thumb_tests PRIVATE dolly_vmdl_thumb)
+    if(MSVC)
+        target_compile_options(vmdl_thumb_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_vmdl_thumb_tests COMMAND vmdl_thumb_tests)
+    set_tests_properties(native_vmdl_thumb_tests PROPERTIES TIMEOUT 60)
+endif()
+
+# Scene sandbox stock model catalog: pure parsing, multi-token search, category
+# filters and the throttled reload cache. The DX11 thumbnail half is Windows-only
+# and lives in dolly_sandbox_catalog_dx11 below.
+add_library(dolly_sandbox_catalog STATIC src/dolly_sandbox_catalog.cpp)
+target_include_directories(dolly_sandbox_catalog PUBLIC include)
+if(MSVC)
+    target_compile_options(dolly_sandbox_catalog PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(sandbox_catalog_tests tests/sandbox_catalog_tests.cpp)
+    target_link_libraries(sandbox_catalog_tests PRIVATE dolly_sandbox_catalog)
+    if(MSVC)
+        target_compile_options(sandbox_catalog_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_sandbox_catalog_tests COMMAND sandbox_catalog_tests)
+    set_tests_properties(native_sandbox_catalog_tests PROPERTIES TIMEOUT 60)
+    if(WIN32)
+        target_link_libraries(sandbox_catalog_tests PRIVATE dolly_sandbox_catalog_dx11)
+    endif()
 endif()
 
 if(WIN32)

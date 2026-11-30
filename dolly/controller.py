@@ -3690,6 +3690,44 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             self._message("Saved camera applied at the current paused replay moment.", time=shot_time)
             return result
 
+    def focus_paused_camera(self, project, shot_time, pose, *, cancelled=None):
+        """Teleport the paused camera to one pose without changing the shot.
+
+        Reuses :meth:`select_paused_camera` (the reviewed paused-camera
+        handoff: halt playback, pause at the current tick, validate, verify and
+        store the applied pose) with a throwaway single-key view. The live
+        project, its camera list and Undo are untouched; only the paused camera
+        moves so a placed prop or light can be inspected.
+        """
+        if not isinstance(pose, dict):
+            raise ValueError("Camera focus needs a pose")
+        values = []
+        for name in ("x", "y", "z", "pitch", "yaw", "roll"):
+            value = pose.get(name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                    or not math.isfinite(value):
+                raise ValueError("Camera focus pose is invalid")
+            values.append(float(value))
+        shot_time = self._shot_time(project, shot_time)
+        view = deepcopy(project)
+        keys = list(getattr(project, "keyframes", None) or ())
+        template = (min(keys, key=lambda key: abs(key.time - shot_time)) if keys
+                    else Keyframe(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0))
+        template = deepcopy(template)
+        template.time = shot_time
+        template.x, template.y, template.z = values[0], values[1], values[2]
+        template.pitch, template.yaw, template.roll = values[3], values[4], values[5]
+        template.source = "free"
+        template.attach = None
+        template.source_blend = 0.0
+        template.curve_pitch = template.curve_yaw = template.curve_roll = None
+        template.tangents = {}
+        view.keyframes = [template]
+        view.tracks = []
+        view.objects = []
+        view.validate()
+        return self.select_paused_camera(view, shot_time, cancelled=cancelled)
+
     @staticmethod
     def _project_uses_native_dof(project):
         setup = getattr(project, "setup_values", None) or {}
@@ -3957,6 +3995,16 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         setter = getattr(self._native_bridge(), "set_weather", None)
         if callable(setter):
             setter(settings, start_tick)
+            return True
+        return False
+
+    def set_native_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
+                                 prewarmed=False):
+        """Update the Scene sandbox placed list without moving the camera."""
+        setter = getattr(self._native_bridge(), "configure_scene_sandbox", None)
+        if callable(setter):
+            setter(objects, active=active, selected=selected, cache_dir=cache_dir,
+                   prewarmed=prewarmed)
             return True
         return False
 

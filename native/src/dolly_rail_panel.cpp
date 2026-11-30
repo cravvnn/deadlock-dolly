@@ -106,14 +106,32 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     style.Colors[ImGuiCol_PopupBg] = t::bg_surface;
     style.Colors[ImGuiCol_ModalWindowDimBg] =
         ImVec4(t::bg_window.x, t::bg_window.y, t::bg_window.z, .6f);
-    // Indexed by tab; Scene (6) is appended but drawn between Look and Export.
+    // Kara's top rail: five left pills and the Campaths drawer on the right.
+    // Scene (6) is the dedicated left-edge slide-out below.
     constexpr float widths[]{444, 444, 897, 897, 897, 444, 897};
     constexpr const char* names[]{"Camera", "Follow", "Bone Picker", "Look",
                                   "Export", "Campaths", "Scene"};
-    constexpr unsigned order[]{0, 1, 2, 3, 6, 4, 5};
+    constexpr unsigned order[]{0, 1, 2, 3, 4, 5};
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
                        ImGuiWindowFlags_NoScrollWithMouse;
+    // Smooth chrome fade while a tile drag or a gizmo gesture owns the pointer.
+    // The 3D scene overlay is drawn elsewhere and never fades.
+    {
+        const float fade_target =
+            (d.sandbox.drag_active || d.sandbox.gizmo.active) ? .14f : 1.f;
+        if (reduced_motion_)
+            d.ui_fade_alpha = fade_target;
+        else {
+            // Exponential approach: 63 % in 60 ms, 95 % of the way by 180 ms.
+            d.ui_fade_alpha +=
+                (fade_target - d.ui_fade_alpha) * (1 - std::exp(-io.DeltaTime / .06f));
+            if (std::abs(d.ui_fade_alpha - fade_target) < .002f)
+                d.ui_fade_alpha = fade_target;
+        }
+        rail_chrome_alpha_ = d.ui_fade_alpha;
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, previous.Alpha * d.ui_fade_alpha);
     bool hovered_ui = false;
     float next_x = origin + 59 * s;
     for (unsigned tab : order) {
@@ -203,7 +221,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         if (alpha > .001f) {
             lite_page_ = std::min(int(tab), 4);
             const float card_x = tab == 5 ? origin + 1861 * s - widths[tab] * s : a.x;
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, previous.Alpha * alpha);
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
             ImGui::PushClipRect(a, ImVec2(b.x, std::max(0.f, b.y - 64 * s)), true);
             // Keep transitioning controls inert without adding a second dim/fade.
             ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
@@ -253,6 +271,144 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             }
         }
         rail_tab_rects_[tab] = ImVec4(hit.Min.x, hit.Min.y, hit.Max.x, hit.Max.y);
+        rail_drawer_rects_[tab] = ImVec4(a.x, 0, b.x, b.y);
+        if (ImGui::IsItemHovered())
+            k::ShowTooltip(names[tab]);
+        d.hover[tab].set(ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                         ImGui::IsMouseHoveringRect(a, b));
+        ImGui::End();
+    }
+    // Left-edge Scene pill / slide-out (tab 6). It is anchored flush at x = 0, so
+    // it never competes with the top rail and the transport stays untouched.
+    {
+        constexpr unsigned tab = 6;
+        // Kara's 22 px drawer pad on the left, top and bottom; on the right the
+        // 44 px handle strip is the only gutter, so the 20 px stacked icon sits
+        // centred with 12 px either side and no doubled right padding.
+        constexpr float pad = 22, content_width = 378, handle_width = 44;
+        constexpr float body_width = pad + content_width;
+        constexpr float open_width = body_width + handle_width; // 444
+        static_assert(open_width == 444, "left drawer open width");
+        const bool selected = rail_selected_ == int(tab);
+        auto& open = d.open[tab];
+        open.set(selected);
+        open.step(io.DeltaTime, .32f, reduced_motion_);
+        d.hover[tab].step(io.DeltaTime, .22f, reduced_motion_);
+        const float progress = open.value();
+        const float hover = d.hover[tab].value() * (1 - progress);
+        if (!d.measured[tab]) {
+            ImGui::SetNextWindowPos(ImVec2(-40000, -40000));
+            ImGui::SetNextWindowSize(ImVec2(body_width * s, 4000 * s));
+            ImGui::Begin("##rail-measure6", nullptr,
+                         flags | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing |
+                             ImGuiWindowFlags_NoBringToFrontOnFocus);
+            ImGui::SetWindowFontScale(font_scale);
+            const int previous_page = lite_page_;
+            lite_page_ = 4;
+            ImGui::BeginDisabled();
+            k::BeginRegion(ImGui::GetWindowPos(), content_width);
+            draw_kara_drawer(state, tab, true);
+            rail_body_height_[tab] = d.used_height;
+            ImGui::EndDisabled();
+            lite_page_ = previous_page;
+            ImGui::End();
+            d.measured[tab] = true;
+        }
+        // The left drawer's handle lives on the right edge, not the bottom, so
+        // its height is the measured body plus the 22 px top and bottom pad. The
+        // old +64 reservation left dead black space under Stop / restore.
+        const float wanted_height = rail_body_height_[tab] + pad * 2;
+        auto& tween = d.heights[tab];
+        const auto height_at = [&] {
+            const float time =
+                float(std::clamp((ImGui::GetTime() - tween.started) / .32, 0., 1.));
+            return tween.from + (tween.to - tween.from) * (1 - (1 - time) * (1 - time) * (1 - time));
+        };
+        if (!tween.to)
+            tween.from = tween.to = wanted_height;
+        if (std::abs(wanted_height - tween.to) > .01f) {
+            tween.from = progress > 0 ? height_at() : wanted_height;
+            tween.to = wanted_height;
+            tween.started = ImGui::GetTime();
+        }
+        const float target_height = reduced_motion_ ? wanted_height : height_at();
+        const float max_height = io.DisplaySize.y - 294 * s;
+        const float open_height = std::min(target_height * s, max_height);
+        // Closed pill: 104 px tall, vertically centred at 45 % of the stage.
+        const float closed_height = 104 * s;
+        const float centre_y =
+            std::clamp(io.DisplaySize.y * .45f, 84 * s + 52 * s, io.DisplaySize.y - 210 * s - 52 * s);
+        const float closed_top = centre_y - closed_height * .5f;
+        const float closed_width = (65 + 25 * hover) * s;
+        const float top = closed_top + (84 * s - closed_top) * progress;
+        const float height = closed_height + (open_height - closed_height) * progress;
+        const float width = closed_width + (open_width * s - closed_width) * progress;
+        ImGui::SetNextWindowPos(ImVec2(0, std::round(top)));
+        ImGui::SetNextWindowSize(ImVec2(std::round(width), std::round(height)));
+        ImGui::Begin("##rail-tab6", nullptr, flags);
+        ImGui::SetWindowFontScale(font_scale);
+        auto* dl = ImGui::GetWindowDrawList();
+        const ImVec2 a = ImGui::GetWindowPos();
+        const ImVec2 b(a.x + ImGui::GetWindowWidth(), a.y + ImGui::GetWindowHeight());
+        const auto fill =
+            t::Mix(t::Mix(t::bg_surface, t::button_hover, hover), t::bg_surface, progress);
+        // Flush on x = 0; only the right edge is rounded.
+        dl->AddRectFilled(a, b, t::U32(t::border_soft), 31 * s, ImDrawFlags_RoundCornersRight);
+        dl->AddRectFilled(ImVec2(a.x, a.y + s), ImVec2(b.x - s, b.y - s), t::U32(fill), 30 * s,
+                          ImDrawFlags_RoundCornersRight);
+        rail_drawer_rects_[tab] = ImVec4(a.x, a.y, b.x, b.y);
+        hovered_ui |= ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows);
+        // Kara's fade starts after 60 % of opening TIME, not eased geometry.
+        const float opening_time = 1 - std::cbrt(std::max(0.f, 1 - progress));
+        const float fade_target = std::clamp((opening_time - .6f) / .4f, 0.f, 1.f);
+        const float alpha = d.alpha[tab] =
+            reduced_motion_ ? (selected ? 1.f : 0.f)
+                            : std::max(fade_target, d.alpha[tab] - io.DeltaTime / (.32f * .4f));
+        if (alpha > .001f) {
+            lite_page_ = 4;
+            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * alpha);
+            // A scrolling page borrows the handle strip's left edge for its
+            // scrollbar; otherwise the body clips at its own right edge.
+            const bool scroll = target_height * s > max_height;
+            const float clip_width =
+                body_width * s + (scroll ? style.ScrollbarSize + 8 * s : 0.f);
+            ImGui::PushClipRect(a, ImVec2(a.x + clip_width, std::max(a.y, b.y - pad * s)),
+                                true);
+            ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
+            ImGui::BeginDisabled(!selected || progress < .98f);
+            ImGui::SetCursorScreenPos(ImVec2(a.x + pad * s, a.y + pad * s));
+            const float body_height = std::max(1.f, height - 2 * pad * s);
+            if (scroll) {
+                const float scroll_width = content_width * s + style.ScrollbarSize + 8 * s;
+                ImGui::BeginChild("##drawer-scroll", ImVec2(scroll_width, body_height),
+                                  ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+            }
+            k::BeginRegion(ImGui::GetCursorScreenPos(), content_width);
+            draw_kara_drawer(state, tab);
+            if (std::abs(rail_body_height_[tab] - d.used_height) > .01f)
+                rail_body_height_[tab] = d.used_height;
+            if (scroll) {
+                ImGui::SetCursorPosY(d.used_height * s);
+                ImGui::Dummy(ImVec2(1, 1));
+                ImGui::EndChild();
+            }
+            ImGui::EndDisabled();
+            ImGui::PopStyleVar();
+            ImGui::PopClipRect();
+            ImGui::PopStyleVar();
+        }
+        // The right handle strip hosts the toggle; closed, the whole pill does.
+        const float handle_w = closed_width + (handle_width * s - closed_width) * progress;
+        const float handle_x = b.x - handle_w;
+        rail_icons::DrawRail(dl, rail_icons::Rail::Scene,
+                             ImVec2(handle_x + handle_w * .5f,
+                                    centre_y + (top + height * .5f - centre_y) * progress),
+                             s, t::U32(t::Mix(t::text_muted, t::text_primary, progress)));
+        ImGui::SetCursorScreenPos(ImVec2(handle_x, a.y));
+        if (ImGui::InvisibleButton("##rail-button", ImVec2(handle_w, b.y - a.y))) {
+            rail_selected_ = selected ? -1 : int(tab);
+        }
+        rail_tab_rects_[tab] = ImVec4(handle_x, a.y, handle_x + handle_w, b.y);
         if (ImGui::IsItemHovered())
             k::ShowTooltip(names[tab]);
         d.hover[tab].set(ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
@@ -261,6 +417,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     }
     draw_kara_transport(state);
     EditorCameraList history{};
+    // History == state.camera_count also holds for a fresh shot with no cameras
+    // (0 == 0), so Undo/Redo stays live for sandbox object edits while Objects
+    // and lights is the active page.
     if (state.ready && state.paused && !state.busy && !state.playing && !state.attach_preview &&
         !state.bone_picker && !editor_recording_locks_cameras(editor_recording_status().state) &&
         !io.WantTextInput && !ImGui::IsAnyItemActive() && editor_camera_list(history) &&
@@ -268,13 +427,18 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         CameraPose p{};
         p[0] = history.revision;
         if ((history.flags & 1u) &&
-            ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteAlways))
+            ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteAlways)) {
+            // A held post-release pose would fight the restored publication.
+            clear_sandbox_override();
             d.send(EditorAction::UndoShot, 0, &p);
+        }
         if ((history.flags & 2u) &&
             (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, ImGuiInputFlags_RouteAlways) ||
              ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,
-                             ImGuiInputFlags_RouteAlways)))
+                             ImGuiInputFlags_RouteAlways))) {
+            clear_sandbox_override();
             d.send(EditorAction::RedoShot, 0, &p);
+        }
     }
     const char* status = !state.ready    ? "Waiting for replay"
                          : state.busy    ? "Working"
@@ -313,10 +477,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                           state.shot_name[0] ? state.shot_name : "Untitled shot", state.message);
     }
     ImGui::End();
+    // Clicking empty stage keeps the left Scene drawer open so the three pages
+    // stay put while staging and tuning; Escape or its right handle closes it.
     if (!hovered_ui && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && ImGui::IsMouseClicked(0) &&
-        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow))
+        !sandbox_interaction_active() && !sandbox_pointer_consumed_ &&
+        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow) && !rail_scene_drawer_open())
         close_rail_drawers();
+    ImGui::PopStyleVar();
     style = previous;
     ImGui::PopFont();
     panel_scale = old_scale;

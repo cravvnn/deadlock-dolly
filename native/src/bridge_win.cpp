@@ -40,6 +40,7 @@
 #include "dolly_video.hpp"
 #include "dolly_confetti.hpp"
 #include "dolly_prop_runtime.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_remote_definitions.hpp"
 #include "dolly_seqlock_win.hpp"
 // Pulled in again (as a no-op) by dolly_compat_runtime.hpp from inside the
@@ -934,6 +935,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // admitted main view (the confetti frame's thread), regardless of camera
     // mode. Idempotent and inert when no request is queued.
     prop_runtime::tick();
+    // Scene sandbox: reconcile the editor's placed lights and stock props on
+    // the same admitted game/render thread. It never blocks: model loads run on
+    // the sandbox worker and only ready handles reach the engine here.
+    scene_sandbox_runtime::tick_on_game_thread();
     gWeatherClockPublished = false;
     auto view = reinterpret_cast<std::uintptr_t>(self) + 0x10;
     static std::uint32_t seen = 0;
@@ -1861,6 +1866,9 @@ static void release_worker_session() noexcept {
     editor_worker_tick(gMemory, false);
     visualization_worker_tick(nullptr, false);
     media_worker_tick(nullptr, false);
+    // Delete every sandbox object on the game thread, release model references
+    // and remove the world-teardown hook before the session ends.
+    scene_sandbox_runtime::shutdown();
     video::shutdown();
 }
 static DWORD WINAPI worker(void*) {
@@ -1917,6 +1925,10 @@ static DWORD WINAPI worker(void*) {
         }
         attach_runtime::configure_client(client);
         confetti::initialize(gClient);
+        // Scene sandbox: fail-closed on the reviewed build-6883 modules. The
+        // first call may run before meshsystem.dll is resident; the worker
+        // retries while a module is merely missing.
+        scene_sandbox_runtime::initialize(gClient);
         // Experimental native prop creation is reviewed only for build 6774.
         // Common prologue bytes alone cannot admit its private create ABI.
         if (module_matches(client,
@@ -1997,6 +2009,11 @@ static DWORD WINAPI worker(void*) {
             module_image_size(renderer_module));
         player_capture::configure(reinterpret_cast<std::uintptr_t>(scene_module),
                                   scene_profile);
+        // Install the reviewed producer hook immediately if an observer (such as
+        // the Scene sandbox world capture) already requested it, so desktop-driven
+        // edits work even before the in-game F8 overlay is opened.
+        if (player_capture::producer_hook_requested())
+            player_capture::install_producer_hook();
         gHeartbeatTime = now_seconds();
         HeartbeatMonitor heartbeat_monitor(gMemory, gEditor);
         if (MH_EnableHook(reinterpret_cast<void*>(gClient + gCompat.setup)) != MH_OK) {
@@ -2058,6 +2075,13 @@ static DWORD WINAPI worker(void*) {
             visualization_worker_tick(mapping.c_str(), now_seconds() - gHeartbeatTime.load() < 2.0);
             media_worker_tick(mapping.c_str(), now_seconds() - gHeartbeatTime.load() < 2.0);
             const auto diagnostic_now = GetTickCount64();
+            // Scene sandbox modules can appear after the first probe; retry
+            // cheaply while one is missing. A reviewed-build mismatch is final.
+            static ULONGLONG next_sandbox_probe = 0;
+            if (!scene_sandbox_runtime::available() && diagnostic_now >= next_sandbox_probe) {
+                next_sandbox_probe = diagnostic_now + 2000;
+                scene_sandbox_runtime::initialize(gClient);
+            }
             if (!sound_capture_available() && sound_attempts < 8 &&
                 diagnostic_now >= next_sound_probe) {
                 next_sound_probe = diagnostic_now + 2000;

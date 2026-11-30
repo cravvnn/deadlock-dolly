@@ -144,6 +144,340 @@ def _object_transform(app, event, publish):
     publish()
 
 
+def _scene_catalog(app):
+    """The stock model catalog, loaded once per editor session."""
+    loader = getattr(app, "_ensure_vpk_catalog", None)
+    if callable(loader):
+        return loader()
+    from . import vpk_models
+    catalog = getattr(app, "_vpk_catalog", None)
+    if catalog is None:
+        game_path = getattr(app, "game_path", None)
+        catalog = vpk_models.load_catalog(game_path.get() if hasattr(game_path, "get") else game_path)
+        app._vpk_catalog = catalog
+    return catalog
+
+
+def _scene_index(event):
+    value = event.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or value != int(value):
+        raise ValueError("Scene sandbox object selection is invalid")
+    return int(value)
+
+
+def _scene_point(event, default=(0.0, 0.0, 0.0)):
+    pose = event.get("pose") or ()
+    if len(pose) < 3:
+        return list(default)
+    if any(isinstance(pose[i], bool) or not isinstance(pose[i], (int, float))
+           or not math.isfinite(pose[i]) for i in range(3)):
+        raise ValueError("Scene sandbox placement point is invalid")
+    return [float(pose[i]) for i in range(3)]
+
+
+def _scene_position(app):
+    """A sensible spawn point: in front of the last saved camera, else the origin."""
+    keyframes = getattr(app.project, "keyframes", None) or ()
+    if not keyframes:
+        return [0.0, 0.0, 0.0], 1.0
+    key = keyframes[-1]
+    forward = 240.0
+    radians = math.radians(key.yaw)
+    return ([key.x + math.cos(radians) * forward,
+             key.y + math.sin(radians) * forward, key.z], key.yaw)
+
+
+def _scene_changed(app, publish, message=None, merge_key=None):
+    """Record one sandbox edit in ShotHistory, refresh and republish.
+
+    ``merge_key`` coalesces a continuous native slider drag into one undo step
+    (the desktop records on slider release instead). The key names the placed
+    object's stable ``uid``, so two different lights never merge.
+    """
+    previous = getattr(app, "_history_edit_group", None)
+    app._history_edit_group = merge_key
+    try:
+        refresh = getattr(app, "_refresh_objects", None)
+        if callable(refresh):
+            refresh()
+        app._mark_dirty()
+    finally:
+        app._history_edit_group = previous
+    if message:
+        app.status_text.set(message)
+    publish()
+
+
+def _scene_uid(app, index):
+    try:
+        return int(getattr(app.project.objects[index], "uid", 0) or 0)
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return 0
+
+
+def _scene_merge_key(app, index, kind):
+    """``sandbox:<kind>:<uid>``: one undo step per object and control gesture."""
+    return f"sandbox:{kind}:{_scene_uid(app, index)}"
+
+
+def _scene_sandbox_active(app, event, publish):
+    value = event.get("value")
+    if value not in (0, 1):
+        raise ValueError("The Scene sandbox switch must be on or off")
+    setter = getattr(app, "_set_scene_mode", None)
+    if callable(setter):
+        setter("objects" if value else "weather")
+    else:
+        mode = getattr(app, "scene_mode", None)
+        if mode is not None:
+            mode.set("objects" if value else "weather")
+    publish()
+
+
+def _scene_place_prop(app, event, publish):
+    from . import object_picker as picks
+    catalog = _scene_catalog(app)
+    row = catalog.by_id(_scene_index(event))
+    position = _scene_point(event, _scene_position(app)[0])
+    app.project = picks.place_stock_prop(app.project, row.model, position,
+                                        name=row.name)
+    app._scene_selected = len(app.project.objects) - 1
+    _scene_changed(app, publish, f"Placed {row.name}.")
+
+
+def _scene_place_light(app, event, publish):
+    from . import object_picker as picks
+    from .object_library import LIGHT_LABELS, LIGHT_TYPES
+    index = _scene_index(event)
+    if not 0 <= index < len(LIGHT_TYPES):
+        raise ValueError("Choose a light type from the library")
+    light_type = LIGHT_TYPES[index]
+    position = _scene_point(event, _scene_position(app)[0])
+    app.project = picks.place_light(app.project, light_type, position)
+    app._scene_selected = len(app.project.objects) - 1
+    _scene_changed(app, publish, f"Placed a {LIGHT_LABELS[light_type]} light.")
+
+
+def _scene_select(app, event, publish):
+    from . import object_picker as picks
+    app._scene_selected = picks.select(app.project, _scene_index(event))
+    refresh = getattr(app, "_refresh_objects", None)
+    if callable(refresh):
+        refresh()
+    publish()
+
+
+def _scene_delete(app, event, publish):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    app.project = picks.remove(app.project, index)
+    app._scene_selected = picks.select(app.project, index)
+    _scene_changed(app, publish, "Removed the placed object.")
+
+
+def _scene_transform(app, event, publish):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    pose = event.get("pose") or ()
+    if len(pose) < 7 or any(isinstance(pose[i], bool) or not isinstance(pose[i], (int, float))
+                            or not math.isfinite(pose[i]) for i in range(7)):
+        raise ValueError("Scene sandbox transform is invalid")
+    app.project = picks.set_transform(
+        app.project, index, position=[pose[0], pose[1], pose[2]],
+        angles=[pose[3], pose[4], pose[5]], scale=pose[6])
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "transform"))
+
+
+def _scene_pose_values(event, count):
+    pose = event.get("pose") or ()
+    if len(pose) < count:
+        raise ValueError("Scene sandbox value is missing")
+    values = []
+    for index in range(count):
+        value = pose[index]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value):
+            raise ValueError("Scene sandbox value is invalid")
+        values.append(float(value))
+    return values
+
+
+def _scene_set(app, event, publish, *, kind, **changes):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    app.project = picks.set_properties(app.project, index, **changes)
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, kind))
+
+
+def _scene_set_light_type(app, event, publish):
+    from .object_library import LIGHT_TYPES
+    index = _scene_index(event)
+    value = _scene_pose_values(event, 1)[0]
+    if value != int(value) or not 0 <= int(value) < len(LIGHT_TYPES):
+        raise ValueError("Choose a light type from the library")
+    from . import object_picker as picks
+    app.project = picks.set_properties(app.project, index, light_type=LIGHT_TYPES[int(value)])
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "light_type"))
+
+
+def _scene_set_color(app, event, publish):
+    _scene_set(app, event, publish, kind="color", color=_scene_pose_values(event, 3))
+
+
+def _scene_set_intensity(app, event, publish):
+    _scene_set(app, event, publish, kind="intensity", intensity=_scene_pose_values(event, 1)[0])
+
+
+def _scene_set_radius(app, event, publish):
+    _scene_set(app, event, publish, kind="radius", radius=_scene_pose_values(event, 1)[0])
+
+
+def _scene_set_cone(app, event, publish):
+    inner, outer = _scene_pose_values(event, 2)
+    _scene_set(app, event, publish, kind="cone", inner_cone=inner, outer_cone=outer)
+
+
+def _scene_set_flags(app, event, publish):
+    from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
+                              SCENE_SANDBOX_ROW_FLAG_SHADOWS,
+                              SCENE_SANDBOX_ROW_FLAG_VISIBLE)
+    raw = _scene_pose_values(event, 1)[0]
+    if raw != int(raw) or int(raw) < 0 or (int(raw) & ~0b1111):
+        raise ValueError("Unknown scene sandbox flags")
+    flags = int(raw)
+    _scene_set(app, event, publish, kind="flags",
+               visible=bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE),
+               cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
+               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS))
+
+
+def _scene_set_model(app, event, publish):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    values = _scene_pose_values(event, 1)
+    catalog_id = values[0]
+    if catalog_id != int(catalog_id):
+        raise ValueError("Choose a model from the stock catalog")
+    row = _scene_catalog(app).by_id(int(catalog_id))
+    app.project = picks.set_model(app.project, index, row.model, name=row.name)
+    _scene_changed(app, publish, f"Changed the prop to {row.name}.")
+
+
+def _scene_request_thumbnail(app, event, publish):
+    from . import vpk_thumbnails
+    from .vpk_models import default_cache_dir
+    catalog = _scene_catalog(app)
+    row = catalog.by_id(_scene_index(event))
+    vpk_thumbnails.shared_queue(cache_dir=default_cache_dir(),
+                                vpk_path=catalog.vpk).submit(row.model, row.category)
+    publish()
+
+
+def _scene_prewarm(app, event, publish):
+    from . import vpk_thumbnails
+    from .vpk_models import default_cache_dir
+    if event.get("value") not in (0, 0.0):
+        raise ValueError("Invalid scene sandbox prewarm request")
+    catalog = _scene_catalog(app)
+    cache = default_cache_dir()
+    vpk_thumbnails.request_thumbnails(catalog.favorites(), cache_dir=cache,
+                                      vpk_path=catalog.vpk)
+    queue = vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=catalog.vpk)
+    for light_type in vpk_thumbnails.LIGHT_TYPES:
+        queue.submit_light(light_type)
+    app._vpk_thumbs_warmed = True
+    publish()
+
+
+def _scene_duplicate(app, event, publish):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    app.project = picks.duplicate(app.project, index)
+    app._scene_selected = len(app.project.objects) - 1
+    clone = app.project.objects[-1]
+    label = clone.name or "the placed object"
+    _scene_changed(app, publish, f"Duplicated {label}.")
+
+
+def _scene_clear_all(app, event, publish):
+    from . import object_picker as picks
+    if event.get("value") not in (0, 0.0):
+        raise ValueError("Invalid scene sandbox clear request")
+    count = len(getattr(app.project, "objects", None) or ())
+    if not count:
+        app.status_text.set("There are no placed objects to clear.")
+        publish()
+        return
+    app.project = picks.clear_objects(app.project)
+    app._scene_selected = -1
+    noun = "object" if count == 1 else "objects"
+    _scene_changed(app, publish, f"Cleared {count} placed {noun}.")
+
+
+def _scene_toggle_favorite(app, event, publish):
+    from . import vpk_models, vpk_thumbnails
+    cache = vpk_models.default_cache_dir()
+    catalog = _scene_catalog(app)
+    row = catalog.by_id(_scene_index(event))
+    favorite = vpk_models.toggle_favorite(row.model, cache_dir=cache)
+    updated = vpk_models.apply_user_favorites(catalog, cache)
+    if hasattr(app, "_vpk_catalog"):
+        app._vpk_catalog = updated
+    if favorite:
+        vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=updated.vpk).submit(
+            row.model, row.category)
+    # A favorite-only change is not part of the rows' transform signature. Drop
+    # the publication cache so editor_session.configure republishes the sandbox
+    # block with a fresh sequence; native then re-reads vpk_models.idx.
+    app._native_sandbox_bridge = None
+    app._native_sandbox_cache = None
+    changed = getattr(app, "_scene_favorites_changed", None)
+    if callable(changed):
+        changed(row, favorite)
+    app.status_text.set(f"{row.name} is {'now a favorite' if favorite else 'no longer a favorite'}.")
+    publish()
+
+
+def _scene_focus_camera(app, event, publish):
+    from . import object_picker as picks
+    from .video_export import ACTIVE_STATES
+    index = _scene_index(event)
+    objects = list(getattr(app.project, "objects", None) or ())
+    if not 0 <= index < len(objects):
+        raise ValueError("Choose a placed object first")
+    if getattr(app, "playing", False) or getattr(app, "preview_attach", False) \
+            or getattr(app.controller, "_follow_active", False) is True:
+        raise ValueError("Pause the replay and detach the camera before focusing the camera.")
+    status = app.controller.status()
+    video = getattr(app, "video_export", None)
+    recording = video.status().get("state") if video is not None else None
+    if status.get("playing") or recording in ACTIVE_STATES:
+        raise ValueError("Pause the replay and finish recording before focusing the camera.")
+    pose = picks.focus_pose(objects[index])
+    project = app.project
+    shot_time = float(_value(app, "shot_time", 0) or 0)
+    label = objects[index].name or "the placed object"
+
+    def complete(_frame):
+        app.status_text.set(f"Camera focused on {label}.")
+        publish()
+
+    if not app._submit("Focusing camera",
+                       lambda: app.controller.focus_paused_camera(project, shot_time, pose),
+                       complete):
+        publish()
+
+
+def _scene_aim_from_camera(app, event, publish):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    position = _scene_pose_values(event, 6)
+    app.project = picks.aim_from_camera(app.project, index, position[:3], position[3:6])
+    label = app.project.objects[index].name or "the placed object"
+    _scene_changed(app, publish, f"Aimed {label} from the camera.")
+
+
 def _native_operation(app, label, function, bridge, *, complete=None):
     def run():
         try:
@@ -518,6 +852,46 @@ def _dispatch(app, event, bridge, *, publish):
         _object_delete(app, event, publish)
     elif action == "object_transform":
         _object_transform(app, event, publish)
+    elif action == "scene_sandbox_active":
+        _scene_sandbox_active(app, event, publish)
+    elif action == "scene_sandbox_place_prop":
+        _scene_place_prop(app, event, publish)
+    elif action == "scene_sandbox_place_light":
+        _scene_place_light(app, event, publish)
+    elif action == "scene_sandbox_select":
+        _scene_select(app, event, publish)
+    elif action == "scene_sandbox_delete":
+        _scene_delete(app, event, publish)
+    elif action == "scene_sandbox_transform":
+        _scene_transform(app, event, publish)
+    elif action == "scene_sandbox_set_light_type":
+        _scene_set_light_type(app, event, publish)
+    elif action == "scene_sandbox_set_color":
+        _scene_set_color(app, event, publish)
+    elif action == "scene_sandbox_set_intensity":
+        _scene_set_intensity(app, event, publish)
+    elif action == "scene_sandbox_set_radius":
+        _scene_set_radius(app, event, publish)
+    elif action == "scene_sandbox_set_cone":
+        _scene_set_cone(app, event, publish)
+    elif action == "scene_sandbox_set_flags":
+        _scene_set_flags(app, event, publish)
+    elif action == "scene_sandbox_set_model":
+        _scene_set_model(app, event, publish)
+    elif action == "scene_sandbox_request_thumbnail":
+        _scene_request_thumbnail(app, event, publish)
+    elif action == "scene_sandbox_prewarm":
+        _scene_prewarm(app, event, publish)
+    elif action == "scene_sandbox_duplicate":
+        _scene_duplicate(app, event, publish)
+    elif action == "scene_sandbox_clear_all":
+        _scene_clear_all(app, event, publish)
+    elif action == "scene_sandbox_toggle_favorite":
+        _scene_toggle_favorite(app, event, publish)
+    elif action == "scene_sandbox_focus_camera":
+        _scene_focus_camera(app, event, publish)
+    elif action == "scene_sandbox_aim_from_camera":
+        _scene_aim_from_camera(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

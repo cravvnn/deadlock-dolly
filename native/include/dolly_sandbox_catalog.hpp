@@ -1,0 +1,193 @@
+#pragma once
+// Stock VPK model catalog for the Scene sandbox asset browser.
+//
+// The Python editor scans Deadlock's stock pak01_dir.vpk and writes a plain
+// index beside its thumbnail cache (docs/internal/SCENE_SANDBOX_WIRE.md):
+//
+//   vpk_models.idx   UTF-8, LF, tab separated
+//     line 1: DLYVMIDX <format=1> <vpk_bytes> <vpk_mtime_ns> <row_count> <vpk_path>
+//     line n: <id> <category> <favorite 0|1> <display_name> <vmdl_path> <thumb_relpath>
+//
+// This unit owns the pure parser, the drawer's filter/search and the throttled
+// reload cache. The Windows half (dolly_sandbox_catalog_win.cpp) turns the
+// 96x96 PNG thumbnails into a bounded LRU of DX11 shader resource views. The
+// parser never touches D3D, the filesystem beyond one read, or the engine, so
+// it is unit-tested on every platform.
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+struct ID3D11Device;
+struct ID3D11ShaderResourceView;
+
+namespace dolly::sandbox_catalog {
+
+inline constexpr char kIndexFile[] = "vpk_models.idx";
+inline constexpr char kThumbDir[] = "thumbs";
+inline constexpr char kLightThumbDir[] = "thumbs/lights";
+inline constexpr char kHeaderMagic[] = "DLYVMIDX";
+// dolly/vpk_models.py CACHE_FORMAT. Format 2 adds the junk filter, stable
+// ordering and user favorites; the row layout itself is unchanged, so a
+// format-1 index from an older cache still parses (the desktop rebuilds it).
+inline constexpr std::uint32_t kFormat = 2;
+inline constexpr std::uint32_t kFormatMin = 1;
+inline constexpr std::uint32_t kFormatMax = 2;
+// The stock archive has ~6.5k placeable models; the ceiling only bounds a
+// malformed or malicious index, never a real game build.
+inline constexpr std::size_t kMaxRows = 200000;
+inline constexpr std::size_t kMaxIndexBytes = 64 * 1024 * 1024;
+inline constexpr std::size_t kMaxNameBytes = 160;
+inline constexpr std::size_t kMaxModelBytes = 255;
+inline constexpr std::size_t kMaxThumbBytes = 260;
+
+// dolly/vpk_models.py CATEGORIES, in wire order (the display strings are the
+// same as the Python names).
+enum class Category : std::uint32_t { Props = 0, Street, Architecture, Vehicles, Foliage, Misc, Count };
+inline constexpr std::uint32_t kCategoryCount = 6;
+constexpr const char* kCategoryNames[kCategoryCount] = {"Props",  "Street", "Architecture",
+                                                        "Vehicles", "Foliage", "Misc"};
+bool parse_category(std::string_view text, Category& out) noexcept;
+const char* category_name(Category category) noexcept;
+
+// Drawer filter strip, in Kara's two-row order: All, Favorites, Props, Street,
+// Architecture, Vehicles, Foliage, Misc.
+enum class Filter : std::uint32_t {
+    All = 0,
+    Favorites,
+    Props,
+    Street,
+    Architecture,
+    Vehicles,
+    Foliage,
+    Misc,
+    Count
+};
+inline constexpr std::uint32_t kFilterCount = 8;
+constexpr const char* kFilterLabels[kFilterCount] = {"All",      "Favorites", "Props",
+                                                     "Street",   "Architecture",
+                                                     "Vehicles", "Foliage",   "Misc"};
+bool filter_matches(Filter filter, const struct Row& row) noexcept;
+
+// Wire light order from scene_sandbox::kWire* and dolly/vpk_thumbnails.py.
+inline constexpr std::uint32_t kLightTypeCount = 5;
+constexpr const char* kLightTypes[kLightTypeCount] = {"omni", "spot", "directional", "ortho",
+                                                      "barn"};
+constexpr const char* kLightLabels[kLightTypeCount] = {"Omni", "Spot", "Directional", "Ortho",
+                                                       "Barn"};
+const char* light_label(std::uint32_t type) noexcept;
+const char* light_type(std::uint32_t type) noexcept;
+// "<cache_dir>/thumbs/lights/<type>.png", relative to the sandbox cache directory.
+std::string light_thumb_relpath(std::uint32_t type);
+
+// One parsed index row. `haystack` is the lowercased "<name> <model>" the
+// search scans, built once at parse time so a frame never re-lowercases 6,548
+// rows.
+struct Row {
+    std::uint32_t id = 0;
+    Category category = Category::Misc;
+    bool favorite = false;
+    std::string name;
+    std::string model;
+    std::string thumb;
+    std::string haystack;
+};
+
+struct Catalog {
+    std::string cache_dir;
+    std::string vpk_path;
+    std::uint64_t vpk_bytes = 0;
+    std::uint64_t vpk_mtime_ns = 0;
+    std::uint32_t declared_count = 0;
+    std::vector<Row> rows;
+    bool loaded = false;
+
+    void clear() noexcept;
+};
+
+// Strict parse of the whole index text. Any malformed header or row rejects the
+// file and leaves `out` untouched: a partially read catalog would silently hide
+// models, which is worse than showing the previous one.
+bool parse(std::string_view text, Catalog& out);
+
+// True when every whitespace-separated token occurs in `row.haystack`.
+// `lowered` must already be lowercased; empty matches everything.
+bool matches(const Row& row, std::string_view lowered) noexcept;
+
+// Case-insensitive multi-token search plus the category/Favorites filter, in
+// catalog order. `out` is cleared first. `limit` 0 means no limit.
+struct Query {
+    std::string text;
+    Filter filter = Filter::All;
+};
+void search(const Catalog& catalog, const Query& query, std::vector<std::uint32_t>& out,
+            std::size_t limit = 0);
+
+// Lowercase ASCII in place (names and model paths from the stock archive).
+std::string lower_ascii(std::string_view text);
+
+// Throttled index reload for the render thread. `update` stats the file at most
+// once per second (or immediately when the cache directory changes) and only
+// re-reads it when its size or modification time actually changed. A malformed
+// index keeps the previous catalog, so a half-written cache never blanks the
+// browser.
+class Cache {
+public:
+    // Returns true when a new catalog was accepted. `now` is seconds from any
+    // monotonic clock (the drawer passes ImGui::GetTime).
+    bool update(std::string_view cache_dir, double now) noexcept;
+    const Catalog& catalog() const noexcept { return catalog_; }
+    const std::string& cache_dir() const noexcept { return cache_dir_; }
+    std::uint64_t generation() const noexcept { return generation_; }
+    bool loaded() const noexcept { return catalog_.loaded; }
+    void reset() noexcept;
+
+    static constexpr double kCheckSeconds = 1.0;
+
+private:
+    std::string cache_dir_;
+    Catalog catalog_;
+    std::uint64_t generation_ = 0;
+    std::uint64_t stamp_size_ = 0;
+    std::int64_t stamp_mtime_ = 0;
+    bool have_stamp_ = false;
+    double next_check_ = 0;
+    bool have_next_check_ = false;
+    double last_now_ = -1;
+};
+
+#ifdef _WIN32
+// Lazy DX11 thumbnail cache. The overlay's device lifetime owns every SRV:
+// attach() once after device creation and release_device_resources() from the
+// teardown path, so a reset leaves no D3D11 reference behind. All calls happen
+// on the overlay render thread under its render lock.
+namespace textures {
+struct Stats {
+    std::uint32_t entries = 0;
+    std::uint32_t loads = 0;
+    std::uint32_t misses = 0;
+    std::uint32_t evictions = 0;
+};
+inline constexpr std::size_t kMaxTextures = 128;
+void attach(ID3D11Device* device) noexcept;
+void release_device_resources() noexcept;
+// `relpath` is relative to `cache_dir` (both UTF-8). Returns the cached SRV, or
+// null while the PNG is missing/undecodable. Disk presence is re-checked at a
+// bounded rate so a thumbnail generated later appears without a stall.
+ID3D11ShaderResourceView* find(std::string_view cache_dir,
+                               std::string_view relpath) noexcept;
+// True at most once per few seconds per missing relpath, so the drawer emits
+// one SceneSandboxRequestThumbnail (162) per visible tile instead of one per
+// frame.
+bool request_missing(std::string_view cache_dir, std::string_view relpath) noexcept;
+Stats stats() noexcept;
+} // namespace textures
+#endif
+
+} // namespace dolly::sandbox_catalog
+
+namespace dolly {
+using SandboxCatalog = sandbox_catalog::Catalog;
+using SandboxCatalogRow = sandbox_catalog::Row;
+} // namespace dolly

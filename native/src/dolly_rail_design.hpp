@@ -1,10 +1,117 @@
 #pragma once
 #include "dolly_rail_fields.hpp"
+#include "dolly_sandbox_catalog.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <map>
+#include <string>
+#include <vector>
 namespace dolly {
+// Scene drawer: the three pages of the left-edge slide-out and everything the
+// asset browser, viewport gizmos and inspector keep between frames.
+struct SandboxGizmoDrag {
+    bool active = false;
+    int mode = 0; // 0 move, 1 rotate, 2 scale
+    // -1 free camera-plane handle, 0/1/2 the selected Move axis.
+    int axis = -1;
+    bool fine = false; // Shift fine precision for this gesture
+    std::uint32_t uid = 0;
+    double live[7] = {0, 0, 0, 0, 0, 0, 1}; // x, y, z, pitch, yaw, roll, scale
+    ImVec2 base_mouse{};
+    double base[7] = {0, 0, 0, 0, 0, 0, 1};
+    // Position when the gesture started. `base` re-anchors on Shift and on
+    // every wheel push / pull, so the readout measures from here instead.
+    double start[3] = {0, 0, 0};
+    // The engine pose keeps following `live` after the mouse release until the
+    // published block reflects the commit (or `override_until` passes), so a
+    // commit never snaps back for a frame. `override_seq` is the publication
+    // sequence the commit was based on: any newer block ends the hold at once.
+    bool override_active = false;
+    double override_until = -1;
+    double override_pose[7] = {0, 0, 0, 0, 0, 0, 1};
+    std::uint32_t override_seq = 0;
+};
+struct SandboxUiState {
+    // Left Scene drawer: 0 Weather, 1 Library, 2 Scene. `published_active` is
+    // the last DLYSCN01 flag bit 0 seen, so the desktop's mode switch reaches
+    // the drawer without a feedback loop.
+    int page = 0;
+    bool published_active = false;
+    // A tab click is optimistic for a moment: the editor answers with the next
+    // publication. Without this guard a lagging block would flip the page back.
+    bool mode_request_pending = false;
+    double mode_request_until = 0;
+    int mode_request = 0;
+    int source = 0; // 0 Props, 1 Lights
+    sandbox_catalog::Filter filter = sandbox_catalog::Filter::All;
+    char search[64]{};
+    int tool = 0;
+    // Placement is presentation-local until an object is placed.
+    bool ground = true;
+    bool snap_grid = true;
+    bool snap_angle = true;
+    // A tile press starts this drag; the viewport overlay resolves the drop.
+    bool drag_active = false;
+    int drag_kind = 0; // 0 prop, 1 light
+    std::uint32_t drag_id = 0;
+    char drag_name[64]{};
+    // Wheel depth for Distance drops, kept for the session (48..4000 u). A
+    // wheel notch during a Surface/Ground tile drag lifts that drag off the
+    // surface into Distance mode at the surface's own depth.
+    double place_distance = 600.0;
+    bool drag_distance_override = false;
+    bool prewarm_sent = false;
+    // Published selection, with a short guard after a click so a lagging
+    // publication cannot snap the inspector back to the previous object.
+    unsigned selected = ~0u;
+    bool select_pending = false;
+    double select_pending_until = 0;
+    std::uint32_t select_pending_seq = 0;
+    std::uint32_t mirror_uid = 0;
+    bool light_aim = false;
+    // Inspector mirrors. They only track publication while no slider owns them.
+    double pose[7] = {0, 0, 0, 0, 0, 0, 1};
+    bool pose_editing = false;
+    double pose_pending_until = -1;
+    double color[3] = {1, .85, .65};
+    bool color_editing = false;
+    double color_pending_until = -1;
+    // Filtered catalog indices. Rebuilt only when the query, filter or catalog
+    // generation changed; never per frame.
+    std::vector<std::uint32_t> visible;
+    std::string visible_key;
+    std::uint64_t visible_generation = ~std::uint64_t(0);
+    // The throttled index reader (also owns the current cache directory).
+    sandbox_catalog::Cache catalog_cache;
+    SandboxGizmoDrag gizmo;
+    // Last hovered Move axis (-1 none, 0/1/2 world X/Y/Z). Recomputed each
+    // frame from the pointer so the highlight tracks the arrows exactly.
+    int hover_axis = -1;
+    // Two-click Clear all confirmation (Kara's pattern); timed out by `now`.
+    bool clear_confirm = false;
+    double clear_confirm_until = -1;
+    // 0 Surface (live depth or map ground), 1 Ground, 2 Distance: what the last
+    // resolved drop reticle actually used, for its label.
+    int drop_source = 0;
+    double last_probe_serial = 0;
+    // Last prop-tile favorite star rect and catalog id; the rail test clicks it
+    // through the same hit test the user does.
+    ImVec4 favorite_rect{};
+    std::uint32_t favorite_id = ~0u;
+    // Calm pro layout disclosures, collapsed by default.
+    bool placement_open = false;
+    bool beam_open = false;
+    bool transform_open = false;
+    // Throttle for the live HSV popup edits, which otherwise commit per frame.
+    // `color_dirty` keeps the final colour of a drag pending so its release is
+    // never dropped by the throttle.
+    double color_commit_at = 0;
+    bool color_dirty = false;
+
+    bool busy() const noexcept { return drag_active || gizmo.active; }
+};
 struct RailDesignState {
     rail_kit::Context kit;
     struct Number {
@@ -15,6 +122,7 @@ struct RailDesignState {
     std::map<ImGuiID, Number> numbers;
     bool rotation = false, visibility = false, overrides = false, encoder = false;
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
+    bool lens_open = false; // Weather: Lens folded shut by default so the footer stays visible
     bool reset = false, clear = false, remove = false;
     unsigned selected = ~0u;
     std::uint32_t revision = 0, confirm_revision = 0, confirm_selected = 0;
@@ -23,6 +131,10 @@ struct RailDesignState {
     double follow_published[3]{-1, 0, 0};
     bool measuring = false;
     unsigned page = 0;
+    SandboxUiState sandbox;
+    // Smooth 1.0 -> 0.14 chrome fade while a tile or gizmo gesture owns the
+    // pointer. The 3D scene overlay never fades.
+    float ui_fade_alpha = 1.f;
     float used_height = 0;
     float object_height = 920;
     // Kara's reversible cubic phase: a direction change preserves the eased

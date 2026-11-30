@@ -49,6 +49,7 @@ bool septemberScene = false;
 SceneLayout sceneLayout{};
 const SceneProfile* sceneProfile = nullptr;
 std::atomic<PoseObserver> poseObserver{nullptr};
+std::atomic<SceneWorldObserver> sceneWorldObserver{nullptr};
 bool configured = false, hashesOk = false, attempted = false, captured = false,
      producerInstalled = false;
 std::atomic<bool> wantDrawHooks{false};
@@ -728,6 +729,11 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
     ++producerCalls;
     if (auto observer = poseObserver.load(std::memory_order_acquire))
         observer(value<std::uint32_t>(obj + sceneLayout.owner), frame());
+    // The scene sandbox's world capture: one relaxed load per producer call,
+    // and a store only when the owning CSceneWorld* changes. Never validates,
+    // allocates or blocks here.
+    if (auto observer = sceneWorldObserver.load(std::memory_order_acquire))
+        observer(value<void*>(obj + 0xD0));
     // Hiding runs without a capture: remember the owner for each produced
     // instance so the draw hook can skip exactly that handle. No events, no
     // allocation, no GPU work.
@@ -1626,6 +1632,11 @@ void draw_hooks_result(bool installed) noexcept {
 }
 void set_pose_observer(PoseObserver observer) noexcept {
     poseObserver.store(observer, std::memory_order_release);
+    if (observer)
+        producerHideRequested.store(true, std::memory_order_release);
+}
+void set_scene_world_observer(SceneWorldObserver observer) noexcept {
+    sceneWorldObserver.store(observer, std::memory_order_release);
     if (observer)
         producerHideRequested.store(true, std::memory_order_release);
 }

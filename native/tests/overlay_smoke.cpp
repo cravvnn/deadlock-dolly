@@ -977,6 +977,49 @@ bool editor_roster_snapshot(EditorRoster& out) noexcept {
     out.players[0].entity_index = 76;
     return true;
 }
+// Scene sandbox publication used by the Scene drawer's Objects and lights page.
+SceneSandboxConfig scene_sandbox_stub{};
+bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept {
+    out = scene_sandbox_stub;
+    return scene_sandbox_stub.count != 0 || scene_sandbox_stub.flags != 0 ||
+           scene_sandbox_stub.sequence != 0;
+}
+std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexcept {
+    if (scene_sandbox_stub.count == 0 && scene_sandbox_stub.flags == 0 &&
+        scene_sandbox_stub.sequence == 0)
+        return {};
+    return std::shared_ptr<const SceneSandboxConfig>(&scene_sandbox_stub, [](const SceneSandboxConfig*) {});
+}
+SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
+    return SceneSandboxRuntimeStatus{};
+}
+} // namespace dolly
+
+namespace dolly::scene_sandbox_runtime {
+// Live gizmo drag override: the overlay's real calls are observable so the rail
+// regression can assert the engine pose follows the cursor and is cleared.
+std::uint32_t drag_override_uid = 0;
+std::uint32_t drag_override_sets = 0, drag_override_clears = 0;
+float drag_override_position[3]{};
+float drag_override_angles[3]{};
+float drag_override_scale = 1;
+void set_drag_override(std::uint32_t uid, const float position[3], const float angles[3],
+                       float scale) noexcept {
+    drag_override_uid = uid;
+    ++drag_override_sets;
+    for (int axis = 0; axis < 3; ++axis) {
+        drag_override_position[axis] = position[axis];
+        drag_override_angles[axis] = angles[axis];
+    }
+    drag_override_scale = scale;
+}
+void clear_drag_override() noexcept {
+    drag_override_uid = 0;
+    ++drag_override_clears;
+}
+} // namespace dolly::scene_sandbox_runtime
+
+namespace dolly {
 bool editor_enqueue(EditorAction action, double value, const CameraPose* pose) noexcept {
     try {
         const bool preview = action >= EditorAction::PreviewCameraCurveValue &&
@@ -4413,6 +4456,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-motion") == 0) {
             rail_regressions(argv[2], true);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-left") == 0) {
+            rail_left_captures(argv[2]);
             return 0;
         }
         const bool rail_hook = argc==2 && std::strcmp(argv[1],"--rail-hook-check")==0;

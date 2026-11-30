@@ -239,6 +239,39 @@ void StrokeSvg(ImDrawList* dl, const char* svg, ImVec2 origin, float scale, floa
 
 void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
     const RailIcon& ic = kRail[(int)id];
+    if (id == Rail::Scene) {
+        // Model 4 stacked for the left-edge Scene pill/handle: rain cloud above,
+        // a subtle horizontal rule, then the isometric cube and light spark.
+        // The 20x44 box fits inside the 56..65 px handle without protruding.
+        const ImVec2 box(center.x - 10.0f * scale, center.y - 22.0f * scale);
+        constexpr char kCloud[] =
+            "M 4.4 12.6 C 2.5 12.6 1.3 11.4 1.3 9.9 C 1.3 8.5 2.4 7.4 3.8 7.4 "
+            "C 4.3 5.5 6.0 4.2 8.0 4.2 C 10.3 4.2 12.1 5.9 12.3 8.0 "
+            "C 13.9 8.1 15.1 9.3 15.1 10.8 C 15.1 11.8 14.3 12.6 13.2 12.6 Z "
+            "M 5.6 15.2 L 4.5 18.4 M 9.5 15.2 L 8.4 18.4 M 13.1 15.2 L 12.0 18.4";
+        constexpr char kCube[] =
+            "M 28.0 8.6 L 33.2 11.4 L 33.2 16.8 L 28.0 19.6 L 22.8 16.8 L 22.8 11.4 Z "
+            "M 28.0 14.0 L 33.2 11.4 M 28.0 14.0 L 28.0 19.6 M 28.0 14.0 L 22.8 11.4 "
+            "M 34.5 3.6 L 34.5 7.4 M 32.6 5.5 L 36.4 5.5";
+        // Cloud bbox centre (8.2, 11.3) -> (centre.x, centre.y - 11.5s).
+        StrokeSvg(dl, kCloud, ImVec2(box.x + 1.8f * scale, box.y - .8f * scale), scale,
+                  1.4f * scale, col, true);
+        // Cube + spark bbox centre (29.6, 11.6) -> (centre.x, centre.y + 11.5s).
+        // The body alone is centred at x = 28, so nudge it 1.6 right to sit
+        // optically under the cloud and the divider instead of reading left.
+        StrokeSvg(dl, kCube, ImVec2(box.x - 19.6f * scale + 1.6f * scale,
+                                    box.y + 21.9f * scale),
+                  scale, 1.4f * scale, col, true);
+        // The rule scales with the icon's fade: multiply the alpha so it
+        // disappears smoothly with the rest of the stroke.
+        const ImU32 alpha = (col >> IM_COL32_A_SHIFT) & 0xFF;
+        const ImU32 dim = (col & ~IM_COL32_A_MASK) |
+                          (ImU32(std::lround(alpha * 0.42f)) << IM_COL32_A_SHIFT);
+        dl->AddLine(ImVec2(box.x + 2.5f * scale, box.y + 22.0f * scale),
+                    ImVec2(box.x + 17.5f * scale, box.y + 22.0f * scale), dim,
+                    1.15f * scale);
+        return;
+    }
     ImVec2 box(center.x - 11.5f * scale, center.y - 11.5f * scale);
     StrokeSvg(dl, ic.path, ImVec2(box.x + ic.x * scale, box.y + ic.y * scale), scale, 1.4f * scale,
               col, true);

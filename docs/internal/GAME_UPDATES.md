@@ -164,6 +164,9 @@ consumed icon `+0x80` range read is unchanged. The exact-server unlocker was
 rebuilt against the unchanged 6866–6883 Tier0 binary (`0x2bca9d8`; slots
 `0x9c3324`/`0x9c3330`/`0x9c3c70`), passing 3 compiled suites and 1321
 actual-function pair/table checks; the 6883 predecessor refuses the new pair.
+The Scene Sandbox no longer requires a specific `client.dll` size: the optional
+light normalizer is used only on the reviewed 6883 (`0x22d58f0`) or 6889
+(`0x22d7a20`) client, otherwise the pure fallback runs.
 Offline verification only; no live game run was executed for this update.
 
 ## November 28 build 6883 review

@@ -1,0 +1,212 @@
+# Scene sandbox wire contract (Stage 1: Python)
+
+Stage 1 ships the Python editor, cache and desktop page. Stage 2 binds the C++
+helper to the byte-for-byte contract below. No native file is changed by Stage 1.
+
+Everything is little-endian and tightly packed (`struct` `<`): no compiler
+alignment padding exists in the block, unlike a C++ struct with natural
+alignment. If Stage 2 defines C++ structs, use `#pragma pack(push, 1)` or
+`alignas(1)` and `static_assert` the sizes.
+
+## Shared mapping
+
+All existing offsets are unchanged. The sandbox appends one 32 KiB page after
+the replay-event page:
+
+| region | offset | bytes |
+| --- | --- | --- |
+| camera control | 0 | 2,097,152 |
+| legacy tail (camera list, framing grid, level view, weather, lens, trails, cinematic, debug view) | 2,097,152 | 24,576 |
+| Object Picker page (`DLYOBJ01` + status + prop probe) | 2,121,728 | 4,096 |
+| replay event sideband | 2,125,824 | 32,768 |
+| **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
+| total | | **2,191,360** |
+
+`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_SANDBOX_MAPPING_BYTES`
+are both 2,191,360. Stage 2 must set `kMappingBytes` to the same value and add
+`kEditorSceneSandboxOffset = 2 * 1024 * 1024 + 61440`.
+
+An older native helper that still maps 2,158,592 bytes keeps working: the new
+page simply lies outside its view and it ignores the block.
+
+## Sandbox config block (editor -> native)
+
+Seqlocked like every other block: `sequence` is published odd while the block is
+being written and even when complete. Read the header, check magic/ABI/parity,
+then copy rows.
+
+### Header: `<8s7I260s>` — 296 bytes
+
+| byte | field | type | meaning |
+| --- | --- | --- | --- |
+| 0 | `magic` | `char[8]` | `"DLYSCN01"` |
+| 8 | `sequence` | `uint32` | seqlock sequence |
+| 12 | `abi` | `uint32` | `1` |
+| 16 | `flags` | `uint32` | bit0 sandbox open/active, bit1 favorite thumbnails pre-warmed |
+| 20 | `count` | `uint32` | rows in use, `0..64` |
+| 24 | `selected` | `uint32` | selected placed index, `0xFFFFFFFF` = none |
+| 28 | `capacity` | `uint32` | `64` (forward-compat check) |
+| 32 | `reserved` | `uint32` | `0` |
+| 36 | `cache_dir` | `char[260]` | UTF-8 NUL-terminated `%LOCALAPPDATA%\DeadlockDolly\cache\scene_sandbox` |
+
+### Row: `<4I14f256s64s>` — 392 bytes
+
+| byte | field | type | meaning |
+| --- | --- | --- | --- |
+| 0 | `uid` | `uint32` | stable non-zero identity; reconcile transforms/params by uid |
+| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light |
+| 8 | `library_index` | `uint32` | index in `object_library.OBJECT_IDS` |
+| 12 | `light_type` | `uint32` | 0 omni, 1 spot, 2 directional, 3 ortho, 4 barn |
+| 16 | `position[0]` | `float` | world X |
+| 20 | `position[1]` | `float` | world Y |
+| 24 | `position[2]` | `float` | world Z |
+| 28 | `angles[0]` | `float` | pitch |
+| 32 | `angles[1]` | `float` | yaw |
+| 36 | `angles[2]` | `float` | roll |
+| 40 | `scale` | `float` | 0.05 .. 20 |
+| 44 | `color[0]` | `float` | red, 0 .. 1 |
+| 48 | `color[1]` | `float` | green, 0 .. 1 |
+| 52 | `color[2]` | `float` | blue, 0 .. 1 |
+| 56 | `intensity` | `float` | 0 .. 100 |
+| 60 | `radius` | `float` | 16 .. 16384 world units |
+| 64 | `inner_cone` | `float` | 0 .. 89 degrees |
+| 68 | `outer_cone` | `float` | 1 .. 89.5 degrees, >= inner_cone |
+| 72 | `model` | `char[256]` | UTF-8 NUL-terminated stock `models/.../*.vmdl_c`; empty for lights |
+| 328 | `name` | `char[64]` | UTF-8 NUL-terminated display label |
+
+Row block: `296 + 64 * 392 = 25,384` bytes, inside the 32,768-byte page.
+
+### Library indices
+
+`0 marker, 1 arrow, 2 sphere, 3 crate, 4 barrel, 5 pillar, 6 poster,
+7 flat_light, 8 point_light, 9 omni_light, 10 spot_light, 11 directional_light,
+12 ortho_light, 13 barn_light, 14 stock_prop`.
+
+A `stock_prop` row carries the real model path; the library index is only the
+editor's fallback proxy shape. Legacy ids never move.
+
+## Editor actions
+
+Appended after `set_weather_quality` (148). C++ Stage 2 appends the same names
+to `EditorAction` and sets `kEditorActionLast) == 168`.
+
+| id | action | value | pose |
+| --- | --- | --- | --- |
+| 149 | `scene_sandbox_active` | 0 or 1 | - |
+| 150 | `scene_sandbox_place_prop` | catalog id | position x, y, z |
+| 151 | `scene_sandbox_place_light` | light type index | position x, y, z |
+| 152 | `scene_sandbox_select` | placed index | - |
+| 153 | `scene_sandbox_delete` | placed index | - |
+| 154 | `scene_sandbox_transform` | placed index | position x, y, z, pitch, yaw, roll, scale |
+| 155 | `scene_sandbox_set_light_type` | placed index | light type index in `pose[0]` |
+| 156 | `scene_sandbox_set_color` | placed index | r, g, b in `pose[0..2]` |
+| 157 | `scene_sandbox_set_intensity` | placed index | intensity in `pose[0]` |
+| 158 | `scene_sandbox_set_radius` | placed index | radius in `pose[0]` |
+| 159 | `scene_sandbox_set_cone` | placed index | inner in `pose[0]`, outer in `pose[1]` |
+| 160 | `scene_sandbox_set_flags` | placed index | row flags in `pose[0]` (bits 0/1/2; bit 3 is derived) |
+| 161 | `scene_sandbox_set_model` | placed index | catalog id in `pose[0]` |
+| 162 | `scene_sandbox_request_thumbnail` | catalog id | - |
+| 163 | `scene_sandbox_prewarm` | 0 | - |
+| 164 | `scene_sandbox_duplicate` | placed index | - |
+| 165 | `scene_sandbox_clear_all` | 0 | - |
+| 166 | `scene_sandbox_toggle_favorite` | catalog id | - |
+| 167 | `scene_sandbox_focus_camera` | placed index | - |
+| 168 | `scene_sandbox_aim_from_camera` | placed index | x, y, z, pitch, yaw, roll |
+
+Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
+`EditorAction` enum appends them in the same order and sets
+`kEditorActionLast) == 168`.
+
+- **164 duplicate**: Python clones the row with a fresh non-zero `uid`, the same
+  model/light parameters, position shifted +24 units on X (clamped to the
+  reviewed range) and a cleanly incremented name (`Key Spot` -> `Key Spot 2`,
+  `Citi Crate 01` -> `Citi Crate 02`). The appended row is selected and the
+  whole sandbox block is republished; native only needs to reconcile the new
+  `uid`.
+- **165 clear_all**: Python removes every row in one `ShotHistory` step and
+  republishes an empty list. `value` must be `0`.
+- **166 toggle_favorite**: Python flips the catalog model's favorite bit in
+  `user_favorites.json` and rewrites `vpk_models.idx` with identical rows/ids,
+  then bumps the sandbox block sequence. Native re-reads the index (throttled
+  mtime check) and paints the updated star; nothing else in the row changes.
+- **167 focus_camera**: Python moves only the paused camera (never the shot,
+  camera list or Undo) to a 3/4 view framing the placed object at
+  `180..240` units. Native needs no work beyond delivering the action; Python
+  reuses its reviewed paused-camera handoff.
+- **168 aim_from_camera**: `pose` carries the live camera
+  `(x, y, z, pitch, yaw, roll)`. Python moves the placed object there with that
+  pose; lights take `(pitch, yaw, 0)` so a spot/barn/directional light shines
+  exactly along the current view, while props keep the camera roll too. The
+  edit is recorded in `ShotHistory` and republished.
+
+`scene_sandbox_transform` and the slider actions (`set_color`,
+`set_intensity`, `set_radius`, `set_cone`) are recorded with one merge key per
+object and control (`sandbox:<kind>:<uid>`), so a continuous native drag is a
+single Undo step. Desktop slider releases already produce one edit each.
+
+## Cache files
+
+The header's `cache_dir` names the folder. The native helper reads it directly;
+no JSON parser is needed.
+
+```
+vpk_models.idx   UTF-8, LF, tab separated
+  line 1: DLYVMIDX <format=2> <vpk_bytes> <vpk_mtime_ns> <row_count> <vpk_path>
+  line n: <id> <category> <favorite 0|1> <display_name> <vmdl_path> <thumb_relpath>
+user_favorites.json   Python-only favorite overrides (native ignores it)
+  {"format": 1, "added": [...], "removed": [...]}
+thumbs/<sha1_16>.png        96x96 RGBA, sha1(model path)[:16]
+thumbs/lights/<type>.png    96x96 RGBA light tiles (omni, spot, directional, ortho, barn)
+vpk_models.json             the same catalog for Python (debug/rebuild aid)
+```
+
+The cache is invalidated when `pak01_dir.vpk` size or mtime changes; the
+header carries both values so native code can compare them cheaply. Row `id`
+is the catalog index (`0..row_count-1`) and is what `scene_sandbox_place_prop`,
+`set_model`, `request_thumbnail`, `duplicate` (indirectly) and
+`toggle_favorite` pass as `value`.
+
+### Format 2: junk filter, stable order and user favorites
+
+`CACHE_FORMAT` is 2. A format-1 index is stale and rebuilds. The catalog now
+excludes internal/dev/tool/FX/collision clutter (prefixes such as
+`models/dev/`, `models/editor/`, `models/tools/`, `models/_internal/`,
+`models/abilities/`, `models/effects/`, `models/fx/`, `models/vfx/`,
+`models/particle/`, `models/projectiles/`, `models/ui/`, `models/hud/`,
+`particles/`, plus path tokens such as `skybox`, `_brush`, `artist_`, `_fx`,
+`_gib`, `_collision`, `_proxy`, `test_`, `dev_`, `debug_`). Real props, street
+furniture, architecture, vehicles, foliage, items and hero bodies stay. The 15
+curated favorites and all real vehicle/architecture/hero body paths survive.
+
+Row order is deterministic for a VPK build: the curated favorites first (in
+`FAVORITES` order), then every other row alphabetically. The order does not
+change when a user toggles a favorite, so every `id` stays stable for the
+session and for the whole cache lifetime.
+
+`user_favorites.json` is written atomically in bounded batches
+(`MAX_USER_FAVORITES` paths per list). Effective favorites are
+`(FAVORITES | added) - removed`, intersected with the catalog rows. Corrupt or
+missing JSON is treated as empty, never a crash. `toggle_favorite` rewrites
+both `vpk_models.json` and `vpk_models.idx` with identical rows, ids and
+thumbnails; only one `favorite` field changes to `0`/`1`. Native readers can
+therefore use the same throttled mtime/staleness check as any other rebuild.
+
+## Stage 2 checklist
+
+1. `dolly_protocol.hpp`: `kMappingBytes = 2,191,360`, add
+   `kEditorSceneSandboxOffset = 2,158,592` and block sizes.
+2. `dolly_editor.hpp`: append the 20 sandbox action names after
+   `SetWeatherQuality` (`SceneSandboxActive` .. `SceneSandboxAimFromCamera`)
+   and update `kEditorActionLast` to 168.
+3. Read `DLYSCN01` under the seqlock; reconcile by `uid` (create/update/delete),
+   update light parameters in place, and ignore a row whose `model` cannot be
+   resolved rather than dropping the whole list.
+4. Read `vpk_models.idx` (format 2) + `thumbs/` from `cache_dir`. A missing
+   thumbnail is a placeholder; request it with action 162 and it appears on a
+   later frame. Re-read the index when its mtime changes (the favorite bit and
+   a rebuilt catalog both land through that path); ignore
+   `user_favorites.json`.
+5. Emit actions 164-168 from the drawer. They are ordinary editor events:
+   Python owns duplicate/clear/favorite/focus/aim, records Undo and republishes
+   the sandbox block (new or updated rows, or a bumped sequence for a favorite
+   change alone). No new native camera or object code is required.

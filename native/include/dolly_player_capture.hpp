@@ -31,6 +31,11 @@ void tick() noexcept;
 using PoseObserver = void (*)(std::uint32_t owner, std::uint32_t scene_frame) noexcept;
 void set_pose_observer(PoseObserver) noexcept;
 std::uint32_t pose_scene_frame() noexcept;
+// Optional read-only observer for the owning CSceneWorld* (`[obj + 0xD0]`)
+// at the reviewed mesh producer. The scene sandbox runtime installs it; the
+// hook forwards the raw pointer without validating or dereferencing it.
+using SceneWorldObserver = void (*)(void* world) noexcept;
+void set_scene_world_observer(SceneWorldObserver) noexcept;
 void present_boundary(ID3D11DeviceContext*) noexcept;
 bool layout_hook_requested() noexcept;
 bool install_layout_hook(ID3D11Device*) noexcept;

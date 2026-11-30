@@ -1,20 +1,43 @@
 """Placed-object record and its validated JSON form.
 
 A placed object is one entry in the shot's object list: which library entry it
-came from, where it sits in Source world space, how it is rotated and scaled,
-and an optional model path (empty while the Object Picker draws proxy geometry).
-This is a leaf module: no I/O, no engine access, no dependency on the controller
-or the GUI. ``dolly/object_library.py`` owns the catalog; this owns one record.
+comes from, where it sits in Source world space, how it is rotated and scaled,
+an optional stock VPK model path, and (for lights) the light parameters the
+native sandbox renders. This is a leaf module: no I/O, no engine access, no
+dependency on the controller or the GUI. ``dolly/object_library.py`` owns the
+catalog; this owns one record.
+
+Legacy shots only carried ``library_id``, ``model``, ``position``, ``angles``
+and ``scale``. Every later field is optional on load and filled with the value
+the old object picker implied, so those shots still open without a migration.
 """
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
 
-from .object_library import OBJECT_IDS, SCALE_MAX, SCALE_MIN
+from .object_library import (OBJECT_IDS, SCALE_MAX, SCALE_MIN, is_light_id,
+                             light_type_for)
 
 POSITION_LIMIT = 1_000_000.0
 ANGLE_LIMIT = 100_000.0
+NAME_MAX = 64
+INTENSITY_MIN, INTENSITY_MAX = 0.0, 100.0
+RADIUS_MIN, RADIUS_MAX = 16.0, 16384.0
+INNER_CONE_MIN, INNER_CONE_MAX = 0.0, 89.0
+OUTER_CONE_MIN, OUTER_CONE_MAX = 1.0, 89.5
+DEFAULT_COLOR = (1.0, 0.85, 0.65)
+DEFAULT_INTENSITY = 3.0
+DEFAULT_RADIUS = 640.0
+DEFAULT_INNER_CONE = 22.0
+DEFAULT_OUTER_CONE = 42.0
+KINDS = ("prop", "light")
+LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
+
+_LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
+_SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
+                   "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
+                   "visible", "uid")
 
 
 @dataclass
@@ -24,6 +47,31 @@ class PlacedObject:
     position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     angles: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
     scale: float = 1.0
+    # Scene sandbox fields (Milestone 1). ``kind`` empty means "infer from the
+    # library id"; ``to_dict`` always writes the resolved value.
+    kind: str = ""
+    name: str = ""
+    light_type: str = "spot"
+    color: list[float] = field(default_factory=lambda: list(DEFAULT_COLOR))
+    intensity: float = DEFAULT_INTENSITY
+    radius: float = DEFAULT_RADIUS
+    inner_cone: float = DEFAULT_INNER_CONE
+    outer_cone: float = DEFAULT_OUTER_CONE
+    cast_shadows: bool = True
+    include_in_players: bool = False
+    visible: bool = True
+    uid: int = 0
+
+    @property
+    def resolved_kind(self) -> str:
+        """``"light"`` for a light library entry (or an explicit light), else ``"prop"``."""
+        if self.kind in KINDS:
+            return self.kind
+        return "light" if is_light_id(self.library_id) else "prop"
+
+    @property
+    def is_light(self) -> bool:
+        return self.resolved_kind == "light"
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -39,29 +87,76 @@ class PlacedObject:
         if isinstance(self.scale, bool) or not isinstance(self.scale, (int, float)) \
                 or not math.isfinite(self.scale) or not SCALE_MIN <= self.scale <= SCALE_MAX:
             raise ValueError(f"{label} scale must be between {SCALE_MIN:g} and {SCALE_MAX:g}")
+        if self.kind not in ("",) + KINDS:
+            raise ValueError(f"{label} kind must be prop or light")
+        inferred = "light" if is_light_id(self.library_id) else "prop"
+        if self.kind and self.kind != inferred:
+            raise ValueError(f"{label} kind does not match its library entry")
+        if not isinstance(self.name, str) or len(self.name) > NAME_MAX or "\0" in self.name:
+            raise ValueError(f"{label} name must be text no longer than {NAME_MAX} characters")
+        if not isinstance(self.light_type, str) or self.light_type not in LIGHT_TYPES:
+            raise ValueError(f"{label} light type is unknown")
+        _color(self.color, label + ".color")
+        _number(self.intensity, INTENSITY_MIN, INTENSITY_MAX, label + " intensity")
+        _number(self.radius, RADIUS_MIN, RADIUS_MAX, label + " radius")
+        inner = _number(self.inner_cone, INNER_CONE_MIN, INNER_CONE_MAX, label + " inner cone")
+        outer = _number(self.outer_cone, OUTER_CONE_MIN, OUTER_CONE_MAX, label + " outer cone")
+        if outer < inner:
+            raise ValueError(f"{label} outer cone must be at least its inner cone")
+        for name in ("cast_shadows", "include_in_players", "visible"):
+            if type(getattr(self, name)) is not bool:
+                raise ValueError(f"{label} {name.replace('_', ' ')} must be true or false")
+        if isinstance(self.uid, bool) or not isinstance(self.uid, int) \
+                or not 0 <= self.uid <= 0xFFFFFFFF:
+            raise ValueError(f"{label} uid is invalid")
+        if self.model and self.is_light:
+            raise ValueError(f"{label} light cannot name a model")
+        if self.model:
+            _model_path(self.model, label + " model path")
 
     def to_dict(self) -> dict:
         self.validate()
-        return {"library_id": self.library_id, "model": self.model,
-                "position": [float(v) for v in self.position],
-                "angles": [float(v) for v in self.angles],
-                "scale": float(self.scale)}
+        return {
+            "library_id": self.library_id,
+            "model": self.model,
+            "position": [float(v) for v in self.position],
+            "angles": [float(v) for v in self.angles],
+            "scale": float(self.scale),
+            "kind": self.resolved_kind,
+            "name": self.name,
+            "light_type": self.light_type,
+            "color": [float(v) for v in self.color],
+            "intensity": float(self.intensity),
+            "radius": float(self.radius),
+            "inner_cone": float(self.inner_cone),
+            "outer_cone": float(self.outer_cone),
+            "cast_shadows": bool(self.cast_shadows),
+            "include_in_players": bool(self.include_in_players),
+            "visible": bool(self.visible),
+            "uid": int(self.uid),
+        }
 
     @classmethod
     def from_dict(cls, value) -> "PlacedObject":
         if not isinstance(value, dict):
             raise ValueError("Object entry must be a JSON object")
-        allowed = {"library_id", "model", "position", "angles", "scale"}
+        allowed = set(_LEGACY_FIELDS) | set(_SANDBOX_FIELDS)
         extra = set(value) - allowed
         if extra:
             raise ValueError("Unknown object field: " + ", ".join(sorted(str(k) for k in extra)))
-        missing = allowed - set(value)
+        missing = set(_LEGACY_FIELDS) - set(value)
         if missing:
             raise ValueError("Object is missing field: " + ", ".join(sorted(missing)))
         try:
-            obj = cls(library_id=value["library_id"], model=value["model"],
-                      position=list(value["position"]), angles=list(value["angles"]),
-                      scale=value["scale"])
+            fields = {name: value[name] for name in _LEGACY_FIELDS}
+            fields["position"] = list(value["position"])
+            fields["angles"] = list(value["angles"])
+            for name in _SANDBOX_FIELDS:
+                if name in value:
+                    fields[name] = list(value[name]) if name == "color" else value[name]
+            if "light_type" not in fields:
+                fields["light_type"] = light_type_for(value["library_id"])
+            obj = cls(**fields)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid object entry: {exc}") from exc
         obj.validate()
@@ -76,10 +171,63 @@ def _vec(value, label: str) -> None:
             raise ValueError(f"{label} must be three finite numbers")
 
 
+def _color(value, label: str) -> None:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{label} must be three numbers")
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) \
+                or not math.isfinite(item) or not 0.0 <= item <= 1.0:
+            raise ValueError(f"{label} must be between 0 and 1")
+
+
+def _number(value, low: float, high: float, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"{label} must be between {low:g} and {high:g}")
+    return float(value)
+
+
+def _model_path(value: str, label: str) -> None:
+    """A stock compiled model path: relative, forward slashes, ``.vmdl_c``."""
+    from pathlib import PurePosixPath
+    pure = PurePosixPath(value)
+    if (not value.casefold().endswith(".vmdl_c") or pure.is_absolute()
+            or not value.casefold().startswith("models/")
+            or ".." in pure.parts or "\\" in value or str(pure) != value
+            or value.startswith(("custom/", "addons/"))):
+        raise ValueError(f"{label} must be a stock .vmdl_c path")
+
+
 def validate_objects(objects, label: str = "Objects") -> None:
     if not isinstance(objects, list):
         raise ValueError(f"{label} must be a list")
+    seen = set()
     for index, obj in enumerate(objects):
         if not isinstance(obj, PlacedObject):
             raise ValueError(f"{label} entry {index} must be a PlacedObject")
         obj.validate(f"{label} entry {index}")
+        if obj.uid:
+            if obj.uid in seen:
+                raise ValueError(f"{label} entry {index} has a duplicate uid")
+            seen.add(obj.uid)
+
+
+def assign_uids(objects) -> None:
+    """Give every object a stable non-zero uid, keeping the ones already set.
+
+    Legacy shots stored no uid at all (all zero). Assigning here, once on load,
+    keeps the native reconciler's identity stable across later edits and makes a
+    legacy row's uid match the row the wire block publishes.
+    """
+    seen = set()
+    highest = max((getattr(obj, "uid", 0) for obj in objects), default=0)
+    next_uid = min(0xFFFFFFFF, max(1, highest + 1))
+    for obj in objects:
+        uid = getattr(obj, "uid", 0)
+        if not uid or uid in seen:
+            uid = next_uid
+            while uid in seen and uid < 0xFFFFFFFF:
+                uid += 1
+            obj.uid = uid
+            next_uid = min(0xFFFFFFFF, uid + 1)
+        seen.add(uid)

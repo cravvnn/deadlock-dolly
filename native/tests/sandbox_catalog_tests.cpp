@@ -1,0 +1,379 @@
+// Scene sandbox stock model catalog: the DLYVMIDX parser, multi-token search,
+// category/Favorites filters and the throttled reload cache. On Windows the
+// same executable also proves the lazy DX11 thumbnail cache (WARP, generated
+// PNG) loads, stays bounded and releases every SRV with the device.
+#include "dolly_sandbox_catalog.hpp"
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#include <d3d11.h>
+#endif
+
+using namespace dolly::sandbox_catalog;
+
+namespace {
+void require(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
+
+std::string thumb_for(unsigned index) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string text = "thumbs/";
+    for (int digit = 0; digit < 15; ++digit)
+        text.push_back(hex[(index + digit) % 16]);
+    text.push_back(hex[index % 16]);
+    text += ".png";
+    return text;
+}
+
+std::string header(std::uint32_t count) {
+    return "DLYVMIDX\t2\t4096\t1700000000000000000\t" + std::to_string(count) +
+           "\tC:/game/citadel/pak01_dir.vpk\n";
+}
+
+std::string row(unsigned index, const char* category, bool favorite, const char* name,
+                const char* model) {
+    return std::to_string(index) + "\t" + category + "\t" + (favorite ? "1" : "0") + "\t" + name +
+           "\t" + model + "\t" + thumb_for(index) + "\n";
+}
+
+std::string sample_index() {
+    std::string text = header(5);
+    text += row(0, "Street", true, "Citi Crate 01",
+                "models/props_street/citi_crate_01.vmdl_c");
+    text += row(1, "Props", false, "Gold Crate", "models/props_gameplay/gold_crate.vmdl_c");
+    text += row(2, "Architecture", false, "Arch Bench",
+                "models/architecture/arch_gov/chair_bank_01.vmdl_c");
+    text += row(3, "Vehicles", true, "Car 01", "models/props_vehicles/car_01.vmdl_c");
+    text += row(4, "Misc", false, "Oddity", "models/misc/oddity.vmdl_c");
+    return text;
+}
+
+Catalog parse_or_throw(std::string_view text) {
+    Catalog catalog;
+    if (!parse(text, catalog))
+        throw std::runtime_error("fixture index did not parse");
+    return catalog;
+}
+
+void test_parse_and_search() {
+    Catalog catalog = parse_or_throw(sample_index());
+    require(catalog.loaded, "catalog is not marked loaded");
+    require(catalog.rows.size() == 5, "catalog lost rows");
+    require(catalog.declared_count == 5, "declared count differs");
+    require(catalog.vpk_bytes == 4096 && catalog.vpk_mtime_ns == 1700000000000000000ull,
+            "header fingerprint differs");
+    require(catalog.rows[0].id == 0 && catalog.rows[0].category == Category::Street &&
+                catalog.rows[0].favorite && catalog.rows[0].name == "Citi Crate 01",
+            "row 0 differs");
+    require(catalog.rows[0].thumb == thumb_for(0), "thumb relpath differs");
+    require(catalog.rows[2].category == Category::Architecture, "category mapping differs");
+    Category category = Category::Misc;
+    require(parse_category("Foliage", category) && category == Category::Foliage,
+            "Foliage is not a category");
+    require(!parse_category("foliage", category) && !parse_category("Bogus", category),
+            "category parsing is not exact");
+
+    // Multi-token search is case-insensitive and spans name + model path.
+    std::vector<std::uint32_t> found;
+    Query query;
+    query.text = "STREET crate";
+    search(catalog, query, found);
+    require(found.size() == 1 && found[0] == 0, "multi-token search failed");
+    query.text = "crate";
+    search(catalog, query, found);
+    require(found.size() == 2, "single-token search failed");
+    query.text = "car";
+    search(catalog, query, found);
+    require(found.size() == 1 && found[0] == 3, "search did not scan the model path");
+    query.text = "models/architecture";
+    search(catalog, query, found);
+    require(found.size() == 1 && found[0] == 2, "path search failed");
+    query.text = "no such model";
+    search(catalog, query, found);
+    require(found.empty(), "absent tokens matched");
+    query.text.clear();
+    search(catalog, query, found);
+    require(found.size() == 5, "empty search lost rows");
+
+    // Category and Favorites filters, alone and combined with text.
+    query.filter = Filter::Favorites;
+    search(catalog, query, found);
+    require(found.size() == 2 && found[0] == 0 && found[1] == 3, "Favorites filter failed");
+    query.filter = Filter::Props;
+    search(catalog, query, found);
+    require(found.size() == 1 && found[0] == 1, "Props filter failed");
+    query.filter = Filter::Street;
+    query.text = "gold";
+    search(catalog, query, found);
+    require(found.empty(), "search ignored the category filter");
+    query.text.clear();
+    query.filter = Filter::Misc;
+    search(catalog, query, found);
+    require(found.size() == 1 && found[0] == 4, "Misc filter failed");
+
+    require(std::strcmp(light_label(1), "Spot") == 0 &&
+                std::strcmp(light_type(4), "barn") == 0 &&
+                light_thumb_relpath(1) == "thumbs/lights/spot.png",
+            "light tile naming differs");
+    // A format-1 index from an older cache still parses row for row; the
+    // desktop rebuilds it on the next open. Only the row layout matters here.
+    std::string legacy = sample_index();
+    const std::size_t format_at = legacy.find("DLYVMIDX\t2\t");
+    require(format_at != std::string::npos, "fixture format field missing");
+    legacy[format_at + 9] = '1';
+    Catalog legacy_catalog = parse_or_throw(legacy);
+    require(legacy_catalog.rows.size() == 5 && legacy_catalog.rows[0].name == "Citi Crate 01",
+            "format-1 index did not stay readable");
+    std::printf("Sandbox catalog: header, rows, multi-token search and filters passed.\n");
+}
+
+void expect_rejected(std::string_view text, const char* message) {
+    Catalog catalog = parse_or_throw(sample_index());
+    const std::string keep = catalog.rows[0].name;
+    require(!parse(text, catalog), message);
+    require(catalog.rows.size() == 5 && catalog.rows[0].name == keep,
+            "a rejected index changed the previous catalog");
+}
+
+void test_rejections() {
+    expect_rejected("", "empty index accepted");
+    expect_rejected("NOTMAGIC\t1\t1\t2\t1\tC:/x.vpk\n", "bad magic accepted");
+    expect_rejected("DLYVMIDX\t3\t1\t2\t1\tC:/x.vpk\n", "bad format accepted");
+    expect_rejected("DLYVMIDX\t0\t1\t2\t1\tC:/x.vpk\n", "format zero accepted");
+    expect_rejected("DLYVMIDX\t1\t1\t2\t1\n", "five-column header accepted");
+    expect_rejected("DLYVMIDX\t1\t1\t2\t1\tC:/x.vpk\textra\n", "seven-column header accepted");
+    expect_rejected("DLYVMIDX\t1\tx\t2\t1\tC:/x.vpk\n", "non-numeric size accepted");
+    expect_rejected(header(1) + "1\tProps\t0\tName\tmodels/a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "non-sequential id accepted");
+    expect_rejected(header(1) + "0\tBogus\t0\tName\tmodels/a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "unknown category accepted");
+    expect_rejected(header(1) + "0\tProps\t2\tName\tmodels/a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "favorite 2 accepted");
+    expect_rejected(header(1) + "0\tProps\t0\t\tmodels/a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "empty display name accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/a.vmdl_c\n",
+                    "missing column accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tmodels\\a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "backslash model accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/../a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "parent component accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/a.vmdl\t" + thumb_for(0) + "\n",
+                    "uncompiled model accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tprops/a.vmdl_c\t" + thumb_for(0) + "\n",
+                    "model outside models/ accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/a.vmdl_c\tthumbs/xyz.png\n",
+                    "malformed thumb accepted");
+    expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/a.vmdl_c\t" + thumb_for(0) +
+                        "\tmore\n",
+                    "seven-column row accepted");
+    expect_rejected(header(2) + row(0, "Props", false, "A", "models/a.vmdl_c"),
+                    "row count mismatch accepted");
+    expect_rejected(header(1) + "\n" + row(0, "Props", false, "A", "models/a.vmdl_c"),
+                    "interior blank line accepted");
+    // UTF-8 display names are legal; control bytes are not.
+    Catalog utf8 = parse_or_throw(header(1) + row(0, "Props", false, "Caf\xC3\xA9", "models/a.vmdl_c"));
+    require(utf8.rows[0].name == "Caf\xC3\xA9", "UTF-8 display name rejected");
+    expect_rejected(header(1) + row(0, "Props", false, "Bad\x01name", "models/a.vmdl_c"),
+                    "control byte accepted");
+    std::printf("Sandbox catalog: malformed headers and rows are rejected strictly.\n");
+}
+
+std::filesystem::path temp_directory(const char* leaf) {
+    std::error_code error;
+    const auto root = std::filesystem::temp_directory_path(error);
+    require(!error, "temporary directory unavailable");
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto directory = root / (std::string("DollySandboxCatalog-") + std::to_string(stamp) +
+                                   "-" + leaf);
+    std::filesystem::remove_all(directory, error);
+    require(std::filesystem::create_directories(directory, error) && !error,
+            "cannot create the sandbox catalog fixture directory");
+    return directory;
+}
+
+void write_text(const std::filesystem::path& path, const std::string& text) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    require(bool(file), "cannot open the catalog fixture for writing");
+    file.write(text.data(), std::streamsize(text.size()));
+    require(bool(file), "cannot write the catalog fixture");
+}
+
+void test_cache_reload() {
+    const auto first = temp_directory("first");
+    const auto second = temp_directory("second");
+    std::error_code error;
+    write_text(first / kIndexFile, sample_index());
+    std::string shorter = header(1) + row(0, "Props", true, "Only", "models/only.vmdl_c");
+    write_text(second / kIndexFile, shorter);
+
+    Cache cache;
+    require(!cache.update("", 0.0) && !cache.loaded(), "an empty cache dir loaded something");
+    require(cache.update(first.u8string(), 0.0) && cache.loaded(),
+            "the first index did not load");
+    require(cache.catalog().rows.size() == 5, "first index lost rows");
+    require(cache.generation() == 1, "first load did not bump the generation");
+    require(!cache.update(first.u8string(), 0.1), "the throttled check reloaded");
+    require(!cache.update(first.u8string(), 0.9), "the second throttle window reloaded");
+
+    // Rewrite only the first index; the size change invalidates the stamp.
+    write_text(first / kIndexFile, shorter);
+    require(cache.update(first.u8string(), 1.1) && cache.catalog().rows.size() == 1,
+            "a changed index did not reload");
+    require(cache.generation() == 2, "reload did not bump the generation");
+
+    // A different directory reloads immediately, even inside the throttle.
+    require(cache.update(second.u8string(), 1.2) && cache.catalog().rows.size() == 1,
+            "a cache directory change did not reload");
+
+    // A same-size rewrite is detected through the modification time alone.
+    const std::string same_size = header(1) + row(0, "Props", true, "Onlx", "models/only.vmdl_c");
+    require(same_size.size() == shorter.size(), "the same-size fixture differs in length");
+    write_text(second / kIndexFile, same_size);
+    std::filesystem::last_write_time(
+        second / kIndexFile,
+        std::filesystem::last_write_time(second / kIndexFile, error) + std::chrono::seconds(1),
+        error);
+    require(!error, "cannot bump the index modification time");
+    require(cache.update(second.u8string(), 2.3) && cache.catalog().rows[0].name == "Onlx",
+            "an mtime-only index change did not reload");
+
+    // A malformed rewrite keeps the last good catalog.
+    write_text(second / kIndexFile, "DLYVMIDX\tbad\n");
+    require(!cache.update(second.u8string(), 3.4), "a malformed index was accepted");
+    require(cache.loaded() && cache.catalog().rows.size() == 1,
+            "a malformed index blanked the previous catalog");
+
+    // A missing index is not a fatal state.
+    std::filesystem::remove(second / kIndexFile);
+    require(!cache.update(second.u8string(), 4.6), "a missing index was reported as loaded");
+    require(!cache.loaded(), "a missing index kept a stale catalog");
+
+    std::filesystem::remove_all(first, error);
+    std::filesystem::remove_all(second, error);
+    std::printf("Sandbox catalog: throttled reload, directory change, stale and missing files "
+                "passed.\n");
+}
+
+#ifdef _WIN32
+// A 16x16 RGBA PNG generated for this test only (gradient, no game asset).
+const unsigned char kPng[] = {
+    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 16, 0, 0, 0, 16, 8, 6,
+    0, 0, 0, 31, 243, 255, 97, 0, 0, 1, 39, 73, 68, 65, 84, 120, 218, 21, 204, 193, 128, 69,
+    33, 0, 0, 192, 135, 240, 17, 66, 8, 33, 132, 16, 66, 8, 33, 132, 16, 66, 8, 33, 132, 16, 66,
+    200, 96, 119, 58, 204, 117, 190, 239, 203, 127, 63, 2, 145, 68, 166, 80, 105, 116, 6, 147,
+    197, 230, 112, 249, 190, 159, 128, 64, 36, 145, 41, 84, 26, 157, 193, 100, 177, 57, 220, 223,
+    11, 130, 128, 64, 36, 145, 41, 84, 26, 157, 193, 100, 177, 57, 220, 240, 130, 40, 32, 16, 73,
+    100, 10, 149, 70, 103, 48, 89, 108, 14, 55, 190, 32, 9, 8, 68, 18, 153, 66, 165, 209, 25, 76,
+    22, 155, 195, 77, 47, 200, 2, 2, 145, 68, 166, 80, 105, 116, 6, 147, 197, 230, 112, 243, 11,
+    138, 128, 64, 36, 145, 41, 84, 26, 157, 193, 100, 177, 57, 220, 242, 130, 42, 32, 16, 73, 100,
+    10, 149, 70, 103, 48, 89, 108, 14, 183, 190, 160, 9, 8, 68, 18, 153, 66, 165, 209, 25, 76, 22,
+    155, 195, 109, 47, 232, 2, 2, 145, 68, 166, 80, 105, 116, 6, 147, 197, 230, 112, 251, 11, 134,
+    128, 64, 36, 145, 41, 84, 26, 157, 193, 100, 177, 57, 220, 241, 130, 41, 32, 16, 73, 100, 10,
+    149, 70, 103, 48, 89, 108, 14, 119, 190, 96, 9, 8, 68, 18, 153, 66, 165, 209, 25, 76, 22, 155,
+    195, 93, 47, 216, 2, 2, 145, 68, 166, 80, 105, 116, 6, 147, 197, 230, 112, 247, 11, 142, 128,
+    64, 36, 145, 41, 84, 26, 157, 193, 100, 177, 57, 220, 243, 130, 43, 32, 16, 73, 100, 10, 149,
+    70, 103, 48, 89, 108, 14, 151, 127, 224, 141, 63, 31, 74, 14, 248, 111, 0, 0, 0, 0, 73, 69,
+    78, 68, 174, 66, 96, 130};
+
+void write_png(const std::filesystem::path& path) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        char message[512];
+        std::snprintf(message, sizeof(message),
+                      "cannot create the thumbnail fixture %s (error %lu)",
+                      path.u8string().c_str(), GetLastError());
+        throw std::runtime_error(message);
+    }
+    DWORD written = 0;
+    const bool okay = WriteFile(file, kPng, DWORD(sizeof(kPng)), &written, nullptr) &&
+                      written == sizeof(kPng);
+    CloseHandle(file);
+    require(okay, "cannot write the thumbnail fixture");
+}
+
+void test_texture_cache() {
+    const auto directory = temp_directory("thumbs");
+    std::error_code error;
+    std::filesystem::create_directories(directory / "thumbs", error);
+    write_png(directory / "thumbs" / "0123456789abcdef.png");
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    D3D_FEATURE_LEVEL level{};
+    require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                        D3D11_SDK_VERSION, &device, &level, &context)),
+            "WARP device creation failed");
+    textures::attach(device);
+    require(textures::find(directory.u8string(), "thumbs/missing.png") == nullptr,
+            "a missing PNG produced a texture");
+    require(textures::request_missing(directory.u8string(), "thumbs/missing.png"),
+            "the first missing request was suppressed");
+    require(!textures::request_missing(directory.u8string(), "thumbs/missing.png"),
+            "a missing request was not deduplicated");
+    ID3D11ShaderResourceView* view =
+        textures::find(directory.u8string(), "thumbs/0123456789abcdef.png");
+    require(view != nullptr, "the PNG did not load");
+    require(textures::find(directory.u8string(), "thumbs/0123456789abcdef.png") == view,
+            "the texture cache did not return the same SRV");
+    require(textures::stats().loads == 1 && textures::stats().entries == 1,
+            "texture stats differ");
+
+    // Newly generated thumbnails appear after the bounded presence check.
+    write_png(directory / "thumbs" / "missing.png");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+    require(textures::find(directory.u8string(), "thumbs/missing.png") != nullptr,
+            "a thumbnail generated later did not appear");
+
+    // Bounded LRU: 130 distinct files leave at most 128 SRVs alive.
+    for (unsigned index = 0; index < 130; ++index) {
+        char file_name[24];
+        std::snprintf(file_name, sizeof(file_name), "t%03u.png", index);
+        write_png(directory / "thumbs" / file_name);
+        char relative[40];
+        std::snprintf(relative, sizeof(relative), "thumbs/%s", file_name);
+        require(textures::find(directory.u8string(), relative) != nullptr,
+                "an LRU fixture thumbnail failed to load");
+    }
+    const auto stats = textures::stats();
+    require(stats.entries <= std::uint32_t(textures::kMaxTextures),
+            "the texture cache exceeded its bound");
+    require(stats.loads >= 131 && stats.evictions >= 2, "the LRU did not evict");
+    textures::release_device_resources();
+    require(textures::stats().entries == 0, "release left a thumbnail SRV");
+    require(textures::find(directory.u8string(), "thumbs/0123456789abcdef.png") == nullptr,
+            "a released cache still returned a texture");
+    context->ClearState();
+    context->Release();
+    device->Release();
+    std::filesystem::remove_all(directory, error);
+    std::printf("Sandbox catalog: WARP PNG load, dedup, late thumbnail and 128-SRV LRU passed.\n");
+}
+#endif
+} // namespace
+
+int main() {
+    try {
+        test_parse_and_search();
+        test_rejections();
+        test_cache_reload();
+#ifdef _WIN32
+        test_texture_cache();
+#endif
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "sandbox_catalog_tests failed: %s\n", error.what());
+        return 1;
+    }
+    std::puts("Sandbox catalog tests passed.");
+    return 0;
+}

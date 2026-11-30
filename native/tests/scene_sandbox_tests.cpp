@@ -1,0 +1,855 @@
+// Scene sandbox core: wire layout, decode, model path, transform/light math and
+// the reconciler. Engine-free: no game module, hook or shared memory is used.
+#include "dolly_scene_sandbox.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+using namespace dolly;
+using namespace dolly::scene_sandbox;
+
+void require(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
+void close_to(double actual, double expected, const char* message, double tolerance = 1e-5) {
+    require(std::isfinite(actual) && std::abs(actual - expected) <= tolerance, message);
+}
+
+SceneSandboxWireRow light_row(std::uint32_t uid, std::uint32_t light_type,
+                              std::uint32_t library_index = 10) {
+    SceneSandboxWireRow row{};
+    row.uid = uid;
+    row.flags = kRowVisible | kRowShadows | kRowLight;
+    row.library_index = library_index;
+    row.light_type = light_type;
+    row.position[0] = 10;
+    row.position[1] = 20;
+    row.position[2] = 30;
+    row.scale = 1;
+    row.color[0] = 1;
+    row.color[1] = 0.5f;
+    row.color[2] = 0.25f;
+    row.intensity = 2;
+    row.radius = 640;
+    row.inner_cone = 20;
+    row.outer_cone = 50;
+    std::snprintf(row.name, sizeof(row.name), "lamp %u", uid);
+    return row;
+}
+SceneSandboxWireRow prop_row(std::uint32_t uid, const char* model) {
+    SceneSandboxWireRow row{};
+    row.uid = uid;
+    row.flags = kRowVisible | kRowShadows;
+    row.library_index = kStockPropIndex;
+    row.position[0] = 1;
+    row.position[1] = 2;
+    row.position[2] = 3;
+    row.angles[1] = 90;
+    row.scale = 1.5f;
+    row.intensity = 3;
+    row.radius = 640;
+    row.inner_cone = 22;
+    row.outer_cone = 42;
+    std::snprintf(row.model, sizeof(row.model), "%s", model);
+    std::snprintf(row.name, sizeof(row.name), "prop %u", uid);
+    return row;
+}
+SceneSandboxWireBlock block_with(const SceneSandboxWireRow* rows, std::uint32_t count,
+                                 std::uint32_t sequence = 2) {
+    SceneSandboxWireBlock block{};
+    std::memcpy(block.header.magic, kMagic, sizeof(kMagic));
+    block.header.sequence = sequence;
+    block.header.abi = kAbi;
+    block.header.capacity = kMaxItems;
+    block.header.count = count;
+    block.header.selected = count ? 0 : kAllSelected;
+    std::snprintf(block.header.cache_dir, sizeof(block.header.cache_dir),
+                  "C:\\Users\\Test\\cache\\scene_sandbox");
+    for (std::uint32_t index = 0; index < count; ++index)
+        block.rows[index] = rows[index];
+    return block;
+}
+Item decoded_item(const SceneSandboxWireRow& row) {
+    Item item{};
+    const char* error = "";
+    require(decode_row(row, item, &error), error);
+    return item;
+}
+
+void test_wire_layout() {
+    require(sizeof(SceneSandboxWireHeader) == 296, "header is 296 bytes");
+    require(sizeof(SceneSandboxWireRow) == 392, "row is 392 bytes");
+    require(sizeof(SceneSandboxWireBlock) == 25384, "block is 25384 bytes");
+    require(offsetof(SceneSandboxWireHeader, sequence) == 8, "sequence at 8");
+    require(offsetof(SceneSandboxWireHeader, cache_dir) == 36, "cache dir at 36");
+    require(offsetof(SceneSandboxWireRow, position) == 16, "position at 16");
+    require(offsetof(SceneSandboxWireRow, scale) == 40, "scale at 40");
+    require(offsetof(SceneSandboxWireRow, model) == 72, "model at 72");
+    require(offsetof(SceneSandboxWireRow, name) == 328, "name at 328");
+    require(kBlockBytes <= 32768, "block fits its 32 KiB page");
+    static_assert(offsetof(SceneSandboxTransform, matrix) == 32, "CTransform prefix");
+}
+
+void test_decode() {
+    const SceneSandboxWireRow rows[2] = {light_row(7, kWireSpot), prop_row(9, "models/props_street/crate.vmdl_c")};
+    const auto block = block_with(rows, 2, 42);
+    Config config{};
+    require(decode(block, config), "valid block decodes");
+    require(config.sequence == 42 && config.count == 2 && config.rejected == 0,
+            "header fields");
+    require(config.items[0].uid == 7 && config.items[0].is_light, "light row");
+    require(config.items[1].uid == 9 && !config.items[1].is_light, "prop row");
+    require(std::strcmp(config.items[1].model, "models/props_street/crate.vmdl") == 0,
+            "model is normalized to the source path");
+    require(std::strcmp(config.items[1].wire_model, "models/props_street/crate.vmdl_c") == 0,
+            "wire model keeps the published text");
+    require(config.items[0].wire_model[0] == 0, "a light has no wire model");
+    require(std::strcmp(config.cache_dir.data(), "C:\\Users\\Test\\cache\\scene_sandbox") == 0,
+            "cache dir copied");
+
+    // The raw pointer overload accepts a mapping copy and rejects short input.
+    Config copy{};
+    require(decode(&block, sizeof(block), copy) && copy.count == 2, "pointer decode");
+    require(!decode(&block, sizeof(block) - 1, copy), "short input rejected");
+
+    auto broken = block;
+    std::memcpy(broken.header.magic, "DLYSCN02", 8);
+    require(!decode(broken, config), "magic is checked");
+    broken = block;
+    broken.header.abi = 2;
+    require(!decode(broken, config), "ABI is checked");
+    broken = block;
+    broken.header.sequence = 3;
+    require(!decode(broken, config), "odd sequence is rejected");
+    broken = block;
+    broken.header.capacity = 32;
+    require(!decode(broken, config), "capacity is checked");
+    broken = block;
+    broken.header.reserved = 1;
+    require(!decode(broken, config), "reserved is checked");
+    broken = block;
+    broken.header.flags = 4;
+    require(!decode(broken, config), "unknown header flags");
+    broken = block;
+    broken.header.count = kMaxItems + 1;
+    require(!decode(broken, config), "count is bounded");
+    broken = block;
+    broken.header.selected = 2;
+    require(!decode(broken, config), "selection is bounded");
+    broken = block;
+    std::memset(broken.header.cache_dir, 'x', sizeof(broken.header.cache_dir));
+    require(!decode(broken, config), "cache dir must be NUL-terminated");
+
+    // Per-row validation skips only the bad row.
+    auto mixed = block;
+    mixed.header.count = 3;
+    mixed.rows[2] = light_row(11, kWireOmni);
+    mixed.rows[2].color[0] = 2;
+    Config partial{};
+    require(decode(mixed, partial), "a block with one bad row still decodes");
+    require(partial.count == 2 && partial.rejected == 1, "bad row counted, others kept");
+
+    auto duplicate = block;
+    duplicate.header.count = 2;
+    duplicate.rows[1] = duplicate.rows[0];
+    require(decode(duplicate, partial) && partial.count == 1 && partial.rejected == 1,
+            "duplicate uid is rejected");
+
+    auto no_name = block;
+    std::memset(no_name.rows[0].name, 'n', sizeof(no_name.rows[0].name));
+    require(decode(no_name, partial) && partial.count == 1 && partial.rejected == 1,
+            "unterminated name is rejected");
+
+    auto bad_model = block;
+    std::snprintf(bad_model.rows[1].model, sizeof(bad_model.rows[1].model), "custom/evil.vmdl_c");
+    require(decode(bad_model, partial) && partial.count == 1 && partial.rejected == 1,
+            "unresolvable model drops only its row");
+
+    auto bad_light = block;
+    bad_light.rows[0].light_type = kWireLightTypeCount;
+    require(decode(bad_light, partial) && partial.count == 1 && partial.rejected == 1,
+            "unknown light type drops the row");
+
+    auto bad_flags = block;
+    bad_flags.rows[0].flags = kRowVisible | kRowShadows;  // missing the derived light bit
+    require(decode(bad_flags, partial) && partial.count == 1 && partial.rejected == 1,
+            "light bit must match the library entry");
+
+    auto bad_cone = block;
+    bad_cone.rows[0].inner_cone = 60;
+    bad_cone.rows[0].outer_cone = 40;
+    require(decode(bad_cone, partial) && partial.count == 1, "outer cone must cover inner");
+
+    auto bad_range = block;
+    bad_range.rows[1].scale = 0.01f;
+    require(decode(bad_range, partial) && partial.count == 1, "scale range is enforced");
+
+    auto not_finite = block;
+    not_finite.rows[0].position[1] = std::numeric_limits<float>::quiet_NaN();
+    require(decode(not_finite, partial) && partial.count == 1, "NaN row is rejected");
+
+    // A light row that names a model is tolerated and drops the text.
+    auto light_model = block;
+    std::snprintf(light_model.rows[0].model, sizeof(light_model.rows[0].model),
+                  "models/x.vmdl_c");
+    require(decode(light_model, partial) && partial.count == 2 &&
+                partial.items[0].model[0] == 0,
+            "light model text is ignored");
+
+    // A zeroed page is "not published", never an empty live list.
+    SceneSandboxWireBlock zero{};
+    require(!decode(zero, config), "zeroed block is not published");
+}
+
+void test_model_paths() {
+    std::string out;
+    require(normalize_vmdl_source_path("models/props_street/crate_01.vmdl_c", out),
+            "compiled path accepted");
+    require(out == "models/props_street/crate_01.vmdl", ".vmdl_c becomes .vmdl");
+    require(normalize_vmdl_source_path("models/props/a/b.vmdl", out), "source path accepted");
+    require(out == "models/props/a/b.vmdl", "source path unchanged");
+    require(normalize_vmdl_source_path("Models/Props/Crate.VMDL_C", out) &&
+                out == "Models/Props/Crate.VMDL",
+            "case-insensitive suffix is normalized");
+    out = "unchanged";
+    for (const char* rejected : {"", "/models/x.vmdl_c", "models\\x.vmdl_c",
+                                 "C:/models/x.vmdl", "models/../x.vmdl", "models/./x.vmdl",
+                                 "models//x.vmdl_c", "custom/x.vmdl_c", "models/x.vmdl_c.bak",
+                                 "models/x.mdl", "models/x.vmdl_cc"}) {
+        require(!normalize_vmdl_source_path(rejected, out), rejected);
+        require(out == "unchanged", "output untouched on failure");
+    }
+    char field[kModelBytes]{};
+    std::memset(field, 'x', sizeof(field));
+    require(normalize_vmdl_source_path("models/street/bin.vmdl_c", field), "field accepted");
+    require(std::strcmp(field, "models/street/bin.vmdl") == 0, "field normalized");
+    std::string too_long = "models/" + std::string(kModelBytes, 'a') + ".vmdl";
+    require(!normalize_vmdl_source_path(too_long, out), "overlong path rejected");
+}
+
+void test_light_type_mapping() {
+    require(engine_light_type(kWireOmni) == kEngineOmni && kEngineOmni == 1, "omni 0 -> 1");
+    require(engine_light_type(kWireSpot) == kEngineSpot && kEngineSpot == 3, "spot 1 -> 3");
+    require(engine_light_type(kWireDirectional) == kEngineDirectional &&
+                kEngineDirectional == 2,
+            "directional 2 -> 2");
+    require(engine_light_type(kWireOrtho) == kEngineOrtho && kEngineOrtho == 4, "ortho 3 -> 4");
+    require(engine_light_type(kWireBarn) == kEngineOrtho, "barn 4 -> ortho 4, never env box 5");
+    require(kEngineEnvironmentBox == 5, "type 5 is the env-map box light");
+    require(engine_light_type(kWireLightTypeCount) == 0, "unknown type has no engine value");
+    require(engine_light_type(0xFFFFFFFFu) == 0, "huge type has no engine value");
+
+    const std::uint32_t expected[5] = {1, 3, 2, 4, 4};
+    for (std::uint32_t wire = 0; wire < 5; ++wire) {
+        const auto item = decoded_item(light_row(1, wire));
+        unsigned char desc[kLightDescBytes]{};
+        require(build_light_desc(item, desc), "every wire type builds a desc");
+        std::uint32_t type = 0;
+        std::memcpy(&type, desc, 4);
+        require(type == expected[wire], "desc type matches the engine order");
+    }
+}
+
+void test_transform() {
+    SceneSandboxWireRow row = prop_row(1, "models/props_street/crate.vmdl_c");
+    row.position[0] = 100;
+    row.position[1] = 200;
+    row.position[2] = 300;
+    row.angles[0] = 0;
+    row.angles[1] = 90;
+    row.angles[2] = 0;
+    row.scale = 2;
+    const auto item = decoded_item(row);
+    Transform transform{};
+    require(build_transform(item, transform), "transform builds");
+    require(transform.position[0] == 100 && transform.position[1] == 200 &&
+                transform.position[2] == 300,
+            "position copied");
+    require(transform.scale == 2, "scale copied");
+    // Source matrix3x4_t stores forward/left/up in columns 0/1/2 scaled by `scale`.
+    // At yaw +90: forward = (0, 1, 0), left = (-1, 0, 0), up = (0, 0, 1).
+    close_to(transform.matrix[0][0], 0, "forward col x");
+    close_to(transform.matrix[1][0], 2, "forward col y scaled");
+    close_to(transform.matrix[2][0], 0, "forward col z");
+    close_to(transform.matrix[0][1], -2, "left col x scaled");
+    close_to(transform.matrix[1][1], 0, "left col y");
+    close_to(transform.matrix[1][3], 200, "translation y");
+    close_to(transform.matrix[2][2], 2, "up col z scaled");
+    close_to(transform.forward[0], 0, "unit forward x");
+    close_to(transform.forward[1], 1, "unit forward y");
+    const double quat_length =
+        std::sqrt(double(transform.quat[0]) * transform.quat[0] +
+                  double(transform.quat[1]) * transform.quat[1] +
+                  double(transform.quat[2]) * transform.quat[2] +
+                  double(transform.quat[3]) * transform.quat[3]);
+    close_to(quat_length, 1, "quaternion is unit length");
+    // +90 deg yaw about +Z has quat = (0, 0, +sin(45), +cos(45)) and maps (1,0,0) -> (0,1,0).
+    close_to(transform.quat[2], std::sqrt(0.5), "yaw quaternion z");
+    close_to(transform.quat[3], std::sqrt(0.5), "yaw quaternion w");
+    require(transform.quat[3] >= 0, "quaternion is canonical");
+    auto quat_rotate = [](const float q[4], const float v[3], float out[3]) {
+        const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+        const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+        const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+        out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
+        out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
+        out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+    };
+    const float local_x[3] = {1, 0, 0};
+    float rotated_x[3]{};
+    quat_rotate(transform.quat, local_x, rotated_x);
+    close_to(rotated_x[0], transform.forward[0], "quat rotates +X to forward x");
+    close_to(rotated_x[1], transform.forward[1], "quat rotates +X to forward y");
+    close_to(rotated_x[2], transform.forward[2], "quat rotates +X to forward z");
+    // General pitch/yaw/roll: quaternion and matrix columns must agree on all three axes.
+    SceneSandboxWireRow tilted = row;
+    tilted.angles[0] = 25;
+    tilted.angles[1] = -135;
+    tilted.angles[2] = 18;
+    tilted.scale = 1;
+    Transform tilted_xform{};
+    require(build_transform(decoded_item(tilted), tilted_xform), "tilted transform builds");
+    for (int axis = 0; axis < 3; ++axis) {
+        const float unit[3] = {axis == 0 ? 1.0f : 0.0f, axis == 1 ? 1.0f : 0.0f,
+                               axis == 2 ? 1.0f : 0.0f};
+        float got[3]{};
+        quat_rotate(tilted_xform.quat, unit, got);
+        for (int comp = 0; comp < 3; ++comp)
+            close_to(got[comp], tilted_xform.matrix[comp][axis],
+                     "quaternion matches matrix column", 1e-4);
+    }
+
+    unsigned char bytes[48]{};
+    require(write_matrix3x4(transform, bytes), "matrix writes");
+    require(std::memcmp(bytes, transform.matrix, sizeof(bytes)) == 0, "matrix bytes");
+    require(!write_matrix3x4(transform, nullptr), "null output rejected");
+
+    // Identity orientation with unit scale and zero angles.
+    row.angles[0] = row.angles[1] = row.angles[2] = 0;
+    row.scale = 1;
+    const auto identity = decoded_item(row);
+    Transform basic{};
+    require(build_transform(identity, basic), "identity transform");
+    close_to(basic.quat[3], 1, "identity quaternion w");
+    close_to(basic.quat[0] + basic.quat[1] + basic.quat[2], 0, "identity quaternion xyz");
+    close_to(basic.matrix[0][0], 1, "identity forward");
+    close_to(basic.matrix[1][1], 1, "identity left");
+    close_to(basic.matrix[2][2], 1, "identity up");
+
+    // Out-of-range transforms fail closed.
+    auto invalid = identity;
+    invalid.scale = 0.01f;
+    require(!build_transform(invalid, basic), "small scale rejected");
+    invalid = identity;
+    invalid.position[0] = 2.0e6f;
+    require(!build_transform(invalid, basic), "huge position rejected");
+}
+
+void test_light_desc() {
+    auto row = light_row(3, kWireSpot);
+    const auto item = decoded_item(row);
+    unsigned char desc[kLightDescBytes]{};
+    std::memset(desc, 0xA5, sizeof(desc));
+    require(build_light_desc(item, desc), "spot desc builds");
+    std::uint32_t type = 0;
+    std::memcpy(&type, desc, 4);
+    require(type == kEngineSpot, "spot is engine type 3");
+    float color[3]{};
+    std::memcpy(color, desc + 0x04, sizeof(color));
+    // Local lights scale linear color*intensity by 10000 (100-unit inverse-square reference).
+    close_to(color[0], 20000.0, "color r scaled by intensity and attenuation");
+    close_to(color[1], 10000.0, "color g scaled by intensity and attenuation");
+    close_to(color[2], 5000.0, "color b scaled by intensity and attenuation");
+    float atten[3]{};
+    std::memcpy(atten, desc + 0x24, sizeof(atten));
+    close_to(atten[0], 0.0, "local constant attenuation");
+    close_to(atten[1], 0.0, "local linear attenuation");
+    close_to(atten[2], 1.0, "local quadratic attenuation");
+    float world_pos[3]{};
+    std::memcpy(world_pos, desc + 0x98, sizeof(world_pos));
+    close_to(world_pos[0], 10, "world position x at +0x98");
+    close_to(world_pos[1], 20, "world position y at +0x9C");
+    close_to(world_pos[2], 30, "world position z at +0xA0");
+    close_to(desc[0x74], 0xFF, "light uses the dynamic shadow channel");
+    close_to(desc[0x78], 1, "light render diffuse");
+    close_to(desc[0x79], 1, "light render specular");
+    close_to(desc[0x7A], 1, "light render transmissive");
+    require(desc[0x3D] == 1, "cast shadows");
+    std::int32_t cookie = 0;
+    std::memcpy(&cookie, desc + 0x38, 4);
+    require(cookie == -1, "no light cookie");
+    float bounds_min[3]{}, bounds_max[3]{};
+    std::memcpy(bounds_min, desc + 0xD4, sizeof(bounds_min));
+    std::memcpy(bounds_max, desc + 0xE0, sizeof(bounds_max));
+    close_to(bounds_min[0], 10.0 - row.radius, "bounds min x");
+    close_to(bounds_max[0], 10.0 + row.radius, "bounds max x");
+
+    normalize_light_desc(desc);
+    float inner_cos = 0, outer_cos = 0, clamped_cos = 0, cosine_scale = 0;
+    std::memcpy(&inner_cos, desc + 0xBC, 4);
+    std::memcpy(&outer_cos, desc + 0xC0, 4);
+    std::memcpy(&clamped_cos, desc + 0xC4, 4);
+    std::memcpy(&cosine_scale, desc + 0xC8, 4);
+    close_to(inner_cos, std::cos(20.0 * 3.14159265358979323846 / 180.0), "inner cosine (+0x30)",
+             1e-5);
+    close_to(outer_cos, std::cos(50.0 * 3.14159265358979323846 / 180.0), "outer cosine (+0x34)",
+             1e-5);
+    close_to(clamped_cos, std::cos(50.0 * 3.14159265358979323846 / 180.0), "clamped cosine",
+             1e-5);
+    close_to(cosine_scale, 1.0 / (inner_cos - outer_cos), "cosine scale 1/(cos(inner)-cos(outer))",
+             1e-5);
+    std::uint32_t flags = 0;
+    std::memcpy(&flags, desc + 0xD0, 4);
+    require((flags & 0x8) != 0, "flag bit 3 always set");
+    require((flags & 0x7) == 0x4, "quadratic attenuation bit set");
+    std::memcpy(&type, desc, 4);
+    require(type == kEngineSpot, "normalize keeps the type");
+    float direction[3]{};
+    std::memcpy(direction, desc + 0xA4, sizeof(direction));
+    close_to(direction[0], 1, "spot direction is forward at yaw 0");
+    close_to(direction[2], 0, "spot direction z");
+
+    // Outer cone above 89.9 clamps cleanly.
+    auto wide = row;
+    wide.outer_cone = 89.5f;
+    wide.inner_cone = 89.0f;
+    require(build_light_desc(decoded_item(wide), desc), "wide desc builds");
+    normalize_light_desc(desc);
+    std::memcpy(&clamped_cos, desc + 0xC4, 4);
+    close_to(clamped_cos, std::cos(89.5 * 3.14159265358979323846 / 180.0),
+             "clamped cosine follows outer cone", 1e-6);
+    float over = 95.0f;
+    std::memcpy(desc + 0x34, &over, 4);
+    normalize_light_desc(desc);
+    std::memcpy(&clamped_cos, desc + 0xC4, 4);
+    close_to(clamped_cos, std::cos(89.9 * 3.14159265358979323846 / 180.0),
+             "clamped cosine uses 89.9", 1e-6);
+
+    // Directional stores constant attenuation (bit 0) and negated forward direction.
+    const auto directional = decoded_item(light_row(4, kWireDirectional));
+    require(build_light_desc(directional, desc), "directional desc builds");
+    normalize_light_desc(desc);
+    std::memcpy(direction, desc + 0xA4, sizeof(direction));
+    close_to(direction[0], -1, "directional negates forward");
+    std::memcpy(&flags, desc + 0xD0, 4);
+    require((flags & 0x7) == 0x1, "directional uses constant attenuation");
+
+    // Ortho and barn are parallel beams: constant attenuation, the forward
+    // (beam) direction, and a non-zero aperture at +0x84/+0x88.
+    for (std::uint32_t wire : {kWireOrtho, kWireBarn}) {
+        const auto rect = decoded_item(light_row(7, wire));
+        require(build_light_desc(rect, desc), "rect light desc builds");
+        normalize_light_desc(desc);
+        std::memcpy(direction, desc + 0xA4, sizeof(direction));
+        close_to(direction[0], 1, "rect light keeps the forward direction");
+        std::memcpy(&flags, desc + 0xD0, 4);
+        require((flags & 0x7) == 0x1, "rect light uses constant attenuation");
+        float aperture[2]{};
+        std::memcpy(aperture, desc + kLightDescOrthoWidth, sizeof(aperture));
+        require(aperture[0] >= kLightApertureMin && aperture[1] >= kLightApertureMin,
+                "rect light aperture is never zero");
+    }
+
+    // Barn bounds span +/- radius around position.
+    auto barn_row = light_row(5, kWireBarn);
+    barn_row.position[0] = 0;
+    barn_row.position[1] = 0;
+    barn_row.position[2] = 0;
+    barn_row.radius = 100;
+    const auto barn = decoded_item(barn_row);
+    require(build_light_desc(barn, desc), "barn desc builds");
+    float end[3]{};
+    std::memcpy(end, desc + 0xE0, sizeof(end));
+    close_to(end[0], 100, "barn bounds max x");
+
+    // Props have no light desc.
+    require(!build_light_desc(decoded_item(prop_row(6, "models/x.vmdl_c")), desc),
+            "prop has no light desc");
+}
+
+void test_owner_policy() {
+    auto row = prop_row(1, "models/props_street/crate.vmdl_c");
+    row.flags = kRowVisible;  // include_in_players clear
+    const auto item = decoded_item(row);
+    require(owner_handle(item, 0x1234) == kNoOwner, "players matte is opt-in");
+    require(owner_handle(item, kNoOwner) == kNoOwner, "no owner by default");
+    require(kNoOwner == 0xFFFFFFFFu, "engine none constant");
+    auto player = row;
+    player.flags = kRowVisible | kRowPlayers;
+    const auto player_item = decoded_item(player);
+    require(owner_handle(player_item, 0x1234) == 0x1234, "opt-in receives the target");
+    require(owner_handle(player_item, kNoOwner) == kNoOwner, "no target stays none");
+    require(player_item.include_in_players() && !item.include_in_players(), "row flag");
+}
+
+LiveItem applied(const Item& item) {
+    LiveItem live{};
+    live.uid = item.uid;
+    live.flags = item.flags;
+    live.light_type = item.light_type;
+    for (int index = 0; index < 3; ++index) {
+        live.position[index] = item.position[index];
+        live.angles[index] = item.angles[index];
+        live.color[index] = item.color[index];
+    }
+    live.scale = item.scale;
+    live.intensity = item.intensity;
+    live.radius = item.radius;
+    live.inner_cone = item.inner_cone;
+    live.outer_cone = item.outer_cone;
+    std::memcpy(live.model, item.model, sizeof(live.model));
+    live.is_light = item.is_light;
+    live.state = LiveState::Spawned;
+    return live;
+}
+
+void test_drag_override() {
+    Config config{};
+    config.count = 2;
+    config.items[0].uid = 7;
+    config.items[0].position[0] = 10;
+    config.items[0].angles[1] = 30;
+    config.items[0].scale = 1;
+    config.items[1].uid = 9;
+    config.items[1].position[0] = -4;
+    const float position[3] = {120.5f, -33.25f, 44.0f};
+    const float angles[3] = {12.0f, 205.0f, -45.0f};
+    require(apply_drag_override(config, 7, position, angles, 2.5f), "drag override applies");
+    close_to(config.items[0].position[0], 120.5, "override x");
+    close_to(config.items[0].position[1], -33.25, "override y");
+    close_to(config.items[0].position[2], 44.0, "override z");
+    close_to(config.items[0].angles[1], 205.0, "override yaw");
+    close_to(config.items[0].scale, 2.5, "override scale");
+    close_to(config.items[1].position[0], -4.0, "other rows untouched");
+    // Bounded and finite: the runtime never forwards a garbage pose.
+    const float huge[3] = {1.0e30f, -1.0e30f, 0.0f};
+    require(apply_drag_override(config, 9, huge, angles, 1.0e9f), "override clamps");
+    require(config.items[1].position[0] == kPositionLimit &&
+                config.items[1].position[1] == -kPositionLimit &&
+                config.items[1].scale == kScaleMax,
+            "override honours the editor limits");
+    const float not_finite[3] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f};
+    require(!apply_drag_override(config, 7, not_finite, angles, 1.0f),
+            "override rejects NaN");
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    require(!apply_drag_override(config, 7, zero, angles, 0.0f),
+            "override rejects a zero scale");
+    require(!apply_drag_override(config, 404, position, angles, 1.0f),
+            "override ignores an unknown uid");
+}
+
+void test_reconciler() {
+    Config desired{};
+    SceneSandboxWireRow rows[2] = {light_row(1, kWireSpot),
+                                   prop_row(2, "models/props_street/crate.vmdl_c")};
+    desired.items[0] = decoded_item(rows[0]);
+    desired.items[1] = decoded_item(rows[1]);
+    desired.count = 2;
+
+    // Everything is new: two creates, no deletes.
+    Plan plan = reconcile(desired, nullptr, 0, 7, 7);
+    require(plan.create_count == 2 && plan.delete_count == 0 && !plan.world_reset,
+            "new list creates");
+
+    // Unchanged list: nothing to do.
+    LiveItem live[2] = {applied(desired.items[0]), applied(desired.items[1])};
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.empty(), "unchanged list is a no-op");
+
+    // Transform-only change.
+    desired.items[1].position[0] = 55;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.transform_count == 1 && plan.transforms[0] == 2 && plan.light_count == 0 &&
+                plan.flags_count == 0,
+            "position updates the transform only");
+    live[1] = applied(desired.items[1]);
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.empty(), "applied transform settles");
+
+    // Light parameter and position changes update via plan.lights, never plan.transforms.
+    desired.items[0].intensity = 9;
+    desired.items[0].inner_cone = 25;
+    desired.items[0].position[0] = 42;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.light_count == 1 && plan.lights[0] == 1 && plan.transform_count == 0,
+            "light transform and parameters update via light path only");
+    live[0] = applied(desired.items[0]);
+
+    // Light type change recreates the engine object (CSceneLightObject vs Barn).
+    desired.items[0].light_type = kWireBarn;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.delete_count == 1 && plan.deletes[0] == 1 && plan.create_count == 1 &&
+                plan.creates[0] == 1,
+            "light type change recreates the light object");
+    live[0] = applied(desired.items[0]);
+
+    // Flags only.
+    desired.items[1].flags = kRowVisible | kRowPlayers;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.flags_count == 1 && plan.flags[0] == 2, "flags update");
+    live[1] = applied(desired.items[1]);
+
+    // Model swap is a delete + create of the same uid, delete listed first.
+    const auto old_model = desired.items[1];
+    std::snprintf(desired.items[1].model, sizeof(desired.items[1].model),
+                  "models/props_street/barrel.vmdl");
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.delete_count == 1 && plan.deletes[0] == 2 && plan.create_count == 1 &&
+                plan.creates[0] == 2,
+            "model swap recreates the object");
+    live[1] = applied(desired.items[1]);
+
+    // A row disappearing deletes its handle.
+    desired.count = 1;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.delete_count == 1 && plan.deletes[0] == 2 && plan.create_count == 0,
+            "removed row deletes");
+    desired.count = 2;
+    desired.items[1] = old_model;
+
+    // A proxy-only prop is not spawned and an existing handle is deleted.
+    desired.items[1].model[0] = 0;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.delete_count == 1 && plan.deletes[0] == 2, "proxy-only prop deletes");
+    require(!spawnable(desired.items[1]), "proxy-only prop is not spawnable");
+
+    // A failed model is left alone until the item changes.
+    LiveItem failed = applied(desired.items[1]);
+    failed.state = LiveState::Failed;
+    failed.model[0] = 'x';
+    failed.model[1] = 0;
+    desired.items[1].model[0] = 'x';
+    desired.items[1].model[1] = 0;
+    live[1] = failed;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.empty(), "failed row does not spin");
+
+    // Restore the crate so the world reset covers both kinds.
+    desired.items[1] = old_model;
+    live[1] = applied(old_model);
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.empty(), "restored row settles");
+
+    // World generation bump recreates everything and asks for a reset.
+    plan = reconcile(desired, live, 2, 7, 8);
+    require(plan.world_reset, "generation bump resets the world");
+    require(plan.delete_count == 2 && plan.create_count == 2,
+            "reset deletes all and creates every spawnable row");
+    require(plan.creates[0] == 1 && plan.creates[1] == 2, "both rows recreated");
+
+    // A live handle already in the rebuilt world is adopted without a delete.
+    plan = reconcile(desired, live, 2, 8, 8);
+    require(!plan.world_reset && plan.empty(), "matching generation settles");
+
+    // A handle that did not survive the rebuild is created again.
+    plan = reconcile(desired, live, 1, 8, 8);
+    require(plan.create_count == 1 && plan.creates[0] == 2,
+            "rebuilt world creates the missing prop");
+
+    // Empty desired list deletes every handle.
+    Config empty{};
+    plan = reconcile(empty, live, 2, 8, 8);
+    require(plan.delete_count == 2 && plan.create_count == 0, "empty list deletes all");
+}
+
+void test_drag_override_reconcile() {
+    // The runtime merges an overlay drag into a private copy of the desired list
+    // and reconciles; these are the two rows a gesture can touch.
+    Config published{};
+    SceneSandboxWireRow rows[2] = {light_row(1, kWireSpot),
+                                   prop_row(2, "models/props_street/crate.vmdl_c")};
+    published.items[0] = decoded_item(rows[0]);
+    published.items[1] = decoded_item(rows[1]);
+    published.count = 2;
+    published.sequence = 11;
+    LiveItem live[2] = {applied(published.items[0]), applied(published.items[1])};
+    require(reconcile(published, live, 2, 3, 3).empty(), "published rows are already applied");
+
+    // A prop drag moves that row through the transform path only.
+    Config dragged = published;
+    const float prop_position[3] = {published.items[1].position[0] + 48.0f,
+                                    published.items[1].position[1] - 12.0f,
+                                    published.items[1].position[2] + 6.0f};
+    const float prop_angles[3] = {0.0f, 15.0f, 0.0f};
+    require(apply_drag_override(dragged, 2, prop_position, prop_angles, 1.25f),
+            "the prop drag override applies");
+    Plan plan = reconcile(dragged, live, 2, 3, 3);
+    require(plan.transform_count == 1 && plan.transforms[0] == 2 && plan.light_count == 0 &&
+                plan.delete_count == 0 && plan.create_count == 0,
+            "a prop drag updates only that prop's transform");
+    close_to(dragged.items[1].position[0], prop_position[0], "the drag pose reaches the prop");
+    close_to(dragged.items[1].scale, 1.25, "the drag scale reaches the prop");
+    live[1] = applied(dragged.items[1]);
+    require(reconcile(dragged, live, 2, 3, 3).empty(), "the stepped prop pose settles");
+
+    // Reverting to the published pose moves the same handle back.
+    plan = reconcile(published, live, 2, 3, 3);
+    require(plan.transform_count == 1 && plan.transforms[0] == 2,
+            "reverting a prop drag republishes the published pose");
+    live[1] = applied(published.items[1]);
+    require(reconcile(published, live, 2, 3, 3).empty(), "the reverted prop settles");
+
+    // A light drag updates through the light path (engine desc), never the
+    // transform path, and reverts the same way.
+    Config dragged_light = published;
+    const float light_position[3] = {published.items[0].position[0] - 30.0f,
+                                     published.items[0].position[1] + 24.0f,
+                                     published.items[0].position[2] + 12.0f};
+    const float light_angles[3] = {35.0f, 210.0f, 0.0f};
+    require(apply_drag_override(dragged_light, 1, light_position, light_angles, 1.0f),
+            "the light drag override applies");
+    plan = reconcile(dragged_light, live, 2, 3, 3);
+    require(plan.light_count == 1 && plan.lights[0] == 1 && plan.transform_count == 0 &&
+                plan.delete_count == 0 && plan.create_count == 0,
+            "a light drag updates only that light's parameters");
+    close_to(dragged_light.items[0].position[1], light_position[1],
+             "the drag pose reaches the light");
+    close_to(dragged_light.items[0].angles[1], light_angles[1], "the drag yaw reaches the light");
+    live[0] = applied(dragged_light.items[0]);
+    require(reconcile(dragged_light, live, 2, 3, 3).empty(), "the stepped light pose settles");
+
+    plan = reconcile(published, live, 2, 3, 3);
+    require(plan.light_count == 1 && plan.lights[0] == 1 && plan.transform_count == 0,
+            "reverting a light drag republishes the published pose");
+    live[0] = applied(published.items[0]);
+    require(reconcile(published, live, 2, 3, 3).empty(), "the reverted light settles");
+}
+
+void test_shadow_flags() {
+    // Props: the client model-entity mask, with bit 38 as the shadow caster.
+    static_assert(prop_type_flags(true) == 0x4100000001ULL, "shadow-casting prop mask");
+    static_assert(prop_type_flags(false) == 0x0100000001ULL, "no-shadow prop mask");
+    static_assert(kPropTypeCastShadows == (1ULL << 38), "bit 38 is the caster bit");
+    // A live toggle flips only bit 38 and keeps engine-owned bits intact.
+    const std::uint64_t engine = 0x2000000000000000ULL | 0x4100000001ULL | 0x400000ULL;
+    require(apply_prop_shadow_flag(engine, false) == (engine & ~(1ULL << 38)),
+            "toggle off clears only bit 38");
+    require(apply_prop_shadow_flag(apply_prop_shadow_flag(engine, false), true) == engine,
+            "toggle on restores the original mask");
+    require(apply_prop_shadow_flag(engine, true) == engine, "toggle on is idempotent");
+
+    // Props are created with the client model-entity object flags (bit 37).
+    static_assert(kPropObjectFlags == (1ULL << 37), "client prop object flags");
+
+    // Aperture: point lights have none; ortho is square; barn is a rectangle
+    // from radius*sin(outer) x radius*sin(inner), long side at full shadow res.
+    for (std::uint32_t wire : {kWireOmni, kWireSpot, kWireDirectional}) {
+        const auto none = light_aperture(wire, 640, 22, 42);
+        require(none.width == 0 && none.height == 0 && none.shadow_width == 1024 &&
+                    none.shadow_height == 1024,
+                "non-rect lights keep a zero aperture and the default shadow size");
+    }
+    const auto ortho = light_aperture(kWireOrtho, 640, 22, 42);
+    close_to(ortho.width, 640 * std::sin(42 * 3.14159265358979323846 / 180.0), "ortho width", 1e-3);
+    require(ortho.width == ortho.height && ortho.shadow_width == 1024 && ortho.shadow_height == 1024,
+            "ortho is square");
+    const auto barn = light_aperture(kWireBarn, 640, 22, 42);
+    close_to(barn.width, 640 * std::sin(42 * 3.14159265358979323846 / 180.0), "barn width", 1e-3);
+    close_to(barn.height, 640 * std::sin(22 * 3.14159265358979323846 / 180.0), "barn height", 1e-3);
+    require(barn.shadow_width == 1024 && barn.shadow_height > kLightShadowResolutionMin &&
+                barn.shadow_height < 1024,
+            "barn shadow keeps the aperture aspect");
+    const auto tiny = light_aperture(kWireBarn, 16, 0, 1);
+    require(tiny.width == kLightApertureMin && tiny.height == kLightApertureMin &&
+                tiny.shadow_width == 1024 && tiny.shadow_height == 1024,
+            "aperture is clamped to the minimum");
+    const auto huge = light_aperture(kWireOrtho, 16384, 0, 89.5f);
+    require(huge.width == kLightApertureMax, "aperture is clamped to the maximum");
+    {
+        auto row = light_row(60, kWireBarn);
+        row.radius = 640;
+        row.inner_cone = 22;
+        row.outer_cone = 42;
+        unsigned char desc[kLightDescBytes]{};
+        require(build_light_desc(decoded_item(row), desc), "barn desc builds");
+        float size[2]{};
+        std::memcpy(size, desc + kLightDescOrthoWidth, sizeof(size));
+        close_to(size[0], barn.width, "barn desc width", 1e-3);
+        close_to(size[1], barn.height, "barn desc height", 1e-3);
+        std::int32_t res[2]{};
+        std::memcpy(res, desc + kLightDescShadowWidth, sizeof(res));
+        require(res[0] == barn.shadow_width && res[1] == barn.shadow_height,
+                "barn desc shadow size keeps the aspect");
+    }
+
+    // Lights: every type requests a dynamic shadow map at the engine default size.
+    for (std::uint32_t wire : {kWireOmni, kWireSpot, kWireDirectional, kWireOrtho, kWireBarn}) {
+        auto row = light_row(40 + wire, wire);
+        unsigned char desc[kLightDescBytes]{};
+        require(build_light_desc(decoded_item(row), desc), "shadow desc builds");
+        require(desc[0x3D] == 1, "cast shadows byte set");
+        require(desc[kLightDescShadowChannel] == kLightShadowChannelDynamic,
+                "dynamic shadow channel (0xFF), never a baked channel");
+        std::int32_t width = 0, height = 0;
+        std::memcpy(&width, desc + kLightDescShadowWidth, 4);
+        std::memcpy(&height, desc + kLightDescShadowHeight, 4);
+        const auto expected = light_aperture(wire, row.radius, row.inner_cone, row.outer_cone);
+        require(width == expected.shadow_width && height == expected.shadow_height,
+                "shadow map size matches the engine default or the aperture aspect");
+        require(std::max(width, height) == 1024, "long shadow side is the engine default");
+
+        row.flags &= ~kRowShadows;
+        require(build_light_desc(decoded_item(row), desc), "no-shadow desc builds");
+        require(desc[0x3D] == 0, "shadows off clears +0x3D");
+        require(desc[kLightDescShadowChannel] == 0xFF, "channel stays dynamic");
+
+        // A hidden light keeps the dynamic channel and releases its shadow map.
+        row.flags = (row.flags | kRowShadows) & ~kRowVisible;
+        require(build_light_desc(decoded_item(row), desc), "hidden desc builds");
+        require(desc[0x3D] == 0, "hidden light casts no shadow");
+        require(desc[kLightDescShadowChannel] == 0xFF, "hidden light is not a baked channel");
+        require(desc[0x78] == 0 && desc[0x79] == 0 && desc[0x7A] == 0,
+                "hidden light contributes nothing");
+        // Ortho/barn ignore the +0x78 enables, so a hidden light must also emit no color.
+        float hidden_color[6]{};
+        std::memcpy(hidden_color, desc + 0x04, sizeof(hidden_color));
+        for (float channel : hidden_color)
+            require(channel == 0.0f, "hidden light emits no color");
+    }
+
+    // Toggling shadows on a spawned light is a live update, not a re-create.
+    Config desired{};
+    SceneSandboxWireRow rows[2] = {light_row(1, kWireSpot),
+                                   prop_row(2, "models/props_street/crate.vmdl_c")};
+    desired.items[0] = decoded_item(rows[0]);
+    desired.items[1] = decoded_item(rows[1]);
+    desired.count = 2;
+    LiveItem live[2] = {applied(desired.items[0]), applied(desired.items[1])};
+    desired.items[0].flags &= ~kRowShadows;
+    Plan plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.create_count == 0 && plan.delete_count == 0, "light shadow toggle keeps object");
+    require(plan.light_count == 1 && plan.lights[0] == 1, "light shadow toggle rewrites desc");
+    live[0] = applied(desired.items[0]);
+    // A prop shadow toggle is a flag sync on the same object.
+    desired.items[1].flags &= ~kRowShadows;
+    plan = reconcile(desired, live, 2, 7, 7);
+    require(plan.create_count == 0 && plan.delete_count == 0 && plan.transform_count == 0,
+            "prop shadow toggle keeps object");
+    require(plan.flags_count == 1 && plan.flags[0] == 2, "prop shadow toggle syncs flags");
+}
+
+int main() {
+    try {
+        test_wire_layout();
+        test_decode();
+        test_model_paths();
+        test_light_type_mapping();
+        test_transform();
+        test_light_desc();
+        test_shadow_flags();
+        test_owner_policy();
+        test_drag_override();
+        test_drag_override_reconcile();
+        test_reconciler();
+        std::cout << "scene sandbox tests passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cout << "scene sandbox tests failed: " << error.what() << '\n';
+        return 1;
+    }
+}

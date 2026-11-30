@@ -2,6 +2,7 @@
 #include "dolly_source_axes.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace dolly {
 namespace {
@@ -154,6 +155,46 @@ bool object_move_in_view_plane(const VisualizationView& view,
     return finite(delta);
 }
 
+bool object_move_along_axis(const VisualizationView& view, const std::array<double, 3>& origin,
+                            const std::array<double, 3>& axis, double screen_dx,
+                            double screen_dy, std::array<double, 3>& delta) noexcept {
+    if (!valid_view(view) || !finite(origin) || !finite(axis) || !std::isfinite(screen_dx) ||
+        !std::isfinite(screen_dy))
+        return false;
+    const double length = std::sqrt(dot(axis, axis));
+    if (!std::isfinite(length) || length < 1e-9)
+        return false;
+    const Vec3 unit{axis[0] / length, axis[1] / length, axis[2] / length};
+    if (!finite(unit))
+        return false;
+    // A 50-unit probe keeps the projected span well above float noise without
+    // pushing the tip far from the object.
+    const double probe = 50.0;
+    const Vec3 tip{origin[0] + unit[0] * probe, origin[1] + unit[1] * probe,
+                   origin[2] + unit[2] * probe};
+    VisualizationPoint base{}, end{};
+    if (!project_visualization_point(view, origin, base) ||
+        !project_visualization_point(view, tip, end))
+        return false;
+    const double span_x = double(end.x) - double(base.x);
+    const double span_y = double(end.y) - double(base.y);
+    const double span = std::sqrt(span_x * span_x + span_y * span_y);
+    // The axis aimed at the camera collapses to a point; dragging an invisible
+    // handle must never move the object by an unbounded amount.
+    if (!std::isfinite(span) || span < 0.5)
+        return false;
+    const double sx = span_x / probe, sy = span_y / probe; // screen pixels per world unit
+    const double denominator = sx * sx + sy * sy;
+    if (!std::isfinite(denominator) || denominator <= 0)
+        return false;
+    double t = (screen_dx * sx + screen_dy * sy) / denominator;
+    if (!std::isfinite(t))
+        return false;
+    t = std::clamp(t, -100000.0, 100000.0);
+    delta = {unit[0] * t, unit[1] * t, unit[2] * t};
+    return finite(delta);
+}
+
 double object_rotate_from_drag(double base_yaw, double screen_dx) noexcept {
     if (!std::isfinite(base_yaw) || !std::isfinite(screen_dx))
         return base_yaw;
@@ -171,6 +212,57 @@ double object_scale_from_drag(double base_scale, double screen_dy, double min_sc
     if (!std::isfinite(result))
         return base_scale;
     return std::clamp(result, min_scale, max_scale);
+}
+
+double object_wheel_step(double distance, bool fine, bool snap) noexcept {
+    if (!std::isfinite(distance))
+        return 0.0;
+    double step = std::clamp(std::abs(distance) * kWheelStepRate, kWheelStepMin, kWheelStepMax);
+    if (fine)
+        step *= kGizmoFineScale;
+    if (snap)
+        step = std::max(kWheelSnapStep, std::round(step / kWheelSnapStep) * kWheelSnapStep);
+    return step;
+}
+
+bool object_push_pull(const std::array<double, 3>& camera, std::array<double, 3>& point,
+                      double wheel, bool fine, bool snap, double position_limit) noexcept {
+    if (!finite(camera) || !finite(point) || !std::isfinite(wheel) || wheel == 0.0 ||
+        !std::isfinite(position_limit) || position_limit <= 0.0)
+        return false;
+    const Vec3 offset{point[0] - camera[0], point[1] - camera[1], point[2] - camera[2]};
+    const double distance = std::sqrt(dot(offset, offset));
+    if (!std::isfinite(distance) || distance <= 1e-6)
+        return false;
+    const Vec3 dir{offset[0] / distance, offset[1] / distance, offset[2] / distance};
+    double target = distance + wheel * object_wheel_step(distance, fine, snap);
+    // Stay on the ray inside the editor box: the farthest t keeping every
+    // component within +/- limit.
+    double far_limit = std::numeric_limits<double>::infinity();
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        if (std::abs(dir[axis]) < 1e-12)
+            continue;
+        const double bound = dir[axis] > 0 ? position_limit : -position_limit;
+        far_limit = std::min(far_limit, (bound - camera[axis]) / dir[axis]);
+    }
+    target = std::min(target, far_limit);
+    target = std::max(target, kWheelNearLimit);
+    if (!std::isfinite(target))
+        return false;
+    for (std::size_t axis = 0; axis < 3; ++axis)
+        point[axis] = std::clamp(camera[axis] + dir[axis] * target, -position_limit,
+                                 position_limit);
+    return finite(point);
+}
+
+double object_place_distance_step(double distance, double wheel, bool fine) noexcept {
+    if (!std::isfinite(distance))
+        distance = kPlaceDistanceDefault;
+    distance = std::clamp(distance, kPlaceDistanceMin, kPlaceDistanceMax);
+    if (!std::isfinite(wheel) || wheel == 0.0)
+        return distance;
+    const double next = distance + wheel * object_wheel_step(distance, fine, false);
+    return std::clamp(next, kPlaceDistanceMin, kPlaceDistanceMax);
 }
 
 bool object_drop_step(DropState& state, double dt, double gravity, double floor_z,

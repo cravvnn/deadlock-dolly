@@ -3,6 +3,7 @@
 #include "dolly_overlay.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_overlay_assets.hpp"
+#include "dolly_sandbox_catalog.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_bone_picker.hpp"
 #include "dolly_visualization.hpp"
@@ -47,6 +48,9 @@ std::atomic<bool> installed{false}, enabled{false}, resizing{false};
 // nears its 16-bit capacity. Stops Dolly's optional draw submissions.
 std::atomic<bool> renderer_pressure{false};
 std::atomic<bool> rail_drawers_open{false}, rail_escape_requested{false};
+// A Scene sandbox tile/gizmo gesture owns the pointer; Escape cancels the
+// gesture instead of closing drawers or leaving the panel for flight.
+std::atomic<bool> sandbox_interaction_active{false}, sandbox_cancel_requested{false};
 bool rail_background_attempted = false; // render-lock-owned, reset with the device
 std::atomic<std::uint64_t> diagnostic_present{0}, diagnostic_panel{0}, diagnostic_init_attempts{0},
     diagnostic_init_successes{0}, diagnostic_releases{0}, diagnostic_resizes{0};
@@ -277,8 +281,16 @@ void reset_depth_lifecycle() noexcept {
 void release_device() noexcept {
     rail_drawers_open.store(false);
     rail_escape_requested.store(false);
+    // A device loss skips the scene overlay until the next successful frame;
+    // drop every gesture it owned so nothing fades or drags invisibly.
+    panel_ui.cancel_sandbox_interaction();
+    sandbox_interaction_active.store(false, std::memory_order_release);
+    sandbox_cancel_requested.store(false, std::memory_order_release);
     rail_background_attempted = false;
     release(rail_background_view);
+    // Release every thumbnail SRV before the device goes away; a reset must not
+    // leave a reference behind.
+    sandbox_catalog::textures::release_device_resources();
     reset_depth_lifecycle();
     video::reset_resources();
     reshade_release_device();
@@ -442,6 +454,7 @@ bool initialize_device(IDXGISwapChain* chain) {
         return false;
     }
     device->GetImmediateContext(&immediate);
+    sandbox_catalog::textures::attach(device);
     ID3D11Device1* device1 = nullptr;
     if (!immediate ||
         FAILED(
@@ -588,6 +601,21 @@ void suspend_media(IDXGISwapChain* chain) {
 }
 void render_overlay(IDXGISwapChain* chain) {
     const auto state = editor_snapshot();
+    // The scene overlay is the only owner of a sandbox gesture. Whenever it
+    // will not be drawn this frame, release the gesture here so a drag
+    // override and the chrome fade can never be stranded behind a skipped
+    // viewport (playback, pickers, ReShade, disabled panel, renderer pressure).
+    const bool sandbox_drawn =
+        state.enabled && state.focused && state.owner == EditorOwner::Panel &&
+        !state.playing && !state.bone_picker && !state.object_picker &&
+        !reshade_overlay_open() && !reshade_overlay_pending() &&
+        panel_ui.rail_enabled() && !renderer_pressure.load(std::memory_order_acquire) &&
+        editor_panel_visible();
+    if (!sandbox_drawn) {
+        panel_ui.cancel_sandbox_interaction();
+        // Escape must keep its ordinary meaning while no gesture can exist.
+        sandbox_interaction_active.store(false, std::memory_order_release);
+    }
     if (!state.enabled || !state.focused || state.owner != EditorOwner::Panel ||
         state.bone_picker || state.object_picker || renderer_pressure.load())
         rail_drawers_open.store(false, std::memory_order_release);
@@ -843,11 +871,21 @@ void render_overlay(IDXGISwapChain* chain) {
                 rail_background_attempted = true;
                 rail_background_view = load_rail_background(device);
             }
+            // Created before the rail so the drawer, tabs and transport stay on
+            // top of the viewport gizmos; the scene window still receives every
+            // click outside those rail windows.
+            if (!state.playing)
+                panel_ui.draw_sandbox_scene(state);
             panel_ui.draw_rail(state, reinterpret_cast<ImTextureID>(rail_background_view));
             rail_drawers_open.store(panel_ui.rail_drawers_open(), std::memory_order_release);
         } else
             panel_ui.draw_panel(state);
     }
+    // The Escape handoff reads the gesture state one frame later, so publish it
+    // before Render: only a live, visible scene gesture claims Escape.
+    sandbox_interaction_active.store(
+        panel && sandbox_drawn && panel_ui.sandbox_interaction_active(),
+        std::memory_order_release);
     if (!panel && panel_ui.rail_enabled()) panel_ui.cancel_position_graph();
     if (draw_campaths && !panel_ui.rail_enabled()) {
         panel_ui.draw_lite_campaths(state);
@@ -1140,6 +1178,18 @@ bool overlay_close_drawers_on_escape() noexcept {
     if (!rail_drawers_open.exchange(false, std::memory_order_acq_rel)) return false;
     rail_escape_requested.store(true, std::memory_order_release);
     return true;
+}
+bool overlay_sandbox_interaction_active() noexcept {
+    return sandbox_interaction_active.load(std::memory_order_acquire);
+}
+bool overlay_request_sandbox_cancel() noexcept {
+    if (!sandbox_interaction_active.load(std::memory_order_acquire))
+        return false;
+    sandbox_cancel_requested.store(true, std::memory_order_release);
+    return true;
+}
+bool overlay_take_sandbox_cancel() noexcept {
+    return sandbox_cancel_requested.exchange(false, std::memory_order_acq_rel);
 }
 void shutdown_overlay() noexcept {
     enabled = false;

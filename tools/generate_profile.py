@@ -110,22 +110,25 @@ class Image:
             start = index + 1
 
     def functions(self) -> list[tuple[int, int]]:
-        import pefile
-
-        self.pe.parse_data_directories(
-            directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXCEPTION"]])
-        return sorted(
-            (e.struct.BeginAddress, e.struct.EndAddress)
-            for e in getattr(self.pe, "DIRECTORY_ENTRY_EXCEPTION", [])
-            if e.struct.BeginAddress and e.struct.EndAddress
-        )
+        """Sorted .pdata RUNTIME_FUNCTION bounds, parsed once per image."""
+        cached = getattr(self, "_functions", None)
+        if cached is None:
+            directory = self.pe.OPTIONAL_HEADER.DATA_DIRECTORY[3]  # exception directory
+            raw = self.read(directory.VirtualAddress, directory.Size) if directory.Size else b""
+            cached = sorted(
+                (begin, end)
+                for begin, end, _unwind in struct.iter_unpack("<III", raw[:len(raw) - len(raw) % 12])
+                if begin and end
+            )
+            self._functions = cached
+            self._function_begins = [begin for begin, _ in cached]
+        return cached
 
     def function_at(self, rva: int) -> tuple[int, int] | None:
         import bisect
 
         functions = self.functions()
-        begins = [b for b, _ in functions]
-        index = bisect.bisect_right(begins, rva) - 1
+        index = bisect.bisect_right(self._function_begins, rva) - 1
         if index >= 0:
             begin, end = functions[index]
             if begin <= rva < end:

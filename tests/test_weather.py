@@ -338,9 +338,10 @@ class SceneDrawerActions(unittest.TestCase):
                          weather.WIRE_FLAG_HERO_TRACKS)
         # Weather quality: appended as 148, flag 8 in the weather block.
         self.assertEqual(names.index("set_weather_quality"), 148)
-        self.assertEqual(names[-1], "set_weather_quality")
+        self.assertEqual(names[148], "set_weather_quality")
         self.assertIn("SetWeatherQuality) == 148", header)
-        self.assertIn("kEditorActionLast) == 148", header)
+        # Scene sandbox v2 appended 149..168 after the weather quality action.
+        self.assertIn("kEditorActionLast) == 168", header)
 
     def test_dispatch_set_weather_quality_updates_shot_and_rejects_bad_values(self):
         from types import SimpleNamespace

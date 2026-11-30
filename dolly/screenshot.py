@@ -20,6 +20,7 @@ to render stills larger than the monitor.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from copy import deepcopy
 from datetime import datetime
 import json
 import os
@@ -105,7 +106,7 @@ def still_project(base: Project, key: Keyframe, tick: int) -> Project:
         confetti_spawn_height=base.confetti_spawn_height,
         confetti_despawn_on_ground=base.confetti_despawn_on_ground,
         particles_preset=base.particles_preset, particles_intensity=base.particles_intensity,
-        weather=base.weather)
+        weather=base.weather, objects=deepcopy(getattr(base, "objects", None) or []))
     project.validate()
     return project
 

@@ -7,11 +7,17 @@ constexpr std::uint32_t kBridgeAbi = 4;
 constexpr std::size_t kControlBytes = 2 * 1024 * 1024;
 // The editor blocks occupy the first +4096 tail; the attach roster
 // (native -> editor) follows at +4096 inside a second 4 KiB page. The Object
-// Picker block occupies one appended 4 KiB page after the legacy tail. Keep
-// this in step with dolly/native_bridge.py MAPPING_BYTES and
-// dolly/object_wire.OBJECT_MAPPING_BYTES. Replay kill events occupy the final
-// optional 32 KiB block; all prior offsets and the camera payload are unchanged.
-constexpr std::size_t kMappingBytes = kControlBytes + 24576 + 4096 + 32768;
+// Picker block occupies one appended 4 KiB page after the legacy tail. Replay
+// kill events occupy the next optional 32 KiB block, and the Scene sandbox
+// (DLYSCN01) its own 32 KiB page after that. Keep this in step with
+// dolly/native_bridge.py MAPPING_BYTES and
+// dolly/object_wire.SCENE_SANDBOX_MAPPING_BYTES; the offset and page size are
+// the byte-for-byte contract in docs/internal/SCENE_SANDBOX_WIRE.md.
+constexpr std::size_t kEditorSceneSandboxOffset = 2 * 1024 * 1024 + 61440;
+constexpr std::size_t kEditorSceneSandboxPageBytes = 32768;
+constexpr std::size_t kMappingBytes = kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes;
+static_assert(kEditorSceneSandboxOffset == 2158592, "Scene sandbox wire offset");
+static_assert(kMappingBytes == 2191360, "Scene sandbox wire mapping size");
 constexpr std::size_t kPayloadOffset = 1024;
 constexpr std::size_t kMaxPayloadBytes = kControlBytes - kPayloadOffset;
 constexpr char kControlMagic[8] = {'D', 'L', 'Y', 'C', 'A', 'M', '0', '1'};

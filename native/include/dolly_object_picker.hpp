@@ -64,6 +64,22 @@ bool object_move_in_view_plane(const VisualizationView& view,
                                const std::array<double, 3>& origin, double screen_dx,
                                double screen_dy, std::array<double, 3>& delta) noexcept;
 
+// Constrain a drag to one world axis. Projects ``origin`` and ``origin + axis``
+// into screen space, then returns the signed world-unit displacement along
+// ``axis`` whose projected motion best matches the drag (the exact least-squares
+// projection of the mouse delta onto the screen-projected axis). The axis is
+// normalized, so ``delta`` is ``axis * t`` with t in world units. A degenerate
+// grazing view (the axis projects to a sub-pixel point because it aims at the
+// camera) is rejected; an extreme but finite t is clamped so a nearly grazing
+// axis cannot fling the object across the map.
+bool object_move_along_axis(const VisualizationView& view, const std::array<double, 3>& origin,
+                            const std::array<double, 3>& axis, double screen_dx,
+                            double screen_dy, std::array<double, 3>& delta) noexcept;
+
+// Shift-drag fine precision for every sandbox gizmo gesture (axis move, free
+// move, rotate and scale): the same mouse travel moves 0.2x as far.
+inline constexpr double kGizmoFineScale = 0.2;
+
 // Rotate yaw (degrees) from a horizontal drag; positive drag turns right.
 double object_rotate_from_drag(double base_yaw, double screen_dx) noexcept;
 
@@ -71,6 +87,38 @@ double object_rotate_from_drag(double base_yaw, double screen_dx) noexcept;
 // [min_scale, max_scale].
 double object_scale_from_drag(double base_scale, double screen_dy, double min_scale,
                               double max_scale) noexcept;
+
+// --- Wheel push / pull ------------------------------------------------------
+// Physics-gun style depth control while an object is held: every wheel notch
+// moves it along the camera -> object ray. The step grows with distance so a
+// far object travels quickly and a near one stays precise.
+inline constexpr double kWheelStepRate = 0.10;   // fraction of the distance per notch
+inline constexpr double kWheelStepMin = 16.0;    // world units per notch, at least
+inline constexpr double kWheelStepMax = 200.0;   // world units per notch, at most
+inline constexpr double kWheelSnapStep = 16.0;   // grid snap quantum for the step
+inline constexpr double kWheelNearLimit = 32.0;  // never pulled closer than this
+// Tile-drag Distance placement: per-session depth, clamped to this range.
+inline constexpr double kPlaceDistanceDefault = 600.0;
+inline constexpr double kPlaceDistanceMin = 48.0;
+inline constexpr double kPlaceDistanceMax = 4000.0;
+
+// World units one wheel notch moves an object ``distance`` away: clamp(distance
+// * 0.10, 16, 200), times kGizmoFineScale with ``fine``; with ``snap`` the step
+// rounds to the 16 u grid (never below one cell). Non-finite input returns 0.
+double object_wheel_step(double distance, bool fine, bool snap) noexcept;
+
+// Push (``wheel`` > 0) or pull (``wheel`` < 0) ``point`` along the ray from
+// ``camera`` through it by ``wheel`` notches. The result stays at least
+// kWheelNearLimit from the camera and, by shortening the ray rather than
+// bending it, inside +/- ``position_limit`` on every axis. Returns false (point
+// unchanged) for non-finite input, a zero wheel, or a point on the camera.
+bool object_push_pull(const std::array<double, 3>& camera, std::array<double, 3>& point,
+                      double wheel, bool fine, bool snap, double position_limit) noexcept;
+
+// Tile-drag Distance depth after ``wheel`` notches: the same per-notch step as
+// object_push_pull, clamped to [kPlaceDistanceMin, kPlaceDistanceMax]. A
+// non-finite ``distance`` restarts from kPlaceDistanceDefault.
+double object_place_distance_step(double distance, double wheel, bool fine) noexcept;
 
 // --- Client-side drop physics ---------------------------------------------
 // Dolly's own simple vertical drop, independent of the engine: a paused replay

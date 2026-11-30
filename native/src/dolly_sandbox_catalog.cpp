@@ -1,0 +1,381 @@
+#include "dolly_sandbox_catalog.hpp"
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <system_error>
+
+namespace dolly::sandbox_catalog {
+namespace {
+
+bool is_digit(char ch) noexcept {
+    return ch >= '0' && ch <= '9';
+}
+
+bool parse_u64(std::string_view text, std::uint64_t& out) noexcept {
+    if (text.empty() || text.size() > 20)
+        return false;
+    std::uint64_t value = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc() || result.ptr != text.data() + text.size())
+        return false;
+    out = value;
+    return true;
+}
+
+bool parse_u32(std::string_view text, std::uint32_t& out) noexcept {
+    std::uint64_t value = 0;
+    if (!parse_u64(text, value) || value > 0xFFFFFFFFu)
+        return false;
+    out = std::uint32_t(value);
+    return true;
+}
+
+// Split once, no allocation: the index has exactly six fields per line.
+struct Fields {
+    std::string_view field[6];
+    std::size_t count = 0;
+    bool overflow = false;
+};
+
+Fields split_fields(std::string_view line) noexcept {
+    Fields fields;
+    std::size_t start = 0;
+    for (std::size_t index = 0; index <= line.size(); ++index) {
+        if (index == line.size() || line[index] == '\t') {
+            if (fields.count == 6) {
+                fields.overflow = true;
+                return fields;
+            }
+            fields.field[fields.count++] = line.substr(start, index - start);
+            start = index + 1;
+        }
+    }
+    return fields;
+}
+
+bool printable(std::string_view text) noexcept {
+    for (char ch : text) {
+        const auto value = static_cast<unsigned char>(ch);
+        if (value < 0x20 || value == 0x7F)
+            return false;
+    }
+    return true;
+}
+
+// Mirrors dolly/vpk_models.py is_placeable() for the parts native can check
+// without the VPK: a stock compiled model path under models/.
+bool valid_model_path(std::string_view path) noexcept {
+    if (path.empty() || path.size() > kMaxModelBytes || !printable(path))
+        return false;
+    constexpr std::string_view suffix = ".vmdl_c";
+    constexpr std::string_view prefix = "models/";
+    if (path.size() <= suffix.size() || path.substr(path.size() - suffix.size()) != suffix)
+        return false;
+    if (path.size() <= prefix.size() || path.substr(0, prefix.size()) != prefix)
+        return false;
+    if (path.find('\\') != std::string_view::npos || path.find("//") != std::string_view::npos ||
+        path.find("/./") != std::string_view::npos || path.find("/../") != std::string_view::npos)
+        return false;
+    if (path == "models/error.vmdl_c" || path == "error.vmdl_c")
+        return false;
+    return true;
+}
+
+// "thumbs/<16 lowercase hex>.png" exactly as dolly/vpk_models.py writes it.
+bool valid_thumb_path(std::string_view path) noexcept {
+    constexpr std::string_view prefix = "thumbs/";
+    constexpr std::string_view suffix = ".png";
+    if (path.size() != prefix.size() + 16 + suffix.size())
+        return false;
+    if (path.substr(0, prefix.size()) != prefix ||
+        path.substr(path.size() - suffix.size()) != suffix)
+        return false;
+    for (std::size_t index = prefix.size(); index < prefix.size() + 16; ++index) {
+        const char ch = path[index];
+        if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+            return false;
+    }
+    return true;
+}
+
+bool parse_header(std::string_view line, Catalog& out) noexcept {
+    const Fields fields = split_fields(line);
+    if (fields.overflow || fields.count != 6 || fields.field[0] != kHeaderMagic)
+        return false;
+    std::uint32_t format = 0;
+    if (!parse_u32(fields.field[1], format) || format < kFormatMin || format > kFormatMax)
+        return false;
+    if (!parse_u64(fields.field[2], out.vpk_bytes) ||
+        !parse_u64(fields.field[3], out.vpk_mtime_ns) ||
+        !parse_u32(fields.field[4], out.declared_count))
+        return false;
+    if (out.declared_count > kMaxRows)
+        return false;
+    if (fields.field[5].empty() || fields.field[5].size() > 4096 ||
+        !printable(fields.field[5]))
+        return false;
+    out.vpk_path.assign(fields.field[5]);
+    return true;
+}
+
+bool parse_row(std::string_view line, std::uint32_t index, Row& out) noexcept {
+    const Fields fields = split_fields(line);
+    if (fields.overflow || fields.count != 6)
+        return false;
+    std::uint32_t id = 0;
+    if (!parse_u32(fields.field[0], id) || id != index)
+        return false;
+    Category category = Category::Misc;
+    if (!parse_category(fields.field[1], category))
+        return false;
+    const std::string_view favorite = fields.field[2];
+    if (favorite != "0" && favorite != "1")
+        return false;
+    const std::string_view name = fields.field[3];
+    if (name.empty() || name.size() > kMaxNameBytes || !printable(name))
+        return false;
+    const std::string_view model = fields.field[4];
+    if (!valid_model_path(model))
+        return false;
+    const std::string_view thumb = fields.field[5];
+    if (!valid_thumb_path(thumb))
+        return false;
+    out.id = id;
+    out.category = category;
+    out.favorite = favorite == "1";
+    out.name.assign(name);
+    out.model.assign(model);
+    out.thumb.assign(thumb);
+    out.haystack = lower_ascii(name) + " " + lower_ascii(model);
+    return true;
+}
+
+} // namespace
+
+void Catalog::clear() noexcept {
+    cache_dir.clear();
+    vpk_path.clear();
+    vpk_bytes = vpk_mtime_ns = 0;
+    declared_count = 0;
+    rows.clear();
+    loaded = false;
+}
+
+bool parse_category(std::string_view text, Category& out) noexcept {
+    for (std::uint32_t index = 0; index < kCategoryCount; ++index)
+        if (text == kCategoryNames[index]) {
+            out = static_cast<Category>(index);
+            return true;
+        }
+    return false;
+}
+
+const char* category_name(Category category) noexcept {
+    const auto index = static_cast<std::uint32_t>(category);
+    return index < kCategoryCount ? kCategoryNames[index] : kCategoryNames[kCategoryCount - 1];
+}
+
+bool filter_matches(Filter filter, const Row& row) noexcept {
+    switch (filter) {
+    case Filter::All:
+        return true;
+    case Filter::Favorites:
+        return row.favorite;
+    case Filter::Props:
+    case Filter::Street:
+    case Filter::Architecture:
+    case Filter::Vehicles:
+    case Filter::Foliage:
+    case Filter::Misc:
+        return row.category == static_cast<Category>(static_cast<std::uint32_t>(filter) -
+                                                     static_cast<std::uint32_t>(Filter::Props));
+    default:
+        return true;
+    }
+}
+
+const char* light_label(std::uint32_t type) noexcept {
+    return type < kLightTypeCount ? kLightLabels[type] : kLightLabels[0];
+}
+
+const char* light_type(std::uint32_t type) noexcept {
+    return type < kLightTypeCount ? kLightTypes[type] : kLightTypes[0];
+}
+
+std::string light_thumb_relpath(std::uint32_t type) {
+    std::string path = kLightThumbDir;
+    path.push_back('/');
+    path.append(light_type(type));
+    path.append(".png");
+    return path;
+}
+
+std::string lower_ascii(std::string_view text) {
+    std::string lowered(text);
+    for (char& ch : lowered)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return lowered;
+}
+
+bool parse(std::string_view text, Catalog& out) {
+    if (text.size() > kMaxIndexBytes)
+        return false;
+    // The Python writer never emits a BOM, but a hand-edited index may.
+    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
+        static_cast<unsigned char>(text[1]) == 0xBB && static_cast<unsigned char>(text[2]) == 0xBF)
+        text.remove_prefix(3);
+
+    Catalog parsed;
+    std::size_t position = 0;
+    bool header = false;
+    while (position < text.size()) {
+        const std::size_t end = text.find('\n', position);
+        std::string_view line = end == std::string_view::npos
+                                    ? text.substr(position)
+                                    : text.substr(position, end - position);
+        position = end == std::string_view::npos ? text.size() : end + 1;
+        if (!line.empty() && line.back() == '\r')
+            line.remove_suffix(1);
+        // A final newline ends the loop above; a blank line anywhere else is a
+        // malformed row and rejects the whole index.
+        if (line.empty())
+            return false;
+        if (!header) {
+            if (!parse_header(line, parsed))
+                return false;
+            header = true;
+        } else {
+            if (parsed.rows.size() >= kMaxRows || parsed.rows.size() >= parsed.declared_count)
+                return false;
+            Row row;
+            if (!parse_row(line, static_cast<std::uint32_t>(parsed.rows.size()), row))
+                return false;
+            parsed.rows.push_back(std::move(row));
+        }
+    }
+    if (!header || parsed.declared_count != parsed.rows.size())
+        return false;
+    parsed.loaded = true;
+    out = std::move(parsed);
+    return true;
+}
+
+bool matches(const Row& row, std::string_view lowered) noexcept {
+    for (std::size_t position = 0; position < lowered.size();) {
+        while (position < lowered.size() &&
+               std::isspace(static_cast<unsigned char>(lowered[position])))
+            ++position;
+        const std::size_t start = position;
+        while (position < lowered.size() &&
+               !std::isspace(static_cast<unsigned char>(lowered[position])))
+            ++position;
+        if (position > start && row.haystack.find(lowered.substr(start, position - start)) ==
+                                    std::string::npos)
+            return false;
+    }
+    return true;
+}
+
+void search(const Catalog& catalog, const Query& query, std::vector<std::uint32_t>& out,
+            std::size_t limit) {
+    out.clear();
+    const std::string lowered = lower_ascii(query.text);
+    out.reserve(limit ? std::min(limit, catalog.rows.size()) : catalog.rows.size());
+    for (std::size_t index = 0; index < catalog.rows.size(); ++index) {
+        const Row& row = catalog.rows[index];
+        if (!filter_matches(query.filter, row))
+            continue;
+        if (!lowered.empty() && !matches(row, lowered))
+            continue;
+        out.push_back(static_cast<std::uint32_t>(index));
+        if (limit && out.size() >= limit)
+            break;
+    }
+}
+
+void Cache::reset() noexcept {
+    cache_dir_.clear();
+    catalog_.clear();
+    ++generation_;
+    stamp_size_ = 0;
+    stamp_mtime_ = 0;
+    have_stamp_ = false;
+    next_check_ = 0;
+    have_next_check_ = false;
+    last_now_ = -1;
+}
+
+bool Cache::update(std::string_view cache_dir, double now) noexcept {
+    if (!std::isfinite(now))
+        now = 0;
+    bool directory_changed = false;
+    if (cache_dir != cache_dir_) {
+        cache_dir_.assign(cache_dir);
+        have_stamp_ = false;
+        have_next_check_ = false;
+        directory_changed = true;
+    }
+    if (cache_dir_.empty()) {
+        if (catalog_.loaded) {
+            catalog_.clear();
+            ++generation_;
+        }
+        return false;
+    }
+    // A new ImGui context restarts GetTime; never wait a full second on it.
+    if (have_next_check_ && now >= last_now_ && now < next_check_)
+        return false;
+    last_now_ = now;
+    next_check_ = now + kCheckSeconds;
+    have_next_check_ = true;
+
+    std::error_code error;
+    std::filesystem::path path;
+    try {
+        path = std::filesystem::u8path(cache_dir_) / std::filesystem::u8path(kIndexFile);
+    } catch (...) {
+        return false;
+    }
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > kMaxIndexBytes) {
+        if (catalog_.loaded) {
+            catalog_.clear();
+            ++generation_;
+        }
+        return false;
+    }
+    const auto write_time = std::filesystem::last_write_time(path, error);
+    if (error) {
+        if (catalog_.loaded) {
+            catalog_.clear();
+            ++generation_;
+        }
+        return false;
+    }
+    const std::int64_t mtime = std::int64_t(write_time.time_since_epoch().count());
+    if (!directory_changed && have_stamp_ && stamp_size_ == size && stamp_mtime_ == mtime)
+        return false;
+
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return false;
+    std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    if (file.bad() || text.size() != size)
+        return false;
+    Catalog parsed;
+    if (!parse(text, parsed))
+        return false; // Keep the last good catalog; a half-written index is not a blank browser.
+    parsed.cache_dir = cache_dir_;
+    catalog_ = std::move(parsed);
+    stamp_size_ = size;
+    stamp_mtime_ = mtime;
+    have_stamp_ = true;
+    ++generation_;
+    return true;
+}
+
+} // namespace dolly::sandbox_catalog

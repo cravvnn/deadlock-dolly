@@ -394,6 +394,9 @@ native/include/dolly_replay_clock.hpp
 native/include/dolly_replay_events.hpp
 native/include/dolly_reshade.hpp
 native/include/dolly_runtime_generated.hpp
+native/include/dolly_sandbox_catalog.hpp
+native/include/dolly_scene_sandbox.hpp
+native/include/dolly_scene_sandbox_runtime.hpp
 native/include/dolly_sound_capture.hpp
 native/include/dolly_sound_compat.hpp
 native/include/dolly_video.hpp
@@ -526,6 +529,11 @@ native/src/dolly_remote_definitions.hpp
 native/src/dolly_render_class_win.cpp
 native/src/dolly_renderer_diagnostics_win.cpp
 native/src/dolly_reshade_win.cpp
+native/src/dolly_sandbox_catalog.cpp
+native/src/dolly_sandbox_catalog_win.cpp
+native/src/dolly_sandbox_scene_ui.cpp
+native/src/dolly_scene_sandbox.cpp
+native/src/dolly_scene_sandbox_runtime_win.cpp
 native/src/dolly_sound_capture_win.cpp
 native/src/dolly_sound_compat_generated.hpp
 native/src/dolly_ui_layout.cpp
@@ -583,6 +591,8 @@ native/tests/player_vertex_guard_tests.cpp
 native/tests/replay_clock_tests.cpp
 native/tests/replay_events_tests.cpp
 native/tests/reviewed_contract_tests.cpp
+native/tests/sandbox_catalog_tests.cpp
+native/tests/scene_sandbox_tests.cpp
 native/tests/sound_compat_tests.cpp
 native/tests/video_late_fault_smoke.cpp
 native/tests/video_math_tests.cpp
@@ -1493,6 +1503,16 @@ native/profiles/deadlock-2026-11-27-6882-complete.json
 native/profiles/deadlock-2026-11-28-6883-complete.json
 third_party/cvar_unlocker/unlocker-build-6882.patch
 third_party/cvar_unlocker/unlocker-build-6883.patch
+dolly/vpk_models.py
+dolly/vpk_thumbnails.py
+tests/test_vpk_models.py
+tests/test_vpk_thumbnails.py
+tests/test_scene_sandbox_wire.py
+docs/internal/SCENE_SANDBOX_WIRE.md
+tests/test_scene_sandbox_ui.py
+native/include/dolly_vmdl_thumb.hpp
+native/src/dolly_vmdl_thumb.cpp
+native/tests/vmdl_thumb_tests.cpp
 native/profiles/deadlock-2026-11-29-6889-complete.json
 third_party/cvar_unlocker/unlocker-build-6889.patch
 native/profiles/deadlock-2026-11-30-6890-complete.json

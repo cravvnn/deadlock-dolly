@@ -26,6 +26,7 @@ REPLAY_TRACKS_RELATIVE = Path("bin/win64/DollyReplayTracks.exe")
 REQUIRED_EXPORTS = {
     "CreateInterface", "DollyNativeProtocolVersion",
     "DollyAtomicExchange32", "DollyAtomicExchange64", "DollyAtomicCompareExchange32",
+    "dolly_render_vmdl_thumbnail",
 }
 # build_info.json flag -> the ctest that must have run for it to be true.
 RESULT_TESTS = {

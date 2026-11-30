@@ -986,6 +986,400 @@ LensInputs lens_inputs(const float camera[3]) noexcept {
     return out;
 }
 
+bool ground_height_at(float x, float y, float ref_z, float& out_z) noexcept {
+    try {
+        if (!gGpu || !gGpu->grid_cpu)
+            return false;
+        const map_grid::MapGrid& g = *gGpu->grid_cpu;
+        if (!g.valid())
+            return false;
+        const float fx = (x - g.origin_x) / g.cell_units;
+        const float fy = (y - g.origin_y) / g.cell_units;
+        if (fx < 0.0f || fy < 0.0f || fx >= float(g.width) || fy >= float(g.height))
+            return false;        const std::size_t cx = std::min<std::size_t>(std::size_t(fx), g.width - 1);
+        const std::size_t cy = std::min<std::size_t>(std::size_t(fy), g.height - 1);
+        const std::size_t index = cy * g.width + cx;
+        // Prefer the highest walkable floor at or below the camera (with a small
+        // allowance for curbs/stairs), else fall back to street_z.
+        float best = map_grid::kNoFloorZ;
+        const auto& floors = g.floor_z[index];
+        for (int k = 0; k < map_grid::kFloorLayers; ++k) {
+            const float f = floors[k];
+            if (f <= map_grid::kNoFloorZ * 0.5f)
+                continue;
+            if (f <= ref_z + 48.0f && f > best)
+                best = f;
+        }
+        if (best <= map_grid::kNoFloorZ * 0.5f)
+            best = g.street_z[index];
+        if (!std::isfinite(best) || best <= map_grid::kNoFloorZ * 0.5f)
+            return false;
+        out_z = best;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+namespace {
+// ---- live depth surface probe (UI request -> Present 1x1 readback) ----
+// A request is a plain atomic tuple, so the UI thread never blocks and an idle
+// editor costs nothing. The Present side keeps one 1x1 staging texture and one
+// staging copy of each per-view calibration buffer; both are released with the
+// device. Only a drag in Surface placement mode ever asks for a copy.
+constexpr std::size_t kProbeCalibrationSlots = env::GpuViewBuilderDX11::kMaxCandidates;
+constexpr std::uint32_t kProbeCalibrationBytes = 640;
+
+std::atomic<bool> gProbeActive{false};
+std::atomic<float> gProbeScreenX{0.0f};
+std::atomic<float> gProbeScreenY{0.0f};
+std::atomic<float> gProbeViewW{0.0f};
+std::atomic<float> gProbeViewH{0.0f};
+std::atomic<std::uint64_t> gProbeSerial{0};
+std::mutex gProbeResultMutex;
+SurfaceProbeResult gProbeResult;
+
+struct ProbeGpu {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11Texture2D> staging;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    std::array<ComPtr<ID3D11Buffer>, kProbeCalibrationSlots> calibration;
+    std::array<std::uint32_t, kProbeCalibrationSlots> calibration_bytes{};
+    std::uint32_t calibration_count = 0;
+    bool pending = false;
+    std::uint64_t serial = 0;
+    float screen[2]{};
+    float view[2]{};
+    std::uint32_t width = 0, height = 0;
+    int attempts = 0;
+
+    void reset() noexcept {
+        staging.Reset();
+        for (auto& buffer : calibration)
+            buffer.Reset();
+        calibration_bytes.fill(0);
+        calibration_count = 0;
+        device.Reset();
+        format = DXGI_FORMAT_UNKNOWN;
+        pending = false;
+        serial = 0;
+        attempts = 0;
+        width = height = 0;
+    }
+};
+ProbeGpu gProbe;
+
+void publish_probe(bool valid, const float world[3], std::uint64_t serial) noexcept {
+    std::lock_guard<std::mutex> lock(gProbeResultMutex);
+    gProbeResult = SurfaceProbeResult{};
+    gProbeResult.valid = valid;
+    gProbeResult.frame = serial;
+    if (valid)
+        std::memcpy(gProbeResult.world_pos, world, sizeof(gProbeResult.world_pos));
+}
+
+bool probe_depth_format(DXGI_FORMAT format, DXGI_FORMAT& staging) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_R24G8_TYPELESS:
+    case DXGI_FORMAT_D24_UNORM_S8_UINT:
+        staging = DXGI_FORMAT_R24G8_TYPELESS;
+        return true;
+    case DXGI_FORMAT_R32_TYPELESS:
+    case DXGI_FORMAT_D32_FLOAT:
+        staging = DXGI_FORMAT_R32_TYPELESS;
+        return true;
+    // D32_FLOAT_S8X24: the first four bytes of each texel are the float depth.
+    case DXGI_FORMAT_R32G8X24_TYPELESS:
+    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
+        staging = DXGI_FORMAT_R32G8X24_TYPELESS;
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool probe_depth_value(const void* data, DXGI_FORMAT format, double& device_z) noexcept {
+    if (!data)
+        return false;
+    if (format == DXGI_FORMAT_R24G8_TYPELESS) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, data, sizeof(bits));
+        device_z = double(bits & 0xFFFFFFu) / 16777215.0;
+    } else {
+        float value = 0;
+        std::memcpy(&value, data, sizeof(value));
+        if (!std::isfinite(value))
+            return false;
+        device_z = value;
+    }
+    return std::isfinite(device_z) && device_z > 1.0e-6 && device_z <= 1.0001;
+}
+
+bool probe_world_position(const depth::Projection& projection, double device_z, float ndc_x,
+                          float ndc_y, float world[3]) noexcept {
+    if (!projection.valid() || !projection.view_valid)
+        return false;
+    float linear = 0;
+    if (!projection.linearize(device_z, linear) || !(linear > 0))
+        return false;
+    const double tan_x = 1.0 / projection.projection_matrix[0];
+    const double tan_y = 1.0 / projection.projection_matrix[5];
+    if (!std::isfinite(tan_x) || !std::isfinite(tan_y) || tan_x <= 0 || tan_y <= 0)
+        return false;
+    const auto& forward = projection.forward;
+    const auto& up = projection.up;
+    std::array<double, 3> right{forward[1] * up[2] - forward[2] * up[1],
+                                forward[2] * up[0] - forward[0] * up[2],
+                                forward[0] * up[1] - forward[1] * up[0]};
+    const double right_length =
+        std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+    if (!(right_length > 1e-6))
+        return false;
+    for (double& value : right)
+        value /= right_length;
+    std::array<double, 3> ray{};
+    for (int axis = 0; axis < 3; ++axis)
+        ray[std::size_t(axis)] =
+            forward[axis] + right[std::size_t(axis)] * ndc_x * tan_x + up[axis] * ndc_y * tan_y;
+    const double along = ray[0] * forward[0] + ray[1] * forward[1] + ray[2] * forward[2];
+    if (!std::isfinite(along) || along <= 0.05)
+        return false;
+    const double scale = double(linear) / along;
+    for (int axis = 0; axis < 3; ++axis) {
+        const double value = projection.position[axis] + ray[std::size_t(axis)] * scale;
+        if (!std::isfinite(value) || std::abs(value) > 1.0e7)
+            return false;
+        world[axis] = float(value);
+    }
+    return true;
+}
+
+// Map the pending 1x1 copy and publish its world point. Returns false while the
+// GPU has not finished (or the sample is unusable this frame).
+bool finish_probe(ID3D11DeviceContext* context) noexcept {
+    if (!gProbe.pending || !context)
+        return false;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    const HRESULT result =
+        context->Map(gProbe.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT,
+                     &mapped);
+    if (result == DXGI_ERROR_WAS_STILL_DRAWING) {
+        // After a long stall, leave the staging copy untouched for one frame
+        // before reusing it; never write into a resource the GPU may still read.
+        if (++gProbe.attempts > 8) {
+            gProbe.pending = false;
+            gProbe.attempts = 9;
+        }
+        return false;
+    }
+    if (FAILED(result)) {
+        gProbe.pending = false;
+        publish_probe(false, nullptr, gProbe.serial);
+        return false;
+    }
+    double device_z = 0;
+    const bool depth_ok = probe_depth_value(mapped.pData, gProbe.format, device_z);
+    context->Unmap(gProbe.staging.Get(), 0);
+
+    depth::Projection chosen{};
+    bool have_projection = false;
+    bool ambiguous = false;
+    if (depth_ok && gProbe.calibration_count) {
+        for (std::uint32_t index = 0; index < gProbe.calibration_count; ++index) {
+            D3D11_MAPPED_SUBRESOURCE buffer{};
+            const HRESULT buffer_result =
+                context->Map(gProbe.calibration[index].Get(), 0, D3D11_MAP_READ,
+                             D3D11_MAP_FLAG_DO_NOT_WAIT, &buffer);
+            if (buffer_result == DXGI_ERROR_WAS_STILL_DRAWING) {
+                gProbe.attempts = 9; // drop this sample rather than rescan next frame
+                break;
+            }
+            if (FAILED(buffer_result))
+                continue;
+            depth::Projection candidate{};
+            const bool valid = depth::read_per_view_projection(
+                buffer.pData, gProbe.calibration_bytes[index], gProbe.width, gProbe.height,
+                candidate);
+            context->Unmap(gProbe.calibration[index].Get(), 0);
+            if (!valid)
+                continue;
+            if (!have_projection) {
+                chosen = candidate;
+                have_projection = true;
+            } else {
+                // Duplicated per-view bindings are fine; conflicting ones are not.
+                ambiguous |= chosen.inverse_z != candidate.inverse_z ||
+                             chosen.position != candidate.position ||
+                             chosen.forward != candidate.forward ||
+                             chosen.up != candidate.up ||
+                             chosen.view_matrix != candidate.view_matrix;
+            }
+        }
+    }
+    gProbe.pending = false;
+    float world[3]{};
+    const float ndc_x = (gProbe.screen[0] / std::max(1.0f, gProbe.view[0])) * 2.0f - 1.0f;
+    const float ndc_y = 1.0f - (gProbe.screen[1] / std::max(1.0f, gProbe.view[1])) * 2.0f;
+    const bool valid = depth_ok && have_projection && !ambiguous &&
+                       probe_world_position(chosen, device_z, ndc_x, ndc_y, world);
+    publish_probe(valid, world, gProbe.serial);
+    return valid;
+}
+
+void issue_probe(ID3D11Device* device, ID3D11DeviceContext* context,
+                 const depth::SceneFrame* frame) noexcept {
+    if (!device || !context || !frame || !frame->texture() || !frame->width || !frame->height)
+        return;
+    D3D11_TEXTURE2D_DESC desc{};
+    frame->texture()->GetDesc(&desc);
+    if (desc.Width != frame->width || desc.Height != frame->height || desc.SampleDesc.Count != 1 ||
+        !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL))
+        return;
+    DXGI_FORMAT staging_format = DXGI_FORMAT_UNKNOWN;
+    if (!probe_depth_format(desc.Format, staging_format))
+        return;
+    if (gProbe.device.Get() != device || gProbe.format != staging_format) {
+        gProbe.reset();
+        gProbe.device = device; // ComPtr holds its own reference
+        gProbe.format = staging_format;
+    }
+    if (!gProbe.staging) {
+        D3D11_TEXTURE2D_DESC staging{};
+        staging.Width = 1;
+        staging.Height = 1;
+        staging.MipLevels = 1;
+        staging.ArraySize = 1;
+        staging.Format = staging_format;
+        staging.SampleDesc.Count = 1;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&staging, nullptr, gProbe.staging.GetAddressOf())))
+            return;
+    }
+    // Copy the calibration candidates too; the projection is only trusted after
+    // read_per_view_projection validates the buffer contents.
+    std::array<depth::ProjectionBuffer, kProbeCalibrationSlots> buffers{};
+    const std::size_t count = frame->calibration(buffers.data(), buffers.size());
+    gProbe.calibration_count = 0;
+    for (std::size_t index = 0; index < count && index < kProbeCalibrationSlots; ++index) {
+        const auto& input = buffers[index];
+        if (!input.buffer || input.offset % 16 || input.bytes % 16)
+            continue;
+        D3D11_BUFFER_DESC input_desc{};
+        input.buffer->GetDesc(&input_desc);
+        if (input.offset > input_desc.ByteWidth || input.bytes > input_desc.ByteWidth - input.offset)
+            continue;
+        const std::uint32_t bytes =
+            std::min(kProbeCalibrationBytes, input.bytes ? input.bytes : input_desc.ByteWidth -
+                                                                       input.offset);
+        if (bytes < 464)
+            continue;
+        const std::uint32_t slot = gProbe.calibration_count;
+        auto& target = gProbe.calibration[slot];
+        if (!target || gProbe.calibration_bytes[slot] != bytes) {
+            target.Reset();
+            D3D11_BUFFER_DESC staging{};
+            staging.ByteWidth = bytes;
+            staging.Usage = D3D11_USAGE_STAGING;
+            staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device->CreateBuffer(&staging, nullptr, target.GetAddressOf())))
+                continue;
+        }
+        D3D11_BOX range{input.offset, 0, 0, input.offset + bytes, 1, 1};
+        context->CopySubresourceRegion(gProbe.calibration[slot].Get(), 0, 0, 0, 0, input.buffer, 0,
+                                       &range);
+        gProbe.calibration_bytes[slot] = bytes;
+        ++gProbe.calibration_count;
+    }
+    // Screen (CSS pixels) -> scene pixel. The scene target can be smaller than
+    // the recording (internal resolution), so normalize by the requested view.
+    const float screen_x = gProbeScreenX.load(std::memory_order_relaxed);
+    const float screen_y = gProbeScreenY.load(std::memory_order_relaxed);
+    const float view_w = std::max(1.0f, gProbeViewW.load(std::memory_order_relaxed));
+    const float view_h = std::max(1.0f, gProbeViewH.load(std::memory_order_relaxed));
+    const double fx = double(screen_x) / double(view_w);
+    const double fy = double(screen_y) / double(view_h);
+    const std::uint32_t px = std::min<std::uint32_t>(
+        desc.Width - 1, std::uint32_t(std::clamp(fx, 0.0, 1.0) * double(desc.Width - 1)));
+    const std::uint32_t py = std::min<std::uint32_t>(
+        desc.Height - 1, std::uint32_t(std::clamp(fy, 0.0, 1.0) * double(desc.Height - 1)));
+    D3D11_BOX range{px, py, 0, px + 1, py + 1, 1};
+    context->CopySubresourceRegion(gProbe.staging.Get(), 0, 0, 0, 0, frame->texture(), 0, &range);
+    gProbe.serial = gProbeSerial.load(std::memory_order_relaxed);
+    gProbe.screen[0] = screen_x;
+    gProbe.screen[1] = screen_y;
+    gProbe.view[0] = view_w;
+    gProbe.view[1] = view_h;
+    gProbe.width = desc.Width;
+    gProbe.height = desc.Height;
+    gProbe.attempts = 0;
+    gProbe.pending = true;
+}
+} // namespace
+
+void request_surface_probe(float screen_x, float screen_y, float view_w, float view_h) noexcept {
+    if (!std::isfinite(screen_x) || !std::isfinite(screen_y) || !std::isfinite(view_w) ||
+        !std::isfinite(view_h) || view_w <= 0 || view_h <= 0) {
+        clear_surface_probe();
+        return;
+    }
+    gProbeScreenX.store(screen_x, std::memory_order_relaxed);
+    gProbeScreenY.store(screen_y, std::memory_order_relaxed);
+    gProbeViewW.store(view_w, std::memory_order_relaxed);
+    gProbeViewH.store(view_h, std::memory_order_relaxed);
+    gProbeSerial.fetch_add(1, std::memory_order_relaxed);
+    gProbeActive.store(true, std::memory_order_release);
+}
+
+void clear_surface_probe() noexcept {
+    gProbeActive.store(false, std::memory_order_release);
+}
+
+bool wants_surface_probe() noexcept {
+    return gProbeActive.load(std::memory_order_acquire);
+}
+
+std::uint64_t surface_probe_serial() noexcept {
+    return gProbeSerial.load(std::memory_order_relaxed);
+}
+
+SurfaceProbeResult surface_probe_result() noexcept {
+    std::lock_guard<std::mutex> lock(gProbeResultMutex);
+    return gProbeResult;
+}
+
+void surface_probe_present(ID3D11Device* device, ID3D11DeviceContext* context,
+                           const depth::SceneFrame* frame) noexcept {
+    try {
+        if (!gProbeActive.load(std::memory_order_acquire) && !gProbe.pending)
+            return;
+        if (!device || !context)
+            return;
+        // Layered takes and recordings never service a live placement probe.
+        const auto recorder = video::status().state;
+        if (recorder == video::State::starting || recorder == video::State::recording ||
+            recorder == video::State::finalizing ||
+            video::current_plate() != video::Plate::Unspecified)
+            return;
+        if (gProbe.device && gProbe.device.Get() != device) {
+            gProbe.reset();
+            publish_probe(false, nullptr, 0);
+        }
+        finish_probe(context);
+        // A calibration buffer that is still in flight means its staging copy
+        // must not be overwritten this frame; retry on the next Present.
+        if (gProbe.attempts >= 9) {
+            gProbe.attempts = 0;
+            return;
+        }
+        if (!gProbeActive.load(std::memory_order_acquire) || gProbe.pending)
+            return;
+        issue_probe(device, context, frame);
+    } catch (...) {
+        gProbe.pending = false;
+    }
+}
+
 bool panel_settings(weather::Settings& out) noexcept {
     const auto block = std::atomic_load(&gBlock);
     if (!block)
@@ -1009,6 +1403,10 @@ bool wants_heroes() noexcept {
 }
 
 bool wants_scene_depth() noexcept {
+    // A live Surface placement probe needs the scene target even when the shot
+    // has no weather; the probe itself costs one 1x1 copy while dragging.
+    if (wants_surface_probe())
+        return true;
     const auto block = std::atomic_load(&gBlock);
     if (!block)
         return false;
@@ -1090,6 +1488,9 @@ void ensure_trails(Gpu& gpu, ID3D11DeviceContext* ctx, double time, double reach
 void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chain,
             ID3D11RenderTargetView* target, const depth::SceneFrame* frame) noexcept {
     try {
+        // The depth surface probe is independent of the weather pass: it runs
+        // before the weather gate so Surface placement works with weather off.
+        surface_probe_present(device, ctx, frame);
         const auto block = std::atomic_load(&gBlock);
         const auto settings = block ? weather::decode(*block) : std::nullopt;
         if (!settings || !settings->enabled()) {
@@ -1283,6 +1684,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
 
 void release() noexcept {
     gGpu.reset();
+    gProbe.reset();
+    publish_probe(false, nullptr, 0);
 }
 
 const char* status() noexcept {

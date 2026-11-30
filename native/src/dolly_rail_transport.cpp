@@ -48,7 +48,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     dl->AddRectFilled(o, ImVec2(o.x + width, o.y + height), t::U32(t::bg_surface), 6 * s);
     if (rail_background_)
         dl->AddImageRounded(rail_background_, o, ImVec2(o.x + width, o.y + height), ImVec2(),
-                            ImVec2(1, 1), IM_COL32_WHITE, 6 * s);
+                            ImVec2(1, 1), ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), 6 * s);
     dl->AddRect(ImVec2(o.x + .5f * s, o.y + .5f * s),
                 ImVec2(o.x + width - .5f * s, o.y + height - .5f * s), t::U32(t::timeline_stroke),
                 6 * s, 0, s);
@@ -232,8 +232,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         continue;
                     const float x = timeline_x0_ + (timeline_x1_ - timeline_x0_) *
                                                        float((time - timeline_view_start_) / span);
-                    const auto color = kind == ReplayEventKind::Kill ? IM_COL32(101, 181, 255, 255)
-                                                                     : IM_COL32(255, 114, 122, 255);
+                    const auto color = kind == ReplayEventKind::Kill
+                                           ? ImGui::GetColorU32(ImVec4(101 / 255.f, 181 / 255.f,
+                                                                       255 / 255.f, 1))
+                                           : ImGui::GetColorU32(ImVec4(255 / 255.f, 114 / 255.f,
+                                                                       122 / 255.f, 1));
                     dl->AddLine(ImVec2(x, timeline_y_ - 18 * s), ImVec2(x, timeline_y_ - 7 * s),
                                 color, 3 * s);
                     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&

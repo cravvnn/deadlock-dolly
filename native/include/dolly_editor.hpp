@@ -4,8 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include "dolly_path.hpp"
 #include "dolly_video.hpp"
+#include "dolly_protocol.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -190,7 +193,32 @@ enum class EditorAction : std::uint32_t {
     // Look drawer: live session-only rendering debug view (index into DEBUG_VIEW_OPTIONS).
     SetDebugView,
     // Scene drawer: live preview weather quality (0 = Standard, 1 = High).
-    SetWeatherQuality
+    SetWeatherQuality,
+    // Scene sandbox v2 (its own mode and page). Appended after SetWeatherQuality
+    // so every existing action ID and binding stays fixed; the names and IDs
+    // match docs/internal/SCENE_SANDBOX_WIRE.md and dolly/editor_wire.py.
+    SceneSandboxActive,
+    SceneSandboxPlaceProp,
+    SceneSandboxPlaceLight,
+    SceneSandboxSelect,
+    SceneSandboxDelete,
+    SceneSandboxTransform,
+    SceneSandboxSetLightType,
+    SceneSandboxSetColor,
+    SceneSandboxSetIntensity,
+    SceneSandboxSetRadius,
+    SceneSandboxSetCone,
+    SceneSandboxSetFlags,
+    SceneSandboxSetModel,
+    SceneSandboxRequestThumbnail,
+    SceneSandboxPrewarm,
+    // Workflow and polish actions, appended strictly after Prewarm (163) so no
+    // earlier id moves. Python owns duplicate/clear/favorite/focus/aim.
+    SceneSandboxDuplicate,
+    SceneSandboxClearAll,
+    SceneSandboxToggleFavorite,
+    SceneSandboxFocusCamera,
+    SceneSandboxAimFromCamera
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -234,8 +262,22 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetDebugView) == 147,
               "Stable Look debug view action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SetWeatherQuality) == 148,
               "Stable Scene weather quality action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SetWeatherQuality;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 148, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxActive) == 149 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxPlaceProp) == 150 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxPlaceLight) == 151 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxDelete) == 153 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxTransform) == 154 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxSetModel) == 161,
+              "Stable Scene sandbox action IDs");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxPrewarm) == 163 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxDuplicate) == 164 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxClearAll) == 165 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxToggleFavorite) == 166 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxFocusCamera) == 167 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxAimFromCamera) == 168,
+              "Stable Scene sandbox workflow action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxAimFromCamera;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 168, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&
@@ -507,6 +549,30 @@ struct EditorObjectConfig {
 #pragma pack(pop)
 static_assert(sizeof(EditorObjectItem) == 40, "Object item layout must match Python");
 static_assert(sizeof(EditorObjectConfig) == 32 + 8 + 64 * 40, "Object config layout");
+// Native -> editor Scene sandbox runtime status in the unused tail of the
+// 32 KiB sandbox page (2 MiB + 61440 + 28672). Lets desktop diagnostics and
+// live verification inspect module readiness, captured world, spawned counts,
+// loader state and owner handle without growing the shared mapping.
+constexpr std::size_t kEditorSceneSandboxStatusOffset = kEditorSceneSandboxOffset + 28672;
+constexpr std::uint32_t kEditorSceneSandboxStatusAbi = 1;
+#pragma pack(push, 1)
+struct EditorSceneSandboxStatus {
+    char magic[8];  // "DLYSNS01"
+    std::uint32_t sequence, abi;
+    std::uint32_t available, world_ready;
+    std::uint32_t spawned_props, spawned_lights;
+    std::uint32_t loading_models, failed_models;
+    std::uint32_t pending_items, rejected_rows;
+    std::uint32_t world_generation, last_error;
+    std::uint32_t ticks, model_cache_entries;
+    std::uint32_t last_owner_handle, reserved;
+    std::uint64_t world_ptr;
+    char last_error_text[192];
+};
+#pragma pack(pop)
+static_assert(sizeof(EditorSceneSandboxStatus) == 272, "Scene sandbox status layout");
+static_assert(kEditorSceneSandboxStatusOffset + sizeof(EditorSceneSandboxStatus) <= kMappingBytes,
+              "Scene sandbox status fits the 32 KiB sandbox page");
 // Native -> editor object status, written after the config in the same page.
 // Reports that the runtime accepted the list and how many objects it holds.
 constexpr std::size_t kEditorObjectStatusOffset = kEditorObjectOffset + sizeof(EditorObjectConfig);
@@ -742,6 +808,15 @@ bool editor_apply_level_view(CameraPose& pose) noexcept;
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
 // Published Object Picker config; false while no valid block has arrived.
 bool editor_object_config(EditorObjectConfig& out) noexcept;
+// Scene sandbox v2: the decoded and validated DLYSCN01 snapshot (normalized
+// model source paths, per-row validation already applied). False while no valid
+// block has arrived or the editor session is gone.
+bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept;
+// Same snapshot without the 25 KiB copy; null while none is available.
+std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexcept;
+// Live sandbox runtime diagnostics for the overlay: module availability, world,
+// spawned props/lights, loading and failed models, and the last error.
+SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;
 // Latest native player roster; false while no valid block arrived.

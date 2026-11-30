@@ -50,8 +50,9 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # The legacy tail is 24576 bytes (camera list + framing grid). The Object Picker
 # block lives in one appended 4 KiB page after it; keep this in step with
 # dolly_protocol.hpp kMappingBytes. Replay events append a separate 32 KiB block
-# after dolly/object_wire.OBJECT_MAPPING_BYTES; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768
+# after dolly/object_wire.OBJECT_MAPPING_BYTES, and the Scene sandbox appends its
+# own 32 KiB page after that; no existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -271,6 +272,7 @@ class NativeBridge(MediaTransport):
         self._editor_level_view_sequence = 0
         self._editor_debug_view_sequence = 0
         self._editor_object_sequence = 0
+        self._editor_scene_sandbox_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1076,6 +1078,32 @@ class NativeBridge(MediaTransport):
                 struct.pack_into("<I", data, reserved_offset, reserved)
                 return data
             self._publish_block(wire.OBJECT_CONFIG_OFFSET, "_editor_object_sequence", build)
+
+    def configure_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
+                                prewarmed=False):
+        """Optional Scene sandbox v2 block: stable-uid rows plus the thumbnail cache.
+
+        The block lives in its own appended 32 KiB page
+        (``object_wire.SCENE_SANDBOX_OFFSET``); the mapping is sized to include
+        it. ``objects`` is the project's placed list.
+        """
+        from . import object_wire as wire
+        with self._lock:
+            self._check_open()
+            self._publish_block(
+                wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
+                lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,
+                                              cache_dir=cache_dir, prewarmed=prewarmed))
+
+    def scene_sandbox_status(self):
+        """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""
+        from . import object_wire as wire
+        with self._lock:
+            self._check_open()
+            raw = self._read_block(wire.SCENE_SANDBOX_STATUS_OFFSET,
+                                   wire.SCENE_SANDBOX_STATUS.size,
+                                   "Native scene sandbox status is updating.")
+            return wire.unpack_sandbox_status(raw)
 
     def configure_editor_attach(self, offsets, attach=None, preview=False, snap_request=0, picker=False):
         """Optional attach block: schema offsets plus the selected key's state."""

@@ -581,6 +581,33 @@ class DollyApp:
         self.weather_quality = tk.StringVar(
             value=weather_model.WEATHER_QUALITY_LABELS[weather_model.WEATHER_QUALITY_DEFAULT])
         self.weather_lens_rain = tk.BooleanVar(value=weather_model.WEATHER_OFF.lens_rain)
+        # Scene page: Objects and lights (stock VPK props plus Dolly's five lights).
+        self.scene_mode = tk.StringVar(value="weather")
+        self.scene_object_search = tk.StringVar()
+        self.scene_object_category = tk.StringVar(value="All")
+        self.scene_object_count = tk.StringVar(value="0 / 64")
+        self.scene_catalog_status = tk.StringVar(
+            value="Open Objects and lights to browse Deadlock's stock models.")
+        self.scene_object_vars = {
+            "search": tk.StringVar(),
+            "name": tk.StringVar(),
+            "pos_x": tk.StringVar(value="0"), "pos_y": tk.StringVar(value="0"),
+            "pos_z": tk.StringVar(value="0"),
+            "ang_pitch": tk.StringVar(value="0"), "ang_yaw": tk.StringVar(value="0"),
+            "ang_roll": tk.StringVar(value="0"), "scale": tk.StringVar(value="1"),
+            "light_type": tk.StringVar(value="Spot"),
+            "color_r": tk.StringVar(value="1.00"), "color_g": tk.StringVar(value="0.85"),
+            "color_b": tk.StringVar(value="0.65"),
+            "intensity": tk.DoubleVar(value=3.0), "radius": tk.DoubleVar(value=640.0),
+            "inner_cone": tk.DoubleVar(value=22.0), "outer_cone": tk.DoubleVar(value=42.0),
+            "cast_shadows": tk.BooleanVar(value=True),
+            "include_in_players": tk.BooleanVar(value=False),
+            "visible": tk.BooleanVar(value=True),
+        }
+        self._scene_selected = -1
+        self._vpk_catalog = None
+        self._vpk_catalog_error = ""
+        self._vpk_thumbs_warmed = False
         self.selected_text = tk.StringVar(value="No camera selected")
         self.path_summary = tk.StringVar(value="0 cameras · 0.00 s")
         self.coordinates_dialog = None
@@ -3723,6 +3750,378 @@ class DollyApp:
         if view is not None:
             view.set_enabled(settings.enabled)
             self._show_trails_status()
+            self._refresh_objects()
+
+    # -- Scene: objects and lights ---------------------------------------------------------------
+    def _ensure_vpk_catalog(self):
+        """The stock model catalog for `game_path`, loaded once per session."""
+        if self._vpk_catalog is not None:
+            return self._vpk_catalog
+        from . import vpk_models, vpk_thumbnails
+        path = vpk_models.resolve_vpk(self.game_path.get())
+        if path is None:
+            raise ValueError("Choose the Deadlock installation to browse its stock models")
+        catalog = vpk_models.load_catalog(path)
+        self._vpk_catalog = catalog
+        self._vpk_catalog_error = ""
+        cache = vpk_models.default_cache_dir()
+        if not self._vpk_thumbs_warmed:
+            queue = vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=catalog.vpk)
+            queue.request(catalog.favorites())
+            for light_type in vpk_thumbnails.LIGHT_TYPES:
+                queue.submit_light(light_type)
+            self._vpk_thumbs_warmed = True
+        return catalog
+
+    def _refresh_scene_mode(self):
+        view = getattr(self, "scene_view", None)
+        if view is None:
+            return
+        mode = "objects" if self.scene_mode.get() == "objects" else "weather"
+        view.set_mode(mode)
+        if mode == "objects":
+            self._refresh_scene_catalog()
+        self._refresh_objects()
+
+    def _scene_mode_changed(self, mode):
+        self._set_scene_mode(mode)
+
+    def _set_scene_mode(self, mode):
+        self.scene_mode.set("objects" if mode == "objects" else "weather")
+        self._refresh_scene_mode()
+
+    def _refresh_scene_catalog(self, *, select=None):
+        view = getattr(self, "scene_view", None)
+        if view is None:
+            return
+        from . import vpk_models
+        try:
+            catalog = self._ensure_vpk_catalog()
+        except (OSError, ValueError) as exc:
+            self._vpk_catalog_error = str(exc)
+            view.refresh_catalog([], 0, str(exc))
+            return
+        rows = vpk_models.search(catalog, self.scene_object_search.get(),
+                                 self.scene_object_category.get(), limit=200)
+        view.refresh_catalog(rows, len(catalog.rows))
+        if select is not None:
+            view.select_catalog(select)
+
+    def _scene_catalog_changed(self):
+        self._refresh_scene_catalog()
+
+    def _scene_spawn_point(self):
+        """A world point in front of the last saved camera, at its eye height."""
+        keyframes = getattr(self.project, "keyframes", None) or ()
+        if not keyframes:
+            return [0.0, 0.0, 0.0], 0.0
+        key = keyframes[-1]
+        radians = math.radians(key.yaw)
+        return ([key.x + math.cos(radians) * 240.0,
+                 key.y + math.sin(radians) * 240.0, key.z], key.yaw)
+
+    def _scene_after_change(self, message=None, *, merge_key=None):
+        previous = getattr(self, "_history_edit_group", None)
+        self._history_edit_group = merge_key
+        try:
+            self._mark_dirty()
+        finally:
+            self._history_edit_group = previous
+        self._refresh_objects()
+        self._push_scene_sandbox()
+        if message:
+            self.status_text.set(message)
+
+    def _push_scene_sandbox(self):
+        """Publish the placed list immediately (the poll also does this)."""
+        from . import vpk_models
+        active = self.scene_mode.get() == "objects"
+        try:
+            self.controller.set_native_scene_sandbox(
+                list(self.project.objects), active=active, selected=self._scene_selected,
+                cache_dir=str(vpk_models.default_cache_dir()),
+                prewarmed=self._vpk_thumbs_warmed)
+        except Exception:  # a closed or old bridge must not block the desktop edit
+            LOG.debug("Scene sandbox publication skipped", exc_info=True)
+
+    def _refresh_objects(self):
+        view = getattr(self, "scene_view", None)
+        if view is None or not hasattr(self, "scene_object_vars"):
+            return
+        objects = list(getattr(self.project, "objects", None) or [])
+        if not -1 <= self._scene_selected < len(objects):
+            self._scene_selected = -1
+        self.scene_object_count.set(f"{len(objects)} / 64")
+        view.refresh_objects(objects, self._scene_selected)
+
+    def _scene_select_object(self, index):
+        objects = list(getattr(self.project, "objects", None) or [])
+        if 0 <= index < len(objects):
+            self._scene_selected = int(index)
+        else:
+            self._scene_selected = -1
+        self._refresh_objects()
+        self._push_scene_sandbox()
+
+    def _scene_add_prop(self, model_id=None):
+        from . import object_picker as picks, vpk_models
+        def operation():
+            catalog = self._ensure_vpk_catalog()
+            if model_id is None:
+                view = getattr(self, "scene_view", None)
+                row = view.selected_catalog() if view is not None else None
+                if row is None:
+                    raise ValueError("Choose a stock model first")
+            else:
+                row = catalog.by_id(int(model_id))
+            position, yaw = self._scene_spawn_point()
+            self.project = picks.place_stock_prop(
+                self.project, row.model, position, name=row.name,
+                angles=[0.0, yaw, 0.0])
+            self._scene_selected = len(self.project.objects) - 1
+            self._scene_after_change(f"Placed {row.name}.")
+        self._guard("Adding prop", operation)
+
+    def _scene_add_light(self, label):
+        from . import object_picker as picks
+        from .vpk_thumbnails import LIGHT_LABELS
+        def operation():
+            light_type = next((key for key, text in LIGHT_LABELS.items()
+                               if text == str(label)), None)
+            if light_type is None:
+                raise ValueError("Choose a light type from the library")
+            position, _yaw = self._scene_spawn_point()
+            self.project = picks.place_light(self.project, light_type, position)
+            self._scene_selected = len(self.project.objects) - 1
+            self._scene_after_change(f"Placed a {LIGHT_LABELS[light_type]} light.")
+        self._guard("Adding light", operation)
+
+    def _scene_delete_object(self):
+        from . import object_picker as picks
+        def operation():
+            if self._scene_selected < 0:
+                raise ValueError("Choose a placed object first")
+            self.project = picks.remove(self.project, self._scene_selected)
+            self._scene_selected = picks.select(self.project, self._scene_selected)
+            self._scene_after_change("Removed the placed object.")
+        self._guard("Deleting object", operation)
+
+    def _scene_duplicate_object(self):
+        from . import object_picker as picks
+        def operation():
+            if self._scene_selected < 0:
+                raise ValueError("Choose a placed object first")
+            self.project = picks.duplicate(self.project, self._scene_selected)
+            self._scene_selected = len(self.project.objects) - 1
+            clone = self.project.objects[-1]
+            self._scene_after_change(f"Duplicated {clone.name or 'the placed object'}.")
+        self._guard("Duplicating object", operation)
+
+    def _scene_clear_objects(self):
+        from . import object_picker as picks
+        def operation():
+            count = len(getattr(self.project, "objects", None) or ())
+            if not count:
+                self.status_text.set("There are no placed objects to clear.")
+                return
+            self.project = picks.clear_objects(self.project)
+            self._scene_selected = -1
+            noun = "object" if count == 1 else "objects"
+            self._scene_after_change(f"Cleared {count} placed {noun}.")
+        self._guard("Clearing objects", operation)
+
+    def _scene_confirm_clear(self):
+        count = len(getattr(self.project, "objects", None) or ())
+        if not count:
+            return False
+        noun = "object" if count == 1 else "objects"
+        return bool(messagebox.askyesno(
+            "Clear all placed objects?",
+            f"Remove all {count} placed {noun} from this shot? Ctrl+Z restores them.",
+            parent=self.root))
+
+    def _scene_toggle_favorite(self, row=None):
+        from . import vpk_models, vpk_thumbnails
+        def operation():
+            catalog = self._ensure_vpk_catalog()
+            if row is None:
+                view = getattr(self, "scene_view", None)
+                row = view.selected_catalog() if view is not None else None
+            if row is None:
+                raise ValueError("Choose a stock model first")
+            cache = vpk_models.default_cache_dir()
+            favorite = vpk_models.toggle_favorite(row.model, cache_dir=cache)
+            self._vpk_catalog = vpk_models.apply_user_favorites(catalog, cache)
+            if favorite:
+                vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=catalog.vpk).submit(
+                    row.model, row.category)
+            self._refresh_scene_catalog(select=row.id)
+            self._native_sandbox_bridge = None
+            self._native_sandbox_cache = None
+            self._push_scene_sandbox()
+            self.status_text.set(
+                f"{row.name} is {'now a favorite' if favorite else 'no longer a favorite'}.")
+        self._guard("Changing favorite", operation)
+
+    def _scene_favorites_changed(self, row, _favorite=False):
+        """A favorite toggled from the in-game drawer: follow it on this page."""
+        if getattr(self, "scene_view", None) is None:
+            return
+        self._refresh_scene_catalog(select=getattr(row, "id", None))
+        self._push_scene_sandbox()
+
+    def _scene_camera_pose(self):
+        """x, y, z, pitch, yaw, roll of the paused camera, else the last camera."""
+        try:
+            status = self.controller.status()
+        except Exception:  # a stopped session still allows the saved-camera fallback
+            status = {}
+        if isinstance(status, dict) and status.get("paused_camera"):
+            pose = status.get("applied_pose")
+            if isinstance(pose, (list, tuple)) and len(pose) >= 6:
+                values = [float(value) for value in pose[:6]]
+                if all(math.isfinite(value) for value in values):
+                    return values
+        keys = list(getattr(self.project, "keyframes", None) or ())
+        if keys:
+            key = keys[-1]
+            return [float(key.x), float(key.y), float(key.z),
+                    float(key.pitch), float(key.yaw), float(key.roll)]
+        raise ValueError("Pause the replay on a camera view before aiming from the camera")
+
+    def _scene_aim_from_camera(self):
+        from . import object_picker as picks
+        def operation():
+            if self._scene_selected < 0:
+                raise ValueError("Choose a placed object first")
+            index = self._scene_selected
+            label = self.project.objects[index].name or "the placed object"
+            pose = self._scene_camera_pose()
+            self.project = picks.aim_from_camera(self.project, index, pose[:3], pose[3:6])
+            self._scene_after_change(f"Aimed {label} from the camera.")
+        self._guard("Aiming object from camera", operation)
+
+    def _scene_focus_camera(self):
+        from . import object_picker as picks
+        from .video_export import ACTIVE_STATES
+        def operation():
+            if self._scene_selected < 0:
+                raise ValueError("Choose a placed object first")
+            if (self.playing or getattr(self, "preview_attach", False)
+                    or getattr(self.controller, "_follow_active", False) is True):
+                raise ValueError("Pause the replay and detach the camera before focusing the camera.")
+            status = self.controller.status()
+            video = getattr(self, "video_export", None)
+            recording = video.status().get("state") if video is not None else None
+            if status.get("playing") or recording in ACTIVE_STATES:
+                raise ValueError("Pause the replay and finish recording before focusing the camera.")
+            item = self.project.objects[self._scene_selected]
+            pose = picks.focus_pose(item)
+            project = self.project
+            try:
+                shot_time = float(self.shot_time.get())
+            except (tk.TclError, ValueError):
+                shot_time = 0.0
+            label = item.name or "the placed object"
+
+            def complete(_frame):
+                self.status_text.set(f"Camera focused on {label}.")
+                self._publish_editor()
+
+            if not self._submit("Focusing camera",
+                                lambda: self.controller.focus_paused_camera(
+                                    project, shot_time, pose), complete):
+                return
+        self._guard("Focusing camera", operation)
+
+    def _scene_number(self, name, label, low=-1e9, high=1e9):
+        try:
+            value = float(self.scene_object_vars[name].get())
+        except (tk.TclError, ValueError) as exc:
+            raise ValueError(f"{label} must be a number") from exc
+        if not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"{label} is outside the supported range")
+        return value
+
+    def _scene_object_changed(self, field):
+        from . import object_picker as picks
+        def operation():
+            if self._scene_selected < 0:
+                raise ValueError("Choose a placed object first")
+            index = self._scene_selected
+            item = self.project.objects[index]
+            candidate = self.project
+            if field == "transform":
+                candidate = picks.set_transform(
+                    candidate, index,
+                    position=[self._scene_number("pos_x", "Position X"),
+                              self._scene_number("pos_y", "Position Y"),
+                              self._scene_number("pos_z", "Position Z")],
+                    angles=[self._scene_number("ang_pitch", "Pitch"),
+                            self._scene_number("ang_yaw", "Yaw"),
+                            self._scene_number("ang_roll", "Roll")],
+                    scale=self._scene_number("scale", "Scale", 0.05, 20.0))
+                name = self.scene_object_vars["name"].get()
+                if str(name) != item.name:
+                    candidate = picks.set_properties(candidate, index, name=str(name))
+            elif field == "light_type":
+                from .vpk_thumbnails import LIGHT_LABEL_TO_TYPE
+                light_type = LIGHT_LABEL_TO_TYPE.get(str(self.scene_object_vars["light_type"].get()))
+                if light_type is None:
+                    raise ValueError("Choose a light type from the library")
+                candidate = picks.set_properties(candidate, index, light_type=light_type)
+            elif field == "flags":
+                candidate = picks.set_properties(
+                    candidate, index,
+                    visible=bool(self.scene_object_vars["visible"].get()),
+                    cast_shadows=bool(self.scene_object_vars["cast_shadows"].get()),
+                    include_in_players=bool(self.scene_object_vars["include_in_players"].get()))
+            elif field == "color":
+                candidate = picks.set_properties(
+                    candidate, index,
+                    color=[self._scene_number("color_r", "Red", 0.0, 1.0),
+                           self._scene_number("color_g", "Green", 0.0, 1.0),
+                           self._scene_number("color_b", "Blue", 0.0, 1.0)])
+            elif field == "intensity":
+                candidate = picks.set_properties(
+                    candidate, index, intensity=self._scene_number("intensity", "Intensity", 0.0, 100.0))
+            elif field == "radius":
+                candidate = picks.set_properties(
+                    candidate, index, radius=self._scene_number("radius", "Radius", 16.0, 16384.0))
+            elif field in ("inner_cone", "outer_cone"):
+                candidate = picks.set_properties(
+                    candidate, index,
+                    inner_cone=self._scene_number("inner_cone", "Inner cone", 0.0, 89.0),
+                    outer_cone=self._scene_number("outer_cone", "Outer cone", 1.0, 89.5))
+            else:
+                raise ValueError(f"Unsupported object edit: {field}")
+            if candidate is self.project:
+                return
+            if candidate.objects[index] == self.project.objects[index]:
+                return
+            # One undo step per object/control gesture: a slider release or a
+            # typed value after another commit of the same control coalesces.
+            kind = {"inner_cone": "cone", "outer_cone": "cone"}.get(field, field)
+            self.project = candidate
+            self._scene_after_change(
+                merge_key=f"sandbox:{kind}:{int(getattr(item, 'uid', 0) or 0)}")
+        self._guard("Editing object", operation)
+        self._refresh_objects()
+
+    def _scene_request_thumbnails(self, rows):
+        from . import vpk_models, vpk_thumbnails
+        catalog = self._vpk_catalog
+        vpk_thumbnails.request_thumbnails(
+            rows, cache_dir=vpk_models.default_cache_dir(),
+            vpk_path=catalog.vpk if catalog is not None else None)
+
+    def _scene_thumbnail_file(self, model, _category=""):
+        from . import vpk_models, vpk_thumbnails
+        path = vpk_thumbnails.thumbnail_path(str(model), vpk_models.default_cache_dir())
+        try:
+            return str(path) if path.stat().st_size > 8 else ""
+        except OSError:
+            return ""
 
     def _hero_tracks_window(self):
         """The open replay's hero track store, the shot's replay time window (s) and the

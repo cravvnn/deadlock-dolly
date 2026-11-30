@@ -298,6 +298,27 @@ def configure(app):
             binding = settings.action_bindings.get("object_picker") if OBJECT_PICKER_ENABLED else None
             publish_objects(objects, active=open_, selected=payload[2], binding=binding)
             app._native_object_bridge, app._native_object_cache = bridge, payload
+    publish_sandbox = getattr(bridge, "configure_scene_sandbox", None)
+    if callable(publish_sandbox) and active:
+        from . import vpk_models
+        objects = list(getattr(app.project, "objects", None) or [])
+        mode = getattr(app, "scene_mode", None)
+        sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
+        selected = int(getattr(app, "_scene_selected", -1))
+        cache = str(vpk_models.default_cache_dir())
+        signature = (tuple((obj.uid, obj.library_id, obj.model, tuple(obj.position),
+                            tuple(obj.angles), obj.scale, obj.name, obj.light_type,
+                            tuple(obj.color), obj.intensity, obj.radius, obj.inner_cone,
+                            obj.outer_cone, obj.cast_shadows, obj.include_in_players,
+                            obj.visible) for obj in objects),
+                     sandbox_active, selected, cache,
+                     bool(getattr(app, "_vpk_thumbs_warmed", False)))
+        if (getattr(app, "_native_sandbox_bridge", None) is not bridge
+                or getattr(app, "_native_sandbox_cache", None) != signature):
+            publish_sandbox(objects, active=sandbox_active, selected=selected,
+                            cache_dir=cache,
+                            prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)))
+            app._native_sandbox_bridge, app._native_sandbox_cache = bridge, signature
     publish_follow = getattr(bridge, "configure_editor_follow", None)
     if callable(publish_follow):
         from .follow_camera import FollowSettings
