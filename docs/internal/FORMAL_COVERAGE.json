@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 381,
+  "accounted_units": 383,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -9,7 +9,7 @@
     "stateful partial/open": 126,
     "generated data/schema": 11,
     "child-job contract open": 3,
-    "native owner/delegated contract open": 162,
+    "native owner/delegated contract open": 164,
     "offline-tool scope": 28
   },
   "families": {
@@ -1817,7 +1817,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "7e9da334c12be2233f06b23309b00d0a36dbbdf8fa653073a8817166cc213de9",
+      "sha256": "ec531d9e15ebe95a80f687a844b20c12798bc65ef168696ba809e2cfc597ed4b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1889,7 +1889,8 @@
       "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2072,7 +2073,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "7ea8e711c4925bfa59372876ac22641e9edcd4aea624aa8ee3df210581492075",
+      "sha256": "09412e4be78ef22cdc178b2792c1f12691e586f6dd99f9285605d4a2554e6c18",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2126,7 +2127,8 @@
       "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -3554,7 +3556,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828",
+      "sha256": "a18bb1feb293d033c8e159399377340836a5df525a89a4ec7e8e8db287607b1b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3642,7 +3644,8 @@
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261123": "2026-11-23: bone readers raise NativeStatusBusy; configure_editor_attach returns its sequence",
       "reconciliation_20261123weather": "2026-11-23 weather branch: prepare publishes the shot weather block before arming; set_weather and set_weather_map republish it (seqlocked, 2 MiB + 24480).",
-      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py."
+      "reconciliation_20261130rig": "2026-11-30 riggable characters (stage 3): CSceneAnimatableObject spawn with static fallback, DLYRIG01 pose block, rig actions 169-171, Characters category, Pose / Rig drawer. Pure FK in dolly_rig_pose.cpp, covered by native/tests/rig_pose_tests.cpp and tests/test_rig_pose.py.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -3874,7 +3877,7 @@
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "86c9c2e84bec6fe03f22ddf367db2ade5e068ee6b31efdc7a7b11333736bca56",
+      "sha256": "bbef56caad875f76483e5dd292c639a6cec8f6ca537e9deac58dfbc9847971b3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3906,7 +3909,8 @@
       "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "dolly/pacing.py",
@@ -4823,7 +4827,7 @@
     },
     {
       "path": "dolly/rig_pose.py",
-      "sha256": "ba702d12e0a9a540533edbda78e3ccff1696554829bcfb4ef3d7c7d5767883b2",
+      "sha256": "5738503840497bd068377b45335716f1b8d3c34f81a09a06260be44bb1abd490",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4860,7 +4864,8 @@
       "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "dolly/runtime.py",
@@ -7919,7 +7924,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "fa2bd5c4e3f72df8e161e584aaed725cc2cbbe0268429cf548452a4f71be6c75",
+      "sha256": "b7f8144ec4ed71be7f5001a3a55bcedfb47343422d22528fa840b63be21b0d6d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -7959,7 +7964,8 @@
       "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -8780,7 +8786,7 @@
     },
     {
       "path": "native/include/dolly_protocol.hpp",
-      "sha256": "beb273d8ad5ecc47dadc8c7045771c811dbc2f9cf5b360814d6a4f1a9bb5aaed",
+      "sha256": "15451e95f37701b70f432387c8f07d09f6f33fa21541c74c1e5fc61564a8f6b0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8795,7 +8801,8 @@
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/include/dolly_render_class.hpp",
@@ -8906,7 +8913,7 @@
     },
     {
       "path": "native/include/dolly_rig_pose.hpp",
-      "sha256": "7748bc12d8e44d4879f565b4153f18a6ae53e8dc69d1245be7c63c615b5ba996",
+      "sha256": "344aa7f2f153b0a53a91e04f95015d82f606e0e9b82b0a481814605a1dd5dc84",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8934,7 +8941,8 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
@@ -9016,7 +9024,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "4d816d75f6074f8208528e775a2390cf3b8ecb8c863356768da9b53f3d8f04e3",
+      "sha256": "571919ef0c24ef4dd2ec011ce90f85e479e21d528a19aea107cc8173afd6543a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9042,7 +9050,8 @@
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -9919,7 +9928,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "3e1c40caeb3833efea459695ec931e515dbb357d6949543280c3430b2bbf4e37",
+      "sha256": "10a536f68f2ecff689b781b6470a77c38ddf8ca64d046281f135462fd9d653de",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -9975,7 +9984,8 @@
       "reconciliation_20261130idle": "2026-11-30 hero idle poses (stage 6): DeadlockRigs idle_pose data (with author permission) converted offline by tools/rig_presets.py into a compiled per-model table, preset row 0x100 in DLYRIG01, action 172, posed-limb bounds through scene slot 28 and viewport bone picking. Covered by native/tests/rig_pose_tests.cpp, rail regressions and tests/test_rig_pose.py.",
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -10467,7 +10477,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "66082a8614680291823e71c60141b206052bab4516d67a25bcd4a8a80aeebe19",
+      "sha256": "288746c318b849bfb7a5fef2864b459a2e389332bd9ee8d2d7912a4cb95f0da5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10501,7 +10511,8 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -10709,7 +10720,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "1fb2df8973c02ee7f762e21f21ae585d6c84ee38f8f0306b29c7d94134aeb68b",
+      "sha256": "a11a04b2716bc1ec518f4e812a1f77e8eb562122b96fdcfc81e22a3c31fa7f15",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10744,11 +10755,12 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "77b5f2047f013af48fe5412500556544e456cfa13be1916589947c1c175ed081",
+      "sha256": "ef23a919ac93f894bb98c067be974fbbfbc6293d73a08c56e709d4c15db5ea94",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10799,7 +10811,8 @@
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_clip_ui.hpp",
@@ -11252,7 +11265,7 @@
     },
     {
       "path": "native/src/dolly_rig_pose.cpp",
-      "sha256": "1795296e265d42b6340d4741abdb988da1a4a603613df9d525391be81dcd8e9b",
+      "sha256": "4801d1fcd857bd363eb0e2ce1c841ce76188d58b32419facd6c6ab4535618d10",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11279,7 +11292,8 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_rig_presets_generated.hpp",
@@ -11360,7 +11374,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "d81c0d12d82affede420b0abbc60953a46ac59d1d4b8dd8c34a76ec9ac3055dc",
+      "sha256": "d9b292ae5e55cabb237ce12ddc02cb29f6a653b9a7ab9ee9b0b5a7f08f3aa44c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11397,7 +11411,8 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
@@ -11427,7 +11442,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "603e9ccc47f6a1c6ae59d20eceac56345d07ae8003ada4aa1a2a52461d1cfbf6",
+      "sha256": "976601261733d7c12a583621cededc7f1c54c3841aa03d5f620eb9b7305c1a20",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11458,6 +11473,7 @@
           "dolly_clip_service.hpp",
           "dolly_rig_cloth.hpp",
           "dolly_rig_expressions.hpp",
+          "dolly_rig_ik.hpp",
           "dolly_player_capture.hpp",
           "dolly_scene_sandbox_runtime.hpp",
           "dolly_weather_runtime.hpp"
@@ -11472,7 +11488,8 @@
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201cloth": "2026-12-01 Step 3 rig cloth: native secondary motion of coat, hair and chain bones (dolly_rig_cloth) after FK and the bone constraints, before the palette: name-based chain detection plus the anchored $cloth sheet, a bounded damped spring solver with gravity, inertia and weather wind, 65 degree swing clamp, length projection, body keep-out, teleport / cut snap and Freeze drape; DLYRIG01 row 0x102 and editor action 175 from the Rig drawer Cloth page (merged slider drags); Rig drawer and Browse clips header (i) polish. Covered by native/tests/rig_cloth_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig hands, face and extras: native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -13571,6 +13588,53 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201details": "2026-12-01 Step 4 rig details: added. native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+    },
+    {
+      "path": "native/include/dolly_rig_ik.hpp",
+      "sha256": "45bb710f96d0f45a0452ff518b8dfaaccd13648ad9deec3c6452c4407b4ee860",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_ik_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_rig_pose.hpp",
+          "array",
+          "cstdint",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: added. native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
+    },
+    {
+      "path": "native/src/dolly_rig_ik.cpp",
+      "sha256": "1f5239eeaa396d29e737c74d86602ffee472441bb464b42bf481a120045307cf",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_ik_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_rig_ik.hpp",
+          "algorithm",
+          "cmath"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: added. native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
     }
   ],
   "models": {
@@ -13660,7 +13724,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
+      "owner_utf8_lf_sha256": "a18bb1feb293d033c8e159399377340836a5df525a89a4ec7e8e8db287607b1b"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -13871,7 +13935,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
+      "owner_utf8_lf_sha256": "a18bb1feb293d033c8e159399377340836a5df525a89a4ec7e8e8db287607b1b"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -13911,7 +13975,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
+      "owner_utf8_lf_sha256": "a18bb1feb293d033c8e159399377340836a5df525a89a4ec7e8e8db287607b1b"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -14186,7 +14250,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828",
+      "owner_utf8_lf_sha256": "a18bb1feb293d033c8e159399377340836a5df525a89a4ec7e8e8db287607b1b",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -14309,7 +14373,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "4c8ee1fadb389adc3735d2486d96e5d964b0a074998fc59dc17717ea2455d828"
+      "owner_utf8_lf_sha256": "a18bb1feb293d033c8e159399377340836a5df525a89a4ec7e8e8db287607b1b"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -22317,6 +22381,21 @@
     },
     {
       "path": "native/tests/rig_constraints_reference.inc",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/include/dolly_rig_ik.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/dolly_rig_ik.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/rig_ik_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     }

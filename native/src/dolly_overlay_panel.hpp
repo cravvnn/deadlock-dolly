@@ -174,12 +174,21 @@ public:
     int sandbox_rig_page() const noexcept;
     rig::ClothSettings sandbox_cloth_shown() const noexcept;
     // Pose page (tests): the open section (0 Quick pose, 1 Hands, 2 Face,
-    // 3 Extras, 4 Selected bone, -1 none), the Hands side and the hands /
+    // 3 Extras, 4 Selected bone, 5 Limb IK, -1 none), the Hands side and the hands /
     // face / extras value shown for one rig::Detail.
     int sandbox_pose_section() const noexcept;
     void set_sandbox_pose_section(int section) noexcept;
     int sandbox_hand_side() const noexcept;
     int sandbox_detail_shown(unsigned detail) const noexcept;
+    // Limb IK (tests): the selected limb (rig::Limb, -1 none), the viewport
+    // diamond under the pointer (x limb, y axis; -1 none), whether a diamond
+    // drag is live, its live model-space target (w the limb) and the IK block
+    // the drawer shows.
+    int sandbox_ik_limb() const noexcept;
+    ImVec2 sandbox_ik_hover() const noexcept;
+    bool sandbox_ik_drag_active() const noexcept;
+    ImVec4 sandbox_ik_live() const noexcept;
+    rig::LimbIk sandbox_ik_shown() const noexcept;
     unsigned sandbox_clip_visible() const noexcept;
     bool sandbox_clip_favorite(std::uint32_t id) const noexcept;
     int sandbox_clip_cursor() const noexcept;

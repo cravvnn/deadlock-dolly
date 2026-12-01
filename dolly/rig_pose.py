@@ -66,6 +66,23 @@ omitted and an all-zero block is dropped, so older shots load unchanged;
 each non-default block costs one DLYRIG01 row (``DETAIL_KEY``). Resetting
 the pose clears them; freezing a clip keeps them.
 
+An optional ``ik`` block pins limbs with the native two-bone limb IK and
+moves the pelvis (``dolly_rig_ik.cpp``)::
+
+    "ik": {"pelvis_z": -16.0,
+           "leg_l": {"target": [-10.806, 8.61, 8.7787], "roll": -3.7},
+           "leg_r": {"target": [-0.8558, -10.9472, 8.7774], "roll": 10.1}}
+
+Each enabled limb (``arm_l``, ``arm_r``, ``leg_l``, ``leg_r``) holds its hand
+or ankle target in the character's model space (+X forward, +Y left, +Z up,
+units at scale 1, 0.0001 steps, within +/-4096) and a ``roll`` in degrees
+(-120..120, 0.1 steps) that turns the elbow or knee about the limb. A limb
+that is off is omitted; ``pelvis_z`` (-40..40 u, 0.1 steps) lifts or lowers
+the pelvis before the limbs solve and is omitted at 0. The block is omitted
+when nothing is on, so older shots load unchanged; each enabled limb and a
+non-zero pelvis costs one DLYRIG01 row (``IK_KEY``). Resetting the pose clears
+it; freezing a clip keeps it (the limbs stay pinned over the frozen frame).
+
 Pure: no I/O, no engine access.
 """
 from __future__ import annotations
@@ -149,9 +166,20 @@ HAND_PRESETS = ("none", "relax", "fist", "grip", "point", "open")
 HAND_PRESET_SHAPES = {"relax": (35, 10, 20), "fist": (100, 0, 90), "grip": (70, 0, 60),
                       "point": (100, 0, 85), "open": (-15, 70, -30)}
 _PRESET_DETAILS = ("preset_l", "preset_r")
+# Limb IK (native rig::Limb order; the wire part id). Row kind IK_KEY in the
+# low 16 bits of the key, the part in bits 16..18 and the roll in tenths of a
+# degree plus 1200 in bits 19..30.
+IK_KEY = 0x104
+IK_LIMBS = ("arm_l", "arm_r", "leg_l", "leg_r")
+IK_LIMB_LABELS = ("L Arm", "R Arm", "L Leg", "R Leg")
+IK_PELVIS_PART = 4
+IK_ROLL_LIMIT = 120.0
+IK_PELVIS_LIMIT = 40.0
+IK_TARGET_LIMIT = 4096.0
+IK_FIELDS = (*IK_LIMBS, "pelvis_z")
 MAX_BONES_PER_OBJECT = 64
-# DLYRIG01 capacity shared by every placed object.
-MAX_WIRE_ROWS = 152
+# DLYRIG01 capacity shared by every placed object (ABI 2, its own rig page).
+MAX_WIRE_ROWS = 512
 
 _KEY_RE = re.compile(r"^[0-9a-f]{8}$")
 
@@ -459,6 +487,96 @@ def decode_detail_row(v0, v1, v2) -> tuple[str, dict]:
     return group, block
 
 
+def _tenth(value):
+    return math.floor(value * 10 + 0.5) / 10
+
+
+def ik_roll(value, label: str = "Limb roll") -> float:
+    """A limb roll clamped to +/-120 degrees in 0.1 steps."""
+    return _tenth(min(IK_ROLL_LIMIT, max(-IK_ROLL_LIMIT, _finite(value, label)))) + 0.0
+
+
+def ik_pelvis(value, label: str = "Pelvis height") -> float:
+    """A pelvis offset clamped to +/-40 units in 0.1 steps."""
+    return _tenth(min(IK_PELVIS_LIMIT, max(-IK_PELVIS_LIMIT, _finite(value, label)))) + 0.0
+
+
+def _ik_target(value, label):
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{label} target must be x, y and z")
+    target = []
+    for item in value:
+        number = _finite(item, f"{label} target")
+        if abs(number) > IK_TARGET_LIMIT:
+            raise ValueError(f"{label} target must be within +/-{IK_TARGET_LIMIT:g} units")
+        target.append(round(number, 4) + 0.0)
+    return target
+
+
+def validate_ik(value, label: str = "Rig IK") -> dict:
+    """A normalized copy of one ``ik`` block (``{}`` when nothing is on): the
+    enabled limbs in wire order, then a non-zero ``pelvis_z``."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict) or set(value) - set(IK_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(IK_FIELDS)}")
+    result = {}
+    for name in IK_LIMBS:
+        limb = value.get(name)
+        if limb is None:
+            continue
+        if not isinstance(limb, dict) or set(limb) - {"target", "roll"} or "target" not in limb:
+            raise ValueError(f"{label} {name} must hold a target and a roll")
+        result[name] = {"target": _ik_target(limb["target"], f"{label} {name}"),
+                        "roll": ik_roll(limb.get("roll", 0.0), f"{label} {name} roll")}
+    if value.get("pelvis_z") is not None:
+        pelvis = ik_pelvis(value["pelvis_z"], f"{label} pelvis height")
+        if pelvis:
+            result["pelvis_z"] = pelvis
+    return result
+
+
+def encode_ik_rows(ik) -> list[tuple[int, float, float, float]]:
+    """The DLYRIG01 rows of one ``ik`` block (native rig::encode_ik_row)."""
+    ik = validate_ik(ik)
+    rows = []
+    for part, name in enumerate(IK_LIMBS):
+        if name in ik:
+            tenths = int(math.floor((ik[name]["roll"] + IK_ROLL_LIMIT) * 10 + 0.5))
+            rows.append((IK_KEY | part << 16 | tenths << 19, *map(float, ik[name]["target"])))
+    if ik.get("pelvis_z"):
+        rows.append((IK_KEY | IK_PELVIS_PART << 16, float(ik["pelvis_z"]), 0.0, 0.0))
+    return rows
+
+
+def is_ik_key(key: int) -> bool:
+    return not key & BONE_KEY_BIT and key & 0xFFFF == IK_KEY
+
+
+def decode_ik_row(key, v0, v1, v2, into: dict) -> dict:
+    """Merge one IK row into ``into`` (an ``ik`` block); raises for a row the
+    native decoder would reject (a repeated part, a bad roll or value)."""
+    if not is_ik_key(key):
+        raise ValueError("Not a limb IK row")
+    for value in (v0, v1, v2):
+        if not math.isfinite(value):
+            raise ValueError("Rig IK row is not finite")
+    part, tenths = key >> 16 & 7, key >> 19
+    if part == IK_PELVIS_PART:
+        if tenths or "pelvis_z" in into or not v0 or v1 or v2 or abs(v0) > IK_PELVIS_LIMIT \
+                or ik_pelvis(v0) != round(v0, 4):
+            raise ValueError("Rig IK pelvis row is out of range")
+        into["pelvis_z"] = ik_pelvis(v0)
+        return into
+    if part >= len(IK_LIMBS) or tenths > IK_ROLL_LIMIT * 20 or IK_LIMBS[part] in into:
+        raise ValueError("Rig IK row names an unknown or repeated limb")
+    if any(abs(v) > IK_TARGET_LIMIT for v in (v0, v1, v2)):
+        raise ValueError("Rig IK target is out of range")
+    into[IK_LIMBS[part]] = {"target": _ik_target([v0, v1, v2], "Rig IK"),
+                            "roll": ik_roll(tenths / 10 - IK_ROLL_LIMIT)}
+    return into
+
+
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number")
@@ -481,9 +599,10 @@ def validate(value, label: str = "Rig pose") -> dict:
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict) \
-            or set(value) - {"controls", "bones", "preset", "clip", "cloth", *DETAIL_GROUPS}:
+            or set(value) - {"controls", "bones", "preset", "clip", "cloth", "ik",
+                             *DETAIL_GROUPS}:
         raise ValueError(f"{label} must hold only a preset, a clip, cloth, hands, face, "
-                         "extras, controls and bones")
+                         "extras, ik, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -527,6 +646,9 @@ def validate(value, label: str = "Rig pose") -> dict:
         block = validate_details(value.get(group), group, label)
         if block:
             result[group] = block
+    ik = validate_ik(value.get("ik"), f"{label} IK")
+    if ik:
+        result["ik"] = ik
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -551,6 +673,8 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
     for group in DETAIL_GROUPS:
         if (pose or {}).get(group):
             rows.append((DETAIL_KEY, *encode_detail_row(group, detail_values(pose, group))))
+    if (pose or {}).get("ik"):
+        rows.extend(encode_ik_rows(pose["ik"]))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -564,7 +688,8 @@ def row_count(pose: dict) -> int:
     clip = 1 if pose.get("clip") else 0
     cloth = 1 if pose.get("cloth") and not cloth_is_default(pose["cloth"]) else 0
     details = sum(1 for group in DETAIL_GROUPS if pose.get(group))
-    return preset + clip + cloth + details + len(pose.get("controls", {})) \
+    ik = len(validate_ik(pose.get("ik"))) if pose.get("ik") else 0
+    return preset + clip + cloth + details + ik + len(pose.get("controls", {})) \
         + len(pose.get("bones", {}))
 
 
@@ -710,9 +835,49 @@ def with_details(pose: dict, group: str, values) -> dict:
     return validate(result)
 
 
+def ik_of(pose: dict) -> dict:
+    """The pose's validated ``ik`` block (``{}`` when nothing is on)."""
+    return dict(validate(pose).get("ik", {}))
+
+
+def _with_ik(pose: dict, ik: dict) -> dict:
+    result = validate(pose)
+    ik = validate_ik(ik)
+    if ik:
+        result["ik"] = ik
+    else:
+        result.pop("ik", None)
+    return validate(result)
+
+
+def with_ik_limb(pose: dict, limb: str, target=None, roll=0.0) -> dict:
+    """A new pose with one limb's IK set (``target`` x, y, z in model space)
+    or turned off (``target`` None). Everything else is kept."""
+    if limb not in IK_LIMBS:
+        raise ValueError("Unknown limb")
+    ik = ik_of(pose)
+    if target is None:
+        ik.pop(limb, None)
+    else:
+        ik[limb] = {"target": list(target), "roll": roll}
+    return _with_ik(pose, ik)
+
+
+def with_pelvis(pose: dict, pelvis_z) -> dict:
+    """A new pose with the pelvis offset set (0 removes it)."""
+    ik = ik_of(pose)
+    ik["pelvis_z"] = pelvis_z
+    return _with_ik(pose, ik)
+
+
+def without_ik(pose: dict) -> dict:
+    """A new pose with every limb off and the pelvis back at 0."""
+    return _with_ik(pose, {})
+
+
 def reset_pose(pose: dict) -> dict:
-    """Reset pose: the quick controls, overrides, hands, face, extras and clip
-    go; the base preset and the cloth settings stay."""
+    """Reset pose: the quick controls, overrides, hands, face, extras, limb IK
+    and clip go; the base preset and the cloth settings stay."""
     current = validate(pose)
     return with_cloth(with_preset({}, preset_of(current)), current.get("cloth"))
 
@@ -721,8 +886,8 @@ def frozen(pose: dict, bones) -> dict:
     """Freeze to pose: a new pose on the same base preset whose only edits are
     ``bones`` (``{"9a3c12ef": [pitch, yaw, roll]}`` or integer keys), the
     evaluated clip frame baked into editable overrides. The clip and the quick
-    controls go; the hands, face and extras stay (they still layer on top); at
-    most ``MAX_BONES_PER_OBJECT`` bones."""
+    controls go; the hands, face, extras and limb IK stay (they still layer on
+    top, so pinned limbs stay pinned); at most ``MAX_BONES_PER_OBJECT`` bones."""
     if not isinstance(bones, dict):
         raise ValueError("Frozen bones must be an object")
     if len(bones) > MAX_BONES_PER_OBJECT:
@@ -732,6 +897,8 @@ def frozen(pose: dict, bones) -> dict:
     for group in DETAIL_GROUPS:
         if current.get(group):
             result = with_details(result, group, current[group])
+    if current.get("ik"):
+        result = _with_ik(result, current["ik"])
     for key, angles in bones.items():
         result = with_bone(result, int(key, 16) if isinstance(key, str) else key, angles)
     return result
@@ -751,4 +918,7 @@ __all__ = [
     "DETAILS", "DETAIL_BIAS", "DETAIL_GROUPS", "DETAIL_IDS", "DETAIL_KEY", "DETAIL_RANGES",
     "GROUP_DETAILS", "HAND_PRESETS", "HAND_PRESET_SHAPES", "decode_detail_row", "detail_values",
     "details_of", "encode_detail_row", "validate_details", "with_details",
+    "IK_FIELDS", "IK_KEY", "IK_LIMBS", "IK_LIMB_LABELS", "IK_PELVIS_LIMIT", "IK_PELVIS_PART",
+    "IK_ROLL_LIMIT", "IK_TARGET_LIMIT", "decode_ik_row", "encode_ik_rows", "ik_of", "ik_pelvis",
+    "ik_roll", "is_ik_key", "validate_ik", "with_ik_limb", "with_pelvis", "without_ik",
 ]

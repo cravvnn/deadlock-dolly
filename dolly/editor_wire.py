@@ -164,8 +164,22 @@ SANDBOX_CLOTH_ACTIONS = ("scene_sandbox_rig_cloth",)
 #               step of the same character and group, pose[4..6] = 0
 # Exact id: 176 rig_detail.
 SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
+# Limb IK (Rig drawer Pose page and the viewport IK handles), appended strictly
+# after 176:
+#   rig_ik: value = placed index, pose[0] = op, pose[6] = 1 merges with the
+#           previous step of the same character (a drag, a slider, the second
+#           leg of Pin feet, a bake)
+#     op 0..3  one limb (arm_l, arm_r, leg_l, leg_r): pose[1..3] model-space
+#              target, pose[4] roll degrees, pose[5] 1 on / 0 off
+#     op 4     the pelvis offset in pose[1] (-40..40 u), pose[2..5] = 0
+#     op 5     every limb off and the pelvis back to 0, pose[1..5] = 0
+#     op 6     one baked bone override: pose[1] bone key, pose[2..4] pitch,
+#              yaw, roll, pose[5] = 0 (Off keeps the solved pose this way)
+# Exact id: 177 rig_ik.
+SANDBOX_IK_ACTIONS = ("scene_sandbox_rig_ik",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
-                  + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS)
+                  + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
+                  + SANDBOX_IK_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

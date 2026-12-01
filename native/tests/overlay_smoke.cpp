@@ -1053,6 +1053,24 @@ void clear_bone_drag_override() noexcept {
     bone_override_uid = bone_override_key = 0;
     ++bone_override_clears;
 }
+// Live Limb IK diamond drag override (Rig drawer): observable the same way.
+std::uint32_t ik_override_uid = 0, ik_override_sets = 0, ik_override_clears = 0;
+int ik_override_limb = -1;
+float ik_override_target[3]{}, ik_override_roll = 0.0f;
+void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[3],
+                          float roll) noexcept {
+    ik_override_uid = uid;
+    ik_override_limb = int(limb);
+    ++ik_override_sets;
+    for (int axis = 0; axis < 3; ++axis)
+        ik_override_target[axis] = target[axis];
+    ik_override_roll = roll;
+}
+void clear_ik_drag_override() noexcept {
+    ik_override_uid = 0;
+    ik_override_limb = -1;
+    ++ik_override_clears;
+}
 // Live skeleton of a spawned character (none unless a test sets it).
 std::shared_ptr<const RigInfo> rig_info_stub;
 std::shared_ptr<const RigInfo> rig_info(std::uint32_t uid) noexcept {

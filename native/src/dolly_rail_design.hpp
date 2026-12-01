@@ -112,12 +112,16 @@ struct SandboxUiState {
     // tabs, 3 the header (i), 4 the Cloth page (i), 5 its last slider, 6..10
     // the Pose page section headers (Quick pose, Hands, Face, Extras,
     // Selected bone; empty when not offered), 11 the last hands / face /
-    // extras slider, 12 the Face (i), 13 the last hand preset button.
-    ImVec4 rig_rects[14]{};
+    // extras slider, 12 the Face (i), 13 the last hand preset button, 14 the
+    // Limb IK header (empty when the character has no chains), 15 the row
+    // of limb pills, 16 Pin feet, 17 the Pelvis height slider, 18 the Limb IK
+    // (i), 19 the selected limb's Elbow / Knee roll slider, 20 the Limb IK
+    // section Reset.
+    ImVec4 rig_rects[21]{};
     // Pose page: the one open section (0 Quick pose, 1 Hands, 2 Face,
-    // 3 Extras, 4 Selected bone, -1 none). Opening one closes the others; a
-    // bone picked in the viewport opens Selected bone. It opens on Selected
-    // bone, so the drawer starts as calm as before.
+    // 3 Extras, 4 Selected bone, 5 Limb IK, -1 none). Opening one closes the
+    // others; a bone picked in the viewport opens Selected bone. It opens on
+    // Selected bone, so the drawer starts as calm as before.
     int pose_section = 4;
     // Hands: the side the presets and sliders edit (0 Left, 1 Right).
     int hand_side = 1;
@@ -141,6 +145,41 @@ struct SandboxUiState {
         double until = -1;
         double sent_at = -1;
     } cloth_edit;
+    // Limb IK: the limb the pills and the viewport diamonds select (rig::Limb,
+    // -1 none), and the IK block shown while an edit travels to the editor
+    // (a pill, a field, a slider drag, a diamond drag), held until the
+    // DLYRIG01 publication agrees or `until` passes.
+    int ik_limb = -1;
+    struct IkEdit {
+        std::uint32_t uid = 0;
+        rig::LimbIk value{};
+        bool dragging = false;
+        double until = -1;
+        double sent_at = -1;
+    } ik_edit;
+    // Viewport diamond under the pointer (rig::Limb, -1 none) and the gizmo
+    // axis under it on the selected diamond (-1 none, 0/1/2 model X/Y/Z).
+    int ik_hover = -1;
+    int ik_hover_axis = -1;
+    // A diamond drag: the runtime solves `live` every frame through its IK
+    // drag override; one SceneSandboxRigIk is sent on release (Esc restores
+    // `start` and sends nothing). The override is held after the release
+    // until the publication reflects the commit (or `override_until` passes).
+    struct IkGesture {
+        bool active = false;
+        int limb = -1;
+        int axis = -1;  // -1 the free view-plane handle, 0/1/2 a model axis
+        std::uint32_t uid = 0;
+        unsigned mods = 0;
+        float roll = 0.0f;
+        float start[3]{};
+        float base[3]{};
+        float live[3]{};
+        ImVec2 base_mouse{};
+        bool override_active = false;
+        double override_until = -1;
+        std::uint32_t override_seq = 0;
+    } ik_drag;
     // Viewport rotate ring under the pointer (0 Pitch, 1 Yaw, 2 Roll, -1 none).
     int ring_hover = -1;
     // A rotate-ring drag on the picked bone. The engine follows `live` every
@@ -345,8 +384,29 @@ struct SandboxUiState {
             badge_rect[clip_browse::kBadgeFacets]{};
     } clip_popup;
 
-    bool busy() const noexcept { return drag_active || gizmo.active || ring.active; }
+    bool busy() const noexcept {
+        return drag_active || gizmo.active || ring.active || ik_drag.active;
+    }
 };
+// The Limb IK block the Rig drawer and the viewport diamonds show for the
+// character `uid`: the published pose, or an edit still travelling to the
+// editor (held until the publication agrees or the edit's `until` passes).
+inline rig::LimbIk& ik_shown(SandboxUiState& sandbox, std::uint32_t uid, const rig::Pose* pose,
+                             double now) {
+    auto& edit = sandbox.ik_edit;
+    const rig::LimbIk published = pose ? pose->ik : rig::LimbIk{};
+    if (edit.uid != uid) {
+        edit = {};
+        edit.uid = uid;
+        edit.value = published;
+        sandbox.ik_limb = -1;
+    } else if (!edit.dragging && !sandbox.ik_drag.active &&
+               (now >= edit.until || edit.value.same(published))) {
+        edit.value = published;
+        edit.until = -1;
+    }
+    return edit.value;
+}
 struct RailDesignState {
     rail_kit::Context kit;
     struct Number {

@@ -382,6 +382,46 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     }
     }
 }
+// Limb IK targets live in the character's model space; the viewport works in
+// world space through the root the last solve published.
+constexpr double kIkAxisLength = 14.0;  // model units of a diamond's axis arms
+constexpr double kIkSnapStep = 1.0;     // Alt-drag grid in model units
+
+Vec3 ik_to_world(const scene_sandbox_runtime::RigInfo& info, const float model[3]) {
+    const float scaled[3]{model[0] * info.root_scale, model[1] * info.root_scale,
+                          model[2] * info.root_scale};
+    float turned[3]{};
+    rig::quat_rotate(info.root_rotation, scaled, turned);
+    return Vec3{double(info.root_position[0]) + turned[0],
+                double(info.root_position[1]) + turned[1],
+                double(info.root_position[2]) + turned[2]};
+}
+
+bool ik_to_model(const scene_sandbox_runtime::RigInfo& info, const Vec3& world, float out[3]) {
+    if (!(info.root_scale > 1e-4f))
+        return false;
+    const float offset[3]{float(world[0] - double(info.root_position[0])),
+                          float(world[1] - double(info.root_position[1])),
+                          float(world[2] - double(info.root_position[2]))};
+    float local[3]{};
+    rig::quat_rotate(rig::quat_conjugate(info.root_rotation), offset, local);
+    for (int axis = 0; axis < 3; ++axis) {
+        out[axis] = local[axis] / info.root_scale;
+        if (!std::isfinite(out[axis]))
+            return false;
+    }
+    return true;
+}
+
+// A model axis (0/1/2) as a world direction.
+Vec3 ik_world_axis(const scene_sandbox_runtime::RigInfo& info, int axis) {
+    float unit[3]{};
+    unit[axis] = 1.0f;
+    float turned[3]{};
+    rig::quat_rotate(info.root_rotation, unit, turned);
+    return Vec3{turned[0], turned[1], turned[2]};
+}
+
 // Ring names in Pitch, Yaw, Roll order (the override angle each one turns).
 constexpr const char* kRingNames[3]{"Pitch", "Yaw", "Roll"};
 
@@ -463,6 +503,13 @@ void OverlayPanel::clear_sandbox_override() noexcept {
         ring.override_until = -1;
         ring.override_seq = 0;
     }
+    auto& ik = rail_design_->sandbox.ik_drag;
+    if (!ik.active && ik.override_active) {
+        scene_sandbox_runtime::clear_ik_drag_override();
+        ik.override_active = false;
+        ik.override_until = -1;
+        ik.override_seq = 0;
+    }
 }
 void OverlayPanel::cancel_sandbox_interaction() noexcept {
     if (!rail_design_)
@@ -484,6 +531,13 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.ring.override_until = -1;
     sandbox.ring.override_seq = 0;
     sandbox.ring_hover = -1;
+    if (sandbox.ik_drag.active || sandbox.ik_drag.override_active)
+        scene_sandbox_runtime::clear_ik_drag_override();
+    sandbox.ik_drag.active = false;
+    sandbox.ik_drag.override_active = false;
+    sandbox.ik_drag.override_until = -1;
+    sandbox.ik_drag.override_seq = 0;
+    sandbox.ik_hover = sandbox.ik_hover_axis = -1;
     sandbox.orbit.active = false;
     clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
@@ -573,6 +627,26 @@ void OverlayPanel::set_sandbox_pose_section(int section) noexcept {
 }
 int OverlayPanel::sandbox_hand_side() const noexcept {
     return rail_design_ ? rail_design_->sandbox.hand_side : 0;
+}
+int OverlayPanel::sandbox_ik_limb() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.ik_limb : -1;
+}
+ImVec2 OverlayPanel::sandbox_ik_hover() const noexcept {
+    if (!rail_design_)
+        return ImVec2(-1, -1);
+    return ImVec2(float(rail_design_->sandbox.ik_hover), float(rail_design_->sandbox.ik_hover_axis));
+}
+bool OverlayPanel::sandbox_ik_drag_active() const noexcept {
+    return rail_design_ && rail_design_->sandbox.ik_drag.active;
+}
+ImVec4 OverlayPanel::sandbox_ik_live() const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& drag = rail_design_->sandbox.ik_drag;
+    return ImVec4(drag.live[0], drag.live[1], drag.live[2], float(drag.limb));
+}
+rig::LimbIk OverlayPanel::sandbox_ik_shown() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.ik_edit.value : rig::LimbIk{};
 }
 int OverlayPanel::sandbox_detail_shown(unsigned detail) const noexcept {
     if (!rail_design_ || detail >= rig::kDetailCount)
@@ -692,7 +766,7 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     const unsigned scene_count =
         std::min<unsigned>(scene_ptr ? scene.count : 0u, unsigned(ss::kMaxItems));
     const float scale = rail_layout_scale(io.DisplaySize);
-    const bool gesture = sandbox.drag_active || sandbox.gizmo.active || sandbox.ring.active;
+    const bool gesture = sandbox.busy();
     if (orbit.active && (!ImGui::IsMouseDown(2) || gesture))
         orbit.active = false;
     if (!orbit.active && ImGui::IsMouseClicked(2) && !over_chrome && !gesture &&
@@ -741,8 +815,7 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     // Wheel dolly along the orbit arm while something is selected (or the Rig
     // drawer is open), never over chrome or a popup, during a held Move
     // gesture (its depth push / pull) or a Library tile drag.
-    if (io.MouseWheel != 0.0f && !over_chrome && !sandbox.drag_active && !sandbox.gizmo.active &&
-        !sandbox.ring.active && (sandbox.selected < scene_count || rail_rig_drawer_open())) {
+    if (io.MouseWheel != 0.0f && !over_chrome && !sandbox.busy() && (sandbox.selected < scene_count || rail_rig_drawer_open())) {
         OrbitStep step{};
         if (orbit.active) {
             for (int axis = 0; axis < 3; ++axis)
@@ -867,6 +940,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.ring.override_until = -1;
         sandbox.ring.override_seq = 0;
         sandbox.ring_hover = -1;
+        if (sandbox.ik_drag.active || sandbox.ik_drag.override_active)
+            scene_sandbox_runtime::clear_ik_drag_override();
+        sandbox.ik_drag.active = false;
+        sandbox.ik_drag.override_active = false;
+        sandbox.ik_drag.override_until = -1;
+        sandbox.ik_drag.override_seq = 0;
+        sandbox.ik_hover = sandbox.ik_hover_axis = -1;
         weather_runtime::clear_surface_probe();
     };
     if (cancel_requested)
@@ -1187,6 +1267,121 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             ring.override_until = -1;
             ring.override_seq = 0;
         }
+    }
+
+    // Limb IK diamond drag: the runtime re-solves the character with the live
+    // target every frame; exactly one SceneSandboxRigIk commits on release
+    // (one undo step), Esc puts the target back and sends nothing.
+    auto& ik_drag = sandbox.ik_drag;
+    const auto clear_ik_drag = [&] {
+        scene_sandbox_runtime::clear_ik_drag_override();
+        ik_drag.active = false;
+        ik_drag.override_active = false;
+        ik_drag.override_until = -1;
+        ik_drag.override_seq = 0;
+    };
+    if (ik_drag.active) {
+        unsigned index = unsigned(scene_sandbox::kMaxItems);
+        for (unsigned i = 0; i < scene_count; ++i)
+            if (scene.items[i].uid == ik_drag.uid)
+                index = i;
+        const auto info = scene_sandbox_runtime::rig_info(ik_drag.uid);
+        const auto limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
+        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count ||
+            !info) {
+            clear_ik_drag();
+            for (int axis = 0; axis < 3; ++axis)
+                ik_drag.live[axis] = ik_drag.start[axis];
+        } else if (ImGui::IsMouseDown(0)) {
+            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
+            if (mods.snap)
+                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-ik-snap"),
+                                   ImGuiInputFlags_LockUntilRelease);
+            if (mods.bits() != ik_drag.mods) {
+                // Re-anchor at the current target: a modifier never jumps.
+                ik_drag.mods = mods.bits();
+                ik_drag.base_mouse = io.MousePos;
+                for (int axis = 0; axis < 3; ++axis)
+                    ik_drag.base[axis] = ik_drag.live[axis];
+            }
+            const double factor = scrub::GizmoRate(mods);
+            const double dx = (double(io.MousePos.x) - double(ik_drag.base_mouse.x)) * factor;
+            const double dy = (double(io.MousePos.y) - double(ik_drag.base_mouse.y)) * factor;
+            const Vec3 origin = ik_to_world(*info, ik_drag.base);
+            Vec3 delta{};
+            const bool moved =
+                ik_drag.axis >= 0 && ik_drag.axis < 3
+                    ? object_move_along_axis(view, origin, ik_world_axis(*info, ik_drag.axis), dx,
+                                             dy, delta)
+                    : object_move_in_view_plane(view, origin, dx, dy, delta);
+            float model[3]{};
+            if (moved && ik_to_model(*info, Vec3{origin[0] + delta[0], origin[1] + delta[1],
+                                                 origin[2] + delta[2]},
+                                     model)) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    // An axis drag moves along that axis only.
+                    if (ik_drag.axis >= 0 && ik_drag.axis < 3 && axis != ik_drag.axis)
+                        model[axis] = ik_drag.base[axis];
+                    else if (mods.snap)
+                        model[axis] = float(scrub::Snap(double(model[axis]), kIkSnapStep));
+                    model[axis] = std::clamp(model[axis], -rig::kIkTargetLimit,
+                                             rig::kIkTargetLimit);
+                }
+                bool changed = !ik_drag.override_active;
+                for (int axis = 0; axis < 3; ++axis)
+                    changed |= model[axis] != ik_drag.live[axis];
+                if (changed) {
+                    for (int axis = 0; axis < 3; ++axis)
+                        ik_drag.live[axis] = model[axis];
+                    scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb),
+                                                                ik_drag.live, ik_drag.roll);
+                    ik_drag.override_active = true;
+                }
+            }
+        } else {
+            bool changed = false;
+            for (int axis = 0; axis < 3; ++axis)
+                changed |= std::abs(ik_drag.live[axis] - ik_drag.start[axis]) > 1e-3f;
+            CameraPose pose{};
+            pose[0] = double(limb);
+            for (int axis = 0; axis < 3; ++axis)
+                pose[std::size_t(axis) + 1] = double(ik_drag.live[axis]);
+            pose[4] = double(rig::quantize_ik_roll(ik_drag.roll));
+            pose[5] = 1.0;
+            pose[6] = 0.0;
+            if (changed && d.send(EditorAction::SceneSandboxRigIk, double(index), &pose)) {
+                // The drawer shows the commit at once; the override holds the
+                // live target until DLYRIG01 reflects it (bounded to .35 s).
+                auto& edit = sandbox.ik_edit;
+                if (edit.uid == ik_drag.uid) {
+                    auto& shown = edit.value.limbs[limb];
+                    shown.enabled = true;
+                    for (int axis = 0; axis < 3; ++axis)
+                        shown.target[axis] = ik_drag.live[axis];
+                    shown.roll = rig::quantize_ik_roll(ik_drag.roll);
+                    edit.until = now + 1.0;
+                }
+                ik_drag.override_until = now + .35;
+                ik_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
+                scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb),
+                                                            ik_drag.live, ik_drag.roll);
+                ik_drag.override_active = true;
+                ik_drag.active = false;
+            } else {
+                clear_ik_drag();
+            }
+        }
+    }
+    if (!ik_drag.active && ik_drag.override_active) {
+        const rig::Pose* pose = rig_poses ? rig_poses->find(ik_drag.uid) : nullptr;
+        const std::size_t limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
+        bool reflected = pose && pose->ik.limbs[limb].enabled;
+        for (int axis = 0; axis < 3 && reflected; ++axis)
+            reflected = std::abs(pose->ik.limbs[limb].target[axis] - ik_drag.live[axis]) < .01f;
+        const bool superseded = rig_poses && rig_poses->sequence != ik_drag.override_seq;
+        if (reflected || superseded || now > ik_drag.override_until)
+            clear_ik_drag();
     }
 
     std::array<Marker, scene_sandbox::kMaxItems> markers{};
@@ -1536,13 +1731,103 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const float mdy = io.MousePos.y - markers[sandbox.selected].screen.y;
         marker_handle = mdx * mdx + mdy * mdy <= (13 * scale) * (13 * scale);
     }
-    // Rotate rings: the object gizmo keeps its hover, then a ring beats the
+    // Limb IK diamonds: one at each enabled limb's target (the live drag
+    // target, then the commit until it publishes), a faint tether to where the
+    // hand or ankle actually reached, and the model X / Y / Z arms on the
+    // selected limb. Under the pointer they beat the rotate rings and dots.
+    struct IkHandle {
+        bool visible = false;
+        ImVec2 at{};
+        bool end_ok = false;
+        ImVec2 end{};
+        bool tip_ok[3]{};
+        ImVec2 tips[3]{};
+    };
+    std::array<IkHandle, rig::kLimbCount> ik_handles{};
+    std::shared_ptr<const scene_sandbox_runtime::RigInfo> ik_info;
+    int ik_hover = -1, ik_hover_axis = -1;
+    if ((rig_mode || sandbox.rig_show_bone) && sandbox.selected < scene_count &&
+        scene.items[sandbox.selected].rig()) {
+        const ss::Item& owner = scene.items[sandbox.selected];
+        ik_info = rig_live ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
+        if (ik_info && ik_info->uid == owner.uid && ik_info->ik_mask) {
+            const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr;
+            const rig::LimbIk& ik = ik_shown(sandbox, owner.uid, pose, now);
+            const bool dragging_owner =
+                (ik_drag.active || ik_drag.override_active) && ik_drag.uid == owner.uid;
+            for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
+                const bool held = dragging_owner && ik_drag.limb == int(limb);
+                if (!(ik_info->ik_mask & (1u << limb)) || (!ik.limbs[limb].enabled && !held))
+                    continue;
+                const float* target = held ? ik_drag.live : ik.limbs[limb].target;
+                IkHandle& handle = ik_handles[limb];
+                const Vec3 world = ik_to_world(*ik_info, target);
+                handle.visible = project_world(view, world, handle.at);
+                if (!handle.visible)
+                    continue;
+                if (ik_info->ik_solved & (1u << limb))
+                    handle.end_ok =
+                        project_world(view, ik_to_world(*ik_info, ik_info->ik_end[limb]), handle.end);
+                if (sandbox.ik_limb != int(limb))
+                    continue;
+                for (int axis = 0; axis < 3; ++axis) {
+                    const Vec3 direction = ik_world_axis(*ik_info, axis);
+                    const double length = kIkAxisLength * double(ik_info->root_scale);
+                    handle.tip_ok[axis] = project_world(
+                        view,
+                        Vec3{world[0] + direction[0] * length, world[1] + direction[1] * length,
+                             world[2] + direction[2] * length},
+                        handle.tips[axis]);
+                }
+            }
+            if (in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center &&
+                !marker_handle) {
+                // The selected diamond's arms first (outside its 9 px core),
+                // then the nearest diamond within 10 px.
+                const float core = 9 * scale;
+                float best_sq = (8 * scale) * (8 * scale);
+                if (sandbox.ik_limb >= 0 && sandbox.ik_limb < int(rig::kLimbCount)) {
+                    const IkHandle& handle = ik_handles[std::size_t(sandbox.ik_limb)];
+                    const float cx = io.MousePos.x - handle.at.x, cy = io.MousePos.y - handle.at.y;
+                    if (handle.visible && cx * cx + cy * cy > core * core)
+                        for (int axis = 0; axis < 3; ++axis) {
+                            if (!handle.tip_ok[axis])
+                                continue;
+                            const float dist_sq =
+                                segment_distance_sq(io.MousePos, handle.at, handle.tips[axis]);
+                            if (dist_sq <= best_sq) {
+                                best_sq = dist_sq;
+                                ik_hover = sandbox.ik_limb;
+                                ik_hover_axis = axis;
+                            }
+                        }
+                }
+                if (ik_hover < 0) {
+                    best_sq = (10 * scale) * (10 * scale);
+                    for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
+                        const IkHandle& handle = ik_handles[limb];
+                        if (!handle.visible)
+                            continue;
+                        const float hx = io.MousePos.x - handle.at.x;
+                        const float hy = io.MousePos.y - handle.at.y;
+                        if (hx * hx + hy * hy <= best_sq) {
+                            best_sq = hx * hx + hy * hy;
+                            ik_hover = int(limb);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sandbox.ik_hover = ik_hover;
+    sandbox.ik_hover_axis = ik_hover_axis;
+    // Rotate rings: the object gizmo keeps its hover, a Limb IK diamond, then a ring beats the
     // dots. Pitch coral, Yaw mint, Roll accent; dimmed at rest, bright under
     // the pointer or while dragged (the other two fade back).
     int hover_ring = -1;
     if (rings_ok) {
-        if (in_scene && !sandbox.drag_active && !sandbox.gizmo.active && !ring.active &&
-            hover_axis < 0 && !hover_center && !marker_handle)
+        if (in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center && !marker_handle &&
+            ik_hover < 0)
             hover_ring = rig::pick_ring(ring_shape, io.MousePos.x, io.MousePos.y,
                                         rig::kRingHitPx * scale);
         const ImVec4 colours[3]{t::Rgb(ui::rail::DANGER), t::curve_y, t::curve_x};
@@ -1578,11 +1863,45 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // and a live gesture or drop never highlights a bone.
     const float bone_radius = 9 * scale;
     int hover_bone = -1;
-    if (rig_live && in_scene && !sandbox.drag_active && !sandbox.gizmo.active && !ring.active &&
-        hover_axis < 0 && !hover_center && !marker_handle && hover_ring < 0)
+    if (rig_live && in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center &&
+        !marker_handle && hover_ring < 0 && ik_hover < 0)
         hover_bone = rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
                                    io.MousePos.y, bone_radius);
     sandbox.rig_hover_bone = hover_bone;
+    // Draw the Limb IK diamonds over the rings and dots.
+    for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
+        const IkHandle& handle = ik_handles[limb];
+        if (!handle.visible)
+            continue;
+        const bool selected = sandbox.ik_limb == int(limb);
+        const bool dragged = ik_drag.active && ik_drag.limb == int(limb);
+        const bool hovered = ik_hover == int(limb) && ik_hover_axis < 0;
+        if (handle.end_ok) {
+            const float gx = handle.end.x - handle.at.x, gy = handle.end.y - handle.at.y;
+            if (gx * gx + gy * gy > (4 * scale) * (4 * scale))
+                dl->AddLine(handle.end, handle.at, tint(t::accent_default, 0.45f), 1.0f * scale);
+        }
+        if (selected) {
+            const std::array<ImVec4, 3> colours{t::curve_x, t::curve_y, t::camera_marker_selected};
+            for (int axis = 0; axis < 3; ++axis) {
+                if (!handle.tip_ok[axis])
+                    continue;
+                const bool hot = (ik_drag.active && ik_drag.axis == axis && dragged) ||
+                                 (ik_hover == int(limb) && ik_hover_axis == axis);
+                const ImU32 colour = hot ? IM_COL32_WHITE : tint(colours[std::size_t(axis)], 0.85f);
+                dl->AddLine(handle.at, handle.tips[axis], colour, (hot ? 2.2f : 1.3f) * scale);
+                diamond(dl, handle.tips[axis], (hot ? 3.6f : 2.8f) * scale, colour);
+            }
+        }
+        const float radius = (hovered || dragged ? 7.0f : 6.0f) * scale;
+        diamond(dl, handle.at, radius + 1.6f * scale, IM_COL32(8, 10, 12, 170));
+        const ImU32 fill = selected || dragged ? t::U32(t::accent_default)
+                           : hovered          ? t::U32(t::text_primary)
+                                              : tint(t::text_muted, 0.9f);
+        diamond(dl, handle.at, radius, fill);
+        if (selected || dragged)
+            diamond(dl, handle.at, 2.0f * scale, IM_COL32(8, 10, 12, 220));
+    }
     // Subtle axis label only while the handle is hovered or dragged; it never
     // adds floating text to an idle viewport.
     if (move_tool && origin_visible) {
@@ -1602,7 +1921,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
     // Kara hover name pill for the object under the pointer (its own handle or
     // an axis keeps the stage clean instead). A hovered ring shows its angle.
-    if (hover_ring >= 0 && rings_ok) {
+    if (ik_hover >= 0) {
+        const IkHandle& handle = ik_handles[std::size_t(ik_hover)];
+        char label[48];
+        if (ik_hover_axis >= 0)
+            std::snprintf(label, sizeof(label), "%s \xC2\xB7 %s", rig::kLimbLabels[ik_hover],
+                          ik_hover_axis == 0 ? "X" : ik_hover_axis == 1 ? "Y" : "Z");
+        else
+            std::snprintf(label, sizeof(label), "%s", rig::kLimbLabels[ik_hover]);
+        name_pill(dl, ImVec2(handle.at.x, handle.at.y + 12 * scale), label, io.DisplaySize, scale);
+    } else if (hover_ring >= 0 && rings_ok) {
         const ss::Item& owner = scene.items[sandbox.selected];
         rig::BoneAngles angles{};
         if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
@@ -1632,8 +1960,41 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Mouse picking: the selected object's axis/centre handle wins over its
     // marker; another marker click selects it. Empty space is left alone so a
     // drag never accidentally re-places an object.
-    if (in_scene && ImGui::IsMouseClicked(0) && !sandbox.drag_active && !sandbox.gizmo.active &&
-        !ring.active) {
+    if (in_scene && ImGui::IsMouseClicked(0) && ik_hover >= 0 && ik_info && !sandbox.busy()) {
+        // Grab a Limb IK diamond (or one of its arms): select the limb, open
+        // its section and drag the target from where it is shown now.
+        sandbox_pointer_consumed_ = true;
+        const ss::Item& owner = scene.items[sandbox.selected];
+        const std::size_t limb = std::size_t(ik_hover);
+        const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr;
+        const rig::LimbTarget shown = ik_shown(sandbox, owner.uid, pose, now).limbs[limb];
+        float base[3]{shown.target[0], shown.target[1], shown.target[2]};
+        float roll = shown.roll;
+        if (ik_drag.override_active && ik_drag.uid == owner.uid && ik_drag.limb == int(limb)) {
+            for (int axis = 0; axis < 3; ++axis)
+                base[axis] = ik_drag.live[axis];
+            roll = ik_drag.roll;
+        } else if (ik_drag.override_active) {
+            scene_sandbox_runtime::clear_ik_drag_override();
+        }
+        sandbox.ik_limb = int(limb);
+        sandbox.pose_section = 5;  // Limb IK opens on its own
+        ik_drag.active = true;
+        ik_drag.limb = int(limb);
+        ik_drag.axis = ik_hover_axis;
+        ik_drag.uid = owner.uid;
+        ik_drag.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
+        ik_drag.roll = roll;
+        ik_drag.base_mouse = io.MousePos;
+        for (int axis = 0; axis < 3; ++axis)
+            ik_drag.start[axis] = ik_drag.base[axis] = ik_drag.live[axis] = base[axis];
+        ik_drag.override_until = -1;
+        ik_drag.override_seq = 0;
+        scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb), ik_drag.live,
+                                                    ik_drag.roll);
+        ik_drag.override_active = true;
+    } else if (in_scene && ImGui::IsMouseClicked(0) && !sandbox.drag_active &&
+               !sandbox.gizmo.active && !ring.active && !ik_drag.active) {
         int hit = -1;
         float best = 28 * scale;
         for (unsigned index = 0; index < scene_count; ++index) {

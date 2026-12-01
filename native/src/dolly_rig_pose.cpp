@@ -575,7 +575,40 @@ bool Pose::edited() const noexcept {
 }
 
 bool Pose::empty() const noexcept {
-    return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default();
+    return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default() &&
+           !ik.active();
+}
+
+bool LimbIk::any_limb() const noexcept {
+    for (const LimbTarget& limb : limbs)
+        if (limb.enabled)
+            return true;
+    return false;
+}
+
+bool LimbIk::active() const noexcept { return pelvis_z != 0.0f || any_limb(); }
+
+bool LimbIk::same(const LimbIk& other) const noexcept {
+    if (pelvis_z != other.pelvis_z)
+        return false;
+    for (std::size_t i = 0; i < kLimbCount; ++i)
+        if (!limbs[i].same(other.limbs[i]))
+            return false;
+    return true;
+}
+
+float quantize_ik_roll(float degrees) noexcept {
+    if (!finite(degrees))
+        return 0.0f;
+    const float clamped = std::clamp(degrees, -kIkRollMax, kIkRollMax);
+    return float(std::lround(double(clamped) * 10.0)) / 10.0f;
+}
+
+float quantize_pelvis(float units) noexcept {
+    if (!finite(units))
+        return 0.0f;
+    const float clamped = std::clamp(units, -kPelvisMax, kPelvisMax);
+    return float(std::lround(double(clamped) * 10.0)) / 10.0f;
 }
 
 bool Pose::details_default() const noexcept {
@@ -1793,6 +1826,62 @@ std::vector<BoneOverride> freeze_overrides(const Skeleton& base,
     return out;
 }
 
+bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
+                   float out[3]) noexcept {
+    if (part == kIkPelvisPart) {
+        const float z = quantize_pelvis(ik.pelvis_z);
+        if (z == 0.0f)
+            return false;
+        key = kIkKey | (kIkPelvisPart << 16);
+        out[0] = z;
+        out[1] = out[2] = 0.0f;
+        return true;
+    }
+    if (part >= kLimbCount)
+        return false;
+    const LimbTarget& limb = ik.limbs[part];
+    if (!limb.enabled)
+        return false;
+    for (float v : limb.target)
+        if (!finite(v) || std::abs(v) > kIkTargetLimit)
+            return false;
+    const long tenths = std::lround((double(quantize_ik_roll(limb.roll)) + kIkRollMax) * 10.0);
+    key = kIkKey | (part << 16) | (std::uint32_t(tenths) << 19);
+    for (int axis = 0; axis < 3; ++axis)
+        out[axis] = limb.target[axis];
+    return true;
+}
+
+bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept {
+    if (!is_ik_key(key))
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!finite(value[axis]))
+            return false;
+    const std::uint32_t part = (key >> 16) & 7u;
+    const std::uint32_t tenths = key >> 19;
+    if (part == kIkPelvisPart) {
+        const float z = value[0];
+        if (tenths != 0 || out.pelvis_z != 0.0f || z == 0.0f || std::abs(z) > kPelvisMax ||
+            quantize_pelvis(z) != z || value[1] != 0.0f || value[2] != 0.0f)
+            return false;
+        out.pelvis_z = z;
+        return true;
+    }
+    if (part >= kLimbCount || tenths > std::uint32_t(2.0f * kIkRollMax * 10.0f) ||
+        out.limbs[part].enabled)
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        if (std::abs(value[axis]) > kIkTargetLimit)
+            return false;
+    LimbTarget& limb = out.limbs[part];
+    limb.enabled = true;
+    limb.roll = quantize_ik_roll(float(tenths) / 10.0f - kIkRollMax);
+    for (int axis = 0; axis < 3; ++axis)
+        limb.target[axis] = value[axis];
+    return true;
+}
+
 bool decode(const RigWireBlock& block, PoseConfig& out) {
     const RigWireHeader& header = block.header;
     if (std::memcmp(header.magic, kWireMagic, sizeof(kWireMagic)) != 0 ||
@@ -1863,6 +1952,11 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
             const std::size_t first = std::size_t(group) * kDetailGroupSize;
             for (std::size_t d = first; d < first + kDetailGroupSize; ++d)
                 entry->pose.details[d] = decoded.details[d];
+        } else if (is_ik_key(row.key)) {
+            if (!decode_ik_row(row.key, row.value, entry->pose.ik)) {
+                ++result.rejected;
+                continue;
+            }
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);

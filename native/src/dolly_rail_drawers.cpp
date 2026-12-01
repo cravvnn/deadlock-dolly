@@ -1471,11 +1471,14 @@ enum PoseSection : int {
     kSectionFace,
     kSectionExtras,
     kSectionBone,
+    kSectionIk,  // drawn right under Quick pose
     kSectionCount
 };
 constexpr const char* kSectionLabels[kSectionCount] = {
     "Quick pose##rig-section-quick", "Hands##rig-section-hands", "Face##rig-section-face",
-    "Extras##rig-section-extras", "Selected bone##rig-section-bone"};
+    "Extras##rig-section-extras", "Selected bone##rig-section-bone", "Limb IK##rig-section-ik"};
+// SandboxUiState::rig_rects slot of each section header.
+constexpr int section_rect(int section) { return section == kSectionIk ? 14 : 6 + section; }
 
 // One collapsible section header with its dim summary on the right; opening
 // it closes whichever section was open. Returns whether it is open.
@@ -1485,7 +1488,7 @@ bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, int sectio
     k::BeginRow(18, 6);
     if (k::SectionDisclosure(kSectionLabels[section], &open) && !d.measuring)
         sandbox.pose_section = open ? section : -1;
-    sandbox.rig_rects[6 + section] = last_item_rect();
+    sandbox.rig_rects[section_rect(section)] = last_item_rect();
     if (summary && summary[0]) {
         const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
         k::Spring(width);
@@ -1746,9 +1749,258 @@ void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
     sandbox.detail_edit.dragging = active;
 }
 
+// ----- Pose page: Limb IK ----------------------------------------------------------
+// One SceneSandboxRigIk (action 177): op 0..3 one limb ([1..3] model-space
+// target, [4] roll, [5] on / off), 4 the pelvis offset ([1]), 5 every limb off
+// and the pelvis back to 0, 6 one baked bone override ([1] key, [2..4] pitch,
+// yaw, roll). `merge` folds the event into the previous step of the character.
+bool ik_send(RailDesignState& d, unsigned selected_index, int op, const double (&v)[5],
+             bool merge) {
+    CameraPose p{};
+    p[0] = double(op);
+    for (int i = 0; i < 5; ++i)
+        p[std::size_t(i) + 1] = v[i];
+    p[6] = merge ? 1.0 : 0.0;
+    return d.send(EditorAction::SceneSandboxRigIk, selected_index, &p);
+}
+
+bool ik_send_limb(RailDesignState& d, unsigned selected_index, rig::Limb limb,
+                  const rig::LimbTarget& target, bool merge) {
+    double v[5]{};
+    if (target.enabled) {
+        for (int axis = 0; axis < 3; ++axis)
+            v[axis] = std::clamp(double(target.target[axis]), -double(rig::kIkTargetLimit),
+                                 double(rig::kIkTargetLimit));
+        v[3] = double(rig::quantize_ik_roll(target.roll));
+        v[4] = 1.0;
+    }
+    return ik_send(d, selected_index, int(limb), v, merge);
+}
+
+// Where a limb starts when it is turned on (or snapped back): exactly where
+// the FK pose holds its hand or ankle, bending to its current side.
+rig::LimbTarget ik_at_pose(const scene_sandbox_runtime::RigInfo& info, std::size_t limb) {
+    rig::LimbTarget target{};
+    target.enabled = true;
+    for (int axis = 0; axis < 3; ++axis)
+        target.target[axis] = info.ik_fk_end[limb][axis];
+    target.roll = rig::quantize_ik_roll(info.ik_natural_roll[limb]);
+    return target;
+}
+
+// Turn one limb off and keep its pose: its solved rotations become plain
+// bone overrides (one event per bone), then the limb goes off, all in one
+// undo step. A limb the runtime has not solved just goes off.
+void ik_limb_off(RailDesignState& d, unsigned selected_index,
+                 const scene_sandbox_runtime::RigInfo* info, std::size_t limb, bool merge) {
+    const bool bake = info && (info->ik_solved & (1u << limb)) && !info->ik_bake[limb].empty();
+    if (bake)
+        for (const auto& bone : info->ik_bake[limb]) {
+            const double v[5]{double(bone.key), double(bone.angles.pitch),
+                              double(bone.angles.yaw), double(bone.angles.roll), 0.0};
+            ik_send(d, selected_index, 6, v, true);
+        }
+    ik_send_limb(d, selected_index, rig::Limb(limb), rig::LimbTarget{}, merge || bake);
+}
+
+// Limb IK: Pin feet, the (i) and Reset; Pelvis height; the centred limb
+// pills; then the selected limb's target, its Elbow / Knee roll, Snap to pose
+// and Off. Every step is one undo step; drags merge into one per character.
+void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_index,
+                const scene_sandbox_runtime::RigInfo* info, std::uint32_t mask) {
+    auto& edit = sandbox.ik_edit;
+    rig::LimbIk& value = edit.value;
+    const double now = ImGui::GetTime();
+    const bool live = info != nullptr && !d.measuring;
+    if (sandbox.ik_limb >= 0 &&
+        (sandbox.ik_limb >= int(rig::kLimbCount) || !(mask & (1u << sandbox.ik_limb))))
+        sandbox.ik_limb = -1;
+    constexpr std::uint32_t kLegs =
+        (1u << std::size_t(rig::Limb::LegL)) | (1u << std::size_t(rig::Limb::LegR));
+    const auto hold = [&] { edit.until = now + 1.0; };
+    // Pin feet, the (i), then this section's Reset.
+    k::BeginRow(30, 8);
+    if ((mask & kLegs) == kLegs) {
+        bool pinned = value.limbs[std::size_t(rig::Limb::LegL)].enabled &&
+                      value.limbs[std::size_t(rig::Limb::LegR)].enabled;
+        if (k::Checkbox("Pin feet##rig-ik-pin", &pinned) && live) {
+            for (rig::Limb leg : {rig::Limb::LegL, rig::Limb::LegR}) {
+                const std::size_t at = std::size_t(leg);
+                if (pinned && !value.limbs[at].enabled) {
+                    value.limbs[at] = ik_at_pose(*info, at);
+                    ik_send_limb(d, selected_index, leg, value.limbs[at], true);
+                } else if (!pinned && value.limbs[at].enabled) {
+                    value.limbs[at] = rig::LimbTarget{};
+                    ik_limb_off(d, selected_index, info, at, true);
+                }
+            }
+            hold();
+        }
+        sandbox.rig_rects[16] = last_item_rect();
+    }
+    k::InfoButton("##rig-ik-info", "Enable a limb to drag its diamond handle in 3D. Pin feet "
+                                   "locks both ankles while crouching.");
+    sandbox.rig_rects[18] = last_item_rect();
+    if (section_reset("Reset##rig-ik-reset", value.active()) && live) {
+        value = rig::LimbIk{};
+        const double zero[5]{};
+        ik_send(d, selected_index, 5, zero, false);
+        sandbox.ik_limb = -1;
+        hold();
+    }
+    sandbox.rig_rects[20] = last_item_rect();
+    k::ItemTooltip("Every limb back to its pose and the pelvis to rest.");
+    k::EndRow();
+    k::VGap(8);
+    // Pelvis height: lowers or lifts the hips; pinned feet stay planted.
+    bool active = false;
+    {
+        float z = value.pelvis_z;
+        f::SliderOpts opts = f::Resets(0.0f, info == nullptr);
+        opts.snapStep = 2.0f;
+        opts.typeFmt = "%.1f";
+        const auto e = f::SliderLine("Pelvis height###rig-ik-pelvis", &z, -rig::kPelvisMax,
+                                     rig::kPelvisMax, "%.1f", 76, 0, opts);
+        sandbox.rig_rects[17] = last_item_rect();
+        active |= e.active;
+        if ((e.changed || e.released) && live) {
+            const float next = rig::quantize_pelvis(z);
+            const bool moved = next != value.pelvis_z;
+            value.pelvis_z = next;
+            hold();
+            if ((moved || e.released) && (e.released || now - edit.sent_at >= 0.05)) {
+                const double v[5]{double(next), 0, 0, 0, 0};
+                if (ik_send(d, selected_index, int(rig::kIkPelvisPart), v, true))
+                    edit.sent_at = now;
+            }
+        }
+    }
+    k::VGap(10);
+    // L Arm | R Arm | L Leg | R Leg, centred: a click turns the limb on where it
+    // already is and selects it; an enabled limb carries a small accent dot.
+    {
+        int count = 0;
+        for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
+            count += (mask & (1u << limb)) ? 1 : 0;
+        constexpr float kPill = 72.0f, kGap = 4.0f;
+        k::BeginRow(30, kGap);
+        const float row = float(count) * kPill + float(std::max(count - 1, 0)) * kGap;
+        const float lead = std::floor((k::Avail() - row) * 0.5f);
+        if (lead > 0.0f)
+            k::HGap(lead);
+        for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
+            if (!(mask & (1u << limb)))
+                continue;
+            char label[48];
+            std::snprintf(label, sizeof(label), "%s##rig-ik-limb-%zu", rig::kLimbLabels[limb],
+                          limb);
+            if (k::Tab(label, sandbox.ik_limb == int(limb), kPill) && live) {
+                sandbox.ik_limb = int(limb);
+                if (!value.limbs[limb].enabled) {
+                    value.limbs[limb] = ik_at_pose(*info, limb);
+                    ik_send_limb(d, selected_index, rig::Limb(limb), value.limbs[limb], false);
+                    hold();
+                }
+            }
+            const ImVec4 pill = last_item_rect();
+            ImVec4& row_rect = sandbox.rig_rects[15];
+            row_rect = row_rect.z > row_rect.x
+                           ? ImVec4(std::min(row_rect.x, pill.x), std::min(row_rect.y, pill.y),
+                                    std::max(row_rect.z, pill.z), std::max(row_rect.w, pill.w))
+                           : pill;
+            if (value.limbs[limb].enabled) {
+                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
+                const float s = k::Scale();
+                ImGui::GetWindowDrawList()->AddCircleFilled(
+                    ImVec2(max.x - 8.0f * s, min.y + 8.0f * s), 2.5f * s,
+                    ImGui::GetColorU32(t::accent_default), 10);
+            }
+        }
+        k::EndRow();
+    }
+    // The selected limb: its target, its bend roll, Snap to pose and Off.
+    const int selected = sandbox.ik_limb;
+    if (selected >= 0 && value.limbs[std::size_t(selected)].enabled) {
+        const std::size_t at = std::size_t(selected);
+        rig::LimbTarget& limb = value.limbs[at];
+        const auto push = [&](bool released) {
+            hold();
+            if (released || now - edit.sent_at >= 0.05)
+                if (ik_send_limb(d, selected_index, rig::Limb(at), limb, true))
+                    edit.sent_at = now;
+        };
+        k::VGap(10);
+        k::BeginRow(30, 6);
+        const float field = std::floor((k::Avail() - 3.0f * 12.0f - 5.0f * 6.0f) / 3.0f);
+        static constexpr const char* kAxes[3] = {"X", "Y", "Z"};
+        // A diamond drag on this limb shows its live target here.
+        const auto& drag = sandbox.ik_drag;
+        const bool dragged = drag.active && drag.uid == edit.uid && drag.limb == selected;
+        for (int axis = 0; axis < 3; ++axis) {
+            k::Text(kAxes[axis], t::text_muted, k::Role::Body, 18.0f, 12.0f, k::Align::Center);
+            char id[32];
+            std::snprintf(id, sizeof(id), "##rig-ik-%zu-%d", at, axis);
+            double v = double(dragged ? drag.live[axis] : limb.target[axis]);
+            const double reset = info ? double(info->ik_fk_end[at][axis]) : v;
+            const auto e = f::DragField(id, &v, 0.1, reset, field, info == nullptr, 1.0);
+            active |= e.active;
+            if ((e.changed || e.released) && live && !dragged) {
+                const float next = float(std::clamp(v, -double(rig::kIkTargetLimit),
+                                                    double(rig::kIkTargetLimit)));
+                const bool moved = next != limb.target[axis];
+                limb.target[axis] = next;
+                if (moved || e.released)
+                    push(e.released);
+            }
+        }
+        k::EndRow();
+        k::VGap(8);
+        {
+            const bool leg = at >= std::size_t(rig::Limb::LegL);
+            char label[48];
+            std::snprintf(label, sizeof(label), "%s###rig-ik-roll-%zu",
+                          leg ? "Knee roll" : "Elbow roll", at);
+            float roll = limb.roll;
+            f::SliderOpts opts = f::Resets(0.0f, info == nullptr);
+            opts.snapStep = 15.0f;
+            opts.typeFmt = "%.0f";
+            const auto e = f::SliderLine(label, &roll, -rig::kIkRollMax, rig::kIkRollMax,
+                                         "%.0f\xC2\xB0", 76, 0, opts);
+            sandbox.rig_rects[19] = last_item_rect();
+            active |= e.active;
+            if ((e.changed || e.released) && live) {
+                const float next = rig::quantize_ik_roll(roll);
+                const bool moved = next != limb.roll;
+                limb.roll = next;
+                if (moved || e.released)
+                    push(e.released);
+            }
+        }
+        k::VGap(8);
+        k::BeginRow(30, 6);
+        const float half = std::floor((k::Avail() - 6.0f) * 0.5f);
+        if (k::Button("Snap to pose##rig-ik-snap", half, k::Btn::Secondary, info == nullptr) &&
+            live) {
+            limb = ik_at_pose(*info, at);
+            ik_send_limb(d, selected_index, rig::Limb(at), limb, false);
+            hold();
+        }
+        k::ItemTooltip("Move the target back to where the pose holds the limb.");
+        if (k::Button("Off##rig-ik-off", half, k::Btn::Secondary, info == nullptr) && live) {
+            limb = rig::LimbTarget{};
+            ik_limb_off(d, selected_index, info, at, false);
+            sandbox.ik_limb = -1;
+            hold();
+        }
+        k::ItemTooltip("Stop driving this limb; it keeps its current pose.");
+        k::EndRow();
+    }
+    edit.dragging = active;
+}
+
 // The Rig drawer body under the sticky header: the Pose page (3D workflow
-// bar, then the exclusive Quick pose, Hands, Face, Extras and Selected bone
-// sections) or the Clips / Cloth pages.
+// bar, then the exclusive Quick pose, Limb IK, Hands, Face, Extras and
+// Selected bone sections) or the Clips / Cloth pages.
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
               unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
               const rig::Pose* pose) {
@@ -1766,15 +2018,19 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     k::EndRow();
     k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, Shift "
                    "fast, Alt 15\xC2\xB0 steps, Esc cancels).");
-    for (int section = 0; section < kSectionCount; ++section)
-        sandbox.rig_rects[6 + section] = ImVec4();
-    sandbox.rig_rects[11] = sandbox.rig_rects[12] = sandbox.rig_rects[13] = ImVec4();
+    for (std::size_t at = 6; at < std::size(sandbox.rig_rects); ++at)
+        sandbox.rig_rects[at] = ImVec4();
     const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
     auto& shown = detail_shown(sandbox, item, pose);
+    const rig::LimbIk& ik = ik_shown(sandbox, item.uid, pose, ImGui::GetTime());
+    const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
     // A section the hero cannot use never stays open.
-    const bool offered[kSectionCount] = {true, (features & rig::kFeatureHands) != 0,
+    const bool offered[kSectionCount] = {true,
+                                         (features & rig::kFeatureHands) != 0,
                                          (features & rig::kFeatureFace) != 0,
-                                         (features & rig::kFeatureExtras) != 0, true};
+                                         (features & rig::kFeatureExtras) != 0,
+                                         true,
+                                         ik_mask != 0};
     if (sandbox.pose_section >= 0 && sandbox.pose_section < kSectionCount &&
         !offered[sandbox.pose_section] && !d.measuring)
         sandbox.pose_section = kSectionBone;
@@ -1794,6 +2050,27 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                 k::VGap(10);
                 rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
             }
+    }
+    // 1b. Limb IK (only with at least one arm or leg chain).
+    if (offered[kSectionIk]) {
+        split();
+        char summary[32]{};
+        int on = 0, last = -1;
+        for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
+            if (ik.limbs[limb].enabled && (ik_mask & (1u << limb))) {
+                ++on;
+                last = int(limb);
+            }
+        if (on == 1)
+            std::snprintf(summary, sizeof(summary), "%s", rig::kLimbLabels[last]);
+        else if (on > 1)
+            std::snprintf(summary, sizeof(summary), "%d limbs", on);
+        else if (ik.pelvis_z != 0.0f)
+            std::snprintf(summary, sizeof(summary), "Pelvis %+.0f", double(ik.pelvis_z));
+        if (pose_section_header(d, sandbox, kSectionIk, summary)) {
+            k::VGap(10);
+            ik_section(d, sandbox, selected_index, rig_info, ik_mask);
+        }
     }
     // 2. Hands (only with finger chains).
     if (offered[kSectionHands]) {

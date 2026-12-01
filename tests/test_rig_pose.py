@@ -126,12 +126,22 @@ class CharacterModelTests(unittest.TestCase):
 
 class RigWireTests(unittest.TestCase):
     def test_layout_is_pinned(self):
-        self.assertEqual(object_wire.SCENE_RIG.size, 3064)
-        self.assertEqual(object_wire.SCENE_RIG_OFFSET, object_wire.SCENE_SANDBOX_OFFSET + 25600)
-        self.assertLessEqual(object_wire.SCENE_RIG_OFFSET + object_wire.SCENE_RIG.size,
-                             object_wire.SCENE_SANDBOX_STATUS_OFFSET)
-        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
-        self.assertIn("kEditorSceneRigOffset = kEditorSceneSandboxOffset + 25600", header)
+        # ABI 2: 512 rows in a 12 KiB rig page right after the sandbox page.
+        self.assertEqual(object_wire.SCENE_RIG.size, 24 + 512 * 20)
+        self.assertEqual(object_wire.SCENE_RIG_ABI, 2)
+        self.assertEqual(rig_pose.MAX_WIRE_ROWS, 512)
+        self.assertEqual(object_wire.SCENE_RIG_OFFSET, object_wire.SCENE_SANDBOX_MAPPING_BYTES)
+        self.assertEqual(object_wire.SCENE_RIG_OFFSET, 2191360)
+        self.assertLessEqual(object_wire.SCENE_RIG.size, object_wire.SCENE_RIG_PAGE_BYTES)
+        self.assertEqual(object_wire.SCENE_RIG_MAPPING_BYTES, 2203648)
+        protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(encoding="utf-8")
+        self.assertIn("kEditorSceneRigOffset = kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes",
+                      protocol)
+        self.assertIn("kEditorSceneRigPageBytes = 12288", protocol)
+        self.assertIn("kMappingBytes == 2203648", protocol)
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn("kWireAbi = 2;", header)
+        self.assertIn("sizeof(RigWireBlock) == 10264", header)
         self.assertEqual(object_wire.SCENE_SANDBOX_ROW_FLAG_RIG, 16)
 
     def test_row_flags_mark_characters_only(self):
@@ -149,7 +159,7 @@ class RigWireTests(unittest.TestCase):
              "bones": {f"{key:08x}": [-40.0, 0.0, 0.0]}})
         data = object_wire.pack_rig(6, project.objects)
         magic, sequence, abi, count, reserved = struct.unpack_from("<8s4I", data)
-        self.assertEqual((magic, sequence, abi, count, reserved), (b"DLYRIG01", 6, 1, 3, 0))
+        self.assertEqual((magic, sequence, abi, count, reserved), (b"DLYRIG01", 6, 2, 3, 0))
         uid, row_key, v0, _v1, _v2 = struct.unpack_from("<2I3f", data, 24)
         self.assertEqual((uid, row_key, v0), (project.objects[0].uid, 1, 45.0))
         unpacked = object_wire.unpack_rig(data)
@@ -166,26 +176,38 @@ class RigWireTests(unittest.TestCase):
             object_wire.pack_rig(2, [bogus])
 
     def test_capacity_is_shared_across_characters(self):
+        # Nine idle characters; seven carry 64 bones and the eighth 63, so the
+        # scene sits exactly at 512 rows. One more row anywhere is refused.
         project = Project(name="Crowd")
-        for index in range(3):
+        for index in range(9):
             project = picks.place_stock_prop(project, HAZE, [float(index), 0.0, 0.0])
-        for index in range(2):
-            pose = {}
-            for bone in range(rig_pose.MAX_BONES_PER_OBJECT):
-                pose = rig_pose.with_bone(pose, rig_pose.bone_key(f"b{bone}"), (1, 0, 0))
-            project = picks.set_rig_pose(project, index, pose)
-        big = {}
-        for bone in range(rig_pose.MAX_WIRE_ROWS - 2 * rig_pose.MAX_BONES_PER_OBJECT + 1):
-            big = rig_pose.with_bone(big, rig_pose.bone_key(f"c{bone}"), (1, 0, 0))
+        full = {}
+        for bone in range(rig_pose.MAX_BONES_PER_OBJECT):
+            full = rig_pose.with_bone(full, rig_pose.bone_key(f"b{bone}"), (1, 0, 0))
+        for index in range(7):
+            project = picks.set_rig_pose(project, index, full)
+        project = picks.set_rig_pose(project, 7, rig_pose.without_bone(full, rig_pose.bone_key("b0")))
+        self.assertEqual(sum(rig_pose.row_count(obj.rig_pose) for obj in project.objects),
+                         rig_pose.MAX_WIRE_ROWS)
+        data = object_wire.pack_rig(2, project.objects)
+        self.assertEqual(struct.unpack_from("<8s4I", data)[3], rig_pose.MAX_WIRE_ROWS)
+        unpacked = object_wire.unpack_rig(data)
+        self.assertEqual(len(unpacked["poses"]), 9)
         with self.assertRaises(ValueError):
-            picks.set_rig_pose(project, 2, big)
+            picks.set_rig_pose(project, 8, {"preset": "idle", "bones": {
+                f"{rig_pose.bone_key('c0'):08x}": [1.0, 0.0, 0.0]}})
+        with self.assertRaises(ValueError):
+            picks.set_rig_pose(project, 8, rig_pose.with_pelvis({"preset": "idle"}, -8))
 
     def test_validate_objects_enforces_global_rig_row_budget(self):
         project = Project(name="Crowd")
         for index in range(3):
             project = picks.place_stock_prop(project, HAZE, [float(index), 0.0, 0.0])
         data = project.to_dict()
-        for index, count in enumerate((60, 60, 33)):
+        for _ in range(6):
+            project = picks.place_stock_prop(project, HAZE, [9.0, 0.0, 0.0])
+        data = project.to_dict()
+        for index, count in enumerate((57,) * 9):
             bones = {f"{rig_pose.bone_key(f'b{index}_{bone}'):08x}": [1.0, 0.0, 0.0]
                      for bone in range(count)}
             data["objects"][index]["rig_pose"] = {"bones": bones}
@@ -704,7 +726,7 @@ class IdlePresetTests(unittest.TestCase):
         self.assertIn(f"kPresetKey = 0x{rig_pose.PRESET_KEY:x};", header)
         self.assertIn("enum class Preset : std::uint8_t { Bind = 0, Idle = 1, Count };", header)
         # Every hero in a full scene can stand idle and still leave the budget
-        # for posing: 64 idle characters use 64 of the 152 rows.
+        # for posing: 64 idle characters use 64 of the 512 rows.
         project = Project(name="Crowd")
         for index in range(3):
             project = picks.place_stock_prop(project, HAZE, [float(index), 0.0, 0.0])
@@ -1015,7 +1037,7 @@ class ClothTests(unittest.TestCase):
     def test_native_cloth_action_and_row_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigCloth) == 175", header)
-        self.assertIn("kEditorActionLast) == 176", header)
+        self.assertIn("kEditorActionLast) == 177", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
@@ -1068,7 +1090,7 @@ class DetailTests(unittest.TestCase):
         header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
         self.assertIn("kDetailKey = 0x103", header)
         self.assertIn("kDetailBias = 128", header)
-        self.assertIn("kReservedLimbKey = 0x104", header)
+        self.assertIn("kIkKey = 0x104", header)
         self.assertIn("kReservedBodygroupKey = 0x105", header)
 
     def test_blocks_normalize_and_defaults_are_omitted(self):
@@ -1202,7 +1224,7 @@ class DetailTests(unittest.TestCase):
     def test_native_detail_action_is_declared_and_validated(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigDetail) == 176", header)
-        self.assertIn("kEditorActionLast) == 176", header)
+        self.assertIn("kEditorActionLast) == 177", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigDetail", source)
         self.assertEqual(editor_wire.SANDBOX_DETAIL_ACTIONS, ("scene_sandbox_rig_detail",))
@@ -1210,6 +1232,212 @@ class DetailTests(unittest.TestCase):
         for label in ("Hands##rig-section-hands", "Face##rig-section-face",
                       "Extras##rig-section-extras", "Look at camera##rig-face-look"):
             self.assertIn(label, drawer)
+
+
+class LimbIkTests(unittest.TestCase):
+    """Limb IK: the ``ik`` JSON block, its DLYRIG01 rows (0x104), the drawer
+    action 177 (limb on / off, merged drags, Pin feet, pelvis, Off's baked
+    bones in one undo step, Reset), Reset pose clearing it and Freeze to pose
+    keeping it."""
+
+    def make_app(self):
+        return RigDispatchTests.make_app(self)
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_block_normalizes_and_defaults_are_omitted(self):
+        self.assertEqual(rig_pose.validate({"ik": {}}), {})
+        self.assertEqual(rig_pose.validate({"ik": {"pelvis_z": 0}}), {})
+        pose = rig_pose.validate({"ik": {
+            "pelvis_z": -16.04, "leg_r": {"target": [1, -6, 4.123456]},
+            "arm_l": {"target": [3, 16, 38], "roll": 12.345}}})
+        self.assertEqual(pose, {"ik": {"arm_l": {"target": [3.0, 16.0, 38.0], "roll": 12.3},
+                                       "leg_r": {"target": [1.0, -6.0, 4.1235], "roll": 0.0},
+                                       "pelvis_z": -16.0}})
+        self.assertEqual(list(pose["ik"]), ["arm_l", "leg_r", "pelvis_z"])
+        self.assertEqual(rig_pose.ik_roll(500), 120.0)
+        self.assertEqual(rig_pose.ik_pelvis(-99), -40.0)
+        for bad in ({"ik": {"leg_x": {"target": [0, 0, 0]}}}, {"ik": {"arm_l": {"roll": 4}}},
+                    {"ik": {"arm_l": {"target": [0, 0]}}},
+                    {"ik": {"arm_l": {"target": [0, 0, 4097]}}},
+                    {"ik": {"arm_l": {"target": [0, float("nan"), 0]}}},
+                    {"ik": {"arm_l": {"target": [0, 0, 0], "pole": 1}}},
+                    {"ik": {"pelvis_z": True}}, {"ik": [1, 2]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate(bad)
+
+    def test_rows_round_trip_and_native_rejects_match(self):
+        ik = {"arm_r": {"target": [12.3614, -25.4253, 52.3886], "roll": 34.1},
+              "leg_l": {"target": [-10.8061, 8.61, 8.7787], "roll": -3.7},
+              "leg_r": {"target": [-0.8558, -10.9472, 8.7774], "roll": 120.0},
+              "pelvis_z": -16.0}
+        pose = rig_pose.validate({"preset": "idle", "ik": ik})
+        self.assertEqual(rig_pose.row_count(pose), 5)
+        rows = rig_pose.encode_ik_rows(ik)
+        self.assertEqual([row[0] & 0x7FFFF for row in rows],
+                         [0x104 | 1 << 16, 0x104 | 2 << 16, 0x104 | 3 << 16, 0x104 | 4 << 16])
+        self.assertEqual([row[0] >> 19 for row in rows], [1541, 1163, 2400, 0])
+        for row in rows:
+            self.assertTrue(rig_pose.is_ik_key(row[0]))
+            self.assertLess(row[0], 1 << 31)
+        self.assertFalse(rig_pose.is_ik_key(rig_pose.bone_key("pelvis")))
+        self.assertFalse(rig_pose.is_ik_key(rig_pose.DETAIL_KEY))
+        decoded = {}
+        for row in rows:
+            rig_pose.decode_ik_row(*row, into=decoded)
+        self.assertEqual(decoded, pose["ik"])
+        project = picks.set_rig_pose(hero_project(), 0, pose)
+        unpacked = object_wire.unpack_rig(object_wire.pack_rig(8, project.objects))
+        self.assertEqual(unpacked["poses"][project.objects[0].uid], pose)
+        self.assertEqual(Project.from_dict(project.to_dict()).objects[0].rig_pose, pose)
+        self.assertEqual(project.to_dict()["objects"][0]["rig_pose"]["ik"]["pelvis_z"], -16.0)
+        # Rows native rejects: a repeated limb, an unknown part, a roll past
+        # 120, an off-grid / zero / oversized pelvis or stray pelvis values,
+        # a target past 4096 and non-finite values.
+        arm = 0x104 | 1 << 16 | 1200 << 19
+        for bad in ([(arm, 1.0, 2.0, 3.0), (arm, 1.0, 2.0, 3.0)],
+                    [(0x104 | 5 << 16, 0.0, 0.0, 0.0)],
+                    [(0x104 | 1 << 16 | 2401 << 19, 0.0, 0.0, 0.0)],
+                    [(0x104 | 4 << 16, -16.05, 0.0, 0.0)], [(0x104 | 4 << 16, 0.0, 0.0, 0.0)],
+                    [(0x104 | 4 << 16, 41.0, 0.0, 0.0)], [(0x104 | 4 << 16, 4.0, 1.0, 0.0)],
+                    [(0x104 | 4 << 16 | 1 << 19, 4.0, 0.0, 0.0)],
+                    [(arm, 4097.0, 0.0, 0.0)], [(arm, float("inf"), 0.0, 0.0)]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                into = {}
+                for row in bad:
+                    rig_pose.decode_ik_row(*row, into=into)
+        # A second row for the same limb of one character is malformed on the wire.
+        data = bytearray(object_wire.pack_rig(8, project.objects))
+        count = struct.unpack_from("<I", data, 20)[0]
+        struct.pack_into("<2I3f", data, 24 + count * 20, project.objects[0].uid, *rows[0])
+        struct.pack_into("<I", data, 20, count + 1)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(bytes(data))
+
+    def test_a_crowd_of_more_than_200_rows_round_trips(self):
+        # Nine heroes, each with four pinned limbs, a crouch and 25 bones:
+        # 9 x 31 = 279 rows, past the old 200-row block.
+        project = Project(name="Crowd")
+        for index in range(9):
+            project = picks.place_stock_prop(project, HAZE, [float(index) * 40, 0.0, 0.0])
+        for index in range(9):
+            pose = {"preset": "idle"}
+            for bone in range(25):
+                pose = rig_pose.with_bone(pose, rig_pose.bone_key(f"b{index}_{bone}"),
+                                          (bone - 12.5, 0.5 * index, 0.0))
+            for part, limb in enumerate(rig_pose.IK_LIMBS):
+                pose = rig_pose.with_ik_limb(pose, limb, (part * 1.5, -index * 2.25, 40.125),
+                                             part * 10 - 15)
+            pose = rig_pose.with_pelvis(pose, -16 + index * 0.1)
+            project = picks.set_rig_pose(project, index, pose)
+        total = sum(rig_pose.row_count(obj.rig_pose) for obj in project.objects)
+        self.assertEqual(total, 9 * 31)
+        self.assertGreater(total, 200)
+        data = object_wire.pack_rig(12, project.objects)
+        self.assertEqual(struct.unpack_from("<8s4I", data)[2:4], (2, total))
+        unpacked = object_wire.unpack_rig(data)
+        for obj in project.objects:
+            self.assertEqual(unpacked["poses"][obj.uid], obj.rig_pose)
+
+    def test_limbs_drags_pin_feet_bake_reset_and_freeze_with_undo(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        base = app.project.objects[0].rig_pose
+        before = len(app.history_keys)
+        # L Leg on where the pose holds it: one unmerged step and a status line.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0])
+        self.assertEqual(rig_pose.ik_of(app.project.objects[0].rig_pose),
+                         {"leg_l": {"target": [-10.8061, 8.61, 8.7787], "roll": -3.7}})
+        self.assertEqual(len(app.history_keys), before + 1)
+        self.assertIsNone(app.history_keys[-1])
+        self.assertIn("L Leg IK on", app.status)
+        # The same event again records nothing.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0])
+        self.assertEqual(len(app.history_keys), before + 1)
+        # Pin feet adds the right ankle as a merged step; a pelvis drag streams
+        # merged updates. Together: one undo step after the toggle.
+        toggled = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [3, -0.8558, -10.9472, 8.7774, 10.1, 1, 1])
+        for z in (-2, -6.5, -11, -16):
+            self.dispatch(app, "scene_sandbox_rig_ik", 0, [4, z, 0, 0, 0, 0, 1])
+        self.assertEqual(len(set(app.history_keys[toggled:])), 1)
+        self.assertEqual(rig_pose.ik_of(app.project.objects[0].rig_pose)["pelvis_z"], -16.0)
+        # A diamond drag release: its own unmerged step.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, -4, 8.61, 20.5, -3.7, 1, 0])
+        self.assertEqual(rig_pose.ik_of(app.project.objects[0].rig_pose)["leg_l"]["target"],
+                         [-4.0, 8.61, 20.5])
+        state = app.shot_history.move()
+        self.assertEqual(rig_pose.ik_of(state.project.objects[0].rig_pose)["leg_l"]["target"],
+                         [-10.8061, 8.61, 8.7787])
+        state = app.shot_history.move(redo=True)
+        app.project = state.project
+        # Off bakes the solved leg: three bone events and the limb off, merged
+        # into one undo step that brings the IK back as a whole.
+        steps = len(app.history_keys)
+        keys = [rig_pose.bone_key(name) for name in ("leg_upper_L", "leg_lower_L", "ankle_L")]
+        for key, angles in zip(keys, ((5, -2, 0.5), (-12, 0, 0), (7, 2, 0))):
+            self.dispatch(app, "scene_sandbox_rig_ik", 0, [6, key, *angles, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, 0, 0, 0, 0, 0, 1])
+        pose = app.project.objects[0].rig_pose
+        self.assertNotIn("leg_l", rig_pose.ik_of(pose))
+        self.assertEqual(pose["bones"][f"{keys[1]:08x}"], [-12.0, 0.0, 0.0])
+        self.assertEqual(len(set(app.history_keys[steps:])), 1)
+        self.assertIn("L Leg IK off", app.status)
+        state = app.shot_history.move()
+        self.assertIn("leg_l", rig_pose.ik_of(state.project.objects[0].rig_pose))
+        self.assertNotIn("bones", state.project.objects[0].rig_pose)
+        state = app.shot_history.move(redo=True)
+        app.project = state.project
+        # Freeze to pose keeps the pinned right ankle and the crouch.
+        key = rig_pose.bone_key("head")
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_freeze", 0, [42, 0, 1, key, 1.0, 2.0, 3.0])
+        frozen = rig_pose.ik_of(app.project.objects[0].rig_pose)
+        self.assertEqual(set(frozen), {"leg_r", "pelvis_z"})
+        # The section Reset clears every limb and the pelvis in one step.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [5, 0, 0, 0, 0, 0, 0])
+        self.assertNotIn("ik", app.project.objects[0].rig_pose)
+        self.assertIn("Reset the limb IK", app.status)
+        self.assertIsNone(app.history_keys[-1])
+        # The header Reset pose clears IK too.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [1, 12, -25, 52, 34, 1, 0])
+        self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, base)
+        for bad in ([7, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 1, 2],
+                    [0, 4097, 0, 0, 0, 1, 0], [0, 0, 0, 0, 121, 1, 0], [0, 0, 0, 0, 0, 2, 0],
+                    [4, 41, 0, 0, 0, 0, 0], [4, 4, 1, 0, 0, 0, 0], [5, 1, 0, 0, 0, 0, 0],
+                    [6, key, 0, 0, 0, 1, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_ik", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_ik", 5, [0, 0, 0, 0, 0, 1, 0])
+
+    def test_native_ik_action_section_and_rows_are_declared(self):
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxRigIk) == 177", header)
+        self.assertIn("kEditorActionLast) == 177", header)
+        source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("action == EditorAction::SceneSandboxRigIk", source)
+        self.assertEqual(editor_wire.SANDBOX_IK_ACTIONS, ("scene_sandbox_rig_ik",))
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1], "scene_sandbox_rig_ik")
+        pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
+            encoding="utf-8")
+        self.assertIn('{"L Arm", "R Arm", "L Leg", "R Leg"}', pose_header)
+        self.assertIn("kIkRollMax = 120.0f", pose_header)
+        self.assertIn("kPelvisMax = 40.0f", pose_header)
+        self.assertIn("kIkTargetLimit = 4096.0f", pose_header)
+        self.assertEqual(rig_pose.IK_LIMB_LABELS, ("L Arm", "R Arm", "L Leg", "R Leg"))
+        drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        for label in ("Limb IK##rig-section-ik", "Pin feet##rig-ik-pin",
+                      "Pelvis height###rig-ik-pelvis", "Snap to pose##rig-ik-snap",
+                      "Off##rig-ik-off", "Reset##rig-ik-reset", "Knee roll", "Elbow roll"):
+            self.assertIn(label, drawer)
+        self.assertIn('"Enable a limb to drag its diamond handle in 3D. Pin feet "\n'
+                      '                                   "locks both ankles while crouching."',
+                      drawer)
 
 
 if __name__ == "__main__":

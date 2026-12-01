@@ -20,6 +20,7 @@
 #include "dolly_clip_service.hpp"
 #include "dolly_rig_cloth.hpp"
 #include "dolly_rig_expressions.hpp"
+#include "dolly_rig_ik.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_weather_runtime.hpp"
@@ -297,6 +298,10 @@ struct RigState {
     // at (re-solved when the camera moves).
     rig::ExpressionRig expressions;
     rig::Skeleton shaped;
+    // Limb IK: the four two-bone chains (mapped once at spawn) and the scratch
+    // skeleton a pelvis offset moves.
+    rig::IkRig ik;
+    rig::Skeleton lifted;
     double look_camera[3]{};
     bool look_live = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
@@ -413,6 +418,20 @@ std::uint64_t gAppliedBoneDragRevision = 0;
 BoneDragOverride gBoneDragLive;
 // The character last solved with a ring override, so a release re-solves it.
 std::uint32_t gBoneDragSolvedUid = 0;
+// Live drag of one IK limb's viewport handle (guarded by gDragMutex like the
+// others). The game thread copies it once per tick into gIkDragLive.
+struct IkDragOverride {
+    bool active = false;
+    std::uint32_t uid = 0;
+    rig::Limb limb = rig::Limb::ArmL;
+    float target[3]{};
+    float roll = 0.0f;
+};
+IkDragOverride gIkDrag;
+std::uint64_t gIkDragRevision = 0;
+std::uint64_t gAppliedIkDragRevision = 0;
+IkDragOverride gIkDragLive;
+std::uint32_t gIkDragSolvedUid = 0;
 // Live clip preview (hover or scrub) of one character, guarded by gDragMutex
 // like the drag overrides. The game thread copies it once per tick into
 // gClipPreviewLive; a hover preview starts its own clock when it begins.
@@ -1434,6 +1453,7 @@ std::shared_ptr<RigState> load_rig(const void* model) noexcept {
         if (!state->map.riggable())
             return {};
         state->expressions = rig::build_expression_rig(skeleton, state->classes, state->map);
+        state->ik = rig::build_ik_rig(skeleton, state->map);
         state->matrices.resize(count);
         return state;
     } catch (...) {
@@ -1951,6 +1971,18 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                                                  gBoneDragLive.angles[2]});
             pose = &dragged;
         }
+        // A live IK handle drag does the same for one limb's target.
+        if (gIkDragLive.active && gIkDragLive.uid == item.uid &&
+            std::size_t(gIkDragLive.limb) < rig::kLimbCount) {
+            if (pose && pose != &dragged)
+                dragged = *pose;
+            rig::LimbTarget& limb = dragged.ik.limbs[std::size_t(gIkDragLive.limb)];
+            limb.enabled = true;
+            for (int axis = 0; axis < 3; ++axis)
+                limb.target[axis] = gIkDragLive.target[axis];
+            limb.roll = rig::quantize_ik_roll(gIkDragLive.roll);
+            pose = &dragged;
+        }
         // The idle preset is the base layer; a clip frame replaces it, and
         // the quick controls and bone overrides compose on top of either
         // exactly as they do on the bind pose. Held weapons stay on their
@@ -1977,7 +2009,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                 state.look_live = true;
             }
         }
-        const auto deltas =
+        auto deltas =
             pose && pose->edited()
                 ? rig::character_deltas(shown, state.map, details ? &state.expressions : nullptr,
                                         *pose, look.valid ? &look : nullptr)
@@ -1985,12 +2017,34 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         static const std::vector<rig::Attachment> kNone;
         const std::vector<rig::Attachment>& attach =
             clipped ? *clip->attach : idle ? state.attach : kNone;
+        // Limb IK after every rotation layer and before the constraints: the
+        // pelvis offset moves the skeleton FK runs on, the limbs fold their
+        // turns into the deltas, and twist bones, weapons, fingers and cloth
+        // follow like any other pose. The report feeds the drawer's zero-pop
+        // start and the viewport handles.
+        const rig::Skeleton* posed_on = &shown;
+        rig::IkReport ik_report;
+        std::vector<rig::Quat> ik_before;
+        bool ik_solved = false;
+        if (state.ik.fits(shown)) {
+            if (pose && pose->ik.active()) {
+                if (want_info)
+                    ik_before = deltas;
+                if (rig::apply_limb_ik(shown, attach, state.ik, pose->ik, deltas, state.lifted,
+                                       &ik_report)) {
+                    posed_on = &state.lifted;
+                    ik_solved = true;
+                }
+            } else if (want_info) {
+                rig::limb_report(shown, attach, state.ik, deltas, 0.0f, ik_report);
+            }
+        }
         // The model's constraints run on the FK pose (twist bones follow their
         // hands, helpers their drivers), then the user's own turns on those
         // bones layer on top. The rotate-ring frames come from the same solve.
         rig::TwistHistory* history = twist_history(state, clipped ? clip : nullptr, idle);
         rig::ConstrainedSolve constrained;
-        if (!rig::solve_constrained(shown, deltas, attach, state.constraints.get(), history,
+        if (!rig::solve_constrained(*posed_on, deltas, attach, state.constraints.get(), history,
                                     constrained, want_info) ||
             constrained.model.size() != state.matrices.size())
             return {};
@@ -2044,6 +2098,21 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         info->cloth_live = state.cloth_live;
         info->detail_features = state.expressions.features;
         info->looking = state.look_live;
+        info->ik_mask = state.ik.mask();
+        info->ik_solved = ik_report.solved;
+        std::memcpy(info->ik_fk_end, ik_report.fk_end, sizeof(info->ik_fk_end));
+        std::memcpy(info->ik_natural_roll, ik_report.natural_roll, sizeof(info->ik_natural_roll));
+        std::memcpy(info->ik_end, ik_report.end, sizeof(info->ik_end));
+        if (ik_solved && pose) {
+            for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb)
+                if (ik_report.solved & (1u << limb))
+                    info->ik_bake[limb] = rig::bake_limb(shown, state.ik, rig::Limb(limb),
+                                                         ik_before, deltas, *pose);
+        }
+        for (int axis = 0; axis < 3; ++axis)
+            info->root_position[axis] = world_root.position[axis];
+        info->root_rotation = world_root.rotation;
+        info->root_scale = world_root.scale;
         // The frames the viewport rotate rings turn about (pure math, bounded
         // by the skeleton; an unsolvable set just leaves the rings on the root).
         if (frames.size() == state.matrices.size()) {
@@ -2711,6 +2780,31 @@ void clear_drag_override() noexcept {
     ++gDragRevision;
 }
 
+void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[3],
+                          float roll) noexcept {
+    if (!uid || !target || std::size_t(limb) >= rig::kLimbCount || !std::isfinite(roll))
+        return;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!std::isfinite(target[axis]) || std::abs(target[axis]) > rig::kIkTargetLimit)
+            return;
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    gIkDrag.active = true;
+    gIkDrag.uid = uid;
+    gIkDrag.limb = limb;
+    for (int axis = 0; axis < 3; ++axis)
+        gIkDrag.target[axis] = target[axis];
+    gIkDrag.roll = roll;
+    ++gIkDragRevision;
+}
+
+void clear_ik_drag_override() noexcept {
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    if (!gIkDrag.active)
+        return;
+    gIkDrag.active = false;
+    ++gIkDragRevision;
+}
+
 std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
                                                 const char* vpk_hint) noexcept {
     if (!model || !*model)
@@ -2857,6 +2951,7 @@ void tick_on_game_thread() noexcept {
         // world are still valid, then let shutdown() finish the teardown.
         clear_drag_override();
         clear_bone_drag_override();
+        clear_ik_drag_override();
         clear_clip_preview();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
@@ -2878,6 +2973,7 @@ void tick_on_game_thread() noexcept {
             // The override pointed at objects in the destroyed world.
             clear_drag_override();
             clear_bone_drag_override();
+            clear_ik_drag_override();
             clear_clip_preview();
             gFreezeUid.store(0, std::memory_order_release);
             gClothResetUid.store(0, std::memory_order_release);
@@ -2894,6 +2990,7 @@ void tick_on_game_thread() noexcept {
         // objects are gone with it; never dereference them again.
         clear_drag_override();
         clear_bone_drag_override();
+        clear_ik_drag_override();
         clear_clip_preview();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
@@ -2938,6 +3035,8 @@ void tick_on_game_thread() noexcept {
     std::uint64_t drag_revision = 0;
     BoneDragOverride bone_drag{};
     std::uint64_t bone_revision = 0;
+    IkDragOverride ik_drag{};
+    std::uint64_t ik_revision = 0;
     ClipPreview preview{};
     {
         std::lock_guard<std::mutex> lock(gDragMutex);
@@ -2945,9 +3044,12 @@ void tick_on_game_thread() noexcept {
         drag_revision = gDragRevision;
         bone_drag = gBoneDrag;
         bone_revision = gBoneDragRevision;
+        ik_drag = gIkDrag;
+        ik_revision = gIkDragRevision;
         preview = gClipPreview;
     }
     gBoneDragLive = bone_drag;
+    gIkDragLive = ik_drag;
     // A hover preview of a new character or clip starts its own clock.
     if (preview.active && (!gClipPreviewLive.active || gClipPreviewLive.uid != preview.uid ||
                            gClipPreviewLive.id != preview.id))
@@ -2963,7 +3065,8 @@ void tick_on_game_thread() noexcept {
     static bool override_used = false;
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
-        pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision) {
+        pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision &&
+        ik_revision == gAppliedIkDragRevision) {
         // Playing clips still move every frame (the held gizmo pose stays on
         // the private copy while a drag rests).
         animate_clips(drag.active && override_used ? override_config : *desired);
@@ -2999,15 +3102,19 @@ void tick_on_game_thread() noexcept {
             }
         }
         gAppliedPoseRevision = pose_revision;
-    } else if (bone_revision != gAppliedBoneDragRevision) {
-        // A ring drag frame: re-solve only the dragged character (and, on
-        // release, the one it last overrode) so a 120 fps drag stays cheap.
+    } else if (bone_revision != gAppliedBoneDragRevision ||
+               ik_revision != gAppliedIkDragRevision) {
+        // A ring or IK handle drag frame: re-solve only the dragged character
+        // (and, on release, the one it last overrode) so a 120 fps drag stays
+        // cheap.
         const std::uint32_t current = bone_drag.active ? bone_drag.uid : 0;
+        const std::uint32_t current_ik = ik_drag.active ? ik_drag.uid : 0;
         for (std::size_t index = 0; index < gLiveCount; ++index) {
             if (!gLive[index].rig || !gLive[index].object)
                 continue;
             const std::uint32_t uid = gLive[index].state.uid;
-            if (!uid || (uid != current && uid != gBoneDragSolvedUid))
+            if (!uid || (uid != current && uid != gBoneDragSolvedUid && uid != current_ik &&
+                         uid != gIkDragSolvedUid))
                 continue;
             if (const Item* item = effective->find(uid)) {
                 apply_rig_pose(gLive[index], *item);
@@ -3017,6 +3124,8 @@ void tick_on_game_thread() noexcept {
     }
     gBoneDragSolvedUid = bone_drag.active ? bone_drag.uid : 0;
     gAppliedBoneDragRevision = bone_revision;
+    gIkDragSolvedUid = ik_drag.active ? ik_drag.uid : 0;
+    gAppliedIkDragRevision = ik_revision;
     animate_clips(*effective);
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
@@ -3068,6 +3177,7 @@ void shutdown() noexcept {
     uninstall_destroy_hook();
     clear_drag_override();
     clear_bone_drag_override();
+    clear_ik_drag_override();
     clear_clip_preview();
     gFreezeUid.store(0, std::memory_order_release);
     gClothResetUid.store(0, std::memory_order_release);

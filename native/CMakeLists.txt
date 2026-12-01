@@ -432,9 +432,9 @@ endif()
 # The Browse clips popup's badges, faceted filter and stick-figure projection
 # are pure math over the same types, so they live here too.
 # Hands, face and hero extras (the per-character auto-mapping and its pose
-# layer) are pure math over the same types too.
+# layer) are pure math over the same types too, and so is the two-bone limb IK.
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
-    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp)
+    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -517,6 +517,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_controls_tests COMMAND rig_controls_tests)
     set_tests_properties(native_rig_controls_tests PROPERTIES TIMEOUT 120)
+endif()
+# Limb IK: two-bone reach, soft reach clamp, pole roll, foot-pinned crouch,
+# zero-pop FK -> IK start, bake and the DLYRIG01 IK rows. Its CTest maps and
+# solves every installed character when the game is present.
+if(BUILD_TESTING)
+    add_executable(rig_ik_tests tests/rig_ik_tests.cpp)
+    target_include_directories(rig_ik_tests PRIVATE src)
+    target_link_libraries(rig_ik_tests PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(rig_ik_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_ik_tests COMMAND rig_ik_tests)
+    set_tests_properties(native_rig_ik_tests PROPERTIES TIMEOUT 120)
 endif()
 # The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding,
 # per-model constraint lists): engine-free, so its CTest runs against the

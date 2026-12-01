@@ -567,7 +567,9 @@ void wire() {
     bad.header.magic[0] = 'X';
     require(!decode(bad, config), "bad magic accepted");
     bad = block;
-    bad.header.abi = 2;
+    bad.header.abi = 1;
+    require(!decode(bad, config), "the ABI 1 (152-row) block accepted");
+    bad.header.abi = 3;
     require(!decode(bad, config), "bad abi accepted");
     bad = block;
     bad.header.sequence = 5;

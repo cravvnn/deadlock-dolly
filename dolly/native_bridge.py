@@ -50,9 +50,10 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # The legacy tail is 24576 bytes (camera list + framing grid). The Object Picker
 # block lives in one appended 4 KiB page after it; keep this in step with
 # dolly_protocol.hpp kMappingBytes. Replay events append a separate 32 KiB block
-# after dolly/object_wire.OBJECT_MAPPING_BYTES, and the Scene sandbox appends its
-# own 32 KiB page after that; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768
+# after dolly/object_wire.OBJECT_MAPPING_BYTES, the Scene sandbox appends its
+# own 32 KiB page after that and the character poses (DLYRIG01) a 12 KiB rig
+# page after the sandbox; no existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1095,7 +1096,7 @@ class NativeBridge(MediaTransport):
                 wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
                 lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,
                                               cache_dir=cache_dir, prewarmed=prewarmed))
-            # Character poses ride in their own seqlocked block of the same page.
+            # Character poses ride in their own seqlocked block in the rig page.
             self._publish_block(
                 wire.SCENE_RIG_OFFSET, "_editor_scene_rig_sequence",
                 lambda odd: wire.pack_rig(odd, objects))

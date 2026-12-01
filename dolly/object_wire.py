@@ -29,12 +29,13 @@ Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light,
 16 rig (a character model path; the runtime spawns it as a posable animatable
 object when its skeleton is a character, else as a static prop).
 
-Riggable characters add a DLYRIG01 block inside the same page, between the rows
-and the status tail (``SCENE_RIG_OFFSET`` = page + 25,600)::
+Riggable characters add a DLYRIG01 block in its own 12 KiB rig page right
+after the sandbox page (``SCENE_RIG_OFFSET`` = 2 MiB + 94,208; ABI 1 sat at
+sandbox page + 25,600 with 152 rows, that slot now stays zero)::
 
-    header  <8s4I>   magic "DLYRIG01", sequence, abi=1, count, reserved=0
+    header  <8s4I>   magic "DLYRIG01", sequence, abi=2, count, reserved=0
     row     <2I3f>   uid, key, value[3]
-    total   24 + 152 * 20 = 3,064 bytes
+    total   24 + 512 * 20 = 10,264 bytes
 
 ``key`` < 14 is a quick control (``dolly.rig_pose.CONTROL_IDS`` order) with the
 degrees in value[0]; a key with bit 31 is a bone override (pitch, yaw, roll);
@@ -43,15 +44,18 @@ row per character however many bones the preset moves; ``key`` 0x101 is the
 character's animation clip, one row packed NaN-proof by
 ``rig_pose.encode_clip_row`` (id as two exact integers, flags, speed, time);
 ``key`` 0x102 is its secondary-motion settings (``rig_pose.encode_cloth_row``),
-one row and only when they differ from the defaults.
+one row and only when they differ from the defaults; ``key`` 0x103 is one
+hands / face / extras group; a key whose low 16 bits are 0x104 is limb IK
+(``rig_pose.encode_ik_rows``: one row per enabled limb, part and roll in the
+key, the model-space target in the values, plus one pelvis row).
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 
 All fields are validated the way ``editor_wire`` blocks are: magic, ABI,
 sequence parity, finite numbers, bounded indices. A torn or malformed block is
-never accepted. ``native_bridge.MAPPING_BYTES`` must grow to
-``SCENE_SANDBOX_MAPPING_BYTES``; the C++ ``dolly_protocol.hpp``
-``kMappingBytes`` follows in the Stage 2 native change.
+never accepted. ``native_bridge.MAPPING_BYTES`` equals
+``SCENE_RIG_MAPPING_BYTES`` (2,203,648) and the C++ ``dolly_protocol.hpp``
+``kMappingBytes``.
 """
 from __future__ import annotations
 
@@ -136,16 +140,20 @@ SCENE_SANDBOX_STATUS_OFFSET = SCENE_SANDBOX_OFFSET + 28672
 SCENE_SANDBOX_STATUS_MAGIC = b"DLYSNS01"
 SCENE_SANDBOX_STATUS_ABI = 1
 SCENE_SANDBOX_STATUS = struct.Struct("<8s16IQ192s")
-# Editor -> native riggable-character poses (dolly_rig_pose.hpp RigWireBlock).
-SCENE_RIG_OFFSET = SCENE_SANDBOX_OFFSET + 25600
+# Editor -> native riggable-character poses (dolly_rig_pose.hpp RigWireBlock):
+# ABI 2 lives in its own 12 KiB rig page after the sandbox page (512 rows);
+# the ABI 1 slot at sandbox page + 25,600 stays zero and unused.
+SCENE_RIG_OFFSET = SCENE_SANDBOX_MAPPING_BYTES                # 2 MiB + 94208
+SCENE_RIG_PAGE_BYTES = 12288
+SCENE_RIG_MAPPING_BYTES = SCENE_RIG_OFFSET + SCENE_RIG_PAGE_BYTES
 SCENE_RIG_MAGIC = b"DLYRIG01"
-SCENE_RIG_ABI = 1
+SCENE_RIG_ABI = 2
 SCENE_RIG_MAX_ROWS = rig_pose.MAX_WIRE_ROWS
 SCENE_RIG_HEADER = struct.Struct("<8s4I")
 SCENE_RIG_ROW = struct.Struct("<2I3f")
 SCENE_RIG = struct.Struct("<8s4I" + "2I3f" * SCENE_RIG_MAX_ROWS)
-assert SCENE_SANDBOX.size <= 25600 and SCENE_RIG.size == 3064
-assert SCENE_RIG_OFFSET + SCENE_RIG.size <= SCENE_SANDBOX_STATUS_OFFSET
+assert SCENE_SANDBOX.size <= 25600 and SCENE_RIG.size == 10264
+assert SCENE_RIG.size <= SCENE_RIG_PAGE_BYTES
 
 
 def object_payload_bytes() -> int:
@@ -251,6 +259,8 @@ def unpack_rig(data):
             if group in pose:
                 raise ValueError(f"Rig pose block holds two {group} rows for one character")
             pose[group] = block
+        elif rig_pose.is_ik_key(key):
+            rig_pose.decode_ik_row(key, v0, v1, v2, pose.setdefault("ik", {}))
         elif key < len(rig_pose.CONTROL_IDS):
             if v1 or v2:
                 raise ValueError("Rig pose control row carries trailing values")

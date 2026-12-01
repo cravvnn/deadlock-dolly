@@ -105,6 +105,24 @@ struct RigInfo {
     std::uint32_t detail_features = 0;
     // Look at camera found the viewport camera on the last solve.
     bool looking = false;
+    // Limb IK (dolly_rig_ik.hpp). `ik_mask`: bit per rig::Limb with a whole
+    // chain (the drawer shows only those pills; no bit hides the section).
+    // `ik_fk_end` / `ik_natural_roll`: each limb's hand or ankle in model space
+    // as the FK pose (with the pelvis offset) places it and the roll that keeps
+    // its bend, so turning a limb on starts exactly where it is. `ik_end`: the
+    // solved end effectors; `ik_solved` the limbs the IK moved; `ik_bake` the
+    // bone overrides that keep a solved limb's pose once its IK is turned off.
+    std::uint32_t ik_mask = 0;
+    std::uint32_t ik_solved = 0;
+    float ik_fk_end[rig::kLimbCount][3]{};
+    float ik_natural_roll[rig::kLimbCount]{};
+    float ik_end[rig::kLimbCount][3]{};
+    std::vector<rig::BoneOverride> ik_bake[rig::kLimbCount];
+    // The character's root (model -> world) on the last solve: IK targets
+    // live in model space, the viewport handles in world space.
+    float root_position[3]{};
+    rig::Quat root_rotation{};
+    float root_scale = 1.0f;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
@@ -153,6 +171,15 @@ void clear_drag_override() noexcept;
 // calls are thread-safe and cheap; a uid that is not live does nothing.
 void set_bone_drag_override(std::uint32_t uid, std::uint32_t key, const float angles[3]) noexcept;
 void clear_bone_drag_override() noexcept;
+
+// Overlay thread: the live model-space target (and roll) of one IK limb the
+// user is dragging by its viewport handle. tick_on_game_thread() re-solves that
+// character with the limb on at this target every frame of the drag, with no
+// editor action and no DLYRIG01 round trip; the release sends one action 177.
+// Clearing returns to the published pose (Esc, a cancel, the world stopping).
+void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[3],
+                          float roll) noexcept;
+void clear_ik_drag_override() noexcept;
 
 // ----- Animation clips (Rig drawer Clips page) -----------------------------------
 // Clip categories in vnmclip::Category order.

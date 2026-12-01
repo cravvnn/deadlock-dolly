@@ -740,6 +740,53 @@ def _scene_rig_detail(app, event, publish):
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
+def _scene_rig_ik(app, event, publish):
+    """Limb IK of one character (``editor_wire.SANDBOX_IK_ACTIONS``). A toggle,
+    Pin feet or a section Reset is its own undo step; ``pose[6] == 1`` merges
+    a drag, a slider, the second leg of Pin feet or a bake into the previous
+    step of the same character."""
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    op, a, b, c, d, e, merge = _scene_pose_values(event, 7)
+    if op != int(op) or not 0 <= op <= 6 or merge not in (0, 1):
+        raise ValueError("The limb IK settings are invalid")
+    op = int(op)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    pose = current[index].rig_pose
+    label = current[index].name or "the character"
+    message = None
+    if op < len(rig_pose.IK_LIMBS):
+        limb = rig_pose.IK_LIMBS[op]
+        if e not in (0, 1) or abs(d) > rig_pose.IK_ROLL_LIMIT                 or any(abs(v) > rig_pose.IK_TARGET_LIMIT for v in (a, b, c)):
+            raise ValueError("The limb IK settings are invalid")
+        was = limb in rig_pose.ik_of(pose)
+        pose = rig_pose.with_ik_limb(pose, limb, (a, b, c) if e else None, d)
+        if bool(e) != was:
+            name = rig_pose.IK_LIMB_LABELS[op]
+            message = f"{name} IK {'on' if e else 'off'} for {label}."
+    elif op == rig_pose.IK_PELVIS_PART:
+        if any((b, c, d, e)) or abs(a) > rig_pose.IK_PELVIS_LIMIT:
+            raise ValueError("The pelvis height is invalid")
+        pose = rig_pose.with_pelvis(pose, a)
+    elif op == 5:
+        if any((a, b, c, d, e)):
+            raise ValueError("The limb IK reset is invalid")
+        pose = rig_pose.without_ik(pose)
+        message = f"Reset the limb IK of {label}."
+    else:
+        if e:
+            raise ValueError("The baked bone is invalid")
+        pose = rig_pose.with_bone(pose, _scene_rig_key(a), (b, c, d))
+    if rig_pose.validate(pose) == rig_pose.validate(current[index].rig_pose):
+        return
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    merge_key = _scene_merge_key(app, index, "rig:ik") if merge else None
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
 def _native_operation(app, label, function, bridge, *, complete=None):
     def run():
         try:
@@ -1170,6 +1217,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_cloth(app, event, publish)
     elif action == "scene_sandbox_rig_detail":
         _scene_rig_detail(app, event, publish)
+    elif action == "scene_sandbox_rig_ik":
+        _scene_rig_ik(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

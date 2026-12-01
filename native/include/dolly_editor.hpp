@@ -238,7 +238,11 @@ enum class EditorAction : std::uint32_t {
     // Hands, face and extras (Rig drawer Pose page), appended strictly after
     // 175: one whole group of eight controls (rig::DetailGroup), packed four
     // biased bytes per value, plus a merge flag for slider drags.
-    SceneSandboxRigDetail
+    SceneSandboxRigDetail,
+    // Limb IK (Rig drawer Pose page and the viewport IK handles), appended
+    // strictly after 176: one limb's target, roll and on / off, the pelvis
+    // offset, a section reset or one baked bone, plus a merge flag.
+    SceneSandboxRigIk
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -309,8 +313,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigCloth) == 
               "Stable Scene sandbox cloth action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigDetail) == 176,
               "Stable Scene sandbox hands / face / extras action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigDetail;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 176, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIk) == 177,
+              "Stable Scene sandbox limb IK action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigIk;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 177, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&
@@ -587,12 +593,13 @@ static_assert(sizeof(EditorObjectConfig) == 32 + 8 + 64 * 40, "Object config lay
 // live verification inspect module readiness, captured world, spawned counts,
 // loader state and owner handle without growing the shared mapping.
 constexpr std::size_t kEditorSceneSandboxStatusOffset = kEditorSceneSandboxOffset + 28672;
-// Editor -> native DLYRIG01 sparse character pose overrides, in the gap between
-// the DLYSCN01 rows (25,384 bytes) and the status tail (dolly_rig_pose.hpp).
-constexpr std::size_t kEditorSceneRigOffset = kEditorSceneSandboxOffset + 25600;
-static_assert(kEditorSceneRigOffset + sizeof(rig::RigWireBlock) <= kEditorSceneSandboxStatusOffset,
-              "DLYRIG01 fits between the sandbox rows and the status tail");
-static_assert(sizeof(SceneSandboxWireBlock) <= 25600, "DLYSCN01 ends before DLYRIG01");
+// Editor -> native DLYRIG01 sparse character poses (dolly_rig_pose.hpp) live in
+// their own 12 KiB rig page after the sandbox page (kEditorSceneRigOffset,
+// dolly_protocol.hpp). The former slot at sandbox page + 25,600 (ABI 1, 152
+// rows) stays zero and unused.
+static_assert(kEditorSceneRigOffset + sizeof(rig::RigWireBlock) <= kMappingBytes,
+              "DLYRIG01 fits its rig page");
+static_assert(sizeof(SceneSandboxWireBlock) <= 25600, "DLYSCN01 ends before the old rig slot");
 constexpr std::uint32_t kEditorSceneSandboxStatusAbi = 1;
 #pragma pack(push, 1)
 struct EditorSceneSandboxStatus {
@@ -610,7 +617,8 @@ struct EditorSceneSandboxStatus {
 };
 #pragma pack(pop)
 static_assert(sizeof(EditorSceneSandboxStatus) == 272, "Scene sandbox status layout");
-static_assert(kEditorSceneSandboxStatusOffset + sizeof(EditorSceneSandboxStatus) <= kMappingBytes,
+static_assert(kEditorSceneSandboxStatusOffset + sizeof(EditorSceneSandboxStatus) <=
+                  kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes,
               "Scene sandbox status fits the 32 KiB sandbox page");
 // Native -> editor object status, written after the config in the same page.
 // Reports that the runtime accepted the list and how many objects it holds.

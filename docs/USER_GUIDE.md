@@ -773,7 +773,8 @@ The Rig drawer:
   have an idle pose: the first frame of their own stand-idle animation, so the
   arms hang naturally instead of the T-like bind pose. A character whose model
   has no bundled idle pose shows only **Bind**. **Reset** clears the quick pose,
-  the hands, face and extras and every bone override but keeps the base.
+  the limb IK, the hands, face and extras and every bone override but keeps
+  the base.
 - **Pose** and **Clips** switch the page below. The header (character, base
   pose, Reset and these two tabs) stays at the top while a long page scrolls
   under it; a thin line under the header shows once the page has scrolled.
@@ -784,12 +785,13 @@ The Rig drawer:
   it is on, the Scene page also shows the dots. Hover a dot to see the bone's
   name and click it to pick that bone. Its tooltip lists the viewport gestures
   (drag a bone ring to rotate, middle mouse to orbit).
-- Under **Show bones** the Pose page has up to five sections: **Quick pose**,
-  **Hands**, **Face**, **Extras** and **Selected bone**. Only one is open at a
-  time (opening one closes the others), and each closed section shows a short
-  dim summary such as **3 posed**, **L Point, R Fist** or **Looking**. A
-  section the character has no bones for is not shown. The page opens on
-  **Selected bone**, and picking a bone in the viewport opens it again.
+- Under **Show bones** the Pose page has up to six sections: **Quick pose**,
+  **Limb IK**, **Hands**, **Face**, **Extras** and **Selected bone**. Only one
+  is open at a time (opening one closes the others), and each closed section
+  shows a short dim summary such as **3 posed**, **2 limbs**, **L Point, R
+  Fist** or **Looking**. A section the character has no bones for is not
+  shown. The page opens on **Selected bone**, and picking a bone in the
+  viewport opens it again.
 - **Selected bone** picks a region (All, Head, Torso, L Arm, R Arm, L Leg, R
   Leg, Other) and a bone, then sets its **Pitch**, **Yaw** and **Roll**. A bone
   override applies on top of the quick pose. **Reset bone** removes one bone's
@@ -799,7 +801,7 @@ The Rig drawer:
   swing each arm, bend each elbow) and **Legs** (stride each leg, bend each
   knee). Only one group is open at a time: opening one closes the others. Each
   slider acts on the right bones of every hero skeleton.
-- **Hands**, **Face** and **Extras** are described below.
+- **Limb IK**, **Hands**, **Face** and **Extras** are described below.
 
 Characters follow their model's own bone rules, as in the game: the forearm
 and upper-arm twist bones turn with the hand and arm, so a turned wrist keeps
@@ -809,6 +811,40 @@ clip plays. A bone driven this way says so under **Selected bone**; a turn
 you give it adds on top of what it follows. **All** lists one body's main
 bones; a two-part character (Baba and the pigeon, the Midboss's upper and
 lower body) keeps its other parts in their regions.
+
+### Limb IK: pin hands and feet
+
+**Limb IK** (right under Quick pose) lets you place a hand or a foot and have
+the arm or leg bend to reach it, instead of turning each joint. It works on
+every hero with arm and leg bones (the Midboss has arms only).
+
+- **L Arm**, **R Arm**, **L Leg** and **R Leg** turn a limb on and select it.
+  The limb starts exactly where it already is, so nothing jumps; a small dot
+  marks every limb that is on. A diamond handle appears at that hand or
+  ankle in the replay view.
+- Drag a **diamond** to move its target: the hand or foot follows live and
+  the elbow or knee bends naturally. On the selected limb, drag one of the
+  **X**, **Y** or **Z** arms to move along that axis only. Ctrl drags fine,
+  Shift fast and Alt in 1-unit steps; Esc cancels the drag. Clicking a diamond
+  selects its limb and opens this section.
+- **X**, **Y** and **Z** type or drag the target in the character's own space
+  (X forward, Y left, Z up). Right-click a field to put that axis back where
+  the pose holds the limb.
+- **Elbow roll** / **Knee roll** (+/-120 degrees) swings the elbow or knee
+  around the line from the shoulder or hip to the target.
+- **Snap to pose** moves the target back to where the pose holds the limb.
+  **Off** stops driving the limb and keeps its current pose (it becomes bone
+  turns you can edit under **Selected bone**).
+- **Pin feet** locks both ankles where they stand. **Pelvis height** (-40..40
+  units) lowers or lifts the hips; with Pin feet on, the knees bend into a
+  crouch while the feet stay planted and flat.
+- The section's **Reset** turns every limb off and puts the pelvis back.
+
+The hands and feet keep their own angle while their limbs reach, so a pinned
+foot stays flat and a held weapon keeps its aim. Limb IK solves after the
+quick pose, a playing clip and bone turns, and before the model's bone rules
+and the cloth. **Freeze to pose** keeps it; the header **Reset** clears it.
+A whole drag, a pill click, Pin feet and Off are each one Undo step.
 
 ### Hands, face and extras
 

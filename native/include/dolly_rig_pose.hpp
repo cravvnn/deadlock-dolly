@@ -326,6 +326,40 @@ constexpr Detail hand_detail(int side, int which) noexcept {
     return Detail(std::uint8_t(side * 4 + which));
 }
 
+// ----- Limb IK -----------------------------------------------------------------
+// Up to four analytic two-bone chains per character (dolly_rig_ik.hpp): each
+// enabled limb pulls its hand or ankle to a target in the character's model
+// space (+X forward, +Y left, +Z up, Source units at scale 1), bending its
+// elbow or knee toward the limb's natural side turned by `roll` degrees.
+// `pelvis_z` lifts or lowers the pelvis (and everything under it) before the
+// limbs solve, so pinned feet stay planted while the knees bend.
+enum class Limb : std::uint8_t { ArmL = 0, ArmR, LegL, LegR, Count };
+inline constexpr std::size_t kLimbCount = std::size_t(Limb::Count);
+inline constexpr const char* kLimbLabels[kLimbCount] = {"L Arm", "R Arm", "L Leg", "R Leg"};
+inline constexpr float kIkRollMax = 120.0f;       // degrees, 0.1 steps on the wire
+inline constexpr float kPelvisMax = 40.0f;        // units, 0.1 steps
+inline constexpr float kIkTargetLimit = 4096.0f;  // |model coordinate|
+struct LimbTarget {
+    bool enabled = false;
+    float target[3]{};
+    float roll = 0.0f;
+    bool same(const LimbTarget& other) const noexcept {
+        return enabled == other.enabled && roll == other.roll && target[0] == other.target[0] &&
+               target[1] == other.target[1] && target[2] == other.target[2];
+    }
+};
+struct LimbIk {
+    std::array<LimbTarget, kLimbCount> limbs{};
+    float pelvis_z = 0.0f;
+    // Any enabled limb or a pelvis offset.
+    bool active() const noexcept;
+    bool any_limb() const noexcept;
+    bool same(const LimbIk& other) const noexcept;
+};
+// The roll and pelvis values the wire carries: clamped and rounded to 0.1.
+float quantize_ik_roll(float degrees) noexcept;
+float quantize_pelvis(float units) noexcept;
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
@@ -334,8 +368,10 @@ struct Pose {
     ClothSettings cloth{};
     // Hands, face and extras: integers in their detail_info ranges.
     std::array<std::int8_t, kDetailCount> details{};
+    // Limb IK and the pelvis offset (solved after the bone overrides).
+    LimbIk ik{};
 
-    // No controls, no overrides, no details, no clip, default cloth and the bind base.
+    // No controls, no overrides, no details, no IK, no clip, default cloth and the bind base.
     bool empty() const noexcept;
     // Any quick control, detail or bone override (the base preset is not an edit).
     bool edited() const noexcept;
@@ -615,9 +651,9 @@ BoneTransform concat(const BoneTransform& parent, const BoneTransform& child) no
 Matrix3x4 to_matrix(const BoneTransform& transform) noexcept;
 
 // ----- DLYRIG01 wire -----------------------------------------------------------
-// One seqlocked block in the Scene sandbox page (dolly_protocol.hpp
-// kEditorSceneRigOffset), between the DLYSCN01 rows and the status tail:
-//   header <8s4I>  magic "DLYRIG01", sequence, abi=1, count, reserved=0
+// One seqlocked block in its own 12 KiB rig page after the Scene sandbox page
+// (dolly_editor.hpp kEditorSceneRigOffset):
+//   header <8s4I>  magic "DLYRIG01", sequence, abi=2, count, reserved=0
 //   row    <2I3f>  uid, key, value[3]
 // key < kControlCount: quick control, value[0] = degrees (value[1..2] = 0).
 // key with bit 31: bone override, value = pitch, yaw, roll degrees.
@@ -636,8 +672,9 @@ Matrix3x4 to_matrix(const BoneTransform& transform) noexcept;
 //   value[1] = stiffness_centi | damping_centi << 8          each [0, 100]
 //   value[2] = gravity_centi | wind_centi << 8               each [0, 200]
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'R', 'I', 'G', '0', '1'};
-inline constexpr std::uint32_t kWireAbi = 1;
-inline constexpr std::size_t kWireMaxRows = 152;
+// ABI 2 moved the block into its own page and raised the budget from 152 rows.
+inline constexpr std::uint32_t kWireAbi = 2;
+inline constexpr std::size_t kWireMaxRows = 512;
 inline constexpr std::uint32_t kPresetKey = 0x100;
 inline constexpr std::uint32_t kClipKey = 0x101;
 inline constexpr std::uint32_t kClipFlagLoop = 1, kClipFlagInPlace = 2, kClipFlagPaused = 4;
@@ -648,10 +685,23 @@ inline constexpr std::uint32_t kClothFlagEnabled = 1, kClothFlagFreeze = 2;
 //   value[0] = group | (d0 + 128) << 8 | (d1 + 128) << 16
 //   value[1] = (d2 + 128) | (d3 + 128) << 8 | (d4 + 128) << 16
 //   value[2] = (d5 + 128) | (d6 + 128) << 8 | (d7 + 128) << 16
-// Keys 0x104 (limb IK) and 0x105 (bodygroups) are reserved.
 inline constexpr std::uint32_t kDetailKey = 0x103;
-inline constexpr std::uint32_t kReservedLimbKey = 0x104;
+// Row kind 0x104 (kIkKey) is limb IK, matched on the low 16 bits of the key;
+// bits 16..18 name the part and bits 19..30 carry the roll:
+//   key = 0x104 | part << 16 | round((roll + 120) * 10) << 19
+//   part 0..3 (Limb): one row per enabled limb, value = target x, y, z in
+//                     model units (finite, |v| <= kIkTargetLimit); the roll
+//                     field is 0..2400 (tenths of a degree, -120..+120).
+//   part 4 (pelvis):  value[0] = pelvis_z (0.1 steps, non-zero, |v| <= 40),
+//                     value[1..2] = 0, roll field 0.
+// A repeated part, a part above 4 or a value out of range rejects the row.
+// Key 0x105 (bodygroups) is reserved.
+inline constexpr std::uint32_t kIkKey = 0x104;
+inline constexpr std::uint32_t kIkPelvisPart = 4;
 inline constexpr std::uint32_t kReservedBodygroupKey = 0x105;
+constexpr bool is_ik_key(std::uint32_t key) noexcept {
+    return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kIkKey;
+}
 inline constexpr int kDetailBias = 128;
 // The three row values of an active clip; false (and `out` untouched) for no
 // clip or a value outside the ranges above.
@@ -666,6 +716,12 @@ bool decode_cloth_row(const float value[3], ClothSettings& out) noexcept;
 // when every one is inside its range) and returns the group.
 bool encode_detail_row(const Pose& pose, DetailGroup group, float out[3]) noexcept;
 bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group = nullptr) noexcept;
+// One IK row: `part` 0..3 (an enabled limb) or kIkPelvisPart (a non-zero
+// pelvis offset). False for a part with nothing to send or a value out of
+// range. decode merges the row into `out`, rejecting a part already set.
+bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
+                   float out[3]) noexcept;
+bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept;
 
 #pragma pack(push, 1)
 struct RigWireHeader {
@@ -687,7 +743,7 @@ struct RigWireBlock {
 #pragma pack(pop)
 static_assert(sizeof(RigWireHeader) == 24, "DLYRIG01 header is 24 bytes");
 static_assert(sizeof(RigWireRow) == 20, "DLYRIG01 row is 20 bytes");
-static_assert(sizeof(RigWireBlock) == 3064, "DLYRIG01 block is 3064 bytes");
+static_assert(sizeof(RigWireBlock) == 10264, "DLYRIG01 block is 10,264 bytes");
 
 struct PoseEntry {
     std::uint32_t uid = 0;

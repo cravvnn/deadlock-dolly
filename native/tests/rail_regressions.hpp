@@ -3575,6 +3575,294 @@ static void rig_tab_regressions(const char* output) {
         observed_actions.clear();
     }
 
+    // 9f. Limb IK: a calm section right under Quick pose (Pin feet, its (i),
+    //     Reset, Pelvis height, four centred limb pills); a pill turns its
+    //     limb on exactly where the pose holds it; the viewport diamond drags
+    //     the target live (free or along one model axis) and commits one
+    //     action 177 on release, Esc sends nothing; Off bakes the limb into
+    //     merged bone overrides; Reset clears it all in one step.
+    {
+        namespace rig = dolly::rig;
+        namespace rt = dolly::scene_sandbox_runtime;
+        const float ends[4][3]{{3, 16, 38}, {3, -16, 38}, {0, 6, 4}, {0, -6, 4}};
+        const float rolls[4]{12.34f, -8.0f, -3.68f, 10.07f};
+        info->ik_mask = 0xF;
+        std::memcpy(info->ik_fk_end, ends, sizeof(ends));
+        std::memcpy(info->ik_end, ends, sizeof(ends));
+        std::memcpy(info->ik_natural_roll, rolls, sizeof(rolls));
+        for (int axis = 0; axis < 3; ++axis)
+            info->root_position[axis] = hero.position[axis];
+        info->root_rotation = rig::Quat{0.0f, 0.0f, 1.0f, 0.0f};  // the hero's yaw 180
+        info->root_scale = 1.0f;
+        auto ik_sent = [&](std::size_t at, int op, const float* target, double roll, double on,
+                           double merge) {
+            if (at >= observed_actions.size())
+                return false;
+            const auto& a = observed_actions[at];
+            if (a.action != dolly::EditorAction::SceneSandboxRigIk || a.value != 1.0 ||
+                a.pose[0] != double(op) || a.pose[6] != merge || a.pose[5] != on)
+                return false;
+            for (int axis = 0; axis < 3; ++axis)
+                if (std::abs(a.pose[std::size_t(axis) + 1] - double(target ? target[axis] : 0.0f)) >
+                    1e-4)
+                    return false;
+            return std::abs(a.pose[4] - roll) < 1e-6;
+        };
+        auto publish = [&](const auto& edit) {
+            auto poses = std::make_shared<rig::PoseConfig>(*dolly::rig_pose_stub);
+            poses->sequence += 1;
+            edit(poses->entries[0].pose.ik);
+            dolly::rig_pose_stub = poses;
+            settle(3);
+        };
+        io.AddMousePosEvent(-100, -100);
+        ctx->NavNextActivateId = drawer()->GetID("Limb IK##rig-section-ik");
+        frame();
+        settle(10);
+        require(panel.sandbox_pose_section() == 5, "Limb IK: the section did not open");
+        const ImVec4 header = panel.rail_rig_header_rect();
+        {
+            const ImVec4 quick = panel.sandbox_rig_rect(6), section = panel.sandbox_rig_rect(14),
+                         hands = panel.sandbox_rig_rect(7);
+            require(!empty(section) && section.y > quick.w && (empty(hands) || section.w < hands.y),
+                    "Limb IK: the section is not right under Quick pose");
+            const ImVec4 about = panel.sandbox_rig_rect(18), pin = panel.sandbox_rig_rect(16),
+                         pelvis = panel.sandbox_rig_rect(17), pills = panel.sandbox_rig_rect(15);
+            require(!empty(about) && about.z <= header.z + .5f &&
+                        std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
+                    "Limb IK: the (i) is missing or spills");
+            require(!empty(pin) && !empty(pelvis) && pelvis.z <= header.z + .5f,
+                    "Limb IK: Pin feet or Pelvis height is missing");
+            const float row = 4.0f * 72.0f + 3.0f * 4.0f;
+            require(!empty(pills) && std::abs((pills.z - pills.x) - row * s) <= 2.0f &&
+                        pills.z <= header.z + .5f,
+                    "Limb IK: the four limb pills are missing or spill");
+            // Centred in the section's content width: Pin feet starts at its
+            // left edge, the section Reset ends flush right.
+            const ImVec4 reset = panel.sandbox_rig_rect(20);
+            require(!empty(reset) && reset.z <= header.z + .5f,
+                    "Limb IK: the section Reset is missing or spills");
+            require(std::abs((pills.x + pills.z) * .5f - (pin.x + reset.z) * .5f) <= 1.5f,
+                    "Limb IK: the limb pills are not centred");
+            require(empty(panel.sandbox_rig_rect(19)),
+                    "Limb IK: a limb's controls show before any limb is picked");
+        }
+        // A pill turns its limb on where the pose holds it (zero pop).
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("L Leg##rig-ik-limb-2");
+        frame();
+        settle(4);
+        require(observed_actions.size() == 1 &&
+                    ik_sent(0, 2, ends[2], double(rig::quantize_ik_roll(rolls[2])), 1.0, 0.0),
+                "Limb IK: L Leg did not turn on at its pose in one unmerged action 177");
+        require(panel.sandbox_ik_limb() == 2 && panel.sandbox_ik_shown().limbs[2].enabled &&
+                    !empty(panel.sandbox_rig_rect(19)),
+                "Limb IK: L Leg is not selected with its controls");
+        // Pin feet adds the other ankle as a merged step.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Pin feet##rig-ik-pin");
+        frame();
+        settle(4);
+        require(observed_actions.size() == 1 &&
+                    ik_sent(0, 3, ends[3], double(rig::quantize_ik_roll(rolls[3])), 1.0, 1.0),
+                "Limb IK: Pin feet did not pin the right ankle as a merged step");
+        publish([&](rig::LimbIk& ik) {
+            for (std::size_t leg = 2; leg < 4; ++leg) {
+                ik.limbs[leg].enabled = true;
+                std::memcpy(ik.limbs[leg].target, ends[leg], sizeof(ends[leg]));
+                ik.limbs[leg].roll = rig::quantize_ik_roll(rolls[leg]);
+            }
+        });
+        // A typed Pelvis height merges like every slider.
+        {
+            rf::ReadoutRects pelvis{};
+            require(rf::FindReadout("Pelvis height###rig-ik-pelvis", &pelvis),
+                    "Limb IK: the Pelvis height readout is missing");
+            const ImVec2 at = pelvis.value.GetCenter();
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
+                    "Limb IK: clicking the Pelvis height value did not open typing");
+            observed_actions.clear();
+            io.AddInputCharactersUTF8("-16");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            settle(3);
+            bool pelvis_sent = false;
+            for (const auto& a : observed_actions)
+                pelvis_sent |= a.action == dolly::EditorAction::SceneSandboxRigIk &&
+                               a.pose[0] == 4.0 && a.pose[1] == -16.0 && a.pose[6] == 1.0;
+            require(pelvis_sent, "Limb IK: a typed Pelvis height did not send a merged op 4");
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+            publish([&](rig::LimbIk& ik) { ik.pelvis_z = -16.0f; });
+        }
+        // The viewport diamond of the selected L Leg (the hero is yawed 180).
+        dolly::VisualizationView ik_view{};
+        ik_view.pose = snapshot.pose;
+        ik_view.horizontal_fov = snapshot.horizontal_fov;
+        ik_view.width = 1920;
+        ik_view.height = 1080;
+        ik_view.near_plane = 1;
+        auto ik_screen = [&](const float model[3]) {
+            const std::array<double, 3> world{double(hero.position[0]) - model[0],
+                                              double(hero.position[1]) - model[1],
+                                              double(hero.position[2]) + model[2]};
+            dolly::VisualizationPoint point{};
+            require(dolly::project_visualization_point(ik_view, world, point),
+                    "Limb IK: the diamond is off screen");
+            return ImVec2(point.x, point.y);
+        };
+        const ImVec2 diamond = ik_screen(ends[2]);
+        io.AddMousePosEvent(diamond.x, diamond.y);
+        settle(3);
+        require(panel.sandbox_ik_hover().x == 2.0f && panel.sandbox_ik_hover().y == -1.0f &&
+                    panel.sandbox_rig_hover_bone() == -1 && panel.sandbox_ring_hover() == -1,
+                "Limb IK: the L Leg diamond did not win the hover over the ankle dot");
+        observed_actions.clear();
+        auto sets = rt::ik_override_sets;
+        auto clears = rt::ik_override_clears;
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        require(panel.sandbox_ik_drag_active() && !panel.sandbox_ring_active() &&
+                    !panel.sandbox_gizmo_active() && rt::ik_override_sets > sets &&
+                    rt::ik_override_uid == hero.uid && rt::ik_override_limb == 2,
+                "Limb IK: pressing the diamond did not start its drag");
+        for (int step = 1; step <= 8; ++step) {
+            io.AddMousePosEvent(diamond.x + 2.0f * float(step), diamond.y - 4.0f * float(step));
+            frame();
+        }
+        settle(4);
+        const ImVec4 dragged = panel.sandbox_ik_live();
+        require(dragged.w == 2.0f && dragged.z > ends[2][2] + 1.0f &&
+                    std::abs(rt::ik_override_target[2] - dragged.z) < 1e-4f,
+                "Limb IK: the diamond drag did not lift the ankle target live");
+        require(observed_actions.empty(), "Limb IK: the diamond drag sent actions before release");
+        capture("limb_ik_ui_warp");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        const float committed[3]{dragged.x, dragged.y, dragged.z};
+        require(observed_actions.size() == 1 &&
+                    ik_sent(0, 2, committed, double(rig::quantize_ik_roll(rolls[2])), 1.0, 0.0),
+                "Limb IK: the release did not commit one unmerged action 177");
+        require(!panel.sandbox_ik_drag_active() && rt::ik_override_clears == clears,
+                "Limb IK: the override was not held after the release");
+        publish([&](rig::LimbIk& ik) {
+            std::memcpy(ik.limbs[2].target, committed, sizeof(committed));
+        });
+        require(rt::ik_override_clears == clears + 1,
+                "Limb IK: the held override did not end when the commit published");
+        // Esc mid-drag puts the target back and sends nothing.
+        const ImVec2 lifted = ik_screen(committed);
+        io.AddMousePosEvent(lifted.x, lifted.y);
+        settle(3);
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        require(panel.sandbox_ik_drag_active(), "Limb IK: the second diamond drag did not start");
+        for (int step = 1; step <= 5; ++step) {
+            io.AddMousePosEvent(lifted.x + 6.0f * float(step), lifted.y + 2.0f * float(step));
+            frame();
+        }
+        clears = rt::ik_override_clears;
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        settle(3);
+        require(!panel.sandbox_ik_drag_active() && observed_actions.empty() &&
+                    rt::ik_override_clears > clears &&
+                    std::abs(panel.sandbox_ik_live().z - committed[2]) < 1e-4f,
+                "Limb IK: Esc did not cancel the diamond drag");
+        require(panel.rail_rig_drawer_open(), "Limb IK: Esc during a diamond drag closed the drawer");
+        // The selected diamond's Z arm moves along model Z alone.
+        {
+            const float tip_model[3]{committed[0], committed[1], committed[2] + 14.0f * 0.6f};
+            const ImVec2 arm = ik_screen(tip_model);
+            io.AddMousePosEvent(arm.x, arm.y);
+            settle(3);
+            require(panel.sandbox_ik_hover().x == 2.0f && panel.sandbox_ik_hover().y == 2.0f,
+                    "Limb IK: hovering the Z arm did not light it");
+            observed_actions.clear();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            for (int step = 1; step <= 6; ++step) {
+                io.AddMousePosEvent(arm.x + 5.0f * float(step), arm.y + 3.0f * float(step));
+                frame();
+            }
+            settle(3);
+            const ImVec4 along = panel.sandbox_ik_live();
+            require(along.x == committed[0] && along.y == committed[1] &&
+                        std::abs(along.z - committed[2]) > 0.5f,
+                    "Limb IK: the Z arm drag moved off model Z");
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            const float moved[3]{along.x, along.y, along.z};
+            require(observed_actions.size() == 1 &&
+                        ik_sent(0, 2, moved, double(rig::quantize_ik_roll(rolls[2])), 1.0, 0.0),
+                    "Limb IK: the Z arm release did not commit one action 177");
+            publish([&](rig::LimbIk& ik) {
+                std::memcpy(ik.limbs[2].target, moved, sizeof(moved));
+            });
+            io.AddMousePosEvent(-100, -100);
+            settle(3);
+        }
+        // Off keeps the pose: the solved leg bakes into bone overrides, then
+        // the limb goes off, every event merged into one undo step.
+        info->ik_solved = 0xC;
+        info->ik_bake[2] = {{rig::bone_key("leg_upper_L"), {5.0f, -2.0f, 0.5f}},
+                            {rig::bone_key("leg_lower_L"), {-12.0f, 0.0f, 0.0f}},
+                            {rig::bone_key("ankle_L"), {7.0f, 2.0f, 0.0f}}};
+        settle(2);
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Off##rig-ik-off");
+        frame();
+        settle(3);
+        {
+            bool baked = observed_actions.size() == 4 && ik_sent(3, 2, nullptr, 0.0, 0.0, 1.0);
+            for (std::size_t at = 0; baked && at < 3; ++at) {
+                const auto& a = observed_actions[at];
+                const auto& bone = info->ik_bake[2][at];
+                baked = a.action == dolly::EditorAction::SceneSandboxRigIk && a.pose[0] == 6.0 &&
+                        a.pose[1] == double(bone.key) && a.pose[2] == double(bone.angles.pitch) &&
+                        a.pose[3] == double(bone.angles.yaw) &&
+                        a.pose[4] == double(bone.angles.roll) && a.pose[5] == 0.0 &&
+                        a.pose[6] == 1.0;
+            }
+            require(baked, "Limb IK: Off did not bake the leg into merged bone overrides");
+            require(panel.sandbox_ik_limb() == -1 && !panel.sandbox_ik_shown().limbs[2].enabled,
+                    "Limb IK: Off did not let go of the limb");
+        }
+        // Reset: every limb off and the pelvis back, one unmerged step.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Reset##rig-ik-reset");
+        frame();
+        settle(3);
+        require(observed_actions.size() == 1 && ik_sent(0, 5, nullptr, 0.0, 0.0, 0.0) &&
+                    observed_actions[0].pose[1] == 0.0,
+                "Limb IK: Reset did not send one op 5");
+        require(!panel.sandbox_ik_shown().active(), "Limb IK: Reset did not show at once");
+        publish([&](rig::LimbIk& ik) { ik = rig::LimbIk{}; });
+        // A character without arm or leg chains has no Limb IK section.
+        info->ik_mask = 0;
+        settle(4);
+        require(empty(panel.sandbox_rig_rect(14)) && empty(panel.sandbox_rig_rect(15)),
+                "Limb IK: a character without chains still offers the section");
+        info->ik_mask = 0xF;
+        info->ik_solved = 0;
+        info->ik_bake[2].clear();
+        panel.set_sandbox_pose_section(0);
+        settle(4);
+        observed_actions.clear();
+    }
+
     // 10. The last character leaves: the Rig drawer closes and its pill goes.
     sb.count = 1;
     sb.selected = ~0u;
@@ -3617,8 +3905,9 @@ static void rig_tab_regressions(const char* output) {
                 "orbit, pan and wheel, Clips search / category / favorites / hover and keyboard "
                 "preview / apply / Pause / In place / Freeze stream / Clear / shared scope, "
                 "Browse clips popup facets / badges / search / hover and keyboard preview / "
-                "stick figure / orbit / Apply / Freeze / X, Esc, deletion and context-free "
-                "cancel passed.\n");
+                "stick figure / orbit / Apply / Freeze / X, Limb IK section / pills / Pin feet / "
+                "Pelvis height / diamond drag / axis arm / Esc / bake Off / Reset, Esc, deletion "
+                "and context-free cancel passed.\n");
 }
 
 static void rail_regressions(const char* output, bool motion = false) {

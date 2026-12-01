@@ -1244,7 +1244,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigClip ||
         action == EditorAction::SceneSandboxRigFreeze ||
         action == EditorAction::SceneSandboxRigCloth ||
-        action == EditorAction::SceneSandboxRigDetail;
+        action == EditorAction::SceneSandboxRigDetail ||
+        action == EditorAction::SceneSandboxRigIk;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1304,6 +1305,38 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 p[2] < 0 || p[2] > 1 || p[3] < 0 || p[3] > double(rig::kClothStrengthMax) ||
                 p[4] < 0 || p[4] > double(rig::kClothStrengthMax) || (p[5] != 0 && p[5] != 1))
                 return false;
+        } else if (action == EditorAction::SceneSandboxRigIk) {
+            // pose[0] op: 0..3 one limb (rig::Limb) with [1..3] its model-space
+            // target, [4] roll degrees, [5] 1 on / 0 off; 4 the pelvis offset
+            // in [1]; 5 every limb off and the pelvis back to 0; 6 one baked
+            // bone override ([1] bone key, [2..4] pitch, yaw, roll). [6] 1
+            // merges with the previous step of the same character.
+            const auto& p = *pose_override;
+            if (p[0] < 0 || p[0] > 6 || p[0] != std::floor(p[0]) || (p[6] != 0 && p[6] != 1))
+                return false;
+            const int op = int(p[0]);
+            if (op < int(rig::kLimbCount)) {
+                for (unsigned i = 1; i < 4; ++i)
+                    if (std::abs(p[i]) > double(rig::kIkTargetLimit))
+                        return false;
+                if (std::abs(p[4]) > double(rig::kIkRollMax) || (p[5] != 0 && p[5] != 1))
+                    return false;
+            } else if (op == int(rig::kIkPelvisPart)) {
+                if (std::abs(p[1]) > double(rig::kPelvisMax) || p[2] != 0 || p[3] != 0 ||
+                    p[4] != 0 || p[5] != 0)
+                    return false;
+            } else if (op == 5) {
+                for (unsigned i = 1; i < 6; ++i)
+                    if (p[i] != 0)
+                        return false;
+            } else {
+                if (p[1] < double(rig::kBoneKeyBit) || p[1] > 4294967295.0 ||
+                    p[1] != std::floor(p[1]) || p[5] != 0)
+                    return false;
+                for (unsigned i = 2; i < 5; ++i)
+                    if (std::abs(p[i]) > double(rig::kBoneAngleLimit))
+                        return false;
+            }
         } else if (action == EditorAction::SceneSandboxRigDetail) {
             // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
             // controls 4..7 of the group as biased bytes (value + 128, low

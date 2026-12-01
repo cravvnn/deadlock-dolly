@@ -20,14 +20,18 @@ the replay-event page:
 | Object Picker page (`DLYOBJ01` + status + prop probe) | 2,121,728 | 4,096 |
 | replay event sideband | 2,125,824 | 32,768 |
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
-| total | | **2,191,360** |
+| **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
+| total | | **2,203,648** |
 
-`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_SANDBOX_MAPPING_BYTES`
-are both 2,191,360. Stage 2 must set `kMappingBytes` to the same value and add
-`kEditorSceneSandboxOffset = 2 * 1024 * 1024 + 61440`.
+`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_RIG_MAPPING_BYTES` are
+both 2,203,648 (`kMappingBytes`). The sandbox page ends at 2,191,360
+(`object_wire.SCENE_SANDBOX_MAPPING_BYTES`, `kEditorSceneSandboxOffset =
+2 * 1024 * 1024 + 61440`) and the rig page starts right there
+(`kEditorSceneRigOffset = kEditorSceneSandboxOffset +
+kEditorSceneSandboxPageBytes`, `kEditorSceneRigPageBytes = 12288`).
 
 An older native helper that still maps 2,158,592 bytes keeps working: the new
-page simply lies outside its view and it ignores the block.
+pages simply lie outside its view and it ignores the blocks.
 
 ## Sandbox config block (editor -> native)
 
@@ -76,19 +80,25 @@ then copy rows.
 
 Row block: `296 + 64 * 392 = 25,384` bytes, inside the 32,768-byte page.
 
-### Character poses: `DLYRIG01` at page + 25,600 — 3,064 bytes
+### Character poses: `DLYRIG01` in the rig page — 10,264 bytes
 
-Riggable characters (stage 3) add one more seqlocked block between the rows and
-the status tail (`kEditorSceneRigOffset = kEditorSceneSandboxOffset + 25600`).
-Python publishes it with every sandbox publication; `pack_rig` and
-`unpack_rig` in `object_wire.py`, `rig::decode` in `dolly_rig_pose.cpp`.
+Riggable characters (stage 3) publish one more seqlocked block. Since ABI 2
+(limb IK) it lives at the start of its own 12 KiB rig page right after the
+sandbox page (offset 2,191,360). The ABI 1 slot inside the sandbox page
+(page + 25,600, between the rows and the status tail) is no longer written and
+stays zero; the `SCENE_SANDBOX` and `SCENE_SANDBOX_STATUS` offsets did not
+move. Python publishes the block with every sandbox publication; `pack_rig`
+and `unpack_rig` in `object_wire.py`, `rig::decode` in `dolly_rig_pose.cpp`.
+A block with another ABI (1 included) is ignored whole.
 
 | part | format | meaning |
 | --- | --- | --- |
-| header | `<8s4I>` | magic `DLYRIG01`, sequence, abi `1`, row count, reserved `0` |
+| header | `<8s4I>` | magic `DLYRIG01`, sequence, abi `2`, row count, reserved `0` |
 | row | `<2I3f>` | uid, key, value[3] |
 
-`24 + 152 * 20 = 3,064` bytes; at most 152 rows across every placed character.
+`24 + 512 * 20 = 10,264` bytes; at most 512 rows across every placed
+character (152 under ABI 1), so a crowd of fully posed, pinned characters
+fits.
 A key below 14 is a quick control (`rig_pose.CONTROL_IDS` order) with degrees
 in value[0]. A key with bit 31 set is a bone override (pitch, yaw, roll in
 degrees, within +/-180) keyed by FNV-1a 32 of the lowercased bone name OR
@@ -161,8 +171,51 @@ drawer writes the preset's own values, `rig::hand_preset_shape`). The JSON
 controls by name (a preset by name, `look_at` as a boolean) and are omitted at
 rest, so older projects load unchanged. A bad group, an out-of-range control,
 a non-integer, a group at rest or a second row for the same group rejects the
-row. Reset pose clears them; Freeze to pose keeps them. Keys `0x104` (limb IK)
-and `0x105` (bodygroups) are reserved.
+row. Reset pose clears them; Freeze to pose keeps them. Key `0x105`
+(bodygroups) is reserved.
+
+Key `0x104` is limb IK (`rig_pose.IK_KEY`, `rig::kIkKey`), at most one row per
+part per uid:
+
+| key bits | meaning |
+| --- | --- |
+| `0..15` | `0x104` |
+| `16..18` | part: `0` L Arm, `1` R Arm, `2` L Leg, `3` R Leg, `4` pelvis |
+| `19..30` | limb roll in tenths of a degree biased by 120: `round((roll + 120) x 10)`, 0..2400 (`0` for the pelvis) |
+
+A limb row carries its target in the character's model space (+X forward, +Y
+left, +Z up, units at scale 1) in `value[0..2]`, each within +/-4096; it is
+written only while the limb is on. The pelvis row carries `pelvis_z` in
+`value[0]` (0.1 steps, non-zero, within +/-40 u) and zeros. A repeated part, a
+part above 4, a roll above 2400 tenths, an off-grid, zero or oversized pelvis,
+stray pelvis values and a non-finite or out-of-range target reject the row.
+The JSON `rig_pose["ik"]` block holds only the enabled limbs
+(`{"leg_l": {"target": [x, y, z], "roll": r}}`, targets rounded to 0.0001) and
+a non-zero `pelvis_z`; it is omitted at rest, so older projects load
+unchanged. Reset pose clears it; Freeze to pose keeps it (the frozen rows hold
+the clip frame, the limbs stay pinned on top).
+
+The runtime (`dolly_rig_ik.cpp`) maps the four chains once at spawn from the
+rig map (upper arm, forearm, hand; thigh, calf, ankle; three bones in one
+parent line), with each limb's natural bend side: knees forward, elbows back
+and a little out and down, or the bind skeleton's own bend when it is visibly
+bent the same way. Per solve the order is base, quick controls, hands, face
+and extras, bone overrides, then the pelvis offset and limb IK, then the bone
+constraints, cloth and the palette, so twist bones, held weapons and fingers
+follow the solved limbs. The pelvis offset moves the pelvis and everything
+under it along model Z before the limbs solve. Each limb is an analytic
+two-bone solve (law of cosines on the posed lengths, two passes): the target
+is pulled into a soft reach band (exact below 99% of full reach, easing
+smoothly to a 99.9% ceiling, never folding tighter than the bone lengths
+allow), the elbow or knee bends toward its natural side turned with the posed
+torso or pelvis and then by the roll about the shoulder / hip -> target axis,
+and the hand or ankle keeps its model-space orientation (pinned feet stay
+flat, a held weapon keeps its aim). The runtime publishes each limb's FK end
+effector and natural roll (`RigInfo::ik_fk_end`, `ik_natural_roll`), so the
+drawer turns a limb on with its target exactly where the limb already is (zero
+pop), and the bone overrides that reproduce each solved limb in plain FK
+(`RigInfo::ik_bake`), so Off keeps the pose. Characters with fewer chains
+(Midboss: arms only) offer only those limbs; one with none hides the section.
 
 The runtime (`dolly_rig_expressions.cpp`) maps each character once at load:
 finger chains per hand with a palm normal (index x outer finger, mirrored for
@@ -238,6 +291,22 @@ clears it with no action. Ring geometry and drag math (`build_rings`,
 `pick_ring`, `ring_drag_begin` / `update`, `ring_value`) are pure functions in
 `dolly_rig_pose.cpp`.
 
+#### Limb IK drag (native only, no wire)
+
+A viewport diamond drag never writes DLYRIG01 or the action queue while it
+moves either. Clicking an enabled limb's diamond (or one of its model X / Y / Z
+arms on the selected limb) hands the live model-space target to
+`scene_sandbox_runtime::set_ik_drag_override(uid, limb, target, roll)`; the
+next game tick re-solves that character alone with the limb on at that target
+(palette, weapons and drop shadow follow). The free handle moves in the view
+plane, an arm along its model axis only; Ctrl is fine, Shift fast and Alt
+snaps to 1 u, and a modifier change re-anchors without a jump. The release
+enqueues exactly one action 177 (one Undo step) and holds the override until
+the publication reflects the target (within 0.01 u), a newer sequence
+supersedes it, or 0.35 s passes. Esc, a cancel, the world stopping, a dead
+world or a runtime teardown clears it with no action. A diamond under the
+pointer beats the rotate rings and bone dots.
+
 #### Clip preview and freeze (native only, no wire)
 
 Hovering a row of the Clips page for 80 ms, or walking it with Up / Down,
@@ -281,7 +350,7 @@ editor's fallback proxy shape. Legacy ids never move.
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 176` (175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 177` (176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -314,6 +383,7 @@ preset action, 168 before the stage 3 rig actions).
 | 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
 | 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
 | 176 | `scene_sandbox_rig_detail` | placed index | group (0..2), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
+| 177 | `scene_sandbox_rig_ik` | placed index | op (0..6), five values, merge in `pose[0..6]` (below) |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -380,6 +450,27 @@ on release) and merge into the previous step of the same character and group
 under `sandbox:rig:detail:<group>:<uid>`. A group equal to the stored one
 records nothing. Native rejects a bad group, a byte outside its control's
 range, a merge other than 0 / 1 or a non-zero `pose[4..6]`.
+
+Action 177 edits a character's limb IK from the Rig drawer's Limb IK section
+and the viewport diamonds. `pose[0]` is the op and `pose[6]` the merge flag:
+
+| op | `pose[1..5]` |
+| --- | --- |
+| 0..3 | one limb (L Arm, R Arm, L Leg, R Leg): target x, y, z (+/-4096), roll (+/-120), `1` on / `0` off |
+| 4 | pelvis offset (+/-40 u), then zeros |
+| 5 | zeros: every limb off and the pelvis back to 0 |
+| 6 | one baked bone override: bone key, pitch, yaw, roll, `0` |
+
+A pill click (a limb on at its FK end effector), Snap to pose, a diamond drag
+release and the section Reset are each one Undo step. Field and slider drags
+(target, roll, Pelvis height) stream with `merge` = 1 (about 20 Hz, and on
+release) under `sandbox:rig:ik:<uid>`. Steps made of several events send
+`merge` = 1 on every event so they land as one Undo step: Pin feet (one event
+per leg it turns on or off) and Off, which first sends the solved limb as
+op 6 bone overrides (`RigInfo::ik_bake`) and then the limb off, so turning IK
+off keeps the pose exactly. An edit equal to the stored pose records nothing.
+Native rejects an op outside 0..6, a merge other than 0 / 1, an on flag other
+than 0 / 1, an out-of-range target, roll or pelvis and non-zero unused values.
 
 ## Cache files
 
