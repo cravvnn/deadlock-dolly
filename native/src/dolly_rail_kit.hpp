@@ -51,6 +51,11 @@ enum class KeycapState { Default, Listening, Empty };
 // ---- scale & regions (the shell sets these up; drawers normally don't call them) -------------
 void SetScale(float s);
 float Scale();
+// The SetWindowFontScale that draws `font` at exactly `px` screen pixels in the
+// current window. A child window inherits its parents' window font scale
+// (ImGui's FontWindowScaleParents), so this divides it out: typed text inside a
+// scrolling drawer is the same size and atlas-to-screen ratio as PaintText.
+float ExactWindowFontScale(const ImFont* font, float px);
 inline float Px(float design) {
     return design * Scale();
 }

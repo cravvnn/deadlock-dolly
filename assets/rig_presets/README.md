@@ -28,6 +28,24 @@ DeadlockRigs stores Blender pose channels relative to each bone's rest frame:
   `C = R_right^T * mirror(model Y) * R_left * mirror(local X)`.
 - Each delta is then composed onto the current VPK bind local.
 
+### Held accessories (`attach`)
+
+Many heroes keep their weapon on a root-parented chain (`root_motion` ->
+`weaponPivot` -> `weapon`). In the bind pose it sits at the model origin, and
+only the idle clip keys it into the hand. An optional `"attach": {bone: carrier}`
+map names those accessories and the bone that carries them: `hand_R` or
+`hand_L` (the gripping hand), or `pelvis` for holsters and DeadlockRigs'
+`hold_hand: false` heroes. `tools/rig_presets.py convert` derives the map from
+the skeleton and the clip's frame-0 positions. Rule (a): `weapon` under a
+root-parented `weaponPivot`, with its keyed siblings. Rule (b): other keyed
+root props within grip reach of a hand. IK, aim, target and `$` helper bones
+are never attached.
+
+In Idle, the runtime keeps each accessory's idle offset from its carrier:
+`model[acc] = model[carrier] * offset * edit`. A weapon therefore follows any
+arm the user poses. Bind pose stays Valve's raw bind. Hand-parented props
+(Abrams' book, Graves' jar) already follow their hand and need no entry.
+
 `tools/rig_presets.py verify` compares the result with the game's own idle clip,
 frame 0, from a Source2Viewer glTF export. Haze, Lash, Abrams, the Guardian and
 the Amber trooper all match to under 1e-5 in rotation and 3e-4 units in

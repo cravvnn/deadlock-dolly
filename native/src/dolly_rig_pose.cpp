@@ -675,18 +675,95 @@ std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const
     return deltas;
 }
 
+namespace {
+
+// Uniform-scale CTransform inverse: concat(inverse(t), t) is the identity.
+BoneTransform inverse(const BoneTransform& t) noexcept {
+    BoneTransform out{};
+    out.rotation = quat_conjugate(quat_normalize(t.rotation));
+    out.scale = 1.0f / t.scale;
+    const float minus[3] = {-t.position[0] * out.scale, -t.position[1] * out.scale,
+                            -t.position[2] * out.scale};
+    quat_rotate(out.rotation, minus, out.position);
+    return out;
+}
+
+bool finite_transform(const BoneTransform& t) noexcept {
+    for (float v : {t.position[0], t.position[1], t.position[2], t.scale, t.rotation.x,
+                    t.rotation.y, t.rotation.z, t.rotation.w})
+        if (!finite(v))
+            return false;
+    return t.scale > 1e-4f && t.scale < 1e4f;
+}
+
+// The FK parent of every bone: its own, or its carrier when attached. Empty
+// when a bone is attached twice, an index is out of range, an offset is not
+// finite or the carriers close a loop.
+std::vector<int> carried_parents(const Skeleton& skeleton, const std::vector<Attachment>& attach) {
+    const std::size_t count = skeleton.size();
+    std::vector<int> parent(skeleton.parents.begin(), skeleton.parents.end());
+    std::vector<char> attached(count, 0);
+    for (const Attachment& a : attach) {
+        if (a.bone < 0 || a.carrier < 0 || std::size_t(a.bone) >= count ||
+            std::size_t(a.carrier) >= count || a.bone == a.carrier ||
+            attached[std::size_t(a.bone)] || !finite_transform(a.offset))
+            return {};
+        attached[std::size_t(a.bone)] = 1;
+        parent[std::size_t(a.bone)] = a.carrier;
+    }
+    // Every chain must reach a root within `count` steps.
+    for (std::size_t i = 0; i < count; ++i) {
+        int at = int(i);
+        for (std::size_t steps = 0; at >= 0; ++steps) {
+            if (steps > count)
+                return {};
+            at = parent[std::size_t(at)];
+        }
+    }
+    return parent;
+}
+
+}  // namespace
+
+bool valid_attachments(const Skeleton& skeleton, const std::vector<Attachment>& attach) noexcept {
+    try {
+        return valid_skeleton(skeleton) &&
+               (attach.empty() || !carried_parents(skeleton, attach).empty());
+    } catch (...) {
+        return false;
+    }
+}
+
 bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  std::vector<BoneTransform>& out) {
+    return solve_model(skeleton, deltas, {}, out);
+}
+
+bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, std::vector<BoneTransform>& out) {
     if (!valid_skeleton(skeleton))
         return false;
     const std::size_t count = skeleton.size();
     if (!deltas.empty() && deltas.size() != count)
         return false;
+    std::vector<int> parents;
+    std::vector<BoneTransform> locals(skeleton.bind_local);
+    if (attach.empty()) {
+        parents.assign(skeleton.parents.begin(), skeleton.parents.end());
+    } else {
+        parents = carried_parents(skeleton, attach);
+        if (parents.empty())
+            return false;
+        for (const Attachment& a : attach)
+            locals[std::size_t(a.bone)] = a.offset;
+    }
     std::vector<BoneTransform> bind(count), posed(count);
-    for (std::size_t i = 0; i < count; ++i) {
-        BoneTransform local = skeleton.bind_local[i];
+    std::vector<char> done(count, 0);
+    std::vector<int> chain;
+    const auto solve = [&](std::size_t i) {
+        BoneTransform local = locals[i];
         local.rotation = quat_normalize(local.rotation);
-        const int parent = skeleton.parents[i];
+        const int parent = parents[i];
         bind[i] = parent < 0 ? local : concat(bind[std::size_t(parent)], local);
         if (!deltas.empty()) {
             const Quat delta = quat_normalize(deltas[i]);
@@ -701,6 +778,15 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
             }
         }
         posed[i] = parent < 0 ? local : concat(posed[std::size_t(parent)], local);
+        done[i] = 1;
+    };
+    for (std::size_t i = 0; i < count; ++i) {
+        // Parents first: a carrier may come after the bone it carries.
+        chain.clear();
+        for (int at = int(i); at >= 0 && !done[std::size_t(at)]; at = parents[std::size_t(at)])
+            chain.push_back(at);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+            solve(std::size_t(*it));
     }
     out.swap(posed);
     return true;
@@ -708,10 +794,16 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
 
 bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  const BoneTransform& root, Matrix3x4* out, std::size_t out_count) {
+    return solve_world(skeleton, deltas, {}, root, out, out_count);
+}
+
+bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, const BoneTransform& root,
+                 Matrix3x4* out, std::size_t out_count) {
     if (!out || out_count < skeleton.size())
         return false;
     std::vector<BoneTransform> model;
-    if (!solve_model(skeleton, deltas, model))
+    if (!solve_model(skeleton, deltas, attach, model))
         return false;
     BoneTransform base = root;
     base.rotation = quat_normalize(base.rotation);
@@ -732,6 +824,13 @@ const PresetBone* preset_bones(const PresetEntry& entry) noexcept {
     if (std::size_t(entry.first) + entry.count > total)
         return nullptr;
     return generated::kIdleBones + entry.first;
+}
+
+const PresetAttach* preset_attachments(const PresetEntry& entry) noexcept {
+    if (!entry.attach_count ||
+        std::size_t(entry.attach_first) + entry.attach_count > generated::kIdleAttachCount)
+        return nullptr;
+    return generated::kIdleAttach + entry.attach_first;
 }
 
 const PresetEntry* find_idle_preset(std::string_view model) noexcept {
@@ -788,6 +887,36 @@ std::size_t apply_preset(const Skeleton& bind, const PresetBone* bones, std::siz
         return 0;
     out = std::move(result);
     return matched;
+}
+
+std::vector<Attachment> resolve_attachments(const Skeleton& idle, const PresetAttach* pairs,
+                                            std::size_t count) {
+    std::vector<Attachment> out;
+    if (!pairs || !count || !valid_skeleton(idle))
+        return out;
+    std::vector<BoneTransform> model;
+    if (!solve_model(idle, {}, model))
+        return out;
+    const auto find = [&idle](std::uint32_t key) {
+        for (std::size_t i = 0; i < idle.size(); ++i)
+            if (bone_key(idle.names[i]) == key)
+                return int(i);
+        return -1;
+    };
+    for (std::size_t p = 0; p < count; ++p) {
+        Attachment a;
+        a.bone = find(pairs[p].bone);
+        a.carrier = find(pairs[p].carrier);
+        if (a.bone < 0 || a.carrier < 0)
+            continue;
+        a.offset = concat(inverse(model[std::size_t(a.carrier)]), model[std::size_t(a.bone)]);
+        out.push_back(a);
+        // A pair that repeats a bone, lands in its own subtree or closes a loop
+        // with an earlier pair is dropped; the earlier ones stay.
+        if (carried_parents(idle, out).empty())
+            out.pop_back();
+    }
+    return out;
 }
 
 // ----- posed bounds ---------------------------------------------------------------

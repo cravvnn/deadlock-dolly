@@ -1,8 +1,8 @@
 // Riggable characters: FK math, parent order and cycle guards, the Deadlock
 // hero bone classifier on real bone lists, quick-pose directions, pose
 // clamping, the DLYRIG01 wire decode, the bundled idle presets against the
-// real Haze and Lash skeletons and clips, posed-limb culling bounds and the
-// viewport bone-dot hit tests. Pure functions, no engine.
+// real Haze and Lash skeletons and clips, held accessories on Abrams' real
+// skeleton, posed-limb culling bounds and the viewport bone-dot hit tests. Pure functions, no engine.
 #include "dolly_rig_pose.hpp"
 #include <algorithm>
 #include <cmath>
@@ -748,6 +748,188 @@ void presets() {
     real_idle("lash", kLashModel, kLashBind, kLashClip);
 }
 
+// `bone` in `frame`'s space: inv(frame) * bone (uniform scale).
+BoneTransform relative(const BoneTransform& frame, const BoneTransform& bone) {
+    BoneTransform inv{};
+    inv.rotation = quat_conjugate(frame.rotation);
+    inv.scale = 1.0f / frame.scale;
+    const float minus[3] = {-frame.position[0] * inv.scale, -frame.position[1] * inv.scale,
+                            -frame.position[2] * inv.scale};
+    quat_rotate(inv.rotation, minus, inv.position);
+    return concat(inv, bone);
+}
+
+// Rotation angle between two orientations, degrees.
+float angle_between(const Quat& a, const Quat& b) {
+    // atan2 of the vector part keeps small angles exact (acos near 1 does not).
+    const Quat d = quat_multiply(quat_conjugate(quat_normalize(a)), quat_normalize(b));
+    const float v = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    return 2.0f * std::atan2(v, std::abs(d.w)) * 180.0f / 3.14159265f;
+}
+
+bool same_frame(const BoneTransform& a, const BoneTransform& b, float position, float degrees) {
+    return distance(a, b) <= position && angle_between(a.rotation, b.rotation) <= degrees;
+}
+
+// Held accessories on Abrams' real VPK skeleton: his revolver hangs off
+// root_motion (weaponPivot -> weapon) and sits at the model origin in the bind
+// pose; the idle keys it into his right hand. His book hangs off hand_L
+// (object_hand_L -> book_0) and its idle key puts it in that hand.
+void attachments() {
+    // The compiled table: every pair keyed, in range, at most 8 per preset.
+    std::size_t count = 0, pairs = 0;
+    const PresetEntry* table = idle_presets(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const PresetEntry& entry = table[i];
+        require(entry.attach_count <= 8, "too many held accessories on one preset");
+        const PresetAttach* list = preset_attachments(entry);
+        require((list != nullptr) == (entry.attach_count > 0), "attachment range mismatch");
+        for (std::size_t a = 0; a < entry.attach_count; ++a)
+            require(is_bone_key(list[a].bone) && is_bone_key(list[a].carrier) &&
+                        list[a].bone != list[a].carrier,
+                    "held accessory pair is not keyed");
+        pairs += entry.attach_count;
+    }
+    require(pairs >= 24, "the held accessory table lost heroes");
+
+    const Skeleton bind = from_reference(kAbramsBind);
+    require(valid_skeleton(bind), "Abrams reference skeleton is invalid");
+    const PresetEntry* entry = find_idle_preset(kAbramsModel);
+    require(entry && entry->attach_count == 1, "Abrams has no held revolver");
+    const PresetAttach* pair = preset_attachments(*entry);
+    require(pair[0].bone == bone_key("weapon") && pair[0].carrier == bone_key("hand_R"),
+            "Abrams' revolver is not carried by hand_R");
+    Skeleton idle;
+    require(apply_preset(bind, preset_bones(*entry), entry->count, idle) == entry->count,
+            "Abrams idle preset does not fit his skeleton");
+    const std::vector<Attachment> attach =
+        resolve_attachments(idle, preset_attachments(*entry), entry->attach_count);
+    require(attach.size() == 1 && valid_attachments(idle, attach), "revolver did not resolve");
+
+    const int weapon = index_of(idle, "weapon"), muzzle = index_of(idle, "muzzle_fx");
+    const int hand_r = index_of(idle, "hand_R"), hand_l = index_of(idle, "hand_L");
+    const int book = index_of(idle, "book_0");
+    require(weapon >= 0 && muzzle >= 0 && hand_r >= 0 && hand_l >= 0 && book >= 0,
+            "Abrams bones missing");
+    require(attach[0].bone == weapon && attach[0].carrier == hand_r, "revolver resolved wrong");
+    const auto at = [](const std::vector<BoneTransform>& m, int bone) {
+        return m[std::size_t(bone)];
+    };
+
+    // Raw bind pose: Valve's own rest, revolver and book on the floor at the
+    // model origin. Nothing attaches there.
+    std::vector<BoneTransform> rest;
+    require(solve_model(bind, {}, rest), "bind solve failed");
+    require(std::abs(at(rest, weapon).position[2]) < 1.0f && std::abs(at(rest, book).position[2]) < 1.0f,
+            "Abrams' bind pose no longer leaves the revolver and book at the origin");
+
+    // Idle, no edits: carrying reproduces the idle pose exactly, revolver in
+    // the right hand, book in the left.
+    std::vector<BoneTransform> plain, carried;
+    require(solve_model(idle, {}, plain) && solve_model(idle, {}, attach, carried),
+            "idle solve failed");
+    float worst_p = 0, worst_a = 0;
+    for (std::size_t i = 0; i < idle.size(); ++i) {
+        worst_p = std::max(worst_p, distance(plain[i], carried[i]));
+        worst_a = std::max(worst_a, angle_between(plain[i].rotation, carried[i].rotation));
+    }
+    std::printf("  carry vs idle: %.2e u, %.2e deg\n", double(worst_p), double(worst_a));
+    require(worst_p < 2e-3f && worst_a < 0.05f, "carrying changed the unedited idle pose");
+    require(distance(at(carried, weapon), at(carried, hand_r)) < 9.0f,
+            "the idle revolver is not in the right hand");
+    require(distance(at(carried, book), at(carried, hand_l)) < 9.0f,
+            "the idle book is not in the left hand");
+    const BoneTransform grip = relative(at(carried, hand_r), at(carried, weapon));
+    const BoneTransform hold = relative(at(carried, hand_l), at(carried, book));
+
+    // Andrew's pose: R arm raised 52 degrees, L elbow bent 33 degrees. The
+    // revolver rises with the right hand and the book with the left.
+    const RigMap map = build_rig_map(idle, classify(idle));
+    require(map.riggable(), "Abrams idle skeleton is not riggable");
+    Pose pose;
+    pose.preset = Preset::Idle;
+    pose.set_control(Control::ArmRaiseR, 52);
+    pose.set_control(Control::ElbowL, 33);
+    const auto deltas = pose_deltas(idle, map, pose);
+    std::vector<BoneTransform> posed, loose;
+    require(solve_model(idle, deltas, attach, posed) && solve_model(idle, deltas, loose),
+            "posed solve failed");
+    require(distance(at(posed, hand_r), at(carried, hand_r)) > 10.0f &&
+                at(posed, hand_r).position[2] > at(carried, hand_r).position[2] + 5.0f,
+            "R arm raise did not lift the right hand");
+    require(distance(at(posed, hand_l), at(carried, hand_l)) > 5.0f,
+            "L elbow bend did not move the left hand");
+    require(same_frame(relative(at(posed, hand_r), at(posed, weapon)), grip, 2e-3f, 0.05f),
+            "the revolver did not follow the raised right hand");
+    require(at(posed, weapon).position[2] > at(carried, weapon).position[2] + 5.0f,
+            "the revolver stayed down while the hand rose");
+    require(same_frame(relative(at(posed, hand_l), at(posed, book)), hold, 2e-3f, 0.05f),
+            "the book did not follow the bent left elbow");
+    // The revolver's own children (muzzle) ride along with it.
+    require(same_frame(relative(at(posed, weapon), at(posed, muzzle)),
+                       relative(at(carried, weapon), at(carried, muzzle)), 2e-3f, 0.05f),
+            "the revolver's parts did not follow it");
+    // Uncarried (the old behaviour) the revolver floats where the idle left it.
+    require(distance(at(loose, weapon), at(carried, weapon)) < 1e-3f &&
+                distance(at(loose, weapon), at(posed, weapon)) > 5.0f,
+            "the uncarried check no longer shows the floating revolver");
+    // The right elbow alone also carries it.
+    Pose elbow;
+    elbow.preset = Preset::Idle;
+    elbow.set_control(Control::ElbowR, 70);
+    std::vector<BoneTransform> bent;
+    require(solve_model(idle, pose_deltas(idle, map, elbow), attach, bent), "elbow solve failed");
+    require(distance(at(bent, hand_r), at(carried, hand_r)) > 5.0f &&
+                same_frame(relative(at(bent, hand_r), at(bent, weapon)), grip, 2e-3f, 0.05f),
+            "the revolver did not follow the right elbow");
+
+    // An explicit override on the revolver itself layers on the carry: it turns
+    // about its own pivot (which stays in the hand) by the override's angle.
+    Pose aim = pose;
+    aim.set_bone(bone_key("weapon"), {30, 0, 0});
+    std::vector<BoneTransform> aimed;
+    require(solve_model(idle, pose_deltas(idle, map, aim), attach, aimed), "aimed solve failed");
+    require(distance(at(aimed, weapon), at(posed, weapon)) < 2e-3f,
+            "a revolver override moved its pivot out of the hand");
+    require(std::abs(angle_between(at(aimed, weapon).rotation, at(posed, weapon).rotation) - 30.0f) < 0.2f,
+            "a revolver override did not turn it by its angle");
+    require(distance(at(aimed, muzzle), at(posed, muzzle)) > 3.0f,
+            "a revolver override left its muzzle behind");
+    for (int bone : {hand_r, hand_l, book})
+        require(same_frame(at(aimed, bone), at(posed, bone), 2e-3f, 0.05f),
+                "a revolver override moved the body or the book");
+
+    // Bad pairs never reach the solve: a carrier inside the accessory's own
+    // subtree, a repeated accessory, unknown keys.
+    const PresetAttach loop[] = {{bone_key("weapon"), bone_key("muzzle_fx")}};
+    require(resolve_attachments(idle, loop, 1).empty(), "a looping attachment resolved");
+    const PresetAttach twice[] = {{bone_key("weapon"), bone_key("hand_R")},
+                                  {bone_key("weapon"), bone_key("hand_L")}};
+    require(resolve_attachments(idle, twice, 2).size() == 1, "a repeated accessory resolved");
+    const PresetAttach unknown[] = {{bone_key("no_such_bone"), bone_key("hand_R")}};
+    require(resolve_attachments(idle, unknown, 1).empty(), "an unknown bone resolved");
+    std::vector<Attachment> bad = attach;
+    bad[0].carrier = muzzle;
+    std::vector<BoneTransform> untouched;
+    require(!valid_attachments(idle, bad) && !solve_model(idle, {}, bad, untouched) &&
+                untouched.empty(),
+            "a looping attachment was solved");
+    bad = attach;
+    bad[0].offset.position[0] = std::nanf("");
+    require(!valid_attachments(idle, bad), "a non-finite offset was accepted");
+
+    // World matrices carry it too (the runtime path).
+    std::vector<Matrix3x4> world(idle.size());
+    BoneTransform root{};
+    root.position[0] = 100;
+    require(solve_world(idle, deltas, attach, root, world.data(), world.size()),
+            "world solve with attachments failed");
+    require(near(world[std::size_t(weapon)].m[0][3], at(posed, weapon).position[0] + 100, 1e-2f),
+            "world matrices lost the carried revolver");
+    std::printf("  %zu held accessories; Abrams' revolver rides hand_R (raise 52 / elbow 33)\n",
+                pairs);
+}
+
 void preset_wire() {
     RigWireBlock block = block_with(4);
     block.rows[0] = {3, kPresetKey, {1, 0, 0}};
@@ -980,6 +1162,7 @@ int main() {
         wire();
         preset_wire();
         presets();
+        attachments();
         bounds();
         picking();
     } catch (const std::exception& error) {

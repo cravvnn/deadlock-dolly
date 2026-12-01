@@ -173,6 +173,10 @@ struct RailDesignState {
                          : std::clamp(phase + (forward ? dt : -dt) / duration, 0.f, 1.f);
         }
     } open[7], hover[7];
+    // The left-edge Scene pill slides out of the way while a top rail drawer
+    // (or Campaths) is open, so the two never overlap; `gutter` widens the
+    // left drawer by its scrollbar lane while its page scrolls.
+    Motion recede, gutter;
     float alpha[7]{};
     bool measured[7]{};
     struct Height {

@@ -1040,6 +1040,59 @@ static void sandbox_regressions() {
 // Fresh WARP captures of the left-edge Scene slide-out for visual review:
 // the closed pill, Library, Scene with its 3D gizmo, the HSV popover, Weather
 // and a mid-drag fade with the drop reticle at full opacity.
+using SandboxRow = std::remove_reference_t<decltype(dolly::scene_sandbox_stub.items[0])>;
+
+// A placed Haze for the rig captures: 24 control bones in an idle-ish stance
+// around `hero.position`, the Idle preset and a few edits (head yaw, left arm).
+static std::shared_ptr<dolly::scene_sandbox_runtime::RigInfo> install_haze_rig(
+    const SandboxRow& hero) {
+    auto info = std::make_shared<dolly::scene_sandbox_runtime::RigInfo>();
+    info->uid = hero.uid;
+    const char* bones[]{"root",       "pelvis",      "spine_0",     "spine_1",
+                        "spine_2",    "spine_3",     "neck_0",      "head",
+                        "clavicle_L", "arm_upper_L", "arm_lower_L", "hand_L",
+                        "clavicle_R", "arm_upper_R", "arm_lower_R", "hand_R",
+                        "leg_upper_L", "leg_lower_L", "ankle_L",    "ball_L",
+                        "leg_upper_R", "leg_lower_R", "ankle_R",    "ball_R"};
+    const std::int16_t parents[]{-1, 0, 1, 2, 3, 4, 5, 6, 5, 8, 9, 10,
+                                 5, 12, 13, 14, 1, 16, 17, 18, 1, 20, 21, 22};
+    // A small idle-ish stance in hero space (+X forward, +Y left, +Z up);
+    // the hero is yawed 180 degrees to face the camera.
+    const float stance[][3]{{0, 0, 0},      {0, 0, 40},    {0, 0, 46},    {0, 0, 52},
+                            {0, 0, 57},     {0, 0, 62},    {0, 0, 67},    {0, 0, 73},
+                            {0, 4, 64},     {0, 9, 63},    {1, 13, 50},   {3, 16, 38},
+                            {0, -4, 64},    {0, -9, 63},   {1, -13, 50},  {3, -16, 38},
+                            {0, 5, 39},     {1, 6, 21},    {0, 6, 4},     {4, 2, 0.5f},
+                            {0, -5, 39},    {1, -6, 21},   {0, -6, 4},    {4, -2, 0.5f}};
+    static_assert(std::size(stance) == std::size(bones), "One stance point per bone");
+    for (std::size_t bone = 0; bone < std::size(bones); ++bone) {
+        info->names.emplace_back(bones[bone]);
+        info->classes.push_back(dolly::rig::classify_name(bones[bone]));
+        info->parents.push_back(parents[bone]);
+        info->world_origins.insert(info->world_origins.end(),
+                                   {hero.position[0] - stance[bone][0],
+                                    hero.position[1] - stance[bone][1],
+                                    hero.position[2] + stance[bone][2]});
+    }
+    // classify_name alone cannot see that ball/ankle bones sit under a leg
+    // chain the way classify() does; the drawer only needs the regions.
+    info->control_mask = (1u << dolly::rig::kControlCount) - 1;
+    info->idle_available = true;
+    info->preset = dolly::rig::Preset::Idle;
+    dolly::scene_sandbox_runtime::rig_info_stub = info;
+    auto poses = std::make_shared<dolly::rig::PoseConfig>();
+    dolly::rig::PoseEntry entry;
+    entry.uid = hero.uid;
+    entry.pose.set_control(dolly::rig::Control::HeadYaw, 30.0f);
+    entry.pose.set_control(dolly::rig::Control::ArmRaiseL, 75.0f);
+    entry.pose.set_control(dolly::rig::Control::ElbowL, 45.0f);
+    entry.pose.set_bone(dolly::rig::bone_key("neck_0"), {10.0f, 0.0f, 0.0f});
+    entry.pose.preset = dolly::rig::Preset::Idle;
+    poses->entries.push_back(std::move(entry));
+    dolly::rig_pose_stub = poses;
+    return info;
+}
+
 static void rail_left_captures(const char* output) {
     if (!output)
         return;
@@ -1312,50 +1365,7 @@ static void rail_left_captures(const char* output) {
         sb.count = 5;
         sb.selected = 4;
         sb.sequence = 14;
-        auto info = std::make_shared<dolly::scene_sandbox_runtime::RigInfo>();
-        info->uid = hero.uid;
-        const char* bones[]{"root",       "pelvis",      "spine_0",     "spine_1",
-                            "spine_2",    "spine_3",     "neck_0",      "head",
-                            "clavicle_L", "arm_upper_L", "arm_lower_L", "hand_L",
-                            "clavicle_R", "arm_upper_R", "arm_lower_R", "hand_R",
-                            "leg_upper_L", "leg_lower_L", "ankle_L",    "ball_L",
-                            "leg_upper_R", "leg_lower_R", "ankle_R",    "ball_R"};
-        const std::int16_t parents[]{-1, 0, 1, 2, 3, 4, 5, 6, 5, 8, 9, 10,
-                                     5, 12, 13, 14, 1, 16, 17, 18, 1, 20, 21, 22};
-        // A small idle-ish stance in hero space (+X forward, +Y left, +Z up);
-        // the hero is yawed 180 degrees to face the camera.
-        const float stance[][3]{{0, 0, 0},      {0, 0, 40},    {0, 0, 46},    {0, 0, 52},
-                                {0, 0, 57},     {0, 0, 62},    {0, 0, 67},    {0, 0, 73},
-                                {0, 4, 64},     {0, 9, 63},    {1, 13, 50},   {3, 16, 38},
-                                {0, -4, 64},    {0, -9, 63},   {1, -13, 50},  {3, -16, 38},
-                                {0, 5, 39},     {1, 6, 21},    {0, 6, 4},     {4, 2, 0.5f},
-                                {0, -5, 39},    {1, -6, 21},   {0, -6, 4},    {4, -2, 0.5f}};
-        static_assert(std::size(stance) == std::size(bones), "One stance point per bone");
-        for (std::size_t bone = 0; bone < std::size(bones); ++bone) {
-            info->names.emplace_back(bones[bone]);
-            info->classes.push_back(dolly::rig::classify_name(bones[bone]));
-            info->parents.push_back(parents[bone]);
-            info->world_origins.insert(info->world_origins.end(),
-                                       {hero.position[0] - stance[bone][0],
-                                        hero.position[1] - stance[bone][1],
-                                        hero.position[2] + stance[bone][2]});
-        }
-        // classify_name alone cannot see that ball/ankle bones sit under a leg
-        // chain the way classify() does; the drawer only needs the regions.
-        info->control_mask = (1u << dolly::rig::kControlCount) - 1;
-        info->idle_available = true;
-        info->preset = dolly::rig::Preset::Idle;
-        dolly::scene_sandbox_runtime::rig_info_stub = info;
-        auto poses = std::make_shared<dolly::rig::PoseConfig>();
-        dolly::rig::PoseEntry entry;
-        entry.uid = hero.uid;
-        entry.pose.set_control(dolly::rig::Control::HeadYaw, 30.0f);
-        entry.pose.set_control(dolly::rig::Control::ArmRaiseL, 75.0f);
-        entry.pose.set_control(dolly::rig::Control::ElbowL, 45.0f);
-        entry.pose.set_bone(dolly::rig::bone_key("neck_0"), {10.0f, 0.0f, 0.0f});
-        entry.pose.preset = dolly::rig::Preset::Idle;
-        poses->entries.push_back(std::move(entry));
-        dolly::rig_pose_stub = poses;
+        const auto info = install_haze_rig(hero);
         ctx->NavNextActivateId = drawer()->GetID("Scene (5)##scene-page");
         frame();
         settle(30);
@@ -1491,9 +1501,345 @@ static void rail_left_captures(const char* output) {
                 "the viewport bone dots (hover, pick, gizmo priority) written to %s\n", output);
 }
 
+// The three rail fixes from live review, rendered at the real layout scales:
+//  - typing over a slider value draws at the kit's exact text size (a
+//    scrolling drawer's child no longer doubles the window font scale) in a
+//    whole-pixel 24-26 px box with the text line inside it;
+//  - the left drawer's scrollbar keeps 10-14 px of air before the 44 px handle
+//    strip, and the rows keep their full 378 px;
+//  - a top drawer (Replay and shot, Campaths) and the left Scene drawer are
+//    mutually exclusive, and the closed pill slides off the left edge while a
+//    top drawer is open, so the two never overlap on any frame.
+// With `output`, every scale also writes WARP captures (PPM) there.
+static void rail_ui_fix_regressions(const char* output) {
+    namespace rf = dolly::rail_fields;
+    struct Config {
+        ImVec2 size;
+        float dpi;
+        const char* tag;
+    };
+    const auto overlap = [](ImVec4 a, ImVec4 b) {
+        return std::min(a.z, b.z) > std::max(a.x, b.x) && std::min(a.w, b.w) > std::max(a.y, b.y);
+    };
+    const auto empty = [](ImVec4 r) { return r.z <= r.x || r.w <= r.y; };
+    for (const Config config : {Config{ImVec2(1920, 1080), 1.0f, "1080p"},
+                                Config{ImVec2(2560, 1440), 1.0f, "1440p"},
+                                Config{ImVec2(3840, 2160), 1.5f, "2160p"},
+                                Config{ImVec2(1920, 1080), 1.5f, "1080p_dpi150"}}) {
+        auto* previous = ImGui::GetCurrentContext();
+        const auto saved_snapshot = snapshot;
+        auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+        auto* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = config.size;
+        io.DeltaTime = 1.f / 60;
+        io.IniFilename = nullptr;
+        dolly::OverlayPanel panel;
+        panel.style_panel();
+        panel.load_panel_fonts(config.dpi);
+        // The overlay scales ImGui's own sizes (the scrollbar among them) by the DPI too.
+        if (config.dpi != 1.0f)
+            ImGui::GetStyle().ScaleAllSizes(config.dpi);
+        io.Fonts->Build();
+        const float s = dolly::rail_layout_scale(config.size);
+        const unsigned width = unsigned(config.size.x), height = unsigned(config.size.y);
+        snapshot = {};
+        snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+        snapshot.manual_active = true;
+        snapshot.owner = dolly::EditorOwner::Panel;
+        snapshot.camera_count = 4;
+        snapshot.horizontal_fov = 90;
+        snapshot.duration = 8;
+        snapshot.speed = 400;
+        snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+        std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Ready.");
+        auto& sb = dolly::scene_sandbox_stub;
+        std::memset(&sb, 0, sizeof(sb));
+        sb.sequence = 8;
+        sb.flags = dolly::scene_sandbox::kHeaderActive;
+        sb.count = 2;
+        sb.selected = 1;
+        auto& crate = sb.items[0];
+        crate.uid = 1;
+        crate.flags = dolly::scene_sandbox::kRowVisible | dolly::scene_sandbox::kRowShadows;
+        crate.library_index = dolly::scene_sandbox::kStockPropIndex;
+        crate.position[0] = 170.0f;
+        crate.position[1] = -210.0f;
+        crate.position[2] = 35.0f;
+        crate.scale = 1.0f;
+        std::snprintf(crate.name, sizeof(crate.name), "Citi Crate 01");
+        std::snprintf(crate.model, sizeof(crate.model), "models/props_street/citi_crate_01.vmdl");
+        std::snprintf(crate.wire_model, sizeof(crate.wire_model),
+                      "models/props_street/citi_crate_01.vmdl_c");
+        auto& hero = sb.items[1];
+        hero = crate;
+        hero.uid = 2;
+        hero.flags |= dolly::scene_sandbox::kRowRig;
+        hero.angles[1] = 180.0f;
+        std::snprintf(hero.name, sizeof(hero.name), "Haze");
+        std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/haze/haze.vmdl");
+        std::snprintf(hero.wire_model, sizeof(hero.wire_model),
+                      "models/heroes_staging/haze/haze.vmdl_c");
+        install_haze_rig(hero);
+
+        ImTextureID background = 0;
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        ID3D11Texture2D* target = nullptr;
+        ID3D11RenderTargetView* view = nullptr;
+        D3D11_TEXTURE2D_DESC desc{};
+        auto frame = [&] {
+            if (device)
+                ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            panel.draw_sandbox_scene(snapshot);
+            panel.draw_rail(snapshot, background);
+            ImGui::Render();
+        };
+        auto settle = [&](int count) {
+            for (int index = 0; index < count; ++index)
+                frame();
+        };
+        auto find = [&](const char* part) -> ImGuiWindow* {
+            for (auto* window : ctx->Windows)
+                if (window->Active && std::strstr(window->Name, part))
+                    return window;
+            return nullptr;
+        };
+        auto drawer = [&]() -> ImGuiWindow* {
+            if (auto* child = find("##drawer-scroll"))
+                return child;
+            return find("##rail-tab6");
+        };
+        auto press = [&](const char* window) {
+            auto* tab = find(window);
+            require(tab != nullptr, "Rail UI fixes: tab window missing");
+            ctx->NavNextActivateId = tab->GetID("##rail-button");
+            frame();
+        };
+        settle(20);
+        if (output) {
+            D3D_FEATURE_LEVEL level{};
+            require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
+                                                nullptr, 0, D3D11_SDK_VERSION, &device, &level,
+                                                &context)),
+                    "Rail UI fix capture WARP device failed");
+            require(ImGui_ImplDX11_Init(device, context), "Rail UI fix capture renderer failed");
+            ImGui_ImplDX11_NewFrame();
+            background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+            require(background != 0, "Rail UI fix capture background missing");
+            dolly::sandbox_catalog::textures::attach(device);
+            desc.Width = width;
+            desc.Height = height;
+            desc.MipLevels = desc.ArraySize = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+            require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                        SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+                    "Rail UI fix capture target failed");
+            std::error_code error;
+            std::filesystem::create_directories(output, error);
+        }
+        // Draws the current frame into the WARP target and writes it out; the
+        // frame is a real one, so the state checks around it see it too.
+        auto capture = [&](const char* name) {
+            if (!device) {
+                frame();
+                return;
+            }
+            ImGui_ImplDX11_NewFrame();
+            ImGui::NewFrame();
+            panel.draw_sandbox_scene(snapshot);
+            panel.draw_rail(snapshot, background);
+            ImGui::Render();
+            const float clear[] = {.08f, .09f, .1f, 1};
+            context->ClearRenderTargetView(view, clear);
+            context->OMSetRenderTargets(1, &view, nullptr);
+            ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+            D3D11_TEXTURE2D_DESC staging = desc;
+            staging.BindFlags = 0;
+            staging.Usage = D3D11_USAGE_STAGING;
+            staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            ID3D11Texture2D* readback = nullptr;
+            require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)),
+                    "Rail UI fix capture readback failed");
+            context->CopyResource(readback, target);
+            D3D11_MAPPED_SUBRESOURCE pixels{};
+            require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)),
+                    "Rail UI fix capture map failed");
+            const auto path = std::filesystem::path(output) /
+                              (std::string(config.tag) + "_" + name + ".ppm");
+            std::ofstream file(path, std::ios::binary);
+            file << "P6\n" << width << " " << height << "\n255\n";
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < width; ++x)
+                    file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4,
+                               3);
+            context->Unmap(readback, 0);
+            readback->Release();
+        };
+
+        // 1. Replay and shot opening over the closed pill: the pill slides off
+        //    the left edge and never overlaps the drawer, then comes back.
+        const ImVec4 pill = panel.rail_drawer_rect(6);
+        require(!empty(pill) && pill.x == 0, "Rail UI fixes: closed Scene pill missing");
+        press("##rail-tab0");
+        require(panel.rail_drawers_open() && !panel.rail_scene_drawer_open(),
+                "Replay and shot did not open");
+        for (int index = 0; index < 40; ++index) {
+            frame();
+            require(!overlap(panel.rail_drawer_rect(6), panel.rail_drawer_rect(0)),
+                    "The Scene pill overlaps the opening Replay and shot drawer");
+        }
+        require(empty(panel.rail_drawer_rect(6)) && empty(panel.rail_tab_rect(6)),
+                "The Scene pill did not hide behind an open top drawer");
+        if (auto* receded = find("##rail-tab6"))
+            require(receded->Pos.x + receded->Size.x <= 0.5f,
+                    "The hidden Scene pill is still on screen");
+        capture("top_open");
+        press("##rail-tab0");
+        require(!panel.rail_drawers_open(), "Replay and shot did not close");
+        for (int index = 0; index < 40; ++index) {
+            frame();
+            require(!overlap(panel.rail_drawer_rect(6), panel.rail_drawer_rect(0)),
+                    "The Scene pill overlaps the closing Replay and shot drawer");
+        }
+        const ImVec4 back = panel.rail_drawer_rect(6);
+        require(std::abs(back.x - pill.x) < .5f && std::abs(back.z - pill.z) < .5f &&
+                    std::abs(back.y - pill.y) < .5f && std::abs(back.w - pill.w) < .5f,
+                "The Scene pill did not come back after Replay and shot closed");
+        capture("top_closed");
+
+        // 2. Left drawer, Scene page, Pose / Rig open: the page scrolls, and its
+        //    scrollbar keeps clear of the handle strip without narrowing rows.
+        press("##rail-tab6");
+        settle(40);
+        require(panel.rail_scene_drawer_open() && !panel.rail_other_drawer_open(),
+                "Rail UI fixes: the Scene drawer did not open");
+        ctx->NavNextActivateId = drawer()->GetID("Scene (2)##scene-page");
+        frame();
+        settle(30);
+        ctx->NavNextActivateId = drawer()->GetID("Pose / Rig##sandbox-rig");
+        frame();
+        settle(40);
+        auto* scroll = find("##drawer-scroll");
+        require(scroll != nullptr && scroll->ScrollbarY,
+                "Rail UI fixes: the Pose / Rig page does not scroll");
+        ImGui::SetScrollY(scroll, scroll->ScrollMax.y);
+        settle(8);
+        const ImRect bar = ImGui::GetWindowScrollbarRect(scroll, ImGuiAxis_Y);
+        const ImVec4 handle = panel.rail_tab_rect(6);
+        const float gap = handle.x - bar.Max.x;
+        if (gap < 10.0f * s - .5f || gap > 14.5f * s)
+            std::fprintf(stderr, "%s: scrollbar %.1f..%.1f, handle strip at %.1f (gap %.1f)\n",
+                         config.tag, bar.Min.x, bar.Max.x, handle.x, gap);
+        require(gap >= 10.0f * s - .5f && gap <= 14.5f * s,
+                "The left drawer scrollbar does not keep 10-14 px from the handle strip");
+        require(!scroll->ScrollbarX && scroll->InnerRect.GetWidth() >= 378.0f * s - 1.0f,
+                "The scrolling left drawer narrowed its 378 px rows");
+        require(std::abs(handle.z - handle.x - 44.0f * s) < 1.0f,
+                "The left drawer handle strip is no longer 44 px");
+        capture("left_scrollbar");
+
+        // 3. Typing "-25" over the Bone control Pitch value.
+        char label[64];
+        std::snprintf(label, sizeof(label), "Pitch###rig-%u-b%08x-0", hero.uid,
+                      panel.sandbox_rig_bone_key());
+        rf::ReadoutRects pitch{};
+        require(rf::FindReadout(label, &pitch), "Rail UI fixes: Pitch readout missing");
+        require(pitch.value.Max.x <= bar.Min.x && pitch.value.Max.y <= scroll->InnerRect.Max.y,
+                "The Pitch value sits under the scrollbar or below the drawer");
+        const ImVec2 at = pitch.value.GetCenter();
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
+                "Clicking the Pitch value did not open typing");
+        io.AddInputCharactersUTF8("-25");
+        settle(3);
+        rf::TypeInRects typed{};
+        require(rf::LastTypeIn(&typed), "Rail UI fixes: no inline entry was drawn");
+        if (std::abs(typed.font_px - typed.kit_px) > .01f)
+            std::fprintf(stderr, "%s: typed text %.2f px, kit text %.2f px\n", config.tag,
+                         typed.font_px, typed.kit_px);
+        require(std::abs(typed.font_px - typed.kit_px) <= .01f,
+                "Typed text is not drawn at the kit's own text size (window font scale doubled)");
+        const float box_height = typed.box.GetHeight();
+        require(box_height >= std::round(24.0f * s) && box_height <= 26.0f * s + 1.0f,
+                "The inline entry is not 24-26 px tall");
+        require(typed.box.Min.x == std::round(typed.box.Min.x) &&
+                    typed.box.Min.y == std::round(typed.box.Min.y) &&
+                    typed.box.Max.x == std::round(typed.box.Max.x) &&
+                    typed.box.Max.y == std::round(typed.box.Max.y) &&
+                    typed.text_top == std::round(typed.text_top),
+                "The inline entry or its text is off the pixel grid");
+        require(typed.text_top >= typed.box.Min.y &&
+                    typed.text_top + typed.kit_px <= typed.box.Max.y + .5f,
+                "The typed text line is clipped by its box");
+        const float above = typed.text_top - typed.box.Min.y;
+        const float below = typed.box.Max.y - typed.text_top - typed.kit_px;
+        require(std::abs(above - below) <= 2.0f * s + 1.0f, "The typed text is not centred");
+        require(typed.box.Max.x <= bar.Min.x, "The inline entry runs under the scrollbar");
+        capture("typing");
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        frame();
+        require(ctx->TempInputId == 0 || ctx->TempInputId != ctx->ActiveId,
+                "Esc did not cancel typing over Pitch");
+        require(panel.rail_scene_drawer_open(), "Esc in Pitch typing closed the left drawer");
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+
+        // 4. Mutual exclusion both ways: Campaths closes the left drawer, and a
+        //    click on the pill while it is still sliding away closes Campaths.
+        press("##rail-tab5");
+        require(!panel.rail_scene_drawer_open() && panel.rail_other_drawer_open(),
+                "Opening Campaths did not close the left drawer");
+        press("##rail-tab6");
+        require(panel.rail_scene_drawer_open() && !panel.rail_other_drawer_open(),
+                "Opening the left drawer did not close Campaths");
+        press("##rail-tab0");
+        require(!panel.rail_scene_drawer_open() && panel.rail_other_drawer_open(),
+                "Opening Replay and shot did not close the left drawer");
+        settle(40);
+        require(empty(panel.rail_drawer_rect(6)), "The pill came back under Replay and shot");
+        panel.close_rail_drawers();
+        settle(40);
+        require(!empty(panel.rail_drawer_rect(6)) && panel.rail_drawer_rect(6).x == 0,
+                "The pill did not return after the drawers closed");
+
+        dolly::scene_sandbox_runtime::rig_info_stub.reset();
+        dolly::rig_pose_stub.reset();
+        if (device) {
+            dolly::sandbox_catalog::textures::release_device_resources();
+            reinterpret_cast<ID3D11ShaderResourceView*>(background)->Release();
+            view->Release();
+            target->Release();
+            ImGui_ImplDX11_Shutdown();
+            context->ClearState();
+            context->Release();
+            device->Release();
+        }
+        ImGui::DestroyContext(ctx);
+        ImGui::SetCurrentContext(previous);
+        snapshot = saved_snapshot;
+        dolly::scene_sandbox_stub = *saved_stub;
+        std::printf("Rail UI fixes %s: crisp 24 px Pitch typing, scrollbar clear of the handle "
+                    "strip, and no top drawer / Scene pill overlap passed.\n",
+                    config.tag);
+    }
+}
+
 static void rail_regressions(const char* output, bool motion = false) {
     rail_motion_regressions();
     sandbox_regressions();
+    rail_ui_fix_regressions(nullptr);
     SyntheticViewer viewer;
     SetEnvironmentVariableA("DOLLY_OVERLAY_UI", nullptr);
     auto* previous = ImGui::GetCurrentContext();

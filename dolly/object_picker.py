@@ -74,11 +74,24 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
 
 
 def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.0):
-    """Place one stock VPK model; its path is the wire row's model field."""
+    """Place one stock VPK model; its path is the wire row's model field.
+
+    A character with a bundled idle preset starts in its natural Idle pose
+    (weapons and props in its hands); the Bind pose stays one click away.
+    """
+    from . import rig_pose
     if not isinstance(model, str) or not model.casefold().endswith(".vmdl_c"):
         raise ValueError("Choose a stock model from the catalog")
-    return place(project, STOCK_PROP_ID, position, angles=angles, scale=scale,
-                 model=model, name=name or _model_label(model))
+    candidate = place(project, STOCK_PROP_ID, position, angles=angles, scale=scale,
+                      model=model, name=name or _model_label(model))
+    item = candidate.objects[-1]
+    if item.is_character:
+        pose = rig_pose.default_pose(model)
+        others = sum(rig_pose.row_count(obj.rig_pose) for obj in candidate.objects[:-1])
+        if pose and others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS:
+            item.rig_pose = pose
+            candidate.validate()
+    return candidate
 
 
 def place_light(project, light_type, position, *, name="", angles=None, scale=1.0,
@@ -310,8 +323,14 @@ def set_model(project, index, model, *, name=None):
     candidate = deepcopy(project)
     item = candidate.objects[index]
     if item.model != model:
-        # A pose belongs to one skeleton; a different model starts at rest.
-        item.rig_pose = {}
+        # A pose belongs to one skeleton; a different model starts over in its
+        # spawn pose (Idle when it has one).
+        from . import rig_pose
+        from .object_model import is_character_model
+        pose = rig_pose.default_pose(model) if is_character_model(model) else {}
+        others = sum(rig_pose.row_count(obj.rig_pose)
+                     for i, obj in enumerate(candidate.objects) if i != index)
+        item.rig_pose = pose if others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS else {}
     item.model = model
     item.name = str(name) if name is not None else _model_label(model)
     candidate.validate()

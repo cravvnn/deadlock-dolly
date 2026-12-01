@@ -219,14 +219,33 @@ struct Pose {
 // distributed over the rig map, then the deep per-bone overrides.
 std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose);
 
+// An accessory re-parented onto its carrier for FK: `offset` is its rest
+// transform in the carrier's frame, taken from the idle pose itself
+// (inv(idleModel[carrier]) * idleModel[bone]), so with no edits the idle pose is
+// reproduced exactly and a posed hand carries its weapon.
+struct Attachment {
+    int bone = -1;
+    int carrier = -1;
+    BoneTransform offset{};
+};
+
 // Model-space FK. `deltas` may be empty (bind pose) or one per bone. Returns
 // false for an invalid skeleton or a size mismatch; `out` is then untouched.
 bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  std::vector<BoneTransform>& out);
+// The same FK with each attached accessory carried by its carrier:
+// posed[bone] = posed[carrier] * offset, with the accessory's own delta about
+// the carrier's rest axes (exactly how a child takes its delta). Its children
+// follow it. Invalid attachments fail like an invalid skeleton.
+bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, std::vector<BoneTransform>& out);
 // World-space bone matrices: root * model[i], with the engine's uniform-scale
 // CTransform concatenation and matrix layout. `out` must hold size() entries.
 bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  const BoneTransform& root, Matrix3x4* out, std::size_t out_count);
+bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, const BoneTransform& root,
+                 Matrix3x4* out, std::size_t out_count);
 
 // ----- Idle pose presets ---------------------------------------------------------
 // One bone of a bundled preset: its absolute bone-local transform (the first
@@ -236,15 +255,28 @@ struct PresetBone {
     float rotation[4];  // x, y, z, w
     float position[3];  // Source units, parent space
 };
+// One held accessory of a bundled preset: a bone the skeleton hangs off the
+// root (a weapon under root_motion / weaponPivot, an umbrella, a bag) that the
+// idle puts in a hand, and the bone that carries it (hand_R, hand_L, pelvis).
+// Derived offline from each model's skeleton and idle pose
+// (tools/rig_presets.py attach).
+struct PresetAttach {
+    std::uint32_t bone;     // accessory, keyed like a bone override
+    std::uint32_t carrier;  // carrying bone
+};
 struct PresetEntry {
     const char* model;  // lowercase "models/.../x.vmdl"
     const char* slug;
     std::uint32_t first;
     std::uint32_t count;
+    std::uint32_t attach_first;
+    std::uint32_t attach_count;
 };
 // Every bundled idle preset, sorted by model path.
 const PresetEntry* idle_presets(std::size_t& count) noexcept;
 const PresetBone* preset_bones(const PresetEntry& entry) noexcept;
+// The preset's held accessories (`entry.attach_count` rows; null when none).
+const PresetAttach* preset_attachments(const PresetEntry& entry) noexcept;
 // The idle preset of a model path ("models/heroes_staging/haze/haze.vmdl_c",
 // either slash, any case, with or without "_c"), or null. Binary search, no I/O.
 const PresetEntry* find_idle_preset(std::string_view model) noexcept;
@@ -254,6 +286,17 @@ const PresetEntry* find_idle_preset(std::string_view model) noexcept;
 // leaves `out` untouched.
 std::size_t apply_preset(const Skeleton& bind, const PresetBone* bones, std::size_t count,
                          Skeleton& out);
+
+// ----- Held accessories ----------------------------------------------------------
+// (Attachment is declared with the FK solve above.)
+// Resolve preset pairs against `idle` (the skeleton with the preset applied).
+// Skips a pair whose bones are missing, whose carrier is the accessory or one
+// of its own descendants (or would close a loop with an earlier pair), a
+// repeated accessory, or a non-finite offset.
+std::vector<Attachment> resolve_attachments(const Skeleton& idle, const PresetAttach* pairs,
+                                            std::size_t count);
+// `attach` valid for `skeleton` (indices in range, no loops, finite offsets).
+bool valid_attachments(const Skeleton& skeleton, const std::vector<Attachment>& attach) noexcept;
 
 // ----- Posed-limb culling bounds ---------------------------------------------------
 // Padding around every posed bone origin so the flesh, hands and held weapons

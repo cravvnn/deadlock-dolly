@@ -6363,64 +6363,97 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xfbccde14u, {0.0f, 0.0f, 0.0f, 1.0f}, {3.371f, 0.0f, 0.0f}},  // armArmorUp_end_L
 };
 
+// Held accessories: the bone the idle puts in a hand (or on the pelvis)
+// although the skeleton hangs it off the root, and its carrier.
+inline constexpr PresetAttach kIdleAttach[] = {
+    {0xef332041u, 0xd5fd864du},  // abrams: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // apollo: weapon -> hand_R
+    {0x98fa636fu, 0x8fa29148u},  // baba: offhand -> pelvis
+    {0xef332041u, 0x8fa29148u},  // baba: weapon -> pelvis
+    {0xef332041u, 0xd5fd864du},  // billy: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // celeste: weapon -> hand_R
+    {0xef332041u, 0xb7fd5713u},  // deadman_danny: weapon -> hand_L
+    {0xef332041u, 0xd5fd864du},  // drifter: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // dynamo: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // graves: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // mcginnis: weapon -> hand_R
+    {0xf590e1e5u, 0xd5fd864du},  // mina: umbrella -> hand_R
+    {0xef332041u, 0xb7fd5713u},  // mina: weapon -> hand_L
+    {0xef332041u, 0xd5fd864du},  // mirage: weapon -> hand_R
+    {0xcc8c76eeu, 0xd5fd864du},  // nurse_harrow: bag_0 -> hand_R
+    {0xef332041u, 0xb7fd5713u},  // nurse_harrow: weapon -> hand_L
+    {0xef332041u, 0xb7fd5713u},  // paige: weapon -> hand_L
+    {0xef332041u, 0xd5fd864du},  // rat_king: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // rem: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // silver: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // silver_wolf: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // sinclair: weapon -> hand_R
+    {0xef332041u, 0x8fa29148u},  // solomon: weapon -> pelvis
+    {0xef332041u, 0xd5fd864du},  // the_doorman: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // venator: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // victor: weapon -> hand_R
+    {0xef332041u, 0xd5fd864du},  // violet: weapon -> hand_R
+};
+inline constexpr std::size_t kIdleAttachCount = 27;
+
 // Sorted by model path for binary search.
 inline constexpr PresetEntry kIdlePresets[] = {
-    {"models/heroes_staging/archer/archer.vmdl", "grey_talon", 1425u, 134u},
-    {"models/heroes_staging/astro/astro.vmdl", "holliday", 1800u, 88u},
-    {"models/heroes_staging/bebop/bebop.vmdl", "bebop", 487u, 141u},
-    {"models/heroes_staging/chrono/chrono.vmdl", "paradox", 3511u, 98u},
-    {"models/heroes_staging/digger/digger.vmdl", "mo_krill", 3146u, 144u},
-    {"models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl", "seven", 4341u, 188u},
-    {"models/heroes_staging/haze/haze.vmdl", "haze", 1603u, 105u},
-    {"models/heroes_staging/hornet_v3/hornet.vmdl", "vindicta", 5502u, 45u},
-    {"models/heroes_staging/kelvin_v2/kelvin.vmdl", "kelvin", 2070u, 114u},
-    {"models/heroes_staging/magician_v2/magician.vmdl", "sinclair", 4944u, 114u},
-    {"models/heroes_staging/mirage_v2/mirage.vmdl", "mirage", 3001u, 145u},
-    {"models/heroes_staging/nano/nano_v2/nano.vmdl", "calico", 704u, 122u},
-    {"models/heroes_staging/shiv/shiv.vmdl", "shiv", 4529u, 131u},
-    {"models/heroes_staging/viper/viper.vmdl", "vyper", 5784u, 72u},
-    {"models/heroes_staging/viscous/viscous.vmdl", "viscous", 5704u, 80u},
-    {"models/heroes_staging/warden/warden.vmdl", "warden", 5935u, 121u},
-    {"models/heroes_staging/yamato_v2/yamato.vmdl", "yamato", 6190u, 106u},
-    {"models/heroes_wip/abrams/abrams.vmdl", "abrams", 0u, 121u},
-    {"models/heroes_wip/artist/artist.vmdl", "violet", 5547u, 157u},
-    {"models/heroes_wip/baba/baba.vmdl", "baba", 423u, 64u},
-    {"models/heroes_wip/bookworm/bookworm.vmdl", "paige", 3432u, 79u},
-    {"models/heroes_wip/chessmaster/chessmaster.vmdl", "solomon", 5058u, 159u},
-    {"models/heroes_wip/deadpack/deadpack.vmdl", "deadman_danny", 900u, 111u},
-    {"models/heroes_wip/doorman_v2/doorman.vmdl", "the_doorman", 5217u, 87u},
-    {"models/heroes_wip/drifter/drifter.vmdl", "drifter", 1011u, 95u},
-    {"models/heroes_wip/dynamo/dynamo.vmdl", "dynamo", 1106u, 184u},
-    {"models/heroes_wip/familiar/familiar_wip.vmdl", "rem", 4076u, 114u},
-    {"models/heroes_wip/fencer/fencer.vmdl", "apollo", 272u, 79u},
-    {"models/heroes_wip/frank/frank.vmdl", "victor", 5387u, 115u},
-    {"models/heroes_wip/geist/geist.vmdl", "lady_geist", 2184u, 173u},
-    {"models/heroes_wip/inferno/inferno.vmdl", "infernus", 1888u, 84u},
-    {"models/heroes_wip/ivy/ivy.vmdl", "ivy", 1972u, 98u},
-    {"models/heroes_wip/lash/lash.vmdl", "lash", 2357u, 138u},
-    {"models/heroes_wip/mcginnis/mcginnis.vmdl", "mcginnis", 2495u, 181u},
-    {"models/heroes_wip/necro/necro.vmdl", "graves", 1290u, 135u},
-    {"models/heroes_wip/nurse/nurse.vmdl", "nurse_harrow", 3290u, 142u},
-    {"models/heroes_wip/pocket/pocket.vmdl", "pocket", 3609u, 194u},
-    {"models/heroes_wip/priest/priest.vmdl", "venator", 5304u, 83u},
-    {"models/heroes_wip/punkgoat/punkgoat.vmdl", "billy", 628u, 76u},
-    {"models/heroes_wip/ratking/ratking.vmdl", "rat_king", 3803u, 273u},
-    {"models/heroes_wip/unicorn/unicorn.vmdl", "celeste", 826u, 74u},
-    {"models/heroes_wip/vampirebat/vampirebat.vmdl", "mina", 2832u, 169u},
-    {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", "silver_wolf", 4837u, 107u},
-    {"models/heroes_wip/werewolf/werewolf.vmdl", "silver", 4660u, 177u},
-    {"models/heroes_wip/wraith/wraith.vmdl", "wraith", 6056u, 134u},
-    {"models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl", "guardian", 1559u, 44u},
-    {"models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl", "walker", 5856u, 79u},
-    {"models/npc/midboss/midboss.vmdl", "midboss", 2676u, 156u},
-    {"models/npc/patron_amber/patron_amber.vmdl", "hidden_king", 1708u, 92u},
-    {"models/npc/patron_sapphire/patron_sapphire.vmdl", "archmother", 351u, 72u},
-    {"models/npc_units/troopers/amber_medic_01/amber_medic_01.vmdl", "amber_medic", 121u, 53u},
-    {"models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl", "amber_trooper", 224u, 48u},
-    {"models/npc_units/troopers/amber_trooper_01_melee/amber_trooper_01_melee.vmdl", "amber_melee_trooper", 174u, 50u},
-    {"models/npc_units/troopers/sapphire_medic_01/sapphire_medic_01.vmdl", "sapphire_medic", 4190u, 53u},
-    {"models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl", "sapphire_trooper", 4293u, 48u},
-    {"models/npc_units/troopers/sapphire_trooper_01_melee/sapphire_trooper_01_melee.vmdl", "sapphire_melee_trooper", 4243u, 50u},
+    {"models/heroes_staging/archer/archer.vmdl", "grey_talon", 1425u, 134u, 10u, 0u},
+    {"models/heroes_staging/astro/astro.vmdl", "holliday", 1800u, 88u, 10u, 0u},
+    {"models/heroes_staging/bebop/bebop.vmdl", "bebop", 487u, 141u, 4u, 0u},
+    {"models/heroes_staging/chrono/chrono.vmdl", "paradox", 3511u, 98u, 17u, 0u},
+    {"models/heroes_staging/digger/digger.vmdl", "mo_krill", 3146u, 144u, 14u, 0u},
+    {"models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl", "seven", 4341u, 188u, 19u, 0u},
+    {"models/heroes_staging/haze/haze.vmdl", "haze", 1603u, 105u, 10u, 0u},
+    {"models/heroes_staging/hornet_v3/hornet.vmdl", "vindicta", 5502u, 45u, 26u, 0u},
+    {"models/heroes_staging/kelvin_v2/kelvin.vmdl", "kelvin", 2070u, 114u, 10u, 0u},
+    {"models/heroes_staging/magician_v2/magician.vmdl", "sinclair", 4944u, 114u, 21u, 1u},
+    {"models/heroes_staging/mirage_v2/mirage.vmdl", "mirage", 3001u, 145u, 13u, 1u},
+    {"models/heroes_staging/nano/nano_v2/nano.vmdl", "calico", 704u, 122u, 5u, 0u},
+    {"models/heroes_staging/shiv/shiv.vmdl", "shiv", 4529u, 131u, 19u, 0u},
+    {"models/heroes_staging/viper/viper.vmdl", "vyper", 5784u, 72u, 27u, 0u},
+    {"models/heroes_staging/viscous/viscous.vmdl", "viscous", 5704u, 80u, 27u, 0u},
+    {"models/heroes_staging/warden/warden.vmdl", "warden", 5935u, 121u, 27u, 0u},
+    {"models/heroes_staging/yamato_v2/yamato.vmdl", "yamato", 6190u, 106u, 27u, 0u},
+    {"models/heroes_wip/abrams/abrams.vmdl", "abrams", 0u, 121u, 0u, 1u},
+    {"models/heroes_wip/artist/artist.vmdl", "violet", 5547u, 157u, 26u, 1u},
+    {"models/heroes_wip/baba/baba.vmdl", "baba", 423u, 64u, 2u, 2u},
+    {"models/heroes_wip/bookworm/bookworm.vmdl", "paige", 3432u, 79u, 16u, 1u},
+    {"models/heroes_wip/chessmaster/chessmaster.vmdl", "solomon", 5058u, 159u, 22u, 1u},
+    {"models/heroes_wip/deadpack/deadpack.vmdl", "deadman_danny", 900u, 111u, 6u, 1u},
+    {"models/heroes_wip/doorman_v2/doorman.vmdl", "the_doorman", 5217u, 87u, 23u, 1u},
+    {"models/heroes_wip/drifter/drifter.vmdl", "drifter", 1011u, 95u, 7u, 1u},
+    {"models/heroes_wip/dynamo/dynamo.vmdl", "dynamo", 1106u, 184u, 8u, 1u},
+    {"models/heroes_wip/familiar/familiar_wip.vmdl", "rem", 4076u, 114u, 18u, 1u},
+    {"models/heroes_wip/fencer/fencer.vmdl", "apollo", 272u, 79u, 1u, 1u},
+    {"models/heroes_wip/frank/frank.vmdl", "victor", 5387u, 115u, 25u, 1u},
+    {"models/heroes_wip/geist/geist.vmdl", "lady_geist", 2184u, 173u, 10u, 0u},
+    {"models/heroes_wip/inferno/inferno.vmdl", "infernus", 1888u, 84u, 10u, 0u},
+    {"models/heroes_wip/ivy/ivy.vmdl", "ivy", 1972u, 98u, 10u, 0u},
+    {"models/heroes_wip/lash/lash.vmdl", "lash", 2357u, 138u, 10u, 0u},
+    {"models/heroes_wip/mcginnis/mcginnis.vmdl", "mcginnis", 2495u, 181u, 10u, 1u},
+    {"models/heroes_wip/necro/necro.vmdl", "graves", 1290u, 135u, 9u, 1u},
+    {"models/heroes_wip/nurse/nurse.vmdl", "nurse_harrow", 3290u, 142u, 14u, 2u},
+    {"models/heroes_wip/pocket/pocket.vmdl", "pocket", 3609u, 194u, 17u, 0u},
+    {"models/heroes_wip/priest/priest.vmdl", "venator", 5304u, 83u, 24u, 1u},
+    {"models/heroes_wip/punkgoat/punkgoat.vmdl", "billy", 628u, 76u, 4u, 1u},
+    {"models/heroes_wip/ratking/ratking.vmdl", "rat_king", 3803u, 273u, 17u, 1u},
+    {"models/heroes_wip/unicorn/unicorn.vmdl", "celeste", 826u, 74u, 5u, 1u},
+    {"models/heroes_wip/vampirebat/vampirebat.vmdl", "mina", 2832u, 169u, 11u, 2u},
+    {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", "silver_wolf", 4837u, 107u, 20u, 1u},
+    {"models/heroes_wip/werewolf/werewolf.vmdl", "silver", 4660u, 177u, 19u, 1u},
+    {"models/heroes_wip/wraith/wraith.vmdl", "wraith", 6056u, 134u, 27u, 0u},
+    {"models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl", "guardian", 1559u, 44u, 10u, 0u},
+    {"models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl", "walker", 5856u, 79u, 27u, 0u},
+    {"models/npc/midboss/midboss.vmdl", "midboss", 2676u, 156u, 11u, 0u},
+    {"models/npc/patron_amber/patron_amber.vmdl", "hidden_king", 1708u, 92u, 10u, 0u},
+    {"models/npc/patron_sapphire/patron_sapphire.vmdl", "archmother", 351u, 72u, 2u, 0u},
+    {"models/npc_units/troopers/amber_medic_01/amber_medic_01.vmdl", "amber_medic", 121u, 53u, 1u, 0u},
+    {"models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl", "amber_trooper", 224u, 48u, 1u, 0u},
+    {"models/npc_units/troopers/amber_trooper_01_melee/amber_trooper_01_melee.vmdl", "amber_melee_trooper", 174u, 50u, 1u, 0u},
+    {"models/npc_units/troopers/sapphire_medic_01/sapphire_medic_01.vmdl", "sapphire_medic", 4190u, 53u, 19u, 0u},
+    {"models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl", "sapphire_trooper", 4293u, 48u, 19u, 0u},
+    {"models/npc_units/troopers/sapphire_trooper_01_melee/sapphire_trooper_01_melee.vmdl", "sapphire_melee_trooper", 4243u, 50u, 19u, 0u},
 };
 static_assert(sizeof(kIdlePresets) / sizeof(kIdlePresets[0]) == kIdlePresetCount,
               "One table row per preset");

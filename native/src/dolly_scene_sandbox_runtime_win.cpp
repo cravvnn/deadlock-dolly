@@ -240,6 +240,10 @@ struct RigState {
     // built once at spawn (no lookup or I/O per pose); empty when the model
     // has no preset or it does not fit this skeleton.
     rig::Skeleton idle;
+    // The preset's held accessories (a weapon or prop the skeleton hangs off
+    // the root) re-parented onto the hand that carries them in the idle, so a
+    // posed arm keeps its weapon. Idle pose only; the bind pose stays raw.
+    std::vector<rig::Attachment> attach;
     std::vector<rig::BoneClass> classes;
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
@@ -1414,7 +1418,9 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
     try {
         const auto deltas = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
                                                    : std::vector<rig::Quat>{};
-        if (!rig::solve_world(base, deltas, root, state.matrices.data(), state.matrices.size()))
+        static const std::vector<rig::Attachment> kNone;
+        if (!rig::solve_world(base, deltas, idle ? state.attach : kNone, root,
+                              state.matrices.data(), state.matrices.size()))
             return {};
         auto info = std::make_shared<RigInfo>();
         info->idle_available = state.has_idle();
@@ -1494,10 +1500,13 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
         // resolved once here, never on a pose update.
         if (const rig::PresetEntry* preset = rig::find_idle_preset(item.wire_model)) {
             try {
-                rig::apply_preset(rig_state->skeleton, rig::preset_bones(*preset), preset->count,
-                                  rig_state->idle);
+                if (rig::apply_preset(rig_state->skeleton, rig::preset_bones(*preset),
+                                      preset->count, rig_state->idle))
+                    rig_state->attach = rig::resolve_attachments(
+                        rig_state->idle, rig::preset_attachments(*preset), preset->attach_count);
             } catch (...) {
                 rig_state->idle = {};
+                rig_state->attach.clear();
             }
         }
     }

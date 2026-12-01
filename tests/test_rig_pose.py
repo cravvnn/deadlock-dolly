@@ -272,8 +272,11 @@ class RigDispatchTests(unittest.TestCase):
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
         self.assertTrue(app.project.objects[0].is_character)
+        # A placed hero spawns in its natural Idle pose.
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
         self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 35, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].rig_pose, {"controls": {"head_yaw": 35.0}})
+        self.assertEqual(app.project.objects[0].rig_pose,
+                         {"preset": "idle", "controls": {"head_yaw": 35.0}})
         # Successive drags of one control merge into a single undo step.
         self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 50, 0, 0, 0, 0, 0])
         self.assertEqual(app.history_keys[-1], app.history_keys[-2])
@@ -282,17 +285,25 @@ class RigDispatchTests(unittest.TestCase):
         self.assertEqual(app.project.objects[0].rig_pose["bones"], {f"{key:08x}": [10.0, 20.0,
                                                                                    30.0]})
         self.dispatch(app, "scene_sandbox_rig_reset", 0, [key, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].rig_pose, {"controls": {"head_yaw": 50.0}})
+        self.assertEqual(app.project.objects[0].rig_pose,
+                         {"preset": "idle", "controls": {"head_yaw": 50.0}})
+        # Reset pose clears the edits and keeps the Idle base.
         self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].rig_pose, {})
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
         state = app.shot_history.move()
-        self.assertEqual(state.project.objects[0].rig_pose, {"controls": {"head_yaw": 50.0}})
+        self.assertEqual(state.project.objects[0].rig_pose,
+                         {"preset": "idle", "controls": {"head_yaw": 50.0}})
         state = app.shot_history.move(redo=True)
-        self.assertEqual(state.project.objects[0].rig_pose, {})
+        self.assertEqual(state.project.objects[0].rig_pose, {"preset": "idle"})
+        # One click on Bind pose still gives Valve's raw bind pose.
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {})
 
     def test_idle_preset_with_undo_and_reset_keeps_the_base(self):
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_preset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {})
         self.dispatch(app, "scene_sandbox_rig_preset", 0, [1, 0, 0, 0, 0, 0, 0])
         self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
         self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 20, 0, 0, 0, 0, 0])
@@ -332,6 +343,65 @@ class RigDispatchTests(unittest.TestCase):
 class IdlePresetTests(unittest.TestCase):
     """Bundled hero / NPC idle poses: the record field, the one-row wire cost,
     Undo / Redo, the publication cache and the bundled asset / native table."""
+
+    def test_new_characters_spawn_in_their_idle_pose(self):
+        abrams = "models/heroes_wip/abrams/abrams.vmdl_c"
+        project = picks.place_stock_prop(Project(name="Spawn"), abrams, [0.0, 0.0, 0.0])
+        project = picks.place_stock_prop(project, HAZE, [1.0, 0.0, 0.0])
+        self.assertEqual([obj.rig_pose for obj in project.objects],
+                         [{"preset": "idle"}, {"preset": "idle"}])
+        # A prop, or a character model without a bundled preset, stays at rest.
+        project = picks.place_stock_prop(project, "models/props_street/citi_crate_01.vmdl_c",
+                                         [2.0, 0.0, 0.0])
+        project = picks.place_stock_prop(project, "models/heroes_wip/abrams/abrams_alt.vmdl_c",
+                                         [3.0, 0.0, 0.0])
+        self.assertEqual(project.objects[2].rig_pose, {})
+        self.assertEqual(project.objects[3].rig_pose, {})
+        self.assertTrue(project.objects[3].is_character)
+        # Swapping a character's model starts the new one in its own spawn pose.
+        posed = picks.set_rig_pose(project, 0, {"preset": "idle", "controls": {"elbow_l": 33.0}})
+        swapped = picks.set_model(posed, 0, HAZE)
+        self.assertEqual(swapped.objects[0].rig_pose, {"preset": "idle"})
+        swapped = picks.set_model(posed, 0, "models/heroes_wip/abrams/abrams_alt.vmdl_c")
+        self.assertEqual(swapped.objects[0].rig_pose, {})
+        # Path matching follows the native table: either slash, any case.
+        self.assertTrue(rig_pose.has_idle_preset("MODELS\\Heroes_WIP\\Abrams\\abrams.vmdl"))
+        self.assertFalse(rig_pose.has_idle_preset(None))
+        self.assertEqual(rig_pose.default_pose(abrams), {"preset": "idle"})
+        self.assertEqual(rig_pose.default_pose("models/props_street/citi_crate_01.vmdl_c"), {})
+
+    def test_saved_shots_keep_their_pose_on_load(self):
+        project = picks.place_stock_prop(Project(name="Old"), HAZE, [0.0, 0.0, 0.0])
+        data = project.to_dict()
+        # An idle character saves its one preset field.
+        self.assertEqual(data["objects"][0]["rig_pose"], {"preset": "idle"})
+        self.assertEqual(Project.from_dict(data).objects[0].rig_pose, {"preset": "idle"})
+        # A shot saved before the Idle default (no rig_pose key) still loads in
+        # the bind pose, and a saved explicit bind pose stays bind.
+        legacy = dict(data)
+        legacy["objects"] = [dict(data["objects"][0])]
+        legacy["objects"][0].pop("rig_pose")
+        self.assertEqual(Project.from_dict(legacy).objects[0].rig_pose, {})
+        bind = picks.set_rig_pose(project, 0, {})
+        self.assertNotIn("rig_pose", bind.to_dict()["objects"][0])
+        self.assertEqual(Project.from_dict(bind.to_dict()).objects[0].rig_pose, {})
+
+    def test_generated_model_list_matches_the_presets(self):
+        import json
+        document = json.loads((ROOT / "assets" / "rig_presets" / "idle_poses.json")
+                              .read_text(encoding="utf-8"))
+        self.assertEqual(rig_pose.IDLE_PRESET_MODELS,
+                         frozenset(preset["model"] for preset in document["presets"]))
+        # Held accessories: Abrams' revolver rides his right hand.
+        abrams = next(p for p in document["presets"] if p["slug"] == "abrams")
+        self.assertEqual(abrams["attach"], {"weapon": "hand_R"})
+        pairs = sum(len(p.get("attach", {})) for p in document["presets"])
+        self.assertEqual(pairs, 27)
+        for preset in document["presets"]:
+            for bone, carrier in preset.get("attach", {}).items():
+                self.assertIn(carrier, ("hand_R", "hand_L", "pelvis"), preset["slug"])
+                self.assertNotRegex(bone, r"(?i)coat|cape|hair|cloth|tail|ik")
+                self.assertFalse(bone.startswith("$"), preset["slug"])
 
     def test_preset_is_optional_and_back_compatible(self):
         self.assertEqual(rig_pose.PRESETS, ("bind", "idle"))
@@ -419,16 +489,17 @@ class IdlePresetTests(unittest.TestCase):
         editor_publication.configure(app)
         editor_publication.configure(app)
         self.assertEqual(len(published), 1)
-        app.project = picks.set_rig_pose(app.project, 0, {"preset": "idle"})
-        editor_publication.configure(app)
-        self.assertEqual(len(published), 2)
         self.assertEqual(published[-1][0], {"preset": "idle"})
-        editor_publication.configure(app)
-        self.assertEqual(len(published), 2)
         app.project = picks.set_rig_pose(app.project, 0, {})
         editor_publication.configure(app)
-        self.assertEqual(len(published), 3)
+        self.assertEqual(len(published), 2)
         self.assertEqual(published[-1][0], {})
+        app.project = picks.set_rig_pose(app.project, 0, {"preset": "idle"})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 3)
+        self.assertEqual(published[-1][0], {"preset": "idle"})
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 3)
 
     def test_native_action_172_is_validated(self):
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")

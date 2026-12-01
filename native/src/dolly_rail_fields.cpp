@@ -84,27 +84,51 @@ std::unordered_map<ImGuiID, ReadoutRects>& Readouts() {
     return map;
 }
 
+TypeInRects& LastTypeInRects() {
+    static TypeInRects rects;
+    return rects;
+}
+
 // The inline number entry of a slider readout / drag field: ImGui's own TempInput (the real overlay's sliders do
 // the same), drawn in the Field look over `bb`. `open` starts it this frame without a click inside `bb` (a click
 // on the readout, the release of a click on a drag field): InputText takes the active id from a nav activation
 // that prefers text input, so the text is focused and selected at once. Enter or a click elsewhere applies, Esc
 // cancels; while it is open ImGui reports WantTextInput, so Escape never reaches the drawer or sandbox cancel.
-void TypeIn(const ImRect& bb, ImGuiID id, const char* label, ImGuiDataType type, void* v,
+//
+// The text is drawn exactly like PaintText: the kit's BodyMedium size (ExactWindowFontScale divides out the
+// window font scale a scrolling drawer's child inherits, which otherwise scaled it twice: blurry, oversized and
+// cut off), its baseline centred in the box the kit way and on a whole pixel. The box is at least 24 design px
+// tall and snapped to whole pixels, so the accent stroke and the selection stay sharp at any UI scale.
+void TypeIn(const ImRect& area, ImGuiID id, const char* label, ImGuiDataType type, void* v,
             const char* fmt, const void* vmin, const void* vmax, float padX, bool open) {
     ImGuiContext& g = *GImGui;
+    const float s = S();
+    const float minHeight = std::round(24.0f * s);
+    const float cy = (area.Min.y + area.Max.y) * 0.5f;
+    const float height = std::max(std::round(area.GetHeight()), minHeight);
+    const float top = std::round(cy - height * 0.5f);
+    const ImRect bb(ImVec2(std::round(area.Min.x), top),
+                    ImVec2(std::round(area.Max.x), top + height));
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddRectFilled(bb.Min, bb.Max, C(theme::bg_field), 4.0f * S());
-    dl->AddRect(bb.Min, bb.Max, C(theme::accent_default), 4.0f * S(), 0, 1.0f * S());
+    const float stroke = std::max(1.0f, std::round(s));
+    dl->AddRectFilled(bb.Min, bb.Max, C(theme::bg_field), 4.0f * s);
+    // Inside stroke on whole pixels (a 1 px line centred on a pixel edge smears over two).
+    dl->AddRect(ImVec2(bb.Min.x + stroke * 0.5f, bb.Min.y + stroke * 0.5f),
+                ImVec2(bb.Max.x - stroke * 0.5f, bb.Max.y - stroke * 0.5f), C(theme::accent_default),
+                4.0f * s - stroke * 0.5f, 0, stroke);
     ImFont* f = fonts::Get(kit::Role::BodyMedium);
+    const float px = fonts::PixelSize(kit::Role::BodyMedium) * s;
     const float previous_scale = ImGui::GetCurrentWindow()->FontWindowScale;
-    ImGui::SetWindowFontScale(fonts::PixelSize(kit::Role::BodyMedium) * S() / f->FontSize);
+    ImGui::SetWindowFontScale(kit::ExactWindowFontScale(f, px));
     ImGui::PushFont(f);
-    ImGui::PushStyleVar(
-        ImGuiStyleVar_FramePadding,
-        ImVec2(
-            padX * S(),
-            std::floor((bb.GetHeight() - fonts::PixelSize(kit::Role::BodyMedium) * S()) * 0.5f)));
-    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * S());
+    // PaintText's baseline: the font's ascent + descent box centred in the line, on a whole pixel.
+    const float lineTop =
+        std::round(bb.Min.y + fonts::BaselineOffset(kit::Role::BodyMedium, height / s) * s) -
+        std::round(f->Ascent * (px / f->FontSize));
+    const float padY = std::clamp(lineTop - bb.Min.y, 0.0f, std::max(0.0f, height - px));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(std::round(padX * s), padY));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f * s);
+    LastTypeInRects() = TypeInRects{bb, ImGui::GetFontSize(), px, bb.Min.y + padY};
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0, 0, 0, 0));
     ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0, 0, 0, 0));
@@ -404,6 +428,14 @@ Inert::~Inert() {
     ImGui::PopStyleVar();
 }
 
+bool LastTypeIn(TypeInRects* out) {
+    if (LastTypeInRects().font_px <= 0.0f)
+        return false;
+    if (out)
+        *out = LastTypeInRects();
+    return true;
+}
+
 bool FindReadout(const char* label, ReadoutRects* out) {
     const auto found = Readouts().find(ImHashStr(label));
     if (found == Readouts().end())
@@ -430,7 +462,7 @@ Edit SliderValue(const char* id, float* v, float vmin, float vmax, float w, cons
     const ReadoutHit hit = ReadoutItem(value, ImGui::GetID("##value"), o.disabled);
     const float s = S();
     const float cy = (r.Min.y + r.Max.y) * 0.5f;
-    const ImRect box(ImVec2(r.Min.x, cy - 11.0f * s), ImVec2(value.Max.x, cy + 11.0f * s));
+    const ImRect box(ImVec2(r.Min.x, cy - 12.0f * s), ImVec2(value.Max.x, cy + 12.0f * s));
     Readouts()[ImHashStr(id)] = ReadoutRects{value, r};
     const Edit e = SliderAt(r, box, sid, "##slider", v, vmin, vmax, fmt, o, &hit);
     if (!e.typing) {
@@ -496,7 +528,7 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
     const float s = S();
     // The entry spans the track and the value: room for long numbers, centred on the row.
     const float cy = (r.Min.y + r.Max.y) * 0.5f;
-    const ImRect box(ImVec2(r.Min.x, cy - 11.0f * s), ImVec2(value.Max.x, cy + 11.0f * s));
+    const ImRect box(ImVec2(r.Min.x, cy - 12.0f * s), ImVec2(value.Max.x, cy + 12.0f * s));
     Readouts()[ImHashStr(label)] = ReadoutRects{value, r};
     const Edit e = SliderAt(r, box, id, "##slider", v, vmin, vmax, fmt, o, &hit);
     if (!e.typing) {

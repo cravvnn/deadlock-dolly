@@ -113,6 +113,17 @@ struct ReadoutRects {
 };
 bool FindReadout(const char* label, ReadoutRects* out);
 
+// The inline number entry drawn last (rendered-UI regressions): its whole-pixel
+// box, the font size ImGui laid the text out at, the kit's own size for that
+// text, and the top of the text line.
+struct TypeInRects {
+    ImRect box;
+    float font_px = 0.0f;
+    float kit_px = 0.0f;
+    float text_top = 0.0f;
+};
+bool LastTypeIn(TypeInRects* out);
+
 // Dropdown with its closed text chosen by the caller (kit::Dropdown shows the item): "Point: Bone" over the items
 // "Eyes", "Weapon", "Bone Picker...". Same look as kit::Dropdown and kit::DropdownListLook(). Returns the picked
 // index (also when it is the current one: "Bone Picker..." reopens the picker), -1 when nothing was picked.

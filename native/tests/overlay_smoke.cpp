@@ -4469,6 +4469,10 @@ int main(int argc, char** argv) {
             rail_regressions(argv[2], true);
             return 0;
         }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-ui-fixes") == 0) {
+            rail_ui_fix_regressions(argv[2]);
+            return 0;
+        }
         if (argc == 3 && std::strcmp(argv[1], "--rail-left") == 0) {
             rail_left_captures(argv[2]);
             return 0;

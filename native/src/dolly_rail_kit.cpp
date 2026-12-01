@@ -207,6 +207,13 @@ void SetScale(float s) {
 float Scale() {
     return g.scale;
 }
+float ExactWindowFontScale(const ImFont* font, float px) {
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    const float parents =
+        window && window->FontWindowScaleParents > 0.0f ? window->FontWindowScaleParents : 1.0f;
+    const float base = font->FontSize * font->Scale * ImGui::GetIO().FontGlobalScale;
+    return base > 0.0f ? px / (base * parents) : 1.0f;
+}
 
 void BeginRegion(ImVec2 o, float w) {
     g.origin = ImVec2(std::round(o.x), std::round(o.y));
@@ -681,7 +688,7 @@ bool InputField(const char* idStr, char* buf, int bufSize, float w) {
     FieldChrome(DL(), r);
     ImFont* f = fonts::Get(Role::BodyMedium);
     const float previous_scale = ImGui::GetCurrentWindow()->FontWindowScale;
-    ImGui::SetWindowFontScale(fonts::PixelSize(Role::BodyMedium) * S() / f->FontSize);
+    ImGui::SetWindowFontScale(ExactWindowFontScale(f, fonts::PixelSize(Role::BodyMedium) * S()));
     // Put the text on Field's Figma baseline (centring the font box would land it 1 px lower).
     float lineTop =
         std::round(r.Min.y + (6.0f + fonts::BaselineOffset(Role::BodyMedium, 18.0f)) * S()) -
