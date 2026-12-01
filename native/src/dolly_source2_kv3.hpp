@@ -522,7 +522,9 @@ struct Buffers {
 };
 
 struct Context {
+    static constexpr int kMaxDepth = 64;
     int version = 0;
+    int depth = 0;
     Span types, object_lengths, blob_lengths;
     const uint8_t* blobs_base = nullptr;
     size_t blobs_size = 0;
@@ -531,6 +533,15 @@ struct Context {
     std::vector<std::string> strings;
     Buffers buffer, aux;
     const std::vector<std::string>* skip = nullptr;  // member names consumed, not built
+};
+
+struct DepthGuard {
+    int& depth;
+    explicit DepthGuard(int& d) : depth(d) {
+        if (++depth > Context::kMaxDepth)
+            throw std::runtime_error("KV3 nesting limit exceeded");
+    }
+    ~DepthGuard() { --depth; }
 };
 
 inline void align_up(size_t& offset, size_t alignment) noexcept {
@@ -599,6 +610,7 @@ inline void add_member(Kv3& parent, std::string name, Kv3 value) {
 
 // Consumes a value exactly as read_value would, building nothing.
 inline void skip_value(Context& ctx, uint8_t type) {
+    DepthGuard depth_guard(ctx.depth);
     Buffers& buf = ctx.buffer;
     switch (type) {
     case KV_NULL:
@@ -707,6 +719,7 @@ inline void parse_member(Context& ctx, Kv3& parent) {
 }
 
 inline Kv3 read_value(Context& ctx, uint8_t type, uint8_t flag) {
+    DepthGuard depth_guard(ctx.depth);
     Kv3 v;
     v.flag = flag;
     Buffers& buf = ctx.buffer;
@@ -819,7 +832,7 @@ inline Kv3 read_value(Context& ctx, uint8_t type, uint8_t flag) {
         const int32_t len = buf.b4.pop<int32_t>();
         if (len < 0)
             throw std::runtime_error("negative KV3 array length");
-        v.arr.reserve(static_cast<size_t>(len));
+        v.arr.reserve(std::min<size_t>(static_cast<size_t>(len), 4096));
         for (int32_t k = 0; k < len; ++k)
             parse_member(ctx, v);
         break;
@@ -833,7 +846,7 @@ inline Kv3 read_value(Context& ctx, uint8_t type, uint8_t flag) {
         if (len < 0)
             throw std::runtime_error("negative KV3 typed array length");
         const auto [sub, sub_flag] = read_type(ctx);
-        v.arr.reserve(static_cast<size_t>(len));
+        v.arr.reserve(std::min<size_t>(static_cast<size_t>(len), 4096));
         for (int32_t k = 0; k < len; ++k)
             v.arr.push_back(read_value(ctx, sub, sub_flag));
         break;
@@ -843,7 +856,7 @@ inline Kv3 read_value(Context& ctx, uint8_t type, uint8_t flag) {
         const int32_t len = buf.b1.pop<uint8_t>();
         const auto [sub, sub_flag] = read_type(ctx);
         std::swap(ctx.buffer, ctx.aux);
-        v.arr.reserve(static_cast<size_t>(len));
+        v.arr.reserve(std::min<size_t>(static_cast<size_t>(len), 4096));
         for (int32_t k = 0; k < len; ++k)
             v.arr.push_back(read_value(ctx, sub, sub_flag));
         std::swap(ctx.buffer, ctx.aux);
@@ -855,7 +868,7 @@ inline Kv3 read_value(Context& ctx, uint8_t type, uint8_t flag) {
             (ctx.version >= 5) ? ctx.object_lengths.pop<int32_t>() : buf.b4.pop<int32_t>();
         if (len < 0)
             throw std::runtime_error("negative KV3 object length");
-        v.obj.reserve(static_cast<size_t>(len));
+        v.obj.reserve(std::min<size_t>(static_cast<size_t>(len), 4096));
         for (int32_t k = 0; k < len; ++k)
             parse_member(ctx, v);
         break;

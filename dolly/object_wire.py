@@ -220,10 +220,20 @@ def unpack_rig(data):
     for _index in range(count):
         uid, key, v0, v1, v2 = SCENE_RIG_ROW.unpack_from(data, offset)
         offset += SCENE_RIG_ROW.size
+        if uid == 0 or not (math.isfinite(v0) and math.isfinite(v1) and math.isfinite(v2)):
+            raise ValueError("Rig pose row holds an invalid uid or non-finite value")
         pose = poses.setdefault(uid, {})
         if key & rig_pose.BONE_KEY_BIT:
-            pose.setdefault("bones", {})[f"{key:08x}"] = [v0, v1, v2]
+            if any(abs(v) > rig_pose.BONE_ANGLE_LIMIT for v in (v0, v1, v2)):
+                raise ValueError("Rig pose bone angles out of range")
+            bone_key = f"{key:08x}"
+            bones = pose.setdefault("bones", {})
+            if bone_key in bones:
+                raise ValueError("Rig pose block holds two rows for one bone")
+            bones[bone_key] = [v0, v1, v2]
         elif key == rig_pose.PRESET_KEY:
+            if "preset" in pose:
+                raise ValueError("Rig pose block holds two presets for one character")
             if v0 != int(v0) or not 0 <= int(v0) < len(rig_pose.PRESETS) or v1 or v2:
                 raise ValueError("Rig pose row names an unknown preset")
             pose["preset"] = rig_pose.PRESETS[int(v0)]
@@ -242,7 +252,13 @@ def unpack_rig(data):
                 raise ValueError(f"Rig pose block holds two {group} rows for one character")
             pose[group] = block
         elif key < len(rig_pose.CONTROL_IDS):
-            pose.setdefault("controls", {})[rig_pose.CONTROL_IDS[key]] = v0
+            if v1 or v2:
+                raise ValueError("Rig pose control row carries trailing values")
+            control_id = rig_pose.CONTROL_IDS[key]
+            controls = pose.setdefault("controls", {})
+            if control_id in controls:
+                raise ValueError("Rig pose block holds two rows for one control")
+            controls[control_id] = v0
         else:
             raise ValueError("Rig pose row names an unknown control")
     return {"sequence": sequence, "poses": poses}

@@ -861,7 +861,8 @@ bool Tab(const char* label, bool selected, float w) {
     ImDrawList* dl = DL();
     if (selected)
         dl->AddRectFilled(r.Min, r.Max, C(theme::button_default), 4.0f * S());
-    DrawRange(dl, Role::Body, label, end, ImVec2(r.Min.x + 13.0f * S(), r.Min.y + 6.0f * S()),
+    const float tx = std::floor(r.Min.x + (r.GetWidth() - tw * S()) * 0.5f);
+    DrawRange(dl, Role::Body, label, end, ImVec2(tx, r.Min.y + 6.0f * S()),
               18.0f, C(selected ? theme::text_primary : theme::text_muted));
     return pressed;
 }

@@ -726,6 +726,13 @@ void __fastcall destroy_hook(void* world) {
             }
             gLiveCount = 0;
             clear_rig_infos();
+            clear_clip_preview();
+            {
+                std::lock_guard<std::mutex> lock(gClipMutex);
+                gClipStatus.fill(ClipStatus{});
+            }
+            gFreezeUid.store(0, std::memory_order_release);
+            gClothResetUid.store(0, std::memory_order_release);
             gRiggedCount.store(0, std::memory_order_relaxed);
             gDropShadows.store(0, std::memory_order_relaxed);
             gSpawnedProps.store(0, std::memory_order_relaxed);
@@ -1752,7 +1759,8 @@ bool constraints_enabled() noexcept {
 // them a second time. Only the user's own turn on one is kept, which layers
 // on top exactly as it does now.
 void solve_freeze(const RigState& state, const rig::Skeleton& shown,
-                  const std::vector<rig::Quat>& deltas, bool idle, std::uint32_t uid) {
+                  const std::vector<rig::Quat>& deltas, const rig::Pose* pose, bool idle,
+                  std::uint32_t uid) {
     std::vector<rig::BoneTransform> model;
     if (!rig::solve_model(shown, deltas, model))
         return;
@@ -1768,23 +1776,90 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
         if (parent >= 0 && skip[std::size_t(parent)])
             skip[i] = 1;
     }
-    std::vector<rig::BoneOverride> own;
+    // Keep live Hands / Face / Extras controls from double-composing over frozen
+    // clip bone rows: skip bones currently driven by active detail controls and
+    // preserve only pre-existing user overrides on them (same rule as constraints).
+    std::vector<char> keep_own(base.size(), 0);
+    auto mark_live = [&](int bone) {
+        if (bone >= 0 && std::size_t(bone) < skip.size() && !skip[std::size_t(bone)])
+            keep_own[std::size_t(bone)] = 1;
+    };
     if (state.constraints && state.constraints->fits(base)) {
-        for (std::size_t i = 0; i < skip.size(); ++i) {
-            if (!state.constraints->constrained[i] || skip[i])
+        for (std::size_t i = 0; i < skip.size(); ++i)
+            if (state.constraints->constrained[i] && !skip[i])
+                keep_own[i] = 1;
+    }
+    if (pose && !pose->details_default() && state.expressions.fits(base)) {
+        const auto& exp = state.expressions;
+        for (int side = 0; side < 2; ++side) {
+            const bool hand_active =
+                pose->detail(rig::hand_detail(side, 0)) != 0 ||
+                pose->detail(rig::hand_detail(side, 1)) != 0 ||
+                pose->detail(rig::hand_detail(side, 2)) != 0 ||
+                pose->detail(rig::hand_detail(side, 3)) != 0;
+            if (!hand_active)
                 continue;
-            skip[i] = 1;  // its children keep their own rows
-            if (i >= deltas.size())
-                continue;
-            const float w = std::min(1.0f, std::fabs(rig::quat_normalize(deltas[i]).w));
-            if (2.0f * std::acos(w) * 57.29578f <= rig::kFreezeMinDeg)
-                continue;
-            rig::BoneAngles angles = rig::quat_angles(deltas[i]);
-            for (float* v : {&angles.pitch, &angles.yaw, &angles.roll})
-                *v = std::clamp(*v, -rig::kBoneAngleLimit, rig::kBoneAngleLimit);
-            if (!angles.zero() && own.size() < rig::kFreezeCap / 2)
-                own.push_back({rig::bone_key(base.names[i]), angles});
+            for (const auto& chain : exp.hands[side].fingers)
+                for (int j = 0; j < chain.count; ++j)
+                    mark_live(chain.bones[j]);
         }
+        const bool eyes_active = pose->looking() || pose->detail(rig::Detail::EyeYaw) != 0 ||
+                                 pose->detail(rig::Detail::EyePitch) != 0;
+        if (eyes_active) {
+            mark_live(exp.face.eyes[0]);
+            mark_live(exp.face.eyes[1]);
+        }
+        if (pose->detail(rig::Detail::Jaw) != 0)
+            mark_live(exp.face.jaw);
+        const bool blink = pose->detail(rig::Detail::Blink) != 0;
+        const bool smile = pose->detail(rig::Detail::Smile) != 0;
+        const bool brows = pose->detail(rig::Detail::Brows) != 0;
+        for (const auto& fb : exp.face.bones) {
+            const bool active =
+                (blink && (fb.part == rig::FacePart::LidUpper || fb.part == rig::FacePart::LidLower)) ||
+                (brows && (fb.part == rig::FacePart::BrowInner || fb.part == rig::FacePart::BrowMid ||
+                           fb.part == rig::FacePart::BrowOuter)) ||
+                (smile && (fb.part == rig::FacePart::CornerUpper ||
+                           fb.part == rig::FacePart::CornerLower || fb.part == rig::FacePart::Cheek));
+            if (active)
+                mark_live(fb.bone);
+        }
+        if (pose->detail(rig::Detail::KrillYaw) != 0 || pose->detail(rig::Detail::KrillPitch) != 0) {
+            mark_live(exp.krill.head);
+            for (int b : exp.krill.neck)
+                mark_live(b);
+        }
+        if (pose->detail(rig::Detail::KrillBend) != 0)
+            for (int b : exp.krill.spine)
+                mark_live(b);
+        if (pose->detail(rig::Detail::KrillArms) != 0) {
+            mark_live(exp.krill.arm_upper[0]);
+            mark_live(exp.krill.arm_upper[1]);
+        }
+        if (pose->detail(rig::Detail::WingFlap) != 0 || pose->detail(rig::Detail::WingFold) != 0) {
+            for (int side = 0; side < 2; ++side)
+                for (int j = 0; j < exp.wings.count[side]; ++j)
+                    mark_live(exp.wings.bones[side][j]);
+        }
+        if (pose->detail(rig::Detail::TailCurl) != 0 || pose->detail(rig::Detail::TailSway) != 0)
+            for (int b : exp.tail)
+                mark_live(b);
+    }
+    std::vector<rig::BoneOverride> own;
+    for (std::size_t i = 0; i < skip.size(); ++i) {
+        if (!keep_own[i] || skip[i])
+            continue;
+        skip[i] = 1;  // its children keep their own rows
+        if (i >= deltas.size())
+            continue;
+        const float w = std::min(1.0f, std::fabs(rig::quat_normalize(deltas[i]).w));
+        if (2.0f * std::acos(w) * 57.29578f <= rig::kFreezeMinDeg)
+            continue;
+        rig::BoneAngles angles = rig::quat_angles(deltas[i]);
+        for (float* v : {&angles.pitch, &angles.yaw, &angles.roll})
+            *v = std::clamp(*v, -rig::kBoneAngleLimit, rig::kBoneAngleLimit);
+        if (!angles.zero() && own.size() < rig::kFreezeCap / 2)
+            own.push_back({rig::bone_key(base.names[i]), angles});
     }
     auto bones = rig::freeze_overrides(base, state.classes, local, skip,
                                        rig::kFreezeCap - own.size());
@@ -1941,7 +2016,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             // hands, face and extras stay live controls on top of them.
             const auto plain = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
                                                       : std::vector<rig::Quat>{};
-            solve_freeze(state, base, plain, idle, item.uid);
+            solve_freeze(state, base, plain, pose, idle, item.uid);
             gFreezeUid.store(0, std::memory_order_release);
         }
         if (!want_info)
@@ -2782,6 +2857,9 @@ void tick_on_game_thread() noexcept {
         // world are still valid, then let shutdown() finish the teardown.
         clear_drag_override();
         clear_bone_drag_override();
+        clear_clip_preview();
+        gFreezeUid.store(0, std::memory_order_release);
+        gClothResetUid.store(0, std::memory_order_release);
         void* dying = gWorld.load(std::memory_order_acquire);
         if (dying && world_alive(dying))
             drop_all(false);
@@ -2800,6 +2878,9 @@ void tick_on_game_thread() noexcept {
             // The override pointed at objects in the destroyed world.
             clear_drag_override();
             clear_bone_drag_override();
+            clear_clip_preview();
+            gFreezeUid.store(0, std::memory_order_release);
+            gClothResetUid.store(0, std::memory_order_release);
             drop_all(true);
             gWorld.store(nullptr, std::memory_order_release);
             gWorldReady.store(0, std::memory_order_relaxed);
@@ -2813,6 +2894,9 @@ void tick_on_game_thread() noexcept {
         // objects are gone with it; never dereference them again.
         clear_drag_override();
         clear_bone_drag_override();
+        clear_clip_preview();
+        gFreezeUid.store(0, std::memory_order_release);
+        gClothResetUid.store(0, std::memory_order_release);
         drop_all(true);
         gWorld.store(nullptr, std::memory_order_release);
         gWorldReady.store(0, std::memory_order_relaxed);

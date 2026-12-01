@@ -542,19 +542,26 @@ void clip_toggle_favorite(Clips& clips, std::uint32_t id) {
     clip_favorites_save(clips);
 }
 
-const sr::ClipRow* clip_row(const Clips& clips, std::uint32_t id) {
-    if (!clips.catalog || !id)
+const sr::ClipRow* clip_row(const Clips& clips, std::uint32_t id,
+                            const sr::ClipCatalog* fallback = nullptr) {
+    if (!id)
         return nullptr;
-    for (const auto& row : clips.catalog->rows)
-        if (row.id == id)
-            return &row;
+    if (clips.catalog)
+        for (const auto& row : clips.catalog->rows)
+            if (row.id == id)
+                return &row;
+    if (fallback && fallback != clips.catalog.get())
+        for (const auto& row : fallback->rows)
+            if (row.id == id)
+                return &row;
     return nullptr;
 }
 // The applied clip's display name ("Melee Light A"), cached by id; "Clip"
 // until the catalog that knows it has loaded.
-const std::string& clip_name(Clips& clips, std::uint32_t id) {
+const std::string& clip_name(Clips& clips, std::uint32_t id,
+                             const sr::ClipCatalog* fallback = nullptr) {
     if (clips.name_id != id || clips.name.empty() || clips.name == "Clip") {
-        const sr::ClipRow* row = clip_row(clips, id);
+        const sr::ClipRow* row = clip_row(clips, id, fallback);
         clips.name_id = id;
         clips.name = row ? row->name : "Clip";
     }
@@ -1038,7 +1045,8 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     // 3. Mini controls, pinned under the list.
     k::VGap(12);
     const bool active = applied != 0;
-    const sr::ClipRow* row = clip_row(clips, applied);
+    const sr::ClipCatalog* popup_catalog = sandbox.clip_popup.catalog.get();
+    const sr::ClipRow* row = clip_row(clips, applied, popup_catalog);
     float duration = row ? row->duration : 0.0f;
     std::uint32_t frames = row ? row->frames : 0u;
     const bool live_status = has_status && status.clip_id == applied && !status.preview;
@@ -1056,7 +1064,8 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         live_time = std::min(live_time, duration);
     {
         k::BeginRow(18, 8);
-        const std::string& name = active ? clip_name(clips, applied) : std::string("No clip");
+        const std::string& name =
+            active ? clip_name(clips, applied, popup_catalog) : std::string("No clip");
         const char* detail = !active ? "Click a clip to play it"
                              : has_status && status.clip_id == applied && status.loading
                                  ? "Loading..."
@@ -1173,8 +1182,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
                        "Idle or Bind base and stops the clip, as one undo step.");
         if (k::Button("Clear##sandbox-clip-clear", half, k::Btn::Secondary, !active) &&
             !measuring) {
-            CameraPose p{};
-            if (d.send(EditorAction::SceneSandboxRigClip, double(selected_index), &p)) {
+            if (clip_send(d, selected_index, 0, 0.0f, 1.0f, true, true, false, false)) {
                 clips.pending_uid = uid;
                 clips.pending_id = 0;
                 clips.pending_until = now + 1.5;
@@ -1223,6 +1231,7 @@ void clip_browser_frame(RailDesignState& d, bool cancel) noexcept {
             clips.keyboard = false;
             clips.scrubbing = false;
             clips.scrub_until = -1;
+            clips.freeze = Clips::Freeze{};
             clip_show_preview(clips, 0, 0, -1);
             clip_popup_close(d);
             return;
@@ -1994,13 +2003,15 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             clip_id = clips.pending_id;
         std::string clip_state;
         if (clip_id)
-            clip_state = sandbox_fit(clip_name(clips, clip_id), 120, k::Role::Small);
+            clip_state = sandbox_fit(clip_name(clips, clip_id, sandbox.clip_popup.catalog.get()),
+                                     120, k::Role::Small);
         const char* state = clip_id ? clip_state.c_str() : posed ? "Posed" : idle ? "Idle" : "Bind";
         const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
         const float state_width = std::ceil(k::TextWidth(state, k::Role::Small));
         k::Spring(state_width + 10 + reset_width);
         k::Text(state, t::text_dim, k::Role::Small, 18, state_width);
-        if (k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary, !posed)) {
+        if (k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary,
+                      !(posed || clip_id != 0))) {
             CameraPose p{};
             d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
         }

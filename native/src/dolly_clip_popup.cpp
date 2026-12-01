@@ -41,7 +41,7 @@ namespace {
 constexpr float kDefaultWidth = 900, kDefaultHeight = 580;
 constexpr float kMinWidth = 760, kMinHeight = 480;
 constexpr float kPad = 20, kGap = 20, kTitle = 46;
-constexpr float kLeftWidth = 184, kRightWidth = 288;
+constexpr float kLeftWidth = 196, kRightWidth = 288;
 constexpr float kRowHeight = 28, kFacetHeight = 24;
 constexpr double kHoverDelay = 0.08;
 // Facet display order: All, Idle, Move, Combat, Melee, Ability, Hideout / UI,
