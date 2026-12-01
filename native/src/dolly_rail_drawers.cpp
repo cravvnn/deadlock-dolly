@@ -14,8 +14,11 @@
 #include "imgui_internal.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
@@ -438,15 +441,801 @@ void OverlayPanel::sync_sandbox_selection(const SceneSandboxConfig& scene, unsig
         sandbox.selected = ~0u;
 }
 namespace {
+// ----- Rig drawer Clips page ---------------------------------------------------
+namespace sr = scene_sandbox_runtime;
+using Clips = SandboxUiState::Clips;
+constexpr float kClipRowHeight = 28;
+constexpr int kClipListRows = 9;
+constexpr double kClipHoverDelay = 0.08;
+constexpr const char kClipFavoritesFile[] = "clip_favorites.txt";
+constexpr const char kClipFavoritesHeader[] = "DLYCLIPFAV 1";
+
+// clip_favorites.txt: a header line, then one "<8 hex id> <clip path>" per
+// favorite. The path is only for people reading the file.
+void clip_favorites_load(Clips& clips, const std::string& dir) {
+    clips.favorites_dir = dir;
+    clips.favorites.clear();
+    ++clips.favorites_revision;
+    if (dir.empty())
+        return;
+    std::error_code ec;
+    std::ifstream file(std::filesystem::u8path(dir) / kClipFavoritesFile, std::ios::binary);
+    std::string line;
+    if (!file || !std::getline(file, line))
+        return;
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    if (line != kClipFavoritesHeader)
+        return;
+    while (std::getline(file, line) && clips.favorites.size() < 4096) {
+        if (line.size() < 8)
+            continue;
+        std::uint32_t id = 0;
+        bool ok = true;
+        for (int at = 0; at < 8 && ok; ++at) {
+            const char c = line[std::size_t(at)];
+            const int digit = c >= '0' && c <= '9'   ? c - '0'
+                              : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                              : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                                     : -1;
+            ok = digit >= 0;
+            id = (id << 4) | std::uint32_t(digit < 0 ? 0 : digit);
+        }
+        if (ok && id && (line.size() == 8 || line[8] == ' ' || line[8] == '\r'))
+            clips.favorites.insert(id);
+    }
+}
+void clip_favorites_save(const Clips& clips) {
+    if (clips.favorites_dir.empty())
+        return;
+    try {
+        const auto dir = std::filesystem::u8path(clips.favorites_dir);
+        const auto target = dir / kClipFavoritesFile;
+        auto temp = target;
+        temp += ".tmp";
+        {
+            std::ofstream file(temp, std::ios::binary | std::ios::trunc);
+            if (!file)
+                return;
+            file << kClipFavoritesHeader << "\n";
+            for (std::uint32_t id : clips.favorites) {
+                std::string path;
+                if (clips.catalog)
+                    for (const auto& row : clips.catalog->rows)
+                        if (row.id == id) {
+                            path = row.path;
+                            break;
+                        }
+                char hex[12];
+                std::snprintf(hex, sizeof(hex), "%08x", id);
+                file << hex;
+                if (!path.empty())
+                    file << ' ' << path;
+                file << "\n";
+            }
+            if (!file)
+                return;
+        }
+        std::error_code ec;
+        std::filesystem::rename(temp, target, ec);
+        if (ec)
+            std::filesystem::remove(temp, ec);
+    } catch (...) {
+    }
+}
+void clip_toggle_favorite(Clips& clips, std::uint32_t id) {
+    if (!clips.favorites.erase(id))
+        clips.favorites.insert(id);
+    ++clips.favorites_revision;
+    clip_favorites_save(clips);
+}
+
+const sr::ClipRow* clip_row(const Clips& clips, std::uint32_t id) {
+    if (!clips.catalog || !id)
+        return nullptr;
+    for (const auto& row : clips.catalog->rows)
+        if (row.id == id)
+            return &row;
+    return nullptr;
+}
+// The applied clip's display name ("Melee Light A"), cached by id; "Clip"
+// until the catalog that knows it has loaded.
+const std::string& clip_name(Clips& clips, std::uint32_t id) {
+    if (clips.name_id != id || clips.name.empty() || clips.name == "Clip") {
+        const sr::ClipRow* row = clip_row(clips, id);
+        clips.name_id = id;
+        clips.name = row ? row->name : "Clip";
+    }
+    return clips.name;
+}
+
+// Multi-token search over the row haystacks, then the category; the live
+// counts follow the search so the Category list says what each choice holds.
+void clip_rebuild(Clips& clips) {
+    char key[160];
+    std::snprintf(key, sizeof(key), "%d|%s", clips.category, clips.search);
+    if (clips.visible_key == key && clips.visible_catalog == clips.catalog.get() &&
+        clips.visible_favorites == clips.favorites_revision)
+        return;
+    clips.visible_key = key;
+    clips.visible_catalog = clips.catalog.get();
+    clips.visible_favorites = clips.favorites_revision;
+    clips.visible.clear();
+    std::fill(std::begin(clips.counts), std::end(clips.counts), 0);
+    std::vector<std::string> tokens;
+    {
+        std::string token;
+        for (const char* c = clips.search;; ++c) {
+            if (!*c || *c == ' ' || *c == '\t') {
+                if (!token.empty())
+                    tokens.push_back(token);
+                token.clear();
+                if (!*c)
+                    break;
+                continue;
+            }
+            token.push_back(char(std::tolower(static_cast<unsigned char>(*c))));
+        }
+    }
+    if (clips.catalog) {
+        const auto& rows = clips.catalog->rows;
+        for (std::size_t index = 0; index < rows.size(); ++index) {
+            const auto& row = rows[index];
+            bool match = true;
+            for (const auto& token : tokens)
+                if (row.haystack.find(token) == std::string::npos) {
+                    match = false;
+                    break;
+                }
+            if (!match)
+                continue;
+            const bool favorite = clips.favorites.count(row.id) != 0;
+            const int category = 2 + std::min<int>(row.category, sr::kClipCategoryCount - 1);
+            ++clips.counts[0];
+            clips.counts[1] += favorite;
+            ++clips.counts[category];
+            if (clips.category == 0 || (clips.category == 1 && favorite) ||
+                clips.category == category)
+                clips.visible.push_back(std::uint32_t(index));
+        }
+    }
+    clips.category_labels.clear();
+    for (int index = 0; index < 2 + int(sr::kClipCategoryCount); ++index) {
+        const char* label = index == 0   ? "All"
+                            : index == 1 ? "Favorites"
+                                         : sr::kClipCategoryLabels[index - 2];
+        char text[48];
+        std::snprintf(text, sizeof(text), "%s (%d)", label, clips.counts[index]);
+        clips.category_labels.emplace_back(text);
+    }
+    if (clips.cursor >= int(clips.visible.size()))
+        clips.cursor = clips.visible.empty() ? -1 : int(clips.visible.size()) - 1;
+}
+
+// The one place the overlay hands the runtime a clip preview, so it never
+// sends the same preview twice and always knows what to clear.
+void clip_show_preview(Clips& clips, std::uint32_t uid, std::uint32_t id, float time) {
+    if (!uid || !id) {
+        if (clips.preview_id)
+            sr::clear_clip_preview();
+        clips.preview_uid = clips.preview_id = 0;
+        clips.preview_time = -1;
+        return;
+    }
+    if (clips.preview_uid == uid && clips.preview_id == id && clips.preview_time == time)
+        return;
+    sr::set_clip_preview(uid, id, time);
+    clips.preview_uid = uid;
+    clips.preview_id = id;
+    clips.preview_time = time;
+}
+
+double clip_flags(bool loop, bool in_place, bool paused) {
+    return double((loop ? rig::kClipFlagLoop : 0u) | (in_place ? rig::kClipFlagInPlace : 0u) |
+                  (paused ? rig::kClipFlagPaused : 0u));
+}
+bool clip_send(RailDesignState& d, unsigned selected_index, std::uint32_t id, float time,
+               float speed, bool loop, bool in_place, bool paused, bool merge) {
+    CameraPose p{};
+    p[0] = double(id);
+    p[1] = double(std::clamp(time, 0.0f, rig::kClipMaxTime));
+    p[2] = double(std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin,
+                             rig::kClipSpeedMax));
+    p[3] = clip_flags(loop, in_place, paused);
+    p[4] = merge ? 1.0 : 0.0;
+    return d.send(EditorAction::SceneSandboxRigClip, double(selected_index), &p);
+}
+
+// "0.42 / 1.40 s"
+void clip_time_text(char* out, std::size_t size, float time, float duration) {
+    std::snprintf(out, size, "%.2f / %.2f s", double(time), double(duration));
+}
+
+// One ~28 px list row: favorite star, name (and owner for another
+// character's clip), ADD / LOOP badges and the duration in a fixed column.
+// Returns 1 for a click on the row, 2 for a click on its star.
+int clip_list_row(const ImRect& rect, const sr::ClipRow& row, bool applied, bool cursor,
+                  bool favorite, bool& hovered, bool measuring, ImVec4* star_out) {
+    const float scale = k::Scale();
+    ImGui::PushID(int(row.id));
+    ImGui::SetCursorScreenPos(rect.Min);
+    ImGui::InvisibleButton("##clip-row", rect.GetSize());
+    hovered = ImGui::IsItemHovered();
+    const ImVec2 star_centre(rect.Min.x + 13 * scale, (rect.Min.y + rect.Max.y) * .5f);
+    const ImRect star_rect(ImVec2(star_centre.x - 9 * scale, star_centre.y - 9 * scale),
+                           ImVec2(star_centre.x + 9 * scale, star_centre.y + 9 * scale));
+    if (star_out && !measuring)
+        *star_out = ImVec4(star_rect.Min.x, star_rect.Min.y, star_rect.Max.x, star_rect.Max.y);
+    const bool star_hover =
+        hovered && ImGui::IsMouseHoveringRect(star_rect.Min, star_rect.Max);
+    int clicked = 0;
+    if (ImGui::IsItemClicked(0))
+        clicked = star_hover ? 2 : 1;
+    ImGui::PopID();
+    auto* dl = ImGui::GetWindowDrawList();
+    if (applied) {
+        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::button_default), 4 * scale);
+        dl->AddRect(ImVec2(rect.Min.x + .5f * scale, rect.Min.y + .5f * scale),
+                    ImVec2(rect.Max.x - .5f * scale, rect.Max.y - .5f * scale),
+                    t::U32(t::accent_default), 3.5f * scale, 0, 1.0f * scale);
+    } else if (hovered || cursor) {
+        dl->AddRectFilled(rect.Min, rect.Max, t::U32(t::Mix(t::bg_field, t::button_hover, .55f)),
+                          4 * scale);
+    }
+    if (favorite || star_hover || hovered)
+        sandbox_star(dl, star_centre, 5.5f * scale,
+                     t::U32(favorite ? t::camera_marker_selected
+                                     : star_hover ? t::text_muted : t::text_dim),
+                     favorite, 1.0f * scale);
+    // Right column: duration, then the badges leftwards.
+    const float width = rect.GetWidth() / scale;
+    float right = width - 8;
+    char duration[24];
+    std::snprintf(duration, sizeof(duration), "%.2f s", double(row.duration));
+    constexpr float duration_width = 46;
+    {
+        const float w = k::TextWidth(duration, k::Role::Small);
+        k::PaintText(dl, k::Role::Small, duration,
+                     ImVec2(rect.Min.x + (right - w) * scale, rect.Min.y + 5 * scale), 18,
+                     t::U32(t::text_dim));
+    }
+    right -= duration_width + 6;
+    auto badge = [&](const char* text) {
+        const float w = std::ceil(k::TextWidth(text, k::Role::Chip)) + 10;
+        const ImVec2 a(rect.Min.x + (right - w) * scale, rect.Min.y + 7 * scale);
+        const ImVec2 b(a.x + w * scale, a.y + 14 * scale);
+        dl->AddRect(a, b, t::U32(applied ? t::accent_default : t::border_default), 3 * scale, 0,
+                    1.0f * scale);
+        k::PaintText(dl, k::Role::Chip, text, ImVec2(a.x + 5 * scale, a.y), 14,
+                     t::U32(applied ? t::text_primary : t::text_muted));
+        right -= w + 4;
+    };
+    if (row.looping)
+        badge("LOOP");
+    if (row.additive)
+        badge("ADD");
+    // Name and owner fill what is left.
+    const float left = 26;
+    const float room = std::max(0.0f, right - 4 - left);
+    std::string owner;
+    if (!row.owner.empty())
+        owner = "\xC2\xB7 " + row.owner;
+    const float owner_width = owner.empty() ? 0 : k::TextWidth(owner.c_str(), k::Role::Small);
+    const float name_room = owner.empty() ? room : std::max(room * .55f, room - owner_width - 6);
+    const std::string name = sandbox_fit(row.name, name_room, k::Role::Body);
+    const float name_width = k::TextWidth(name.c_str(), k::Role::Body);
+    k::PaintText(dl, k::Role::Body, name.c_str(), ImVec2(rect.Min.x + left * scale,
+                                                         rect.Min.y + 5 * scale),
+                 18, t::U32(applied || hovered || cursor ? t::text_primary : t::text_muted));
+    if (!owner.empty()) {
+        const std::string fitted =
+            sandbox_fit(owner, std::max(0.0f, room - name_width - 6), k::Role::Small);
+        k::PaintText(dl, k::Role::Small, fitted.c_str(),
+                     ImVec2(rect.Min.x + (left + name_width + 6) * scale, rect.Min.y + 6 * scale),
+                     18, t::U32(t::text_dim));
+    }
+    return clicked;
+}
+
+// The Clips page: search and category, the scope toggle, the virtualized clip
+// list with its live hover preview, and the pinned mini controls (scrub, play,
+// Loop, In place, Speed, Freeze to pose, Clear).
+void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+               unsigned selected_index, const rig::Pose* pose) {
+    Clips& clips = sandbox.clips;
+    const bool measuring = d.measuring;
+    const double now = ImGui::GetTime();
+    const float scale = k::Scale();
+    const auto& io = ImGui::GetIO();
+    const std::uint32_t uid = item.uid;
+    if (!measuring)
+        clips.list_frame = ImGui::GetFrameCount();
+    // Favorites live in the scene cache folder with the prop favorites.
+    {
+        const auto scene = editor_scene_sandbox_snapshot();
+        const std::string dir = scene ? std::string(scene->cache_dir.data()) : std::string();
+        if (!dir.empty() && dir != clips.favorites_dir && !measuring)
+            clip_favorites_load(clips, dir);
+    }
+    {
+        const std::string& vpk = sandbox.catalog_cache.catalog().vpk_path;
+        auto catalog = sr::clip_catalog(item.model, clips.shared, vpk.c_str());
+        // Keep the last ready list on screen while a new scope builds.
+        if (catalog && (catalog->ready || catalog->failed || !clips.catalog ||
+                        clips.catalog->model != catalog->model))
+            clips.catalog = catalog;
+    }
+    clip_rebuild(clips);
+    const bool ready = clips.catalog && clips.catalog->ready;
+    const bool building = !clips.catalog || (!clips.catalog->ready && !clips.catalog->failed) ||
+                          clips.catalog->shared != clips.shared;
+
+    // The committed clip, with the optimistic apply shown until it lands.
+    std::uint32_t applied = pose ? pose->clip.id : 0u;
+    if (clips.pending_uid == uid && clips.pending_id != ~0u) {
+        if (now < clips.pending_until && applied != clips.pending_id)
+            applied = clips.pending_id;
+        else
+            clips.pending_uid = 0;
+    }
+    const rig::ClipRef committed = pose ? pose->clip : rig::ClipRef{};
+    sr::ClipStatus status{};
+    const bool has_status = sr::clip_status(uid, status);
+
+    // 1. Search + Category.
+    {
+        char title_detail[48];
+        if (clips.catalog && clips.catalog->ready)
+            std::snprintf(title_detail, sizeof(title_detail), "%zu clips",
+                          clips.catalog->rows.size());
+        else
+            std::snprintf(title_detail, sizeof(title_detail), "%s",
+                          clips.catalog && clips.catalog->failed ? "Unavailable" : "Indexing\xE2\x80\xA6");
+        k::SectionTitle("Clips", nullptr, title_detail);
+    }
+    k::VGap(10);
+    bool search_active = false;
+    k::BeginRow(30, 8);
+    {
+        constexpr float category_width = 136;
+        k::InputField("##sandbox-clip-search", clips.search, int(sizeof(clips.search)),
+                      k::Avail() - category_width - 8);
+        search_active = ImGui::IsItemActive();
+        if (!clips.search[0] && !search_active) {
+            char hint[48];
+            if (clips.catalog && clips.catalog->ready)
+                std::snprintf(hint, sizeof(hint), "Search %zu clips", clips.catalog->rows.size());
+            else
+                std::snprintf(hint, sizeof(hint), "Search clips");
+            auto* dl = ImGui::GetWindowDrawList();
+            const ImVec2 min = ImGui::GetItemRectMin();
+            k::PaintText(dl, k::Role::BodyMedium, hint,
+                         ImVec2(min.x + 13 * scale, min.y + 6 * scale), 18, t::U32(t::text_dim));
+        }
+        k::Spring(category_width);
+        std::vector<const char*> labels;
+        for (const auto& label : clips.category_labels)
+            labels.push_back(label.c_str());
+        const int current = std::clamp(clips.category, 0, int(labels.size()) - 1);
+        const int picked = f::Combo("##sandbox-clip-category", current, labels.data(),
+                                    int(labels.size()), labels[std::size_t(current)],
+                                    category_width);
+        if (picked >= 0 && !measuring)
+            clips.category = picked;
+    }
+    k::EndRow();
+    k::VGap(8);
+    k::BeginRow(18, 8);
+    {
+        bool shared = clips.shared;
+        if (k::Checkbox("All heroes & shared##sandbox-clip-scope", &shared) && !measuring)
+            clips.shared = shared;
+        k::ItemTooltip("Also list every other hero's clips and the shared animations. They "
+                       "retarget onto this character by bone name; its weapons stay in hand.");
+        if (building && ready) {
+            const char* text = "Indexing\xE2\x80\xA6";
+            const float w = std::ceil(k::TextWidth(text, k::Role::Small));
+            k::Spring(w);
+            k::Text(text, t::text_dim, k::Role::Small, 18, w);
+        }
+    }
+    k::EndRow();
+    k::VGap(8);
+
+    // 2. The virtualized list.
+    std::uint32_t hovered_id = 0;
+    bool list_hovered = false;
+    int clicked_index = -1;
+    bool star_clicked = false;
+    {
+        const int count = int(clips.visible.size());
+        const float view_height = kClipRowHeight * kClipListRows;
+        auto box = k::Place(0, view_height);
+        if (!measuring)
+            clips.list_rect = ImVec4(box.Min.x, box.Min.y, box.Max.x, box.Max.y);
+        auto* outer = ImGui::GetWindowDrawList();
+        outer->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 4 * scale);
+        list_hovered = ImGui::IsMouseHoveringRect(box.Min, box.Max) && !measuring &&
+                       !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        if (!count) {
+            const char* text = !clips.catalog || (!clips.catalog->ready && !clips.catalog->failed)
+                                   ? "Reading this character's clips\xE2\x80\xA6"
+                               : clips.catalog->failed ? "Clips are unavailable for this model."
+                               : clips.category == 1 ? "No favorite clips yet. Click a star."
+                                                     : "No clips match this search.";
+            const float w = k::TextWidth(text, k::Role::Small);
+            k::PaintText(outer, k::Role::Small, text,
+                         ImVec2(box.Min.x + (box.GetWidth() / scale - w) * .5f * scale,
+                                box.Min.y + 16 * scale),
+                         18, t::U32(t::text_dim));
+            if (!measuring)
+                clips.first_row_rect = clips.first_star_rect = ImVec4();
+        } else {
+            ImGui::SetCursorScreenPos(box.Min);
+            const float content_height = count * kClipRowHeight;
+            const bool scrolls = content_height > view_height + .5f;
+            ImGui::BeginChild("##sandbox-clip-list", box.GetSize(), ImGuiChildFlags_None,
+                              ImGuiWindowFlags_NoBackground |
+                                  (scrolls ? 0 : ImGuiWindowFlags_NoScrollbar));
+            const float row_height = kClipRowHeight * scale;
+            if (clips.scroll_to_cursor && clips.cursor >= 0 && !measuring) {
+                const float top = clips.cursor * row_height;
+                const float scroll = ImGui::GetScrollY();
+                if (top < scroll)
+                    ImGui::SetScrollY(top);
+                else if (top + row_height > scroll + box.GetHeight())
+                    ImGui::SetScrollY(top + row_height - box.GetHeight());
+                clips.scroll_to_cursor = false;
+            }
+            const ImVec2 base = ImGui::GetCursorScreenPos();
+            const float scroll = ImGui::GetScrollY();
+            const int first = std::max(0, int(scroll / row_height));
+            const int last = std::min(count, int((scroll + box.GetHeight()) / row_height) + 1);
+            const float usable = box.GetWidth() - (scrolls ? 14 * scale : 0.f);
+            if (!measuring)
+                clips.first_row_rect = clips.first_star_rect = ImVec4();
+            for (int index = first; index < last; ++index) {
+                const auto& row = clips.catalog->rows[clips.visible[std::size_t(index)]];
+                const ImVec2 min(base.x + 2 * scale, base.y + index * row_height);
+                const ImRect rect(min, ImVec2(base.x + usable - 2 * scale, min.y + row_height));
+                bool hovered = false;
+                ImVec4 star{};
+                const int click = clip_list_row(
+                    rect, row, row.id == applied, clips.keyboard && index == clips.cursor,
+                    clips.favorites.count(row.id) != 0, hovered, measuring, &star);
+                if (index == first && !measuring) {
+                    clips.first_row_rect = ImVec4(rect.Min.x, rect.Min.y, rect.Max.x, rect.Max.y);
+                    clips.first_star_rect = star;
+                }
+                if (hovered)
+                    hovered_id = row.id;
+                if (click == 2) {
+                    star_clicked = true;
+                    if (!measuring)
+                        clip_toggle_favorite(clips, row.id);
+                } else if (click == 1) {
+                    clicked_index = index;
+                }
+            }
+            if (scrolls) {
+                ImGui::SetCursorPos(ImVec2(0, content_height * scale));
+                ImGui::Dummy(ImVec2(1, 0));
+            }
+            ImGui::EndChild();
+        }
+    }
+    (void)star_clicked;
+
+    // Keyboard: Up / Down walk the list (previewing like a hover), Enter applies.
+    const bool keys = !measuring && (list_hovered || search_active || clips.keyboard);
+    if (keys && !clips.visible.empty()) {
+        const int count = int(clips.visible.size());
+        int step = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
+            step = 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
+            step = -1;
+        if (step) {
+            if (!clips.keyboard || clips.cursor < 0) {
+                int start = step > 0 ? 0 : count - 1;
+                if (hovered_id)
+                    for (int index = 0; index < count; ++index)
+                        if (clips.catalog->rows[clips.visible[std::size_t(index)]].id == hovered_id)
+                            start = index;
+                clips.cursor = clips.keyboard ? std::clamp(clips.cursor + step, 0, count - 1)
+                                              : start;
+            } else {
+                clips.cursor = std::clamp(clips.cursor + step, 0, count - 1);
+            }
+            clips.keyboard = true;
+            clips.scroll_to_cursor = true;
+        }
+        if (clips.keyboard && clips.cursor >= 0 && clips.cursor < count &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)))
+            clicked_index = clips.cursor;
+    }
+    if (!measuring && clips.keyboard &&
+        (io.MouseDelta.x != 0 || io.MouseDelta.y != 0) && !search_active)
+        clips.keyboard = list_hovered && hovered_id == 0 ? clips.keyboard : false;
+
+    // Apply: one undo step. Speed, Loop and In place carry over from the clip
+    // that is playing so browsing keeps the settings just chosen.
+    if (clicked_index >= 0 && clicked_index < int(clips.visible.size()) && !measuring) {
+        const auto& row = clips.catalog->rows[clips.visible[std::size_t(clicked_index)]];
+        clips.cursor = clicked_index;
+        const bool carry = committed.active();
+        if (clip_send(d, selected_index, row.id, 0.0f, carry ? committed.speed : 1.0f,
+                      carry ? committed.loop : true, carry ? committed.in_place : true, false,
+                      false)) {
+            clips.pending_uid = uid;
+            clips.pending_id = row.id;
+            clips.pending_until = now + 1.5;
+            applied = row.id;
+            clips.name_id = 0;
+        }
+    }
+
+    // The live preview target: a held scrub frame first, then the keyboard
+    // row, then a row hovered for kClipHoverDelay. The applied clip is never
+    // previewed over itself (it already plays).
+    std::uint32_t target = 0;
+    float target_time = -1;
+    if (!measuring) {
+        if (hovered_id != clips.hover_id) {
+            clips.hover_id = hovered_id;
+            clips.hover_since = now;
+        }
+        if (clips.scrubbing || (clips.scrub_uid == uid && now < clips.scrub_until)) {
+            target = clips.scrub_id;
+            target_time = clips.scrub_time;
+            // The scrub commit has landed: the committed clip shows that frame.
+            if (!clips.scrubbing && committed.id == clips.scrub_id && committed.paused &&
+                std::fabs(committed.time - clips.scrub_time) < 0.006f)
+                clips.scrub_until = -1, target = 0;
+        } else if (clips.keyboard && clips.cursor >= 0 &&
+                   clips.cursor < int(clips.visible.size())) {
+            target = clips.catalog->rows[clips.visible[std::size_t(clips.cursor)]].id;
+        } else if (hovered_id && now - clips.hover_since >= kClipHoverDelay) {
+            target = hovered_id;
+        }
+        if (target && target == applied && target_time < 0)
+            target = 0;
+        if (!clips.freeze.waiting && !clips.freeze.streaming)
+            clip_show_preview(clips, target ? uid : 0, target, target_time);
+    }
+
+    // 3. Mini controls, pinned under the list.
+    k::VGap(12);
+    const bool active = applied != 0;
+    const sr::ClipRow* row = clip_row(clips, applied);
+    float duration = row ? row->duration : 0.0f;
+    std::uint32_t frames = row ? row->frames : 0u;
+    const bool live_status = has_status && status.clip_id == applied && !status.preview;
+    if (live_status && status.duration > 0) {
+        duration = status.duration;
+        frames = status.frames;
+    }
+    const bool settings_known = committed.id == applied && committed.active();
+    const float speed_now = settings_known ? committed.speed : 1.0f;
+    const bool loop_now = settings_known ? committed.loop : true;
+    const bool in_place_now = settings_known ? committed.in_place : true;
+    const bool paused_now = settings_known && committed.paused;
+    float live_time = live_status ? status.time : settings_known ? committed.time : 0.0f;
+    if (duration > 0)
+        live_time = std::min(live_time, duration);
+    {
+        k::BeginRow(18, 8);
+        const std::string& name = active ? clip_name(clips, applied) : std::string("No clip");
+        const char* detail = !active ? "Click a clip to play it"
+                             : has_status && status.clip_id == applied && status.loading
+                                 ? "Loading\xE2\x80\xA6"
+                             : has_status && status.clip_id == applied && status.failed
+                                 ? "Cannot play"
+                             : row && !row->owner.empty() ? row->owner.c_str()
+                             : paused_now                 ? "Paused"
+                                                          : "Playing";
+        const float detail_width = std::ceil(k::TextWidth(detail, k::Role::Small));
+        const std::string fitted = sandbox_fit(name, k::Avail() - detail_width - 12, k::Role::BodyMedium);
+        k::Text(fitted.c_str(), active ? t::text_primary : t::text_dim, k::Role::BodyMedium, 18,
+                k::HUG);
+        k::Spring(detail_width);
+        k::Text(detail, t::text_dim, k::Role::Small, 18, detail_width);
+        k::EndRow();
+    }
+    k::VGap(8);
+    // Scrub: the frame follows the thumb live (a held preview); the release
+    // commits it paused as one merged undo step.
+    {
+        k::BeginRow(30, 10);
+        k::Label("Time", 52);
+        constexpr float readout_width = 92;
+        float shown = clips.scrubbing && clips.scrub_uid == uid ? clips.scrub_time : live_time;
+        f::SliderOpts opts;
+        opts.snapStep = frames > 1 && duration > 0 ? duration / float(frames - 1) : 0.0f;
+        opts.disabled = !active || duration <= 0;
+        const float slider_width = k::Avail() - readout_width - 10;
+        auto e = f::Slider("##sandbox-clip-scrub", &shown, 0.0f, std::max(duration, 0.01f),
+                           slider_width, opts);
+        char readout[40];
+        clip_time_text(readout, sizeof(readout), shown, duration);
+        k::Text(readout, t::text_muted, k::Role::Small, 18, readout_width, k::Align::Right);
+        k::EndRow();
+        if (!measuring && active && duration > 0) {
+            if (e.active) {
+                clips.scrubbing = true;
+                clips.scrub_uid = uid;
+                clips.scrub_id = applied;
+                clips.scrub_time = std::clamp(shown, 0.0f, duration);
+                clip_show_preview(clips, uid, applied, clips.scrub_time);
+            }
+            if (e.released || (clips.scrubbing && !e.active)) {
+                clips.scrubbing = false;
+                clips.scrub_time = std::clamp(shown, 0.0f, duration);
+                clips.scrub_until = now + 1.0;
+                clip_show_preview(clips, uid, applied, clips.scrub_time);
+                clip_send(d, selected_index, applied, clips.scrub_time, speed_now, loop_now,
+                          in_place_now, true, true);
+            }
+        }
+    }
+    k::VGap(6);
+    // Play / Pause, Loop, In place.
+    {
+        k::BeginRow(30, 10);
+        const bool play = !active || paused_now;
+        if (k::Button(play ? "Play##sandbox-clip-play" : "Pause##sandbox-clip-play", 72,
+                      k::Btn::Secondary, !active) &&
+            !measuring) {
+            clip_send(d, selected_index, applied, play ? committed.time : live_time, speed_now,
+                      loop_now, in_place_now, !play, false);
+        }
+        bool loop = loop_now;
+        if (k::Checkbox("Loop##sandbox-clip-loop", &loop, !active) && !measuring)
+            clip_send(d, selected_index, applied, live_time, speed_now, loop, in_place_now,
+                      paused_now, false);
+        k::HGap(6);
+        bool in_place = in_place_now;
+        if (k::Checkbox("In place##sandbox-clip-in-place", &in_place, !active) && !measuring)
+            clip_send(d, selected_index, applied, live_time, speed_now, loop_now, in_place,
+                      paused_now, false);
+        k::ItemTooltip("Locks the root's ground position (X and Y) so a run or walk plays on "
+                       "the spot; height and the body's sway stay.");
+        k::EndRow();
+    }
+    k::VGap(6);
+    // Speed: logarithmic 0.25x..2x, right-click resets to 1x; one merged step.
+    {
+        char label[48];
+        std::snprintf(label, sizeof(label), "Speed###sandbox-clip-speed-%u", uid);
+        auto& n = d.number(label, double(speed_now));
+        float value = float(n.value);
+        f::SliderOpts opts = f::Resets(1.0f, f::Map::Log);
+        opts.disabled = !active;
+        auto e = f::SliderLine(label, &value, rig::kClipSpeedMin, rig::kClipSpeedMax, "%.2fx", 52,
+                               0, opts);
+        n.value = value;
+        n.active = e.active;
+        if (e.released && active && !measuring) {
+            if (clip_send(d, selected_index, applied, live_time, value, loop_now, in_place_now,
+                          paused_now, true))
+                n.pending_until = now + 1;
+        }
+    }
+    k::VGap(10);
+    // Freeze to pose / Clear.
+    {
+        k::BeginRow(30, 8);
+        const float half = (k::Avail() - 8) / 2;
+        const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
+        if (k::Button(freezing ? "Freezing\xE2\x80\xA6##sandbox-clip-freeze"
+                               : "Freeze to pose##sandbox-clip-freeze",
+                      half, k::Btn::Primary, !active || freezing) &&
+            !measuring) {
+            clip_show_preview(clips, 0, 0, -1);
+            clips.freeze = Clips::Freeze{};
+            clips.freeze.uid = uid;
+            clips.freeze.index = selected_index;
+            clips.freeze.waiting = true;
+            clips.freeze.deadline = now + 3.0;
+            sr::request_clip_freeze(uid);
+        }
+        k::ItemTooltip("Bakes the frame on screen into bone overrides (at most 64) on the "
+                       "Idle or Bind base and stops the clip, as one undo step.");
+        if (k::Button("Clear##sandbox-clip-clear", half, k::Btn::Secondary, !active) &&
+            !measuring) {
+            CameraPose p{};
+            if (d.send(EditorAction::SceneSandboxRigClip, double(selected_index), &p)) {
+                clips.pending_uid = uid;
+                clips.pending_id = 0;
+                clips.pending_until = now + 1.5;
+                clips.scrub_until = -1;
+                clip_show_preview(clips, 0, 0, -1);
+            }
+        }
+        k::EndRow();
+    }
+}
+}  // namespace
+// Every frame before the rail (and on Escape): a Clips list that was not drawn
+// on the last frame ends its live preview, and a solved Freeze to pose streams
+// one bone per editor event (rig freeze wire) until Python commits it.
+void clip_browser_frame(RailDesignState& d, bool cancel) noexcept {
+    try {
+        Clips& clips = d.sandbox.clips;
+        // Escape and session changes cancel from outside any ImGui frame (the
+        // panel may not even have a context yet): no ImGui call on that path.
+        if (cancel) {
+            clips.keyboard = false;
+            clips.scrubbing = false;
+            clips.scrub_until = -1;
+            clip_show_preview(clips, 0, 0, -1);
+            return;
+        }
+        if (!ImGui::GetCurrentContext())
+            return;
+        const double now = ImGui::GetTime();
+        const int frame = ImGui::GetFrameCount();
+        if (clips.list_frame < frame - 1 &&
+            (clips.preview_id || clips.scrubbing || clips.keyboard)) {
+            clips.keyboard = false;
+            clips.scrubbing = false;
+            clips.scrub_until = -1;
+            clip_show_preview(clips, 0, 0, -1);
+        }
+        auto& freeze = clips.freeze;
+        if (freeze.waiting) {
+            std::vector<rig::BoneOverride> bones;
+            if (sr::take_clip_freeze(freeze.uid, bones)) {
+                static std::uint32_t tokens = 0;
+                tokens = tokens >= 0xFFFFFFu ? 1u : tokens + 1u;
+                freeze.waiting = false;
+                freeze.streaming = true;
+                freeze.bones = std::move(bones);
+                if (freeze.bones.size() > std::size_t(rig::kFreezeCap))
+                    freeze.bones.resize(std::size_t(rig::kFreezeCap));
+                freeze.next = 0;
+                freeze.token = tokens;
+            } else if (now > freeze.deadline) {
+                freeze = Clips::Freeze{};
+            }
+        }
+        // The editor queue holds 16 events: a few per frame, in order, and a
+        // full queue simply resumes on the next frame.
+        for (int sent = 0; sent < 8 && freeze.streaming; ++sent) {
+            const std::size_t total = freeze.bones.size();
+            CameraPose p{};
+            p[0] = double(freeze.token);
+            p[1] = double(freeze.next);
+            p[2] = double(total);
+            if (total) {
+                const auto& bone = freeze.bones[freeze.next];
+                p[3] = double(bone.key);
+                p[4] = double(bone.angles.pitch);
+                p[5] = double(bone.angles.yaw);
+                p[6] = double(bone.angles.roll);
+            }
+            if (!editor_enqueue(EditorAction::SceneSandboxRigFreeze, double(freeze.index), &p))
+                break;
+            if (++freeze.next >= std::max<std::size_t>(total, 1)) {
+                const std::uint32_t uid = freeze.uid;
+                freeze = Clips::Freeze{};
+                // The frozen pose replaces the clip: show the base meanwhile.
+                clips.pending_uid = uid;
+                clips.pending_id = 0;
+                clips.pending_until = now + 1.5;
+            }
+        }
+    } catch (...) {
+    }
+}
+namespace {
 // The Rig drawer body under the sticky header: the Pose page (3D workflow
 // bar, Selected bone, Quick pose) or the Clips page.
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
               unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
               const rig::Pose* pose) {
     if (sandbox.rig_page == 1) {
-        k::SectionTitle("Clips", nullptr, "Step 2");
-        k::VGap(10);
-        f::Wrapped("Clips browser loading in Step 2", t::text_dim, k::Role::Small);
+        clip_page(d, sandbox, item, selected_index, pose);
         return;
     }
     // 3D workflow bar; the gesture help lives in the Show bones tooltip.
@@ -615,7 +1404,16 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
                 }
             }
         }
-        const char* state = posed ? "Posed" : idle ? "Idle" : "Bind";
+        // A playing clip names itself ("Melee Light A", or "Clip" until its
+        // catalog row is known); otherwise Posed / Idle / Bind.
+        std::uint32_t clip_id = pose ? pose->clip.id : 0u;
+        auto& clips = sandbox.clips;
+        if (clips.pending_uid == item.uid && now < clips.pending_until)
+            clip_id = clips.pending_id;
+        std::string clip_state;
+        if (clip_id)
+            clip_state = sandbox_fit(clip_name(clips, clip_id), 120, k::Role::Small);
+        const char* state = clip_id ? clip_state.c_str() : posed ? "Posed" : idle ? "Idle" : "Bind";
         const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
         const float state_width = std::ceil(k::TextWidth(state, k::Role::Small));
         k::Spring(state_width + 10 + reset_width);

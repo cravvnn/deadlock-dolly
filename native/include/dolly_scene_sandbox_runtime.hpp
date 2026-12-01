@@ -132,6 +132,82 @@ void clear_drag_override() noexcept;
 void set_bone_drag_override(std::uint32_t uid, std::uint32_t key, const float angles[3]) noexcept;
 void clear_bone_drag_override() noexcept;
 
+// ----- Animation clips (Rig drawer Clips page) -----------------------------------
+// Clip categories in vnmclip::Category order.
+inline constexpr unsigned kClipCategoryCount = 7;
+inline constexpr const char* kClipCategoryLabels[kClipCategoryCount] = {
+    "Idle", "Move", "Combat", "Ability", "Melee", "Hideout / UI", "Other"};
+
+// One clip of a character's catalog.
+struct ClipRow {
+    std::uint32_t id = 0;       // vnmclip::clip_id of `path` (the DLYRIG01 clip id)
+    std::uint8_t category = 6;  // kClipCategoryLabels index
+    bool additive = false;      // shown as ADD (plays its +non_additive variant)
+    bool looping = false;       // shown as LOOP
+    bool own = true;            // the character's own clip; else shared / another hero
+    std::uint32_t frames = 0;
+    float duration = 0.0f;
+    std::string name;      // "Ability Charge Start"
+    std::string owner;     // "" for own clips, else "Haze", "Shared", ...
+    std::string path;      // lowercase stock ".vnmclip_c" path
+    std::string haystack;  // lowercase "<name> <owner> <stem>" for the search
+};
+// A character's clips: its own (`own_count` rows first) and, when `shared`,
+// every shared and other hero's clip whose skeleton retargets by bone name.
+struct ClipCatalog {
+    std::string model;  // lowercase "models/.../x.vmdl"
+    bool shared = false;
+    bool ready = false;
+    bool failed = false;
+    std::string error;
+    std::uint32_t own_count = 0;
+    double build_ms = 0.0;
+    std::vector<ClipRow> rows;
+};
+// Overlay thread: the catalog of `model`. Never blocks: a new request starts on
+// the clip worker and this returns a not-ready catalog until the index lands.
+// `vpk_hint` is the stock pak01_dir.vpk the model catalog named (used only when
+// the running game's own path does not resolve).
+std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
+                                                const char* vpk_hint = nullptr) noexcept;
+
+// Overlay thread: live clip preview of one character, with no wire round trip
+// and no editor action. `uid` plays clip `id` on top of its published pose:
+// from its start and looping at the frame rate (`time` < 0, a hover), or held
+// at exactly `time` seconds (a scrub drag). Clearing returns to the published
+// pose (its committed clip, or the base). Thread-safe, guarded like the bone
+// drag override.
+void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time = -1.0f) noexcept;
+void clear_clip_preview() noexcept;
+
+// What one character's clip showed on the last game tick.
+struct ClipStatus {
+    std::uint32_t uid = 0;
+    std::uint32_t clip_id = 0;  // the clip shown (preview or committed), 0 none
+    bool preview = false;
+    bool loading = false;      // decoding on the clip worker
+    bool failed = false;       // unknown id or an undecodable clip
+    bool retargeted = false;   // another skeleton's clip, matched by bone name
+    float time = 0.0f;         // clip-local seconds of the shown frame
+    float duration = 0.0f;
+    std::uint32_t frames = 0;
+    std::uint32_t matched = 0;  // target bones the clip drives
+};
+// Overlay thread: false when `uid` showed no clip.
+bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept;
+
+// Freeze to pose. The overlay asks; the next game tick solves the frame it
+// shows (clip, quick controls and bone overrides) into at most 64 bone
+// overrides on the character's base preset (rig::freeze_overrides).
+void request_clip_freeze(std::uint32_t uid) noexcept;
+// Overlay thread: the solved overrides, once; false while pending.
+bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) noexcept;
+
+// View thread: the replay clock the clips follow while the replay plays, so a
+// recorded clip stays in step with the footage. When it is paused the stage
+// keeps time with the wall clock.
+void set_session_clock(double replay_time, bool moving) noexcept;
+
 // Bridge worker / session release: delete every owned object through the scene
 // system, release cached model references, join the loader and remove the hook.
 void shutdown() noexcept;

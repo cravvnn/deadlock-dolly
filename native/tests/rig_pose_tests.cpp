@@ -963,6 +963,126 @@ void preset_wire() {
     require(!pose.empty() && !pose.edited(), "preset-only pose classified wrongly");
 }
 
+// The clip row: NaN-proof packing of any 32-bit id (including the ids whose
+// raw bits would be a NaN or an infinity), the ranges, and one row per uid.
+void clip_wire() {
+    const std::uint32_t ids[]{1u, 0x7F800000u, 0x7FC00001u, 0xFFFFFFFFu, 0xFF800000u,
+                              0x8BADF00Du, 0x00010000u};
+    for (std::uint32_t id : ids) {
+        ClipRef clip;
+        clip.id = id;
+        clip.time = 1.375f;
+        clip.speed = 0.25f;
+        clip.loop = false;
+        clip.in_place = true;
+        clip.paused = true;
+        float v[3]{};
+        require(encode_clip_row(clip, v), "clip row did not encode");
+        for (float value : v)
+            require(std::isfinite(value) && value >= 0 && value < float(1u << 24),
+                    "clip row value is not a small finite number");
+        ClipRef back;
+        require(decode_clip_row(v, back) && back.same(clip), "clip row did not round-trip");
+    }
+    ClipRef clip;
+    require(!encode_clip_row(clip, nullptr), "no clip encoded");
+    clip.id = 77;
+    float v[3]{};
+    clip.speed = 2.5f;
+    require(!encode_clip_row(clip, v), "out-of-range speed encoded");
+    clip.speed = 1.0f;
+    clip.time = std::numeric_limits<float>::quiet_NaN();
+    require(!encode_clip_row(clip, v), "NaN time encoded");
+    clip.time = 2.0f;
+    require(encode_clip_row(clip, v), "valid clip refused");
+    const float bad[][3]{{v[0] + 0.5f, v[1], v[2]},
+                         {v[0], v[1], -1.0f},
+                         {float(8u << 16), v[1], v[2]},              // unknown flag
+                         {v[0], float((24u << 16) | 77u), v[2]},     // speed 0.24
+                         {v[0], float((201u << 16) | 77u), v[2]},    // speed 2.01
+                         {0.0f, float(100u << 16), v[2]},            // id 0
+                         {v[0], v[1], std::numeric_limits<float>::infinity()},
+                         {v[0], v[1], 3601.0f}};
+    for (const auto& row : bad) {
+        ClipRef out;
+        require(!decode_clip_row(row, out), "invalid clip row accepted");
+    }
+    RigWireBlock block = block_with(4);
+    block.rows[0] = {3, kPresetKey, {1, 0, 0}};
+    block.rows[1] = {3, kClipKey, {v[0], v[1], v[2]}};
+    block.rows[2] = {3, kClipKey, {v[0], v[1], v[2]}};  // a second clip row
+    block.rows[3] = {8, kClipKey, {v[0], v[1], v[2]}};
+    PoseConfig config;
+    require(decode(block, config) && config.rejected == 1 && config.entries.size() == 2,
+            "clip rows not decoded as expected");
+    const Pose* three = config.find(3);
+    require(three && three->clip.id == 77 && three->clip.time == 2.0f &&
+                three->preset == Preset::Idle && !three->edited() && !three->empty(),
+            "clip and preset did not share one entry");
+    const Pose* eight = config.find(8);
+    require(eight && eight->clip.active() && eight->preset == Preset::Bind && !eight->empty(),
+            "a clip-only character lost its entry");
+}
+
+// Freeze to pose: overrides solved back through pose_deltas reproduce a target
+// pose, ranked inside the cap, never on skipped bones.
+void freeze() {
+    for (float yaw : {-170.0f, -35.0f, 0.0f, 20.0f, 179.0f})
+        for (float pitch : {-80.0f, 0.0f, 45.0f})
+            for (float roll : {-120.0f, 10.0f}) {
+                const BoneAngles a{pitch, yaw, roll};
+                const Quat q = angles_quat(a);
+                const Quat back = angles_quat(quat_angles(q));
+                require(std::fabs(std::fabs(q.x * back.x + q.y * back.y + q.z * back.z +
+                                            q.w * back.w) -
+                                  1.0f) < 1e-5f,
+                        "quat_angles is not the inverse of angles_quat");
+            }
+    const Skeleton skeleton = humanoid();
+    const auto classes = classify(skeleton);
+    const RigMap map = build_rig_map(skeleton, classes);
+    Pose target_pose;
+    target_pose.set_control(Control::ArmRaiseL, 70.0f);
+    target_pose.set_control(Control::KneeR, 60.0f);
+    target_pose.set_bone(bone_key("spine_1"), {15.0f, -25.0f, 5.0f});
+    std::vector<BoneTransform> target_model;
+    require(solve_model(skeleton, pose_deltas(skeleton, map, target_pose), target_model),
+            "target pose did not solve");
+    std::vector<Quat> target_local;
+    local_rotations(skeleton.parents, target_model, target_local);
+    const auto bones = freeze_overrides(skeleton, classes, target_local, {});
+    require(!bones.empty() && bones.size() <= kFreezeCap, "freeze produced no bones");
+    for (std::size_t i = 1; i < bones.size(); ++i)
+        require(bones[i - 1].key < bones[i].key, "freeze rows are not sorted by key");
+    Pose frozen;
+    for (const auto& bone : bones)
+        require(frozen.set_bone(bone.key, bone.angles), "frozen bone refused");
+    std::vector<BoneTransform> again;
+    require(solve_model(skeleton, pose_deltas(skeleton, map, frozen), again),
+            "frozen pose did not solve");
+    for (std::size_t i = 0; i < skeleton.size(); ++i) {
+        float d = 0;
+        for (int axis = 0; axis < 3; ++axis)
+            d = std::max(d, std::fabs(again[i].position[axis] - target_model[i].position[axis]));
+        require(d < 0.05f, "the frozen pose does not reproduce the target");
+    }
+    // The cap keeps the role bones; a skipped bone never takes a row.
+    const auto capped = freeze_overrides(skeleton, classes, target_local, {}, 2);
+    require(capped.size() == 2, "freeze ignored its cap");
+    for (const auto& bone : capped) {
+        int index = -1;
+        for (std::size_t i = 0; i < skeleton.size(); ++i)
+            if (bone_key(skeleton.names[i]) == bone.key)
+                index = int(i);
+        require(index >= 0 && classes[std::size_t(index)].role != Role::None,
+                "the capped freeze dropped a role bone for a lesser one");
+    }
+    std::vector<char> skip(skeleton.size(), 1);
+    require(freeze_overrides(skeleton, classes, target_local, skip).empty(),
+            "a skipped bone took a freeze row");
+    require(freeze_overrides(skeleton, classes, {}, {}).empty(), "size mismatch accepted");
+}
+
 Bounds box_of(const std::vector<Matrix3x4>& world) {
     Bounds box{};
     for (int a = 0; a < 3; ++a) {
@@ -1334,6 +1454,8 @@ int main() {
         pose_model();
         wire();
         preset_wire();
+        clip_wire();
+        freeze();
         presets();
         attachments();
         bounds();

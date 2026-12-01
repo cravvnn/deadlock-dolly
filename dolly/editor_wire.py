@@ -137,7 +137,20 @@ SANDBOX_WORKFLOW_ACTIONS = ("scene_sandbox_duplicate", "scene_sandbox_clear_all"
 # Exact ids: 169 rig_control, 170 rig_bone, 171 rig_reset, 172 rig_preset.
 SANDBOX_RIG_ACTIONS = ("scene_sandbox_rig_control", "scene_sandbox_rig_bone",
                        "scene_sandbox_rig_reset", "scene_sandbox_rig_preset")
-EXTRA_ACTIONS += SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
+# Animation clips, appended strictly after 172:
+#   rig_clip: value = placed index, pose[0] = clip id (vnmclip FNV-1a of the
+#             lowercase path; 0 stops the clip), pose[1] = time (s),
+#             pose[2] = speed (0.25..2), pose[3] = flags (1 loop, 2 in place,
+#             4 paused), pose[4] = 1 merges a scrub / speed gesture into the
+#             previous step of the same character
+#   rig_freeze: value = placed index, pose[0] = token, pose[1] = slot,
+#               pose[2] = total bones (0..64), pose[3] = bone key,
+#               pose[4..6] = pitch, yaw, roll. One event per frozen bone; the
+#               last slot commits the whole freeze as one undo step.
+# Exact ids: 173 rig_clip, 174 rig_freeze.
+SANDBOX_CLIP_ACTIONS = ("scene_sandbox_rig_clip", "scene_sandbox_rig_freeze")
+EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
+                  + SANDBOX_CLIP_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

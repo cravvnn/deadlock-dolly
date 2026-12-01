@@ -201,12 +201,35 @@ struct BoneOverride {
 // Base layer under the quick controls and bone overrides.
 enum class Preset : std::uint8_t { Bind = 0, Idle = 1, Count };
 
+// The animation clip a character plays (dolly_vnmclip.hpp) under its quick
+// controls and bone overrides. `id` is vnmclip::clip_id of the lowercase clip
+// path (0: no clip). A playing clip advances from `time` with the session
+// clock at `speed`; a paused one holds exactly `time`.
+inline constexpr float kClipSpeedMin = 0.25f;
+inline constexpr float kClipSpeedMax = 2.0f;
+inline constexpr float kClipMaxTime = 3600.0f;
+struct ClipRef {
+    std::uint32_t id = 0;
+    float time = 0.0f;   // seconds, [0, kClipMaxTime]
+    float speed = 1.0f;  // [kClipSpeedMin, kClipSpeedMax], 0.01 steps on the wire
+    bool loop = true;
+    bool in_place = true;  // drop the root motion's horizontal travel
+    bool paused = false;   // hold `time` (scrubbing) instead of advancing
+
+    bool active() const noexcept { return id != 0; }
+    bool same(const ClipRef& other) const noexcept {
+        return id == other.id && time == other.time && speed == other.speed &&
+               loop == other.loop && in_place == other.in_place && paused == other.paused;
+    }
+};
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
     Preset preset = Preset::Bind;
+    ClipRef clip{};
 
-    // No controls, no overrides and the bind base.
+    // No controls, no overrides, no clip and the bind base.
     bool empty() const noexcept;
     // Any quick control or bone override (the base preset is not an edit).
     bool edited() const noexcept;
@@ -248,6 +271,29 @@ bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
 bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  const std::vector<Attachment>& attach, const BoneTransform& root,
                  Matrix3x4* out, std::size_t out_count);
+
+// ----- Freeze to pose -------------------------------------------------------------
+// The bone overrides that reproduce `target` (one bone-local rotation per bone,
+// e.g. a sampled clip frame with the pose layered on top) on `base` through
+// pose_deltas and the FK solve: delta = bindParent * target * inv(baseLocal) *
+// inv(bindParent), as pitch, yaw and roll. Rotations only (an override cannot
+// move a bone). At most `cap` bones whose delta exceeds `min_deg`, ranked by
+// tier (anatomical role bones, then other non-helpers, then helpers) and by
+// angle, so the silhouette survives the cap; bones flagged in `skip` (carried
+// accessories) never take a row. Sorted by key; empty for a size mismatch.
+inline constexpr std::size_t kFreezeCap = 64;
+inline constexpr float kFreezeMinDeg = 0.5f;
+std::vector<BoneOverride> freeze_overrides(const Skeleton& base,
+                                           const std::vector<BoneClass>& classes,
+                                           const std::vector<Quat>& target_local,
+                                           const std::vector<char>& skip,
+                                           std::size_t cap = kFreezeCap,
+                                           float min_deg = kFreezeMinDeg);
+// Pitch, yaw and roll (degrees) whose angles_quat is `q` (up to sign).
+BoneAngles quat_angles(const Quat& q) noexcept;
+// Bone-local rotations of model-space transforms under `parents`.
+void local_rotations(const std::vector<std::int16_t>& parents,
+                     const std::vector<BoneTransform>& model, std::vector<Quat>& out);
 
 // ----- Idle pose presets ---------------------------------------------------------
 // One bone of a bundled preset: its absolute bone-local transform (the first
@@ -452,10 +498,23 @@ Matrix3x4 to_matrix(const BoneTransform& transform) noexcept;
 // key with bit 31: bone override, value = pitch, yaw, roll degrees.
 // key == kPresetKey: base preset, value[0] = Preset id (value[1..2] = 0); one
 // row per character however many bones the preset moves.
+// key == kClipKey: the character's clip, one row. Every value is NaN-proof:
+//   value[0] = float(id >> 16 | flags << 16)       exact integer < 2^19
+//   value[1] = float(id & 0xFFFF | centi << 16)    exact integer < 2^24
+//   value[2] = time in seconds, finite, [0, kClipMaxTime]
+// flags: bit 0 loop, bit 1 in place, bit 2 paused; centi = speed * 100 in
+// [25, 200]. A raw 32-bit id is never bit-cast into a float, so no id can
+// land on a NaN or infinity pattern that a finite check would drop.
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'R', 'I', 'G', '0', '1'};
 inline constexpr std::uint32_t kWireAbi = 1;
 inline constexpr std::size_t kWireMaxRows = 152;
 inline constexpr std::uint32_t kPresetKey = 0x100;
+inline constexpr std::uint32_t kClipKey = 0x101;
+inline constexpr std::uint32_t kClipFlagLoop = 1, kClipFlagInPlace = 2, kClipFlagPaused = 4;
+// The three row values of an active clip; false (and `out` untouched) for no
+// clip or a value outside the ranges above.
+bool encode_clip_row(const ClipRef& clip, float out[3]) noexcept;
+bool decode_clip_row(const float value[3], ClipRef& out) noexcept;
 
 #pragma pack(push, 1)
 struct RigWireHeader {

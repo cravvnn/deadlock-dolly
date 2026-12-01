@@ -558,6 +558,114 @@ def _scene_rig_preset(app, event, publish):
                    f"{label} now stands in its {'idle' if preset == 'idle' else 'bind'} pose.")
 
 
+def _scene_clip_name(path):
+    if not path:
+        return "the clip"
+    stem = path.rsplit("/", 1)[-1].split(".", 1)[0]
+    return " ".join(word.capitalize() for word in stem.split("_") if word) or "the clip"
+
+
+def _scene_clip_path(app, identity):
+    """The stock path of clip ``identity`` (``None`` when the VPK cannot say)."""
+    from . import vpk_models
+    try:
+        catalog = _scene_catalog(app)
+        vpk = getattr(catalog, "vpk", None)
+        if not vpk:
+            return None
+        return vpk_models.clip_paths(vpk).get(identity)
+    except (OSError, ValueError):
+        return None
+
+
+def _scene_rig_clip(app, event, publish):
+    """Set, scrub or stop one character's animation clip.
+
+    A new clip (or Clear) is its own undo step; ``pose[4] == 1`` marks a scrub
+    or speed gesture that merges with the previous step of the same character.
+    """
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    identity, time_s, speed, flags, merge = _scene_pose_values(event, 5)
+    if identity != int(identity) or not 0 <= identity <= 0xFFFFFFFF:
+        raise ValueError("Choose a clip from the list")
+    if flags != int(flags) or not 0 <= flags <= 7 or merge not in (0, 1):
+        raise ValueError("The clip settings are invalid")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    label = current[index].name or "the character"
+    pose = current[index].rig_pose
+    identity, flags = int(identity), int(flags)
+    if not identity:
+        if not rig_pose.clip_of(pose):
+            return
+        app.project = picks.set_rig_pose(app.project, index, rig_pose.with_clip(pose, None))
+        _scene_changed(app, publish, f"{label} stopped its clip.")
+        return
+    previous = rig_pose.clip_of(pose)
+    clip = {"time": time_s, "speed": speed,
+            "loop": bool(flags & rig_pose.CLIP_FLAG_LOOP),
+            "in_place": bool(flags & rig_pose.CLIP_FLAG_IN_PLACE),
+            "paused": bool(flags & rig_pose.CLIP_FLAG_PAUSED)}
+    if previous.get("clip_id") == identity:
+        path = previous.get("path")
+    else:
+        path = _scene_clip_path(app, identity)
+    if path:
+        clip["path"] = path
+    else:
+        clip["clip_id"] = identity
+    app.project = picks.set_rig_pose(app.project, index, rig_pose.with_clip(pose, clip))
+    message = None
+    if previous.get("clip_id") != identity:
+        message = f"{label} plays {_scene_clip_name(path)}."
+    merge_key = _scene_merge_key(app, index, "rig:clip") if merge else None
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
+def _scene_rig_freeze(app, event, publish):
+    """Freeze to pose, streamed one bone per event (``editor_wire``). The last
+    slot bakes every received bone into the character's overrides, stops its
+    clip and clears its quick controls in one undo step."""
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    token, slot, total, key, pitch, yaw, roll = _scene_pose_values(event, 7)
+    if any(value != int(value) for value in (token, slot, total, key)) or token < 1 \
+            or not 0 <= total <= rig_pose.MAX_BONES_PER_OBJECT:
+        raise ValueError("The frozen pose is invalid")
+    token, slot, total, key = int(token), int(slot), int(total), int(key)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    uid = _scene_uid(app, index)
+    pending = getattr(app, "_scene_rig_freeze_pending", None)
+    if slot == 0:
+        pending = {"index": index, "uid": uid, "token": token, "total": total, "bones": {}}
+    elif not pending or (pending["index"], pending["uid"], pending["token"], pending["total"]) \
+            != (index, uid, token, total) or len(pending["bones"]) != slot:
+        app._scene_rig_freeze_pending = None
+        raise ValueError("The frozen pose arrived out of order; freeze again")
+    if total:
+        if slot >= total:
+            raise ValueError("The frozen pose is invalid")
+        pending["bones"][rig_pose.key_text(_scene_rig_key(key))] = [pitch, yaw, roll]
+    elif slot or key:
+        raise ValueError("The frozen pose is invalid")
+    if len(pending["bones"]) < total:
+        app._scene_rig_freeze_pending = pending
+        return
+    app._scene_rig_freeze_pending = None
+    pose = rig_pose.frozen(current[index].rig_pose, pending["bones"])
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    label = current[index].name or "the character"
+    count = len(pending["bones"])
+    _scene_changed(app, publish,
+                   f"Froze {label}'s clip frame into {count} bone{'s' if count != 1 else ''}.")
+
+
 def _native_operation(app, label, function, bridge, *, complete=None):
     def run():
         try:
@@ -980,6 +1088,10 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_reset(app, event, publish)
     elif action == "scene_sandbox_rig_preset":
         _scene_rig_preset(app, event, publish)
+    elif action == "scene_sandbox_rig_clip":
+        _scene_rig_clip(app, event, publish)
+    elif action == "scene_sandbox_rig_freeze":
+        _scene_rig_freeze(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

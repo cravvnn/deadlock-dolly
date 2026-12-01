@@ -24,6 +24,21 @@ Angles are rotations about the character's model axes (+X forward, +Y left,
 left. The native solver (``native/src/dolly_rig_pose.cpp``) owns the meaning;
 this module owns validation, clamping, editing and the DLYRIG01 rows.
 
+An optional ``clip`` plays one of Deadlock's AnimGraph2 animation clips under
+the controls and overrides::
+
+    "clip": {"path": "models/heroes_wip/abrams/clips/x.vnmclip_c",
+             "clip_id": 1234567890, "time": 0.0, "speed": 1.0,
+             "loop": true, "in_place": true, "paused": false}
+
+``path`` is the stock clip path (kept so saved shots stay readable);
+``clip_id`` is FNV-1a 32 of the lowercase path, the id the native clip index
+uses, and is re-derived from ``path`` whenever a path is stored. ``time`` is
+the start (playing) or held (paused) time in seconds, ``speed`` 0.25..2.0 in
+0.01 steps. The key is omitted when no clip plays, so older shots load
+unchanged. It costs one DLYRIG01 row (``CLIP_KEY``), packed NaN-proof: the
+32-bit id travels as two exact small integers, never bit-cast into a float.
+
 Pure: no I/O, no engine access.
 """
 from __future__ import annotations
@@ -58,6 +73,15 @@ BONE_KEY_BIT = 0x80000000
 # default and is never stored.
 PRESETS = ("bind", "idle")
 PRESET_KEY = 0x100
+# One row per character with a clip (native rig::kClipKey).
+CLIP_KEY = 0x101
+CLIP_FLAG_LOOP = 1
+CLIP_FLAG_IN_PLACE = 2
+CLIP_FLAG_PAUSED = 4
+CLIP_SPEED_RANGE = (0.25, 2.0)
+CLIP_MAX_TIME = 3600.0
+CLIP_FIELDS = ("path", "clip_id", "time", "speed", "loop", "in_place", "paused")
+_CLIP_PATH_RE = re.compile(r"^[a-z0-9_./+\-]+\.vnmclip_c$")
 MAX_BONES_PER_OBJECT = 64
 # DLYRIG01 capacity shared by every placed object.
 MAX_WIRE_ROWS = 152
@@ -146,6 +170,95 @@ def key_text(key: int) -> str:
     return f"{key:08x}"
 
 
+def clip_id(path: str) -> int:
+    """The native clip index id of a clip path: FNV-1a 32 of the lowercase path."""
+    if not isinstance(path, str) or not path:
+        raise ValueError("A clip path is required")
+    value = 2166136261
+    for char in path.encode("ascii", errors="strict").lower():
+        value ^= char
+        value = (value * 16777619) & 0xFFFFFFFF
+    return value
+
+
+def clip_path(path) -> str:
+    """A stock clip path normalized like the native index (lowercase, forward
+    slashes); raises for anything that is not a ``.vnmclip_c`` path."""
+    if not isinstance(path, str):
+        raise ValueError("A clip path must be text")
+    text = path.replace("\\", "/").strip().casefold()
+    if len(text) > 255 or not _CLIP_PATH_RE.match(text) or ".." in text \
+            or text.startswith("/"):
+        raise ValueError("A clip must be a stock .vnmclip_c path")
+    return text
+
+
+def _flag(value, default, label):
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{label} must be true or false")
+    return value
+
+
+def validate_clip(value, label: str = "Rig clip") -> dict:
+    """A normalized copy of one clip record (see the module docstring)."""
+    if not isinstance(value, dict) or set(value) - set(CLIP_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(CLIP_FIELDS)}")
+    result = {}
+    if value.get("path") is not None:
+        result["path"] = clip_path(value["path"])
+        identity = clip_id(result["path"])
+    else:
+        identity = value.get("clip_id")
+        if isinstance(identity, bool) or not isinstance(identity, int) \
+                or not 0 < identity <= 0xFFFFFFFF:
+            raise ValueError(f"{label} needs a clip path or a 32-bit clip id")
+    result["clip_id"] = identity
+    time = _finite(value.get("time", 0.0), f"{label} time")
+    result["time"] = min(CLIP_MAX_TIME, max(0.0, time))
+    speed = _finite(value.get("speed", 1.0), f"{label} speed")
+    low, high = CLIP_SPEED_RANGE
+    result["speed"] = round(min(high, max(low, speed)), 2)
+    result["loop"] = _flag(value.get("loop"), True, f"{label} loop")
+    result["in_place"] = _flag(value.get("in_place"), True, f"{label} in place")
+    result["paused"] = _flag(value.get("paused"), False, f"{label} paused")
+    return result
+
+
+def clip_flags(clip: dict) -> int:
+    return ((CLIP_FLAG_LOOP if clip.get("loop", True) else 0)
+            | (CLIP_FLAG_IN_PLACE if clip.get("in_place", True) else 0)
+            | (CLIP_FLAG_PAUSED if clip.get("paused", False) else 0))
+
+
+def encode_clip_row(clip: dict) -> tuple[float, float, float]:
+    """The NaN-proof DLYRIG01 values of one validated clip (rig::encode_clip_row)."""
+    clip = validate_clip(clip)
+    identity = clip["clip_id"]
+    centi = int(round(clip["speed"] * 100))
+    high = (identity >> 16) | (clip_flags(clip) << 16)
+    low = (identity & 0xFFFF) | (centi << 16)
+    return float(high), float(low), float(clip["time"])
+
+
+def decode_clip_row(v0, v1, v2) -> dict:
+    """Inverse of ``encode_clip_row``; raises for a row native would reject."""
+    for value in (v0, v1, v2):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Rig clip row is not finite")
+    if v0 != int(v0) or v1 != int(v1) or v0 >= 1 << 19 or v1 >= 1 << 24 or v2 > CLIP_MAX_TIME:
+        raise ValueError("Rig clip row is out of range")
+    high, low = int(v0), int(v1)
+    flags, centi = high >> 16, low >> 16
+    identity = ((high & 0xFFFF) << 16) | (low & 0xFFFF)
+    if not identity or not 25 <= centi <= 200 or flags > 7:
+        raise ValueError("Rig clip row is out of range")
+    return {"clip_id": identity, "time": float(v2), "speed": centi / 100.0,
+            "loop": bool(flags & CLIP_FLAG_LOOP), "in_place": bool(flags & CLIP_FLAG_IN_PLACE),
+            "paused": bool(flags & CLIP_FLAG_PAUSED)}
+
+
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number")
@@ -167,8 +280,8 @@ def validate(value, label: str = "Rig pose") -> dict:
     """
     if value is None or value == {}:
         return {}
-    if not isinstance(value, dict) or set(value) - {"controls", "bones", "preset"}:
-        raise ValueError(f"{label} must hold only a preset, controls and bones")
+    if not isinstance(value, dict) or set(value) - {"controls", "bones", "preset", "clip"}:
+        raise ValueError(f"{label} must hold only a preset, a clip, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -202,6 +315,8 @@ def validate(value, label: str = "Rig pose") -> dict:
     result = {}
     if preset != "bind":
         result["preset"] = preset
+    if value.get("clip") is not None:
+        result["clip"] = validate_clip(value["clip"], f"{label} clip")
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -212,12 +327,15 @@ def validate(value, label: str = "Rig pose") -> dict:
 def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
     """``(key, v0, v1, v2)`` DLYRIG01 rows for one validated pose.
 
-    A non-bind preset is a single leading row whatever it moves.
+    A non-bind preset is a single leading row whatever it moves; a clip is the
+    next single row.
     """
     rows = []
     preset = (pose or {}).get("preset", "bind")
     if preset != "bind":
         rows.append((PRESET_KEY, float(PRESETS.index(preset)), 0.0, 0.0))
+    if (pose or {}).get("clip"):
+        rows.append((CLIP_KEY, *encode_clip_row(pose["clip"])))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -228,7 +346,8 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
 def row_count(pose: dict) -> int:
     pose = pose or {}
     preset = 1 if pose.get("preset", "bind") != "bind" else 0
-    return preset + len(pose.get("controls", {})) + len(pose.get("bones", {}))
+    clip = 1 if pose.get("clip") else 0
+    return preset + clip + len(pose.get("controls", {})) + len(pose.get("bones", {}))
 
 
 def model_key(model) -> str:
@@ -312,10 +431,44 @@ def without_bone(pose: dict, key: int) -> dict:
     return with_bone(pose, key, (0.0, 0.0, 0.0))
 
 
+def clip_of(pose: dict) -> dict:
+    """The pose's validated clip record, or ``{}`` when no clip plays."""
+    return dict(validate(pose).get("clip", {}))
+
+
+def with_clip(pose: dict, clip) -> dict:
+    """A new pose playing ``clip`` (a clip record); ``None`` or ``{}`` stops it.
+    The base preset, controls and overrides are kept."""
+    result = validate(pose)
+    if clip:
+        result["clip"] = validate_clip(clip)
+    else:
+        result.pop("clip", None)
+    return validate(result)
+
+
+def frozen(pose: dict, bones) -> dict:
+    """Freeze to pose: a new pose on the same base preset whose only edits are
+    ``bones`` (``{"9a3c12ef": [pitch, yaw, roll]}`` or integer keys), the
+    evaluated clip frame baked into editable overrides. The clip and the quick
+    controls go; at most ``MAX_BONES_PER_OBJECT`` bones."""
+    if not isinstance(bones, dict):
+        raise ValueError("Frozen bones must be an object")
+    if len(bones) > MAX_BONES_PER_OBJECT:
+        raise ValueError(f"A character can override at most {MAX_BONES_PER_OBJECT} bones")
+    result = with_preset({}, preset_of(pose))
+    for key, angles in bones.items():
+        result = with_bone(result, int(key, 16) if isinstance(key, str) else key, angles)
+    return result
+
+
 __all__ = [
-    "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CONTROLS", "CONTROL_IDS", "CONTROL_INDEX",
-    "CONTROL_RANGES", "IDLE_PRESET_MODELS", "MAX_BONES_PER_OBJECT", "MAX_WIRE_ROWS", "PRESETS",
-    "PRESET_KEY", "bone_key", "clamp_control", "default_pose", "has_idle_preset", "key_text",
-    "model_key", "preset_of", "row_count", "validate",
-    "wire_rows", "with_bone", "with_control", "with_preset", "without_bone",
+    "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CLIP_FIELDS", "CLIP_FLAG_IN_PLACE", "CLIP_FLAG_LOOP",
+    "CLIP_FLAG_PAUSED", "CLIP_KEY", "CLIP_MAX_TIME", "CLIP_SPEED_RANGE", "CONTROLS",
+    "CONTROL_IDS", "CONTROL_INDEX", "CONTROL_RANGES", "IDLE_PRESET_MODELS",
+    "MAX_BONES_PER_OBJECT", "MAX_WIRE_ROWS", "PRESETS", "PRESET_KEY", "bone_key",
+    "clamp_control", "clip_flags", "clip_id", "clip_of", "clip_path", "decode_clip_row",
+    "default_pose", "encode_clip_row", "frozen", "has_idle_preset", "key_text", "model_key",
+    "preset_of", "row_count", "validate", "validate_clip", "wire_rows", "with_bone",
+    "with_clip", "with_control", "with_preset", "without_bone",
 ]

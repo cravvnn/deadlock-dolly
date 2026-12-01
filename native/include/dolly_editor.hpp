@@ -226,7 +226,12 @@ enum class EditorAction : std::uint32_t {
     SceneSandboxRigBone,
     SceneSandboxRigReset,
     // Base pose preset (0 bind, 1 idle), appended strictly after 171.
-    SceneSandboxRigPreset
+    SceneSandboxRigPreset,
+    // Animation clips (Rig drawer Clips page), appended strictly after 172:
+    // set / scrub / clear a character's clip, and Freeze to pose streamed one
+    // bone per event and committed by Python as one undo step.
+    SceneSandboxRigClip,
+    SceneSandboxRigFreeze
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -290,8 +295,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigControl) =
               "Stable Scene sandbox rig action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigPreset) == 172,
               "Stable Scene sandbox rig preset action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigPreset;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 172, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigClip) == 173 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigFreeze) == 174,
+              "Stable Scene sandbox clip action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigFreeze;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 174, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&

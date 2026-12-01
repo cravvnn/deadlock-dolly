@@ -100,6 +100,38 @@ generated from `assets/rig_presets/idle_poses.json`) and matched by model path
 once at spawn; a model with no preset stays on bind. A row whose uid has no
 rig-flagged object is ignored; a bad row is skipped and counted, never fatal.
 
+Key `0x101` is the character's animation clip, at most one row per uid and
+only while a clip is set (`rig_pose.CLIP_KEY`, `rig::kClipKey`). Every value
+is an exact small integer or a bounded time, so no bit pattern of the 32-bit
+clip id can become a NaN on the wire:
+
+| value | contents |
+| --- | --- |
+| `value[0]` | `(id >> 16) \| flags << 16` (below 2^19) |
+| `value[1]` | `(id & 0xFFFF) \| centi << 16`, `centi` = speed x 100 in 25..200 |
+| `value[2]` | clip time in seconds, 0..3600 |
+
+`id` is FNV-1a 32 of the lowercased stock `.vnmclip_c` path
+(`vnmclip::clip_id`, `rig_pose.clip_id`); flags are `1` loop, `2` in place,
+`4` paused. A duplicate clip row, an out-of-range field or a non-integer
+rejects the row. The JSON `rig_pose["clip"]` record (`path` or `clip_id`,
+`time`, `speed`, `loop`, `in_place`, `paused`) is omitted when no clip is set,
+so older projects load unchanged. The mapping size does not change: the clip
+row shares the 152-row budget.
+
+The runtime samples the clip at `time + (stage - anchor) x speed`
+(just `time` when paused). Its stage clock follows the replay clock while the
+replay plays (`set_session_clock`, published from `publish_weather_clock`)
+and wall time otherwise. One clip worker thread (`dolly_clip_service.cpp`)
+owns the VPK clip directory, a 32-clip decode LRU and the per-character
+catalogs; the game thread only samples a ready bound clip into a preallocated
+pose, so no decode or disk read ever runs in a frame. The evaluation order per
+character is: hover / scrub preview, else the committed clip, else the Idle /
+Bind base; quick controls, bone overrides and a live ring drag apply on top.
+A character's own clip drives its weapon bones (the idle attachment of a bone
+it animates is dropped); another skeleton's clip keeps every attachment in the
+hand. Posed bounds and the drop shadow refresh on every new frame.
+
 After each pose solve the runtime unions the posed bone box (padded 16 units,
 scaled, finite-checked, capped at 8,192) with the mesh bounds and pushes it
 through scene vtable slot 28 (`SetSceneObjectBounds`) only when the mesh box
@@ -132,6 +164,24 @@ clears it with no action. Ring geometry and drag math (`build_rings`,
 `pick_ring`, `ring_drag_begin` / `update`, `ring_value`) are pure functions in
 `dolly_rig_pose.cpp`.
 
+#### Clip preview and freeze (native only, no wire)
+
+Hovering a row of the Clips page for 80 ms, or walking it with Up / Down,
+calls `scene_sandbox_runtime::set_clip_preview(uid, id)` under the same drag
+mutex; a scrub drag passes the held time. The game tick plays it in place of
+the committed clip and `clear_clip_preview()` (pointer leaves the list, page or
+drawer closed, Esc) returns to the published pose. No editor action and no
+DLYRIG01 write happens until a click (action 173). `clip_status(uid)` reports
+what each character showed on the last tick (clip, preview, loading, failed,
+retargeted, time, duration).
+
+Freeze to pose asks the runtime with `request_clip_freeze(uid)`. On the next
+tick it solves the frame on screen (clip plus controls and overrides) against
+the base preset into at most 64 bone overrides (`rig::freeze_overrides`:
+role bones first, then other non-helper bones, then helpers, each by angular
+delta above 0.5 degrees; attached accessories skipped). The overlay takes the
+result with `take_clip_freeze` and streams it as action 174 events.
+
 #### F8 orbit (native only, no wire)
 
 Middle-mouse orbit, Shift pan and the wheel dolly in the paused F8 panel camera
@@ -157,7 +207,7 @@ editor's fallback proxy shape. Legacy ids never move.
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 172` (171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 174` (172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -186,6 +236,8 @@ preset action, 168 before the stage 3 rig actions).
 | 170 | `scene_sandbox_rig_bone` | placed index | bone key in `pose[0]`, pitch, yaw, roll in `pose[1..3]` |
 | 171 | `scene_sandbox_rig_reset` | placed index | `0` (whole pose) or a bone key in `pose[0]` |
 | 172 | `scene_sandbox_rig_preset` | placed index | preset id in `pose[0]` (`0` bind, `1` idle) |
+| 173 | `scene_sandbox_rig_clip` | placed index | clip id (`0` clears), time, speed, flags, merge in `pose[0..4]` |
+| 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -224,6 +276,19 @@ only owner of the pose. A control or bone edit merges per object and control
 reset keeps the base preset. Action 172 switches the base preset as its own
 Undo step. Changing a character's model clears its pose. A viewport ring drag
 commits through action 170 once, on release, so it is one Undo step as well.
+
+Action 173 sets, scrubs or stops a character's clip. A new clip, Clear, Play /
+Pause, Loop and In place are each one Undo step; `merge` = 1 (scrub release,
+speed drag) merges into the previous step of the same character under
+`sandbox:rig:clip:<uid>`. Python stores the stock path it resolves from the VPK
+(`vpk_models.clip_paths`), or only the id when the path cannot be resolved.
+Action 174 carries Freeze to pose one bone per event because the editor queue
+holds 16 events of 7 values each: slot 0 starts a stream under a token, slots
+must arrive in order, and the last slot replaces the character's controls,
+bone overrides and clip with the frozen bones (`rig_pose.frozen`) as one Undo
+step. `total` 0 (slot 0, key 0) freezes an unposed frame. Any gap or a
+different token drops the stream with an error. Both actions republish
+DLYRIG01.
 
 ## Cache files
 

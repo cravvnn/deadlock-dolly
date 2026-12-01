@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -16,6 +17,7 @@
 #include <thread>
 #include <vector>
 #include "MinHook.h"
+#include "dolly_clip_service.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 
@@ -248,6 +250,22 @@ struct RigState {
     std::vector<rig::BoneClass> classes;
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
+    // Animation clips. `shape` is what the clip worker binds clips to (built
+    // once at spawn); `clip_pose` carries the skeleton's names and parents and
+    // receives each sampled frame in its bind_local, so a frame allocates
+    // nothing. `applied` / `anchor` time the committed clip on the stage clock.
+    std::shared_ptr<const clip_service::Shape> shape;
+    rig::Skeleton clip_pose;
+    std::shared_ptr<const clip_service::Prepared> prepared;
+    rig::ClipRef applied{};
+    double anchor = 0.0;
+    // The frame on the palette, so a held (paused) frame is not re-solved.
+    std::uint32_t shown_id = 0;
+    double shown_time = -1.0;
+    bool shown_in_place = false, shown_loop = false, shown_idle = false;
+    bool animating = false;
+    std::uint32_t solved_tick = ~0u;
+    double info_at = -1.0;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
@@ -362,6 +380,33 @@ std::uint64_t gAppliedBoneDragRevision = 0;
 BoneDragOverride gBoneDragLive;
 // The character last solved with a ring override, so a release re-solves it.
 std::uint32_t gBoneDragSolvedUid = 0;
+// Live clip preview (hover or scrub) of one character, guarded by gDragMutex
+// like the drag overrides. The game thread copies it once per tick into
+// gClipPreviewLive; a hover preview starts its own clock when it begins.
+struct ClipPreview {
+    bool active = false;
+    std::uint32_t uid = 0;
+    std::uint32_t id = 0;
+    float time = -1.0f;  // < 0: play from the start, looping
+};
+ClipPreview gClipPreview;
+std::uint64_t gClipPreviewRevision = 0;
+ClipPreview gClipPreviewLive;
+double gClipPreviewStart = 0.0;
+// The stage clock clips play on: replay time while the replay moves (so a
+// recording keeps clips in step with the footage), else the wall clock.
+std::atomic<double> gReplayTime{0.0};
+std::atomic<bool> gReplayMoving{false};
+std::atomic<std::uint32_t> gReplayStamp{0};
+double gStageTime = 0.0;
+double gLastWall = -1.0;
+double gLastReplay = -1.0;
+// What each character's clip showed on the last tick, and Freeze to pose.
+std::mutex gClipMutex;
+std::array<ClipStatus, scene_sandbox::kMaxItems> gClipStatus{};
+std::atomic<std::uint32_t> gFreezeUid{0};
+std::uint32_t gFreezeReadyUid = 0;
+std::vector<rig::BoneOverride> gFreezeBones;
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
@@ -810,6 +855,10 @@ void drop_all(bool objects_invalid) noexcept {
     }
     gLiveCount = 0;
     clear_rig_infos();
+    {
+        std::lock_guard<std::mutex> lock(gClipMutex);
+        gClipStatus.fill(ClipStatus{});
+    }
     gRiggedCount.store(0, std::memory_order_relaxed);
     gDropShadows.store(0, std::memory_order_relaxed);
     gSpawnedProps.store(0, std::memory_order_relaxed);
@@ -1416,7 +1465,166 @@ void refresh_posed_bounds(void* object, const RigState& state, const Item& item)
     push_bounds(object, posed);
 }
 
-std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
+double wall_seconds() noexcept {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+}
+
+// The clip frame a character shows this tick: the base skeleton with the
+// sampled locals and the carried accessories the clip keeps on their hands.
+struct ClipFrame {
+    bool active = false;
+    bool changed = true;
+    const rig::Skeleton* base = nullptr;
+    const std::vector<rig::Attachment>* attach = nullptr;
+    ClipStatus status{};
+};
+
+void publish_clip_status(const ClipStatus& status) noexcept {
+    if (!status.uid)
+        return;
+    std::lock_guard<std::mutex> lock(gClipMutex);
+    ClipStatus* empty = nullptr;
+    for (auto& slot : gClipStatus) {
+        if (slot.uid == status.uid) {
+            slot = status;
+            return;
+        }
+        if (!slot.uid && !empty)
+            empty = &slot;
+    }
+    if (empty)
+        *empty = status;
+}
+
+void erase_clip_status(std::uint32_t uid) noexcept {
+    std::lock_guard<std::mutex> lock(gClipMutex);
+    for (auto& slot : gClipStatus)
+        if (slot.uid == uid)
+            slot = ClipStatus{};
+}
+
+// Game thread. The evaluation stack: a live preview of this character wins,
+// then its committed clip on the stage clock, else no clip (the Idle / Bind
+// base). Quick controls, overrides and a ring drag layer on top in solve_rig.
+// A clip still decoding on the worker leaves the base in place for a frame or
+// two; nothing here reads the disk or decodes.
+void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
+                   ClipFrame& frame) noexcept {
+    frame = ClipFrame{};
+    frame.status.uid = item.uid;
+    const rig::ClipRef* committed = pose && pose->clip.active() ? &pose->clip : nullptr;
+    if (committed) {
+        if (!committed->same(state.applied)) {
+            state.applied = *committed;
+            state.anchor = gStageTime;
+        }
+    } else {
+        state.applied = rig::ClipRef{};
+    }
+    if (!state.shape || state.clip_pose.size() != state.skeleton.size())
+        return;
+    std::uint32_t id = 0;
+    bool preview = false, loop = true, in_place = true;
+    double time = 0.0;
+    if (gClipPreviewLive.active && gClipPreviewLive.uid == item.uid && gClipPreviewLive.id) {
+        id = gClipPreviewLive.id;
+        preview = true;
+        in_place = committed ? committed->in_place : true;
+        if (gClipPreviewLive.time >= 0.0f) {
+            time = gClipPreviewLive.time;
+            loop = committed ? committed->loop : true;
+        } else {
+            time = std::max(0.0, wall_seconds() - gClipPreviewStart);
+        }
+    } else if (committed) {
+        id = committed->id;
+        loop = committed->loop;
+        in_place = committed->in_place;
+        time = committed->paused
+                   ? double(committed->time)
+                   : double(committed->time) + (gStageTime - state.anchor) * committed->speed;
+    }
+    if (!id)
+        return;
+    frame.status.clip_id = id;
+    frame.status.preview = preview;
+    std::shared_ptr<const clip_service::Prepared> prepared;
+    switch (clip_service::prepared(state.shape, id, prepared)) {
+    case clip_service::State::Loading:
+        frame.status.loading = true;
+        return;
+    case clip_service::State::Failed:
+        frame.status.failed = true;
+        return;
+    case clip_service::State::Ready:
+        break;
+    }
+    if (!prepared || !prepared->clip) {
+        frame.status.failed = true;
+        return;
+    }
+    if (state.prepared != prepared)
+        state.prepared = prepared;
+    const auto& clip = *prepared->clip;
+    const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+    frame.status.time = float(vnmclip::clip_time(clip, time, loop));
+    frame.status.duration = clip.duration;
+    frame.status.frames = clip.frame_count;
+    frame.status.matched = std::uint32_t(prepared->binding.matched);
+    frame.status.retargeted = prepared->retargeted;
+    frame.changed = !(state.animating && state.shown_id == id && state.shown_time == time &&
+                      state.shown_in_place == in_place && state.shown_loop == loop &&
+                      state.shown_idle == idle);
+    if (frame.changed) {
+        if (!vnmclip::sample_clip(clip, prepared->binding, base, time, loop, in_place,
+                                  state.clip_pose.bind_local.data(),
+                                  state.clip_pose.bind_local.size())) {
+            frame.status.failed = true;
+            return;
+        }
+        state.shown_id = id;
+        state.shown_time = time;
+        state.shown_in_place = in_place;
+        state.shown_loop = loop;
+        state.shown_idle = idle;
+    }
+    frame.active = true;
+    frame.base = &state.clip_pose;
+    frame.attach = &prepared->attach;
+}
+
+// Freeze to pose for the character the overlay asked about: the frame it
+// shows, solved without carriers so every bone keeps its own parent, as at
+// most 64 overrides on its base preset. Carried accessories and their
+// children never take a row (the base re-carries them).
+void solve_freeze(const RigState& state, const rig::Skeleton& shown,
+                  const std::vector<rig::Quat>& deltas, bool idle, std::uint32_t uid) {
+    std::vector<rig::BoneTransform> model;
+    if (!rig::solve_model(shown, deltas, model))
+        return;
+    std::vector<rig::Quat> local;
+    rig::local_rotations(shown.parents, model, local);
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+    std::vector<char> skip(base.size(), 0);
+    for (const auto& a : state.attach)
+        if (a.bone >= 0 && std::size_t(a.bone) < skip.size())
+            skip[std::size_t(a.bone)] = 1;
+    for (std::size_t i = 0; i < skip.size(); ++i) {
+        const int parent = base.parents[i];
+        if (parent >= 0 && skip[std::size_t(parent)])
+            skip[i] = 1;
+    }
+    auto bones = rig::freeze_overrides(base, state.classes, local, skip);
+    std::lock_guard<std::mutex> lock(gClipMutex);
+    gFreezeBones = std::move(bones);
+    gFreezeReadyUid = uid;
+}
+
+std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const ClipFrame* clip,
+                                   bool want_info, bool& solved) noexcept {
+    solved = false;
     scene_sandbox::Transform transform{};
     if (!scene_sandbox::build_transform(item, transform))
         return {};
@@ -1437,15 +1645,27 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
                                                  gBoneDragLive.angles[2]});
             pose = &dragged;
         }
-        // The idle preset is the base layer; the quick controls and bone
-        // overrides compose on top of it exactly as they do on the bind pose.
+        // The idle preset is the base layer; a clip frame replaces it, and
+        // the quick controls and bone overrides compose on top of either
+        // exactly as they do on the bind pose. Held weapons stay on their
+        // hands in Idle, and under a clip whenever it does not move them.
         const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
-        const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+        const bool clipped = clip && clip->active && clip->base && clip->attach;
+        const rig::Skeleton& base = clipped ? *clip->base : idle ? state.idle : state.skeleton;
         const auto deltas = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
                                                    : std::vector<rig::Quat>{};
         static const std::vector<rig::Attachment> kNone;
-        if (!rig::solve_world(base, deltas, idle ? state.attach : kNone, root,
-                              state.matrices.data(), state.matrices.size()))
+        const std::vector<rig::Attachment>& attach =
+            clipped ? *clip->attach : idle ? state.attach : kNone;
+        if (!rig::solve_world(base, deltas, attach, root, state.matrices.data(),
+                              state.matrices.size()))
+            return {};
+        solved = true;
+        if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
+            solve_freeze(state, base, deltas, idle, item.uid);
+            gFreezeUid.store(0, std::memory_order_release);
+        }
+        if (!want_info)
             return {};
         auto info = std::make_shared<RigInfo>();
         info->idle_available = state.has_idle();
@@ -1462,7 +1682,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
         // The frames the viewport rotate rings turn about (pure math, bounded
         // by the skeleton; an unsolvable set just leaves the rings on the root).
         std::vector<rig::Quat> frames;
-        if (rig::bone_frames(base, deltas, idle ? state.attach : kNone, root.rotation, frames) &&
+        if (rig::bone_frames(base, deltas, attach, root.rotation, frames) &&
             frames.size() == state.matrices.size()) {
             info->frames.resize(frames.size() * 4);
             for (std::size_t bone = 0; bone < frames.size(); ++bone) {
@@ -1478,23 +1698,91 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
     }
 }
 
-// Solve the row's pose (bind pose when it has no DLYRIG01 entry) into
-// world-space bone matrices and write the animatable object's palette.
-void apply_rig_pose(Owned& owned, const Item& item) noexcept {
+// Solve the row's pose (bind pose when it has no DLYRIG01 entry), on its clip
+// frame when one plays, into world-space bone matrices and write the
+// animatable object's palette. With `force` false a held clip frame that has
+// not changed is left alone. Returns whether the palette was written.
+bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept {
     if (!owned.object || !owned.rig)
-        return;
+        return false;
     RigState& state = *owned.rig;
-    auto info = solve_rig(state, item);
-    if (!info)
-        return;
+    const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
+    ClipFrame clip;
+    evaluate_clip(state, item, pose, clip);
+    const bool restore = !clip.active && state.animating;
+    if (!force && clip.active && !clip.changed && !restore &&
+        gFreezeUid.load(std::memory_order_acquire) != item.uid) {
+        publish_clip_status(clip.status);
+        return false;
+    }
+    // A playing clip republishes the drawer's bone view at ~15 Hz; a still
+    // pose publishes on every solve.
+    const double now = wall_seconds();
+    const bool want_info = !clip.active || force || now - state.info_at >= 0.066;
+    bool solved = false;
+    auto info = solve_rig(state, item, &clip, want_info, solved);
+    if (!solved)
+        return false;
     unsigned char* data = nullptr;
     if (!palette(owned.object, state.matrices.size(), data) ||
         !write_palette(data, state.matrices.data(), state.matrices.size())) {
         set_error(Error::CreateFailed, "A character's bone palette no longer matches its skeleton.");
-        return;
+        return false;
     }
+    state.animating = clip.active;
+    state.solved_tick = gTicks.load(std::memory_order_relaxed);
     refresh_posed_bounds(owned.object, state, item);
-    publish_rig_info(std::move(info));
+    if (info) {
+        state.info_at = now;
+        publish_rig_info(std::move(info));
+    }
+    if (clip.status.clip_id)
+        publish_clip_status(clip.status);
+    else
+        erase_clip_status(item.uid);
+    return true;
+}
+
+// Game thread, every tick: advance the stage clock, then re-solve each
+// character whose clip moves (a playing clip, a hover or scrub preview, a
+// clip that just stopped, or a pending freeze). The palette, the posed-limb
+// bounds and the grounded drop shadow follow every new frame.
+void advance_stage_clock() noexcept {
+    const double wall = wall_seconds();
+    const double wall_step = gLastWall < 0.0 ? 0.0 : std::clamp(wall - gLastWall, 0.0, 0.1);
+    gLastWall = wall;
+    const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+    const bool fresh = tick - gReplayStamp.load(std::memory_order_acquire) <= 3u;
+    const bool moving = fresh && gReplayMoving.load(std::memory_order_acquire);
+    const double replay = gReplayTime.load(std::memory_order_acquire);
+    double step = wall_step;
+    if (moving && std::isfinite(replay) && gLastReplay >= 0.0)
+        step = std::clamp(replay - gLastReplay, 0.0, 0.25);
+    gLastReplay = moving && std::isfinite(replay) ? replay : -1.0;
+    gStageTime += step;
+}
+
+void animate_clips(const Config& config) noexcept {
+    const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+    const std::uint32_t freeze = gFreezeUid.load(std::memory_order_acquire);
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        Owned& owned = gLive[index];
+        if (!owned.rig || !owned.object)
+            continue;
+        RigState& state = *owned.rig;
+        const std::uint32_t uid = owned.state.uid;
+        const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
+        const bool wants = (pose && pose->clip.active()) ||
+                           (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
+                           state.animating || freeze == uid;
+        if (!wants || state.solved_tick == tick)
+            continue;
+        const Item* item = config.find(uid);
+        if (!item)
+            continue;
+        if (apply_rig_pose(owned, *item, freeze == uid))
+            sync_drop_shadow(owned, *item, true);
+    }
 }
 
 void count_rigs() noexcept {
@@ -1546,6 +1834,23 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
                 rig_state->idle = {};
                 rig_state->attach.clear();
             }
+        }
+        // What the clip worker binds clips to, built once here.
+        try {
+            auto shape = std::make_shared<clip_service::Shape>();
+            shape->model = item.wire_model;
+            for (char& c : shape->model)
+                c = c == '\\' ? '/' : char(std::tolower(static_cast<unsigned char>(c)));
+            if (shape->model.size() > 2 &&
+                shape->model.compare(shape->model.size() - 2, 2, "_c") == 0)
+                shape->model.resize(shape->model.size() - 2);
+            shape->bind = std::make_shared<const rig::Skeleton>(rig_state->skeleton);
+            shape->attach = rig_state->attach;
+            rig_state->clip_pose = rig_state->skeleton;
+            rig_state->shape = std::move(shape);
+        } catch (...) {
+            rig_state->shape.reset();
+            rig_state->clip_pose = rig::Skeleton{};
         }
     }
     void* object = nullptr;
@@ -2022,6 +2327,79 @@ void clear_drag_override() noexcept {
     ++gDragRevision;
 }
 
+std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
+                                                const char* vpk_hint) noexcept {
+    if (!model || !*model)
+        return {};
+    try {
+        return clip_service::catalog(model, shared, vpk_hint ? vpk_hint : "");
+    } catch (...) {
+        return {};
+    }
+}
+
+void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time) noexcept {
+    if (!uid || !id || !std::isfinite(time) || time > rig::kClipMaxTime)
+        return;
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    gClipPreview.active = true;
+    gClipPreview.uid = uid;
+    gClipPreview.id = id;
+    gClipPreview.time = time < 0.0f ? -1.0f : time;
+    ++gClipPreviewRevision;
+}
+
+void clear_clip_preview() noexcept {
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    if (!gClipPreview.active)
+        return;
+    gClipPreview = ClipPreview{};
+    ++gClipPreviewRevision;
+}
+
+bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
+    if (!uid)
+        return false;
+    std::lock_guard<std::mutex> lock(gClipMutex);
+    for (const auto& slot : gClipStatus)
+        if (slot.uid == uid) {
+            out = slot;
+            return true;
+        }
+    return false;
+}
+
+void request_clip_freeze(std::uint32_t uid) noexcept {
+    if (!uid)
+        return;
+    {
+        std::lock_guard<std::mutex> lock(gClipMutex);
+        gFreezeReadyUid = 0;
+        gFreezeBones.clear();
+    }
+    gFreezeUid.store(uid, std::memory_order_release);
+}
+
+bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) noexcept {
+    std::lock_guard<std::mutex> lock(gClipMutex);
+    if (!uid || gFreezeReadyUid != uid)
+        return false;
+    try {
+        out = gFreezeBones;
+    } catch (...) {
+        return false;
+    }
+    gFreezeReadyUid = 0;
+    gFreezeBones.clear();
+    return true;
+}
+
+void set_session_clock(double replay_time, bool moving) noexcept {
+    gReplayTime.store(std::isfinite(replay_time) ? replay_time : 0.0, std::memory_order_release);
+    gReplayMoving.store(moving && std::isfinite(replay_time), std::memory_order_release);
+    gReplayStamp.store(gTicks.load(std::memory_order_relaxed), std::memory_order_release);
+}
+
 void tick_on_game_thread() noexcept {
     gTicks.fetch_add(1, std::memory_order_relaxed);
     const bool stopping = gShutdownRequested.load(std::memory_order_acquire) != 0;
@@ -2110,33 +2488,49 @@ void tick_on_game_thread() noexcept {
     std::uint64_t drag_revision = 0;
     BoneDragOverride bone_drag{};
     std::uint64_t bone_revision = 0;
+    ClipPreview preview{};
     {
         std::lock_guard<std::mutex> lock(gDragMutex);
         drag = gDrag;
         drag_revision = gDragRevision;
         bone_drag = gBoneDrag;
         bone_revision = gBoneDragRevision;
+        preview = gClipPreview;
     }
     gBoneDragLive = bone_drag;
+    // A hover preview of a new character or clip starts its own clock.
+    if (preview.active && (!gClipPreviewLive.active || gClipPreviewLive.uid != preview.uid ||
+                           gClipPreviewLive.id != preview.id))
+        gClipPreviewStart = wall_seconds();
+    gClipPreviewLive = preview;
+    advance_stage_clock();
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
     // Nothing changed: leave before the 42 KiB private copy. A stationary frame
     // of a 120 fps drag must stay cheap.
+    static Config override_config;
+    static bool override_used = false;
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
-        pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision)
+        pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision) {
+        // Playing clips still move every frame (the held gizmo pose stays on
+        // the private copy while a drag rests).
+        animate_clips(drag.active && override_used ? override_config : *desired);
         return;
+    }
     const bool pose_changed = pose_revision != gAppliedPoseRevision;
     if (pose_changed)
         gAppliedPose = std::atomic_load(&gDesiredPose);
-    static Config override_config;
     const Config* effective = desired.get();
+    override_used = false;
     if (drag.active) {
         override_config = *desired;
         if (scene_sandbox::apply_drag_override(override_config, drag.uid, drag.position,
-                                               drag.angles, drag.scale))
+                                               drag.angles, drag.scale)) {
             effective = &override_config;
+            override_used = true;
+        }
     }
     for (std::size_t index = 0; index < gLiveCount; ++index)
         gReconcileInput[index] = gLive[index].state;
@@ -2173,6 +2567,7 @@ void tick_on_game_thread() noexcept {
     }
     gBoneDragSolvedUid = bone_drag.active ? bone_drag.uid : 0;
     gAppliedBoneDragRevision = bone_revision;
+    animate_clips(*effective);
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;
@@ -2223,6 +2618,15 @@ void shutdown() noexcept {
     uninstall_destroy_hook();
     clear_drag_override();
     clear_bone_drag_override();
+    clear_clip_preview();
+    gFreezeUid.store(0, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(gClipMutex);
+        gClipStatus.fill(ClipStatus{});
+        gFreezeReadyUid = 0;
+        gFreezeBones.clear();
+    }
+    clip_service::stop();
     std::atomic_store(&gDesired, std::shared_ptr<const Config>{});
     std::atomic_store(&gDesiredPose, std::shared_ptr<const rig::PoseConfig>{});
     gPoseRevision.fetch_add(1, std::memory_order_acq_rel);

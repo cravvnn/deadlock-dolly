@@ -485,6 +485,7 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.ring.override_seq = 0;
     sandbox.ring_hover = -1;
     sandbox.orbit.active = false;
+    clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
 }
 unsigned OverlayPanel::sandbox_page() const noexcept {
@@ -536,6 +537,31 @@ ImVec4 OverlayPanel::sandbox_ring_angles() const noexcept {
 }
 bool OverlayPanel::sandbox_quick_group(unsigned group) const noexcept {
     return rail_design_ && group < 3 && rail_design_->sandbox.quick_open[group];
+}
+ImVec4 OverlayPanel::sandbox_clip_rect(unsigned which) const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& clips = rail_design_->sandbox.clips;
+    return which == 0 ? clips.first_row_rect : which == 1 ? clips.first_star_rect : clips.list_rect;
+}
+unsigned OverlayPanel::sandbox_clip_visible() const noexcept {
+    return rail_design_ ? unsigned(rail_design_->sandbox.clips.visible.size()) : 0u;
+}
+bool OverlayPanel::sandbox_clip_favorite(std::uint32_t id) const noexcept {
+    return rail_design_ && rail_design_->sandbox.clips.favorites.count(id) != 0;
+}
+int OverlayPanel::sandbox_clip_cursor() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.clips.cursor : -1;
+}
+bool OverlayPanel::sandbox_clip_freezing() const noexcept {
+    if (!rail_design_)
+        return false;
+    const auto& freeze = rail_design_->sandbox.clips.freeze;
+    return freeze.waiting || freeze.streaming;
+}
+void OverlayPanel::set_sandbox_clip_category(int category) noexcept {
+    if (rail_design_)
+        rail_design_->sandbox.clips.category = category;
 }
 bool OverlayPanel::sandbox_orbit_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.orbit.active;
@@ -669,6 +695,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     if (rig_mode && !sandbox.rig_drawer_seen)
         sandbox.rig_show_bone = true;
     sandbox.rig_drawer_seen = rig_mode;
+    clip_browser_frame(d);
     const bool scene_page = sandbox.page == 1 || sandbox.page == 2;
     auto& io = ImGui::GetIO();
     // The scene window covers the stage and is created before the rail, so the

@@ -806,6 +806,9 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     weather_runtime::publish_clock(demo.time, demo.interval, demo.playing, demo.paused,
                                    demo.seeking, origins,
                                    count, slots, demo.name);
+    // Sandbox clips follow the replay while it plays (wall clock otherwise).
+    scene_sandbox_runtime::set_session_clock(demo.time,
+                                             demo.playing && !demo.paused && !demo.seeking);
 }
 
 static bool read_demo(DemoState& result) noexcept {

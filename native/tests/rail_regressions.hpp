@@ -2510,6 +2510,344 @@ static void rig_tab_regressions(const char* output) {
     io.AddMousePosEvent(-100, -100);
     settle(4);
 
+    // 9b. The Clips page: search, category counts, favorites, the live hover
+    //     and keyboard preview, click to apply, the mini controls, Freeze to
+    //     pose streaming and the All heroes & shared scope.
+    {
+        namespace sr = dolly::scene_sandbox_runtime;
+        const auto clip_dir = std::filesystem::temp_directory_path() / "dolly_rail_clip_favorites";
+        std::error_code clip_error;
+        std::filesystem::remove_all(clip_dir, clip_error);
+        std::filesystem::create_directories(clip_dir, clip_error);
+        std::snprintf(sb.cache_dir.data(), sb.cache_dir.size(), "%s",
+                      clip_dir.u8string().c_str());
+        sb.sequence = 21;
+        auto make_row = [](const char* stem, const char* name, int category, float duration,
+                           bool looping, bool additive, const char* owner) {
+            sr::ClipRow row;
+            row.path = std::string(owner[0] ? "models/heroes_wip/abrams/clips/"
+                                            : "models/heroes_staging/haze/clips/") +
+                       stem + ".vnmclip_c";
+            std::uint32_t hash = 2166136261u;  // vnmclip::clip_id (FNV-1a 32)
+            for (char c : row.path)
+                hash = (hash ^ std::uint8_t(std::tolower(static_cast<unsigned char>(c)))) *
+                       16777619u;
+            row.id = hash;
+            row.category = std::uint8_t(category);
+            row.duration = duration;
+            row.frames = std::uint32_t(duration * 30.0f) + 1;
+            row.looping = looping;
+            row.additive = additive;
+            row.own = !owner[0];
+            row.name = name;
+            row.owner = owner;
+            row.haystack = name;
+            for (auto& c : row.haystack)
+                c = char(std::tolower(static_cast<unsigned char>(c)));
+            row.haystack += std::string(" ") + owner + " " + stem;
+            for (auto& c : row.haystack)
+                c = char(std::tolower(static_cast<unsigned char>(c)));
+            return row;
+        };
+        auto own = std::make_shared<sr::ClipCatalog>();
+        own->model = "models/heroes_staging/haze/haze.vmdl";
+        own->ready = true;
+        const struct {
+            const char *stem, *name;
+            int category;
+            float duration;
+            bool looping, additive;
+        } own_rows[]{
+            {"idle_stand", "Idle Stand", 0, 3.33f, true, false},
+            {"out_of_combat_run_n", "Out Of Combat Run N", 1, 0.73f, true, false},
+            {"sprint_n", "Sprint N", 1, 0.63f, true, false},
+            {"jump_start", "Jump Start", 1, 0.40f, false, false},
+            {"shoot_primary", "Shoot Primary", 2, 0.27f, false, true},
+            {"reload", "Reload", 2, 1.60f, false, true},
+            {"ability_sleep_dagger", "Ability Sleep Dagger", 3, 0.87f, false, false},
+            {"ability_bullet_dance_loop", "Ability Bullet Dance Loop", 3, 1.20f, true, false},
+            {"melee_light_a", "Melee Light A", 4, 0.83f, false, false},
+            {"melee_light_b", "Melee Light B", 4, 0.80f, false, false},
+            {"melee_heavy_hold", "Melee Heavy Hold", 4, 1.40f, true, false},
+            {"hideout_wave", "Hideout Wave", 5, 2.50f, false, false},
+            {"death_back", "Death Back", 6, 1.97f, false, false},
+        };
+        for (const auto& r : own_rows)
+            own->rows.push_back(
+                make_row(r.stem, r.name, r.category, r.duration, r.looping, r.additive, ""));
+        own->own_count = std::uint32_t(own->rows.size());
+        auto all = std::make_shared<sr::ClipCatalog>(*own);
+        all->shared = true;
+        all->rows.push_back(make_row("melee_light_a", "Melee Light A", 4, 0.90f, false, false,
+                                     "Abrams"));
+        all->rows.push_back(
+            make_row("ability_charge_start", "Ability Charge Start", 3, 0.53f, false, false,
+                     "Abrams"));
+        all->rows.push_back(make_row("run_n", "Run N", 1, 0.70f, true, false, "Shared"));
+        sr::clip_catalog_stub = own;
+        sr::clip_catalog_shared_stub = all;
+        sr::clip_catalog_shared_asked = false;
+        sr::clip_preview_uid = sr::clip_preview_id = 0;
+        sr::clip_preview_sets = sr::clip_preview_clears = 0;
+        sr::clip_status_live = false;
+
+        auto host = [&]() { return find("##rail-tab7"); };
+        ctx->NavNextActivateId = host()->GetID("Clips##sandbox-rig-page-clips");
+        frame();
+        settle(20);
+        require(sr::clip_catalog_model == hero.model && !sr::clip_catalog_shared_asked,
+                "Clips: the page did not ask for the character's own catalog");
+        require(panel.sandbox_clip_visible() == own->rows.size(),
+                "Clips: the list does not show every own clip");
+        const ImVec4 list = panel.sandbox_clip_rect(2), first = panel.sandbox_clip_rect(0);
+        const ImVec4 open_rect = panel.rail_drawer_rect(7);
+        require(!empty(list) && !empty(first) && list.x >= open_rect.x &&
+                    list.z <= open_rect.z - 12.0f * s && list.w <= open_rect.w &&
+                    std::abs((first.w - first.y) - 28.0f * s) <= 1.0f,
+                "Clips: the list is clipped or its rows are not 28 px");
+        require(std::abs((list.z - list.x) - 378.0f * s) <= 1.5f,
+                "Clips: the list does not fill the 378 px content width");
+
+        // Multi-token search: "light melee a" finds Melee Light A only.
+        // The search field sits 8 + 18 + 8 px above the list (30 px tall).
+        io.AddMousePosEvent(list.x + 40.0f * s, list.y - 49.0f * s);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        io.AddMousePosEvent(-100, -100);
+        frame();
+        io.AddInputCharactersUTF8("light melee a");
+        settle(3);
+        require(panel.sandbox_clip_visible() == 1, "Clips: the multi-token search did not narrow");
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_A, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_A, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddKeyEvent(ImGuiKey_Backspace, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Backspace, false);
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        settle(3);
+        require(panel.sandbox_clip_visible() == own->rows.size() && observed_actions.empty(),
+                "Clips: clearing the search did not bring every clip back");
+        // Category: Melee (index 2 + 4).
+        panel.set_sandbox_clip_category(2 + 4);
+        settle(2);
+        require(panel.sandbox_clip_visible() == 3, "Clips: the Melee category is not 3 clips");
+        panel.set_sandbox_clip_category(0);
+        settle(2);
+
+        // Hover: nothing before the 80 ms delay, then the first row previews.
+        const auto& row0 = own->rows[0];
+        const ImVec2 row_centre((first.x + first.z) * .5f, (first.y + first.w) * .5f);
+        observed_actions.clear();
+        io.AddMousePosEvent(row_centre.x, row_centre.y);
+        frame();
+        frame();
+        require(sr::clip_preview_id == 0, "Clips: the hover preview started before 80 ms");
+        settle(8);
+        require(sr::clip_preview_uid == hero.uid && sr::clip_preview_id == row0.id &&
+                    sr::clip_preview_time < 0.0f,
+                "Clips: hovering a row did not preview it live");
+        // Leaving the list ends the preview and records nothing.
+        const auto clears = sr::clip_preview_clears;
+        io.AddMousePosEvent(-100, -100);
+        settle(3);
+        require(sr::clip_preview_id == 0 && sr::clip_preview_clears == clears + 1 &&
+                    observed_actions.empty(),
+                "Clips: leaving the list did not snap the preview back");
+        // Up / Down walk the list and preview at once; leaving ends it.
+        io.AddMousePosEvent(row_centre.x, row_centre.y);
+        settle(2);
+        io.AddKeyEvent(ImGuiKey_DownArrow, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_DownArrow, false);
+        frame();
+        io.AddKeyEvent(ImGuiKey_DownArrow, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_DownArrow, false);
+        settle(2);
+        require(panel.sandbox_clip_cursor() == 1 && sr::clip_preview_id == own->rows[1].id,
+                "Clips: Down did not preview the next row");
+        io.AddMousePosEvent(-100, -100);
+        settle(3);
+        require(sr::clip_preview_id == 0 && observed_actions.empty(),
+                "Clips: the keyboard preview outlived the pointer leaving");
+
+        // Favorite star: gold, persisted next to the prop favorites.
+        const ImVec4 star = panel.sandbox_clip_rect(1);
+        io.AddMousePosEvent((star.x + star.z) * .5f, (star.y + star.w) * .5f);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        settle(2);
+        require(panel.sandbox_clip_favorite(row0.id) && observed_actions.empty(),
+                "Clips: the star did not favorite the clip");
+        {
+            std::ifstream saved(clip_dir / "clip_favorites.txt");
+            std::string header, line;
+            std::getline(saved, header);
+            std::getline(saved, line);
+            char hex[12];
+            std::snprintf(hex, sizeof(hex), "%08x", row0.id);
+            require(header == "DLYCLIPFAV 1" && line.rfind(hex, 0) == 0 &&
+                        line.find(row0.path) != std::string::npos,
+                    "Clips: the favorite was not saved to clip_favorites.txt");
+        }
+        panel.set_sandbox_clip_category(1);
+        settle(2);
+        require(panel.sandbox_clip_visible() == 1, "Clips: Favorites does not list the star");
+        panel.set_sandbox_clip_category(0);
+        settle(2);
+
+        // Click applies the melee clip: one SceneSandboxRigClip, Loop and In
+        // place on, from 0 s at 1x.
+        const auto& melee = own->rows[8];
+        const ImVec2 melee_at(row_centre.x, first.y + 8.5f * (first.w - first.y));
+        io.AddMousePosEvent(melee_at.x, melee_at.y);
+        settle(8);
+        require(sr::clip_preview_id == melee.id, "Clips: hovering the melee row did not preview");
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigClip &&
+                    observed_actions[0].value == 1.0 &&
+                    observed_actions[0].pose[0] == double(melee.id) &&
+                    observed_actions[0].pose[1] == 0.0 && observed_actions[0].pose[2] == 1.0 &&
+                    observed_actions[0].pose[3] == 3.0 && observed_actions[0].pose[4] == 0.0,
+                "Clips: a click did not apply the clip as one action");
+        require(sr::clip_preview_id == 0,
+                "Clips: the applied clip is still previewed over itself");
+        // DLYRIG01 publishes it; the runtime shows 0.42 s of 0.83 s.
+        {
+            auto poses = std::make_shared<dolly::rig::PoseConfig>(*dolly::rig_pose_stub);
+            poses->sequence += 1;
+            auto& clip = poses->entries[0].pose.clip;
+            clip.id = melee.id;
+            clip.time = 0.0f;
+            clip.speed = 1.0f;
+            clip.loop = clip.in_place = true;
+            clip.paused = false;
+            dolly::rig_pose_stub = poses;
+        }
+        sr::clip_status_stub = {};
+        sr::clip_status_stub.uid = hero.uid;
+        sr::clip_status_stub.clip_id = melee.id;
+        sr::clip_status_stub.time = 0.42f;
+        sr::clip_status_stub.duration = 0.83f;
+        sr::clip_status_stub.frames = 26;
+        sr::clip_status_stub.matched = 24;
+        sr::clip_status_live = true;
+        io.AddMousePosEvent(row_centre.x, first.y + 5.5f * (first.w - first.y));
+        settle(10);
+        capture("left_rig_clips_browser");
+
+        // Pause keeps the shown time and sets the paused flag (its own step).
+        observed_actions.clear();
+        io.AddMousePosEvent(-100, -100);
+        settle(3);
+        ctx->NavNextActivateId = drawer()->GetID("Pause##sandbox-clip-play");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigClip &&
+                    observed_actions[0].pose[0] == double(melee.id) &&
+                    std::abs(observed_actions[0].pose[1] - 0.42) < 1e-6 &&
+                    observed_actions[0].pose[3] == 7.0 && observed_actions[0].pose[4] == 0.0,
+                "Clips: Pause did not hold the shown frame");
+        // In place off: one step that keeps Loop.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("In place##sandbox-clip-in-place");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 && observed_actions[0].pose[3] == 1.0,
+                "Clips: In place did not toggle on its own");
+
+        // Freeze to pose: the runtime solves, then one event per bone in
+        // order with one token; the last slot is the commit.
+        observed_actions.clear();
+        sr::clip_freeze_requested = 0;
+        ctx->NavNextActivateId = drawer()->GetID("Freeze to pose##sandbox-clip-freeze");
+        frame();
+        settle(2);
+        require(sr::clip_freeze_requested == hero.uid && panel.sandbox_clip_freezing() &&
+                    observed_actions.empty(),
+                "Clips: Freeze to pose did not ask the runtime for the shown frame");
+        sr::clip_freeze_stub.clear();
+        for (const char* bone : {"pelvis", "spine_1", "arm_upper_R"}) {
+            dolly::rig::BoneOverride o;
+            o.key = dolly::rig::bone_key(bone);
+            o.angles = {5.0f, -10.0f, 2.5f};
+            sr::clip_freeze_stub.push_back(o);
+        }
+        sr::clip_freeze_ready = true;
+        settle(3);
+        require(!panel.sandbox_clip_freezing() && observed_actions.size() == 3,
+                "Clips: the frozen bones were not streamed");
+        for (std::size_t slot = 0; slot < 3; ++slot) {
+            const auto& a = observed_actions[slot];
+            require(a.action == dolly::EditorAction::SceneSandboxRigFreeze && a.value == 1.0 &&
+                        a.pose[0] == observed_actions[0].pose[0] && a.pose[0] >= 1.0 &&
+                        a.pose[1] == double(slot) && a.pose[2] == 3.0 &&
+                        a.pose[3] == double(sr::clip_freeze_stub[slot].key) &&
+                        a.pose[4] == 5.0 && a.pose[5] == -10.0 && a.pose[6] == 2.5,
+                    "Clips: a frozen bone event is out of order or wrong");
+        }
+        // Clear: one RigClip with id 0 (once the freeze's optimistic stop
+        // times out; the stub publication still carries the clip).
+        settle(100);
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Clear##sandbox-clip-clear");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigClip &&
+                    observed_actions[0].pose[0] == 0.0,
+                "Clips: Clear did not stop the clip");
+
+        // All heroes & shared: another hero's and the shared clips join.
+        ctx->NavNextActivateId = drawer()->GetID("All heroes & shared##sandbox-clip-scope");
+        frame();
+        settle(4);
+        require(sr::clip_catalog_shared_asked &&
+                    panel.sandbox_clip_visible() == all->rows.size(),
+                "Clips: All heroes & shared did not list the shared catalog");
+        // Ready for the capture: Abrams' melee hovered (owner tag visible).
+        {
+            const ImVec4 list_now = panel.sandbox_clip_rect(2);
+            auto* list_window = find("##sandbox-clip-list");
+            require(list_window != nullptr, "Clips: the list child is missing");
+            ImGui::SetScrollY(list_window, 1e6f);
+            settle(3);
+            io.AddMousePosEvent((list_now.x + list_now.z) * .5f, list_now.w - 14.0f * s - 28.0f * s);
+            settle(10);
+            require(sr::clip_preview_id != 0 && sr::clip_preview_uid == hero.uid,
+                    "Clips: hovering a shared clip did not preview it");
+        }
+        capture("left_rig_clips_all_heroes");
+        // Leaving the page ends the preview.
+        ctx->NavNextActivateId = host()->GetID("Pose##sandbox-rig-page-pose");
+        frame();
+        settle(3);
+        require(sr::clip_preview_id == 0, "Clips: the preview outlived the Clips page");
+        io.AddMousePosEvent(-100, -100);
+        settle(3);
+        sr::clip_status_live = false;
+        sr::clip_catalog_stub.reset();
+        sr::clip_catalog_shared_stub.reset();
+        std::memset(sb.cache_dir.data(), 0, sb.cache_dir.size());
+        std::filesystem::remove_all(clip_dir, clip_error);
+    }
+
     // 10. The last character leaves: the Rig drawer closes and its pill goes.
     sb.count = 1;
     sb.selected = ~0u;
@@ -2524,6 +2862,11 @@ static void rig_tab_regressions(const char* output) {
                 "Rig tab: the lone Scene pill did not re-centre");
     }
 
+    // The game cancels sandbox gestures from outside any frame, before the
+    // overlay even has an ImGui context: that path must not touch ImGui.
+    ImGui::SetCurrentContext(nullptr);
+    panel.cancel_sandbox_interaction();
+    ImGui::SetCurrentContext(ctx);
     panel.cancel_sandbox_interaction();
     dolly::scene_sandbox_runtime::rig_info_stub.reset();
     dolly::rig_pose_stub.reset();
@@ -2544,7 +2887,9 @@ static void rig_tab_regressions(const char* output) {
     std::printf("Rig tab: dual centred pills, Open Rig, calm Rig drawer, Quick pose accordion, "
                 "sticky header and scroll hairline, 22 px transport clearance, transport "
                 "drag / dock, Yaw ring drag / commit / Esc, bone-dot priority and middle-mouse "
-                "orbit, pan and wheel passed.\n");
+                "orbit, pan and wheel, Clips search / category / favorites / hover and keyboard "
+                "preview / apply / Pause / In place / Freeze stream / Clear / shared scope "
+                "passed.\n");
 }
 
 static void rail_regressions(const char* output, bool motion = false) {

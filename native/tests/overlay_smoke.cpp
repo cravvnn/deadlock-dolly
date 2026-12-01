@@ -1058,6 +1058,51 @@ std::shared_ptr<const RigInfo> rig_info_stub;
 std::shared_ptr<const RigInfo> rig_info(std::uint32_t uid) noexcept {
     return rig_info_stub && rig_info_stub->uid == uid ? rig_info_stub : nullptr;
 }
+// Clips page: a catalog the test installs, and every preview / freeze call the
+// overlay makes, observable like the drag overrides.
+std::shared_ptr<const ClipCatalog> clip_catalog_stub, clip_catalog_shared_stub;
+std::string clip_catalog_model;
+bool clip_catalog_shared_asked = false;
+std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
+                                                const char*) noexcept {
+    clip_catalog_model = model ? model : "";
+    clip_catalog_shared_asked = clip_catalog_shared_asked || shared;
+    return shared ? clip_catalog_shared_stub : clip_catalog_stub;
+}
+std::uint32_t clip_preview_uid = 0, clip_preview_id = 0;
+float clip_preview_time = -1;
+std::uint32_t clip_preview_sets = 0, clip_preview_clears = 0;
+void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time) noexcept {
+    clip_preview_uid = uid;
+    clip_preview_id = id;
+    clip_preview_time = time;
+    ++clip_preview_sets;
+}
+void clear_clip_preview() noexcept {
+    if (clip_preview_id)
+        ++clip_preview_clears;
+    clip_preview_uid = clip_preview_id = 0;
+    clip_preview_time = -1;
+}
+bool clip_status_live = false;
+ClipStatus clip_status_stub{};
+bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
+    if (!clip_status_live || clip_status_stub.uid != uid)
+        return false;
+    out = clip_status_stub;
+    return true;
+}
+std::uint32_t clip_freeze_requested = 0;
+std::vector<rig::BoneOverride> clip_freeze_stub;
+bool clip_freeze_ready = false;
+void request_clip_freeze(std::uint32_t uid) noexcept { clip_freeze_requested = uid; }
+bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) noexcept {
+    if (!clip_freeze_ready || uid != clip_freeze_requested)
+        return false;
+    clip_freeze_ready = false;
+    out = clip_freeze_stub;
+    return true;
+}
 } // namespace dolly::scene_sandbox_runtime
 
 namespace dolly {

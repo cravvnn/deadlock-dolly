@@ -340,6 +340,281 @@ class RigDispatchTests(unittest.TestCase):
                 self.dispatch(app, action, value, pose)
 
 
+ABRAMS_IDLE = "models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c"
+HAZE_RUN = "models/heroes_staging/haze/clips/out_of_combat_run_n.vnmclip_c"
+
+
+class ClipRecordTests(unittest.TestCase):
+    """The optional ``clip`` of a rig pose: record, NaN-proof wire row, JSON."""
+
+    def test_clip_id_matches_the_native_hash(self):
+        # dolly_vnmclip.cpp clip_id: FNV-1a 32 of the lowercase path, no key bit.
+        self.assertEqual(rig_pose.clip_id(ABRAMS_IDLE), 2746886248)
+        self.assertEqual(rig_pose.clip_id(ABRAMS_IDLE.upper()), rig_pose.clip_id(ABRAMS_IDLE))
+        source = (ROOT / "native" / "src" / "dolly_vnmclip.cpp").read_text(encoding="utf-8")
+        self.assertIn("std::uint32_t clip_id(std::string_view path) noexcept", source)
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn(f"kClipKey = 0x{rig_pose.CLIP_KEY:x};", header)
+        self.assertIn("kClipFlagLoop = 1, kClipFlagInPlace = 2, kClipFlagPaused = 4;", header)
+
+    def test_validate_clip_normalizes_and_rejects(self):
+        clip = rig_pose.validate_clip({"path": "Models\\Heroes_WIP\\Abrams\\Clips\\"
+                                               "hideout_stand_idle.vnmclip_c",
+                                       "time": -2, "speed": 5, "loop": False})
+        self.assertEqual(clip, {"path": ABRAMS_IDLE, "clip_id": rig_pose.clip_id(ABRAMS_IDLE),
+                                "time": 0.0, "speed": 2.0, "loop": False, "in_place": True,
+                                "paused": False})
+        # A stored id that disagrees with its path is re-derived from the path.
+        self.assertEqual(rig_pose.validate_clip({"path": ABRAMS_IDLE, "clip_id": 5})["clip_id"],
+                         rig_pose.clip_id(ABRAMS_IDLE))
+        self.assertEqual(rig_pose.validate_clip({"clip_id": 7, "speed": 0.333})["speed"], 0.33)
+        self.assertEqual(rig_pose.validate_clip({"clip_id": 7, "time": 1e9})["time"], 3600.0)
+        for bad in ({}, {"clip_id": 0}, {"clip_id": True}, {"clip_id": 1 << 32},
+                    {"path": "models/x.vmdl_c"}, {"path": "../x.vnmclip_c"},
+                    {"clip_id": 7, "time": float("nan")}, {"clip_id": 7, "speed": float("inf")},
+                    {"clip_id": 7, "loop": 1}, {"clip_id": 7, "extra": 1}, []):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate_clip(bad)
+
+    def test_wire_row_is_nan_proof_for_every_id(self):
+        # Ids whose raw bits are NaN or infinity patterns still travel as two
+        # exact small integers, and survive a float32 round trip unchanged.
+        for identity in (1, 0x7F800000, 0x7FC00001, 0x7FFFFFFF, 0xFF800000, 0xFFFFFFFF,
+                         rig_pose.clip_id(HAZE_RUN)):
+            for speed, flags in ((0.25, (True, True, False)), (2.0, (False, False, True)),
+                                 (1.37, (True, False, True))):
+                clip = {"clip_id": identity, "time": 12.5, "speed": speed,
+                        "loop": flags[0], "in_place": flags[1], "paused": flags[2]}
+                row = rig_pose.encode_clip_row(clip)
+                packed = struct.unpack("<3f", struct.pack("<3f", *row))
+                self.assertEqual(packed, row)
+                for value in packed:
+                    self.assertTrue(0 <= value < 1 << 24 and value == value)
+                self.assertEqual(rig_pose.decode_clip_row(*packed),
+                                 rig_pose.validate_clip(clip))
+        for bad in ((0.5, 6553600.0, 0.0), (0.0, 6553600.0, 0.0), (1 << 19, 6553600.0, 0.0),
+                    (1.0, float(24 << 16), 0.0), (1.0, float(201 << 16), 0.0),
+                    (1.0, 6553600.0, -1.0), (1.0, 6553600.0, float("nan"))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.decode_clip_row(*bad)
+
+    def test_clip_costs_one_row_and_round_trips(self):
+        pose = rig_pose.with_clip({"preset": "idle", "controls": {"head_yaw": 10.0}},
+                                  {"path": HAZE_RUN, "time": 0.5, "speed": 1.5})
+        self.assertEqual(list(pose), ["preset", "clip", "controls"])
+        self.assertEqual(rig_pose.row_count(pose), 3)
+        rows = rig_pose.wire_rows(pose)
+        self.assertEqual([row[0] for row in rows], [rig_pose.PRESET_KEY, rig_pose.CLIP_KEY, 1])
+        project = picks.set_rig_pose(hero_project(), 0, pose)
+        unpacked = object_wire.unpack_rig(object_wire.pack_rig(6, project.objects))
+        wire_pose = unpacked["poses"][project.objects[0].uid]
+        expected = dict(pose["clip"])
+        expected.pop("path")
+        self.assertEqual(wire_pose["clip"], expected)
+        self.assertEqual(wire_pose["preset"], "idle")
+        self.assertEqual(rig_pose.with_clip(pose, None),
+                         {"preset": "idle", "controls": {"head_yaw": 10.0}})
+        self.assertEqual(rig_pose.clip_of(pose), pose["clip"])
+        self.assertEqual(rig_pose.clip_of({}), {})
+        # A second clip row for the same character is malformed.
+        data = bytearray(object_wire.pack_rig(6, project.objects))
+        struct.pack_into("<2I3f", data, 24 + 3 * 20, project.objects[0].uid, rig_pose.CLIP_KEY,
+                         *rig_pose.wire_rows(pose)[1][1:])
+        struct.pack_into("<I", data, 20, 4)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(bytes(data))
+
+    def test_json_is_backward_compatible(self):
+        project = picks.set_rig_pose(hero_project(), 0, {"preset": "idle"})
+        data = project.to_dict()
+        # No clip: the saved record is exactly what older builds wrote.
+        self.assertEqual(data["objects"][0]["rig_pose"], {"preset": "idle"})
+        playing = picks.set_rig_pose(project, 0, rig_pose.with_clip(
+            {"preset": "idle"}, {"path": ABRAMS_IDLE, "paused": True, "time": 0.75}))
+        saved = playing.to_dict()["objects"][0]["rig_pose"]
+        self.assertEqual(saved["clip"]["path"], ABRAMS_IDLE)
+        self.assertEqual(saved["clip"]["clip_id"], rig_pose.clip_id(ABRAMS_IDLE))
+        self.assertEqual(Project.from_dict(playing.to_dict()).objects[0].rig_pose,
+                         playing.objects[0].rig_pose)
+
+    def test_frozen_keeps_the_base_and_drops_clip_and_controls(self):
+        head = rig_pose.bone_key("head")
+        pose = rig_pose.with_clip({"preset": "idle", "controls": {"knee_l": 20.0}},
+                                  {"clip_id": 9})
+        frozen = rig_pose.frozen(pose, {f"{head:08x}": [5.0, 0.0, 0.0],
+                                        rig_pose.bone_key("pelvis"): [0.0, 0.0, 0.0]})
+        self.assertEqual(frozen, {"preset": "idle", "bones": {f"{head:08x}": [5.0, 0.0, 0.0]}})
+        with self.assertRaises(ValueError):
+            rig_pose.frozen(pose, {f"{0x80000000 + i:08x}": [1, 0, 0] for i in range(65)})
+
+    def test_editor_publication_republishes_on_every_clip_change(self):
+        from types import SimpleNamespace
+        from dolly import editor_publication
+        from dolly.settings import AppSettings
+
+        published = []
+        bridge = SimpleNamespace(
+            configure_editor=lambda *args, **kwargs: None,
+            configure_scene_sandbox=lambda objects, **kwargs: published.append(
+                [dict(obj.rig_pose) for obj in objects]),
+        )
+        app = SimpleNamespace(
+            project=hero_project(), app_settings=AppSettings(), camera_tree=SimpleNamespace(),
+            busy=False, closed=False, native_editor_active=True,
+            _selection_index=lambda _tree: 0,
+            scene_mode=SimpleNamespace(get=lambda: "objects"), _scene_selected=0,
+            _vpk_thumbs_warmed=False,
+            controller=SimpleNamespace(
+                status=lambda: {"game_running": True, "connected": True,
+                                "native_editor_active": True},
+                _native_bridge=lambda: bridge, _follow_settings=None, _startup_evidence={}),
+        )
+        editor_publication.configure(app)
+        self.assertEqual(len(published), 1)
+        steps = ({"path": HAZE_RUN}, {"path": HAZE_RUN, "time": 0.25, "paused": True},
+                 {"path": HAZE_RUN, "time": 0.25, "paused": True, "speed": 0.5},
+                 {"path": HAZE_RUN, "time": 0.25, "paused": True, "speed": 0.5,
+                  "in_place": False})
+        for count, clip in enumerate(steps, start=2):
+            app.project = picks.set_rig_pose(app.project, 0,
+                                             rig_pose.with_clip({"preset": "idle"}, clip))
+            editor_publication.configure(app)
+            self.assertEqual(len(published), count)
+            editor_publication.configure(app)
+            self.assertEqual(len(published), count)
+        app.project = picks.set_rig_pose(app.project, 0, {"preset": "idle"})
+        editor_publication.configure(app)
+        self.assertEqual(published[-1][0], {"preset": "idle"})
+
+
+class ClipDispatchTests(unittest.TestCase):
+    def make_app(self):
+        return RigDispatchTests.make_app(self)
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_clip_scrub_merge_clear_with_undo(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        identity = rig_pose.clip_id(HAZE_RUN)
+        original = vpk_models.clip_paths
+        vpk_models.clip_paths = lambda _vpk: {identity: HAZE_RUN}
+        try:
+            self.dispatch(app, "scene_sandbox_rig_clip", 0, [identity, 0, 1, 3, 0, 0, 0])
+        finally:
+            vpk_models.clip_paths = original
+        clip = app.project.objects[0].rig_pose["clip"]
+        self.assertEqual(clip["path"], HAZE_RUN)
+        self.assertEqual((clip["loop"], clip["in_place"], clip["paused"]), (True, True, False))
+        self.assertIn("Out Of Combat Run N", app.status)
+        applied = len(app.history_keys)
+        # Two scrub releases and a speed change merge into one undo step, and a
+        # known clip keeps its path without another VPK lookup.
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [identity, 0.4, 1, 7, 1, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [identity, 0.6, 1, 7, 1, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [identity, 0.6, 0.5, 7, 1, 0, 0])
+        self.assertEqual(len(set(app.history_keys[applied:])), 1)
+        self.assertIsNotNone(app.history_keys[-1])
+        clip = app.project.objects[0].rig_pose["clip"]
+        self.assertEqual((clip["time"], clip["speed"], clip["paused"]), (0.6, 0.5, True))
+        self.assertEqual(clip["path"], HAZE_RUN)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["clip"]["time"], 0.0)
+        self.assertFalse(state.project.objects[0].rig_pose["clip"]["paused"])
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[0].rig_pose["clip"]["time"], 0.6)
+        # Clear is its own step; clearing again is a no-op.
+        before = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [0, 0, 1, 0, 0, 0, 0])
+        self.assertNotIn("clip", app.project.objects[0].rig_pose)
+        self.assertEqual(len(app.history_keys), before + 1)
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [0, 0, 1, 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), before + 1)
+        # An id the VPK cannot name still plays by id.
+        vpk_models.clip_paths = lambda _vpk: {}
+        try:
+            self.dispatch(app, "scene_sandbox_rig_clip", 0, [12345, 0, 1, 3, 0, 0, 0])
+        finally:
+            vpk_models.clip_paths = original
+        self.assertEqual(app.project.objects[0].rig_pose["clip"]["clip_id"], 12345)
+        self.assertNotIn("path", app.project.objects[0].rig_pose["clip"])
+        for bad in ([1.5, 0, 1, 3, 0, 0, 0], [-1, 0, 1, 3, 0, 0, 0], [7, 0, 1, 9, 0, 0, 0],
+                    [7, 0, 1, 3, 2, 0, 0], [7, float("nan"), 1, 3, 0, 0, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_clip", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_clip", 5, [7, 0, 1, 3, 0, 0, 0])
+
+    def test_freeze_streams_into_one_undo_step(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 35, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        before = len(app.history_keys)
+        keys = [rig_pose.bone_key(name) for name in ("head", "spine_1", "hand_R")]
+        for slot, key in enumerate(keys):
+            self.dispatch(app, "scene_sandbox_rig_freeze", 0,
+                          [42, slot, len(keys), key, slot + 1.0, -2.0, 3.0])
+            if slot < len(keys) - 1:
+                # Nothing changes and no step is recorded until the last bone.
+                self.assertIn("clip", app.project.objects[0].rig_pose)
+                self.assertEqual(len(app.history_keys), before)
+        pose = app.project.objects[0].rig_pose
+        self.assertEqual(len(app.history_keys), before + 1)
+        self.assertEqual(pose["preset"], "idle")
+        self.assertEqual(pose["bones"], {f"{key:08x}": [slot + 1.0, -2.0, 3.0]
+                                         for slot, key in enumerate(keys)})
+        self.assertEqual(set(pose), {"preset", "bones"})
+        self.assertIn("3 bones", app.status)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["clip"]["clip_id"], 77)
+        self.assertEqual(state.project.objects[0].rig_pose["controls"], {"head_yaw": 35.0})
+        state = app.shot_history.move(redo=True)
+        self.assertNotIn("clip", state.project.objects[0].rig_pose)
+        # An empty freeze (the frame equals the base) still stops the clip.
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_freeze", 0, [43, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
+        # A missing or out-of-order slot drops the stream without an edit.
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_freeze", 0, [44, 0, 3, keys[0], 1, 0, 0])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_freeze", 0, [44, 2, 3, keys[2], 1, 0, 0])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_freeze", 0, [44, 1, 3, keys[1], 1, 0, 0])
+        self.assertIn("clip", app.project.objects[0].rig_pose)
+        for bad in ([0, 0, 1, keys[0], 0, 0, 0], [45, 0, 65, keys[0], 0, 0, 0],
+                    [45, 0, 1, 12, 0, 0, 0], [45, 1, 1, keys[0], 0, 0, 0],
+                    [45, 0, 0, keys[0], 0, 0, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_freeze", 0, bad)
+
+    def test_native_clip_actions_are_validated(self):
+        source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("action == EditorAction::SceneSandboxRigClip", source)
+        self.assertIn("action == EditorAction::SceneSandboxRigFreeze", source)
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxRigClip) == 173", header)
+        self.assertIn("SceneSandboxRigFreeze) == 174", header)
+        self.assertEqual(editor_wire.SANDBOX_CLIP_ACTIONS,
+                         ("scene_sandbox_rig_clip", "scene_sandbox_rig_freeze"))
+
+    def test_stock_clip_paths_fold_variants(self):
+        vpk = Path(r"B:\SteamLibrary\steamapps\common\Deadlock\game\citadel\pak01_dir.vpk")
+        if not vpk.is_file():
+            self.skipTest("Deadlock is not installed here")
+        paths = vpk_models.clip_paths(vpk)
+        self.assertEqual(paths.get(rig_pose.clip_id(ABRAMS_IDLE)), ABRAMS_IDLE)
+        visible = set(paths.values())
+        for path in visible:
+            if "+non_additive" in path:
+                self.assertNotIn(path.replace(".vnmclip+non_additive", ""), visible)
+        self.assertIs(vpk_models.clip_paths(vpk), paths)
+
+
 class IdlePresetTests(unittest.TestCase):
     """Bundled hero / NPC idle poses: the record field, the one-row wire cost,
     Undo / Redo, the publication cache and the bundled asset / native table."""

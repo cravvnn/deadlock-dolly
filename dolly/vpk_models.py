@@ -264,6 +264,54 @@ def clear_entry_cache() -> None:
     """Drop the parsed stock entry map (tests and a game update only)."""
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE.clear()
+        _CLIP_CACHE.clear()
+
+
+_CLIP_CACHE: dict[str, tuple[tuple[int, int], dict[int, str]]] = {}
+_CLIP_VARIANT = ".vnmclip+non_additive"
+
+
+def clip_paths(vpk_path) -> dict[int, str]:
+    """``{clip_id: path}`` of every visible stock animation clip (``.vnmclip_c``,
+    generated ``+non_additive`` variants folded away) in ``pak01_dir.vpk``, keyed
+    by ``rig_pose.clip_id``: how an in-game Clips pick (an id) becomes the
+    readable path a saved shot stores. Parsed once per VPK fingerprint."""
+    from . import rig_pose
+    index = Path(vpk_path)
+    if index.name.casefold() != STOCK_VPK_NAME:
+        raise ValueError("Clips are read only from the stock pak01_dir.vpk")
+    stat = index.stat()
+    fingerprint = (int(stat.st_size), int(stat.st_mtime_ns))
+    key = str(index.resolve()).casefold()
+    with _ENTRY_CACHE_GUARD:
+        cached = _CLIP_CACHE.get(key)
+        if cached is not None and cached[0] == fingerprint:
+            return cached[1]
+    _header, _size, tree = panorama_assets._read_vpk_tree(index, _MAX_TREE_BYTES)
+    paths, variants = {}, []
+    for name, *_rest in panorama_assets._iter_vpk_tree(tree):
+        lowered = name.replace("\\", "/").casefold()
+        if not lowered.endswith(".vnmclip_c"):
+            continue
+        if _CLIP_VARIANT in lowered:
+            variants.append(lowered)
+            continue
+        try:
+            paths.setdefault(rig_pose.clip_id(lowered), lowered)
+        except (UnicodeEncodeError, ValueError):
+            continue
+    visible = set(paths.values())
+    for lowered in variants:
+        # An orphan variant (no base clip) stays a visible clip of its own.
+        base = lowered[:lowered.index(_CLIP_VARIANT)] + ".vnmclip_c"
+        if base not in visible:
+            try:
+                paths.setdefault(rig_pose.clip_id(lowered), lowered)
+            except (UnicodeEncodeError, ValueError):
+                continue
+    with _ENTRY_CACHE_GUARD:
+        _CLIP_CACHE[key] = (fingerprint, paths)
+    return paths
 
 
 def read_vpk_entry(vpk_path, model: str, *,

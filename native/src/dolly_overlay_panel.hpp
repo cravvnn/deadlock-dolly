@@ -153,6 +153,15 @@ public:
     bool sandbox_ring_active() const noexcept;
     ImVec4 sandbox_ring_angles() const noexcept;
     bool sandbox_quick_group(unsigned group) const noexcept;
+    // Rig drawer Clips page (tests): rects last drawn (0 first list row, 1 its
+    // favorite star, 2 the list), the filtered row count, a favorite, the
+    // keyboard row and the Freeze to pose stream state.
+    ImVec4 sandbox_clip_rect(unsigned which) const noexcept;
+    unsigned sandbox_clip_visible() const noexcept;
+    bool sandbox_clip_favorite(std::uint32_t id) const noexcept;
+    int sandbox_clip_cursor() const noexcept;
+    bool sandbox_clip_freezing() const noexcept;
+    void set_sandbox_clip_category(int category) noexcept;
     // F8 middle-mouse orbit: a live orbit / pan gesture and its pivot.
     bool sandbox_orbit_active() const noexcept;
     ImVec4 sandbox_orbit_pivot() const noexcept;

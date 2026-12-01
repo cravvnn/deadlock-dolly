@@ -777,7 +777,8 @@ The Rig drawer:
 - **Pose** and **Clips** switch the page below. The header (character, base
   pose, Reset and these two tabs) stays at the top while a long page scrolls
   under it; a thin line under the header shows once the page has scrolled.
-  The **Clips** page is a placeholder for the upcoming clip browser.
+  While a clip plays, the header names it (for example **Melee Quick 1**)
+  instead of **Idle**, **Bind** or **Posed**.
 - **Show bones** draws a dot on each bone of the region (the main joints for
   **All**) in the replay view. It turns on each time the Rig drawer opens; when
   it is on, the Scene page also shows the dots. Hover a dot to see the bone's
@@ -792,6 +793,54 @@ The Rig drawer:
   swing each arm, bend each elbow) and **Legs** (stride each leg, bend each
   knee). Only one group is open at a time: opening one closes the others. Each
   slider acts on the right bones of every hero skeleton.
+
+### Play animation clips
+
+The **Clips** page lists the character's own animations from your Deadlock
+install (Abrams has 238). Dolly reads them from `pak01_dir.vpk` on demand and
+ships none.
+
+- **Search** matches every word you type, in any order ("melee quick" finds
+  Melee Quick 1, 2 and their up / down variants). **Category** narrows the
+  list to Favorites, Idle, Move, Combat, Ability, Melee, Hideout / UI or
+  Other; each choice shows how many clips it holds for the current search.
+- **All heroes & shared** (off by default) adds every other hero's clips and
+  the shared animations, tagged with their owner ("Melee Hit · Haze"). They
+  play on this character by bone name.
+- Each row shows the clip's name, its length in seconds and **LOOP** or
+  **ADD** (a layer clip, played as its full-body version). Click the star at
+  the left of a row to favorite it; favorites are kept in
+  `clip_favorites.txt` next to the prop favorites.
+- **Hover** a row for a moment, or walk the list with **Up** / **Down**, to
+  preview it live on the character in the replay. Moving the pointer off the
+  list returns to the pose you had. A preview never changes your project.
+- **Click** a row (or press **Enter** on the keyboard row) to play it. That is
+  one Undo step. Speed, Loop and In place carry over from the clip that was
+  playing.
+
+Under the list:
+
+- **Time** scrubs the clip. The character follows the slider while you drag
+  (Ctrl fine, Shift fast, Alt steps one frame); the release holds that frame,
+  paused. A run of scrubs is one Undo step.
+- **Play** / **Pause** holds or resumes the clip. While the replay plays, a
+  clip keeps pace with the footage; while it is paused, clips play in real
+  time.
+- **Loop** repeats the clip; off, it stops on its last frame.
+- **In place** keeps the character on its spot: a run or walk plays without
+  travelling, while the height and the body's sway stay. Turn it off to let a
+  clip move the character.
+- **Speed** plays from 0.25x to 2x; right-click resets it to 1x. A speed drag
+  is one Undo step.
+- **Freeze to pose** turns the frame on screen into bone overrides (the 64
+  that move most) on the Idle or Bind base and stops the clip, as one Undo
+  step. You can then fine-tune it on the **Pose** page. Overrides are
+  rotations, so a clip's crouch or hip bob does not carry over.
+- **Clear** stops the clip.
+
+A character keeps its weapon and book in hand while it plays its own clips'
+weapon motion, and in another hero's or a shared clip the weapon stays in its
+hand.
 
 The drawer always ends 22 px above the docked timeline bar. Dragging the bar
 up by its empty background never shrinks the drawer; double-click the bar's

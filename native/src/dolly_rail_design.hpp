@@ -2,11 +2,14 @@
 #include "dolly_rail_fields.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_sandbox_catalog.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <memory>
+#include <set>
 #include <string>
 #include <vector>
 namespace dolly {
@@ -163,6 +166,69 @@ struct SandboxUiState {
     // never dropped by the throttle.
     double color_commit_at = 0;
     bool color_dirty = false;
+    // Rig drawer Clips page: the selected character's clip browser.
+    struct Clips {
+        char search[96]{};
+        // 0 All, 1 Favorites, 2.. scene_sandbox_runtime::kClipCategoryLabels.
+        int category = 0;
+        bool shared = false;  // All heroes & shared
+        // The catalog in view and its filtered rows (indices into rows), rebuilt
+        // only when the query, the favorites or the catalog changed.
+        std::shared_ptr<const scene_sandbox_runtime::ClipCatalog> catalog;
+        std::vector<std::uint32_t> visible;
+        std::string visible_key;
+        const void* visible_catalog = nullptr;
+        unsigned visible_favorites = ~0u;
+        int counts[2 + scene_sandbox_runtime::kClipCategoryCount]{};
+        std::vector<std::string> category_labels;
+        // Keyboard row (index into `visible`, -1 none) and whether Up / Down
+        // own the preview until the pointer moves again.
+        int cursor = -1;
+        bool keyboard = false;
+        bool scroll_to_cursor = false;
+        // Pointer hover: the row under it and since when (the preview starts
+        // after kHoverDelay so sweeping across the list stays calm).
+        std::uint32_t hover_id = 0;
+        double hover_since = 0;
+        // The live preview handed to the runtime (0 none) and the ImGui frame
+        // the list last drew: a list that is not drawn ends its preview.
+        std::uint32_t preview_uid = 0, preview_id = 0;
+        float preview_time = -1;
+        int list_frame = -1;
+        // Favorite clip ids, persisted as clip_favorites.txt next to the prop
+        // favorites (user_favorites.json) in the scene cache folder.
+        std::set<std::uint32_t> favorites;
+        std::string favorites_dir;
+        unsigned favorites_revision = 0;
+        // Optimistic apply until the DLYRIG01 publication shows the clip.
+        std::uint32_t pending_uid = 0, pending_id = 0;
+        double pending_until = -1;
+        // Scrub drag: the held frame previews at `scrub_time`; the release
+        // commits it paused and the preview holds until the publication
+        // reflects it (or `scrub_until`).
+        bool scrubbing = false;
+        float scrub_time = 0;
+        double scrub_until = -1;
+        std::uint32_t scrub_uid = 0, scrub_id = 0;
+        // Name cache for the header and the mini controls.
+        std::uint32_t name_id = 0;
+        std::string name;
+        // Freeze to pose: the runtime solves the shown frame, then the overrides
+        // stream one bone per editor event; Python commits one undo step.
+        struct Freeze {
+            std::uint32_t uid = 0;
+            unsigned index = 0;
+            bool waiting = false;
+            double deadline = -1;
+            std::vector<rig::BoneOverride> bones;
+            std::size_t next = 0;
+            bool streaming = false;
+            std::uint32_t token = 0;
+        } freeze;
+        // First row, its star and the Freeze button last drawn, for the rail
+        // regression (clicked through the same hit tests the user hits).
+        ImVec4 first_row_rect{}, first_star_rect{}, list_rect{};
+    } clips;
 
     bool busy() const noexcept { return drag_active || gizmo.active || ring.active; }
 };
@@ -245,4 +311,8 @@ struct RailDesignState {
             n.pending_until = ImGui::GetTime() + 1;
     }
 };
+// Rig drawer Clips page, every frame before the rail (and with `cancel` on
+// Escape): ends a preview whose list is no longer drawn and streams a solved
+// Freeze to pose (dolly_rail_drawers.cpp).
+void clip_browser_frame(RailDesignState& d, bool cancel = false) noexcept;
 }

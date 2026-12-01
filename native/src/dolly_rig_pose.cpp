@@ -511,7 +511,9 @@ bool Pose::edited() const noexcept {
     return !bones.empty();
 }
 
-bool Pose::empty() const noexcept { return preset == Preset::Bind && !edited(); }
+bool Pose::empty() const noexcept {
+    return preset == Preset::Bind && !edited() && !clip.active();
+}
 
 const BoneAngles* Pose::find(std::uint32_t key) const noexcept {
     for (const auto& bone : bones)
@@ -1373,6 +1375,152 @@ const Pose* PoseConfig::find(std::uint32_t uid) const noexcept {
     return nullptr;
 }
 
+// ----- clip rows ---------------------------------------------------------------
+
+bool encode_clip_row(const ClipRef& clip, float out[3]) noexcept {
+    if (!clip.active() || !out || !finite(clip.time) || clip.time < 0.0f ||
+        clip.time > kClipMaxTime || !finite(clip.speed))
+        return false;
+    const long centi = std::lround(double(clip.speed) * 100.0);
+    if (centi < 25 || centi > 200)
+        return false;
+    const std::uint32_t flags = (clip.loop ? kClipFlagLoop : 0u) |
+                                (clip.in_place ? kClipFlagInPlace : 0u) |
+                                (clip.paused ? kClipFlagPaused : 0u);
+    out[0] = float((clip.id >> 16) | (flags << 16));
+    out[1] = float((clip.id & 0xFFFFu) | (std::uint32_t(centi) << 16));
+    out[2] = clip.time;
+    return true;
+}
+
+bool decode_clip_row(const float value[3], ClipRef& out) noexcept {
+    if (!value)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!finite(value[i]) || value[i] < 0.0f)
+            return false;
+    // Both packed words are exact integers below 2^24 by construction.
+    if (value[0] != std::floor(value[0]) || value[1] != std::floor(value[1]) ||
+        value[0] >= float(1u << 19) || value[1] >= float(1u << 24) || value[2] > kClipMaxTime)
+        return false;
+    const auto high = std::uint32_t(value[0]);
+    const auto low = std::uint32_t(value[1]);
+    const std::uint32_t flags = high >> 16;
+    const std::uint32_t centi = low >> 16;
+    const std::uint32_t id = ((high & 0xFFFFu) << 16) | (low & 0xFFFFu);
+    if (!id || centi < 25 || centi > 200 || flags > 7)
+        return false;
+    ClipRef clip;
+    clip.id = id;
+    clip.time = value[2];
+    clip.speed = float(centi) / 100.0f;
+    clip.loop = (flags & kClipFlagLoop) != 0;
+    clip.in_place = (flags & kClipFlagInPlace) != 0;
+    clip.paused = (flags & kClipFlagPaused) != 0;
+    out = clip;
+    return true;
+}
+
+// ----- freeze to pose -------------------------------------------------------------
+
+BoneAngles quat_angles(const Quat& input) noexcept {
+    // angles_quat = yaw(Z) * pitch(Y) * roll(X): the aerospace Z-Y-X order.
+    const Quat q = quat_normalize(input);
+    constexpr double kRadToDeg = 180.0 / 3.14159265358979323846;
+    const double x = q.x, y = q.y, z = q.z, w = q.w;
+    const double roll = std::atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y));
+    const double sin_pitch = std::clamp(2.0 * (w * y - z * x), -1.0, 1.0);
+    const double pitch = std::asin(sin_pitch);
+    const double yaw = std::atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z));
+    BoneAngles out;
+    out.pitch = float(pitch * kRadToDeg);
+    out.yaw = float(yaw * kRadToDeg);
+    out.roll = float(roll * kRadToDeg);
+    for (float* v : {&out.pitch, &out.yaw, &out.roll})
+        if (!finite(*v))
+            *v = 0.0f;
+    return out;
+}
+
+void local_rotations(const std::vector<std::int16_t>& parents,
+                     const std::vector<BoneTransform>& model, std::vector<Quat>& out) {
+    out.resize(model.size());
+    for (std::size_t i = 0; i < model.size(); ++i) {
+        const int parent = i < parents.size() ? parents[i] : -1;
+        const Quat own = quat_normalize(model[i].rotation);
+        out[i] = parent < 0 || std::size_t(parent) >= model.size()
+                     ? own
+                     : quat_normalize(quat_multiply(
+                           quat_conjugate(quat_normalize(model[std::size_t(parent)].rotation)),
+                           own));
+    }
+}
+
+std::vector<BoneOverride> freeze_overrides(const Skeleton& base,
+                                           const std::vector<BoneClass>& classes,
+                                           const std::vector<Quat>& target_local,
+                                           const std::vector<char>& skip, std::size_t cap,
+                                           float min_deg) {
+    std::vector<BoneOverride> out;
+    const std::size_t count = base.size();
+    if (!valid_skeleton(base) || target_local.size() != count || classes.size() != count ||
+        (!skip.empty() && skip.size() != count))
+        return out;
+    std::vector<BoneTransform> bind;
+    if (!solve_model(base, {}, bind) || bind.size() != count)
+        return out;
+    struct Candidate {
+        int tier;
+        float degrees;
+        std::uint32_t key;
+        BoneAngles angles;
+    };
+    std::vector<Candidate> candidates;
+    constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!skip.empty() && skip[i])
+            continue;
+        const Quat local = quat_normalize(base.bind_local[i].rotation);
+        const Quat target = quat_normalize(target_local[i]);
+        Quat delta = quat_multiply(target, quat_conjugate(local));
+        const int parent = base.parents[i];
+        if (parent >= 0) {
+            const Quat& bp = bind[std::size_t(parent)].rotation;
+            delta = quat_multiply(bp, quat_multiply(delta, quat_conjugate(bp)));
+        }
+        delta = quat_normalize(delta);
+        const float w = std::min(1.0f, std::fabs(delta.w));
+        const float degrees = 2.0f * std::acos(w) * kRadToDeg;
+        if (!finite(degrees) || degrees <= min_deg)
+            continue;
+        const BoneClass& c = classes[i];
+        const int tier = c.role != Role::None ? 0 : c.helper ? 2 : 1;
+        candidates.push_back({tier, degrees, bone_key(base.names[i]), quat_angles(delta)});
+    }
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const Candidate& a, const Candidate& b) {
+                         return a.tier != b.tier ? a.tier < b.tier : a.degrees > b.degrees;
+                     });
+    for (const Candidate& c : candidates) {
+        if (out.size() >= cap)
+            break;
+        bool duplicate = false;
+        for (const BoneOverride& o : out)
+            duplicate |= o.key == c.key;
+        if (duplicate)
+            continue;
+        BoneAngles angles = c.angles;
+        for (float* v : {&angles.pitch, &angles.yaw, &angles.roll})
+            *v = std::clamp(*v, -kBoneAngleLimit, kBoneAngleLimit);
+        if (angles.zero())
+            continue;
+        out.push_back({c.key, angles});
+    }
+    std::sort(out.begin(), out.end(),
+              [](const BoneOverride& a, const BoneOverride& b) { return a.key < b.key; });
+    return out;
+}
+
 bool decode(const RigWireBlock& block, PoseConfig& out) {
     const RigWireHeader& header = block.header;
     if (std::memcmp(header.magic, kWireMagic, sizeof(kWireMagic)) != 0 ||
@@ -1415,6 +1563,13 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 continue;
             }
             entry->pose.preset = Preset(std::uint8_t(id));
+        } else if (row.key == kClipKey) {
+            ClipRef clip;
+            if (entry->pose.clip.active() || !decode_clip_row(row.value, clip)) {
+                ++result.rejected;
+                continue;
+            }
+            entry->pose.clip = clip;
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);

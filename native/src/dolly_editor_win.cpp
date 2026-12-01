@@ -1240,7 +1240,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigControl ||
         action == EditorAction::SceneSandboxRigBone ||
         action == EditorAction::SceneSandboxRigReset ||
-        action == EditorAction::SceneSandboxRigPreset;
+        action == EditorAction::SceneSandboxRigPreset ||
+        action == EditorAction::SceneSandboxRigClip ||
+        action == EditorAction::SceneSandboxRigFreeze;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1279,6 +1281,30 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (preset < 0 || preset >= double(rig::Preset::Count) ||
                 preset != std::floor(preset))
                 return false;
+        } else if (action == EditorAction::SceneSandboxRigClip) {
+            // pose[0] clip id (0 clears), [1] time, [2] speed, [3] flags
+            // (rig::kClipFlag*), [4] 1 merges a scrub / speed gesture.
+            const auto& p = *pose_override;
+            if (p[0] < 0 || p[0] > 4294967295.0 || p[0] != std::floor(p[0]) || p[1] < 0 ||
+                p[1] > double(rig::kClipMaxTime) || p[2] < double(rig::kClipSpeedMin) - 1e-6 ||
+                p[2] > double(rig::kClipSpeedMax) + 1e-6 || p[3] < 0 || p[3] > 7 ||
+                p[3] != std::floor(p[3]) || (p[4] != 0 && p[4] != 1))
+                return false;
+        } else if (action == EditorAction::SceneSandboxRigFreeze) {
+            // pose[0] token, [1] slot, [2] total (0..64), [3] bone key (0 only
+            // for an empty freeze), [4..6] pitch, yaw, roll degrees.
+            const auto& p = *pose_override;
+            const bool empty = p[2] == 0;
+            if (p[0] < 1 || p[0] > 4294967295.0 || p[0] != std::floor(p[0]) || p[1] < 0 ||
+                p[1] != std::floor(p[1]) || p[2] < 0 || p[2] > double(rig::kFreezeCap) ||
+                p[2] != std::floor(p[2]) || (empty ? p[1] != 0 || p[3] != 0 : p[1] >= p[2]))
+                return false;
+            if (!empty && (p[3] < double(rig::kBoneKeyBit) || p[3] > 4294967295.0 ||
+                           p[3] != std::floor(p[3])))
+                return false;
+            for (unsigned i = 4; i < 7; ++i)
+                if (std::abs(p[i]) > double(rig::kBoneAngleLimit))
+                    return false;
         } else if (action == EditorAction::SceneSandboxRigBone ||
                    action == EditorAction::SceneSandboxRigReset) {
             // pose[0] is a bone key (bit 31) or, for a whole-pose reset, 0.

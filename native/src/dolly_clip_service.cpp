@@ -1,0 +1,565 @@
+#include "dolly_clip_service.hpp"
+
+#include "dolly_attach.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
+namespace dolly::clip_service {
+namespace {
+
+namespace vc = vnmclip;
+using scene_sandbox_runtime::ClipCatalog;
+using scene_sandbox_runtime::ClipRow;
+
+constexpr std::size_t kCacheClips = 32;
+constexpr std::size_t kMaxPrepared = 48;
+constexpr unsigned kIndexThreads = 2;
+
+std::string lowered(std::string_view text) {
+    std::string out(text);
+    for (char& c : out) {
+        if (c >= 'A' && c <= 'Z')
+            c = char(c - 'A' + 'a');
+        else if (c == '\\')
+            c = '/';
+    }
+    return out;
+}
+
+std::string model_key(std::string_view model) {
+    std::string key = lowered(model);
+    if (key.size() > 2 && key.compare(key.size() - 2, 2, "_c") == 0)
+        key.resize(key.size() - 2);
+    return key;
+}
+
+struct PrepareKey {
+    const Shape* shape;
+    std::uint32_t id;
+    bool operator<(const PrepareKey& other) const noexcept {
+        return shape != other.shape ? shape < other.shape : id < other.id;
+    }
+};
+struct PrepareSlot {
+    State state = State::Loading;
+    std::shared_ptr<const Shape> shape;  // keeps the key's pointer alive
+    std::shared_ptr<const Prepared> prepared;
+    std::uint64_t used = 0;
+};
+struct CatalogRequest {
+    std::string model;
+    bool shared = false;
+    std::string hint;
+};
+
+class Worker {
+public:
+    // stop() runs from the runtime's shutdown; never join from a static
+    // destructor (it can run under the loader lock).
+    ~Worker() {
+        if (thread_.joinable())
+            thread_.detach();
+    }
+
+    void configure(const std::filesystem::path& vpk, const std::filesystem::path& cache) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        forced_vpk_ = vpk;
+        cache_dir_ = cache;
+        forced_ = true;
+    }
+
+    std::shared_ptr<const ClipCatalog> catalog(const std::string& model_input, bool shared,
+                                               const std::string& hint) {
+        const std::string model = model_key(model_input);
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (const auto& entry : catalogs_)
+            if (entry && entry->model == model && entry->shared == shared)
+                return entry;
+        const bool queued = pending_catalog_ && pending_catalog_->model == model &&
+                            pending_catalog_->shared == shared;
+        const bool running = running_catalog_.model == model && running_catalog_.shared == shared &&
+                             busy_catalog_;
+        if (!queued && !running) {
+            pending_catalog_ = CatalogRequest{model, shared, hint};
+            start_locked();
+            wake_.notify_all();
+        }
+        auto loading = std::make_shared<ClipCatalog>();
+        loading->model = model;
+        loading->shared = shared;
+        return loading;
+    }
+
+    State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
+                   std::shared_ptr<const Prepared>& out) {
+        if (!shape || !id)
+            return State::Failed;
+        std::unique_lock<std::mutex> lock(mutex_);
+        const PrepareKey key{shape.get(), id};
+        auto it = prepared_.find(key);
+        if (it != prepared_.end()) {
+            it->second.used = ++clock_;
+            out = it->second.prepared;
+            return it->second.state;
+        }
+        PrepareSlot slot;
+        slot.shape = shape;
+        slot.used = ++clock_;
+        prepared_.emplace(key, std::move(slot));
+        prepare_queue_.push_back(key);
+        trim_locked();
+        start_locked();
+        wake_.notify_all();
+        return State::Loading;
+    }
+
+    bool wait_idle(int timeout_ms) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        return idle_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
+            return !pending_catalog_ && prepare_queue_.empty() && !busy_catalog_ &&
+                   !busy_prepare_;
+        });
+    }
+
+    void stop() noexcept {
+        std::thread thread;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+            wake_.notify_all();
+            thread = std::move(thread_);
+        }
+        if (thread.joinable())
+            thread.join();
+        std::lock_guard<std::mutex> lock(mutex_);
+        stopping_ = false;
+        pending_catalog_.reset();
+        prepare_queue_.clear();
+        prepared_.clear();
+        catalogs_.clear();
+        cache_.reset();
+        library_.reset();
+        library_failed_ = false;
+        id_paths_.clear();
+        forced_ = false;
+        forced_vpk_.clear();
+        cache_dir_.clear();
+    }
+
+private:
+    void start_locked() {
+        if (thread_.joinable() || stopping_)
+            return;
+        try {
+            thread_ = std::thread([this] { run(); });
+        } catch (...) {
+        }
+    }
+
+    void trim_locked() {
+        while (prepared_.size() > kMaxPrepared) {
+            auto oldest = prepared_.end();
+            for (auto it = prepared_.begin(); it != prepared_.end(); ++it)
+                if (it->second.state != State::Loading &&
+                    (oldest == prepared_.end() || it->second.used < oldest->second.used))
+                    oldest = it;
+            if (oldest == prepared_.end())
+                return;
+            prepared_.erase(oldest);
+        }
+    }
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!stopping_) {
+            if (!prepare_queue_.empty()) {
+                const PrepareKey key = prepare_queue_.front();
+                prepare_queue_.pop_front();
+                auto it = prepared_.find(key);
+                if (it == prepared_.end())
+                    continue;
+                const auto shape = it->second.shape;
+                busy_prepare_ = true;
+                lock.unlock();
+                std::shared_ptr<const Prepared> result;
+                try {
+                    result = prepare(shape, key.id);
+                } catch (...) {
+                    result.reset();
+                }
+                lock.lock();
+                busy_prepare_ = false;
+                it = prepared_.find(key);
+                if (it != prepared_.end()) {
+                    it->second.prepared = result;
+                    it->second.state = result ? State::Ready : State::Failed;
+                }
+                idle_.notify_all();
+                continue;
+            }
+            if (pending_catalog_) {
+                running_catalog_ = *pending_catalog_;
+                pending_catalog_.reset();
+                busy_catalog_ = true;
+                const CatalogRequest request = running_catalog_;
+                lock.unlock();
+                std::shared_ptr<ClipCatalog> result;
+                try {
+                    result = build_catalog(request);
+                } catch (...) {
+                    result = std::make_shared<ClipCatalog>();
+                    result->model = request.model;
+                    result->shared = request.shared;
+                    result->failed = true;
+                    result->error = "The clip index could not be built.";
+                }
+                lock.lock();
+                busy_catalog_ = false;
+                running_catalog_ = {};
+                // Keep the newest four catalogs (own and shared of two heroes).
+                catalogs_.insert(catalogs_.begin(), std::move(result));
+                if (catalogs_.size() > 4)
+                    catalogs_.resize(4);
+                idle_.notify_all();
+                continue;
+            }
+            idle_.notify_all();
+            wake_.wait(lock);
+        }
+    }
+
+    // Worker thread only.
+    std::shared_ptr<const vc::ClipLibrary> library(const std::string& hint, std::string* error) {
+        std::filesystem::path vpk;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (library_ || library_failed_)
+                return library_;
+            vpk = forced_ ? forced_vpk_ : game_vpk();
+        }
+        std::error_code ec;
+        if (vpk.empty() || !std::filesystem::is_regular_file(vpk, ec))
+            vpk = std::filesystem::u8path(hint);
+        std::shared_ptr<vc::ClipLibrary> opened;
+        if (!vpk.empty() && std::filesystem::is_regular_file(vpk, ec))
+            opened = vc::ClipLibrary::open(vpk, error);
+        else if (error)
+            *error = "Deadlock's pak01_dir.vpk was not found.";
+        std::lock_guard<std::mutex> lock(mutex_);
+        library_ = opened;
+        library_failed_ = !opened && !hint.empty();
+        if (opened)
+            cache_ = std::make_unique<vc::ClipCache>(vc::library_loader(opened), kCacheClips);
+        return library_;
+    }
+
+    std::filesystem::path cache_dir() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return forced_ ? cache_dir_ : vc::default_cache_dir();
+    }
+
+    std::shared_ptr<ClipCatalog> build_catalog(const CatalogRequest& request) {
+        const auto started = std::chrono::steady_clock::now();
+        auto out = std::make_shared<ClipCatalog>();
+        out->model = request.model;
+        out->shared = request.shared;
+        std::string error;
+        const auto lib = library(request.hint, &error);
+        if (!lib) {
+            out->failed = true;
+            out->error = error.empty() ? "The clip library is unavailable." : error;
+            return out;
+        }
+        vc::IndexOptions options;
+        options.cache_dir = cache_dir();
+        options.threads = kIndexThreads;
+        vc::ClipIndex own;
+        if (!vc::build_hero_index(*lib, request.model, options, own, &error)) {
+            out->failed = true;
+            out->error = "No clips found for this character.";
+            return out;
+        }
+        append_rows(own, true, std::string(), out->rows);
+        out->own_count = std::uint32_t(out->rows.size());
+        remember(own);
+        if (request.shared) {
+            std::shared_ptr<const rig::Skeleton> target;
+            const std::string skeleton_id = lib->model_skeleton(request.model);
+            if (!skeleton_id.empty())
+                target = lib->skeleton(skeleton_id);
+            const std::size_t own_core =
+                target ? shared_core_bones(*target, *target) : std::size_t(0);
+            std::map<std::string, std::vector<std::string>> groups;
+            vc::ClipLibrary::Batch batch(*lib);
+            for (const auto& dir : vc::shared_clip_dirs(*lib, own.dirs)) {
+                if (!target || own_core < 8)
+                    break;
+                const std::string id = lib->dir_skeleton(dir, &batch);
+                if (id.empty())
+                    continue;
+                const auto skeleton = lib->skeleton(id);
+                // Retarget by bone name only onto a humanoid that shares most
+                // of the character's core chain.
+                if (!skeleton || shared_core_bones(*target, *skeleton) * 10 < own_core * 7)
+                    continue;
+                groups[owner_label(dir)].push_back(dir);
+            }
+            // "Shared" (animgraph2 and other common folders) first, then heroes.
+            std::vector<std::pair<std::string, std::vector<std::string>>> ordered(groups.begin(),
+                                                                                  groups.end());
+            std::stable_sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+                return (a.first == "Shared") > (b.first == "Shared");
+            });
+            for (const auto& [owner, dirs] : ordered) {
+                vc::ClipIndex index;
+                if (!vc::build_dir_index(*lib, dirs, "shared:" + lowered(owner), options, index,
+                                         &error))
+                    continue;
+                append_rows(index, false, owner, out->rows);
+                remember(index);
+            }
+        }
+        out->ready = true;
+        out->build_ms = std::chrono::duration<double, std::milli>(
+                            std::chrono::steady_clock::now() - started)
+                            .count();
+        return out;
+    }
+
+    // Visible clip ids of an index, so a later prepare needs no directory scan.
+    void remember(const vc::ClipIndex& index) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& clip : index.clips)
+            id_paths_.emplace(clip.id, clip.play_path);
+    }
+
+    // Worker thread: the decodable path of clip `id` (its +non_additive
+    // variant for an additive clip that has one).
+    std::string resolve(const vc::ClipLibrary& lib, std::uint32_t id) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto it = id_paths_.find(id);
+            if (it != id_paths_.end())
+                return it->second;
+        }
+        // Not browsed yet (a saved shot): one pass over the directory names.
+        std::unordered_map<std::uint32_t, std::string> found;
+        std::vector<std::string> variants;
+        for (const auto& dir : lib.clip_dirs()) {
+            const auto* files = lib.clips_in(dir);
+            if (!files)
+                continue;
+            for (const auto& file : *files) {
+                const std::string path = dir + "/" + file.name;
+                if (vc::is_non_additive_variant(path))
+                    variants.push_back(path);
+                else
+                    found.emplace(vc::clip_id(path), path);
+            }
+        }
+        for (const auto& variant : variants) {
+            const std::string base = vc::base_clip_path(variant);
+            if (!lib.exists(base))
+                found.emplace(vc::clip_id(variant), variant);
+        }
+        const auto it = found.find(id);
+        return it == found.end() ? std::string() : it->second;
+    }
+
+    std::shared_ptr<const Prepared> prepare(const std::shared_ptr<const Shape>& shape,
+                                            std::uint32_t id) {
+        if (!shape || !shape->bind)
+            return {};
+        const auto lib = library(std::string(), nullptr);
+        if (!lib)
+            return {};
+        std::string path = resolve(*lib, id);
+        if (path.empty())
+            return {};
+        vc::ClipCache* cache = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cache = cache_.get();
+        }
+        if (!cache)
+            return {};
+        auto clip = cache->get(path);
+        if (clip && clip->additive && !vc::is_non_additive_variant(path)) {
+            // The generated variant is the playable, non-additive clip.
+            const std::string suffix = ".vnmclip_c";
+            if (path.size() > suffix.size()) {
+                const std::string variant =
+                    path.substr(0, path.size() - suffix.size()) + ".vnmclip+non_additive.vnmclip_c";
+                if (lib->exists(variant))
+                    if (auto other = cache->get(variant))
+                        clip = std::move(other);
+            }
+        }
+        if (!clip || !clip->valid())
+            return {};
+        auto result = std::make_shared<Prepared>();
+        result->id = id;
+        result->clip = clip;
+        if (!vc::make_binding(*clip, *shape->bind, result->binding))
+            return {};
+        result->retargeted = !result->binding.same_skeleton;
+        result->attach = kept_attachments(shape->attach, result->binding);
+        return result;
+    }
+
+    std::mutex mutex_;
+    std::condition_variable wake_, idle_;
+    std::thread thread_;
+    bool stopping_ = false;
+    bool forced_ = false;
+    std::filesystem::path forced_vpk_, cache_dir_;
+    std::shared_ptr<const vc::ClipLibrary> library_;
+    bool library_failed_ = false;
+    std::unique_ptr<vc::ClipCache> cache_;
+    std::optional<CatalogRequest> pending_catalog_;
+    CatalogRequest running_catalog_;
+    bool busy_catalog_ = false, busy_prepare_ = false;
+    std::vector<std::shared_ptr<const ClipCatalog>> catalogs_;
+    std::map<PrepareKey, PrepareSlot> prepared_;
+    std::deque<PrepareKey> prepare_queue_;
+    std::unordered_map<std::uint32_t, std::string> id_paths_;
+    std::uint64_t clock_ = 0;
+};
+
+Worker& worker() {
+    static Worker instance;
+    return instance;
+}
+
+}  // namespace
+
+std::vector<rig::Attachment> kept_attachments(const std::vector<rig::Attachment>& attach,
+                                              const vnmclip::ClipBinding& binding) {
+    std::vector<rig::Attachment> kept;
+    for (const auto& a : attach) {
+        const bool driven = a.bone >= 0 && std::size_t(a.bone) < binding.track.size() &&
+                            binding.track[std::size_t(a.bone)] >= 0;
+        if (!(binding.same_skeleton && driven))
+            kept.push_back(a);
+    }
+    return kept;
+}
+
+std::string owner_label(std::string_view dir_input) {
+    const std::string dir = lowered(dir_input);
+    const std::size_t heroes = dir.find("/heroes_");
+    if (heroes == std::string::npos)
+        return "Shared";
+    const std::size_t start = dir.find('/', heroes + 1);
+    if (start == std::string::npos)
+        return "Shared";
+    const std::size_t end = dir.find('/', start + 1);
+    std::string folder = dir.substr(start + 1, end == std::string::npos ? std::string::npos
+                                                                        : end - start - 1);
+    // "lash_v2" -> "lash", "hornet_v3" -> "hornet".
+    const std::size_t version = folder.rfind("_v");
+    if (version != std::string::npos && version + 2 < folder.size() &&
+        folder.find_first_not_of("0123456789", version + 2) == std::string::npos)
+        folder.resize(version);
+    if (folder.empty())
+        return "Shared";
+    if (const char* name = attach_hero_name(folder.c_str()))
+        return name;
+    folder[0] = char(folder[0] >= 'a' && folder[0] <= 'z' ? folder[0] - 32 : folder[0]);
+    return folder;
+}
+
+std::size_t shared_core_bones(const rig::Skeleton& a, const rig::Skeleton& b) {
+    static constexpr const char* kCore[]{
+        "pelvis",      "spine_0",     "spine_1",     "spine_2",     "spine_3",
+        "neck_0",      "head",        "clavicle_l",  "clavicle_r",  "arm_upper_l",
+        "arm_upper_r", "arm_lower_l", "arm_lower_r", "hand_l",      "hand_r",
+        "leg_upper_l", "leg_upper_r", "leg_lower_l", "leg_lower_r", "ankle_l",
+        "ankle_r"};
+    const auto has = [](const rig::Skeleton& s, std::uint32_t key) {
+        for (const auto& name : s.names)
+            if (rig::bone_key(name) == key)
+                return true;
+        return false;
+    };
+    std::size_t count = 0;
+    for (const char* name : kCore) {
+        const std::uint32_t key = rig::bone_key(name);
+        count += has(a, key) && has(b, key);
+    }
+    return count;
+}
+
+void append_rows(const vnmclip::ClipIndex& index, bool own, const std::string& owner,
+                 std::vector<ClipRow>& rows) {
+    rows.reserve(rows.size() + index.clips.size());
+    for (const auto& clip : index.clips) {
+        ClipRow row;
+        row.id = clip.id;
+        row.category = std::uint8_t(std::min<unsigned>(unsigned(clip.category),
+                                                        scene_sandbox_runtime::kClipCategoryCount -
+                                                            1));
+        row.additive = clip.additive;
+        row.looping = clip.looping;
+        row.own = own;
+        row.frames = clip.frames;
+        row.duration = clip.duration;
+        row.name = clip.name;
+        row.owner = owner;
+        row.path = clip.path;
+        row.haystack = lowered(clip.name + " " + owner + " " + clip.stem);
+        rows.push_back(std::move(row));
+    }
+}
+
+std::filesystem::path game_vpk() {
+#ifdef _WIN32
+    wchar_t buffer[MAX_PATH * 2]{};
+    const DWORD length = GetModuleFileNameW(nullptr, buffer, DWORD(std::size(buffer)));
+    if (!length || length >= std::size(buffer))
+        return {};
+    // <install>/game/bin/win64/deadlock.exe -> <install>/game/citadel/pak01_dir.vpk
+    const std::filesystem::path exe(buffer);
+    const auto game = exe.parent_path().parent_path().parent_path();
+    auto vpk = game / L"citadel" / L"pak01_dir.vpk";
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(vpk, ec))
+        return vpk;
+#endif
+    return {};
+}
+
+void configure(const std::filesystem::path& vpk, const std::filesystem::path& cache_dir) {
+    worker().configure(vpk, cache_dir);
+}
+
+std::shared_ptr<const ClipCatalog> catalog(const std::string& model, bool shared,
+                                           const std::string& vpk_hint) {
+    return worker().catalog(model, shared, vpk_hint);
+}
+
+State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
+               std::shared_ptr<const Prepared>& out) {
+    return worker().prepared(shape, id, out);
+}
+
+bool wait_idle(int timeout_ms) { return worker().wait_idle(timeout_ms); }
+
+void stop() noexcept { worker().stop(); }
+
+}  // namespace dolly::clip_service

@@ -1,0 +1,77 @@
+#pragma once
+// Scene sandbox animation clips: the engine-free half of clip playback.
+//
+// One lazily started worker thread owns the game VPK's clip directory
+// (vnmclip::ClipLibrary), a 32-clip LRU of decoded clips (vnmclip::ClipCache)
+// and the per-character clip catalogs the Rig drawer browses. It decodes a
+// clip and binds it to a character's skeleton by bone name. The game thread
+// only picks up a ready `Prepared` clip and samples it: no disk I/O and no
+// decoding ever runs in a frame. Requests run one at a time, so a whole
+// shared catalog never competes with a decode for memory.
+#include "dolly_rig_pose.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_vnmclip.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace dolly::clip_service {
+
+// A spawned character as the worker needs it; immutable once built.
+struct Shape {
+    std::string model;  // lowercase "models/.../x.vmdl"
+    std::shared_ptr<const rig::Skeleton> bind;
+    // The idle preset's carried accessories (rig::resolve_attachments).
+    std::vector<rig::Attachment> attach;
+};
+
+// One clip bound to one character, ready to sample on the game thread.
+struct Prepared {
+    std::uint32_t id = 0;
+    std::shared_ptr<const vnmclip::DecodedClip> clip;
+    vnmclip::ClipBinding binding;
+    // The carried accessories this clip leaves on their hands. The character's
+    // own clip animates its weapon and book natively, so only the accessories
+    // it does not drive stay attached; another character's clip keeps every
+    // accessory in the hand (its retargeted weapon track would float off a hand
+    // of different proportions).
+    std::vector<rig::Attachment> attach;
+    bool retargeted = false;
+};
+
+enum class State : std::uint8_t { Loading = 0, Ready, Failed };
+
+// Accessories kept on their carriers under `binding` (see Prepared::attach).
+std::vector<rig::Attachment> kept_attachments(const std::vector<rig::Attachment>& attach,
+                                              const vnmclip::ClipBinding& binding);
+// "models/heroes_staging/haze/clips" -> "Haze"; "models/animgraph2/..." -> "Shared".
+std::string owner_label(std::string_view dir);
+// Core humanoid bones a skeleton shares with another, by name.
+std::size_t shared_core_bones(const rig::Skeleton& a, const rig::Skeleton& b);
+// The catalog rows of one index.
+void append_rows(const vnmclip::ClipIndex& index, bool own, const std::string& owner,
+                 std::vector<scene_sandbox_runtime::ClipRow>& rows);
+
+// The game's pak01_dir.vpk from the running executable (game/bin/win64 ->
+// game/citadel); empty when it is not there.
+std::filesystem::path game_vpk();
+// Tests: use `vpk` (and no disk cache when `cache_dir` is empty).
+void configure(const std::filesystem::path& vpk, const std::filesystem::path& cache_dir);
+
+// Overlay thread (see scene_sandbox_runtime::clip_catalog).
+std::shared_ptr<const scene_sandbox_runtime::ClipCatalog> catalog(const std::string& model,
+                                                                  bool shared,
+                                                                  const std::string& vpk_hint);
+// Game thread: clip `id` bound to `shape`. Ready fills `out`; Loading queues
+// the decode once; Failed for an unknown id or a clip that cannot bind.
+State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
+               std::shared_ptr<const Prepared>& out);
+// Blocks until the worker has drained its queue (tests only).
+bool wait_idle(int timeout_ms);
+// Joins the worker and drops the library, caches and results.
+void stop() noexcept;
+
+}  // namespace dolly::clip_service

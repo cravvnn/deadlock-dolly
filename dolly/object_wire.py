@@ -39,7 +39,9 @@ and the status tail (``SCENE_RIG_OFFSET`` = page + 25,600)::
 ``key`` < 14 is a quick control (``dolly.rig_pose.CONTROL_IDS`` order) with the
 degrees in value[0]; a key with bit 31 is a bone override (pitch, yaw, roll);
 ``key`` 0x100 is the base preset (value[0] = 1 for the bundled idle pose), one
-row per character however many bones the preset moves.
+row per character however many bones the preset moves; ``key`` 0x101 is the
+character's animation clip, one row packed NaN-proof by
+``rig_pose.encode_clip_row`` (id as two exact integers, flags, speed, time).
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 
@@ -223,6 +225,11 @@ def unpack_rig(data):
             if v0 != int(v0) or not 0 <= int(v0) < len(rig_pose.PRESETS) or v1 or v2:
                 raise ValueError("Rig pose row names an unknown preset")
             pose["preset"] = rig_pose.PRESETS[int(v0)]
+        elif key == rig_pose.CLIP_KEY:
+            # The path stays editor-side; the wire carries the id only.
+            if "clip" in pose:
+                raise ValueError("Rig pose block holds two clips for one character")
+            pose["clip"] = rig_pose.decode_clip_row(v0, v1, v2)
         elif key < len(rig_pose.CONTROL_IDS):
             pose.setdefault("controls", {})[rig_pose.CONTROL_IDS[key]] = v0
         else:
