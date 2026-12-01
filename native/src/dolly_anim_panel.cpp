@@ -127,9 +127,18 @@ double nice_step(double seconds_per_px) {
 
 }  // namespace
 
+void OverlayPanel::sync_stage(const EditorSnapshot& state) noexcept {
+    stage_ui_ = state.stage;
+    // Stage opens the bottom dock on Campaths; Replay has nothing to show.
+    if (stage_ui_ && timeline_mode() == 0)
+        set_dock_mode(1);
+}
+
 void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
     if (mode > 3)
         return;
+    if (stage_ui_ && mode == 0)
+        mode = 1;
     const bool was_anim = anim_view_;
     curve_view_ = mode == 2;
     anim_view_ = mode == 3;
@@ -148,8 +157,13 @@ bool OverlayPanel::draw_dock_modes() {
     // after it at any resolution.
     const unsigned mode = timeline_mode();
     bool changed = false;
-    for (unsigned i = 0; i < 4; ++i) {
-        k::At(kModeX[i], 17);
+    // Stage omits the Replay pill and shifts the rest left, so the strip
+    // still ends before the Curves toolbar and Play cinematic.
+    const unsigned first = stage_ui_ ? 1u : 0u;
+    const float shift = stage_ui_ ? kModeX[1] - kModeX[0] : 0.f;
+    dock_mode_rects_[0] = ImVec4();
+    for (unsigned i = first; i < 4; ++i) {
+        k::At(kModeX[i] - shift, 17);
         if (k::Tab(kModeNames[i], i == mode, kModeW[i]) && i != mode) {
             set_dock_mode(i);
             ImGui::ClearActiveID();

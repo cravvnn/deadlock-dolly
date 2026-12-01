@@ -29,6 +29,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     auto& d = *rail_design_;
     auto& io = ImGui::GetIO();
     const float s = panel_scale;
+    sync_stage(state);
+    // Stage: a live map with no replay; replay-only controls are omitted.
+    const bool stage = state.stage;
     EditorCameraList list{};
     const bool have_list = editor_camera_list(list) && list.total == state.camera_count;
     EditorLiteReplayInfo info{};
@@ -140,6 +143,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     !state.attach_preview)
                     d.send(EditorAction::FocusReplayPlayer, replay_player_filter_);
             };
+            if (!stage) {
             k::At(503.5f, 17);
             if (k::ChevronButton("##previous-player", k::Dir::Left,
                                  players.empty() || state.playing || state.attach_preview)) {
@@ -174,8 +178,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 replay_player_filter_ = players[player];
                 focus();
             }
+            }
             k::At(743, 24);
-            k::Text("Kills  |  Wheel: zoom", t::text_dim, k::Role::Body, 16, 360, k::Align::Right);
+            k::Text(stage ? "Wheel: zoom" : "Kills  |  Wheel: zoom", t::text_dim, k::Role::Body, 16,
+                    360, k::Align::Right);
             const bool shot = lite_campath_timeline_;
             const float track_end = shot ? 835.f : 903.f;
             rail_track_rect_ =
@@ -227,7 +233,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const float span = timeline_view_end_ - timeline_view_start_;
             int hovered = -1;
             float nearest = 8 * s;
-            if (kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1))))
+            if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1))))
                 for (unsigned i = 0; i < events.count; ++i) {
                     const auto& event = events.kills[i];
                     const auto kind = replay_event_kind(event, replay_player_filter_);
@@ -272,7 +278,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     d.send(EditorAction::SeekReplayTick, event.tick);
                 }
             }
-            if (!shot && track.committed &&
+            if (!stage && !shot && track.committed &&
                 valid_lite_seek_tick(double(lite_replay_cursor_), info.total_ticks))
                 d.send(EditorAction::SeekReplayTick, double(lite_replay_cursor_));
             for (unsigned i = 0; i <= 4; ++i) {
@@ -294,6 +300,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                           static_cast<long long>(have_info ? info.total_ticks : 0));
             if (!lite_tick_editing_)
                 std::snprintf(lite_tick_draft_, sizeof(lite_tick_draft_), "%d", state.tick);
+            if (!stage) {
             k::At(934, 86);
             k::Text("Tick", t::text_muted, k::Role::Body, 16);
             {
@@ -312,32 +319,39 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 k::At(1054, 86);
                 k::Text(readout, t::text_dim);
             }
-            k::At(17, 141);
-            if (k::Button(state.paused ? "Resume" : "Pause", 78))
-                d.send(EditorAction::PlayPause);
+            }
+            // Stage has no replay to pause: the shot row starts at the left.
+            const float row = stage ? -88.f : 0.f;
+            if (!stage) {
+                k::At(17, 141);
+                if (k::Button(state.paused ? "Resume" : "Pause", 78))
+                    d.send(EditorAction::PlayPause);
+            }
             if (shot) {
-                k::At(105, 141);
+                k::At(105 + row, 141);
                 if (k::Button("Seek here", 83, k::Btn::Secondary,
                               state.playing || state.attach_preview || !state.camera_count))
                     d.send(EditorAction::SeekShot, lite_shot_time_);
             }
-            k::At(shot ? 198 : 105, 141);
+            k::At((shot ? 198 : 105) + row, 141);
             if (k::ChevronButton("##prev-camera", k::Dir::Left,
                                  !state.paused || state.playing || state.attach_preview ||
                                      !state.camera_count))
                 d.send(EditorAction::PreviousView);
-            k::At(shot ? 233 : 140, 141);
+            k::At((shot ? 233 : 140) + row, 141);
             if (k::ChevronButton("##next-camera", k::Dir::Right,
                                  !state.paused || state.playing || state.attach_preview ||
                                      !state.camera_count))
                 d.send(EditorAction::NextView);
-            auto& pause = d.number("##pause-after-capture", state.pause_after_capture ? 1 : 0);
-            bool paused = pause.value != 0;
-            k::At(717, 147);
-            if (k::Checkbox("Pause after capture", &paused) &&
-                d.send(EditorAction::SetPauseAfterCapture, paused ? 1 : 0)) {
-                pause.value = paused ? 1 : 0;
-                pause.pending_until = ImGui::GetTime() + 1;
+            if (!stage) {
+                auto& pause = d.number("##pause-after-capture", state.pause_after_capture ? 1 : 0);
+                bool paused = pause.value != 0;
+                k::At(717, 147);
+                if (k::Checkbox("Pause after capture", &paused) &&
+                    d.send(EditorAction::SetPauseAfterCapture, paused ? 1 : 0)) {
+                    pause.value = paused ? 1 : 0;
+                    pause.pending_until = ImGui::GetTime() + 1;
+                }
             }
             k::At(864, 148);
             k::Text("Speed", t::text_muted);

@@ -1,0 +1,582 @@
+"""Stage mode: stage, animate and record on a live map without a replay.
+
+A Stage session launches the same isolated editing game as Replay mode, stays
+in the Hideout or loads Midtown, and drives the native camera under the
+``stage:<map>`` identity instead of a ``.dem`` name. The native bridge admits
+that identity only while no replay plays (fault 12 otherwise), runs its shot
+clock from QPC (or speed / fps per view during a fixed-step take) and hides the
+local Hideout hero from the frame. Nothing here touches Replay mode: every
+controller hook dispatches on ``_stage_map`` and leaves the replay path as is.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+import threading
+import time
+
+from .camera_commands import numeric
+from .console import ConsoleError, ConsoleTimeout, parse_demo_info
+from .convar_response import read_cvar_value
+from .native_effects import compile_effects
+from .pacing import FrameWait
+from .path import Project
+
+LOG = logging.getLogger("dolly")
+
+STAGE_PREFIX = "stage:"
+HIDEOUT_MAP = "dl_hideout"
+MIDTOWN_MAP = "dl_midtown"
+STAGE_MAPS = (HIDEOUT_MAP, MIDTOWN_MAP)
+_MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
+
+# Midtown is a live match. Stop lane troopers, neutrals and practice bots, and
+# remove the ones already walking, before the stage is handed to the user.
+NPC_OFF_CVARS = {"citadel_trooper_spawn_enabled": 0, "citadel_npc_spawn_enabled": 0,
+                 "citadel_neutral_spawn_enabled": 0, "citadel_spawn_practice_bots": 0}
+NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs"
+# The whole session hides the game HUD, its free cursor and the view model.
+STAGE_HUD_VALUES = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1,
+                    "hud_free_cursor": 0, "r_drawviewmodel": 0}
+# A clear Midtown overlook (x, y, z, pitch, yaw) as the stage's first view.
+MIDTOWN_OVERLOOK = (-7930.13, -1329.42, 437.66, 24.54, 52.16)
+
+
+def validate_stage_map(name) -> str:
+    """The supported Stage map for ``name``, or ValueError."""
+    if not isinstance(name, str) or not _MAP_NAME.fullmatch(name):
+        raise ValueError("Stage maps are lowercase names such as dl_hideout or dl_midtown.")
+    if name not in STAGE_MAPS:
+        raise ValueError("Stage mode supports dl_hideout and dl_midtown.")
+    return name
+
+
+def is_stage_session_name(name) -> bool:
+    """Exactly the native ``stage:[a-z0-9_]{1,64}`` sentinel."""
+    return (isinstance(name, str) and name.startswith(STAGE_PREFIX)
+            and _MAP_NAME.fullmatch(name[len(STAGE_PREFIX):]) is not None)
+
+
+def stage_session_name(stage_map) -> str:
+    name = STAGE_PREFIX + str(stage_map)
+    if not is_stage_session_name(name):
+        raise ValueError("Stage maps are lowercase names such as dl_hideout or dl_midtown.")
+    return name
+
+
+def stage_map_of(name):
+    """The map of a Stage session name, or None for anything else."""
+    return name[len(STAGE_PREFIX):] if is_stage_session_name(name) else None
+
+
+class StageModeMixin:
+    """Stage-session behaviour on the Controller; inert while ``_stage_map`` is None."""
+
+    _stage_map = None
+
+    # -- identity -------------------------------------------------------------
+
+    def _session_name(self):
+        """The native camera identity: ``stage:<map>`` or the replay's file name."""
+        if self._stage_map:
+            return stage_session_name(self._stage_map)
+        if self._demo is None:
+            raise RuntimeError("Launch the local replay from Dolly first.")
+        return self._demo.name
+
+    def _session_key(self):
+        """What a take or export binds to besides the game session."""
+        return (STAGE_PREFIX, self._stage_map) if self._stage_map else self._demo
+
+    def _require_session(self, require_tick=True, *, timeout=3):
+        return self._require_demo(require_tick, timeout=timeout)
+
+    def _require_stage(self, require_tick=True, *, timeout=3):
+        """A live stage: no replay may be playing. There is no replay tick."""
+        output = self._request("demo_info", allow_error=True, timeout=timeout)
+        try:
+            info = parse_demo_info(output)
+        except ValueError:
+            info = {"playing": None}
+        if info.get("playing") is True:
+            raise RuntimeError("A replay started during the stage session. Close the game and start the stage again.")
+        with self._state_lock:
+            self._state["tick"] = None
+            self._state["total_ticks"] = None
+        return {"playing": False, "paused": False, "stage": self._stage_map,
+                "name": stage_session_name(self._stage_map), "tick": 0, "time": 0.0,
+                "total_ticks": None}
+
+    def _require_native_stage(self, status, *, allow_idle=False):
+        name = status.get("demo_name")
+        state = status.get("state")
+        idle = allow_idle and not name and state in ("probe", "stopped")
+        if name != stage_session_name(self._stage_map) and not idle:
+            raise RuntimeError("The native stage camera lost its session. Camera playback stopped; "
+                               "start the stage again through Dolly.")
+        disallowed = (("fault", "unsupported", "starting") if allow_idle
+                      else ("fault", "unsupported", "starting", "probe", "stopped"))
+        if state in disallowed:
+            raise RuntimeError("Native camera is unavailable: " + str(status.get("message") or state))
+
+    # -- startup --------------------------------------------------------------
+
+    def start_stage(self, game_path, stage_map, protocol="netcon", native=True,
+                    launch_options="", cancel_event=None, graphics_profile="",
+                    allow_mod_overrides=False, nvidia_dlss=False):
+        """Launch, initialize in the Hideout, enter the stage map and open flight."""
+        stage_map = validate_stage_map(stage_map)
+        if not native:
+            raise ValueError("Stage mode needs the Native camera driver.")
+        with self._op_lock:
+            self._refuse_second_launch()
+            try:
+                self._check_startup_cancelled(cancel_event)
+                options = {"graphics_profile": graphics_profile} if graphics_profile else {}
+                if nvidia_dlss:
+                    options["nvidia_dlss"] = True
+                self.launch(game_path, None, protocol, native=True, launch_options=launch_options,
+                            allow_mod_overrides=allow_mod_overrides, stage=stage_map, **options)
+                self._message("Starting Deadlock for the stage. Waiting for its console connection...",
+                              startup_stage="waiting_console")
+
+                def connected():
+                    if not self._session.owns_console_port():
+                        return None
+                    try:
+                        return self.connect()
+                    except (RuntimeError, OSError) as exc:
+                        self._startup_evidence["connection_wait"] = str(exc)
+                        return None
+
+                self._startup_wait(connected, "waiting for the game console", cancel_event)
+                bridge = self._native_bridge()
+                if bridge is None:
+                    raise RuntimeError("Stage mode needs the native camera bridge. Rebuild the complete Windows package.")
+                initial_frame = int(bridge.status().get("frame_count", 0))
+                self._message("Connected. Waiting for the rendered hideout and unlocker command...",
+                              startup_stage="waiting_hideout")
+                readiness = self._startup_wait(lambda: self._automatic_hideout_check(initial_frame),
+                                               "waiting for hideout readiness", cancel_event)
+                self._message("Hideout ready. Initializing the camera CVAR unlocker...",
+                              startup_stage="initializing_unlocker")
+                self._check_startup_cancelled(cancel_event)
+                self.initialize_unlocker()
+                self._startup_evidence["automatic_readiness"] = readiness
+                self._check_startup_cancelled(cancel_event)
+                try:
+                    self._wait_dashboard_preload(initial_frame, cancel_event)
+                except Exception as exc:
+                    # The stage never opens a replay, so a dashboard preload that
+                    # never starts does not block it. Cancellation still does.
+                    self._check_startup_cancelled(cancel_event)
+                    if not self._alive():
+                        raise
+                    LOG.info("Stage startup continues without a dashboard preload: %s", exc)
+                    self._startup_evidence["stage_preload"] = str(exc)
+                self._check_startup_cancelled(cancel_event)
+                self._enter_stage_map(bridge, cancel_event)
+                self._apply_stage_hud()
+                bridge.configure_editor(stage=True)
+                self.probe()
+                self._check_startup_cancelled(cancel_event)
+                self._message("Opening the stage camera editor...", startup_stage="entering_editor")
+                self.toggle_console(False)
+                self.enter_native_flight(cancelled=cancel_event.is_set if cancel_event is not None else None)
+                self._message("Stage ready. Place characters and props, author a camera path and record. "
+                              "F7 opens the console.", startup_stage="editing_ready")
+                self._record_native_renderer()
+                return self.status()
+            except Exception as exc:
+                failure = self._startup_failed(exc, cancel_event)
+                if failure is not exc:
+                    raise failure from exc
+                raise
+
+    def _enter_stage_map(self, bridge, cancel_event):
+        if self._stage_map == HIDEOUT_MAP:
+            # The Hideout is already a live local map. The native camera hides
+            # the local hero once the stage camera owns the view.
+            self._startup_evidence["stage"] = {"map": HIDEOUT_MAP, "loaded": False}
+            return
+        before = bridge.scene_sandbox_status() or {}
+        generation = before.get("world_generation")
+        frames = int(bridge.status().get("frame_count", 0))
+        self._message("Loading the Midtown stage...", startup_stage="loading_stage")
+        try:
+            self._request("map " + self._stage_map, timeout=8, allow_error=True)
+        except ConsoleTimeout:
+            LOG.info("Map load did not answer the console in time; waiting for the new world")
+
+        def loaded():
+            native = bridge.status()
+            if native.get("state") in ("fault", "unsupported"):
+                raise RuntimeError("Native camera failed while loading the stage: " + str(native.get("message")))
+            sandbox = bridge.scene_sandbox_status() or {}
+            if sandbox.get("world_generation") == generation or not sandbox.get("world_ready"):
+                return None
+            if int(native.get("frame_count", 0)) <= frames + 60:
+                return None
+            return {"world_generation": sandbox.get("world_generation"),
+                    "frame_count": int(native.get("frame_count", 0))}
+
+        evidence = self._startup_wait(loaded, "loading the Midtown stage", cancel_event, timeout=240)
+        self._check_startup_cancelled(cancel_event)
+
+        def answering():
+            try:
+                self._request("echo DOLLY_STAGE_READY", timeout=4)
+            except ConsoleError:
+                return None
+            return True
+
+        self._startup_wait(answering, "waiting for the Midtown console", cancel_event, timeout=60)
+        self._stage_npc_preamble()
+        self._request("citadel_spectator_mode 1")
+        self._request("spec_goto " + " ".join(numeric(value) for value in MIDTOWN_OVERLOOK))
+        evidence.update(map=self._stage_map, loaded=True, overlook=list(MIDTOWN_OVERLOOK))
+        self._startup_evidence["stage"] = evidence
+
+    def _stage_journal(self):
+        journal = getattr(self, "_stage_restore", None)
+        if journal is None:
+            journal = self._stage_restore = {}
+        return journal
+
+    def _stage_npc_preamble(self):
+        journal = self._stage_journal()
+        output = self._request("; ".join(NPC_OFF_CVARS))
+        for name in NPC_OFF_CVARS:
+            journal.setdefault(name, read_cvar_value(name, output))
+        self._request("; ".join(name + " " + numeric(value) for name, value in NPC_OFF_CVARS.items()))
+        self._request(NPC_CLEAR_COMMAND, allow_error=True)
+
+    def _apply_stage_hud(self):
+        """Hide the HUD, free cursor and view model; originals return on disconnect."""
+        journal = self._stage_journal()
+        output = self._request("; ".join(STAGE_HUD_VALUES))
+        for name in STAGE_HUD_VALUES:
+            journal.setdefault(name, read_cvar_value(name, output))
+        self._request("; ".join(name + " " + numeric(value) for name, value in STAGE_HUD_VALUES.items()))
+        self._verify_game_ui_values(dict(STAGE_HUD_VALUES))
+
+    def _restore_stage_settings(self):
+        journal = getattr(self, "_stage_restore", None)
+        if not journal or not self._alive() or self._console is None:
+            if not self._alive():
+                self._stage_restore = {}
+            return None
+        try:
+            self._request("; ".join(name + " " + numeric(value) for name, value in sorted(journal.items())))
+            self._stage_restore = {}
+        except Exception as exc:  # noqa: BLE001 - disconnect must still finish
+            LOG.warning("Stage settings restoration remains pending: %s", exc)
+            return "Stage HUD settings could not be restored. " + str(exc)
+        return None
+
+    # -- game UI handoff (stage keeps its own session-long HUD journal) --------
+
+    def _remember_game_ui_settings(self):
+        if self._stage_map:
+            return None
+        return super()._remember_game_ui_settings()
+
+    def _hide_game_ui(self):
+        if self._stage_map:
+            return self._apply_stage_hud()
+        return super()._hide_game_ui()
+
+    def _restore_game_ui_settings(self):
+        if self._stage_map:
+            return None
+        return super()._restore_game_ui_settings()
+
+    def _detach_spectator_view(self):
+        # No spectated replay hero: Midtown already spectates, the Hideout
+        # hero is hidden by the native stage camera.
+        if self._stage_map:
+            return None
+        return super()._detach_spectator_view()
+
+    def _suppress_own_health_hud(self):
+        if self._stage_map:
+            return None
+        return super()._suppress_own_health_hud()
+
+    # -- probe ----------------------------------------------------------------
+
+    def _stage_probe(self):
+        from .camera_commands import ASPECT_CVAR
+        self.stop()
+        self._require_unlocker()
+        self._request("version", allow_error=True)
+        info = self._require_stage(require_tick=False)
+        names = ["spec_goto", "spec_pos", "cl_citadel_forceangles", "host_framerate", ASPECT_CVAR,
+                 "r_citadel_depthoffield_enable", "r_citadel_depthoffield_aperture_diameter",
+                 "r_citadel_depthoffield_focus_distance", "r_depth_of_field"]
+        capabilities = {}
+        for name in names:
+            if name.startswith("r_") or name == "host_framerate":
+                try:
+                    read_cvar_value(name, self._request(name, allow_error=True))
+                    capabilities[name] = True
+                except ValueError:
+                    capabilities[name] = False
+            else:
+                capabilities[name] = self._console_command_available(name) is not False
+        self._probe_result = {"capabilities": capabilities, "demo": info, "stage": self._stage_map,
+                              "live_tick_available": False, "camera_effect_verified": False,
+                              "replay_tick_rate": None,
+                              "note": "Stage session: no replay. Command availability only."}
+        bridge = self._native_bridge()
+        if bridge is None:
+            raise RuntimeError("Stage mode needs the native camera bridge.")
+        native = bridge.status()
+        self._native_last_status = native
+        self._probe_result["native_camera"] = native
+        if native.get("state") in ("starting", "fault", "unsupported"):
+            raise RuntimeError("Native camera is not ready: " + str(native.get("message") or native.get("state")))
+        if int(native.get("frame_count", 0)) <= 0:
+            raise RuntimeError("Native camera has not seen a rendered stage view.")
+        needed = ("spec_goto", "cl_citadel_forceangles", "host_framerate", self.lens_cvar)
+        missing = [name for name in needed if not capabilities.get(name)]
+        if missing:
+            raise RuntimeError("Required controls were not confirmed: " + ", ".join(missing) + ". Export diagnostics.")
+        self._message("Stage camera controls found.", startup_stage="replay_ready")
+        return self._probe_result
+
+    # -- recording preparation ------------------------------------------------
+
+    def _stage_prepare_recording(self, project=None, *, frozen=False):
+        self._recording_replay = None
+        self._recording_warmup = None
+        if self._recorder_active():
+            raise RuntimeError("Finish the current recording before preparing another.")
+        self._require_probe()
+        self._require_stage()
+        bridge = self._native_bridge()
+        if bridge is None:
+            raise RuntimeError("Recording preparation requires the native camera.")
+        if frozen:
+            return
+        pose = self._native_pose(bridge.status(), "applied_pose" if self._native_active else "original_pose")
+        self.stop()
+        self._stop_event.clear()
+        if project is not None:
+            project = Project.from_dict(project.to_dict())
+            compile_effects(project)
+            pose = project.evaluate(0)
+        self.enter_native_flight(pose=pose)
+        if project is None:
+            self._resume_debug_view()
+        self._recording_replay = (self._session, self._session_name(), 0)
+        self._message("Stage prepared for recording. Play the shot once, then finish recording.")
+
+    def _stage_prepare_shot(self):
+        if self._recorder_active():
+            prepared, self._recording_replay = self._recording_replay, None
+            self._recording_warmup = None
+            if (prepared is None or prepared[0] is not self._session
+                    or prepared[1] != self._session_name()):
+                raise RuntimeError("This recording has no unused prepared shot. Finish recording and "
+                                   "start a new recording before playing again.")
+            self._wait_for_recorder_ready()
+            return None
+        self._recording_replay = None
+        self._recording_warmup = None
+        return None
+
+    # -- playback ---------------------------------------------------------------
+
+    def _stage_play(self, project, time=0, speed=1, rate=60, frozen=False, hide_hud=True):
+        native = self._native_bridge()
+        if native is None:
+            raise RuntimeError("Stage mode needs the native camera bridge.")
+        compile_effects(project)
+        with self._op_lock:
+            resume_free_camera = self._native_manual
+            if self._recorder_active():
+                self._stop_before_new_shot(preserve_layers=True)
+            else:
+                self._stop_before_new_shot()
+            self._native_pause_intent = None
+            if self._playback_restore or self._restore:
+                raise RuntimeError("Previous settings still need restoration. Reconnect and use Stop / restore before playing again.")
+            self._stop_event.clear()
+            self._require_probe()
+            self._require_stage()
+            self._require_native_dof_support(project)
+            project = Project.from_dict(project.to_dict())
+            speed, rate = float(speed), float(rate)
+            if not math.isfinite(speed) or not .05 <= speed <= 4:
+                raise ValueError("Playback speed must be between 0.05 and 4.")
+            export = getattr(self, "_export_timing", None)
+            if export and export.get("speed"):
+                speed = float(export["speed"])
+            self.suspend_export_timing()
+            if rate not in (30, 60, 120):
+                raise ValueError("Choose a command rate of 30, 60, or 120.")
+            start = self._shot_time(project, time)
+            self._stage_prepare_shot()
+            self._snapshot(project)
+            self._playback_details = {"project": project.to_dict(), "start_time": start,
+                                      "resume_free_camera": resume_free_camera, "speed": speed,
+                                      "rate": rate, "frozen": False, "hide_hud": bool(hide_hud),
+                                      "camera_backend": "native", "stage": self._stage_map,
+                                      "camera_rate": "main view callbacks",
+                                      "clock": "stage QPC; speed / fps per view in fixed step"}
+            self._playback_metrics = {"updates": 0, "requested_updates_per_second": rate,
+                                      "elapsed_seconds": 0}
+            self._playback_samples.clear()
+            try:
+                self._temporary_playback_value("engine_no_focus_sleep", 0.0)
+                frame = project.evaluate(start)
+                frame["cvars"] = {}
+                self.resume_export_timing()
+                self._native_active = True
+                native.prepare(project, start, speed, False, self._session_name())
+                self._native_last_status = native.status()
+                self._require_native_demo(self._native_last_status)
+                self._resume_debug_view()
+                native.play()
+                self._applied_pose = frame
+                self._message("Playing the stage camera path at render time.", playing=True,
+                              playback_error=None, time=start)
+                self._thread = threading.Thread(target=self._run_stage_native,
+                                                args=(project, start, speed, rate), daemon=True,
+                                                name="DollyStagePlayback")
+                try:
+                    self._thread.start()
+                except RuntimeError:
+                    self._thread = None
+                    raise
+            except Exception as exc:
+                if self._debug_view.suspended:
+                    self._resume_debug_view()
+                self._playback_details["error"] = str(exc)
+                cleanup = self._finish_native_playback()
+                if cleanup:
+                    LOG.warning("Native stage startup cleanup: %s", cleanup)
+                raise
+
+    def _run_stage_native(self, project, start, speed, rate):
+        """Monitor the native stage camera; the shot clock runs in the renderer."""
+        bridge = self._native_bridge()
+        began = time.perf_counter()
+        last_fresh = began
+        next_identity = began + 1
+        previous_frame = None
+        first_frame = None
+        previous_phase = start
+        expected_effects = len(project.evaluate(start)["cvars"])
+        updates = 0
+        finished = False
+        failure = None
+        identity_misses = 0
+        waiter = FrameWait()
+        try:
+            while not self._stop_event.is_set():
+                self._require_connection()
+                now = time.perf_counter()
+                status = bridge.status()
+                if self._stop_event.is_set():
+                    break
+                self._native_last_status = status
+                self._require_native_demo(status)
+                if status.get("state") not in ("playing", "completed"):
+                    raise RuntimeError("Native stage playback was interrupted. The camera remains held.")
+                phase = float(status["phase"])
+                if (not math.isfinite(phase) or phase < previous_phase - 1e-5
+                        or phase > project.duration + 1e-5):
+                    raise RuntimeError("Native stage camera time changed unexpectedly. Playback stopped.")
+                frame_count = int(status["frame_count"])
+                if previous_frame is not None and frame_count < previous_frame:
+                    raise RuntimeError("The native view callback restarted unexpectedly. Relaunch the stage.")
+                if frame_count != previous_frame:
+                    last_fresh = now
+                    if first_frame is None:
+                        first_frame = frame_count
+                paced = self._player_capture_pacing_active(now)
+                if paced:
+                    last_fresh = now
+                if now - last_fresh > (15 if getattr(self, "_export_timing", None) is not None else 3):
+                    raise RuntimeError("The native camera stopped receiving rendered views. Restore the game window and export diagnostics.")
+                if now >= next_identity and not paced:
+                    try:
+                        self._require_stage(timeout=3)
+                        identity_misses = 0
+                    except ConsoleTimeout:
+                        if (not self._player_capture_pacing_active(time.perf_counter())
+                                and not self._fixed_step_writer_backpressure()):
+                            identity_misses += 1
+                            if identity_misses > 1:
+                                raise
+                    next_identity = time.perf_counter() + 1
+                evaluated = project.evaluate(min(project.duration, max(0, phase)))
+                if status.get("effect_count", 0) != expected_effects:
+                    raise RuntimeError("Native effect count does not match the shot. Rebuild the complete Windows package.")
+                if expected_effects and (status.get("effect_error", 0) or
+                        abs(float(status.get("effect_phase", -1)) - phase) > 1e-9):
+                    raise RuntimeError("Native effects did not acknowledge the camera phase. Playback stopped.")
+                pose = self._native_pose(status)
+                pose.update(time=phase, cvars=dict(evaluated.get("cvars", {})))
+                self._applied_pose = pose
+                updates += 1
+                elapsed = max(0, time.perf_counter() - began)
+                with self._state_lock:
+                    self._state.update(time=phase, tick=None)
+                    self._playback_samples.append(dict(status, time=phase, camera_backend="native"))
+                    self._playback_metrics = {
+                        "camera_backend": "native", "updates": updates, "elapsed_seconds": elapsed,
+                        "monitor_updates_per_second": rate,
+                        "rendered_view_updates": frame_count - first_frame,
+                        "rendered_views_per_second": (frame_count - first_frame) / elapsed if elapsed else 0,
+                        "native_frame_interval_ms": status.get("frame_interval_ms"),
+                        "native_max_frame_interval_ms": status.get("max_frame_interval_ms")}
+                if status.get("state") == "completed":
+                    if abs(phase - project.duration) > 1e-5:
+                        raise RuntimeError("Native completion did not reach the authored endpoint.")
+                    finished = True
+                    break
+                previous_frame, previous_phase = frame_count, phase
+                waiter.wait(max(0, 1 / rate - (time.perf_counter() - now)), self._stop_event)
+        except Exception as exc:
+            LOG.exception("Native stage playback stopped")
+            failure = str(exc)
+            if self._playback_details is not None:
+                self._playback_details["error"] = failure
+        finally:
+            waiter.close()
+            return_to_flight = (finished and bool((self._playback_details or {}).get("resume_free_camera"))
+                                and not self._recorder_active())
+            restoration = self._finish_native_playback(return_to_flight=return_to_flight)
+            if failure or restoration:
+                self._message(" ".join(part for part in (failure, restoration) if part),
+                              playing=False, playback_error=failure or restoration)
+            elif finished and return_to_flight and self._native_manual:
+                self._message("Cinematic finished. Free camera controls are ready.",
+                              playing=False, paused_flight=True)
+            elif finished:
+                self._message("Stage shot finished. The final camera is held; Stop / restore returns the game view.",
+                              playing=False, shot_finished=True)
+
+    def _stage_handoff(self):
+        """No replay spectator to settle: keep the final stage view held."""
+        bridge = self._native_bridge()
+        if bridge is None or not self._native_active:
+            return
+        if not self._alive():
+            self._native_active = False
+            return
+        status = bridge.status()
+        self._native_last_status = status
+        try:
+            self._require_native_demo(status)
+        except Exception:
+            bridge.release()
+            self._native_active = False
+            return
+        if status.get("state") == "playing":
+            bridge.hold()
+        self._native_handoff_details = {"verified": True, "pending": False, "method": "stage_hold"}

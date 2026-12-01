@@ -55,6 +55,11 @@ void mapped_upload(ID3D11DeviceContext*, ID3D11Resource*, unsigned sub, unsigned
 void set_hidden_handle(std::uint32_t handle, unsigned site = 0) noexcept;
 void set_hidden_handles(std::uint32_t first, std::uint32_t second, unsigned site = 0) noexcept;
 std::uint32_t hidden_handle() noexcept;
+// Stage mode: a persistent hidden owner (the local Hideout hero) ORed into
+// allow_draw. Per-frame attach hiding never overwrites or clears it; the
+// bridge clears it with 0 when the stage camera stops or is released.
+void set_stage_hidden_handle(std::uint32_t handle) noexcept;
+std::uint32_t stage_hidden_handle() noexcept;
 bool producer_hook_requested() noexcept;
 bool install_producer_hook() noexcept;
 bool allow_draw(ID3D11DeviceContext*, unsigned instances, unsigned first) noexcept;

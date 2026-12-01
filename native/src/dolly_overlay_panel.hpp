@@ -229,8 +229,12 @@ public:
     unsigned timeline_mode() const noexcept {
         return anim_view_ ? 3u : curve_view_ ? 2u : lite_campath_timeline_ ? 1u : 0u;
     }
-    // The bottom dock: Replay 0, Campaths 1, Curves 2, Anim 3.
+    // The bottom dock: Replay 0, Campaths 1, Curves 2, Anim 3. A Stage
+    // session has no replay, so it omits Replay and opens on Campaths.
     void set_dock_mode(unsigned mode) noexcept;
+    bool stage_ui() const noexcept { return stage_ui_; }
+    // Mirror the snapshot's Stage bit before any dock drawing this frame.
+    void sync_stage(const EditorSnapshot& state) noexcept;
     // Anim dock diagnostics (screen px): 0 dock, 1 Play, 2 Loop, 3 time, 4 + Key Pose,
     // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes, 11 Blend,
     // 12 the first crossfade band; and what the last frame painted.
@@ -480,6 +484,7 @@ private:
     bool draw_dock_modes();
     void draw_anim_workspace(const EditorSnapshot& state);
     bool anim_view_ = false;
+    bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
     struct AnimDock {

@@ -1572,5 +1572,9 @@ native/tests/anim_timeline_tests.cpp
 native/tests/anim_dock_regressions.hpp
 dolly/anim_timeline.py
 tests/test_anim_timeline.py
+native/include/dolly_stage.hpp
+native/tests/stage_dock_regressions.hpp
+dolly/stage_mode.py
+tests/test_stage_mode.py
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

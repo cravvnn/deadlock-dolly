@@ -84,6 +84,7 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
 
     A character with a bundled idle preset starts in its natural Idle pose
     (weapons and props in its hands); the Bind pose stays one click away.
+    Characters start included in the Players matte.
     """
     from . import rig_pose
     if not isinstance(model, str) or not model.casefold().endswith(".vmdl_c"):
@@ -92,6 +93,9 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
                       model=model, name=name or _model_label(model))
     item = candidate.objects[-1]
     if item.is_character:
+        # A placed character is a performer: it joins the Players matte by
+        # default (native draws it under the reserved sandbox owner).
+        item.include_in_players = True
         pose = rig_pose.default_pose(model)
         others = sum(_rig_rows(obj) for obj in candidate.objects[:-1])
         if pose and others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS:

@@ -156,6 +156,8 @@ def configure(app):
         video_usd_camera=bool(_value(app, "video_usd_camera", False)),
         renderlock_exporting=bool(getattr(app, "_renderlock_cancel", None) is not None and app.busy),
     )
+    # A Stage session (no replay) hides the native Replay-only controls.
+    values["stage"] = bool(status.get("stage_map"))
     # A UI refresh must not overwrite an owner chosen by F7/F8/F9 in-game.
     # Explicit owner changes are handled only by command transitions below.
     if getattr(app, "_native_editor_config_cache", None) != values or getattr(app, "_native_editor_bridge", None) is not bridge:

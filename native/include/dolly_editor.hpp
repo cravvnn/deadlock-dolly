@@ -397,6 +397,12 @@ struct EditorConfig {
     std::uint8_t camera_export_flags;
     std::uint8_t scene_appearance_flags; // bit 0: glow hidden, 1: bars hidden, 2: opacity fix
 };
+// EditorConfig.reserved carries the particle controls in bits 0..27 (height,
+// switches, preset, intensity). Bit 28 marks a Stage session: a live local map
+// with no replay. Older DLLs mask the particle fields and ignore it.
+constexpr std::uint32_t kEditorConfigStage = 1u << 28;
+// EditorStatus.flags bit 7: the native editor runs a Stage session.
+constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
     std::uint32_t sequence, action;
     double value;
@@ -799,12 +805,15 @@ static_assert(kEditorInputDiagnosticsOffset + sizeof(EditorInputDiagnostics) <=
                   2 * 1024 * 1024 + 4096,
               "Input diagnostics fit the existing mapping");
 // Status flags: enabled1, focused2, paused4, manual8, ready16, overlay32,
-// raw input interception64. Events are a bounded acknowledged ring. Python
+// raw input interception64, stage128. Events are a bounded acknowledged ring. Python
 // acknowledges only processed events; full queues reject actions visibly.
 struct EditorSnapshot {
     EditorOwner owner = EditorOwner::Disabled;
     bool enabled = false, focused = false, manual_active = false, ready = false, paused = false,
          overlay_available = false, input_available = false;
+    // Stage session (EditorConfig.reserved bit 28): a live map, no replay. The
+    // bridge reports `paused` while no shot plays, so edits stay available.
+    bool stage = false;
     std::uint32_t selected_camera = 0, camera_count = 0, dropped_events = 0;
     double speed = 400, sensitivity = .08, phase = 0, duration = 0, playhead = 0;
     std::int32_t tick = 0;
@@ -858,6 +867,8 @@ struct EditorSnapshot {
     char shot_name[96]{}, message[128]{};
 };
 EditorSnapshot editor_snapshot() noexcept;
+// Cheap read of the published Stage bit for the view callback (no snapshot copy).
+bool editor_stage_mode() noexcept;
 // Native recorder state is separate from replay playback. Pausing a replay
 // leaves its recorder open until Finish recording has drained it.
 video::Status editor_recording_status() noexcept;

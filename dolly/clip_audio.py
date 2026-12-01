@@ -99,6 +99,10 @@ class ClipAudioCapture:
         self.speed = float(speed)
         self.start_engine_seconds = start_engine_seconds
         self.movie = None
+        if reconstructed and getattr(controller, "_stage_map", None):
+            # Reconstruction rebuilds voices from a replay's packets; a live
+            # stage has none. Game audio (WAV or process capture) still works.
+            raise RuntimeError("Reconstructed audio needs a replay. Stage recordings capture game audio only.")
         self.folder = video.with_name(video.stem + "_reconstructed")
         self.ffmpeg = _ffmpeg()
         self.viewer = None

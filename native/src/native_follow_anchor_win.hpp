@@ -132,8 +132,42 @@ static bool follow_anchor_session(dolly::EditorFollowConfig& config,
           (command->wire.mode == std::uint32_t(Mode::Hold) ||
            command->wire.mode == std::uint32_t(Mode::Play) ||
            command->wire.mode == std::uint32_t(Mode::HoldCurrent))));
-    return game_owned && read_demo(demo) && demo.playing && !demo.seeking &&
-           same_demo(command->wire.demo_name, demo.name);
+    // A Stage session ("stage:<map>") is accepted while no replay plays; a
+    // .dem keeps the exact replay identity rule.
+    if (!game_owned)
+        return false;
+    const bool demo_ok = read_demo(demo);
+    return session_matches(command->wire.demo_name, demo_ok, demo);
+}
+
+// Stage mode: the local controller's own player pawn (the Hideout hero), read
+// through the reviewed profile's controller global, pawn handle and entity
+// list. Zero when no profile matched, any identity check fails, or the
+// controller owns an observer instead (a spectating Midtown stage).
+static std::uint32_t stage_local_pawn_handle() noexcept {
+    const FollowAnchorProfile* profile = gFollowAnchorProfile;
+    if (!profile || !gClient)
+        return 0;
+    std::uintptr_t controller = 0, table = 0, system = 0, chunk = 0, pawn = 0, back = 0;
+    std::uint32_t handle = 0, actual = 0;
+    if (!read_value(gClient + profile->controller, controller) || !controller ||
+        !read_value(controller, table) || table != gClient + profile->controller_table ||
+        !read_value(controller + 0x6bc, handle) ||
+        !read_value(gClient + profile->entity_list, system) || !system)
+        return 0;
+    const auto index = handle & 0x7fff;
+    if (handle == 0xffffffff || handle == 0xfffffffe || index >= 0x7fff ||
+        !read_value(system + 8 * (index >> 9), chunk) || !chunk)
+        return 0;
+    const auto identity = chunk + 0x70 * (index & 0x1ff);
+    if (!read_value(identity, pawn) || !pawn || !read_value(identity + 0x10, actual) ||
+        actual != handle || !read_value(pawn + 0x10, back) || back != identity ||
+        !read_value(pawn, table))
+        return 0;
+    const bool player = table == gClient + profile->pawn_table ||
+                        (profile->local_player_table &&
+                         table == gClient + profile->local_player_table);
+    return player ? handle : 0;
 }
 
 __declspec(noinline) static void __fastcall follow_composition_hook(

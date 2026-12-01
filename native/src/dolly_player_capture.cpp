@@ -20,6 +20,7 @@
 #include "dolly_player_capture_lifecycle.hpp"
 #include "dolly_capture_timing.hpp"
 #include "dolly_hide.hpp"
+#include "dolly_scene_sandbox.hpp"
 #include "dolly_player_snapshot.hpp"
 #include "dolly_player_matte_capture.hpp"
 #include "dolly_player_material_matte.hpp"
@@ -60,6 +61,9 @@ std::atomic<int> drawHooks{0};
 constexpr unsigned HideSlots = 8192;
 std::atomic<std::uint32_t> hiddenHandle{0};
 std::atomic<std::uint32_t> hiddenOther{0};
+// Stage mode's persistent slot (the local Hideout hero). Per-frame attach
+// hiding never overwrites or clears it; only set_stage_hidden_handle does.
+std::atomic<std::uint32_t> stageHidden{0};
 std::atomic<bool> hidingActive{false};
 std::atomic<unsigned> hiddenDrawsSeen{0}, hiddenDrawsSkipped{0}, hiddenSetCalls{0},
     hiddenClearCalls{0}, hiddenProbeCalls{0};
@@ -544,6 +548,11 @@ bool classifies_as_player(std::uintptr_t scene, unsigned link_offset, unsigned d
 // scene object -> scene node -> owner entity (schema m_pOwner offset) -> RTTI.
 // Attachments share the pawn handle, so they classify with their player.
 bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
+    // Placed sandbox characters opted into the Players matte carry the
+    // reserved owner. Accept it before the allowed list and the class cache so
+    // it never resolves or poisons a real pawn's cached classification.
+    if (handle == scene_sandbox::kSandboxPlayersOwner)
+        return true;
     if (!playersOnly) {
         for (unsigned n = 0; n < allowedCount; ++n)
             if (handle == allowedHandles[n])
@@ -1726,7 +1735,9 @@ void set_hidden_handles(std::uint32_t handle, std::uint32_t other, unsigned site
             layoutRequested.store(true, std::memory_order_release);
         producerHideRequested.store(true, std::memory_order_release);
     } else {
-        hidingActive.store(false, std::memory_order_release);
+        // The persistent Stage slot keeps the owner table filling.
+        hidingActive.store(stageHidden.load(std::memory_order_acquire) != 0,
+                           std::memory_order_release);
         hiddenHandle.store(0, std::memory_order_release);
         hiddenOther.store(0, std::memory_order_release);
         hiddenClearCalls.fetch_add(1, std::memory_order_relaxed);
@@ -1738,10 +1749,30 @@ void set_hidden_handles(std::uint32_t handle, std::uint32_t other, unsigned site
 std::uint32_t hidden_handle() noexcept {
     return hiddenHandle.load(std::memory_order_acquire);
 }
+void set_stage_hidden_handle(std::uint32_t handle) noexcept {
+    if (handle == stageHidden.load(std::memory_order_acquire))
+        return;
+    stageHidden.store(handle, std::memory_order_release);
+    if (handle) {
+        hidingActive.store(true, std::memory_order_release);
+        // Same hook requests as attach hiding; the overlay installs them.
+        wantDrawHooks.store(true, std::memory_order_release);
+        if (hashesOk)
+            layoutRequested.store(true, std::memory_order_release);
+        producerHideRequested.store(true, std::memory_order_release);
+    } else {
+        hidingActive.store(hiddenHandle.load(std::memory_order_acquire) != 0,
+                           std::memory_order_release);
+    }
+}
+std::uint32_t stage_hidden_handle() noexcept {
+    return stageHidden.load(std::memory_order_acquire);
+}
 bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noexcept {
     const std::uint32_t target = hiddenHandle.load(std::memory_order_relaxed);
     const std::uint32_t other = hiddenOther.load(std::memory_order_relaxed);
-    if (!target)
+    const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
+    if (!target && !stage)
         return true;
     hiddenProbeCalls.fetch_add(1, std::memory_order_relaxed);
     if (!hidingActive.load(std::memory_order_acquire) ||
@@ -1814,7 +1845,8 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
         return true;
     const std::uint64_t entry = hideOwners[index].load(std::memory_order_relaxed);
     const std::uint64_t now = frame();
-    if (hide_owner_matches(entry, target, now) || hide_owner_matches(entry, other, now)) {
+    if (hide_owner_matches(entry, target, now) || hide_owner_matches(entry, other, now) ||
+        hide_owner_matches(entry, stage, now)) {
         hiddenDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
         return false;
     }

@@ -1,0 +1,168 @@
+#pragma once
+// Stage mode's bottom dock at 720p, 1080p, 1440p and 4K:
+//  - a Stage session opens the dock on Campaths, never on Replay, and asking
+//    for Replay keeps Campaths;
+//  - the strip is Campaths | Curves | Anim with no Replay pill, the pills stay
+//    inside the dock, never overlap each other and end before Play cinematic
+//    in every mode;
+//  - the replay-only Pause / Resume button is gone (activating its id sends
+//    nothing), while the same id still pauses a Replay session;
+//  - the status pill carries no replay tick, so it is narrower than Replay's
+//    and stays inside the screen, ready or waiting.
+static void stage_dock_regressions() {
+    struct Config {
+        ImVec2 size;
+        float dpi;
+        const char* tag;
+    };
+    const auto overlap = [](ImVec4 a, ImVec4 b) {
+        return std::min(a.z, b.z) > std::max(a.x, b.x) && std::min(a.w, b.w) > std::max(a.y, b.y);
+    };
+    const auto empty = [](ImVec4 r) { return r.z <= r.x || r.w <= r.y; };
+    for (const Config config : {Config{ImVec2(1280, 720), 1.0f, "720p"},
+                                Config{ImVec2(1920, 1080), 1.0f, "1080p"},
+                                Config{ImVec2(2560, 1440), 1.0f, "1440p"},
+                                Config{ImVec2(3840, 2160), 1.5f, "2160p"}}) {
+        auto* previous = ImGui::GetCurrentContext();
+        const auto saved_snapshot = snapshot;
+        const auto saved_actions = observed_actions;
+        auto* ctx = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ctx);
+        auto& io = ImGui::GetIO();
+        io.DisplaySize = config.size;
+        io.DeltaTime = 1.f / 60;
+        io.IniFilename = nullptr;
+        dolly::OverlayPanel panel;
+        panel.style_panel();
+        panel.load_panel_fonts(config.dpi);
+        if (config.dpi != 1.0f)
+            ImGui::GetStyle().ScaleAllSizes(config.dpi);
+        io.Fonts->Build();
+        const float s = dolly::rail_layout_scale(config.size);
+        snapshot = {};
+        snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+        snapshot.manual_active = true;
+        snapshot.owner = dolly::EditorOwner::Panel;
+        snapshot.camera_count = 2;
+        snapshot.horizontal_fov = 90;
+        snapshot.duration = 4;
+        snapshot.speed = 400;
+        snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+        snapshot.stage = true;
+        std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Ready.");
+        auto frame = [&] {
+            ImGui::NewFrame();
+            panel.draw_sandbox_scene(snapshot);
+            panel.draw_rail(snapshot);
+            ImGui::Render();
+        };
+        auto settle = [&](int count) {
+            for (int index = 0; index < count; ++index)
+                frame();
+        };
+        auto find = [&](const char* part) -> ImGuiWindow* {
+            for (auto* window : ctx->Windows)
+                if (window->Active && std::strstr(window->Name, part))
+                    return window;
+            return nullptr;
+        };
+        auto activate = [&](const char* id) {
+            auto* bar = find("##lite-timeline");
+            require(bar != nullptr, "Stage dock: bottom dock window missing");
+            ctx->NavNextActivateId = bar->GetID(id);
+            frame();
+            settle(3);
+        };
+        auto pause_sent = [&] {
+            for (const auto& action : observed_actions)
+                if (action.action == dolly::EditorAction::PlayPause)
+                    return true;
+            return false;
+        };
+        auto pills_clear = [&](const char* mode) {
+            auto* bar = find("##lite-timeline");
+            require(bar != nullptr, "Stage dock: bottom dock window missing");
+            require(empty(panel.dock_mode_rect(0)), "Stage dock: the Replay pill is still drawn");
+            for (unsigned i = 1; i < 4; ++i) {
+                const ImVec4 pill = panel.dock_mode_rect(i);
+                require(!empty(pill), "Stage dock: a Campaths / Curves / Anim pill is missing");
+                require(pill.x >= bar->Pos.x && pill.z <= bar->Pos.x + bar->Size.x &&
+                            pill.y >= bar->Pos.y && pill.w <= bar->Pos.y + bar->Size.y,
+                        "Stage dock: a mode pill leaves the dock");
+                for (unsigned j = i + 1; j < 4; ++j)
+                    require(!overlap(pill, panel.dock_mode_rect(j)),
+                            "Stage dock: two mode pills overlap");
+            }
+            require(panel.dock_mode_rect(1).x <= bar->Pos.x + 18 * s,
+                    "Stage dock: Campaths does not start the strip");
+            if (panel.dock_mode_rect(3).z > bar->Pos.x + 312 * s + .5f) {
+                std::fprintf(stderr, "%s %s: Anim pill ends %.1f, next starts %.1f\n", config.tag,
+                             mode, panel.dock_mode_rect(3).z, bar->Pos.x + 312 * s);
+                require(false, "Stage dock: the strip runs into the controls after it");
+            }
+            require(bar->Pos.x >= 0 && bar->Pos.y >= 0 &&
+                        bar->Pos.x + bar->Size.x <= config.size.x + .5f &&
+                        bar->Pos.y + bar->Size.y <= config.size.y + .5f,
+                    "Stage dock: the dock leaves the screen");
+        };
+        settle(20);
+        require(panel.stage_ui(), "Stage dock: the panel did not mirror the Stage bit");
+        require(panel.timeline_mode() == 1, "Stage dock: the dock does not open on Campaths");
+        pills_clear("Campaths");
+        // Replay-only controls: Pause / Resume sends nothing in Stage.
+        observed_actions.clear();
+        activate("Resume");
+        activate("Pause");
+        require(!pause_sent(), "Stage dock: the replay Pause / Resume button is still live");
+        panel.set_dock_mode(0);
+        require(panel.timeline_mode() == 1, "Stage dock: Replay mode opened during a Stage session");
+        activate("Curves");
+        require(panel.timeline_mode() == 2, "Stage dock: Curves did not open");
+        pills_clear("Curves");
+        activate("Anim");
+        require(panel.timeline_mode() == 3, "Stage dock: Anim did not open");
+        settle(4);
+        pills_clear("Anim");
+        activate("Campaths");
+        require(panel.timeline_mode() == 1, "Stage dock: Campaths did not return");
+        // The status pill has no replay tick: narrower than Replay's, on screen.
+        auto* status = find("##rail-status");
+        require(status != nullptr, "Stage dock: the status pill is missing");
+        const float stage_width = status->Size.x;
+        // The pill paints 42 px (scaled) up from the bottom edge; ImGui's 32 px
+        // minimum window height may extend the window rect past it at 720p.
+        require(status->Pos.x >= 0 && status->Pos.x + status->Size.x <= config.size.x &&
+                    status->Pos.y + 42 * s <= config.size.y + .5f,
+                "Stage dock: the status pill leaves the screen");
+        snapshot.ready = false;
+        settle(3);
+        status = find("##rail-status");
+        require(status != nullptr && status->Pos.x + status->Size.x <= config.size.x,
+                "Stage dock: the waiting status pill leaves the screen");
+        snapshot.ready = true;
+        // Control: the same session as Replay keeps its tick and Pause button.
+        snapshot.stage = false;
+        snapshot.tick = 4096;
+        settle(4);
+        require(!panel.stage_ui(), "Stage dock: the Stage bit did not clear");
+        status = find("##rail-status");
+        require(status != nullptr && status->Size.x > stage_width + 20 * s,
+                "Stage dock: the Replay status pill lost its tick");
+        panel.set_dock_mode(0);
+        settle(3);
+        require(panel.timeline_mode() == 0 && !empty(panel.dock_mode_rect(0)),
+                "Stage dock: Replay did not return outside Stage");
+        observed_actions.clear();
+        activate("Resume");
+        require(pause_sent(), "Stage dock: the Replay control did not reach Pause / Resume");
+
+        ImGui::DestroyContext(ctx);
+        ImGui::SetCurrentContext(previous);
+        snapshot = saved_snapshot;
+        observed_actions = saved_actions;
+        std::printf("Stage dock %s: opens on Campaths, Campaths | Curves | Anim clear of Play "
+                    "cinematic, no Replay pill or Pause / Resume, tick-free status pill on "
+                    "screen; Replay controls intact outside Stage.\n",
+                    config.tag);
+    }
+}

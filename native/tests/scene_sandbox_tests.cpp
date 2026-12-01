@@ -484,7 +484,12 @@ void test_owner_policy() {
     player.flags = kRowVisible | kRowPlayers;
     const auto player_item = decoded_item(player);
     require(owner_handle(player_item, 0x1234) == 0x1234, "opt-in receives the target");
-    require(owner_handle(player_item, kNoOwner) == kNoOwner, "no target stays none");
+    require(owner_handle(player_item, kNoOwner) == kSandboxPlayersOwner,
+            "an opted-in row without a target carries the reserved sandbox owner");
+    require(kSandboxPlayersOwner == 0xFFFFFFFEu && kSandboxPlayersOwner != kNoOwner,
+            "reserved sandbox owner constant");
+    require(owner_handle(item, kSandboxPlayersOwner) == kNoOwner,
+            "a row without include_in_players never joins the matte");
     require(player_item.include_in_players() && !item.include_in_players(), "row flag");
 }
 

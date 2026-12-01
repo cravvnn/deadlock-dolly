@@ -138,6 +138,32 @@ int main() {
     CHECK(readPacing().find("\"stage\":\"complete\"") != std::string::npos);
     CHECK(std::filesystem::remove(output / "dolly_owner_pacing.txt"));
     CHECK(std::filesystem::remove(output));
+    directory.clear();
+    // Stage: the reserved sandbox owner joins the Players matte in both modes
+    // before the allowed list and without touching the class cache.
+    playersOnly = true;
+    const unsigned cachedBefore = ownerClassCount;
+    CHECK(owner_is_player(dolly::scene_sandbox::kSandboxPlayersOwner, 0));
+    CHECK(ownerClassCount == cachedBefore);
+    playersOnly = false;
+    allowedCount = 0;
+    CHECK(owner_is_player(dolly::scene_sandbox::kSandboxPlayersOwner, 0));
+    CHECK(!owner_is_player(0x1234, 0));
+    CHECK(!owner_is_player(dolly::scene_sandbox::kNoOwner, 0));
+    // The persistent Stage slot survives per-frame attach hiding and clears.
+    set_stage_hidden_handle(0x4321);
+    CHECK(stage_hidden_handle() == 0x4321 && hidingActive.load());
+    set_hidden_handle(0x55, 3);
+    set_hidden_handle(0, 4);
+    CHECK(stage_hidden_handle() == 0x4321 && hidingActive.load() && hidden_handle() == 0);
+    set_stage_hidden_handle(0);
+    CHECK(stage_hidden_handle() == 0 && !hidingActive.load());
+    set_hidden_handle(0x55, 3);
+    set_stage_hidden_handle(0x4321);
+    set_stage_hidden_handle(0);
+    CHECK(hidingActive.load() && hidden_handle() == 0x55);
+    set_hidden_handle(0, 4);
+    CHECK(!hidingActive.load());
     armed=false;
     std::puts("PASS actual capture owner: 1024 draws/128 proof slots, exact GPU verification, redirect barrier, mismatch retained, pool released.");
 }

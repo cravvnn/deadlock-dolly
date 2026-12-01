@@ -162,6 +162,13 @@ def _load_atomic_library():
             "Rebuild Dolly or extract the complete updated package.") from exc
 
 
+def _check_stage_name(name):
+    """A ``stage:`` identity must be the strict sentinel the native side admits."""
+    from .stage_mode import STAGE_PREFIX, is_stage_session_name
+    if name.startswith(STAGE_PREFIX) and not is_stage_session_name(name):
+        raise ValueError("Stage session names must be stage:<map> with a lowercase map name")
+
+
 def _number(value, label, *, positive=False):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{label} must be a finite number")
@@ -648,6 +655,7 @@ class NativeBridge(MediaTransport):
             raise ValueError("Frozen preview must be a boolean")
         if not isinstance(demo_name, str) or not demo_name or any(c in demo_name for c in "\0\r\n"):
             raise ValueError("Native camera requires the current replay name")
+        _check_stage_name(demo_name)
         demo = demo_name.encode("utf-8")
         if len(demo) >= 512:
             raise ValueError("Replay name is too long for the native camera protocol")
@@ -894,6 +902,7 @@ class NativeBridge(MediaTransport):
             raise ValueError("Native flight cancellation must be callable")
         if not isinstance(demo_name, str) or not demo_name or any(c in demo_name for c in "\0\r\n"):
             raise ValueError("Native flight requires the current replay name")
+        _check_stage_name(demo_name)
         demo = demo_name.encode("utf-8")
         if len(demo) >= 512:
             raise ValueError("Replay name is too long")

@@ -171,7 +171,7 @@ bool OverlayPanel::draw_timeline_modes() {
         const char* names[]{"Replay", "Campaths", "Curves"};
         SetNextItemWidth(94 * s);
         if (BeginCombo("##timeline-view", names[current], ImGuiComboFlags_HeightSmall)) {
-            for (int i = 0; i < 3; ++i)
+            for (int i = stage_ui_ ? 1 : 0; i < 3; ++i)
                 if (Selectable(names[i], i == current) && i != current) {
                     curve_view_ = i == 2;
                     if (i != 2)
@@ -186,8 +186,8 @@ bool OverlayPanel::draw_timeline_modes() {
         }
         return changed;
     }
-    for (int i = 0; i < 3; ++i) {
-        if (i)
+    for (int i = stage_ui_ ? 1 : 0; i < 3; ++i) {
+        if (i > (stage_ui_ ? 1 : 0))
             SameLine(0, 3 * s);
         if (i == current)
             PushStyleColor(ImGuiCol_Button, curve_color(ui::SELECTED));

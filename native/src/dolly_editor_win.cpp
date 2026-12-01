@@ -727,6 +727,10 @@ BOOL WINAPI clip_cursor_hook(const RECT* rect) {
     return gClipCursor(rect);
 }
 } // namespace
+bool editor_stage_mode() noexcept {
+    auto c = std::atomic_load(&gConfig);
+    return c && gConnected.load() && (c->reserved & kEditorConfigStage) != 0;
+}
 EditorSnapshot editor_snapshot() noexcept {
     EditorSnapshot result{};
     auto c = std::atomic_load(&gConfig);
@@ -770,6 +774,7 @@ EditorSnapshot editor_snapshot() noexcept {
         result.video_usd_camera = (c->camera_export_flags & 1) != 0;
         result.renderlock_exporting = (c->camera_export_flags & 2) != 0;
         const auto confetti = c->reserved;
+        result.stage = (confetti & kEditorConfigStage) != 0 && gConnected.load();
         const auto confetti_height = confetti & 0xffffu;
         result.confetti_enabled = (confetti & (1u << 16)) != 0;
         result.confetti_despawn_on_ground = (confetti & (1u << 17)) != 0;
@@ -1076,6 +1081,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     const bool clear_preview=action==EditorAction::ClearCameraCurvePreview;
     auto state = editor_snapshot();
     if (!state.enabled && !clear_preview)
+        return false;
+    // A Stage session has no replay to pause, seek, step or follow through.
+    if (state.stage &&
+        (action == EditorAction::PlayPause || action == EditorAction::SeekBack ||
+         action == EditorAction::SeekForward || action == EditorAction::StepReplayTicks ||
+         action == EditorAction::SeekReplayTick || action == EditorAction::FocusReplayPlayer))
         return false;
     if ((action == EditorAction::SetVideoAeCamera || action == EditorAction::SetVideoUsdCamera) &&
         (state.busy || pose_override || (value != 0 && value != 1)))
@@ -2497,7 +2508,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     status.flags = (state.enabled ? 1u : 0u) | (state.focused ? 2u : 0u) |
                    (state.paused ? 4u : 0u) | (state.manual_active ? 8u : 0u) |
                    (state.ready ? 16u : 0u) | (state.overlay_available ? 32u : 0u) |
-                   (state.input_available ? 64u : 0u);
+                   (state.input_available ? 64u : 0u) |
+                   (state.stage ? kEditorStatusStage : 0u);
     status.selected_camera = state.selected_camera;
     status.camera_count = state.camera_count;
     status.speed = state.speed;

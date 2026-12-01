@@ -1095,9 +1095,11 @@ bool apply_drag_override(Config& config, std::uint32_t uid, const float position
 }
 
 std::uint32_t owner_handle(const Item& item, std::uint32_t player_handle) noexcept {
-    if (!item.include_in_players() || player_handle == kNoOwner)
+    if (!item.include_in_players())
         return kNoOwner;
-    return player_handle;
+    // Without an explicit target the row joins the Players matte through the
+    // reserved sandbox owner; it never aliases a real pawn's cached class.
+    return player_handle == kNoOwner ? kSandboxPlayersOwner : player_handle;
 }
 
 Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_count,

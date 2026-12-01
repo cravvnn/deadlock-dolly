@@ -73,6 +73,12 @@ PREVIEW_CODECS = {1: "h264_nvenc", 2: "hevc_nvenc", 3: "h264_mf", 4: "libopenh26
 LOG = logging.getLogger(__name__)
 
 
+def _session_key(controller):
+    """The replay (or ``stage:`` map) a take belongs to, beside its game session."""
+    key = getattr(controller, "_session_key", None)
+    return key() if callable(key) else getattr(controller, "_demo", None)
+
+
 def resolve_ffmpeg(configured: "Path | None") -> "Path | None":
     """Return a usable ffmpeg.exe path or None; never raises."""
     if not configured:
@@ -522,7 +528,7 @@ class VideoExport:
         self._capture_only = False
         self._capture_stop_request: str | None = None
         self._capture_cancel_pending = False
-        session, demo = getattr(controller, "_session", None), getattr(controller, "_demo", None)
+        session, demo = getattr(controller, "_session", None), _session_key(controller)
         self._runtime_context = (session, demo) if session is not None and demo is not None else None
         self._depth_options: VideoOptions | None = None
         self._finish_pending = False
@@ -703,7 +709,7 @@ class VideoExport:
             self.controller.prepare_pov_recording(project)
         elif callable(prepare):
             prepare(project, frozen=frozen)
-        session, demo = getattr(self.controller, "_session", None), getattr(self.controller, "_demo", None)
+        session, demo = getattr(self.controller, "_session", None), _session_key(self.controller)
         self._runtime_context = (session, demo) if session is not None and demo is not None else None
         if options.full_resolution:
             self.controller.set_export_resolution()
@@ -805,7 +811,7 @@ class VideoExport:
     def _same_export_owner(self) -> bool:
         context = self._runtime_context
         return (context is not None and getattr(self.controller, "_session", None) is context[0]
-                and getattr(self.controller, "_demo", None) == context[1])
+                and _session_key(self.controller) == context[1])
 
     def _require_export_context(self, *, capture_readback: bool = False) -> None:
         """Never restore this take's runtime values into another session/replay."""

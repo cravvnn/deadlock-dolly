@@ -1897,6 +1897,14 @@ bool wants_fixed_step() noexcept {
     }
     return cached.fixed_step.load(std::memory_order_acquire);
 }
+std::uint32_t fixed_step_fps() noexcept {
+    // The same lock-free fallback as wants_fixed_step: the cached rate belongs
+    // to the take that set the cached fixed-step flag.
+    if (!wants_fixed_step())
+        return 0;
+    const auto fps = cached.fps.load(std::memory_order_acquire);
+    return fps == 30 || fps == 60 || fps == 120 || fps == 300 || fps == 600 ? fps : 0;
+}
 Plate current_plate() noexcept {
     std::unique_lock<std::mutex> lock(control_mutex, std::try_to_lock);
     if (lock.owns_lock()) {

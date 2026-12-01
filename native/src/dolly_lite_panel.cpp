@@ -449,6 +449,7 @@ void OverlayPanel::draw_lite_campaths(const EditorSnapshot& state) {
 }
 void OverlayPanel::draw_lite_timeline(const EditorSnapshot& state) {
     using namespace ImGui;
+    sync_stage(state);
     auto& io = GetIO();
     const float s = panel_scale;
     if (!lite_campaths_visible(state)) { cancel_position_graph(); return; }

@@ -491,9 +491,12 @@ bool apply_drag_override(Config& config, std::uint32_t uid, const float position
 // `[CSceneObject + 0xD8]` owner handle for a spawned row. The engine's "no
 // entity" constant is 0xFFFFFFFF (0 is a valid handle), and every Dolly object
 // defaults to it so dolly_player_capture's owner_is_player never classifies it
-// into the Players matte. Only a row with include_in_players and a known target
-// receives that target instead.
+// into the Players matte. A row with include_in_players receives a known
+// target, or else the reserved kSandboxPlayersOwner, which owner_is_player
+// accepts before any entity lookup. 0xFFFFFFFE is never a live entity handle:
+// the entity resolvers reject it like 0xFFFFFFFF (index 0x7ffe is unused).
 inline constexpr std::uint32_t kNoOwner = 0xFFFFFFFFu;
+inline constexpr std::uint32_t kSandboxPlayersOwner = 0xFFFFFFFEu;
 std::uint32_t owner_handle(const Item& item, std::uint32_t player_handle) noexcept;
 
 // Applied state of one live engine object. `state` lets the reconciler leave a

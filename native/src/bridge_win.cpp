@@ -29,6 +29,7 @@
 #include "dolly_module_residency.hpp"
 #include "dolly_minimap_guard.hpp"
 #include "dolly_replay_clock.hpp"
+#include "dolly_stage.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_flight.hpp"
 #include "dolly_bone_picker.hpp"
@@ -781,7 +782,7 @@ struct DemoState {
 static bool gWeatherClockPublished = false;
 
 static void publish_weather_clock(const DemoState& demo, const confetti::Camera& camera,
-                                  double shot_phase = -1.0) noexcept {
+                                  double shot_phase = -1.0, bool stage = false) noexcept {
     gWeatherClockPublished = true;
     // Lens rain reads the same clock and the camera this view rendered.
     const float origin[3]{camera.origin.x, camera.origin.y, camera.origin.z};
@@ -807,8 +808,14 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
                                    demo.seeking, origins,
                                    count, slots, demo.name);
     // Sandbox clips follow the replay while it plays (wall clock otherwise).
-    scene_sandbox_runtime::set_session_clock(demo.time,
-                                             demo.playing && !demo.paused && !demo.seeking);
+    // A Stage shot has no replay: its clips follow the shot phase while a path
+    // plays, so fixed-step exports step them once per rendered frame.
+    if (stage)
+        scene_sandbox_runtime::set_session_clock(shot_phase >= 0 ? shot_phase : 0.0,
+                                                 shot_phase >= 0);
+    else
+        scene_sandbox_runtime::set_session_clock(demo.time,
+                                                 demo.playing && !demo.paused && !demo.seeking);
     // The animation timeline follows the shot seconds of a playing path.
     scene_sandbox_runtime::set_shot_clock(shot_phase);
 }
@@ -899,6 +906,15 @@ static bool same_demo(const char* expected, const char* actual) noexcept {
     return (actual_length == expected_length || actual_length == expected_length - 4) &&
            _strnicmp(expected, actual, actual_length) == 0;
 }
+// The camera command's session identity against the engine's demo player.
+// A selected .dem keeps the exact replay rule. A "stage:<map>" sentinel is a
+// live map session: it holds only while the demo player is readable and no
+// replay plays, so loading a replay releases the stage camera (fault 12).
+static bool session_matches(const char* expected, bool demo_ok, const DemoState& demo) noexcept {
+    if (stage::is_name(expected))
+        return stage::session_admitted(demo_ok, demo.playing);
+    return demo_ok && demo.playing && !demo.seeking && same_demo(expected, demo.name);
+}
 #include "native_follow_anchor_win.hpp"
 static bool pose_valid(const CameraPose& p) noexcept {
     for (double v : p)
@@ -978,6 +994,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     static unsigned first_fault_effect_error = 0;
     static char first_fault_message[192]{};
     static std::uint32_t previous_mode = 0;
+    // Stage sessions (no replay) time Play from QPC or the fixed-step counter.
+    static stage::Clock stage_clock;
+    static std::uint32_t stage_hidden = 0;
     // The shot's classic particles from the last camera command, so they keep falling
     // through the game's own camera while its replay UI (F9) owns the view.
     struct Particles {
@@ -990,6 +1009,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     auto command = std::atomic_load_explicit(&gCommand, std::memory_order_acquire);
     if (!command)
         lens_pinned = false;
+    // A Stage camera command names "stage:<map>" instead of a .dem. Before the
+    // first command, the editor's Stage bit decides how readiness is judged.
+    const bool stage_command = command && stage::is_name(command->wire.demo_name);
+    const bool stage_session = command ? stage_command : editor_stage_mode();
     Status status{};
     status.frame_count = ++frames;
     status.hook_calls = gHookCalls.load();
@@ -1034,6 +1057,24 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     status.paused = demo.paused;
     status.engine_time = demo.time;
     std::snprintf(status.demo_name, sizeof(status.demo_name), "%s", demo.name);
+    // Echo the Stage identity while it holds, so the controller's session check
+    // compares the same text it sent.
+    if (stage_command && stage::session_admitted(demo_ok, demo.playing))
+        std::snprintf(status.demo_name, sizeof(status.demo_name), "%s",
+                      command->wire.demo_name);
+    // Stage: the local controller's own pawn (the Hideout hero) stays hidden
+    // while Dolly owns the camera. The slot is persistent: per-frame attach
+    // hiding never clears it, and releasing the camera or a replay does.
+    {
+        std::uint32_t wanted = 0;
+        if (stage_command && command->wire.mode != std::uint32_t(Mode::Release) &&
+            stage::session_admitted(demo_ok, demo.playing))
+            wanted = stage_local_pawn_handle();
+        if (wanted != stage_hidden) {
+            stage_hidden = wanted;
+            player_capture::set_stage_hidden_handle(wanted);
+        }
+    }
     status.ack_command = seen;
     status.phase = phase;
     auto finish = [&](State state, unsigned error, const char* message) {
@@ -1088,7 +1129,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                                   : (state == State::Fault ? reported_effect_error : 0);
         status.effect_frames = gEffects.frames;
         status.effect_phase = gEffects.phase;
-        bool editor_ready = demo_ok && demo.playing && !demo.seeking && view_ok &&
+        // Stage: a live map with no replay is ready; Replay keeps its exact rule.
+        const bool session_ready = stage_session
+                                       ? stage::session_admitted(demo_ok, demo.playing)
+                                       : demo_ok && demo.playing && !demo.seeking;
+        bool editor_ready = session_ready && view_ok &&
                             pose_valid(original) && std::isfinite(original_fov) &&
                             original_fov > 1 && original_fov < 179 && width > 0 && height > 0 &&
                             !(flags & 2) && state != State::Fault && state != State::Unsupported;
@@ -1099,7 +1144,12 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             displayed_pose = shown;
             displayed_valid = true;
         }
-        editor_update_view(editor_ready, demo.paused,
+        // A Stage world never pauses; it is editable while no shot plays.
+        const bool editable =
+            stage_session ? !(command && command->wire.mode == std::uint32_t(Mode::Play) &&
+                              state == State::Playing)
+                          : demo.paused;
+        editor_update_view(editor_ready, editable,
                            editor_ready && state == State::Armed && command && command->manual,
                            shown, phase, demo.tick, status.applied_fov,
                            width > 0 ? std::uint32_t(width) : 0,
@@ -1183,6 +1233,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
             play_base = phase;
             real_anchor = now;
+            stage_clock.start(phase, now);
             started = false;
             completed = false;
             largest_interval = 0;
@@ -1245,10 +1296,13 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         finish(State::Fault, fault, unsupported_message);
         return;
     }
-    if (!demo_ok || !demo.playing || demo.seeking || !same_demo(c.demo_name, demo.name)) {
+    // Checked after the heartbeat expiry above, so an expired lease still
+    // releases first in both Replay and Stage sessions.
+    if (!session_matches(c.demo_name, demo_ok, demo)) {
         fault = 12;
         finish(State::Fault, fault,
-               "Replay changed, stopped or is seeking; native camera released.");
+               stage_command ? "A replay started during the stage session; native camera released."
+                             : "Replay changed, stopped or is seeking; native camera released.");
         return;
     }
     if (command->manual) {
@@ -1312,7 +1366,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                   picker_offsets.begin());
         const bool picker_active =
             picker_camera(preview_config.sequence, c.command, picker_requested,
-                          manual_mode && demo.paused && !demo.seeking && picker_editor.enabled &&
+                          manual_mode && (demo.paused || stage_command) && !demo.seeking &&
+                              picker_editor.enabled &&
                               picker_editor.ready && picker_editor.owner == EditorOwner::Panel &&
                               !picker_editor.playing && !picker_editor.busy,
                           manual_pose, picker_fov, picker_offsets, sample_picker,
@@ -1342,7 +1397,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             preview_continuity.reset();
         }
         if (snap_requested && !picker_active && !preview_active && preview_current &&
-            preview->cache.ready && manual_mode && demo.paused && !demo.seeking) {
+            preview->cache.ready && manual_mode && (demo.paused || stage_command) &&
+            !demo.seeking) {
             snap_seen = preview_config.snap_request;
             AttachSample snap_sample{};
             const char* snap_error = nullptr;
@@ -1504,7 +1560,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         status.applied_fov = fov;
         confetti::Camera confetti_camera{
             {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
-        publish_weather_clock(demo, confetti_camera);
+        publish_weather_clock(demo, confetti_camera, -1.0, stage_command);
         confetti::on_frame(demo.time, demo.playing, demo.seeking, &confetti_camera,
                            confetti_enabled, confetti_height, confetti_despawn, confetti_preset,
                            confetti_intensity);
@@ -1525,7 +1581,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         last_game = demo.time;
         last_tick = demo.tick;
     } else if (!completed) {
-        if (c.flags & kFrozen) {
+        if (stage_command) {
+            // No replay clock: QPC in real time, speed / fps per admitted view
+            // while a fixed-step export records. Never gated on a demo tick.
+            phase = stage_clock.advance(phase, now, c.speed, video::fixed_step_fps());
+        } else if (c.flags & kFrozen) {
             if (!demo.paused || demo.tick != last_tick) {
                 fault = 14;
                 finish(State::Fault, fault, "The replay moved during frozen native playback.");
@@ -1560,7 +1620,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         confetti::Camera camera{{original_xyz[0], original_xyz[1], original_xyz[2]},
                                 {original_angles[0], original_angles[1], original_angles[2]},
                                 original_fov};
-        publish_weather_clock(demo, camera, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0);
+        publish_weather_clock(demo, camera, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0,
+                              stage_command);
         confetti::on_frame(demo.time, demo.playing, demo.seeking, &camera, confetti_enabled,
                            confetti_height, confetti_despawn, confetti_preset, confetti_intensity);
         player_capture::set_hidden_handles(0, 0, 5);
@@ -1728,7 +1789,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     confetti::Camera confetti_camera{
         {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
     publish_weather_clock(demo, confetti_camera,
-                          c.mode == std::uint32_t(Mode::Play) ? phase : -1.0);
+                          c.mode == std::uint32_t(Mode::Play) ? phase : -1.0, stage_command);
     confetti::on_frame(demo.time, demo.playing, demo.seeking, &confetti_camera, confetti_enabled,
                        confetti_height, confetti_despawn, confetti_preset, confetti_intensity);
     if (c.mode == std::uint32_t(Mode::Play)) {

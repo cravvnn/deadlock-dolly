@@ -585,6 +585,13 @@ def _uint(value, name):
     return value
 
 
+# Stage mode rides in spare bits; the editor ABI and mapping size are unchanged.
+# EditorConfig.reserved bit 28 asks for the Stage UI; EditorStatus.flags bit 7
+# echoes it while the game is connected.
+STAGE_CONFIG_SHIFT = 28
+STAGE_STATUS_FLAG = 128
+
+
 def pack_config(sequence, owner_sequence, ack_event, values):
     from .editor_actions import ACTION_ORDER, default_action_bindings, validate_action_bindings
     from .settings import DEFAULT_RESHADE_BINDING, validate_reshade_binding
@@ -664,9 +671,14 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     if isinstance(preset, bool) or not isinstance(preset, int) or not 0 <= preset <= 15:
         raise ValueError("Particle preset must be a preset index")
     intensity = round(_finite(values.get("confetti_intensity", 1.0), .25, 3, "particle intensity") * 20)
-    # Bits 0..15 spawn height, 16 enabled, 17 despawn, 18..21 preset, 22..27 intensity x 20.
+    stage = values.get("stage", False)
+    if type(stage) is not bool:
+        raise ValueError("The Stage switch must be a boolean")
+    # Bits 0..15 spawn height, 16 enabled, 17 despawn, 18..21 preset, 22..27
+    # intensity x 20, 28 Stage session (no replay; Replay-only controls hidden).
     confetti = (confetti_height | int(confetti_enabled) << 16 |
-                int(confetti_despawn) << 17 | preset << 18 | min(intensity, 63) << 22)
+                int(confetti_despawn) << 17 | preset << 18 | min(intensity, 63) << 22
+                | int(stage) << STAGE_CONFIG_SHIFT)
     return CONFIG.pack(
         CONFIG_MAGIC, _uint(sequence, "sequence"), EDITOR_ABI, int(enabled), OWNERS.index(owner),
         _uint(owner_sequence, "owner sequence"), selected, count, _uint(ack_event, "event acknowledgement"),
@@ -695,7 +707,7 @@ def unpack_status(data, ack_event=0):
         return {"ready": False, "enabled": False, "input_mode": "disabled", "events": [], "last_event": 0}
     h = HEADER.unpack_from(data)
     magic, seq, abi, owner, flags, selected, count, latest, dropped = h[:9]
-    if magic != STATUS_MAGIC or abi != EDITOR_ABI or seq & 1 or owner >= len(OWNERS) or flags & ~127:
+    if magic != STATUS_MAGIC or abi != EDITOR_ABI or seq & 1 or owner >= len(OWNERS) or flags & ~255:
         raise ValueError("Native editor protocol or input state does not match this build")
     speed, pose, message, phase, tick, reserved, frames = h[9], list(h[10:17]), h[17], *h[18:]
     if not all(math.isfinite(x) for x in [speed, phase, *pose]) or not 0 <= speed <= 10000:
@@ -720,7 +732,8 @@ def unpack_status(data, ack_event=0):
         raise ValueError("Native editor action queue lost synchronization; stop and reconnect the editor")
     return {"ready": bool(flags & 16), "enabled": bool(flags & 1), "focused": bool(flags & 2),
             "paused": bool(flags & 4), "flight_active": bool(flags & 8), "overlay_available": bool(flags & 32),
-            "input_available": bool(flags & 64), "input_mode": OWNERS[owner],
+            "input_available": bool(flags & 64), "stage": bool(flags & STAGE_STATUS_FLAG),
+            "input_mode": OWNERS[owner],
             "console_open": owner == 4, "game_ui": owner == 3, "reshade_open": owner == 6,
             "selected_camera": selected, "camera_count": count, "last_event": latest, "dropped_events": dropped,
             "speed": speed, "applied_pose": pose, "message": message.split(b"\0", 1)[0].decode("utf-8", errors="replace"),

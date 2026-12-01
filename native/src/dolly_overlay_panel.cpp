@@ -714,8 +714,9 @@ bool OverlayPanel::inline_controls(const char* label, const char* display) {
 }
 void OverlayPanel::replay_badge(const EditorSnapshot& state) {
     const char* text = state.busy      ? "Working"
-                       : !state.ready  ? "Waiting for replay"
+                       : !state.ready  ? (state.stage ? "Waiting for stage" : "Waiting for replay")
                        : state.playing ? "Playing shot"
+                       : state.stage   ? "Live stage"
                        : state.paused  ? "Paused"
                                        : "Playing";
     const ImVec2 start = ImGui::GetCursorScreenPos();
@@ -856,6 +857,7 @@ static const char* video_codec_label(std::uint32_t id) noexcept {
 }
 static constexpr char export_sources[] = "Camera path / Bone camera\0Player POV\0";
 void OverlayPanel::draw_panel(const EditorSnapshot& state) {
+    sync_stage(state);
     for(auto& rect:main_tab_rects_) rect=ImVec4();
     auto& io = ImGui::GetIO();
     const float margin =
@@ -873,7 +875,7 @@ void OverlayPanel::draw_panel(const EditorSnapshot& state) {
     const float maximum_width=std::max(1.f,io.DisplaySize.x-left-margin);
     const float desired_width=std::min(940*panel_scale,compact ? maximum_width : std::min(maximum_width,io.DisplaySize.x-500*panel_scale));
     const char* pages[] = {"Camera###CAMERA", "Follow###FOLLOW", "Bone Picker###BONE PICKER", "Look###LOOK", "Export###EXPORT"};
-    const char* status=state.busy ? "Working" : !state.ready ? "Waiting for replay" : state.playing ? "Playing shot" : state.paused ? "Paused" : "Playing";
+    const char* status=state.busy ? "Working" : !state.ready ? (state.stage ? "Waiting for stage" : "Waiting for replay") : state.playing ? "Playing shot" : state.stage ? "Live stage" : state.paused ? "Paused" : "Playing";
     float header_width=ImGui::CalcTextSize("Deadlock Dolly").x+ImGui::CalcTextSize(status).x+30*panel_scale;
     for(const auto* page:pages) header_width+=ImGui::CalcTextSize(page,nullptr,true).x+2*ImGui::GetStyle().FramePadding.x;
     header_width+=ImGui::CalcTextSize("Layout").x+2*ImGui::GetStyle().FramePadding.x;
@@ -1048,9 +1050,11 @@ void OverlayPanel::draw_controls(const EditorSnapshot& state) {
         if (begin_panel_card("##cameras-card")) {
             char count[32]{};
             std::snprintf(count, sizeof(count), "%u saved", state.camera_count);
-            section_title("Replay and shot", count);
+            section_title(state.stage ? "Stage and shot" : "Replay and shot", count);
             const auto guides = visualization_snapshot();
             {
+            // A Stage session has no replay ticks to step.
+            if (!state.stage) {
             char tick_label[64]{};
             std::snprintf(tick_label, sizeof(tick_label), "Replay tick %d", state.tick);
             if (!compact_controls_) ImGui::TextDisabled("%s", tick_label);
@@ -1083,6 +1087,7 @@ void OverlayPanel::draw_controls(const EditorSnapshot& state) {
             if (!compact_controls_) ImGui::TextDisabled(state.attach_preview ? "Detach to step with a fixed camera."
                                                      : "Tick steps keep the camera fixed.");
             ImGui::EndDisabled();
+            }
             char speed_label[24]{};
             std::snprintf(speed_label, sizeof(speed_label), "%.3g x", state.playback_speed);
             const float speed_width = std::max(ImGui::CalcTextSize(speed_label).x,

@@ -58,6 +58,7 @@ from .native_effects import compile_effects
 from .preload import PreloadMonitor
 from .replay_camera import ReplayCameraMonitor
 from .replay_warmup import ReplayWarmupMixin, seek_game_tick_offset
+from .stage_mode import StageModeMixin
 
 ROOT = application_root(Path(__file__).resolve().parents[1])
 LOG = logging.getLogger("dolly")
@@ -384,7 +385,7 @@ class StartupAcknowledgementRequired(PreloadUnavailableError):
     """The intro never began; ask the user to check the game's startup screen."""
 
 
-class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
+class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFlightMixin, GameUiHandoffMixin):
     def __init__(self, log_callback=None):
         self._log_callback = log_callback
         self._session = None
@@ -420,6 +421,9 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         self._protocol = "netcon"
         self._port = 29090
         self._demo = None
+        # Stage mode: the live map this session stages on (None in Replay mode).
+        self._stage_map = None
+        self._stage_restore = {}
         self.lens_cvar = ASPECT_CVAR
         self.standard_aspect = STANDARD_ASPECT
         self._aspect_capture = {}
@@ -522,6 +526,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         participant = self._participant_follow_current() if self._alive() else None
         state["participant_follow_player_id"] = participant['identifier'] if participant is not None else None
         state["game_running"] = self._alive()
+        state["stage_map"] = self._stage_map
         if self._session and not self._alive():
             exit_code = self._session.process.poll()
             state.update(playing=False, paused_flight=False, paused_camera=False,
@@ -563,6 +568,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         with self._op_lock:
             self._require_connection()
             session, demo, console = self._session, self._demo, self._console
+            stage = self._stage_map
             pid, directory, overlay = session.pid, session.session_dir, session.overlay_dir
             paths = launcher.validate_game(session.command[0])
             record = launcher._load_record(directory)
@@ -587,7 +593,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                     or hashlib.sha256(baseline).hexdigest() != record.get('editing_gameinfo_sha256')
                     or record.get('pid') != pid or record.get('command') != list(session.command)
                     or Path(record['overlay_dir']) != overlay
-                    or demo is None or record.get('selected_demo') != str(demo)):
+                    or (record.get('selected_demo') is not None if stage
+                        else demo is None or record.get('selected_demo') != str(demo))):
                 raise RuntimeError("The movie audio launch identity could not be verified.")
             editing = baseline.decode('utf-8')
             mounts = record.get('carried_addon_mounts', [])
@@ -626,6 +633,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             def verify_owner(controller):
                 with self._op_lock:
                     if (controller is not self or self._session is not session or self._demo != demo
+                            or self._stage_map != stage
                             or self._console is not console or session.pid != pid or session.process.pid != pid
                             or session.overlay_dir != overlay or session.session_dir != directory):
                         raise RuntimeError("The movie audio session changed; its files were kept.")
@@ -881,6 +889,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         threading.Timer(.6, finish).start()
 
     def _require_demo(self, require_tick=True, *, timeout=3):
+        if self._stage_map:
+            return self._require_stage(require_tick, timeout=timeout)
         # No arguments: demo_goto reports current playback position; it does
         # not seek. demo_info in the user's game prints file metadata instead.
         output = self._request("demo_goto", allow_error=True, timeout=timeout)
@@ -965,7 +975,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             return None
         return info
 
-    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False):
+    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None):
         with self._op_lock:
             self._refuse_second_launch()
             self._launch_attempt = {
@@ -984,11 +994,14 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                 self._launch_attempt["allow_mod_overrides"] = True
             if nvidia_dlss:
                 self._launch_attempt["nvidia_dlss"] = True
+            if stage is not None:
+                self._launch_attempt["stage_map"] = str(stage)
             LOG.info("Launch requested: %s", self._launch_attempt)
             try:
                 result = self._launch(game_path, demo_path, protocol, native=native, launch_options=launch_options,
                                       graphics_profile=graphics_profile,
-                                      allow_mod_overrides=allow_mod_overrides, nvidia_dlss=nvidia_dlss)
+                                      allow_mod_overrides=allow_mod_overrides, nvidia_dlss=nvidia_dlss,
+                                      stage=stage)
             except Exception as exc:
                 self._launch_attempt.update(status="failed", error=str(exc), error_type=type(exc).__name__)
                 LOG.exception("Launch failed")
@@ -1003,15 +1016,25 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         if self._alive():
             raise RuntimeError("Close the existing Dolly game session before launching again.")
 
-    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False):
+    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None):
         with self._op_lock:
             if protocol not in ("vconsole", "netcon"):
                 raise ValueError("Unknown console protocol.")
-            if not demo_path:
-                raise ValueError("Choose a local .dem file before launching.")
-            path = Path(demo_path).resolve()
-            if not path.is_file() or path.suffix.lower() != ".dem":
-                raise ValueError("Choose an existing, decompressed .dem replay file.")
+            if stage is not None:
+                # A Stage session never opens a replay: no .dem is selected.
+                from .stage_mode import validate_stage_map
+                stage = validate_stage_map(stage)
+                if demo_path:
+                    raise ValueError("A Stage session does not open a replay.")
+                if not native:
+                    raise ValueError("Stage mode needs the Native camera driver.")
+                path = None
+            else:
+                if not demo_path:
+                    raise ValueError("Choose a local .dem file before launching.")
+                path = Path(demo_path).resolve()
+                if not path.is_file() or path.suffix.lower() != ".dem":
+                    raise ValueError("Choose an existing, decompressed .dem replay file.")
             if self._alive():
                 raise RuntimeError("Close the existing Dolly game session before launching again.")
             if self._session and not self._alive():
@@ -1028,7 +1051,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                 options["nvidia_dlss"] = True
             self._recording_replay = None
             self._recording_warmup = None
-            self._session = launcher.launch(game_path, str(path), port=self._port, protocol=protocol, **options)
+            self._session = launcher.launch(game_path, str(path) if path is not None else None,
+                                            port=self._port, protocol=protocol, **options)
             self._native_active = False
             self._native_manual = False
             self._game_ui_visible = False
@@ -1043,6 +1067,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             self._native_last_status = {}
             self._native_handoff_details = {}
             self._demo = path
+            self._stage_map = stage
+            self._stage_restore = {}
             self._protocol = protocol
             self._invalidate_probe()
             self._restore.clear()
@@ -2005,6 +2031,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         return status.get("state") in ("starting", "recording", "finalizing")
 
     def _recover_replay_for_shot(self):
+        if self._stage_map:
+            return None
         """One in-process reset, only on a user's playback/recording request.
 
         Confirm an inactive replay before the single playdemo command. Old ticks
@@ -2697,7 +2725,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                 self._prepare_native_shot_replay()
                 self._native_active = True
                 self._native_manual = False
-                bridge.prepare(project, 0, speed, False, self._demo.name, pov=True)
+                bridge.prepare(project, 0, speed, False, self._session_name(), pov=True)
                 bridge.play()
                 self._demo_speed_changed = True
                 self._request("demo_timescale " + numeric(speed) + "; demo_resume")
@@ -2750,6 +2778,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
     def prepare_native_recording(self, project=None, *, frozen=False):
         """Recover before opening a video file; reserve one paused shot start."""
         with self._op_lock:
+            if self._stage_map:
+                return self._stage_prepare_recording(project, frozen=frozen)
             self._recording_replay = None
             self._recording_warmup = None
             if self._recorder_active():
@@ -2833,6 +2863,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             self._stop_event.wait(.05)
 
     def _prepare_native_shot_replay(self, project=None, start=0):
+        if self._stage_map:
+            return self._stage_prepare_shot()
         if self._recorder_active():
             prepared, self._recording_replay = self._recording_replay, None
             warmed, self._recording_warmup = self._recording_warmup, None
@@ -2876,6 +2908,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
 
     def _probe(self):
         with self._op_lock:
+            if self._stage_map:
+                return self._stage_probe()
             self.stop()
             self._require_unlocker()
             self._request("version", allow_error=True)
@@ -3100,7 +3134,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                         owner = editor.get("owner", editor.get("input_mode", "panel"))
                         if owner not in ("panel", "flight", "console", "game_ui"):
                             owner = "panel"
-                    armed = bridge.start_flight(self._demo.name)
+                    armed = bridge.start_flight(self._session_name())
                     self._detach_spectator_view()
                     bridge.configure_editor(owner=owner)
                     self._require_native_demo(armed)
@@ -3669,7 +3703,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                 self._request("demo_pause")
                 self._snapshot(project)
                 bridge = self._native_bridge()
-                bridge.prepare(project, shot_time, 1.0, True, self._demo.name)
+                bridge.prepare(project, shot_time, 1.0, True, self._session_name())
                 self._native_active = True
                 self._native_manual = True
                 self._detach_spectator_view()
@@ -3955,8 +3989,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                 preview.keyframes[0].lens_scale = math.tan(math.radians(current["applied_fov"] / 2)) / pose["aspect_ratio"]
             self._snapshot(project)
             try:
-                bridge.prepare(preview, shot_time, 1.0, True, self._demo.name)
-                result = bridge.start_flight(self._demo.name, owner="panel")
+                bridge.prepare(preview, shot_time, 1.0, True, self._session_name())
+                result = bridge.start_flight(self._session_name(), owner="panel")
                 self._detach_spectator_view()
                 self._require_native_demo(result)
                 if not result.get("paused") or int(result["tick"]) != int(current["tick"]):
@@ -4064,7 +4098,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             options = {"owner": owner} if owner != "flight" else {}
             armed = None
             try:
-                armed = bridge.start_flight(self._demo.name, pose=pose, cancelled=cancelled,
+                armed = bridge.start_flight(self._session_name(), pose=pose, cancelled=cancelled,
                                             playback=None, **options)
                 self._native_active = self._native_manual = True
                 if _participant is not None:
@@ -5284,7 +5318,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                 self._wait_paused_native_view(bridge, before_frame,
                                               expected_tick=positioned_demo["tick"])
                 self._check_position_cancelled()
-                bridge.prepare(project, shot_time, 1.0, True, self._demo.name)
+                bridge.prepare(project, shot_time, 1.0, True, self._session_name())
                 self._native_active = self._native_manual = True
                 self._detach_spectator_view()
                 status = bridge.status()
@@ -5319,6 +5353,9 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             self._game_hero_restore = intent
 
     def play(self, project, time=0, speed=1, rate=60, frozen=False, hide_hud=True, smoothing="off"):
+        if self._stage_map:
+            smoothing_window(smoothing)
+            return self._stage_play(project, time, speed, rate, frozen, hide_hud)
         # The main UI starts at zero; explicit API callers may choose a start.
         # Reject invalid experimental modes before stopping a working camera.
         window = smoothing_window(smoothing)
@@ -5475,7 +5512,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                     if not frozen:
                         self._request(command)
                     self._native_active = True
-                    native.prepare(project, start, speed, bool(frozen), self._demo.name)
+                    native.prepare(project, start, speed, bool(frozen), self._session_name())
                     self._detach_spectator_view()
                     self._native_last_status = native.status()
                     self._require_native_demo(self._native_last_status)
@@ -5561,6 +5598,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
             setter(self._seek_relief)
 
     def _require_native_demo(self, status, *, allow_idle=False):
+        if self._stage_map:
+            return self._require_native_stage(status, allow_idle=allow_idle)
         if self._demo is None or not same_replay_name(self._demo, status.get("demo_name")):
             raise RuntimeError("Native camera replay identity changed. Camera playback stopped; restart the intended replay through Dolly.")
         disallowed = ("fault", "unsupported", "starting") if allow_idle else ("fault", "unsupported", "starting", "probe", "stopped")
@@ -5586,6 +5625,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         camera writers. Explicit Stop releases ownership without requiring a
         position match; Play uses that release before its normal seek.
         """
+        if self._stage_map:
+            return self._stage_handoff()
         bridge = self._native_bridge()
         if bridge is None or not self._native_active:
             return
@@ -5753,7 +5794,7 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
                     if owner not in ("flight", "panel"):
                         owner = "panel"
                 pose = self._native_pose(endpoint)
-                armed = bridge.start_flight(self._demo.name, pose=tuple(pose.values()), owner=owner,
+                armed = bridge.start_flight(self._session_name(), pose=tuple(pose.values()), owner=owner,
                                            playback=None, phase=float(endpoint.get("phase", 0)))
                 self._require_native_demo(armed)
                 self._native_manual = True
@@ -5990,10 +6031,11 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         # Background throttling is restored on exit; unsafe HUD reveals stay
         # suppressed until the outer stock-camera handoff.
         try:
-            self._require_demo(require_tick=False)
-            # Preserve the active speed, including console hotkey changes.
-            # Final session cleanup resets speed; editing Stop preserves it.
-            self._request("demo_pause")
+            if not self._stage_map:  # A live stage has no replay to pause.
+                self._require_demo(require_tick=False)
+                # Preserve the active speed, including console hotkey changes.
+                # Final session cleanup resets speed; editing Stop preserves it.
+                self._request("demo_pause")
         except Exception as exc:
             LOG.info("Could not pause replay during playback cleanup: %s", exc)
         # Like Stop: the replay HUD returns first, then the playback restore
@@ -6374,7 +6416,8 @@ class Controller(ReplayWarmupMixin, LayerModesMixin, ExportTimingMixin, PausedFl
         except Exception as exc:  # noqa: BLE001 - the console must still close
             LOG.warning("Export render scale restoration remains pending: %s", exc)
             export_error = str(exc)
-        dof_error = " ".join(part for part in (export_error, self._restore_dof_shader_settings()) if part)
+        dof_error = " ".join(part for part in (export_error, self._restore_dof_shader_settings(),
+                                               self._restore_stage_settings()) if part)
         if self._console:
             self._console.close()
         self._console = None

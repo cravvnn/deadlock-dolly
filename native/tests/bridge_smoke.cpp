@@ -1252,6 +1252,169 @@ void replay_identity() {
             "Selected replay must identify a .dem file");
 }
 
+void stage_identity() {
+    for (const char* good : {"stage:dl_hideout", "stage:dl_midtown", "stage:a", "stage:map_01"})
+        require(stage::is_name(good) && std::strcmp(stage::map_name(good), good + 6) == 0,
+                "A valid stage sentinel was rejected");
+    const std::string longest = "stage:" + std::string(64, 'a');
+    const std::string too_long = "stage:" + std::string(65, 'a');
+    require(stage::is_name(longest.c_str()) && !stage::is_name(too_long.c_str()),
+            "Stage map names must be 1..64 characters");
+    for (const char* bad : {"", "stage:", "stage", "Stage:dl_hideout", "stage:DL_HIDEOUT",
+                            "stage:dl.hideout", "stage:dl_hideout.dem", "stage:../dl_hideout",
+                            "stage:dl/hideout", "stage:dl hideout", " stage:dl_hideout",
+                            "native-smoke.dem"})
+        require(!stage::is_name(bad) && !stage::map_name(bad),
+                "An unsafe or malformed stage sentinel was accepted");
+    DemoState idle{}, replay{};
+    replay.playing = true;
+    std::snprintf(replay.name, sizeof(replay.name), "replays/native-smoke.dem");
+    require(session_matches("stage:dl_midtown", true, idle),
+            "A stage session was refused while no replay plays");
+    require(!session_matches("stage:dl_midtown", true, replay),
+            "A stage session survived a playing replay");
+    require(!session_matches("stage:dl_midtown", false, idle),
+            "A stage session was admitted without a readable demo player");
+    require(!session_matches("stage:DL_MIDTOWN", true, idle) &&
+                !session_matches("stage:dl.midtown", true, idle),
+            "A malformed stage sentinel was admitted");
+    // Replay keeps today's exact .dem rule.
+    require(session_matches("native-smoke.dem", true, replay),
+            "Replay identity changed for a playing .dem");
+    require(!session_matches("native-smoke.dem", true, idle) &&
+                !session_matches("native-smoke.dem", false, replay),
+            "Replay identity accepted a stopped or unreadable replay");
+    replay.seeking = true;
+    require(!session_matches("native-smoke.dem", true, replay),
+            "Replay identity accepted a seeking replay");
+    // The stage clock: QPC in real time, exactly speed / fps per fixed step.
+    stage::Clock clock;
+    clock.start(.5, 10);
+    close_to(clock.advance(.5, 10, 1, 0), .5, "Stage Play must start at its base phase", 0);
+    close_to(clock.advance(.5, 12, .5, 0), 1.5, "Stage real-time phase must follow QPC * speed",
+             1e-12);
+    double phase = clock.advance(1.5, 12.1, 1, 60);
+    close_to(phase, 1.5, "Entering fixed step must rebase on the current phase", 0);
+    for (int step = 0; step < 60; ++step)
+        phase = clock.advance(phase, 99, 1, 60);
+    close_to(phase, 2.5, "Fixed step must advance exactly 1 / fps per view", 1e-12);
+    phase = clock.advance(phase, 30, 2, 0);
+    close_to(phase, 2.5, "Leaving fixed step must rebase on the current phase", 0);
+    close_to(clock.advance(phase, 31, 2, 0), 4.5, "Real time after fixed step lost its anchor",
+             1e-12);
+    clock.start(0, 5);
+    close_to(clock.advance(0, 4, 1, 0), 0, "A backwards QPC sample moved the stage clock", 0);
+}
+
+void stage_session_checks(Fixture& f) {
+    const auto stage_command = [&](Mode mode, double phase = 0, std::uint32_t flags = kAspect,
+                                   bool manual = false) {
+        if (manual)
+            f.manual(mode);
+        else
+            f.command(mode, phase, flags);
+        auto value = std::make_shared<Command>(*std::atomic_load(&gCommand));
+        std::snprintf(value->wire.demo_name, sizeof(value->wire.demo_name), "stage:dl_midtown");
+        std::atomic_store(&gCommand, std::shared_ptr<const Command>(value));
+    };
+    const auto set_stage = [&](bool stage) {
+        auto config = std::make_shared<EditorConfig>(*std::atomic_load(&dolly::gConfig));
+        config->sequence += 2;
+        config->enabled = 1;
+        config->owner = std::uint32_t(EditorOwner::Flight);
+        config->playback_flags = 0;
+        config->reserved = stage ? (config->reserved | kEditorConfigStage)
+                                 : (config->reserved & ~kEditorConfigStage);
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
+        editor_worker_tick(f.mapping.data(), true);
+    };
+    // The editor Stage bit (EditorConfig.reserved bit 28) and its echo (bit 7).
+    set_stage(true);
+    require(editor_stage_mode() && editor_snapshot().stage,
+            "The editor did not accept the Stage configuration bit");
+    EditorStatus published{};
+    std::memcpy(&published, f.mapping.data() + kEditorStatusOffset, sizeof(published));
+    require((published.flags & kEditorStatusStage) != 0 && (published.flags & ~255u) == 0,
+            "EditorStatus flags bit 7 did not report the Stage session");
+    playing = false;
+    paused = false;
+    seeking = false;
+    // Before any camera command: a live map with no replay is ready and editable.
+    std::atomic_store(&gCommand, std::shared_ptr<const Command>());
+    auto status = f.frame();
+    require(status.state == unsigned(State::Probe) && !status.error,
+            "A stage view without a command must stay in probe");
+    require(editor_snapshot().ready && editor_snapshot().paused,
+            "A stage view with no replay was not ready / editable");
+    // Replay-only actions are refused in Stage.
+    for (auto action : {EditorAction::PlayPause, EditorAction::SeekBack, EditorAction::SeekForward,
+                        EditorAction::StepReplayTicks, EditorAction::FocusReplayPlayer})
+        require(!editor_enqueue(action, 1), "A replay-only action was queued in Stage");
+    require(!editor_enqueue(EditorAction::SeekReplayTick, 128),
+            "A replay tick seek was queued in Stage");
+    // Native flight with the stage identity: no replay, no pause, no fault 12.
+    stage_command(Mode::Manual, 0, kAspect, true);
+    status = f.frame();
+    require(status.state == unsigned(State::Armed) && !status.error,
+            "Stage manual flight did not arm without a replay");
+    require(std::strcmp(status.demo_name, "stage:dl_midtown") == 0,
+            "Status did not echo the stage identity");
+    const auto flight = editor_snapshot();
+    require(flight.ready && flight.paused && flight.manual_active,
+            "Stage flight was not ready, editable and manual");
+    // A replay starting ends the stage camera (fault 12) after the lease check.
+    playing = true;
+    paused = true;
+    status = f.frame();
+    require(status.state == unsigned(State::Fault) && status.error == 12,
+            "A playing replay did not release the stage camera");
+    require(std::strcmp(status.demo_name, "stage:dl_midtown") != 0,
+            "Status echoed the stage identity while a replay played");
+    f.unchanged();
+    stage_command(Mode::Hold, .25);
+    gHeartbeatTime = now_seconds() - 3;
+    status = f.frame(0, false);
+    require(status.error == 10, "Heartbeat expiry must precede the stage session gate");
+    f.unchanged();
+    playing = false;
+    paused = false;
+    // Hold then Play on the QPC clock; kFrozen never faults 14 on a live map.
+    stage_command(Mode::Hold, .25);
+    status = f.frame();
+    require(status.state == unsigned(State::Armed) && !status.error, "Stage Hold did not arm");
+    f.applied(.25);
+    stage_command(Mode::Play, 0, kFrozen | kAspect);
+    status = f.frame();
+    require(status.state == unsigned(State::Playing) && !status.error,
+            "Stage Play did not start");
+    const double first = status.phase;
+    require(first >= .25 && first < .3, "Stage Play did not continue from the held phase");
+    require(!editor_snapshot().paused, "A playing stage shot stayed editable");
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    status = f.frame();
+    require(status.state == unsigned(State::Playing) && !status.error && status.phase > first,
+            "Stage Play did not advance on the QPC clock");
+    f.applied(status.phase);
+    require(std::strcmp(status.demo_name, "stage:dl_midtown") == 0,
+            "Status lost the stage identity during Play");
+    double replay_time = -1;
+    require(video::path_replay_time(replay_time) && std::abs(replay_time - status.phase) < 1e-9,
+            "Stage Play did not publish the path replay time");
+    stage_command(Mode::Release);
+    status = f.frame();
+    require(status.state == unsigned(State::Stopped) && !status.error,
+            "Stage release did not hand the view back");
+    f.unchanged();
+    require(editor_snapshot().paused, "A released stage was not editable again");
+    // Back to Replay for the remaining checks.
+    set_stage(false);
+    require(!editor_stage_mode() && !editor_snapshot().stage, "The Stage bit did not clear");
+    playing = true;
+    paused = true;
+    std::snprintf(demo_name, sizeof(demo_name), "replays/native-smoke.dem");
+    f.clock(64, 4096);
+}
+
 void atomic_exports() {
     static_assert(sizeof(LONG) == 4 && sizeof(LONG64) == 8,
                   "Atomic export widths must match the bridge wire format");
@@ -3193,6 +3356,7 @@ void run() {
     entity_window_scan_checks();
     attach_allocation_failure_checks();
     replay_identity();
+    stage_identity();
     Fixture f;
     follow_anchor_guard_checks(f);
     // Exercise the reviewed September engine dispatch with harmless synthetic
@@ -3882,6 +4046,7 @@ void run() {
         require(!editor_snapshot().video_usd_camera, "USD camera export did not turn off");
     }
 
+    stage_session_checks(f);
     // Run the actual camera callback against the changed view layout. Guard
     // bytes around the new auxiliary block detect writes using old offsets.
     gCameraCache.view_layout = camera_view::layout(1);

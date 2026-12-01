@@ -122,6 +122,9 @@ bool wants_shot_only() noexcept;
 // Whether the active recording is a fixed-step export (one frame per rendered Present).
 // The weather pass renders at its highest quality for those takes.
 bool wants_fixed_step() noexcept;
+// The active fixed-step take's output rate (30/60/120/300/600), 0 otherwise.
+// Stage mode advances its shot clock by speed / fps per admitted main view.
+std::uint32_t fixed_step_fps() noexcept;
 // Frames per wall-clock second of this game session's last completed
 // fixed-step take of the same kind (see dolly_capture_estimate.hpp); 0 when no
 // such take has finished. The Export drawer's estimate uses it for the time.

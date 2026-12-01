@@ -215,7 +215,7 @@ class MovieWave:
                     self.movie_engine_seconds = float(value)
             except Exception:
                 self.movie_engine_seconds = None
-        if self.movie_engine_seconds is None:
+        if self.movie_engine_seconds is None and not getattr(controller, "_stage_map", None):
             try:
                 tick_rate = float(controller.replay_tick_rate() or 64.0)
                 text = controller._request("demo_goto", timeout=4, allow_error=True)

@@ -71,6 +71,7 @@ void OverlayPanel::draw_object_picker(const EditorSnapshot& state) {
 void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background) {
     namespace k = rail_kit;
     namespace t = rail_theme;
+    sync_stage(state);
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
     auto& d = *rail_design_;
@@ -561,15 +562,19 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             d.send(EditorAction::RedoShot, 0, &p);
         }
     }
-    const char* status = !state.ready    ? "Waiting for replay"
+    const char* status = !state.ready    ? (state.stage ? "Waiting for stage" : "Waiting for replay")
                          : state.busy    ? "Working"
                          : state.playing ? "Playing shot"
+                         : state.stage   ? "Live stage"
                          : state.paused  ? "Paused"
                                          : "Playing";
-    char tick[48];
-    std::snprintf(tick, sizeof(tick), "Replay tick %d", state.tick);
+    // A Stage session has no replay tick; its pill stands alone.
+    char tick[48]{};
+    if (!state.stage)
+        std::snprintf(tick, sizeof(tick), "Replay tick %d", state.tick);
     const float pill_width = 29 + std::ceil(k::TextWidth(status, k::Role::BodyMedium));
-    const float status_width = 34 + pill_width + 12 + std::ceil(k::TextWidth(tick));
+    const float status_width =
+        34 + pill_width + (tick[0] ? 12 + std::ceil(k::TextWidth(tick)) : 0.f);
     ImGui::SetNextWindowPos(ImVec2(origin + 59 * s, io.DisplaySize.y - 42 * s));
     ImGui::SetNextWindowSize(ImVec2(status_width * s, 42 * s));
     ImGui::Begin("##rail-status", nullptr, flags);
@@ -590,8 +595,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     status_draw->AddCircleFilled(ImVec2(pa.x + 11 * s, pa.y + 10.5f * s), 3 * s, t::U32(dot), 24);
     k::PaintText(status_draw, k::Role::BodyMedium, status, ImVec2(pa.x + 20 * s, pa.y + 3 * s), 15,
                  t::U32(t::text_primary));
-    k::PaintText(status_draw, k::Role::Body, tick,
-                 ImVec2(pa.x + (pill_width + 12) * s, a.y + 13.5f * s), 16, t::U32(t::text_muted));
+    if (tick[0])
+        k::PaintText(status_draw, k::Role::Body, tick,
+                     ImVec2(pa.x + (pill_width + 12) * s, a.y + 13.5f * s), 16,
+                     t::U32(t::text_muted));
     if (ImGui::IsWindowHovered()) {
         hovered_ui = true;
         ImGui::SetTooltip("%s\n%s\nF7 Console | F8 Editor | Escape closes drawers, flies, then opens Deadlock's menu",

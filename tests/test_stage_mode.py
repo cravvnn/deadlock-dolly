@@ -1,0 +1,280 @@
+"""Stage mode: the stage:<map> identity, its wire bits, controller hooks and
+fixed-step timing, without a game. Replay mode keeps its exact behaviour."""
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from core_helpers import FakeConsole
+from dolly import editor_wire, object_picker as picks, stage_mode
+from dolly.controller import Controller
+from dolly.native_bridge import _check_stage_name
+from dolly.path import Keyframe, Project
+from dolly.video_export import _session_key
+
+NOT_PLAYING = "Error - Not currently playing back a demo."
+BEBOP = "models/heroes_staging/bebop/bebop.vmdl_c"
+CRATE = "models/props_street/citi_crate_01.vmdl_c"
+
+
+class StageConsole(FakeConsole):
+    """A live map: no replay plays; Stage cvars read back."""
+
+    def __init__(self):
+        super().__init__()
+        self.demo_output = NOT_PLAYING
+        self.values.update(r_drawviewmodel=1.0, snd_mute_losefocus=1.0, host_framerate=0.0,
+                           r_wait_on_present=0.0, citadel_trooper_spawn_enabled=1.0,
+                           citadel_npc_spawn_enabled=1.0, citadel_neutral_spawn_enabled=1.0,
+                           citadel_spawn_practice_bots=1.0)
+
+
+class FakeBridge:
+    def __init__(self, name="stage:dl_midtown"):
+        self.state = "armed"
+        self.name = name
+        self.calls = []
+
+    def status(self):
+        return {"state": self.state, "demo_name": self.name, "frame_count": 10, "phase": 1.0,
+                "tick": 0, "paused": False, "message": "",
+                "applied_pose": [1, 2, 3, 4, 5, 6, 1.0], "original_pose": [1, 2, 3, 4, 5, 6, 1.0]}
+
+    def hold(self):
+        self.calls.append("hold")
+        self.state = "armed"
+
+    def release(self):
+        self.calls.append("release")
+        self.state = "stopped"
+
+
+def stage_controller(stage="dl_midtown", bridge=None):
+    controller = Controller()
+    console = StageConsole()
+    controller._console = console
+    controller._session = SimpleNamespace(process=SimpleNamespace(poll=lambda: None), pid=1234,
+                                          session_dir=Path("unused"), owns_console_port=lambda: True,
+                                          native=bridge)
+    controller._stage_map = stage
+    controller._unlocker_pid = 1234
+    return controller, console
+
+
+class StageIdentityTests(unittest.TestCase):
+    def test_sentinel_matches_the_native_rule(self):
+        for name in ("stage:dl_hideout", "stage:dl_midtown", "stage:a", "stage:" + "a" * 64):
+            self.assertTrue(stage_mode.is_stage_session_name(name), name)
+        for name in ("", "stage:", "stage", "Stage:dl_hideout", "stage:DL_MIDTOWN",
+                     "stage:dl.midtown", "stage:dl_midtown.dem", "stage:../x", "stage:a b",
+                     " stage:dl_hideout", "stage:" + "a" * 65, "example.dem", None, 5):
+            self.assertFalse(stage_mode.is_stage_session_name(name), name)
+        self.assertEqual(stage_mode.stage_session_name("dl_midtown"), "stage:dl_midtown")
+        self.assertEqual(stage_mode.stage_map_of("stage:dl_hideout"), "dl_hideout")
+        self.assertIsNone(stage_mode.stage_map_of("example.dem"))
+
+    def test_only_the_supported_maps_are_stages(self):
+        self.assertEqual(stage_mode.validate_stage_map("dl_hideout"), "dl_hideout")
+        self.assertEqual(stage_mode.validate_stage_map("dl_midtown"), "dl_midtown")
+        for bad in ("DL_MIDTOWN", "dl_midtown ", "street_test", "", None, "../dl_midtown"):
+            with self.assertRaises(ValueError):
+                stage_mode.validate_stage_map(bad)
+
+    def test_bridge_refuses_a_malformed_stage_name(self):
+        _check_stage_name("stage:dl_midtown")
+        _check_stage_name("example.dem")  # Replay names are unchanged.
+        for bad in ("stage:", "stage:DL", "stage:a.b", "stage:" + "a" * 65):
+            with self.assertRaises(ValueError):
+                _check_stage_name(bad)
+
+
+class StageWireTests(unittest.TestCase):
+    def test_stage_bit_rides_in_reserved_bit_28(self):
+        baseline = editor_wire.pack_config(2, 0, 0, {"confetti_enabled": True})
+        staged = editor_wire.pack_config(2, 0, 0, {"confetti_enabled": True, "stage": True})
+        self.assertEqual(len(staged), len(baseline))
+        before, after = editor_wire.CONFIG.unpack(baseline), editor_wire.CONFIG.unpack(staged)
+        self.assertEqual(after[10], before[10] | 1 << 28)
+        self.assertEqual(after[10] & ((1 << 28) - 1), before[10] & ((1 << 28) - 1))
+        self.assertEqual([a for i, a in enumerate(after) if i != 10],
+                         [b for i, b in enumerate(before) if i != 10])
+        with self.assertRaises(ValueError):
+            editor_wire.pack_config(2, 0, 0, {"stage": 1})
+
+    def status_bytes(self, flags):
+        data = bytearray(editor_wire.STATUS_BYTES)
+        editor_wire.HEADER.pack_into(
+            data, 0, editor_wire.STATUS_MAGIC, 2, editor_wire.EDITOR_ABI, 2, flags, 0, 0, 0, 0,
+            320.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, b"", 0.0, 100, 0, 1)
+        return bytes(data)
+
+    def test_status_flag_bit_7_reports_stage(self):
+        replay = editor_wire.unpack_status(self.status_bytes(1 | 4 | 16))
+        stage = editor_wire.unpack_status(self.status_bytes(1 | 4 | 16 | 128))
+        self.assertFalse(replay["stage"])
+        self.assertTrue(stage["stage"] and stage["ready"] and stage["paused"])
+        with self.assertRaises(ValueError):
+            editor_wire.unpack_status(self.status_bytes(1 | 256))
+
+
+class StageControllerTests(unittest.TestCase):
+    def test_launch_takes_no_replay(self):
+        controller = Controller()
+        with self.assertRaises(ValueError):
+            controller._launch("game", "x.dem", "netcon", native=True, stage="dl_midtown")
+        with self.assertRaises(ValueError):
+            controller._launch("game", None, "netcon", native=False, stage="dl_midtown")
+        with self.assertRaises(ValueError):
+            controller._launch("game", None, "netcon", native=True, stage="street_test")
+        session = SimpleNamespace(pid=7, session_dir=Path("s"), process=SimpleNamespace(poll=lambda: None))
+        with patch("dolly.controller.launcher.launch", return_value=session) as launch:
+            controller._launch("game", None, "netcon", native=True, stage="dl_hideout")
+        self.assertIsNone(launch.call_args.args[1])
+        self.assertIsNone(controller._demo)
+        self.assertEqual(controller._stage_map, "dl_hideout")
+        self.assertEqual(controller._session_name(), "stage:dl_hideout")
+        self.assertEqual(controller.status()["stage_map"], "dl_hideout")
+        self.assertEqual(_session_key(controller), ("stage:", "dl_hideout"))
+        # Replay launches clear the stage.
+        with patch("dolly.controller.launcher.launch", return_value=session), \
+                patch.object(Path, "is_file", return_value=True):
+            controller._session = None
+            controller._launch("game", "replays/x.dem", "netcon", native=True)
+        self.assertIsNone(controller._stage_map)
+        self.assertEqual(controller._session_name(), "x.dem")
+
+    def test_stage_identity_requires_no_replay(self):
+        controller, console = stage_controller()
+        info = controller._require_demo()
+        self.assertEqual(info["name"], "stage:dl_midtown")
+        self.assertEqual(info["tick"], 0)
+        self.assertNotIn("demo_goto", console.requests)
+        console.demo_output = None  # A replay is now playing.
+        with self.assertRaises(RuntimeError):
+            controller._require_session()
+
+    def test_native_identity_is_the_stage_sentinel(self):
+        controller, _ = stage_controller()
+        controller._require_native_demo({"state": "armed", "demo_name": "stage:dl_midtown"})
+        for status in ({"state": "armed", "demo_name": "stage:dl_hideout"},
+                       {"state": "armed", "demo_name": "example.dem"},
+                       {"state": "fault", "demo_name": "stage:dl_midtown"},
+                       {"state": "probe", "demo_name": ""}):
+            with self.assertRaises(RuntimeError):
+                controller._require_native_demo(status)
+        controller._require_native_demo({"state": "probe", "demo_name": ""}, allow_idle=True)
+        controller._require_native_demo({"state": "stopped", "demo_name": ""}, allow_idle=True)
+
+    def test_stage_hud_and_npc_journal_restore_on_disconnect(self):
+        controller, console = stage_controller()
+        controller._stage_npc_preamble()
+        controller._apply_stage_hud()
+        for name, value in {**stage_mode.NPC_OFF_CVARS, **stage_mode.STAGE_HUD_VALUES}.items():
+            self.assertEqual(console.values[name], value, name)
+        self.assertIn(stage_mode.NPC_CLEAR_COMMAND, console.requests)
+        # The session-long HUD is not undone by an editing Stop / restore.
+        self.assertIsNone(controller._restore_game_ui_settings())
+        self.assertEqual(console.values["citadel_hud_visible"], 0)
+        controller._apply_stage_hud()  # Re-entry keeps the first originals.
+        self.assertIsNone(controller._restore_stage_settings())
+        self.assertEqual(console.values["citadel_hud_visible"], 1)
+        self.assertEqual(console.values["r_drawviewmodel"], 1)
+        self.assertEqual(console.values["citadel_trooper_spawn_enabled"], 1)
+        self.assertEqual(controller._stage_restore, {})
+
+    def test_fixed_step_timing_has_no_replay_timescale(self):
+        controller, console = stage_controller()
+        console.values["demo_timescale"] = 0.5
+        controller.set_export_timing(60, .5)
+        self.assertEqual(console.values["host_framerate"], 120)
+        self.assertEqual(console.values["r_wait_on_present"], 1)
+        self.assertEqual(console.values["snd_mute_losefocus"], 0)
+        self.assertFalse(any("demo_timescale" in sent for sent in console.requests))
+        controller.suspend_export_timing()
+        self.assertEqual(console.values["host_framerate"], 0)
+        controller.resume_export_timing()
+        self.assertEqual(console.values["host_framerate"], 120)
+        controller.clear_export_timing()
+        self.assertEqual((console.values["host_framerate"], console.values["r_wait_on_present"],
+                          console.values["snd_mute_losefocus"]), (0, 0, 1))
+        self.assertFalse(any("demo_timescale" in sent for sent in console.requests))
+        self.assertEqual(console.values["demo_timescale"], 0.5)
+
+    def test_replay_fixed_step_timing_is_unchanged(self):
+        controller, console = stage_controller(stage=None)
+        controller._demo = Path("/chosen/example.dem")
+        console.demo_output = None
+        console.values.update(host_framerate=90, r_wait_on_present=0)
+        controller.set_export_timing(60, .5)
+        self.assertEqual(console.values["demo_timescale"], .5)
+        self.assertEqual(console.values["snd_mute_losefocus"], 1)
+        controller.clear_export_timing()
+        self.assertEqual((console.values["host_framerate"], console.values["r_wait_on_present"]), (90, 0))
+
+    def test_stage_probe_needs_no_replay_controls(self):
+        bridge = FakeBridge()
+        bridge.state = "probe"
+        controller, console = stage_controller(bridge=bridge)
+        result = controller._probe()
+        self.assertEqual(result["stage"], "dl_midtown")
+        self.assertTrue(all(result["capabilities"][name] for name in
+                            ("spec_goto", "cl_citadel_forceangles", "host_framerate")))
+        self.assertFalse(any(name.startswith("demo_") for name in result["capabilities"]))
+        controller._require_probe()
+
+    def test_stage_handoff_holds_the_final_view(self):
+        bridge = FakeBridge()
+        bridge.state = "playing"
+        controller, console = stage_controller(bridge=bridge)
+        controller._native_active = True
+        controller._handoff_native_camera(allow_hold=False)
+        self.assertEqual(bridge.calls, ["hold"])
+        self.assertTrue(controller._native_active)
+        self.assertNotIn("demo_pause", console.requests)
+        self.assertEqual(controller._native_handoff_details["method"], "stage_hold")
+        bridge.name = "example.dem"  # The stage was lost: release, never reposition.
+        controller._handoff_native_camera()
+        self.assertEqual(bridge.calls[-1], "release")
+        self.assertFalse(controller._native_active)
+
+    def test_prepared_take_binds_the_stage_identity(self):
+        controller, _ = stage_controller()
+        controller._recorder_active = lambda: True
+        controller._wait_for_recorder_ready = lambda: {"state": "recording"}
+        controller._recording_replay = (controller._session, "stage:dl_midtown", 0)
+        self.assertIsNone(controller._prepare_native_shot_replay(Project(), 0))
+        self.assertIsNone(controller._recording_replay)
+        with self.assertRaises(RuntimeError):
+            controller._prepare_native_shot_replay(Project(), 0)
+        controller._recording_replay = (controller._session, "stage:dl_hideout", 0)
+        with self.assertRaises(RuntimeError):
+            controller._prepare_native_shot_replay(Project(), 0)
+
+    def test_finish_playback_sends_no_replay_pause(self):
+        controller, console = stage_controller()
+        self.assertIsNone(controller._finish_playback())
+        self.assertNotIn("demo_pause", console.requests)
+
+    def test_reconstructed_audio_is_refused_on_a_stage(self):
+        from dolly.clip_audio import ClipAudioCapture
+        controller, _ = stage_controller()
+        with self.assertRaises(RuntimeError):
+            ClipAudioCapture(Path("take.mp4"), game_audio=True, reconstructed=True, bridge=None,
+                             game=Path("a/b/c/d/deadlock.exe"), game_pid=1, controller=controller)
+
+
+class StageSandboxTests(unittest.TestCase):
+    def test_placed_characters_join_the_players_matte(self):
+        project = picks.place_stock_prop(Project(name="Stage"), BEBOP, [0.0, 0.0, 0.0])
+        project = picks.place_stock_prop(project, CRATE, [10.0, 0.0, 0.0])
+        self.assertTrue(project.objects[0].include_in_players)
+        self.assertFalse(project.objects[1].include_in_players)
+        # Older saved shots keep their stored choice.
+        restored = Project.from_dict(project.to_dict())
+        self.assertTrue(restored.objects[0].include_in_players)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,6 +21,11 @@ def console_connected(console) -> bool:
     return console is not None and bool(getattr(console, "is_connected", False))
 
 
+def _stage_session(controller) -> bool:
+    """A Stage session has no replay: no demo_timescale, keep audio unmuted."""
+    return bool(getattr(controller, "_stage_map", None))
+
+
 class ExportTimingMixin:
     def set_export_resolution(self):
         """Use a verified full-target depth pass, independent of render scaling.
@@ -80,13 +85,18 @@ class ExportTimingMixin:
             return
         if not console_connected(self._console) or not self._alive():
             raise RuntimeError("Connect to the game before fixed-step export.")
-        snapshot = {name: float(read_cvar_value(name, self._request(name)))
-                    for name in ("host_framerate", "r_wait_on_present")}
+        stage = _stage_session(self)
+        names = ("host_framerate", "r_wait_on_present") + (("snd_mute_losefocus",) if stage else ())
+        snapshot = {name: float(read_cvar_value(name, self._request(name))) for name in names}
         engine_fps = fps / speed
         self._export_timing = {"fps": fps, "speed": speed, "restore": snapshot}
         try:
+            # A live stage advances the whole world by speed / fps per frame;
+            # there is no replay timescale, and its audio must keep playing
+            # while the recorder or another window has focus.
             self._request(
-                f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1; demo_timescale {numeric(speed)}")
+                f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1; "
+                + ("snd_mute_losefocus 0" if stage else f"demo_timescale {numeric(speed)}"))
             actual = read_cvar_value("host_framerate", self._request("host_framerate"))
             synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
             if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:
@@ -113,8 +123,11 @@ class ExportTimingMixin:
         # Return to the replay speed the user chose, not a hardcoded 1x.
         chosen = self._chosen_replay_speed() if callable(getattr(self, "_chosen_replay_speed", None)) else 1.0
         commands = ["host_framerate " + (numeric(host) if host else "0"),
-                    "r_wait_on_present " + (numeric(wait) if wait is not None else "0"),
-                    "demo_timescale " + numeric(chosen)]
+                    "r_wait_on_present " + (numeric(wait) if wait is not None else "0")]
+        if "snd_mute_losefocus" in restore:
+            commands.append("snd_mute_losefocus " + numeric(restore["snd_mute_losefocus"]))
+        if not _stage_session(self):
+            commands.append("demo_timescale " + numeric(chosen))
         self._request("; ".join(commands))
         # Final session cleanup still owns returning a non-1x speed to 1x.
         self._speed_owned = chosen != 1.0
@@ -145,10 +158,12 @@ class ExportTimingMixin:
         wait = restore.get("r_wait_on_present")
         commands = ["host_framerate " + (numeric(host) if host else "0"),
                     "r_wait_on_present " + (numeric(wait) if wait is not None else "0")]
-        if self._demo_speed_changed:
+        if self._demo_speed_changed and not _stage_session(self):
             commands.append("demo_timescale 1")
         self._request("; ".join(commands))
         for name, expected in restore.items():
+            if name == "snd_mute_losefocus":
+                continue  # Stays unmuted for the whole stage take.
             actual = read_cvar_value(name, self._request(name))
             if not math.isclose(actual, expected, rel_tol=1e-6):
                 raise RuntimeError("The game did not suspend export timing. Finish the recording to restore it.")
@@ -163,8 +178,8 @@ class ExportTimingMixin:
         if not console_connected(self._console) or not self._alive():
             return
         engine_fps = state["fps"] / state["speed"]
-        self._request(f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1; "
-                      f"demo_timescale {numeric(state['speed'])}")
+        self._request(f"host_framerate {numeric(engine_fps)}; r_wait_on_present 1"
+                      + ("" if _stage_session(self) else f"; demo_timescale {numeric(state['speed'])}"))
         actual = read_cvar_value("host_framerate", self._request("host_framerate"))
         synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
         if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:

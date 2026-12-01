@@ -4650,11 +4650,13 @@ static void shader_notice_regressions(float scale) {
 }
 #include "rail_regressions.hpp"
 #include "anim_dock_regressions.hpp"
+#include "stage_dock_regressions.hpp"
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     try {
         if (argc>=2 && std::strcmp(argv[1],"--rail-check")==0) {
             rail_regressions(argc==3 ? argv[2] : nullptr);
+            stage_dock_regressions();
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-motion") == 0) {
