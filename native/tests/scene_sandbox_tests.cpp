@@ -804,6 +804,31 @@ void test_shadow_flags() {
     require(drop_shadow_reaches(tall, 248.0f) && tall.floor == 248.0f,
             "center-origin model shades the street at its base");
 
+    // Posed character decal box expansion: lunges and travelling clips widen
+    // box1 XY without altering Z planes, shrinking, or accepting bad inputs.
+    {
+        float mins[3]{-40.0f, -40.0f, 212.0f};
+        float maxs[3]{40.0f, 40.0f, 266.0f};
+        const float inside_lo[3]{-10.0f, -10.0f, 248.0f};
+        const float inside_hi[3]{10.0f, 10.0f, 320.0f};
+        require(!expand_drop_shadow_box(mins, maxs, inside_lo, inside_hi),
+                "posed bounds already inside box1 leave it unchanged");
+        const float lunge_lo[3]{-20.0f, -15.0f, 248.0f};
+        const float lunge_hi[3]{95.0f, 25.0f, 328.0f};  // height 80 -> margin 20
+        require(expand_drop_shadow_box(mins, maxs, lunge_lo, lunge_hi),
+                "forward lunge expands box1 XY");
+        require(mins[0] == -40.0f && maxs[0] == 115.0f && mins[1] == -40.0f && maxs[1] == 45.0f,
+                "box1 XY widens to posed bounds plus height margin without shrinking");
+        require(mins[2] == 212.0f && maxs[2] == 266.0f,
+                "box1 Z receiver band stays untouched");
+        const float huge_hi[3]{5000.0f, 25.0f, 328.0f};
+        require(!expand_drop_shadow_box(mins, maxs, lunge_lo, huge_hi) && maxs[0] == 115.0f,
+                "implausible span rejected without mutating box1");
+        const float nan_lo[3]{nan, 0.0f, 248.0f};
+        require(!expand_drop_shadow_box(mins, maxs, nan_lo, lunge_hi),
+                "NaN posed bounds rejected");
+    }
+
     // Aperture: point lights have none; ortho is square; barn is a rectangle
     // from radius*sin(outer) x radius*sin(inner), long side at full shadow res.
     for (std::uint32_t wire : {kWireOmni, kWireSpot, kWireDirectional}) {

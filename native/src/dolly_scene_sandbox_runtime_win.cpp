@@ -155,10 +155,12 @@ constexpr unsigned char kDropUpdatePrologue[] = {
 constexpr unsigned char kDropDestroyPrologue[] = {
     0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xD9,
     0x48, 0x85, 0xC0, 0x74, 0x62, 0x83, 0xB8, 0xF8, 0x00, 0x00, 0x00, 0x00};
-// CShadowDecalSceneObject +0xF0 is the owner, +0x12C the cached hash of the
-// owner's +0x30 matrix and +0x130 the re-render request the update raises
-// when that hash changes.
+// CShadowDecalSceneObject +0xF0 is the owner, +0xFC..+0x110 box1 (the world
+// projection volume), +0x12C the cached hash of the owner's +0x30 matrix and
+// +0x130 the re-render request the update raises when that hash changes.
 constexpr std::size_t kDecalOwner = 0xF0;
+constexpr std::size_t kDecalBox1Mins = 0xFC;
+constexpr std::size_t kDecalBox1Maxs = 0x108;
 constexpr std::size_t kDecalTransformHash = 0x12C;
 constexpr std::size_t kDecalDirty = 0x130;
 
@@ -763,7 +765,8 @@ float drop_shadow_ground(void* object) noexcept {
     return scene_sandbox::drop_shadow_ground(origin_z, bounds.mins[2]);
 }
 
-void call_drop_update(Owned& owned, bool character, float ground, bool reshaped) noexcept {
+void call_drop_update(Owned& owned, bool character, float ground, const rig::Bounds* posed,
+                      bool reshaped) noexcept {
     __try {
         auto* decal = static_cast<unsigned char*>(owned.drop_shadow);
         // Same matrix, new silhouette (a pose edit): invalidate the cached
@@ -773,8 +776,27 @@ void call_drop_update(Owned& owned, bool character, float ground, bool reshaped)
         gDropUpdate(&owned.drop_shadow, owned.object, character, ground,
                     scene_sandbox::kDropShadowNoLimit);
         decal = static_cast<unsigned char*>(owned.drop_shadow);
-        if (decal && reshaped && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object)
-            decal[kDecalDirty] = 1;
+        if (decal && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object) {
+            // UpdateDropShadow fits box1 from static bind bounds around the
+            // spawn origin. For rigged characters whose posed bones reach past
+            // that box (lunges, IK, root-motion clips), widen box1 XY and the
+            // decal's scene bounds so the street shadow never clips on a box edge.
+            bool expanded = false;
+            if (character && posed && posed->valid()) {
+                float mins[3]{}, maxs[3]{};
+                std::memcpy(mins, decal + kDecalBox1Mins, sizeof(mins));
+                std::memcpy(maxs, decal + kDecalBox1Maxs, sizeof(maxs));
+                if (scene_sandbox::expand_drop_shadow_box(mins, maxs, posed->mins, posed->maxs)) {
+                    std::memcpy(decal + kDecalBox1Mins, mins, sizeof(mins));
+                    std::memcpy(decal + kDecalBox1Maxs, maxs, sizeof(maxs));
+                    if (gSetBounds)
+                        gSetBounds(gScene, decal, mins, maxs);
+                    expanded = true;
+                }
+            }
+            if (reshaped || expanded)
+                decal[kDecalDirty] = 1;
+        }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
@@ -792,7 +814,10 @@ void sync_drop_shadow(Owned& owned, const Item& item, bool reshaped = false) noe
     }
     if (action != scene_sandbox::DropShadowAction::Update)
         return;
-    call_drop_update(owned, owned.rig != nullptr, drop_shadow_ground(owned.object), reshaped);
+    rig::Bounds bounds{};
+    const bool has_bounds = read_bounds(owned.object, bounds) && bounds.valid();
+    call_drop_update(owned, owned.rig != nullptr, drop_shadow_ground(owned.object),
+                     has_bounds ? &bounds : nullptr, reshaped);
 }
 
 void count_drop_shadows() noexcept {

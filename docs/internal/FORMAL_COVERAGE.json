@@ -9052,7 +9052,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox.hpp",
-      "sha256": "2b07e4d6f6592e2e45540a2875dbe1f324759d6de5a0940b647ec007d9d66590",
+      "sha256": "a2bbce7a864b7a69f4dd163746ff61985d7d533fed14be9515e89052102a95b5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11531,7 +11531,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "e089419240ff230364cd4ca45f63847a4600f1ab5ee6900324288e3ab8acea2f",
+      "sha256": "999df24a1bf59233b25c4888dbe83102bd316ecd9c741ec9fb9ecff8e6770597",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",

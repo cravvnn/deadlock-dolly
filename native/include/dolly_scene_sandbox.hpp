@@ -351,6 +351,54 @@ constexpr bool drop_shadow_reaches(const DropShadowBand& band, float receiver_z)
     return receiver_z >= band.fade_low && receiver_z <= band.fade_high;
 }
 
+// Maximum XY span (units) when growing a rigged character's drop-shadow decal
+// projection box (`box1`) to cover posed bones that reach past its bind box.
+inline constexpr float kDropShadowMaxBoxExtent = 2048.0f;
+
+// Expand a drop-shadow decal's XY projection box (`box1`) so posed limbs,
+// lunges or root-motion travel beyond the static bind box never clip the street
+// shadow along a straight box edge. Z planes stay untouched so the grounded
+// receiver band is preserved. Returns true only when `box_mins` or `box_maxs`
+// actually grew.
+constexpr bool expand_drop_shadow_box(float box_mins[3], float box_maxs[3],
+                                      const float posed_mins[3],
+                                      const float posed_maxs[3]) noexcept {
+    auto finite = [](float v) noexcept { return v == v && v > -1e30f && v < 1e30f; };
+    for (int i = 0; i < 3; ++i) {
+        if (!finite(box_mins[i]) || !finite(box_maxs[i]) || !finite(posed_mins[i]) ||
+            !finite(posed_maxs[i]) || box_mins[i] > box_maxs[i] || posed_mins[i] > posed_maxs[i])
+            return false;
+    }
+    const float height = posed_maxs[2] - posed_mins[2];
+    const float raw_margin = 0.25f * height;
+    const float margin = raw_margin < 12.0f ? 12.0f : (raw_margin > 64.0f ? 64.0f : raw_margin);
+    float next_mins[2]{box_mins[0], box_mins[1]};
+    float next_maxs[2]{box_maxs[0], box_maxs[1]};
+    bool grew = false;
+    for (int i = 0; i < 2; ++i) {
+        const float lo = posed_mins[i] - margin;
+        const float hi = posed_maxs[i] + margin;
+        if (lo < next_mins[i]) {
+            next_mins[i] = lo;
+            grew = true;
+        }
+        if (hi > next_maxs[i]) {
+            next_maxs[i] = hi;
+            grew = true;
+        }
+        if (!finite(next_mins[i]) || !finite(next_maxs[i]) ||
+            next_maxs[i] - next_mins[i] > kDropShadowMaxBoxExtent)
+            return false;
+    }
+    if (!grew)
+        return false;
+    box_mins[0] = next_mins[0];
+    box_mins[1] = next_mins[1];
+    box_maxs[0] = next_maxs[0];
+    box_maxs[1] = next_maxs[1];
+    return true;
+}
+
 // CLightObjectDesc shadow fields (SHADOW_RE_NOTES.md). CLightBinner::AddLight
 // (scenesystem 0x1B6EF0) reads +0x3D each frame from the light's embedded desc,
 // so a live toggle needs no re-create. +0x74 is the baked shadow channel: 0xFF
