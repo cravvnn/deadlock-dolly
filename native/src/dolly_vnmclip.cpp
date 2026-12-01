@@ -764,8 +764,18 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
         if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) >= 0)
             driven = i;
     if (driven < base.size()) {
-        const BoneTransform carry =
-            rig::concat(out[driven], inverse(base.bind_local[driven]));
+        // Carried by the clip's motion away from that root's rest in the
+        // clip's own skeleton when the root is a clip root too: a model
+        // skeleton may store root_motion turned (Deadlock's keep it a third
+        // of a turn about (1, 1, 1) while the clip's is identity), and that
+        // turn must not swing the cloth roots off the body.
+        BoneTransform rest = base.bind_local[driven];
+        const int tr = track_of(driven);
+        if (!clip.additive && clip.skeleton && tr >= 0 &&
+            std::size_t(tr) < clip.skeleton->bind_local.size() &&
+            clip.track_parents[std::size_t(tr)] < 0)
+            rest = clip.skeleton->bind_local[std::size_t(tr)];
+        const BoneTransform carry = rig::concat(out[driven], inverse(rest));
         for (std::size_t i = 0; i < base.size(); ++i)
             if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) < 0) {
                 const BoneTransform s = rig::concat(carry, base.bind_local[i]);

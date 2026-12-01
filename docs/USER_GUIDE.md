@@ -1005,6 +1005,13 @@ a hand pose and any clip. A bone you turn by hand keeps your pose. Hover the
 **(i)** for what this character drapes; Abrams' coat and chains move, Haze has
 only her forearm ties. A character with nothing to drape says so.
 
+A coat drapes over the body instead of passing through it. Dolly reads the
+body shapes the character's model gives its cloth (around the hips, thighs and
+shins) and, for a model without them, uses simple ones around the pelvis,
+thighs and shins. A stride, a lunge or a **Pin feet** crouch lifts the front
+panels over the thigh and the back hem over a kicked-back calf. The idle hang
+stays where the game shows it.
+
 - **Simulate cloth** (on by default) turns it on or off for this character.
 - **Freeze drape** holds the drape exactly as it is, for a still shot or a
   render.

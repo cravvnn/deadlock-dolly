@@ -8,6 +8,7 @@
 // only picks up a ready `Prepared` clip and samples it: no disk I/O and no
 // decoding ever runs in a frame. Requests run one at a time, so a whole
 // shared catalog never competes with a decode for memory.
+#include "dolly_rig_cloth.hpp"
 #include "dolly_rig_constraints.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -86,9 +87,12 @@ State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
 // but no twist rules). The worker reads the compiled model once per path and
 // binds it once per shape. Ready fills `out` (an empty rig when the model has
 // no constraints); Loading queues the read once; Failed when the model cannot
-// be read.
+// be read. The same read parses the model's cloth description (its FE body
+// shapes, rods and control offsets): Ready also fills `cloth` when given,
+// null for a model without one.
 State constraints(const std::shared_ptr<const Shape>& shape,
-                  std::shared_ptr<const rig::ConstraintRig>& out);
+                  std::shared_ptr<const rig::ConstraintRig>& out,
+                  std::shared_ptr<const rig::ClothFeModel>* cloth = nullptr);
 // Game thread: the bodygroups (mesh group names and default mask) of `model`
 // (lowercase "models/.../x.vmdl"), read once per model path on the worker.
 // Ready fills `out`; Loading queues the read once; Failed when the model

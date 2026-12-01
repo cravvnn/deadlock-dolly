@@ -66,7 +66,14 @@ struct ConstraintSlot {
     State state = State::Loading;
     std::shared_ptr<const Shape> shape;  // keeps the key's pointer alive
     std::shared_ptr<const rig::ConstraintRig> rig;
+    std::shared_ptr<const rig::ClothFeModel> cloth;  // null: no FE description
     std::uint64_t used = 0;
+};
+// What the worker keeps per model path: its constraint list and its cloth
+// description (null when it has none or it cannot be parsed).
+struct ModelRules {
+    std::shared_ptr<const rig::ConstraintList> list;
+    std::shared_ptr<const rig::ClothFeModel> cloth;
 };
 constexpr std::size_t kMaxConstraintSlots = 64;
 constexpr std::size_t kMaxConstraintModels = 32;
@@ -144,7 +151,8 @@ public:
     }
 
     State constraints(const std::shared_ptr<const Shape>& shape,
-                      std::shared_ptr<const rig::ConstraintRig>& out) {
+                      std::shared_ptr<const rig::ConstraintRig>& out,
+                      std::shared_ptr<const rig::ClothFeModel>* cloth) {
         if (!shape || !shape->bind)
             return State::Failed;
         std::unique_lock<std::mutex> lock(mutex_);
@@ -152,6 +160,8 @@ public:
         if (it != constraint_slots_.end()) {
             it->second.used = ++clock_;
             out = it->second.rig;
+            if (cloth)
+                *cloth = it->second.cloth;
             return it->second.state;
         }
         // Forget the least recently used finished slot past the cap.
@@ -273,9 +283,10 @@ private:
                 busy_constraints_ = true;
                 lock.unlock();
                 std::shared_ptr<const rig::ConstraintRig> result;
+                std::shared_ptr<const rig::ClothFeModel> cloth;
                 bool ok = false;
                 try {
-                    ok = load_constraints(shape, result);
+                    ok = load_constraints(shape, result, cloth);
                 } catch (...) {
                     ok = false;
                 }
@@ -284,6 +295,7 @@ private:
                 it = constraint_slots_.find(key);
                 if (it != constraint_slots_.end()) {
                     it->second.rig = std::move(result);
+                    it->second.cloth = std::move(cloth);
                     it->second.state = ok ? State::Ready : State::Failed;
                 }
                 idle_.notify_all();
@@ -505,20 +517,23 @@ private:
         return it == found.end() ? std::string() : it->second;
     }
 
-    // Worker thread: the model's constraint list (read once per model path,
-    // never on the game thread), bound to this shape's skeleton.
+    // Worker thread: the model's constraint list and cloth description (read
+    // once per model path, never on the game thread), the list bound to this
+    // shape's skeleton. A cloth description that cannot be parsed only leaves
+    // `cloth` null (the coat falls back to fitted body shapes).
     bool load_constraints(const std::shared_ptr<const Shape>& shape,
-                          std::shared_ptr<const rig::ConstraintRig>& out) {
+                          std::shared_ptr<const rig::ConstraintRig>& out,
+                          std::shared_ptr<const rig::ClothFeModel>& cloth) {
         if (!shape || !shape->bind || shape->model.empty())
             return false;
-        std::shared_ptr<const rig::ConstraintList> list;
+        ModelRules rules;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             const auto it = constraint_lists_.find(shape->model);
             if (it != constraint_lists_.end())
-                list = it->second;
+                rules = it->second;
         }
-        if (!list) {
+        if (!rules.list) {
             const auto lib = library(std::string(), nullptr);
             if (!lib)
                 return false;
@@ -528,13 +543,26 @@ private:
             rig::ModelResource model;
             if (!rig::load_model_resource(bytes.data(), bytes.size(), model))
                 return false;
-            list = std::make_shared<const rig::ConstraintList>(std::move(model.constraints));
+            rules.list = std::make_shared<const rig::ConstraintList>(std::move(model.constraints));
+            try {
+                const rig::ClothResourceReader reader = [&lib](const std::string& path,
+                                                               std::vector<std::uint8_t>& data) {
+                    return lib->read(path, data);
+                };
+                auto fe = std::make_shared<rig::ClothFeModel>();
+                if (rig::load_cloth_fe(bytes.data(), bytes.size(), *fe, nullptr, &reader) &&
+                    !fe->empty())
+                    rules.cloth = std::move(fe);
+            } catch (...) {
+                rules.cloth.reset();
+            }
             std::lock_guard<std::mutex> lock(mutex_);
             if (constraint_lists_.size() >= kMaxConstraintModels)
                 constraint_lists_.clear();
-            constraint_lists_.emplace(shape->model, list);
+            constraint_lists_.emplace(shape->model, rules);
         }
-        out = bind_model_constraints(*list, *shape->bind);
+        cloth = rules.cloth;
+        out = bind_model_constraints(*rules.list, *shape->bind);
         return out != nullptr;
     }
 
@@ -611,7 +639,7 @@ private:
     std::deque<std::string> mesh_queue_;
     std::map<const Shape*, ConstraintSlot> constraint_slots_;
     std::deque<const Shape*> constraint_queue_;
-    std::unordered_map<std::string, std::shared_ptr<const rig::ConstraintList>> constraint_lists_;
+    std::unordered_map<std::string, ModelRules> constraint_lists_;
     std::vector<std::shared_ptr<const ClipCatalog>> catalogs_;
     std::map<PrepareKey, PrepareSlot> prepared_;
     std::deque<PrepareKey> prepare_queue_;
@@ -766,8 +794,9 @@ State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
 }
 
 State constraints(const std::shared_ptr<const Shape>& shape,
-                  std::shared_ptr<const rig::ConstraintRig>& out) {
-    return worker().constraints(shape, out);
+                  std::shared_ptr<const rig::ConstraintRig>& out,
+                  std::shared_ptr<const rig::ClothFeModel>* cloth) {
+    return worker().constraints(shape, out, cloth);
 }
 
 State mesh_groups(const std::string& model, std::shared_ptr<const rig::MeshGroups>& out) {

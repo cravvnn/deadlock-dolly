@@ -314,6 +314,9 @@ struct RigState {
     // and the live simulation. `cloth_at` is the wall time of the last step;
     // `cloth_clip` / `cloth_time` / `cloth_idle` detect a cut.
     std::shared_ptr<const rig::ClothRig> cloth;
+    // The model's FE cloth description (body shapes, rods, control offsets),
+    // read with the constraints; null until then and for a model without one.
+    std::shared_ptr<const rig::ClothFeModel> cloth_fe;
     rig::ClothState cloth_state;
     double cloth_at = -1.0;
     std::uint32_t cloth_clip = 0;
@@ -1921,16 +1924,27 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
 }
 
 // Detect the character's secondary chains (bind skeleton, its classes and,
-// once loaded, its constraint slaves). Cheap: one pass over the names and a
-// nearest-node search over the cloth sheet. A model without any stays null.
+// once loaded, its constraint slaves and FE cloth description). Cheap: one
+// pass over the names, a nearest-node search over the cloth sheet and, with
+// FE, the body shapes bound to their bones and the coat's clearance measured
+// in the bind and idle poses. Runs at spawn and once when the worker's read
+// lands, never per frame. A model without any stays null.
 void build_cloth(RigState& state) noexcept {
     try {
         const std::vector<char>* constrained =
             state.constraints && state.constraints->fits(state.skeleton)
                 ? &state.constraints->constrained
                 : nullptr;
-        auto cloth = std::make_shared<rig::ClothRig>(
-            rig::build_cloth_rig(state.skeleton, state.classes, constrained));
+        // The idle the coat rests in: its slack against the body there, so
+        // a standing pose never pops.
+        rig::ConstrainedSolve rest;
+        const bool has_rest =
+            state.cloth_fe && state.has_idle() &&
+            rig::solve_constrained(state.idle, {}, state.attach, state.constraints.get(), nullptr,
+                                   rest);
+        auto cloth = std::make_shared<rig::ClothRig>(rig::build_cloth_rig(
+            state.skeleton, state.classes, constrained, state.cloth_fe.get(),
+            has_rest ? &rest.model : nullptr));
         if (cloth->empty() || !cloth->fits(state.skeleton))
             cloth.reset();
         state.cloth = std::move(cloth);
@@ -1969,7 +1983,8 @@ bool poll_constraints(RigState& state) noexcept {
     if (!state.constraints_pending || !state.shape)
         return false;
     std::shared_ptr<const rig::ConstraintRig> bound;
-    switch (clip_service::constraints(state.shape, bound)) {
+    std::shared_ptr<const rig::ClothFeModel> fe;
+    switch (clip_service::constraints(state.shape, bound, &fe)) {
     case clip_service::State::Loading:
         return false;
     case clip_service::State::Failed:
@@ -1979,10 +1994,14 @@ bool poll_constraints(RigState& state) noexcept {
         break;
     }
     state.constraints_pending = false;
-    if (!bound || bound->empty() || !bound->fits(state.skeleton))
+    const bool rules = bound && !bound->empty() && bound->fits(state.skeleton);
+    if (!rules && !fe)
         return false;
-    state.constraints = std::move(bound);
-    state.twist = rig::TwistHistory{};
+    if (rules) {
+        state.constraints = std::move(bound);
+        state.twist = rig::TwistHistory{};
+    }
+    state.cloth_fe = std::move(fe);
     build_cloth(state);
     return true;
 }

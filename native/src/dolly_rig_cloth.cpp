@@ -1,9 +1,15 @@
 #include "dolly_rig_cloth.hpp"
 
+#include "dolly_source2_kv3.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <stdexcept>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace dolly::rig {
 namespace {
@@ -140,16 +146,22 @@ float segment_distance(const float p[3], const float a[3], const float b[3]) noe
     return length3(d);
 }
 
-// Closest point on a..b to p (for the keep-out push).
-void segment_closest(const float p[3], const float a[3], const float b[3], float out[3]) noexcept {
-    float ab[3], ap[3];
-    sub3(b, a, ab);
-    sub3(p, a, ap);
-    const float len2 = dot3(ab, ab);
-    float t = len2 > 1e-8f ? dot3(ap, ab) / len2 : 0.0f;
-    t = std::clamp(t, 0.0f, 1.0f);
+// A point in bone frame `t` carried into t's space (model or world).
+void apply_frame(const BoneTransform& t, const float local[3], float out[3]) noexcept {
+    float turned[3];
+    quat_rotate(t.rotation, local, turned);
     for (int i = 0; i < 3; ++i)
-        out[i] = a[i] + ab[i] * t;
+        out[i] = t.position[i] + t.scale * turned[i];
+}
+
+// The inverse: a point of t's space in t's frame.
+void to_frame(const BoneTransform& t, const float p[3], float out[3]) noexcept {
+    float d[3];
+    sub3(p, t.position, d);
+    quat_rotate(quat_conjugate(quat_normalize(t.rotation)), d, out);
+    const float scale = t.scale > 1e-6f ? t.scale : 1.0f;
+    for (int i = 0; i < 3; ++i)
+        out[i] /= scale;
 }
 
 }  // namespace
@@ -199,8 +211,371 @@ bool cloth_chain_name(std::string_view name) noexcept {
     return false;
 }
 
+void tapered_nearest(const float p[3], const float a[3], float ra, const float b[3], float rb,
+                     float center[3], float& radius) noexcept {
+    float ab[3], ap[3];
+    sub3(b, a, ab);
+    sub3(p, a, ap);
+    const float length = length3(ab);
+    // A sphere, or one end swallowing the other: the larger end.
+    if (!(length > 1e-5f) || length <= std::abs(rb - ra)) {
+        const bool first = ra >= rb;
+        for (int i = 0; i < 3; ++i)
+            center[i] = first ? a[i] : b[i];
+        radius = first ? ra : rb;
+        return;
+    }
+    float dir[3];
+    for (int i = 0; i < 3; ++i)
+        dir[i] = ab[i] / length;
+    const float axial = dot3(ap, dir);
+    float radial[3];
+    for (int i = 0; i < 3; ++i)
+        radial[i] = ap[i] - dir[i] * axial;
+    // On a cone the nearest sphere slides toward the larger end by the slope
+    // times the radial distance.
+    const float slope = (rb - ra) / length;
+    const float t = std::clamp((axial + slope * length3(radial)) / length, 0.0f, 1.0f);
+    for (int i = 0; i < 3; ++i)
+        center[i] = a[i] + ab[i] * t;
+    radius = ra + (rb - ra) * t;
+}
+
+namespace {
+
+// A collider in the space of `pose` (model or world): end a, radius a, end b,
+// radius b and bone[0]'s rotation (x, y, z, w).
+void world_shape(const ClothCollider& c, const std::vector<BoneTransform>& pose, float out[12]) {
+    for (int end = 0; end < 2; ++end) {
+        const BoneTransform& t = pose[std::size_t(c.bone[end])];
+        apply_frame(t, c.center[end], out + end * 4);
+        out[end * 4 + 3] = c.radius[end] * t.scale;
+    }
+    const Quat q = quat_normalize(pose[std::size_t(c.bone[0])].rotation);
+    out[8] = q.x;
+    out[9] = q.y;
+    out[10] = q.z;
+    out[11] = q.w;
+}
+
+// A driven sheet node's goal on `pose`: its hard term, then each soft blend.
+// `goal` holds the node's own position on entry.
+void drive_goal(const ClothRig& rig, std::size_t n, const std::vector<BoneTransform>& pose,
+                float goal[3]) {
+    const ClothNode& node = rig.nodes[n];
+    for (std::size_t k = node.drive_first; k < std::size_t(node.drive_first) + node.drive_count; ++k) {
+        const ClothDrive& term = rig.drives[k];
+        float at[3];
+        apply_frame(pose[std::size_t(term.bone)], term.offset, at);
+        if (term.alpha < 0.0f) {
+            for (int i = 0; i < 3; ++i)
+                goal[i] = at[i];
+        } else {
+            for (int i = 0; i < 3; ++i)
+                goal[i] = term.alpha * goal[i] + (1.0f - term.alpha) * at[i];
+        }
+    }
+}
+
+// Every node's goal on `pose` (3 floats per node).
+bool cloth_goals_on(const ClothRig& rig, const std::vector<BoneTransform>& pose,
+                    std::vector<float>& out) {
+    out.resize(rig.nodes.size() * 3);
+    for (std::size_t n = 0; n < rig.nodes.size(); ++n) {
+        const ClothNode& node = rig.nodes[n];
+        if (std::size_t(node.bone) >= pose.size())
+            return false;
+        for (int i = 0; i < 3; ++i)
+            out[n * 3 + i] = pose[std::size_t(node.bone)].position[i];
+        drive_goal(rig, n, pose, &out[n * 3]);
+    }
+    return true;
+}
+
+// Shapes for a model that authors none: the torso and both legs from joint to
+// joint, sized from the hips (the bind clearance keeps any overlap at rest).
+void fit_colliders(const Skeleton& bind, const std::vector<BoneClass>& classes,
+                   const std::vector<BoneTransform>& model, ClothRig& rig) {
+    const RigMap map = build_rig_map(bind, classes);
+    if (map.pelvis < 0 || map.leg_upper[0] < 0 || map.leg_upper[1] < 0)
+        return;
+    float d[3];
+    sub3(model[std::size_t(map.leg_upper[0])].position,
+         model[std::size_t(map.leg_upper[1])].position, d);
+    const float hips = 0.5f * length3(d);
+    if (!(hips > 0.5f && hips < 200.0f))
+        return;
+    auto add = [&](int a, int b, float ra, float rb) {
+        if (a < 0 || b < 0 || a == b)
+            return;
+        ClothCollider c;
+        c.bone[0] = a;  // each end at its joint's origin
+        c.bone[1] = b;
+        c.radius[0] = ra;
+        c.radius[1] = rb;
+        if (rig.colliders.size() < kMaxClothColliders)
+            rig.colliders.push_back(c);
+    };
+    const int top = !map.neck.empty()    ? map.neck.front()
+                    : map.head >= 0      ? map.head
+                    : !map.spine.empty() ? map.spine.back()
+                                         : -1;
+    add(map.pelvis, top, hips * 1.25f, hips * 1.25f);
+    for (int side = 0; side < 2; ++side) {
+        add(map.leg_upper[side], map.leg_lower[side], hips * 0.7f, hips * 0.6f);
+        add(map.leg_lower[side], map.ankle[side], hips * 0.55f, hips * 0.45f);
+    }
+}
+
+// Links between bind neighbours of a sheet without authored rods: each node
+// to up to six others within 1.6 node spacings.
+void fit_links(const std::vector<BoneTransform>& model, float spacing, ClothRig& rig) {
+    std::vector<std::uint16_t> sheet;
+    for (std::size_t n = 0; n < rig.nodes.size(); ++n)
+        if (rig.nodes[n].sheet)
+            sheet.push_back(std::uint16_t(n));
+    std::unordered_set<std::uint32_t> seen;
+    const float reach = spacing * 1.6f;
+    for (std::uint16_t a : sheet) {
+        std::array<std::pair<float, std::uint16_t>, 6> best{};
+        std::size_t found = 0;
+        const float* pa = model[std::size_t(rig.nodes[a].bone)].position;
+        for (std::uint16_t b : sheet) {
+            if (b == a)
+                continue;
+            float d[3];
+            sub3(model[std::size_t(rig.nodes[b].bone)].position, pa, d);
+            const float l = length3(d);
+            if (l < 1e-3f || l > reach)
+                continue;
+            if (found < best.size()) {
+                best[found++] = {l, b};
+            } else {
+                auto worst = std::max_element(best.begin(), best.end());
+                if (l < worst->first)
+                    *worst = {l, b};
+            }
+        }
+        for (std::size_t k = 0; k < found && rig.links.size() < kMaxClothLinks; ++k) {
+            const std::uint16_t b = best[k].second;
+            const std::uint32_t key = (std::uint32_t(std::min(a, b)) << 16) | std::max(a, b);
+            if (!seen.insert(key).second)
+                continue;
+            ClothLink link;
+            link.a = a;
+            link.b = b;
+            link.rest_length = best[k].first;
+            link.min_scale = 0.8f;
+            link.max_scale = 1.1f;
+            rig.links.push_back(link);
+        }
+    }
+}
+
+void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
+               const std::vector<BoneTransform>& model, const std::vector<BoneTransform>* rest,
+               const ClothFeModel* fe, float spacing, ClothRig& rig) {
+    const std::size_t count = bind.size();
+    // Control -> bone, and bone -> control, by name.
+    std::vector<int> control_bone, bone_control(count, -1);
+    std::vector<std::vector<std::uint16_t>> selections;
+    // A description whose per-control arrays disagree is not bound at all.
+    if (fe && (fe->masks.size() != fe->controls.size() ||
+               fe->radii.size() != fe->controls.size()))
+        fe = nullptr;
+    if (fe && !fe->empty()) {
+        std::unordered_map<std::string_view, int> by_name;
+        for (std::size_t i = 0; i < count; ++i)
+            by_name.emplace(bind.names[i], int(i));
+        control_bone.assign(fe->controls.size(), -1);
+        for (std::size_t k = 0; k < fe->controls.size(); ++k) {
+            const auto it = by_name.find(fe->controls[k]);
+            if (it == by_name.end())
+                continue;
+            control_bone[k] = it->second;
+            if (bone_control[std::size_t(it->second)] < 0)
+                bone_control[std::size_t(it->second)] = int(k);
+        }
+        // Authored shapes on bones this skeleton has.
+        for (const FeShape& shape : fe->shapes) {
+            const int bone = shape.control < control_bone.size() ? control_bone[shape.control] : -1;
+            if (bone < 0 || rig.colliders.size() >= kMaxClothColliders)
+                continue;
+            ClothCollider c;
+            c.bone[0] = c.bone[1] = bone;
+            for (int end = 0; end < 2; ++end) {
+                c.radius[end] = shape.radius[end];
+                for (int i = 0; i < 3; ++i)
+                    c.center[end][i] = shape.center[end][i];
+            }
+            c.mask = shape.mask;
+            c.authored = true;
+            rig.colliders.push_back(c);
+            selections.push_back(shape.nodes);
+        }
+        // Node masks and radii: a simulated FE node keeps its own; a node FE
+        // holds static (the engine animates it) and any node FE does not know
+        // collide with every shape.
+        for (ClothNode& node : rig.nodes) {
+            const int k = bone_control[std::size_t(node.bone)];
+            node.described = k >= 0;
+            if (k < 0 || std::uint32_t(k) < fe->static_nodes)
+                continue;
+            node.mask = fe->masks[std::size_t(k)];
+            const float radius = fe->radii[std::size_t(k)];
+            node.radius = std::isfinite(radius) ? std::clamp(radius, 0.0f, 64.0f) : 0.0f;
+        }
+    }
+    rig.authored_colliders = !rig.colliders.empty();
+    // Fitted shapes for the nodes no authored shape was made for.
+    bool undescribed = !rig.authored_colliders;
+    for (const ClothNode& node : rig.nodes)
+        undescribed = undescribed || !node.described;
+    if (undescribed)
+        fit_colliders(bind, classes, model, rig);
+    selections.resize(rig.colliders.size());
+
+    // Sheet goals: each FE offset row of a sheet node whose parent is a body
+    // bone, re-expressed from the bind pose so the goal is exact at rest.
+    if (fe && !fe->empty()) {
+        std::vector<std::vector<std::uint32_t>> rows(fe->controls.size());
+        for (std::size_t r = 0; r < fe->offsets.size(); ++r)
+            if (fe->offsets[r].child < rows.size() && fe->offsets[r].parent < rows.size())
+                rows[fe->offsets[r].child].push_back(std::uint32_t(r));
+        for (ClothNode& node : rig.nodes) {
+            const int k = bone_control[std::size_t(node.bone)];
+            if (!node.sheet || k < 0)
+                continue;
+            const std::size_t first = rig.drives.size();
+            for (std::uint32_t r : rows[std::size_t(k)]) {
+                const FeOffset& row = fe->offsets[r];
+                const int parent = control_bone[row.parent];
+                if (parent < 0 || parent == node.bone || rig.node_of[std::size_t(parent)] >= 0 ||
+                    rig.drives.size() - first >= kMaxNodeDrives ||
+                    rig.drives.size() >= kMaxClothDrives)
+                    continue;
+                ClothDrive term;
+                term.bone = parent;
+                term.alpha = row.alpha < 0.0f ? -1.0f : std::clamp(row.alpha, 0.0f, 1.0f);
+                to_frame(model[std::size_t(parent)], model[std::size_t(node.bone)].position,
+                         term.offset);
+                rig.drives.push_back(term);
+            }
+            node.drive_first = std::uint16_t(first);
+            node.drive_count = std::uint16_t(rig.drives.size() - first);
+            rig.driven_nodes += node.drive_count ? 1u : 0u;
+        }
+    }
+
+    // Clearance and side of every node against every shape it meets. A node
+    // may keep the overlap it has in the bind pose and in the rest pose (the
+    // idle the character stands in), so nothing is pushed at rest; its side
+    // is where it rests in the bind pose.
+    const std::size_t shapes = rig.colliders.size();
+    rig.contacts.assign(rig.nodes.size() * shapes, ClothContact{});
+    std::vector<float> resting;
+    const bool has_rest = rest && rest->size() == count && cloth_goals_on(rig, *rest, resting);
+    for (std::size_t c = 0; c < shapes; ++c) {
+        const ClothCollider& collider = rig.colliders[c];
+        float shape[12], rest_shape[12];
+        world_shape(collider, model, shape);
+        if (has_rest)
+            world_shape(collider, *rest, rest_shape);
+        const Quat inverse = quat_conjugate(quat_normalize(model[std::size_t(collider.bone[0])].rotation));
+        const Quat rest_inverse =
+            has_rest ? quat_conjugate(quat_normalize((*rest)[std::size_t(collider.bone[0])].rotation))
+                     : inverse;
+        for (std::size_t n = 0; n < rig.nodes.size(); ++n) {
+            const ClothNode& node = rig.nodes[n];
+            const bool meets = collider.authored
+                                   ? node.described && (node.mask & collider.mask) != 0
+                                   : !node.described || !rig.authored_colliders;
+            if (!meets || node.bone == collider.bone[0] || node.bone == collider.bone[1])
+                continue;
+            if (!selections[c].empty()) {
+                const int k = bone_control[std::size_t(node.bone)];
+                if (k < 0 || std::find(selections[c].begin(), selections[c].end(),
+                                       std::uint16_t(k)) == selections[c].end())
+                    continue;
+            }
+            ClothContact& contact = rig.contacts[n * shapes + c];
+            // Overlap at `p` against `at`, and the unit direction out (in the
+            // shape bone's frame); false when p sits on the axis.
+            auto measure = [&](const float* p, const float* at, const Quat& to_bone, float& overlap,
+                               float side[3]) {
+                float center[3], radius = 0.0f, out[3];
+                tapered_nearest(p, at, at[3], at + 4, at[7], center, radius);
+                sub3(p, center, out);
+                const float d = length3(out);
+                overlap = std::max(0.0f, radius + node.radius - d);
+                if (!(d > 1e-4f))
+                    return false;
+                for (int i = 0; i < 3; ++i)
+                    out[i] /= d;
+                quat_rotate(to_bone, out, side);
+                return true;
+            };
+            float overlap = 0.0f;
+            const bool sided = measure(model[std::size_t(node.bone)].position, shape, inverse,
+                                       contact.slack, contact.side);
+            if (has_rest) {
+                float rest_side[3];
+                const bool rest_sided =
+                    measure(&resting[n * 3], rest_shape, rest_inverse, overlap, rest_side);
+                contact.slack = std::max(contact.slack, overlap);
+                if (!sided && rest_sided)
+                    for (int i = 0; i < 3; ++i)
+                        contact.side[i] = rest_side[i];
+            }
+            contact.active = true;
+        }
+    }
+
+    // Sheet links: authored rods between two sheet nodes, their range widened
+    // to hold the bind length; else fitted neighbours.
+    auto sheet_node = [&](int bone) {
+        const int n = bone >= 0 ? rig.node_of[std::size_t(bone)] : -1;
+        return n >= 0 && rig.nodes[std::size_t(n)].sheet ? n : -1;
+    };
+    if (fe && !fe->empty()) {
+        for (const FeRod& rod : fe->rods) {
+            if (rig.links.size() >= kMaxClothLinks)
+                break;
+            if (rod.a >= control_bone.size() || rod.b >= control_bone.size() ||
+                !(rod.min_length >= 0.0f && rod.max_length >= rod.min_length &&
+                  rod.weight >= 0.0f && rod.weight <= 1.0f))
+                continue;
+            const int a = sheet_node(control_bone[rod.a]);
+            const int b = sheet_node(control_bone[rod.b]);
+            if (a < 0 || b < 0 || a == b)
+                continue;
+            float d[3];
+            sub3(model[std::size_t(rig.nodes[std::size_t(b)].bone)].position,
+                 model[std::size_t(rig.nodes[std::size_t(a)].bone)].position, d);
+            const float bind_length = length3(d);
+            if (bind_length < 1e-3f)
+                continue;
+            ClothLink link;
+            link.a = std::uint16_t(a);
+            link.b = std::uint16_t(b);
+            link.rest_length = bind_length;
+            link.min_scale = std::min(rod.min_length / bind_length, 1.0f);
+            link.max_scale = std::min(std::max(rod.max_length / bind_length, 1.0f), 8.0f);
+            link.weight = rod.weight;
+            rig.links.push_back(link);
+        }
+    }
+    rig.authored_links = !rig.links.empty();
+    if (!rig.authored_links && rig.sheet_nodes)
+        fit_links(model, spacing, rig);
+
+}
+
+}  // namespace
+
 ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
-                         const std::vector<char>* constrained) {
+                         const std::vector<char>* constrained, const ClothFeModel* fe,
+                         const std::vector<BoneTransform>* rest) {
     ClothRig rig;
     const std::size_t count = bind.size();
     if (!valid_skeleton(bind) || classes.size() != count ||
@@ -233,6 +608,7 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
     // 2. Sheet nodes: an anchor body bone (nearest role segment in the bind
     //    pose) and a virtual parent (the nearest node above it).
     std::vector<int> virtual_parent(count, -1), anchor(count, -1);
+    float spacing = 4.0f;  // typical sheet node spacing in the bind pose
     {
         std::vector<int> sheets;
         for (std::size_t i = 0; i < count; ++i)
@@ -272,7 +648,6 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
             if (best < 1e29f)
                 nearest.push_back(best);
         }
-        float spacing = 4.0f;
         if (!nearest.empty()) {
             std::nth_element(nearest.begin(), nearest.begin() + nearest.size() / 2, nearest.end());
             spacing = std::max(0.25f, nearest[nearest.size() / 2]);
@@ -432,33 +807,43 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
             rig.carry[i] = rig.carry[std::size_t(parent)];
     }
 
-    // 6. Body keep-out: the torso and both legs, sized from the hips.
-    {
-        const RigMap map = build_rig_map(bind, classes);
-        float hips = 0.0f;
-        if (map.leg_upper[0] >= 0 && map.leg_upper[1] >= 0) {
-            float d[3];
-            sub3(model[std::size_t(map.leg_upper[0])].position,
-                 model[std::size_t(map.leg_upper[1])].position, d);
-            hips = 0.5f * length3(d);
-        }
-        if (hips > 0.5f && hips < 200.0f && map.pelvis >= 0) {
-            const int top = !map.neck.empty() ? map.neck.front()
-                            : map.head >= 0   ? map.head
-                            : !map.spine.empty() ? map.spine.back()
-                                                 : -1;
-            if (top >= 0)
-                rig.capsules.push_back({map.pelvis, top, hips * 1.25f});
-            for (int side = 0; side < 2; ++side) {
-                if (map.leg_upper[side] >= 0 && map.leg_lower[side] >= 0)
-                    rig.capsules.push_back({map.leg_upper[side], map.leg_lower[side], hips * 0.7f});
-                if (map.leg_lower[side] >= 0 && map.ankle[side] >= 0)
-                    rig.capsules.push_back({map.leg_lower[side], map.ankle[side], hips * 0.55f});
-            }
-        }
+    // 6. Body shapes, node masks, sheet links and goals: the model's cloth
+    //    description where it has them, else fitted to the skeleton.
+    std::vector<BoneTransform> resting;
+    if (rest && rest->size() == count) {
+        resting = *rest;
+        for (const BoneTransform& t : resting)
+            if (!finite_transform(t))
+                resting.clear();
     }
+    bind_body(bind, classes, model, resting.empty() ? nullptr : &resting, fe, spacing, rig);
     rig.bone_count = count;
     return rig;
+}
+
+bool cloth_goals(const ClothRig& rig, const std::vector<BoneTransform>& model,
+                 std::vector<float>& out) {
+    if (model.size() != rig.bone_count || rig.bone_count == 0)
+        return false;
+    return cloth_goals_on(rig, model, out);
+}
+
+float cloth_depth(const ClothRig& rig, const std::vector<BoneTransform>& model,
+                  std::size_t node, std::size_t collider) noexcept {
+    if (model.size() != rig.bone_count || node >= rig.nodes.size() ||
+        collider >= rig.colliders.size() ||
+        rig.contacts.size() != rig.nodes.size() * rig.colliders.size())
+        return 0.0f;
+    const ClothContact& contact = rig.contact(node, collider);
+    if (!contact.active)
+        return 0.0f;
+    float shape[12];
+    world_shape(rig.colliders[collider], model, shape);
+    const float* p = model[std::size_t(rig.nodes[node].bone)].position;
+    float center[3], radius = 0.0f, out[3];
+    tapered_nearest(p, shape, shape[3], shape + 4, shape[7], center, radius);
+    sub3(p, center, out);
+    return radius + rig.nodes[node].radius - contact.slack - length3(out);
 }
 
 ClothEnvironment cloth_environment(bool weather_on, float direction_deg, float speed,
@@ -631,9 +1016,225 @@ void replay(Solve& solve) {
     }
 }
 
+// Push node n at `p` out of every body shape it meets, never deeper than it
+// rests in the bind and rest poses, along the nearest surface normal. A sheet
+// node that has crossed to the far half of a shape (from the side its goal,
+// or else its bind pose, puts it on) is first carried back along that side,
+// square to the axis: a front panel a thigh has swung through slides back
+// over the front of the thigh instead of out behind it, and neighbours (whose
+// sides agree) move together. Returns whether it moved.
+bool push_out(const Solve& solve, std::size_t n, float p[3]) {
+    const ClothRig& rig = solve.rig;
+    const std::size_t shapes = rig.colliders.size();
+    const ClothNode& node = rig.nodes[n];
+    bool moved = false;
+    for (std::size_t c = 0; c < shapes; ++c) {
+        const ClothContact& contact = rig.contacts[n * shapes + c];
+        if (!contact.active)
+            continue;
+        const float* shape = &solve.s.shapes[c * 12];
+        const float keep = (node.radius - contact.slack) * solve.scale;
+        // The nearest point of the hull and how far inside it p sits.
+        auto inside = [&](float center[3], float out[3], float& allowed) {
+            float radius = 0.0f;
+            tapered_nearest(p, shape, shape[3], shape + 4, shape[7], center, radius);
+            allowed = radius + keep;
+            sub3(p, center, out);
+            return allowed > 1e-3f && length3(out) < allowed;
+        };
+        float center[3], out[3], allowed = 0.0f;
+        if (!inside(center, out, allowed))
+            continue;
+        moved = true;
+        if (node.sheet) {
+            // The side it belongs on: where its goal sits when the goal is
+            // clear of the shape (neighbours' goals agree, and a hem under a
+            // kicked-back calf stays under it), else where it rests in the
+            // bind pose, turned with the shape's bone.
+            float side[3], axis[3];
+            bool goal_clear = false;
+            {
+                const float* goal = &solve.s.goal[n * 3];
+                float goal_center[3], goal_radius = 0.0f;
+                tapered_nearest(goal, shape, shape[3], shape + 4, shape[7], goal_center, goal_radius);
+                sub3(goal, goal_center, side);
+                const float clear = length3(side);
+                goal_clear = clear > 1e-4f && clear >= 0.5f * (goal_radius + keep);
+                if (!goal_clear) {
+                    // A goal buried in the shape: the side most of the
+                    // buried panel already sits on, so it lifts over the
+                    // shape as one piece instead of splitting around it.
+                    const float* exit = solve.s.exits.size() == shapes * 3 ? &solve.s.exits[c * 3] : nullptr;
+                    if (exit && length3(exit) > 1e-4f) {
+                        side[0] = exit[0];
+                        side[1] = exit[1];
+                        side[2] = exit[2];
+                        goal_clear = true;
+                    } else {
+                        const Quat frame{shape[8], shape[9], shape[10], shape[11]};
+                        quat_rotate(frame, contact.side, side);
+                    }
+                }
+            }
+            sub3(shape + 4, shape, axis);
+            const float axis_length = length3(axis);
+            if (axis_length > 1e-4f) {
+                const float along = dot3(side, axis) / (axis_length * axis_length);
+                for (int i = 0; i < 3; ++i) {
+                    side[i] -= axis[i] * along;
+                    out[i] -= axis[i] * (dot3(out, axis) / (axis_length * axis_length));
+                }
+            }
+            const float side_length = length3(side);
+            // Still on its own half of the shape: the surface normal is the
+            // shortest way out and keeps neighbours where they are.
+            if (goal_clear && side_length > 1e-4f && dot3(out, side) < 0.0f) {
+                for (int i = 0; i < 3; ++i)
+                    side[i] /= side_length;
+                // The step t along `side` that reaches the shell in the plane
+                // square to the axis: |out + t side| = allowed.
+                const float qs = dot3(out, side);
+                const float qq = dot3(out, out);
+                const float t = -qs + std::sqrt(std::max(0.0f, qs * qs - qq + allowed * allowed));
+                for (int i = 0; i < 3; ++i)
+                    p[i] += side[i] * t;
+                // The taper or an end cap may leave a sliver: the normal
+                // finishes it.
+                if (!inside(center, out, allowed))
+                    continue;
+            } else {
+                sub3(p, center, out);
+            }
+        }
+        float l = length3(out);
+        if (l < 1e-5f) {
+            out[0] = out[1] = 0.0f;
+            out[2] = l = 1.0f;
+        }
+        for (int i = 0; i < 3; ++i)
+            p[i] = center[i] + out[i] / l * allowed;
+    }
+    return moved;
+}
+
+// The body shapes in world space for this solve.
+void place_shapes(Solve& solve) {
+    const auto& colliders = solve.rig.colliders;
+    solve.s.shapes.resize(colliders.size() * 12);
+    for (std::size_t c = 0; c < colliders.size(); ++c)
+        world_shape(colliders[c], solve.s.world, &solve.s.shapes[c * 12]);
+}
+
+// The sheet as shown: each simulated node moved by its goal's deformation (a
+// driven node's FE goal less the carried target the simulation follows),
+// pushed out of the body, then a few link sweeps so the neighbours of a pushed
+// panel glide along with it (no spike, no tear), ending with a push-out. Reads
+// only the replayed positions and the current pose, so a still frame, a
+// frozen drape and a live step all show the same, and the simulation never
+// sees the correction.
+void drape(Solve& solve) {
+    const ClothRig& rig = solve.rig;
+    ClothState& s = solve.s;
+    const std::size_t count = rig.nodes.size();
+    s.drape.resize(count * 3);
+    for (std::size_t k = 0; k < count * 3; ++k)
+        s.drape[k] = s.position[k] + (s.goal[k] - s.target[k]);
+    if (!rig.sheet_nodes || (rig.colliders.empty() && rig.links.empty()))
+        return;
+    // Every sheet node the user has not posed, the pinned top row included:
+    // only the shown drape moves, never the simulation.
+    auto movable = [&](std::size_t n) { return rig.nodes[n].sheet && !s.kinematic[n]; };
+    auto q = [&](std::size_t n) { return &s.drape[n * 3]; };
+    // Per shape, the summed outward direction (square to its axis) of the
+    // sheet nodes inside it whose goals are buried too.
+    const std::size_t shapes = rig.colliders.size();
+    s.exits.assign(shapes * 3, 0.0f);
+    for (std::size_t c = 0; c < shapes; ++c) {
+        const float* shape = &s.shapes[c * 12];
+        float axis[3];
+        sub3(shape + 4, shape, axis);
+        const float axis2 = dot3(axis, axis);
+        float* exit = &s.exits[c * 3];
+        for (std::size_t n = 0; n < count; ++n) {
+            const ClothContact& contact = rig.contacts[n * shapes + c];
+            if (!contact.active || !movable(n))
+                continue;
+            const float keep = (rig.nodes[n].radius - contact.slack) * solve.scale;
+            float center[3], radius = 0.0f, out[3];
+            tapered_nearest(&s.goal[n * 3], shape, shape[3], shape + 4, shape[7], center, radius);
+            sub3(&s.goal[n * 3], center, out);
+            if (length3(out) >= 0.5f * (radius + keep))
+                continue;
+            tapered_nearest(q(n), shape, shape[3], shape + 4, shape[7], center, radius);
+            sub3(q(n), center, out);
+            if (axis2 > 1e-8f) {
+                const float along = dot3(out, axis) / axis2;
+                for (int i = 0; i < 3; ++i)
+                    out[i] -= axis[i] * along;
+            }
+            const float l = length3(out);
+            if (l > 1e-4f && l < radius + keep)
+                for (int i = 0; i < 3; ++i)
+                    exit[i] += out[i] / l;
+        }
+    }
+    auto collide = [&] {
+        if (rig.colliders.empty())
+            return;
+        for (std::size_t n = 0; n < count; ++n)
+            if (movable(n))
+                push_out(solve, n, q(n));
+    };
+    for (int round = 0; round < kClothDrapePasses; ++round) {
+        collide();
+        for (int sweep = 0; sweep < kClothLinkPasses; ++sweep) {
+            for (const ClothLink& link : rig.links) {
+                const bool ma = movable(link.a), mb = movable(link.b);
+                if (!ma && !mb)
+                    continue;
+                const float wa = ma && mb ? link.weight : ma ? 1.0f : 0.0f;
+                const float wb = ma && mb ? 1.0f - link.weight : mb ? 1.0f : 0.0f;
+                float* a = q(link.a);
+                float* b = q(link.b);
+                float d[3];
+                sub3(b, a, d);
+                const float l = length3(d);
+                if (l < 1e-5f)
+                    continue;
+                float goal[3];
+                sub3(&s.goal[std::size_t(link.b) * 3], &s.goal[std::size_t(link.a) * 3], goal);
+                const float g = length3(goal);
+                const float rest = link.rest_length * solve.scale;
+                const float target = std::clamp(l, std::min(g, rest) * link.min_scale,
+                                                std::max(g, rest) * link.max_scale);
+                if (target == l)
+                    continue;
+                const float k = target / l - 1.0f;
+                for (int i = 0; i < 3; ++i) {
+                    a[i] -= d[i] * k * wa;
+                    b[i] += d[i] * k * wb;
+                }
+            }
+        }
+    }
+    collide();
+    // Never more than kClothMaxPush from the drape before the pass.
+    const float limit = kClothMaxPush * solve.scale;
+    for (std::size_t n = 0; n < count; ++n) {
+        float before[3], d[3];
+        for (int i = 0; i < 3; ++i)
+            before[i] = solve.p(n)[i] + (s.goal[n * 3 + i] - s.target[n * 3 + i]);
+        sub3(q(n), before, d);
+        const float l = length3(d);
+        if (l > limit)
+            for (int i = 0; i < 3; ++i)
+                q(n)[i] = before[i] + d[i] * (limit / l);
+    }
+}
+
 // One integration step of h seconds.
 void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironment& env,
-               float h, std::vector<BoneTransform>& world) {
+               float h) {
     const auto& rig = solve.rig;
     ClothState& s = solve.s;
     const float scale = solve.scale;
@@ -691,8 +1292,9 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
             p[i] += v[i] * h;
         }
         // Swing clamp around the carried rest direction and the rigid length,
-        // alternated with the body keep-out (never deeper into a capsule than
-        // the rest sits) so the node ends on its segment and out of the body.
+        // alternated with the body keep-out (never deeper into a shape than
+        // the bind pose sits) so the node ends on its segment and out of the
+        // body.
         auto project = [&] {
             float dir[3];
             sub3(p, solve.p(j), dir);
@@ -707,31 +1309,10 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
             for (int i = 0; i < 3; ++i)
                 p[i] = solve.p(j)[i] + dir[i] / l * length;
         };
-        auto keep_out = [&] {
-            bool pushed = false;
-            for (const auto& c : rig.capsules) {
-                const float* a = world[std::size_t(c.a)].position;
-                const float* b = world[std::size_t(c.b)].position;
-                const float radius = std::min(c.radius * scale, segment_distance(solve.t(n), a, b));
-                float closest[3], out[3];
-                segment_closest(p, a, b, closest);
-                sub3(p, closest, out);
-                const float d = length3(out);
-                if (d >= radius || radius <= 1e-3f)
-                    continue;
-                pushed = true;
-                if (d > 1e-5f) {
-                    for (int i = 0; i < 3; ++i)
-                        p[i] = closest[i] + out[i] / d * radius;
-                } else {
-                    for (int i = 0; i < 3; ++i)
-                        p[i] = rest[i];
-                }
-            }
-            return pushed;
-        };
         project();
-        for (int pass = 0; pass < 4 && keep_out(); ++pass)
+        // A driven sheet node shows at its goal-shifted position: the drape
+        // pass collides that, never this carried one.
+        for (int pass = 0; pass < 4 && !node.drive_count && push_out(solve, n, p); ++pass)
             project();
         float speed2 = 0.0f;
         for (int i = 0; i < 3; ++i) {
@@ -825,7 +1406,19 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                 kinematic = step.pose->find(node.key) != nullptr;
             s.kinematic[n] = kinematic ? 1 : 0;
         }
+        if (rig.contacts.size() != count * rig.colliders.size()) {
+            state.reset();
+            return false;
+        }
+        // What each node shows at rest: a driven sheet node's FE goal (the
+        // coat follows the thighs, pelvis and spine it hangs from; exact in
+        // the bind pose), else its target. The simulation follows the target.
+        s.goal.assign(s.target.begin(), s.target.end());
+        for (std::size_t n = 0; rig.driven_nodes && n < count; ++n)
+            if (rig.nodes[n].drive_count && !s.kinematic[n])
+                drive_goal(rig, n, s.world, &s.goal[n * 3]);
         Solve solve{rig, s, std::clamp(base.scale, 0.05f, 20.0f)};
+        place_shapes(solve);
 
         // Snap to rest (then settle) on the first solve, a cut or a teleport.
         float jump[3];
@@ -845,7 +1438,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                     }
                 }
                 for (int k = 0; k < kClothSettleSteps; ++k)
-                    integrate(solve, settings, environment, kClothSubstep, s.world);
+                    integrate(solve, settings, environment, kClothSubstep);
             }
             s.valid = true;
             ++s.snaps;
@@ -854,12 +1447,13 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
             if (dt > 0.0f) {
                 const int steps = std::max(1, int(std::ceil(dt / kClothSubstep - 1e-4f)));
                 for (int k = 0; k < steps; ++k)
-                    integrate(solve, settings, environment, dt / float(steps), s.world);
+                    integrate(solve, settings, environment, dt / float(steps));
             }
         }
         // The output always comes from the held swings, so a still frame, a
         // frozen drape and a fresh step all write the same way.
         replay(solve);
+        drape(solve);
         if (settings.freeze)
             s.settled = true;
 
@@ -884,7 +1478,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         for (std::size_t n = 0; n < count; ++n) {
             BoneTransform& out = world[std::size_t(rig.nodes[n].bone)];
             for (int i = 0; i < 3; ++i)
-                out.position[i] = s.position[n * 3 + i];
+                out.position[i] = s.drape[n * 3 + i];
             // A sheet node only moves: its skinned triangles are shared with
             // its neighbours, so a per-node swing would fold the coat. Chains
             // (hair, ties) turn with their swing.
@@ -911,6 +1505,262 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         state.reset();
         return false;
     }
+}
+
+// ----- Source 2 cloth description ----------------------------------------------------
+
+namespace {
+
+namespace s2 = dolly::source2;
+
+constexpr float kFeLargest = 1e5f;  // any length or offset beyond this is corrupt
+
+bool fe_float(const s2::Kv3& v, float& out) noexcept {
+    const double d = v.number(std::numeric_limits<double>::quiet_NaN());
+    if (!std::isfinite(d) || std::abs(d) > kFeLargest)
+        return false;
+    out = float(d);
+    return true;
+}
+
+bool fe_index(const s2::Kv3& v, std::size_t count, std::uint16_t& out) noexcept {
+    if (v.type != s2::Kv3::Type::Int && v.type != s2::Kv3::Type::UInt)
+        return false;
+    const std::int64_t i = v.integer(-1);
+    if (i < 0 || std::uint64_t(i) >= count)
+        return false;
+    out = std::uint16_t(i);
+    return true;
+}
+
+// A vSphere row: x, y, z, radius.
+bool fe_sphere(const s2::Kv3& v, float center[3], float& radius) noexcept {
+    if (v.type != s2::Kv3::Type::Array || v.arr.size() != 4)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!fe_float(v.arr[std::size_t(i)], center[i]))
+            return false;
+    return fe_float(v.arr[3], radius) && radius >= 0.0f && radius <= 1000.0f;
+}
+
+const s2::Kv3& fe_array(const s2::Kv3& fe, const char* key, std::size_t limit) {
+    const s2::Kv3& v = fe[key];
+    if (v.is_null())
+        return v;
+    if (v.type != s2::Kv3::Type::Array)
+        throw std::runtime_error(std::string(key) + " is not an array");
+    if (v.arr.size() > limit)
+        throw std::runtime_error(std::string(key) + " is too large");
+    return v;
+}
+
+// The simulated nodes a vertex-map collider selects (nodes whose byte in the
+// map is non-zero); empty when the map is missing or unreadable, which leaves
+// the shape on its collision mask.
+std::vector<std::uint16_t> fe_vertex_map(const s2::Kv3& fe, std::int64_t index, std::size_t count,
+                                         std::size_t first_dynamic) {
+    std::vector<std::uint16_t> out;
+    const s2::Kv3& maps = fe["m_VertexMaps"];
+    const s2::Kv3& values = fe["m_VertexMapValues"];
+    if (maps.type != s2::Kv3::Type::Array || values.type != s2::Kv3::Type::Array || index < 0 ||
+        std::size_t(index) >= maps.arr.size())
+        return out;
+    const s2::Kv3& map = maps.arr[std::size_t(index)];
+    const std::int64_t base = map["nVertexBase"].integer(-1);
+    const std::int64_t length = map["nVertexCount"].integer(-1);
+    const std::int64_t offset = map["nMapOffset"].integer(-1);
+    if (base < 0 || length < 0 || offset < 0 || std::size_t(base + length) > count ||
+        std::size_t(offset + length) > values.arr.size())
+        return out;
+    for (std::int64_t j = 0; j < length; ++j) {
+        const std::size_t node = std::size_t(base + j);
+        if (node >= first_dynamic && values.arr[std::size_t(offset + j)].integer(0) > 0)
+            out.push_back(std::uint16_t(node));
+    }
+    return out;
+}
+
+void read_fe(const s2::Kv3& fe, ClothFeModel& out) {
+    const s2::Kv3& names = fe_array(fe, "m_CtrlName", kMaxFeControls);
+    if (names.arr.empty())
+        return;  // no cloth
+    ClothFeModel result;
+    for (const s2::Kv3& name : names.arr) {
+        if (name.type != s2::Kv3::Type::String)
+            throw std::runtime_error("FE control name is not a string");
+        result.controls.push_back(name.s.substr(0, 128));
+    }
+    const std::size_t count = result.controls.size();
+    const s2::Kv3& declared = fe["m_nNodeCount"];
+    if (!declared.is_null() && declared.integer(-1) != std::int64_t(count))
+        throw std::runtime_error("FE node count differs from its control names");
+    const std::int64_t fixed = fe["m_nStaticNodes"].integer(0);
+    if (fixed < 0 || std::size_t(fixed) > count)
+        throw std::runtime_error("FE static node count out of range");
+    result.static_nodes = std::uint32_t(fixed);
+    const std::size_t dynamic = count - std::size_t(fixed);
+
+    // Per node: tree collision mask and collision radius (simulated nodes).
+    result.masks.assign(count, 0);
+    result.radii.assign(count, 0.0f);
+    const s2::Kv3& masks = fe_array(fe, "m_TreeCollisionMasks", 2 * kMaxFeControls);
+    for (std::size_t k = 0; k < dynamic; ++k) {
+        std::int64_t mask = 0xFFFF;
+        if (k < masks.arr.size())
+            mask = masks.arr[k].integer(0xFFFF);
+        result.masks[std::size_t(fixed) + k] = std::uint16_t(std::clamp<std::int64_t>(mask, 0, 0xFFFF));
+    }
+    const s2::Kv3& radii = fe_array(fe, "m_NodeCollisionRadii", kMaxFeControls);
+    const std::size_t radius_base = radii.arr.size() == count ? 0 : std::size_t(fixed);
+    if (radii.arr.size() == count || radii.arr.size() == dynamic) {
+        for (std::size_t k = 0; k < radii.arr.size(); ++k) {
+            float r = 0.0f;
+            if (fe_float(radii.arr[k], r))
+                result.radii[radius_base + k] = std::clamp(r, 0.0f, 64.0f);
+        }
+    }
+
+    // Body shapes on controls: tapered capsules and spheres. Boxes and planes
+    // are counted, not used.
+    for (const char* key : {"m_TaperedCapsuleRigids", "m_SphereRigids"}) {
+        const bool capsule = std::string_view(key) == "m_TaperedCapsuleRigids";
+        for (const s2::Kv3& row : fe_array(fe, key, 4096).arr) {
+            FeShape shape;
+            shape.capsule = capsule;
+            const s2::Kv3& spheres = row["vSphere"];
+            bool ok = fe_index(row["nNode"], count, shape.control);
+            if (ok && capsule) {
+                ok = spheres.type == s2::Kv3::Type::Array && spheres.arr.size() == 2 &&
+                     fe_sphere(spheres.arr[0], shape.center[0], shape.radius[0]) &&
+                     fe_sphere(spheres.arr[1], shape.center[1], shape.radius[1]);
+            } else if (ok) {
+                ok = fe_sphere(spheres, shape.center[0], shape.radius[0]);
+                for (int i = 0; i < 3; ++i)
+                    shape.center[1][i] = shape.center[0][i];
+                shape.radius[1] = shape.radius[0];
+            }
+            if (!ok || result.shapes.size() >= kMaxClothColliders) {
+                ++result.skipped;
+                continue;
+            }
+            shape.mask = std::uint16_t(std::clamp<std::int64_t>(row["nCollisionMask"].integer(0xFFFF), 0, 0xFFFF));
+            const std::int64_t map = row["nVertexMapIndex"].integer(0xFFFF);
+            if (map != 0xFFFF)
+                shape.nodes = fe_vertex_map(fe, map, count, std::size_t(fixed));
+            result.shapes.push_back(std::move(shape));
+        }
+    }
+    result.skipped += std::uint32_t(fe_array(fe, "m_BoxRigids", 4096).arr.size() +
+                                    fe_array(fe, "m_CollisionPlanes", 4096).arr.size());
+
+    // Rods: a length range between two nodes.
+    for (const s2::Kv3& row : fe_array(fe, "m_Rods", kMaxFeRods).arr) {
+        FeRod rod;
+        const s2::Kv3& ends = row["nNode"];
+        const bool ok = ends.type == s2::Kv3::Type::Array && ends.arr.size() == 2 &&
+                        fe_index(ends.arr[0], count, rod.a) && fe_index(ends.arr[1], count, rod.b) &&
+                        fe_float(row["flMinDist"], rod.min_length) &&
+                        fe_float(row["flMaxDist"], rod.max_length) &&
+                        fe_float(row["flWeight0"], rod.weight) && rod.min_length >= 0.0f &&
+                        rod.max_length >= rod.min_length && rod.weight >= 0.0f && rod.weight <= 1.0f;
+        if (!ok) {
+            ++result.skipped;
+            continue;
+        }
+        result.rods.push_back(rod);
+    }
+
+    // Control offsets: hard rows (m_CtrlOffsets) then soft blends.
+    for (const char* key : {"m_CtrlOffsets", "m_CtrlSoftOffsets"}) {
+        const bool soft = std::string_view(key) == "m_CtrlSoftOffsets";
+        for (const s2::Kv3& row : fe_array(fe, key, kMaxFeOffsets).arr) {
+            FeOffset offset;
+            bool ok = fe_index(row["nCtrlParent"], count, offset.parent) &&
+                      fe_index(row["nCtrlChild"], count, offset.child) &&
+                      offset.parent != offset.child;
+            if (ok && soft)
+                ok = fe_float(row["flAlpha"], offset.alpha) && offset.alpha >= 0.0f &&
+                     offset.alpha <= 1.0f;
+            if (!ok || result.offsets.size() >= kMaxFeOffsets) {
+                ++result.skipped;
+                continue;
+            }
+            result.offsets.push_back(offset);
+        }
+    }
+    out = std::move(result);
+}
+
+// Members of a physics aggregate the drape never reads.
+const std::vector<std::string>& physics_skip() {
+    static const std::vector<std::string> kSkip = {
+        "m_parts", "m_joints", "m_bindPose", "m_shapeMarkups", "m_constraints2",
+        "m_collisionAttributes", "m_surfacePropertyHashes", "m_debugPartNames", "m_CtrlHash",
+        "m_InitPose", "m_NodeBases", "m_SimdNodeBases", "m_SimdRods", "m_SimdRodsAnim",
+        "m_SimdQuads", "m_SimdTris", "m_Quads", "m_Twists", "m_HingeLimits", "m_KelagerBends",
+        "m_NodeIntegrator", "m_DynNodeFriction", "m_NodeInvMasses", "m_WorldCollisionNodes",
+        "m_TreeParents", "m_TreeChildren", "m_AntiTunnelProbes", "m_Ropes", "m_FreeNodes"};
+    return kSkip;
+}
+
+}  // namespace
+
+bool load_cloth_fe(const std::uint8_t* data, std::size_t size, ClothFeModel& out,
+                   std::string* error, const ClothResourceReader* reader) {
+    try {
+        if (!data || size < 16)
+            throw std::runtime_error("empty model resource");
+        s2::CompiledResource resource(std::vector<std::uint8_t>(data, data + size));
+        s2::Kv3Doc doc;
+        if (const s2::ResourceBlock* physics = resource.find_block("PHYS")) {
+            doc = resource.decode_kv3_block(*physics, false, &physics_skip());
+        } else {
+            // A model whose physics lives in its own resource.
+            const s2::ResourceBlock* block = resource.find_block("DATA");
+            if (!block)
+                throw std::runtime_error("model has no DATA block");
+            static const std::vector<std::string> kSkipModel = {
+                "m_refMeshes", "m_refAnimGroups", "m_refSequenceGroups", "m_meshGroups",
+                "m_materialGroups", "m_remappingTable", "m_remappingTableStarts",
+                "m_boneFlexDrivers", "m_refLODGroupMasks", "m_refMeshGroupMasks",
+                "m_refPhysGroupMasks", "m_lodGroupSwitchDistances", "m_modelSkeleton",
+                "m_modelInfo", "m_attachments", "m_AnimatedMaterialAttributes"};
+            const s2::Kv3Doc model = resource.decode_kv3_block(*block, false, &kSkipModel);
+            const s2::Kv3& refs = model.root["m_refPhysicsData"];
+            std::string path = refs.type == s2::Kv3::Type::Array && !refs.arr.empty()
+                                   ? refs.arr[0].str()
+                                   : std::string();
+            if (path.empty() || !reader || !*reader) {
+                out = ClothFeModel{};
+                return true;
+            }
+            if (path.size() < 2 || path.compare(path.size() - 2, 2, "_c") != 0)
+                path += "_c";
+            std::vector<std::uint8_t> bytes;
+            if (!(*reader)(path, bytes))
+                throw std::runtime_error("referenced physics could not be read: " + path);
+            s2::CompiledResource referenced(std::move(bytes));
+            const s2::ResourceBlock* data_block = referenced.find_block("DATA");
+            if (!data_block)
+                throw std::runtime_error("referenced physics has no DATA block");
+            doc = referenced.decode_kv3_block(*data_block, false, &physics_skip());
+        }
+        const s2::Kv3& fe = doc.root["m_pFeModel"];
+        ClothFeModel result;
+        if (fe.type == s2::Kv3::Type::Object)
+            read_fe(fe, result);
+        else if (!fe.is_null())
+            throw std::runtime_error("m_pFeModel is not an object");
+        out = std::move(result);
+        return true;
+    } catch (const std::exception& e) {
+        if (error)
+            *error = e.what();
+    } catch (...) {
+        if (error)
+            *error = "cloth description could not be read";
+    }
+    return false;
 }
 
 }  // namespace dolly::rig
