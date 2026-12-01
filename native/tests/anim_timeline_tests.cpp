@@ -522,6 +522,32 @@ void test_root_chain() {
                 near(blended(gapped, 6, 2.0).x, 100.0, 0.05) &&
                 near(blended(gapped, 6, 2.5).x, 150.0, 0.05),
             "a gap holds, then the next strip carries on");
+    // Mixed chain: [travel -> in_place_A -> in_place_B] must still hand off
+    // between in_place_A and in_place_B so in_place_A's inverse start never
+    // leaks onto in_place_B.
+    {
+        auto mixed_motion = [](void*, const anim::Strip& strip, double t, anim::Planar& out) {
+            if (strip.clip_id == 100) {
+                out = {float(100.0 * t), 0.0f, 0.0f};
+            } else if (strip.clip_id == 201) {
+                out = {10.0f, 0.0f, 0.0f};  // non-zero start position
+            } else {
+                out = {0.0f, 0.0f, 0.0f};
+            }
+            return true;
+        };
+        auto mix = empty_block();
+        add_strip(*mix, 7, 100, 0.0f, 1.0f, 0.0f, 1.0f, 0u);                  // travel -> x=85 at 0.85s
+        add_strip(*mix, 7, 201, 0.85f, 1.0f, 0.0f, 1.0f, anim::kStripInPlace); // in_place_A (starts at x=10)
+        add_strip(*mix, 7, 202, 1.70f, 1.0f, 0.0f, 1.0f, anim::kStripInPlace); // in_place_B (starts at x=0)
+        const anim::Timeline mixed = timeline_of(*mix);
+        require(anim::chain_offset(mixed, 1, mixed_motion, nullptr, offset) &&
+                    near(offset.x, 75.0, 1e-3),
+                "in_place_A after travel cancels its own start");
+        require(anim::chain_offset(mixed, 2, mixed_motion, nullptr, offset) &&
+                    near(offset.x, 85.0, 1e-3),
+                "in_place_B after in_place_A stays at travel end (no leaked inverse start)");
+    }
     // Unknown motion (a clip still decoding) answers identity.
     auto unknown = [](void*, const anim::Strip&, double, anim::Planar&) { return false; };
     require(!anim::chain_offset(timeline, 2, unknown, nullptr, offset) && offset.x == 0,

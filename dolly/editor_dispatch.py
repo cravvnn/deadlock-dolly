@@ -978,13 +978,13 @@ def _anim_chain(app, event, publish, values):
     timeline = _anim_of(app)
     label = obj.name or "The character"
     chained = True
+    promoted = False
     active = rig_pose.clip_of(obj.rig_pose)
     if promote and active and not anim_timeline.chain_count(timeline, obj.uid):
         timeline, _strip = anim_timeline.chain_strip(
             timeline, obj.uid, active["clip_id"], promote, blend, path=active.get("path"),
             speed=active["speed"], loop=active["loop"], in_place=active["in_place"])
-        app.project = picks.set_rig_pose(app.project, index,
-                                         rig_pose.with_clip(obj.rig_pose, None))
+        promoted = True
         chained = active["clip_id"] != identity
     path = _scene_clip_path(app, identity)
     if chained:
@@ -992,6 +992,9 @@ def _anim_chain(app, event, publish, values):
             timeline, obj.uid, identity, length, blend, path=path, speed=speed,
             loop=bool(flags & anim_timeline.STRIP_LOOP),
             in_place=bool(flags & anim_timeline.STRIP_IN_PLACE))
+    if promoted:
+        app.project = picks.set_rig_pose(app.project, index,
+                                         rig_pose.with_clip(obj.rig_pose, None))
     _anim_set(app, timeline)
     count = anim_timeline.chain_count(timeline, obj.uid)
     _scene_changed(app, publish, f"{label} chains {_scene_clip_name(path)} "

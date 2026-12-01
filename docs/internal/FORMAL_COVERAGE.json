@@ -1818,7 +1818,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "8311147c6612343b6a1319de5177338e383a213e017c5730325cabad57f6e357",
+      "sha256": "51ca7282c7b7a859ccfa73dc4ecf4218cc75e3a7526a76db28a14e0861d0d8cd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -11490,7 +11490,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "405107cc487e01e467f3ff279fe409ba707eda9bec9cc3afbfdd4e81c2021281",
+      "sha256": "e089419240ff230364cd4ca45f63847a4600f1ab5ee6900324288e3ab8acea2f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13573,7 +13573,7 @@
     },
     {
       "path": "native/src/dolly_rig_cloth.cpp",
-      "sha256": "3fab6d106477ef4178132e2101a53d4c4a68b50406c7918cdf415aa86511fb1f",
+      "sha256": "cd099009049d9741681d60f0fd2e5451261cb4d1909b8813068d9d19d806ed65",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13770,7 +13770,7 @@
     },
     {
       "path": "dolly/anim_timeline.py",
-      "sha256": "9fbe1877c588b6b7fe6f3904afa61180a0789c530cf65047277cd3f04cebfa8e",
+      "sha256": "8aaf61af6d7064ab9cdbb4d6063d0f97cd203b09536d28162f96be812e49632b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13820,7 +13820,7 @@
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
-      "sha256": "2d6fff3786cc419906815800357e3ecb898a963854c53522e98b833362ef9935",
+      "sha256": "ed72fb1e6fca10d2d30218069d6a8f1b627189585498ad73a9a983617dcddaf1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13845,7 +13845,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "a1fe55f4306d36bc8509c2f0ac457c46025dcb8467f5ebadcc94e1ae280005ca",
+      "sha256": "e8ec7dbe564c888d2267672217a25e8f944231396235b6d995bd2ebce63ca481",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",

@@ -208,10 +208,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         scene && selected < scene_count ? &scene->items[selected] : nullptr;
     const bool chosen_character = chosen && chosen->rig();
 
-    auto send_playhead = [&](double time) {
+    auto send_playhead = [&](double time, double limit = -1.0) {
         CameraPose p{};
         p[0] = 1;
-        p[1] = std::clamp(time, 0.0, double(duration));
+        p[1] = std::clamp(time, 0.0, limit > 0.0 ? limit : double(duration));
         d.send(EditorAction::SceneAnimTimeline, 0, &p);
     };
 
@@ -259,19 +259,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.time_editing = false;
                 char* end = nullptr;
                 const double typed = std::strtod(anim_.time_draft, &end);
+                double playhead_limit = double(duration);
                 const char* slash = std::strchr(anim_.time_draft, '/');
                 if (slash) {
                     const double span = std::strtod(slash + 1, nullptr);
                     if (std::isfinite(span) && span >= anim::kDurationMin &&
-                        span <= anim::kDurationMax && std::abs(span - duration) > 1e-4) {
-                        CameraPose p{};
-                        p[0] = 0;
-                        p[1] = std::round(span * 100.0) / 100.0;
-                        d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                        span <= anim::kDurationMax) {
+                        const double rounded = std::round(span * 100.0) / 100.0;
+                        playhead_limit = rounded;
+                        if (std::abs(span - duration) > 1e-4) {
+                            CameraPose p{};
+                            p[0] = 0;
+                            p[1] = rounded;
+                            d.send(EditorAction::SceneAnimTimeline, 0, &p);
+                        }
                     }
                 }
                 if (end != anim_.time_draft && std::isfinite(typed))
-                    send_playhead(typed);
+                    send_playhead(typed, playhead_limit);
             }
         } else {
             char text[48];
@@ -633,14 +638,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                double(anim::kDurationMax) - draft.length));
             } else if (anim_.drag == DragStripLeft) {
                 const double end = double(draft.end());
-                const double start = std::clamp(snap(draft.start + delta), 0.0,
-                                                end - double(anim::kStripMinLength));
-                const double trim = double(draft.trim_in) + (start - draft.start) * draft.speed;
-                if (trim >= 0.0) {
-                    draft.trim_in = float(trim);
-                    draft.start = float(start);
-                    draft.length = float(end - start);
-                }
+                const double min_start =
+                    std::max(0.0, double(draft.start) - double(draft.trim_in) / draft.speed);
+                const double max_start = std::min(
+                    end - double(anim::kStripMinLength),
+                    double(draft.start) + (double(anim::kTrimMax) - draft.trim_in) / draft.speed);
+                const double start =
+                    std::clamp(snap(draft.start + delta), min_start, std::max(min_start, max_start));
+                const double trim = std::clamp(
+                    double(draft.trim_in) + (start - draft.start) * draft.speed, 0.0,
+                    double(anim::kTrimMax));
+                draft.trim_in = float(trim);
+                draft.start = float(start);
+                draft.length = float(end - start);
             } else {
                 draft.length = float(std::clamp(snap(double(draft.length) + delta),
                                                 double(anim::kStripMinLength),
@@ -697,10 +707,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         ImGui::OpenPopup("##anim-menu");
     }
     if (ImGui::BeginPopup("##anim-menu")) {
-        const bool strip_menu = anim_.menu_kind == 1 && timeline &&
+        if (!editable)
+            ImGui::CloseCurrentPopup();
+        const bool strip_menu = editable && anim_.menu_kind == 1 && timeline &&
+                                anim_.menu_index >= 0 &&
                                 anim_.menu_index < int(timeline->strips.size());
         const bool key_menu =
-            (anim_.menu_kind == 2 || anim_.menu_kind == 3) && timeline &&
+            editable && (anim_.menu_kind == 2 || anim_.menu_kind == 3) && timeline &&
+            anim_.menu_index >= 0 &&
             anim_.menu_index < int(anim_.menu_kind == 2 ? timeline->poses.size()
                                                          : timeline->moves.size());
         const EditorAction key_action = anim_.menu_kind == 2 ? EditorAction::SceneAnimPoseKey

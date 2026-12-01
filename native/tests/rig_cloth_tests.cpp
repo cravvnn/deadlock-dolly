@@ -563,6 +563,73 @@ void test_overrides_and_bad_input() {
         require(applied && finite_pose(o) && worst_stretch(f, o) < 1e-3f,
                 "out-of-range amounts and steps stay bounded");
     }
+    // Non-finite rest pose falls back cleanly without UB or iterator invalidation.
+    {
+        std::vector<BoneTransform> bad_rest = f.model;
+        bad_rest[0].position[0] = nan;
+        const ClothRig built = build_cloth_rig(f.skeleton, f.classes, nullptr, nullptr, &bad_rest);
+        require(built.fits(f.skeleton) && built.nodes.size() == f.rig.nodes.size(),
+                "non-finite rest pose ignored safely");
+    }
+    // Diagonally angled tapered capsule: push_out projects orthogonally to the
+    // tilted axis and moves a sheet node on the far half back onto its goal side.
+    {
+        Skeleton s = character();
+        auto classes = classify(s);
+        ClothFeModel fe;
+        fe.controls = {"pelvis", "$cloth_m0p4"};
+        fe.static_nodes = 1;
+        fe.masks = {0, 0xFFFF};
+        fe.radii = {0.0f, 1.0f};
+        FeShape cap;
+        cap.control = 0;
+        cap.capsule = true;
+        // Diagonal capsule centered at (3, 0, 32) in world (pelvis at (0, 0, 40)),
+        // axis (12, 12, 12), radius 3.5 -> 2.5 (allowed ~4.0 at midpoint).
+        cap.center[0][0] = -3.0f;
+        cap.center[0][1] = -6.0f;
+        cap.center[0][2] = -14.0f;
+        cap.radius[0] = 3.5f;
+        cap.center[1][0] = 9.0f;
+        cap.center[1][1] = 6.0f;
+        cap.center[1][2] = -2.0f;
+        cap.radius[1] = 2.5f;
+        cap.mask = 0xFFFF;
+        fe.shapes.push_back(cap);
+        // Hard drive onto pelvis so goal stays clear at (8, 0, 32) (+X side).
+        fe.offsets.push_back({0, 1, -1.0f});
+        const ClothRig cap_rig = build_cloth_rig(s, classes, nullptr, &fe);
+        const int cloth_bone = find(s, "$cloth_m0p4");
+        require(cloth_bone >= 0 && cap_rig.node_of[std::size_t(cloth_bone)] >= 0,
+                "angled capsule test sheet node found");
+        std::vector<BoneTransform> cap_pose;
+        require(solve_model(s, {}, cap_pose), "angled capsule pose solve");
+        ClothState st;
+        ClothSettings stiff = settings;
+        stiff.gravity = 0.0f;
+        stiff.wind = 0.0f;
+        ClothStep cs;
+        cs.dt = 1.0f / 60.0f;
+        // Frame 1: settle at bind (8, 0, 32).
+        require(apply_cloth(cap_rig, stiff, calm(), cs, BoneTransform{}, cap_pose, st),
+                "angled capsule bind settle");
+        // Frame 2: shift animated target +6.5 u so drape = position + (goal - target)
+        // lands at ~(1.5, 0.5, 32) inside the far (-X) half of the diagonal capsule
+        // while goal remains clear on the (+X) side at (8, 0, 32).
+        require(solve_model(s, {}, cap_pose), "angled capsule frame 2 base");
+        cap_pose[std::size_t(cloth_bone)].position[0] = 14.5f;
+        cap_pose[std::size_t(cloth_bone)].position[1] = -0.5f;
+        cap_pose[std::size_t(cloth_bone)].position[2] = 32.0f;
+        require(apply_cloth(cap_rig, stiff, calm(), cs, BoneTransform{}, cap_pose, st),
+                "angled capsule push_out applies");
+        require(finite_pose(cap_pose), "angled capsule output finite");
+        const float depth = cloth_depth(cap_rig, cap_pose,
+                                        std::size_t(cap_rig.node_of[std::size_t(cloth_bone)]), 0);
+        require(depth < 0.05f, "angled capsule clears pushed sheet node");
+        // Confirm it exited across the diagonal capsule onto the +X goal side.
+        require(cap_pose[std::size_t(cloth_bone)].position[0] > 4.5f,
+                "angled capsule exits onto goal side");
+    }
     // Recovers after bad input.
     ClothState after;
     const auto good = step(f, after, settings, env, root, 1.0f / 60.0f, nullptr, &applied);
@@ -1036,6 +1103,29 @@ void test_installed() {
                 const Clearance gust = clearance(rig, model.skeleton, blown, goals);
                 std::printf("  abrams melee_quick_1 in a 900 u/s gale: links %.2f..%.2f of range\n",
                             double(gust.squash), double(gust.stretch));
+                // Every parentless $cloth coat bone (including lone top-seam nodes)
+                // belongs to the cloth rig and tracks the bent lunge pelvis instead
+                // of staying stranded at bind height behind the waist.
+                std::size_t stranded = 0;
+                const auto lunge_pose = swing(0.25);
+                for (std::size_t b = 0; b < model.skeleton.size(); ++b) {
+                    if (model.skeleton.names[b].rfind("$cloth", 0) != 0 ||
+                        model.skeleton.parents[b] >= 0)
+                        continue;
+                    if (rig.node_of[b] < 0)
+                        ++stranded;
+                }
+                require(stranded == 0, "no Abrams coat sheet bone stranded outside rig");
+                const auto lunge_on = play(rig, defaults, calm, 15, swing, "Abrams lunge calm");
+                for (const char* seam : {"$cloth_m0p140", "$cloth_m0p141", "$cloth_m0p61"}) {
+                    const int sb = find(model.skeleton, seam);
+                    require(sb >= 0 && rig.node_of[std::size_t(sb)] >= 0,
+                            std::string("Abrams back seam in rig: ") + seam);
+                    // Pelvis drops ~15 u in the lunge; the seam nodes drop with it.
+                    require(lunge_on[std::size_t(sb)].position[2] <
+                                lunge_pose[std::size_t(sb)].position[2] - 8.0f,
+                            std::string("Abrams back seam follows lunge: ") + seam);
+                }
                 // The lunging knee wraps a front quad the same way the
                 // running calf does; the gale adds no tear on top.
                 require(gust.stretch < 2.25f && gust.squash > 0.4f, "a gale never tears the coat");

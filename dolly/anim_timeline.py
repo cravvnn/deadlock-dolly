@@ -736,12 +736,14 @@ def chain_offset(timeline, index, motion):
         return (0.0, 0.0, 0.0)
     order = chain_order(timeline, clips[index]["uid"])
     offset = (0.0, 0.0, 0.0)
+    travelled = False
     for at in range(1, len(order)):
         if order[at - 1] == index:
             break
         before, strip = clips[order[at - 1]], clips[order[at]]
-        if before["in_place"] and strip["in_place"]:
+        if not travelled and before["in_place"] and strip["in_place"]:
             continue
+        travelled = True
         handoff = (strip_clip_time(before, strip["start_s"])
                    if strip["start_s"] < strip_end(before) else hold_clip_time(before))
         offset = compose(compose(offset, motion(before, handoff)),

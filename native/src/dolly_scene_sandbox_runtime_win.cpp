@@ -309,6 +309,8 @@ struct RigState {
     std::uint32_t twist_clip = 0;
     double twist_time = -1.0;
     bool twist_idle = false;
+    bool twist_from_timeline = false;
+    std::uint32_t twist_revision = 0;
     // Secondary motion (coat, hair, chains): the detected chains, rebuilt
     // once the constraints land so no constraint slave is ever simulated,
     // and the live simulation. `cloth_at` is the wall time of the last step;
@@ -322,6 +324,8 @@ struct RigState {
     std::uint32_t cloth_clip = 0;
     double cloth_time = -1.0;
     bool cloth_idle = false;
+    bool cloth_from_timeline = false;
+    std::uint32_t cloth_revision = 0;
     bool cloth_live = false;  // the last solve applied the pass
     // Hands, face and extras: the bones this skeleton offers for each
     // control (mapped once at spawn), the scratch skeleton a preset hand or
@@ -356,6 +360,7 @@ struct RigState {
     bool anim_shown_idle = false;
     double anim_solved = -1.0;
     std::uint32_t anim_solved_revision = 0;
+    bool anim_had_timeline = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
@@ -550,6 +555,7 @@ AnimClock gAnimClockOut{};     // guarded
 // playhead it last adopted.
 double gAnimTime = 0.0;
 double gAnimShownTime = -1.0;
+std::uint32_t gAnimMovesRevision = 0;
 std::uint32_t gAnimAdopted = 0;
 bool gAnimMoves = false;  // the last reconcile applied move keys
 // The shot clock: shot seconds while a camera path plays (and records), so a
@@ -1674,9 +1680,13 @@ struct ClipFrame {
     const std::vector<rig::Attachment>* attach = nullptr;
     ClipStatus status{};
     // The clip and its unwrapped time (seconds; a loop keeps counting up), so
-    // the twist history can tell a continuing clip from a cut or a jump.
+    // the twist history and cloth solver can tell a continuing clip from a cut
+    // or a jump. Timeline crossfades stay continuous across dominant-strip flips.
     std::uint32_t id = 0;
     double time = 0.0;
+    bool from_timeline = false;
+    double timeline_time = 0.0;
+    std::uint32_t timeline_revision = 0;
 };
 
 void publish_clip_status(const ClipStatus& status) noexcept {
@@ -1757,7 +1767,7 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
                       state.anim_shown_revision == gAppliedAnimRevision &&
                       state.anim_shown_idle == idle && state.shown_id == 0);
     if (frame.changed) {
-        bool settled = true;
+        bool settled = (count == 1 || blend);
         auto sample = [&](std::size_t i, rig::BoneTransform* out) {
             const anim::Strip& strip = *layers[i].strip;
             if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
@@ -1820,6 +1830,9 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.attach = &shown.attach;
     frame.id = strip.clip_id;
     frame.time = layers[dominant].clip_time;
+    frame.from_timeline = true;
+    frame.timeline_time = gAnimTime;
+    frame.timeline_revision = gAppliedAnimRevision;
 }
 
 // Game thread. The evaluation stack: a live preview of this character wins,
@@ -2033,17 +2046,24 @@ bool poll_mesh_groups(RigState& state) noexcept {
 rig::TwistHistory* twist_history(RigState& state, const ClipFrame* clip, bool idle) noexcept {
     if (!state.constraints || !clip || !clip->active || !clip->id) {
         state.twist_clip = 0;
+        state.twist_from_timeline = false;
+        state.twist_revision = 0;
         return nullptr;
     }
     constexpr double kLongestStep = 0.5;
-    const bool continues = state.twist_clip == clip->id && state.twist_idle == idle &&
-                           clip->time >= state.twist_time &&
-                           clip->time - state.twist_time <= kLongestStep;
+    const double t = clip->from_timeline ? clip->timeline_time : clip->time;
+    const bool continues =
+        state.twist_idle == idle && state.twist_from_timeline == clip->from_timeline &&
+        (clip->from_timeline ? state.twist_revision == clip->timeline_revision
+                             : state.twist_clip == clip->id) &&
+        t >= state.twist_time && t - state.twist_time <= kLongestStep;
     if (!continues)
         state.twist.reset();
     state.twist_clip = clip->id;
-    state.twist_time = clip->time;
+    state.twist_time = t;
     state.twist_idle = idle;
+    state.twist_from_timeline = clip->from_timeline;
+    state.twist_revision = clip->timeline_revision;
     return &state.twist;
 }
 
@@ -2190,9 +2210,15 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
     step.dt = state.cloth_at < 0.0 ? 0.0f : float(std::clamp(now - state.cloth_at, 0.0, 0.25));
     step.pose = pose;
     const std::uint32_t clip_id = clip && clip->active ? clip->id : 0u;
-    const double clip_time = clip_id ? clip->time : -1.0;
+    const bool from_timeline = clip_id && clip->from_timeline;
+    const std::uint32_t timeline_rev = from_timeline ? clip->timeline_revision : 0u;
+    const double clip_time = clip_id ? (from_timeline ? clip->timeline_time : clip->time) : -1.0;
     constexpr double kLongestStep = 0.5;
-    step.cut = clip_id != state.cloth_clip || idle != state.cloth_idle ||
+    const bool same_source = from_timeline
+                                 ? (state.cloth_from_timeline &&
+                                    state.cloth_revision == timeline_rev)
+                                 : (!state.cloth_from_timeline && clip_id == state.cloth_clip);
+    step.cut = !same_source || idle != state.cloth_idle ||
                (clip_id && (clip_time < state.cloth_time ||
                             clip_time - state.cloth_time > kLongestStep));
     std::uint32_t expected = uid;
@@ -2201,6 +2227,8 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
     state.cloth_clip = clip_id;
     state.cloth_time = clip_time;
     state.cloth_idle = idle;
+    state.cloth_from_timeline = from_timeline;
+    state.cloth_revision = timeline_rev;
     state.cloth_at = now;
     state.cloth_live =
         rig::apply_cloth(*state.cloth, settings, cloth_wind(), step, root, model, state.cloth_state);
@@ -2451,6 +2479,7 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     evaluate_clip(state, item, pose, clip);
     state.anim_solved = gAnimTime;
     state.anim_solved_revision = gAppliedAnimRevision;
+    state.anim_had_timeline = gAnim && (gAnim->has_strips(item.uid) || gAnim->has_poses(item.uid));
     const bool restore = !clip.active && state.animating;
     const bool draping = cloth_ticking(state, pose) ||
                          gClothResetUid.load(std::memory_order_acquire) == item.uid ||
@@ -2632,8 +2661,9 @@ void animate_clips(const Config& config) noexcept {
         const rig::Pose* pose = shown_pose(uid, keyed);
         const bool timeline = gAnim && (gAnim->has_strips(uid) || gAnim->has_poses(uid));
         const bool timeline_moved =
-            timeline && (state.anim_solved != gAnimTime ||
-                         state.anim_solved_revision != gAppliedAnimRevision);
+            (!timeline && state.anim_had_timeline) ||
+            (timeline && (state.anim_solved != gAnimTime ||
+                          state.anim_solved_revision != gAppliedAnimRevision));
         // Constraints landing from the worker re-solve a still pose once.
         const bool constraints_arrived = poll_constraints(state);
         const bool arrived = poll_mesh_groups(state) || constraints_arrived;
@@ -3712,7 +3742,8 @@ void tick_on_game_thread() noexcept {
     const StageStep stage_step = advance_stage_clock();
     advance_anim_clock(stage_step);
     const bool anim_moves = gAnim && !gAnim->moves.empty();
-    const bool anim_changed = anim_moves && gAnimTime != gAnimShownTime;
+    const bool anim_changed =
+        anim_moves && (gAnimTime != gAnimShownTime || gAppliedAnimRevision != gAnimMovesRevision);
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
@@ -3750,6 +3781,7 @@ void tick_on_game_thread() noexcept {
     }
     gAnimMoves = anim_moves;
     gAnimShownTime = gAnimTime;
+    gAnimMovesRevision = anim_moves ? gAppliedAnimRevision : 0u;
     for (std::size_t index = 0; index < gLiveCount; ++index)
         gReconcileInput[index] = gLive[index].state;
     const Plan plan = scene_sandbox::reconcile(*effective, gReconcileInput.data(), gLiveCount,

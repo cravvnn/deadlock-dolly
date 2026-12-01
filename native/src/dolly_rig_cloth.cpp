@@ -609,11 +609,13 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
     //    pose) and a virtual parent (the nearest node above it).
     std::vector<int> virtual_parent(count, -1), anchor(count, -1);
     float spacing = 4.0f;  // typical sheet node spacing in the bind pose
+    std::size_t sheet_count = 0;
     {
         std::vector<int> sheets;
         for (std::size_t i = 0; i < count; ++i)
             if (sheet[i])
                 sheets.push_back(int(i));
+        sheet_count = sheets.size();
         // Anchor segments: every role bone to its first role child.
         struct Segment {
             int bone;
@@ -738,10 +740,14 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
             }
             ++tree_chains;
         }
-        // A lone bone (chain or sheet) has nothing to swing: it keeps its FK.
-        if (tree_nodes < 2 || rig.nodes.size() + tree_nodes > kMaxClothNodes ||
+        // A lone chain bone has nothing to swing (it keeps its FK). A lone
+        // node of a cloth sheet still belongs to the coat mesh and needs its
+        // FE goal drive, links and body collision so top-seam vertices never
+        // stay stranded at bind when the body leans or crouches.
+        const bool lone_sheet = sheet[root] && sheet_count >= 2 && tree_nodes == 1;
+        if ((!lone_sheet && tree_nodes < 2) || rig.nodes.size() + tree_nodes > kMaxClothNodes ||
             rig.chain_first.size() + tree_chains > kMaxClothChains) {
-            if (tree_nodes >= 2)
+            if (tree_nodes >= 2 || lone_sheet)
                 ++rig.dropped;
             continue;
         }
@@ -810,12 +816,9 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
     // 6. Body shapes, node masks, sheet links and goals: the model's cloth
     //    description where it has them, else fitted to the skeleton.
     std::vector<BoneTransform> resting;
-    if (rest && rest->size() == count) {
+    if (rest && rest->size() == count &&
+        std::all_of(rest->begin(), rest->end(), finite_transform))
         resting = *rest;
-        for (const BoneTransform& t : resting)
-            if (!finite_transform(t))
-                resting.clear();
-    }
     bind_body(bind, classes, model, resting.empty() ? nullptr : &resting, fe, spacing, rig);
     rig.bone_count = count;
     return rig;
@@ -1079,10 +1082,12 @@ bool push_out(const Solve& solve, std::size_t n, float p[3]) {
             sub3(shape + 4, shape, axis);
             const float axis_length = length3(axis);
             if (axis_length > 1e-4f) {
-                const float along = dot3(side, axis) / (axis_length * axis_length);
+                const float axis2 = axis_length * axis_length;
+                const float along = dot3(side, axis) / axis2;
+                const float out_along = dot3(out, axis) / axis2;
                 for (int i = 0; i < 3; ++i) {
                     side[i] -= axis[i] * along;
-                    out[i] -= axis[i] * (dot3(out, axis) / (axis_length * axis_length));
+                    out[i] -= axis[i] * out_along;
                 }
             }
             const float side_length = length3(side);
@@ -1419,6 +1424,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
                 drive_goal(rig, n, s.world, &s.goal[n * 3]);
         Solve solve{rig, s, std::clamp(base.scale, 0.05f, 20.0f)};
         place_shapes(solve);
+        s.exits.clear();
 
         // Snap to rest (then settle) on the first solve, a cut or a teleport.
         float jump[3];
@@ -1569,8 +1575,10 @@ std::vector<std::uint16_t> fe_vertex_map(const s2::Kv3& fe, std::int64_t index, 
     const std::int64_t base = map["nVertexBase"].integer(-1);
     const std::int64_t length = map["nVertexCount"].integer(-1);
     const std::int64_t offset = map["nMapOffset"].integer(-1);
-    if (base < 0 || length < 0 || offset < 0 || std::size_t(base + length) > count ||
-        std::size_t(offset + length) > values.arr.size())
+    if (base < 0 || length < 0 || offset < 0 || std::uint64_t(base) > count ||
+        std::uint64_t(length) > count - std::uint64_t(base) ||
+        std::uint64_t(offset) > values.arr.size() ||
+        std::uint64_t(length) > values.arr.size() - std::uint64_t(offset))
         return out;
     for (std::int64_t j = 0; j < length; ++j) {
         const std::size_t node = std::size_t(base + j);

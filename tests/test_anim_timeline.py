@@ -524,6 +524,40 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_anim_clip", 9, [4, 0.1, 0, 0, 0, 0, 0])
 
+    def test_chain_failure_is_atomic_and_mixed_in_place_handoff(self):
+        # Failing second chain_strip leaves the promoted active clip intact.
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1001, 0.0, 1.0, 1, 0])
+        before_pose = app.project.objects[hero].rig_pose
+        self.assertTrue(rig_pose.clip_of(before_pose))
+        # promote == DURATION_MAX with blend == 0 leaves zero room for strip 2.
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_clip", hero,
+                          [3, 0x1002, 1.0, 0.0, 1.0, 0, anim.DURATION_MAX])
+        self.assertEqual(app.project.objects[hero].rig_pose, before_pose)
+        self.assertEqual(app.project.anim_timeline, {})
+
+        # Mixed chain [travel -> in_place_A -> in_place_B] does not leak
+        # in_place_A's inverse start onto in_place_B.
+        def motion(strip, t):
+            if strip["clip_id"] == 100:
+                return (100.0 * t, 0.0, 0.0)
+            if strip["clip_id"] == 201:
+                return (10.0, 0.0, 0.0)
+            return (0.0, 0.0, 0.0)
+
+        tl = {"duration_s": 10.0, "loop": True, "clips": [
+            {"uid": 7, "clip_id": 100, "start_s": 0.0, "duration_s": 1.0,
+             "trim_in_s": 0.0, "speed": 1.0, "loop": False, "in_place": False},
+            {"uid": 7, "clip_id": 201, "start_s": 0.85, "duration_s": 1.0,
+             "trim_in_s": 0.0, "speed": 1.0, "loop": False, "in_place": True},
+            {"uid": 7, "clip_id": 202, "start_s": 1.70, "duration_s": 1.0,
+             "trim_in_s": 0.0, "speed": 1.0, "loop": False, "in_place": True},
+        ]}
+        self.assertAlmostEqual(anim.chain_offset(tl, 1, motion)[0], 75.0)
+        self.assertAlmostEqual(anim.chain_offset(tl, 2, motion)[0], 85.0)
+
     def test_pose_keys_capture_retime_ease_and_autokey(self):
         app = self.make_app()
         hero = self.place_character(app)

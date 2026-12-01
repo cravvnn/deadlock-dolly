@@ -419,11 +419,13 @@ bool chain_offset(const Timeline& timeline, std::size_t index, RootMotion motion
         return false;
     const std::vector<std::size_t> order = chain_order(timeline, timeline.strips[index].uid);
     Planar offset;
+    bool travelled = false;
     for (std::size_t at = 1; at < order.size() && order[at - 1] != index; ++at) {
         const Strip& before = timeline.strips[order[at - 1]];
         const Strip& strip = timeline.strips[order[at]];
-        if (before.in_place && strip.in_place)
+        if (!travelled && before.in_place && strip.in_place)
             continue;
+        travelled = true;
         // The hand-off: where the earlier strip is when this one comes in.
         const double handoff = strip.start < before.end() ? strip_clip_time(before, strip.start)
                                                           : hold_clip_time(before);
