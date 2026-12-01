@@ -737,6 +737,68 @@ void test_shadow_flags() {
     // Props are created with the client model-entity object flags (bit 37).
     static_assert(kPropObjectFlags == (1ULL << 37), "client prop object flags");
 
+    // Drop shadow decal: the owner marker never collides with the caster bit,
+    // and the caster toggle keeps a live decal's marker.
+    static_assert(kDropShadowOwnerBit == 0x0100000000000000ULL, "bit 56 owner marker");
+    static_assert(kDropShadowDecalTypeFlags == 0x0080100000000000ULL, "client decal type flags");
+    require(apply_prop_shadow_flag(engine | kDropShadowOwnerBit, false) & kDropShadowOwnerBit,
+            "caster toggle keeps the drop shadow marker");
+    using DA = DropShadowAction;
+    require(drop_shadow_action(true, true, true, true, false) == DA::Update, "new decal");
+    require(drop_shadow_action(true, true, true, true, true) == DA::Update, "decal follows");
+    require(drop_shadow_action(true, true, true, false, true) == DA::Destroy, "cast off drops");
+    require(drop_shadow_action(true, true, false, true, true) == DA::Destroy, "hide drops");
+    require(drop_shadow_action(true, true, false, false, false) == DA::Keep, "hidden, none");
+    require(drop_shadow_action(false, true, true, true, false) == DA::Keep, "unreviewed client");
+    require(drop_shadow_action(false, true, true, true, true) == DA::Destroy,
+            "unreviewed client never keeps one");
+    require(drop_shadow_action(true, false, true, true, false) == DA::Keep, "lights never");
+    require(drop_shadow_action(true, false, true, true, true) == DA::Destroy, "failed row drops");
+
+    // Visible OFF clears only the object draw bit; ON restores it.
+    static_assert(kObjectFlagVisible == 0x2ULL, "object flag bit 1 is the draw switch");
+    const std::uint64_t created = 0x2000000007ULL;  // live crate +0x90
+    require(apply_object_visible_flag(created, false) == 0x2000000005ULL, "hide clears bit 1");
+    require(apply_object_visible_flag(apply_object_visible_flag(created, false), true) == created,
+            "show restores the created flags");
+    require(apply_object_visible_flag(created, true) == created, "show is idempotent");
+
+    // Ground argument: the client prop value unless the model's base lies well
+    // below its origin; never a floor below the object's own base.
+    require(drop_shadow_ground(248.0f, 247.0f) == kDropShadowEngineGround, "base-origin prop");
+    require(drop_shadow_ground(248.0f, 232.0f) == kDropShadowEngineGround,
+            "posed-bounds padding stays engine");
+    require(drop_shadow_ground(300.0f, 248.0f) == 248.0f, "center-origin model anchors at base");
+    require(drop_shadow_ground(248.0f, 260.0f) == kDropShadowEngineGround, "base above origin");
+    require(drop_shadow_ground(1000.0f, 248.0f) == kDropShadowEngineGround, "implausible depth");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    require(drop_shadow_ground(248.0f, nan) == kDropShadowEngineGround, "NaN base");
+    require(drop_shadow_ground(nan, 248.0f) == kDropShadowEngineGround, "NaN origin");
+    require(drop_shadow_ground(248.0f, -std::numeric_limits<float>::infinity()) ==
+                kDropShadowEngineGround,
+            "infinite base");
+
+    // Band: the client refit planes. Live 6891 crate on the street (z 248):
+    // [212, 248, 248, 266]; replay hero in a jump (origin 279.19, floor 248):
+    // [212, 248, 279.19, 297.19].
+    const DropShadowBand crate = drop_shadow_band(248.0f, kDropShadowEngineGround);
+    require(crate.fade_low == 212.0f && crate.floor == 248.0f && crate.origin == 248.0f &&
+                crate.fade_high == 266.0f,
+            "grounded crate planes");
+    const DropShadowBand hero = drop_shadow_band(279.19f, 248.0f);
+    require(hero.fade_low == 212.0f && hero.floor == 248.0f && hero.fade_high == 279.19f + 18.0f,
+            "hero planes from the traced floor");
+    // Zero offset: a grounded object's band holds its own base, so its shadow
+    // meets it. An object hovering 50 u over the street never reaches it (no
+    // detached shadow); its band starts at its own base.
+    require(drop_shadow_reaches(crate, 248.0f), "grounded base receives");
+    const DropShadowBand hover = drop_shadow_band(297.66f, drop_shadow_ground(297.66f, 297.0f));
+    require(!drop_shadow_reaches(hover, 248.0f), "hovering crate leaves the street dark-free");
+    require(drop_shadow_reaches(hover, 297.66f), "hovering crate still shades its own height");
+    const DropShadowBand tall = drop_shadow_band(300.0f, drop_shadow_ground(300.0f, 248.0f));
+    require(drop_shadow_reaches(tall, 248.0f) && tall.floor == 248.0f,
+            "center-origin model shades the street at its base");
+
     // Aperture: point lights have none; ortho is square; barn is a rectangle
     // from radius*sin(outer) x radius*sin(inner), long side at full shadow res.
     for (std::uint32_t wire : {kWireOmni, kWireSpot, kWireDirectional}) {

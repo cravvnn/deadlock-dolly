@@ -784,6 +784,15 @@ Undo step and is saved with the shot. Changing a character's model clears its
 pose. **Cast shadows** uses the same switch as every other prop, and toggling it
 keeps the character posable.
 
+On Deadlock build 6891, a placed prop or character with **Cast shadows** on
+also gets the game's own ground shadow, the one heroes have. It starts at the
+object's base and follows moves, rotation, scale, gizmo drags and pose edits.
+Stand the object on the ground. An object floating above the street gets no
+ground shadow rather than one detached from it. The game's sun is almost
+overhead, so a box shows a thin contact shadow while a posed character shows a
+full silhouette. **Visible** off hides both the object and its shadow. On other
+game builds this shadow is off, and everything else works as before.
+
 A pose is a still: characters hold it for the whole shot. The scene can hold
 152 posed controls and bones in total, and one character up to 64 bone
 overrides.

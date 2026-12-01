@@ -58,6 +58,9 @@ struct SceneSandboxRuntimeStatus {
     std::uint64_t world_ptr = 0;
     // Rig rows spawned as live posable CSceneAnimatableObjects.
     std::uint32_t rigged_characters = 0;
+    // Live Citadel drop-shadow decals (visible shadow-casting props on a
+    // reviewed client).
+    std::uint32_t drop_shadows = 0;
 };
 
 // Overlay thread: what the runtime learned about one live rigged row, for the

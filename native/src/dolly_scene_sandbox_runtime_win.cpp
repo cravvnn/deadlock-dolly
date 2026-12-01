@@ -85,22 +85,50 @@ constexpr unsigned char kSceneObjectBoundsPrologue[] = {
     0x24, 0xA9, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00};
 // Optional client CLightObjectDesc normalizer, one exact reviewed client per
 // row. Any other client keeps the module gate and uses the pure fallback.
+// The same rows optionally carry the reviewed Citadel drop-shadow pair
+// (SHADOW_RE_NOTES.md §6): `drop_update` is the client's create-or-refit
+// helper (0x651FB0 on 6891) and `drop_destroy` its delete (0x651F00). Zero
+// means the pair was not proven live on that build and props keep no street
+// shadow.
 struct ClientNormalizer {
     const char* hash;
     std::uint32_t image_size;
     std::uintptr_t rva;
+    std::uintptr_t drop_update;
+    std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
     // Build 6891: the 6883 body relocated by exact masked whole-function match.
-    {"ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975", 0x04434000, 0x22D4840},
+    // Drop-shadow pair: the 6890 bodies shifted +0x2D0 (SHADOW_RE_NOTES.md §6.5).
+    {"ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975", 0x04434000, 0x22D4840,
+     0x651FB0, 0x651F00},
     // Build 6890: the 6883 body relocated by exact masked whole-function match.
-    {"404b84b60c7edbbb47ea93d042b78ab0f67e253b092cfa39e3073c02f2b9c28a", 0x04434000, 0x22D4D90},
+    {"404b84b60c7edbbb47ea93d042b78ab0f67e253b092cfa39e3073c02f2b9c28a", 0x04434000, 0x22D4D90,
+     0, 0},
     // Build 6889: the 6883 body relocated by exact masked whole-function match.
-    {"f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050", 0x0443B000, 0x22D7A20},
-    {"7e9e58a80b53e38d1f81dbe7fb075a052fe5d0e3c8c06fb18abbfae88e6095d7", 0x04438000, 0x22D58F0},
+    {"f37eb95acf098c1ffde42cae8700000e7ed5f51c0d6235104fcbd4e6e4553050", 0x0443B000, 0x22D7A20,
+     0, 0},
+    {"7e9e58a80b53e38d1f81dbe7fb075a052fe5d0e3c8c06fb18abbfae88e6095d7", 0x04438000, 0x22D58F0,
+     0, 0},
 };
+// Exact entry bytes of the reviewed pair, checked on top of the file hash.
+// 0x651FB0(CShadowDecalSceneObject** slot, CSceneObject* owner, bool character,
+// float ground_z, int32 update_limit) and 0x651F00(CShadowDecalSceneObject** slot).
+constexpr unsigned char kDropUpdatePrologue[] = {
+    0x48, 0x8B, 0xC4, 0x53, 0x55, 0x56, 0x57, 0x41, 0x57, 0x48, 0x81, 0xEC,
+    0xA0, 0x00, 0x00, 0x00, 0xF6, 0x82, 0x90, 0x00, 0x00, 0x00, 0x02};
+constexpr unsigned char kDropDestroyPrologue[] = {
+    0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x01, 0x48, 0x8B, 0xD9,
+    0x48, 0x85, 0xC0, 0x74, 0x62, 0x83, 0xB8, 0xF8, 0x00, 0x00, 0x00, 0x00};
+// CShadowDecalSceneObject +0xF0 is the owner, +0x12C the cached hash of the
+// owner's +0x30 matrix and +0x130 the re-render request the update raises
+// when that hash changes.
+constexpr std::size_t kDecalOwner = 0xF0;
+constexpr std::size_t kDecalTransformHash = 0x12C;
+constexpr std::size_t kDecalDirty = 0x130;
 
 // CSceneObject / CLightObjectDesc field offsets (RE_REPORT.md §2.1, §4.2-4.4).
+constexpr std::size_t kObjectFlags = 0x90;
 constexpr std::size_t kObjectTypeFlags = 0x98;
 constexpr std::size_t kObjectRenderByte = 0xB2;
 constexpr std::size_t kObjectWorld = 0xD0;
@@ -176,6 +204,8 @@ using AttributesFn = void*(__fastcall*)(void*, void*);
 using AttributeSyncFn = void(__fastcall*)(void*, void*);
 using ObjectBoundsFn = void(__fastcall*)(void*);
 using SetBoundsFn = void(__fastcall*)(void*, void*, const float*, const float*);
+using DropUpdateFn = void(__fastcall*)(void**, void*, bool, float, std::int32_t);
+using DropDestroyFn = void(__fastcall*)(void**);
 using CreateInterfaceFn = void*(*)(const char*, int*);
 
 struct ResourceManifestLoadDesc {
@@ -223,6 +253,8 @@ struct Owned {
     std::shared_ptr<RigState> rig;
     std::array<void*, scene_sandbox::kMaxBarnFrusta> barn{};
     std::uint32_t barn_count = 0;
+    // The prop's CShadowDecalSceneObject (Citadel drop shadow), or null.
+    void* drop_shadow = nullptr;
 };
 
 enum class LoadState : std::uint32_t { Empty = 0, Pending = 1, Ready = 2, Failed = 3 };
@@ -282,6 +314,11 @@ AttributesFn gAttributes = nullptr;
 AttributeSyncFn gAttributeSync = nullptr;
 ObjectBoundsFn gObjectBounds = nullptr;
 bool gBarnReady = false;
+// Citadel drop shadows: only on a client whose hash, image size and entry
+// bytes match a reviewed row.
+DropUpdateFn gDropUpdate = nullptr;
+DropDestroyFn gDropDestroy = nullptr;
+std::atomic<std::uint32_t> gDropShadows{0};
 
 // Game-thread reconcile state. `Owned` adds the engine handle to the pure
 // LiveItem; the reconciler receives a compact copy of the pure part only.
@@ -478,9 +515,83 @@ void delete_object(void* object) noexcept {
     }
 }
 
+// Delete a prop's drop-shadow decal through the client, which first clears
+// the owner's bit 56 and republishes it. The slot is cleared even if the
+// engine call faults, so a decal pointer never outlives this call.
+void destroy_drop_shadow(Owned& owned) noexcept {
+    if (!owned.drop_shadow)
+        return;
+    __try {
+        if (gDropDestroy)
+            gDropDestroy(&owned.drop_shadow);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    owned.drop_shadow = nullptr;
+}
+
+bool read_bounds(void* object, rig::Bounds& out) noexcept;
+
+// Owner origin height and the ground argument for its decal (the base of a
+// model whose origin is not at its feet, else the client's prop FLT_MAX).
+float drop_shadow_ground(void* object) noexcept {
+    rig::Bounds bounds{};
+    if (!read_bounds(object, bounds) || !bounds.valid())
+        return scene_sandbox::kDropShadowEngineGround;
+    float origin_z = 0.0f;
+    __try {
+        origin_z = reinterpret_cast<const float*>(static_cast<unsigned char*>(object) +
+                                                  kObjectPropMatrix)[11];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return scene_sandbox::kDropShadowEngineGround;
+    }
+    return scene_sandbox::drop_shadow_ground(origin_z, bounds.mins[2]);
+}
+
+void call_drop_update(Owned& owned, bool character, float ground, bool reshaped) noexcept {
+    __try {
+        auto* decal = static_cast<unsigned char*>(owned.drop_shadow);
+        // Same matrix, new silhouette (a pose edit): invalidate the cached
+        // matrix hash so the update re-fits the box and re-renders the tile.
+        if (decal && reshaped && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object)
+            *reinterpret_cast<std::uint32_t*>(decal + kDecalTransformHash) ^= 1u;
+        gDropUpdate(&owned.drop_shadow, owned.object, character, ground,
+                    scene_sandbox::kDropShadowNoLimit);
+        decal = static_cast<unsigned char*>(owned.drop_shadow);
+        if (decal && reshaped && *reinterpret_cast<void**>(decal + kDecalOwner) == owned.object)
+            decal[kDecalDirty] = 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
+// Create, refit or delete the drop-shadow decal for one spawned row. The
+// client helper re-fits the box whenever the owner's +0x30 matrix changed
+// (move, rotate, scale, gizmo drag); `reshaped` forces it for a pose edit.
+void sync_drop_shadow(Owned& owned, const Item& item, bool reshaped = false) noexcept {
+    const auto action = scene_sandbox::drop_shadow_action(
+        gDropUpdate && gDropDestroy, owned.object && !item.is_light && !owned.barn_count,
+        item.visible(), item.cast_shadows(), owned.drop_shadow != nullptr);
+    if (action == scene_sandbox::DropShadowAction::Destroy) {
+        destroy_drop_shadow(owned);
+        return;
+    }
+    if (action != scene_sandbox::DropShadowAction::Update)
+        return;
+    call_drop_update(owned, owned.rig != nullptr, drop_shadow_ground(owned.object), reshaped);
+}
+
+void count_drop_shadows() noexcept {
+    std::uint32_t count = 0;
+    for (std::size_t index = 0; index < gLiveCount; ++index)
+        if (gLive[index].drop_shadow)
+            ++count;
+    gDropShadows.store(count, std::memory_order_relaxed);
+}
+
 // Delete every engine object a row owns (all barn frusta, or the single
-// prop/light object) and forget the handles.
+// prop/light object) and forget the handles. The decal goes first because
+// it points at the prop.
 void delete_engine_objects(Owned& owned) noexcept {
+    destroy_drop_shadow(owned);
     if (owned.barn_count) {
         for (std::uint32_t face = 0; face < owned.barn_count; ++face)
             delete_object(owned.barn[face]);
@@ -507,6 +618,7 @@ void __fastcall destroy_hook(void* world) {
             gLiveCount = 0;
             clear_rig_infos();
             gRiggedCount.store(0, std::memory_order_relaxed);
+            gDropShadows.store(0, std::memory_order_relaxed);
             gSpawnedProps.store(0, std::memory_order_relaxed);
             gSpawnedLights.store(0, std::memory_order_relaxed);
             gPendingItems.store(0, std::memory_order_relaxed);
@@ -597,7 +709,12 @@ void apply_visibility(void* object, const Item& item) noexcept {
         bytes[kObjectLightDesc + 0x7A] = visible ? 1 : 0;
         return;
     }
-    // Props: bit 38 of the type flags is the shadow-caster bit the client's
+    // Props: the render byte alone is ignored for model objects; object flag
+    // bit 1 is the draw switch every view honours (and the client deletes a
+    // hidden owner's drop-shadow decal).
+    auto* object_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectFlags);
+    *object_flags = scene_sandbox::apply_object_visible_flag(*object_flags, visible);
+    // Bit 38 of the type flags is the shadow-caster bit the client's
     // EF_NOSHADOW sync toggles; SyncSceneObjectFlags (slot 141) publishes it.
     auto* type_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags);
     *type_flags = scene_sandbox::apply_prop_shadow_flag(*type_flags, item.cast_shadows());
@@ -675,6 +792,7 @@ void drop_all(bool objects_invalid) noexcept {
     gLiveCount = 0;
     clear_rig_infos();
     gRiggedCount.store(0, std::memory_order_relaxed);
+    gDropShadows.store(0, std::memory_order_relaxed);
     gSpawnedProps.store(0, std::memory_order_relaxed);
     gSpawnedLights.store(0, std::memory_order_relaxed);
     gPendingItems.store(0, std::memory_order_relaxed);
@@ -1046,14 +1164,23 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     // when the image size already matches a reviewed row, and the pure fallback
     // covers any other build without weakening the module gate above.
     gNormalize = nullptr;
+    gDropUpdate = nullptr;
+    gDropDestroy = nullptr;
     const std::uint32_t client_size = module_image_size(client);
     for (const auto& row : kClientNormalizers) {
-        if (client_size != row.image_size)
+        if (client_size != row.image_size || !hash_matches(client, row.hash))
             continue;
-        if (hash_matches(client, row.hash) && plausible_code(gClientBase + row.rva)) {
+        if (plausible_code(gClientBase + row.rva))
             gNormalize = reinterpret_cast<NormalizeFn>(gClientBase + row.rva);
-            break;
+        if (row.drop_update && row.drop_destroy &&
+            bytes_match(gClientBase + row.drop_update, kDropUpdatePrologue,
+                        sizeof(kDropUpdatePrologue)) &&
+            bytes_match(gClientBase + row.drop_destroy, kDropDestroyPrologue,
+                        sizeof(kDropDestroyPrologue))) {
+            gDropUpdate = reinterpret_cast<DropUpdateFn>(gClientBase + row.drop_update);
+            gDropDestroy = reinterpret_cast<DropDestroyFn>(gClientBase + row.drop_destroy);
         }
+        break;
     }
     return true;
 }
@@ -1394,9 +1521,10 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     }
     sync_flags(object, item);
     add_owned(object, item, LiveState::Spawned, &rig_state);
-    if (rig_state) {
-        if (Owned* owned = find_owned(item.uid))
+    if (Owned* owned = find_owned(item.uid)) {
+        if (rig_state)
             apply_rig_pose(*owned, item);
+        sync_drop_shadow(*owned, item);
     }
 }
 
@@ -1664,6 +1792,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             // Bone palettes are world space: a moved character re-solves.
             if (owned->rig)
                 apply_rig_pose(*owned, *item);
+            sync_drop_shadow(*owned, *item);
             for (int axis = 0; axis < 3; ++axis) {
                 owned->state.position[axis] = item->position[axis];
                 owned->state.angles[axis] = item->angles[axis];
@@ -1696,10 +1825,12 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         if (owned && item && owned->object) {
             // A light's visibility and shadow flags live in its desc (color,
             // +0x3D): rewrite the whole desc so a hide really silences it.
-            if (item->is_light)
+            if (item->is_light) {
                 update_light(*owned, *item, world);
-            else
+            } else {
                 sync_flags(owned->object, *item);
+                sync_drop_shadow(*owned, *item);
+            }
             owned->state.flags = item->flags;
         }
     }
@@ -1719,6 +1850,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         if (scene_sandbox::spawnable(desired.items[index]))
             ++spawnable;
     count_rigs();
+    count_drop_shadows();
     gSpawnedProps.store(props, std::memory_order_relaxed);
     gSpawnedLights.store(lights, std::memory_order_relaxed);
     gPendingItems.store(spawnable > props + lights + failed
@@ -1939,8 +2071,10 @@ void tick_on_game_thread() noexcept {
         for (std::size_t index = 0; index < gLiveCount; ++index) {
             if (!gLive[index].rig || !gLive[index].object)
                 continue;
-            if (const Item* item = effective->find(gLive[index].state.uid))
+            if (const Item* item = effective->find(gLive[index].state.uid)) {
                 apply_rig_pose(gLive[index], *item);
+                sync_drop_shadow(gLive[index], *item, true);
+            }
         }
         gAppliedPoseRevision = pose_revision;
     }
@@ -2012,6 +2146,7 @@ SceneSandboxRuntimeStatus status() noexcept {
     result.ticks = gTicks.load(std::memory_order_relaxed);
     result.last_owner_handle = gLastOwnerHandle.load(std::memory_order_relaxed);
     result.rigged_characters = gRiggedCount.load(std::memory_order_relaxed);
+    result.drop_shadows = gDropShadows.load(std::memory_order_relaxed);
     result.world_ptr = reinterpret_cast<std::uint64_t>(gWorld.load(std::memory_order_acquire));
     std::uint32_t loading = 0, failed = 0, cached = 0;
     for (const auto& slot : gSlots) {

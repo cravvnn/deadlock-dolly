@@ -276,6 +276,81 @@ constexpr std::uint64_t apply_prop_shadow_flag(std::uint64_t type_flags,
                         : (type_flags & ~kPropTypeCastShadows);
 }
 
+// Scene object flags [obj+0x90]: bit 1 is the draw switch. Clearing it hides
+// the mesh in every view (main, barn shadow and drop-shadow tile), and the
+// client's drop-shadow update deletes the decal of an owner without it.
+inline constexpr std::uint64_t kObjectFlagVisible = 0x2ULL;
+constexpr std::uint64_t apply_object_visible_flag(std::uint64_t object_flags,
+                                                  bool visible) noexcept {
+    return visible ? (object_flags | kObjectFlagVisible) : (object_flags & ~kObjectFlagVisible);
+}
+
+// Citadel drop shadow (SHADOW_RE_NOTES.md §6). Lightmapped streets never
+// receive dynamic-light shadow maps; the only ground darkening under a runtime
+// object is the client's CShadowDecalSceneObject. The client update (0x651FB0
+// on 6891) lazily creates it (scene slot 11 with these type flags, owner at
+// decal +0xF0), marks the owner with bit 56 and re-fits the decal box whenever
+// the owner's +0x30 matrix changes; the destroy (0x651F00) clears bit 56 and
+// deletes it.
+inline constexpr std::uint64_t kDropShadowOwnerBit = 1ULL << 56;
+inline constexpr std::uint64_t kDropShadowDecalTypeFlags = 0x0080100000000000ULL;
+inline constexpr std::int32_t kDropShadowNoLimit = 0x7FFFFFFF;
+
+enum class DropShadowAction : std::uint8_t { Keep, Update, Destroy };
+
+// What a spawned row needs this reconcile: a visible, shadow-casting prop or
+// character keeps an up-to-date decal; anything else (hidden, cast off, a
+// light, a failed row or an unreviewed client) holds none.
+constexpr DropShadowAction drop_shadow_action(bool supported, bool spawned_prop, bool visible,
+                                              bool cast_shadows, bool has_decal) noexcept {
+    if (supported && spawned_prop && visible && cast_shadows)
+        return DropShadowAction::Update;
+    return has_decal ? DropShadowAction::Destroy : DropShadowAction::Keep;
+}
+
+// Receiver band of a refit decal (SHADOW_RE_NOTES.md §6.5/§6.6). With f =
+// min(origin z, ground) the decal stores the planes [f-36, f, origin,
+// origin+18]: it darkens only receivers whose height lies in that band (fading
+// in over the lower 36 u and out over the upper 18 u). The silhouette itself is
+// the owner drawn by an ortho tile camera looking down the near-vertical
+// r_citadel_drop_shadow_direction, so a receiver inside the band gets the
+// shadow exactly under the object. A shadow therefore looks detached only when
+// the object hovers above the street: the band then reaches the ground, but the
+// eye sees the ground patch under the object, not the object's base.
+inline constexpr float kDropShadowBandBelow = 36.0f;
+inline constexpr float kDropShadowBandAbove = 18.0f;
+// The client passes FLT_MAX for props (f = origin). A pawn passes its traced
+// floor instead.
+inline constexpr float kDropShadowEngineGround = 3.402823466e+38f;
+// A model whose bounds reach further than this below its origin (origin at the
+// center, or a pose reaching down) anchors the band at its own base instead.
+inline constexpr float kDropShadowBaseSlack = 24.0f;
+inline constexpr float kDropShadowMaxBaseDepth = 512.0f;
+
+struct DropShadowBand {
+    float fade_low, floor, origin, fade_high;
+};
+
+// Ground argument for the client update. Never a traced floor: the band only
+// ever starts at the object's own base, so a hovering object gets no street
+// shadow instead of a detached one, and a grounded object's shadow meets it.
+constexpr float drop_shadow_ground(float origin_z, float base_z) noexcept {
+    const float depth = origin_z - base_z;
+    if (depth != depth || !(depth > kDropShadowBaseSlack) || depth > kDropShadowMaxBaseDepth)
+        return kDropShadowEngineGround;
+    return base_z;
+}
+
+// The planes the client refit writes to decal +0x13C for (origin, ground).
+constexpr DropShadowBand drop_shadow_band(float origin_z, float ground) noexcept {
+    const float floor = ground < origin_z ? ground : origin_z;
+    return {floor - kDropShadowBandBelow, floor, origin_z, origin_z + kDropShadowBandAbove};
+}
+
+constexpr bool drop_shadow_reaches(const DropShadowBand& band, float receiver_z) noexcept {
+    return receiver_z >= band.fade_low && receiver_z <= band.fade_high;
+}
+
 // CLightObjectDesc shadow fields (SHADOW_RE_NOTES.md). CLightBinner::AddLight
 // (scenesystem 0x1B6EF0) reads +0x3D each frame from the light's embedded desc,
 // so a live toggle needs no re-create. +0x74 is the baked shadow channel: 0xFF
