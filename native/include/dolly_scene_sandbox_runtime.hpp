@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "dolly_anim_timeline.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
 
@@ -306,6 +307,37 @@ void set_session_clock(double replay_time, bool moving) noexcept;
 // renders from this frame. Characters with Look at camera re-solve toward it
 // whenever it moves; a camera not published for a moment counts as unknown.
 void set_view_camera(const double position[3]) noexcept;
+
+// ----- Animation timeline (the bottom dock's Anim mode) ----------------------------
+// Bridge worker: the editor's last accepted DLYANM01 timeline (null or empty
+// stops every timeline track; the published poses and transforms return).
+void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept;
+// View thread: shot seconds while a camera path plays or records (negative
+// otherwise). A capture then shows the timeline frame-accurately from the
+// shot start; a value not refreshed for a few ticks is ignored.
+void set_shot_clock(double shot_time) noexcept;
+// Overlay thread: the dock's own transport and a live playhead scrub
+// (AnimScrubOverride: no editor action and no wire round trip while it
+// drags; the release commits the playhead once). Paused in the editor, the
+// timeline plays on the wall clock while `playing` and loops by its Loop.
+void set_anim_playing(bool playing) noexcept;
+void set_anim_scrub(double time) noexcept;
+void clear_anim_scrub() noexcept;
+// Escape, a session change or a teardown: stop the dock's Play and drop a
+// scrub with no editor action. Never touches ImGui.
+void clear_anim_overrides() noexcept;
+// What the timeline showed on the last game tick, for the dock's playhead.
+struct AnimClock {
+    bool active = false;     // a timeline with at least one track
+    double time = 0.0;       // timeline seconds
+    bool playing = false;    // the dock's Play
+    bool scrubbing = false;  // a live scrub holds the time
+    bool shot = false;       // a camera path drives it (shot seconds)
+    bool loop = true;
+    float duration = anim::kDurationDefault;
+    std::uint32_t sequence = 0;
+};
+AnimClock anim_clock() noexcept;
 
 // Bridge worker / session release: delete every owned object through the scene
 // system, release cached model references, join the loader and remove the hook.

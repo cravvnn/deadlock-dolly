@@ -157,25 +157,8 @@ bool OverlayPanel::draw_timeline_modes() {
     using namespace ImGui;
     const float s = panel_scale;
     if (rail_drawing_) {
-        namespace k = rail_kit;
-        k::BeginRegion(GetWindowPos(), 1120);
-        const int mode = curve_view_ ? 2 : lite_campath_timeline_ ? 1 : 0;
-        bool changed = false;
-        const char* names[]{"Replay", "Campaths", "Curves"};
-        const float x[]{17, 85, 173}, w[]{64, 84, 67};
-        for (int i = 0; i < 3; ++i) {
-            k::At(x[i], 17);
-            if (k::Tab(names[i], i == mode, w[i]) && i != mode) {
-                curve_view_ = i == 2;
-                if (i != 2)
-                    lite_campath_timeline_ = i == 1;
-                lite_replay_dragging_ = false;
-                cancel_position_graph();
-                ClearActiveID();
-                changed = true;
-            }
-        }
-        return changed;
+        rail_kit::BeginRegion(GetWindowPos(), 1120);
+        return draw_dock_modes();
     }
     const int current = curve_view_ ? 2 : lite_campath_timeline_ ? 1 : 0;
     bool changed = false;
@@ -451,10 +434,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         auto& d = *rail_design_;
         const auto o = GetWindowPos();
         auto* dl = GetWindowDrawList();
-        dl->AddRectFilled(ImVec2(o.x + 252 * s, o.y + 22 * s), ImVec2(o.x + 253 * s, o.y + 42 * s),
+        dl->AddRectFilled(ImVec2(o.x + 312 * s, o.y + 22 * s), ImVec2(o.x + 313 * s, o.y + 42 * s),
                           t::U32(t::border_default));
         if (!curve_compare_) {
-            const float x[]{265, 341, 419}, w[]{72, 74, 72};
+            const float x[]{325, 401, 479}, w[]{72, 74, 72};
             for (int i = 0; i < 3; ++i) {
                 k::At(x[i], 17);
                 if (k::Tab(groups[i], curve_group_ == i, w[i]) && curve_group_ != i) {
@@ -464,7 +447,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
             }
         } else {
-            k::At(265, 17);
+            k::At(325, 17);
             if (k::Button("Graphs", 72))
                 OpenPopup("##curve-graphs");
             auto lo = GetItemRectMin(), hi = GetItemRectMax();

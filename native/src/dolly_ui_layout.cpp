@@ -137,7 +137,7 @@ void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, Im
                  panel.curve_axes_[0],panel.curve_axes_[1],panel.curve_axes_[2]);
 }
 void OverlayPanel::initialize_layout() {
-    curve_view_=false;
+    curve_view_=false;anim_view_=false;
     lite_campath_timeline_=false;
     auto& io = ImGui::GetIO();
     ImGuiSettingsHandler handler{};
@@ -436,7 +436,7 @@ void OverlayPanel::layout_controls() {
         TextDisabled("Menu header always moves freely.\nArrange unlocks section placement and resize handles.");
         if (Button("Classic arrangement", ImVec2(-1, 0))) {
             classic_layout_ = true; layout_custom_ = false; editor_custom_ = false; editor_position_pending_ = false; layout_editing_ = false; layout_reset_ = 7; compact_paths_ = false;
-            curve_view_=false;lite_campath_timeline_=false;curve_resize_pending_=false;
+            curve_view_=false;anim_view_=false;lite_campath_timeline_=false;curve_resize_pending_=false;
             save_layout(); CloseCurrentPopup();
         }
         if (Button("Reset sections in this tab",ImVec2(-1,0))) {

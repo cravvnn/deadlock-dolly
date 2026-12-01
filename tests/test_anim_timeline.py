@@ -1,0 +1,473 @@
+"""Animation timeline (DLYANM01): validation, editing, the wire block, the
+project JSON, the dock's editor actions with Undo, and the evaluator mirror."""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import struct
+import unittest
+
+from dolly import anim_timeline as anim, editor_wire, object_wire, rig_pose
+from dolly.path import ANIM_FORMAT_VERSION, LATEST_FORMAT_VERSION, Project
+import test_rig_appearance as appearance
+
+ROOT = Path(__file__).resolve().parents[1]
+NAN = float("nan")
+SPINE = f"{rig_pose.bone_key('spine_1'):08x}"
+INF = float("inf")
+
+
+def timeline(**extra):
+    value = {"duration_s": 10.0, "loop": True}
+    value.update(extra)
+    return value
+
+
+def strip(uid=7, clip_id=0x1001, start=0.0, length=1.0, **extra):
+    return {"uid": uid, "clip_id": clip_id, "start_s": start, "duration_s": length, **extra}
+
+
+def pose_key(uid=7, time_s=1.0, easing="smooth", pose=None):
+    return {"uid": uid, "time_s": time_s, "easing": easing,
+            "pose": pose if pose is not None else {"controls": {"head_yaw": 30.0}}}
+
+
+def move_key(uid=9, time_s=0.0, easing="smooth", position=(0, 0, 0), angles=(0, 0, 0),
+             scale=1.0, **light):
+    return {"uid": uid, "time_s": time_s, "easing": easing, "position": list(position),
+            "angles": list(angles), "scale": scale, **light}
+
+
+class LayoutTests(unittest.TestCase):
+    def test_block_layout_matches_native(self):
+        self.assertEqual(anim.HEADER.size, 48)
+        self.assertEqual(anim.STRIP.size, 28)
+        self.assertEqual(anim.POSE_KEY.size, 20)
+        self.assertEqual(anim.MOVE_KEY.size, 60)
+        self.assertEqual(anim.POSE_ROW.size, 16)
+        self.assertEqual(anim.BLOCK_BYTES, 52528)
+        self.assertEqual(anim.ROWS_OFFSET, 48 + 64 * 28 + 128 * 20 + 256 * 60)
+        header = (ROOT / "native" / "include" / "dolly_anim_timeline.hpp").read_text(
+            encoding="utf-8")
+        self.assertIn('sizeof(WireBlock) == 52528', header)
+        self.assertIn("kMaxStrips = 64", header)
+        self.assertIn("kMaxPoseKeys = 128", header)
+        self.assertIn("kMaxMoveKeys = 256", header)
+        self.assertIn("kMaxPoseRows = 2048", header)
+
+    def test_page_follows_the_rig_page_and_ends_the_mapping(self):
+        from dolly import native_bridge
+        self.assertEqual(object_wire.SCENE_ANIM_OFFSET, 2203648)
+        self.assertEqual(object_wire.SCENE_ANIM_PAGE_BYTES, 65536)
+        self.assertEqual(object_wire.SCENE_ANIM_MAPPING_BYTES, 2269184)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2269184)
+        protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(
+            encoding="utf-8")
+        self.assertIn("kEditorSceneAnimOffset = kEditorSceneRigOffset + kEditorSceneRigPageBytes",
+                      protocol)
+        self.assertIn("kEditorSceneAnimPageBytes = 65536", protocol)
+
+    def test_actions_are_appended_after_the_appearance_actions(self):
+        self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
+                         ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
+                          "scene_anim_move_key"))
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-4:], editor_wire.SANDBOX_ANIM_ACTIONS)
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
+                             ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183)):
+            self.assertIn(f"{name}) == {number}", header)
+        self.assertIn("kEditorActionLast) == 183", header)
+
+
+class ValidationTests(unittest.TestCase):
+    def test_empty_is_omitted(self):
+        self.assertEqual(anim.validate(None), {})
+        self.assertEqual(anim.validate({}), {})
+        # Settings alone hold no track.
+        self.assertEqual(anim.validate({"duration_s": 20.0, "loop": False}), {})
+
+    def test_normalizes_and_defaults(self):
+        value = anim.validate({"clips": [strip()], "moves": [move_key()]})
+        self.assertEqual(value["duration_s"], 10.0)
+        self.assertTrue(value["loop"])
+        clip = value["clips"][0]
+        self.assertEqual((clip["trim_in_s"], clip["speed"], clip["loop"], clip["in_place"]),
+                         (0.0, 1.0, True, True))
+        self.assertNotIn("poses", value)
+
+    def test_rejects_bad_values(self):
+        bad = [
+            {"duration_s": 0.5, "clips": [strip()]},
+            {"duration_s": 301, "clips": [strip()]},
+            {"duration_s": NAN, "clips": [strip()]},
+            {"clips": [strip(uid=0)]},
+            {"clips": [strip(clip_id=0)]},
+            {"clips": [strip(start=NAN)]},
+            {"clips": [strip(start=-1)]},
+            {"clips": [strip(length=0.01)]},
+            {"clips": [strip(speed=9.0)]},
+            {"clips": [strip(trim_in_s=-0.5)]},
+            {"clips": [strip(loop=1)]},
+            {"clips": [dict(strip(), extra=1)]},
+            {"poses": [pose_key(time_s=INF)]},
+            {"poses": [pose_key(easing="bounce")]},
+            {"poses": [pose_key(pose={"preset": "idle"})]},
+            {"poses": [pose_key(), pose_key()]},  # two keys at one time
+            {"moves": [move_key(position=(2e6, 0, 0))]},
+            {"moves": [move_key(scale=0)]},
+            {"moves": [move_key(intensity=1.0)]},  # intensity without color
+            {"moves": [move_key(intensity=-1.0, color=[1, 1, 1])]},
+            {"moves": [move_key(intensity=1.0, color=[2, 1, 1])]},
+            {"clips": "nope"},
+            {"tracks": []},
+        ]
+        for value in bad:
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                anim.validate(value)
+
+    def test_overflow_is_rejected(self):
+        with self.assertRaises(ValueError):
+            anim.validate({"clips": [strip(start=i * 0.01) for i in range(anim.MAX_STRIPS + 1)]})
+        with self.assertRaises(ValueError):
+            anim.validate({"moves": [move_key(time_s=i * 0.01)
+                                     for i in range(anim.MAX_MOVE_KEYS + 1)]})
+        timeline_value = {}
+        for index in range(anim.MAX_STRIPS):
+            timeline_value, _ = anim.add_strip(timeline_value, 7, 0x10, index * 0.1, 1.0)
+        with self.assertRaises(ValueError):
+            anim.add_strip(timeline_value, 7, 0x10, 0.0, 1.0)
+
+
+class EditingTests(unittest.TestCase):
+    def test_add_update_delete_strip(self):
+        value, index = anim.add_strip({}, 7, 0x1001, 0.5, 2.0, speed=1.5, loop=False)
+        self.assertEqual(index, 0)
+        self.assertEqual(value["clips"][0]["speed"], 1.5)
+        value = anim.update_strip(value, 0, start=1.0, trim_in=0.25)
+        self.assertEqual((value["clips"][0]["start_s"], value["clips"][0]["trim_in_s"]),
+                         (1.0, 0.25))
+        self.assertEqual(anim.delete_strip(value, 0), {})
+        with self.assertRaises(ValueError):
+            anim.update_strip(value, 3, start=1.0)
+
+    def test_settings_on_an_empty_timeline_stay_empty(self):
+        self.assertEqual(anim.set_duration({}, 20.0), {})
+        value, _ = anim.add_strip({}, 7, 0x1001, 0.0, 1.0)
+        self.assertEqual(anim.set_duration(value, 20.0)["duration_s"], 20.0)
+        self.assertFalse(anim.set_loop(value, False)["loop"])
+
+    def test_capture_replaces_a_key_at_the_same_time(self):
+        value, first = anim.capture_pose({}, 7, 1.0, {"controls": {"head_yaw": 10.0}})
+        value = anim.set_key_easing(value, "poses", first, "step")
+        value, again = anim.capture_pose(value, 7, 1.0004, {"controls": {"head_yaw": 20.0},
+                                                            "preset": "idle"})
+        self.assertEqual(first, again)
+        self.assertEqual(len(value["poses"]), 1)
+        self.assertEqual(value["poses"][0]["easing"], "step")
+        # Only the pose layers are kept (no preset, clip, cloth, bodygroups).
+        self.assertEqual(value["poses"][0]["pose"], {"controls": {"head_yaw": 20.0}})
+
+    def test_light_move_key_carries_intensity_and_color(self):
+        light = {"uid": 3, "kind": "light", "position": [1, 2, 3], "angles": [0, 90, 0],
+                 "scale": 1.0, "intensity": 4.0, "color": [1.0, 0.5, 0.25]}
+        value, _ = anim.capture_move({}, 3, 2.0, light)
+        key = value["moves"][0]
+        self.assertEqual(key["intensity"], 4.0)
+        self.assertEqual(key["color"], [1.0, 0.5, 0.25])
+        prop = {"uid": 4, "kind": "prop", "position": [0, 0, 0], "angles": [0, 0, 0]}
+        value, _ = anim.capture_move(value, 4, 2.0, prop)
+        self.assertNotIn("intensity", value["moves"][1])
+
+    def test_retime_refuses_a_twin_and_prune_drops_gone_objects(self):
+        value, _ = anim.capture_move({}, 4, 0.0, {"uid": 4})
+        value, second = anim.capture_move(value, 4, 2.0, {"uid": 4})
+        with self.assertRaises(ValueError):
+            anim.retime_key(value, "moves", second, 0.0)
+        value = anim.retime_key(value, "moves", second, 3.0)
+        self.assertEqual(value["moves"][second]["time_s"], 3.0)
+        self.assertEqual(anim.prune(value, [{"uid": 5}]), {})
+        self.assertEqual(anim.prune(value, [{"uid": 4}]), value)
+        # Character tracks need the object to still be a character.
+        poses, _ = anim.capture_pose({}, 6, 1.0, {"controls": {"head_yaw": 5.0}})
+        self.assertEqual(anim.prune(poses, [{"uid": 6}]), {})
+        self.assertEqual(anim.prune(poses, [{"uid": 6, "is_character": True}]), poses)
+
+
+class WireTests(unittest.TestCase):
+    def full(self):
+        return anim.validate({
+            "duration_s": 12.5, "loop": False,
+            "clips": [strip(start=0.5, length=2.0, trim_in_s=0.25, speed=1.5, in_place=False)],
+            "poses": [pose_key(pose={"controls": {"head_yaw": 30.0},
+                                     "bones": {SPINE: [10.0, 0.0, 0.0]}})],
+            "moves": [move_key(uid=9, time_s=2.0, easing="step", position=(10, 20, 30),
+                               angles=(0, 90, 0), scale=1.5, intensity=4.0,
+                               color=[1.0, 0.5, 0.25])]})
+
+    def test_round_trip(self):
+        value = self.full()
+        data = anim.pack(6, value, playhead=3.25)
+        self.assertEqual(len(data), anim.BLOCK_BYTES)
+        self.assertEqual(data[:8], b"DLYANM01")
+        parsed = anim.unpack(data)
+        self.assertEqual(parsed["sequence"], 6)
+        self.assertEqual(parsed["playhead"], 3.25)
+        self.assertEqual(parsed["timeline"]["clips"], value["clips"])
+        self.assertEqual(parsed["timeline"]["moves"], value["moves"])
+        self.assertEqual(parsed["timeline"]["poses"][0]["pose"]["controls"], {"head_yaw": 30.0})
+        self.assertFalse(parsed["timeline"]["loop"])
+
+    def test_playhead_is_clamped_and_empty_publishes_a_valid_block(self):
+        data = anim.pack(2, self.full(), playhead=99.0)
+        self.assertEqual(struct.unpack_from("<f", data, 44)[0], 12.5)
+        empty = anim.unpack(anim.pack(2, {}))
+        self.assertEqual(empty["timeline"], {})
+        self.assertIsNone(anim.unpack(bytes(anim.BLOCK_BYTES)))
+        with self.assertRaises(ValueError):
+            anim.pack(2, self.full(), playhead=NAN)
+        with self.assertRaises(ValueError):
+            anim.pack(-1, {})
+
+    def test_rows_of_removed_objects_are_dropped(self):
+        data = anim.pack(2, self.full(), [{"uid": 7}])
+        parsed = anim.unpack(data)["timeline"]
+        self.assertNotIn("moves", parsed)
+        self.assertEqual(len(parsed["clips"]), 1)
+
+    def test_bad_headers_reject(self):
+        good = bytearray(anim.pack(2, self.full()))
+        for offset, value in ((8, struct.pack("<I", 3)), (12, struct.pack("<I", 2)),
+                              (16, struct.pack("<I", 4)), (20, struct.pack("<I", 65)),
+                              (40, struct.pack("<f", 0.5)), (44, struct.pack("<f", NAN))):
+            data = bytearray(good)
+            data[offset:offset + len(value)] = value
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                anim.unpack(bytes(data))
+
+
+class ProjectJsonTests(unittest.TestCase):
+    def test_saved_only_when_present(self):
+        self.assertEqual(LATEST_FORMAT_VERSION, ANIM_FORMAT_VERSION)
+        self.assertEqual(ANIM_FORMAT_VERSION, 17)
+        plain = Project(name="Plain").to_dict()
+        self.assertNotIn("anim_timeline", plain)
+        value, _ = anim.add_strip({}, 7, 0x1001, 0.0, 1.0)
+        project = Project(name="Shot", anim_timeline=value)
+        data = project.to_dict()
+        self.assertEqual(data["version"], 17)
+        self.assertEqual(data["anim_timeline"], value)
+        self.assertEqual(Project.from_dict(data).anim_timeline, value)
+
+    def test_older_files_load_with_no_timeline(self):
+        # A project with no timeline still saves at its older version.
+        data = Project(name="Old").to_dict()
+        self.assertLess(data["version"], ANIM_FORMAT_VERSION)
+        self.assertEqual(Project.from_dict(data).anim_timeline, {})
+
+    def test_a_timeline_in_an_older_file_or_a_bad_timeline_is_rejected(self):
+        value, _ = anim.add_strip({}, 7, 0x1001, 0.0, 1.0)
+        data = Project(name="Old").to_dict()
+        data["anim_timeline"] = value
+        with self.assertRaises(ValueError):
+            Project.from_dict(data)
+        data = Project(name="Shot", anim_timeline=value).to_dict()
+        data["anim_timeline"]["clips"][0]["speed"] = NAN
+        with self.assertRaises(ValueError):
+            Project.from_dict(data)
+
+
+class EvaluatorTests(unittest.TestCase):
+    def test_easing_and_angle_path(self):
+        self.assertEqual(anim.ease("linear", 0.25), 0.25)
+        self.assertAlmostEqual(anim.ease("smooth", 0.25), 0.15625)
+        self.assertEqual(anim.ease("step", 0.99), 0.0)
+        self.assertEqual(anim.ease("step", 1.0), 1.0)
+        self.assertEqual(anim.ease("linear", NAN), 0.0)
+        self.assertAlmostEqual(anim.lerp_angle(170, -170, 0.5), 180.0)
+        self.assertAlmostEqual(anim.lerp_angle(10, 350, 0.5), 0.0)
+        self.assertAlmostEqual(anim.wrap_time(12.5, 10.0, True), 2.5)
+        self.assertAlmostEqual(anim.wrap_time(12.5, 10.0, False), 10.0)
+
+    def test_crossfade(self):
+        value = anim.validate({"clips": [strip(clip_id=100, length=1.0),
+                                         strip(clip_id=200, start=0.6, length=2.0,
+                                               trim_in_s=0.5, speed=2.0)]})
+        self.assertEqual(len(anim.clip_layers(value, 7, 0.3)), 1)
+        (a, _ta, wa), (b, tb, wb) = anim.clip_layers(value, 7, 0.8)
+        self.assertEqual((a["clip_id"], b["clip_id"]), (100, 200))
+        self.assertAlmostEqual(wa, 0.5)
+        self.assertAlmostEqual(wb, 0.5)
+        self.assertAlmostEqual(tb, 0.5 + 0.2 * 2.0)
+        (only,) = anim.clip_layers(value, 7, 1.5)
+        self.assertEqual(only[0]["clip_id"], 200)
+        self.assertEqual(anim.clip_layers(value, 7, 3.0), [])
+
+    def test_pose_slerp_under_each_easing(self):
+        for easing in anim.EASINGS:
+            value = anim.validate({"poses": [
+                pose_key(time_s=1.0, easing=easing,
+                         pose={"controls": {"head_yaw": 0.0001},
+                               "bones": {SPINE: [0.0, 0.0, 0.0001]}}),
+                pose_key(time_s=3.0, pose={"controls": {"head_yaw": 40.0},
+                                           "bones": {SPINE: [0.0, 80.0, 0.0]}})]})
+            with self.subTest(easing=easing):
+                quarter = anim.ease(easing, 0.25)
+                pose = anim.evaluate_pose(value, 7, 1.5)
+                yaw = pose.get("controls", {}).get("head_yaw", 0.0)
+                self.assertAlmostEqual(yaw, 0.0001 + (40.0 - 0.0001) * quarter, places=2)
+                bone = pose.get("bones", {}).get(SPINE, [0.0, 0.0, 0.0])
+                self.assertAlmostEqual(bone[1], 80.0 * quarter, delta=0.05)
+                self.assertEqual(anim.evaluate_pose(value, 7, 9.0)["controls"]["head_yaw"], 40.0)
+                self.assertIsNone(anim.evaluate_pose(value, 8, 1.0))
+
+    def test_bone_slerp_matches_the_shortest_arc(self):
+        half = anim.blend_bone([0.0, 0.0, 0.0], [0.0, 90.0, 0.0], 0.5)
+        self.assertAlmostEqual(half[1], 45.0, places=4)
+        wrap = anim.blend_bone([0.0, 170.0, 0.0], [0.0, -170.0, 0.0], 0.5)
+        self.assertAlmostEqual(abs(wrap[1]), 180.0, places=3)
+
+    def test_light_fade_and_move_angle_path(self):
+        value = anim.validate({"moves": [
+            move_key(time_s=0.0, easing="linear", angles=(0, 170, 0), intensity=0.0,
+                     color=[1, 1, 1]),
+            move_key(time_s=2.0, position=(100, -50, 20), angles=(0, -170, 10), scale=3.0,
+                     intensity=10.0, color=[1, 0, 0])]})
+        sample = anim.evaluate_move(value, 9, 1.0)
+        self.assertEqual(sample["position"], [50.0, -25.0, 10.0])
+        self.assertAlmostEqual(abs(sample["angles"][1]), 180.0)
+        self.assertAlmostEqual(sample["angles"][2], 5.0)
+        self.assertAlmostEqual(sample["scale"], 2.0)
+        self.assertAlmostEqual(sample["intensity"], 5.0)
+        self.assertEqual(sample["color"], [1.0, 0.5, 0.5])
+        self.assertEqual(anim.evaluate_move(value, 9, 5.0)["intensity"], 10.0)
+        self.assertIsNone(anim.evaluate_move(value, 1, 1.0))
+
+
+class DispatchTests(unittest.TestCase):
+    make_app = appearance.AppearanceDispatchTests.make_app
+    dispatch = appearance.AppearanceDispatchTests.dispatch
+    event = staticmethod(appearance.sandbox_cases.DispatchTests.event)
+
+    def place_character(self, app):
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.assertTrue(app.project.objects[-1].is_character)
+        return len(app.project.objects) - 1
+
+    def test_clip_add_drag_and_delete_with_undo(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_clip", hero, [0, 0x1001, 0.0, 1.0, 1.0, 3, 0])
+        self.dispatch(app, "scene_anim_clip", hero, [0, 0x1002, 0.6, 1.6, 1.0, 2, 0])
+        clips = app.project.anim_timeline["clips"]
+        self.assertEqual([c["clip_id"] for c in clips], [0x1001, 0x1002])
+        self.assertFalse(clips[1]["loop"])
+        steps = len(app.history_keys)
+        # A drag released once is one step; a streaming drag merges into one.
+        for start in (0.7, 0.8, 0.9):
+            self.dispatch(app, "scene_anim_clip", 1, [1, start, 1.6, 0.0, 1.0, 2, 1])
+        self.assertEqual(app.project.anim_timeline["clips"][1]["start_s"], 0.9)
+        self.assertEqual(len(set(app.history_keys[steps:])), 1)
+        self.dispatch(app, "scene_anim_clip", 0, [2, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.anim_timeline["clips"]), 1)
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.anim_timeline["clips"]), 2)
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(len(state.project.anim_timeline["clips"]), 1)
+        for bad in ([0, 0, 0, 1, 1, 3, 0], [1, 0, 1, 0, 1, 4, 0], [9, 0, 0, 0, 0, 0, 0],
+                    [2, 1, 0, 0, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_clip", 0, bad)
+
+    def test_pose_keys_capture_retime_ease_and_autokey(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_control", hero, [1, 25, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 1.0, 0, 0, 0, 0, 0])
+        poses = app.project.anim_timeline["poses"]
+        self.assertEqual(poses[0]["pose"]["controls"]["head_yaw"], 25.0)
+        # The playhead is session state: no Undo step.
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 3.0, 0, 0, 0, 0, 0])
+        self.assertEqual(app._anim_playhead, 3.0)
+        self.assertEqual(len(app.history_keys), steps)
+        # Editing a keyed character re-keys it at the playhead (auto-key).
+        self.dispatch(app, "scene_sandbox_rig_control", hero, [1, -15, 0, 0, 0, 0, 0])
+        poses = app.project.anim_timeline["poses"]
+        self.assertEqual([p["time_s"] for p in poses], [1.0, 3.0])
+        self.assertEqual(poses[1]["pose"]["controls"]["head_yaw"], -15.0)
+        self.dispatch(app, "scene_anim_pose_key", 1, [1, 4.0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.anim_timeline["poses"][1]["time_s"], 4.0)
+        self.dispatch(app, "scene_anim_pose_key", 0, [2, 2, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.anim_timeline["poses"][0]["easing"], "step")
+        self.dispatch(app, "scene_anim_pose_key", 0, [3, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.anim_timeline["poses"]), 1)
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.anim_timeline["poses"]), 2)
+        for bad in ([1, 4.0, 0, 0, 0, 0, 0], [3, 0, 0, 0, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_pose_key", 5, bad)
+        for bad in ([2, 3, 0, 0, 0, 0, 0], [0, 1.0, 0, 0, 0, 0, 1], [7, 0, 0, 0, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_pose_key", 0, bad)
+
+    def test_light_move_keys_and_pruning_on_delete(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
+        light = len(app.project.objects) - 1
+        self.dispatch(app, "scene_anim_move_key", light, [0, 0.0, 0, 0, 0, 0, 0])
+        key = app.project.anim_timeline["moves"][0]
+        self.assertIn("intensity", key)
+        self.assertIn("color", key)
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 2.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_transform", light, [50, 20, 30, 0, 45, 0, 1])
+        moves = app.project.anim_timeline["moves"]
+        self.assertEqual([m["time_s"] for m in moves], [0.0, 2.0])
+        self.assertEqual(moves[1]["position"], [50.0, 20.0, 30.0])
+        self.dispatch(app, "scene_sandbox_delete", light)
+        self.assertEqual(app.project.anim_timeline, {})
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.anim_timeline["moves"]), 2)
+
+    def test_timeline_settings(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_timeline", 0, [0, 20, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.anim_timeline, {})  # nothing to keep yet
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 1.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_timeline", 0, [0, 20, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_timeline", 0, [2, 0, 0, 0, 0, 0, 0])
+        self.assertEqual((app.project.anim_timeline["duration_s"],
+                          app.project.anim_timeline["loop"]), (20.0, False))
+        for bad in ([0, 0.5, 0, 0, 0, 0, 0], [1, 25.0, 0, 0, 0, 0, 0], [2, 0.5, 0, 0, 0, 0, 0],
+                    [5, 0, 0, 0, 0, 0, 0], [1, 1.0, 1, 0, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_timeline", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_timeline", 1, [1, 1.0, 0, 0, 0, 0, 0])
+
+    def test_publication_carries_the_timeline_and_playhead(self):
+        from dolly import editor_publication
+        source = Path(editor_publication.__file__).read_text(encoding="utf-8")
+        self.assertIn("anim_timeline", source)
+        self.assertIn("_anim_playhead", source)
+
+
+class NativeDeclarationTests(unittest.TestCase):
+    def test_native_validates_the_actions(self):
+        source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("anim::valid_action", source)
+        self.assertIn("kEditorSceneAnimOffset", source)
+
+    def test_wire_doc_describes_the_page(self):
+        doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
+        self.assertIn("DLYANM01", doc)
+        self.assertIn("2,203,648", doc)
+        self.assertIn("kEditorActionLast) == 183", doc)
+
+    def test_rig_pose_row_count_fits_a_key(self):
+        self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)
+        self.assertTrue(math.isclose(anim.DURATION_DEFAULT, 10.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

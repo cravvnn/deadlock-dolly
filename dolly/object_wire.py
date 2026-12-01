@@ -59,9 +59,13 @@ Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 
 All fields are validated the way ``editor_wire`` blocks are: magic, ABI,
 sequence parity, finite numbers, bounded indices. A torn or malformed block is
-never accepted. ``native_bridge.MAPPING_BYTES`` equals
-``SCENE_RIG_MAPPING_BYTES`` (2,203,648) and the C++ ``dolly_protocol.hpp``
-``kMappingBytes``.
+never accepted.
+
+The animation timeline (``dolly.anim_timeline``) appends one more seqlocked
+block, DLYANM01, in its own 64 KiB Anim page right after the rig page
+(``SCENE_ANIM_OFFSET`` = 2 MiB + 106,496). ``native_bridge.MAPPING_BYTES``
+equals ``SCENE_ANIM_MAPPING_BYTES`` (2,269,184) and the C++
+``dolly_protocol.hpp`` ``kMappingBytes``.
 """
 from __future__ import annotations
 
@@ -160,6 +164,12 @@ SCENE_RIG_ROW = struct.Struct("<2I3f")
 SCENE_RIG = struct.Struct("<8s4I" + "2I3f" * SCENE_RIG_MAX_ROWS)
 assert SCENE_SANDBOX.size <= 25600 and SCENE_RIG.size == 10264
 assert SCENE_RIG.size <= SCENE_RIG_PAGE_BYTES
+# Editor -> native animation timeline (dolly_anim_timeline.hpp anim::WireBlock):
+# its own 64 KiB Anim page right after the rig page (``anim_timeline.pack``).
+SCENE_ANIM_OFFSET = SCENE_RIG_MAPPING_BYTES                   # 2 MiB + 106496
+SCENE_ANIM_PAGE_BYTES = 65536
+SCENE_ANIM_MAPPING_BYTES = SCENE_ANIM_OFFSET + SCENE_ANIM_PAGE_BYTES
+assert SCENE_ANIM_OFFSET == 2203648 and SCENE_ANIM_MAPPING_BYTES == 2269184
 
 
 def object_payload_bytes() -> int:

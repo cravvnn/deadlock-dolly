@@ -999,6 +999,11 @@ std::shared_ptr<const rig::PoseConfig> rig_pose_stub;
 std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept {
     return rig_pose_stub;
 }
+// DLYANM01 timeline the Anim dock reads back (empty unless a test sets it).
+std::shared_ptr<const anim::Timeline> anim_timeline_stub;
+std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
+    return anim_timeline_stub;
+}
 // F8 middle-mouse orbit: every queued step, merged exactly as the camera owner
 // would see it, so the rail regression can check orbit, pan and wheel dolly.
 std::vector<OrbitStep> orbit_steps;
@@ -1016,6 +1021,27 @@ bool editor_request_orbit(const OrbitStep& step) noexcept {
 } // namespace dolly
 
 namespace dolly::scene_sandbox_runtime {
+// Anim dock transport: the overlay's playback and scrub overrides, observable
+// so the rail regression can check scrub, release and Escape.
+AnimClock anim_clock_stub{};
+std::uint32_t anim_scrub_sets = 0, anim_scrub_clears = 0, anim_override_clears = 0;
+void submit_timeline(std::shared_ptr<const anim::Timeline>) noexcept {}
+void set_shot_clock(double) noexcept {}
+void set_anim_playing(bool playing) noexcept { anim_clock_stub.playing = playing; }
+void set_anim_scrub(double time) noexcept {
+    ++anim_scrub_sets;
+    anim_clock_stub.scrubbing = true;
+    anim_clock_stub.time = time;
+}
+void clear_anim_scrub() noexcept {
+    ++anim_scrub_clears;
+    anim_clock_stub.scrubbing = false;
+}
+void clear_anim_overrides() noexcept {
+    ++anim_override_clears;
+    anim_clock_stub.playing = anim_clock_stub.scrubbing = false;
+}
+AnimClock anim_clock() noexcept { return anim_clock_stub; }
 // Live gizmo drag override: the overlay's real calls are observable so the rail
 // regression can assert the engine pose follows the cursor and is cleared.
 std::uint32_t drag_override_uid = 0;
@@ -4623,6 +4649,7 @@ static void shader_notice_regressions(float scale) {
     std::printf("Shader notice scale %.2f: three viewports, complete padded text, phase/focus gate, disabled-menu fallback, no input/focus/persistence, and balanced theme/fonts passed.\n",scale);
 }
 #include "rail_regressions.hpp"
+#include "anim_dock_regressions.hpp"
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     try {
@@ -4644,6 +4671,11 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-rig") == 0) {
             rig_tab_regressions(argv[2]);
+            anim_dock_regressions(argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-anim") == 0) {
+            anim_dock_regressions(argv[2]);
             return 0;
         }
         const bool rail_hook = argc==2 && std::strcmp(argv[1],"--rail-hook-check")==0;

@@ -60,6 +60,10 @@ std::shared_ptr<const SceneSandboxWireBlock> gSceneSandboxWire;
 std::shared_ptr<const SceneSandboxConfig> gSceneSandboxConfig;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
+// DLYANM01: the decoded animation timeline (the dock draws it, the runtime
+// evaluates it every game tick).
+std::shared_ptr<const anim::Timeline> gSceneAnimConfig;
+std::uint32_t gSceneAnimSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
@@ -979,6 +983,12 @@ std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept {
         return {};
     return config;
 }
+std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
+    auto config = std::atomic_load(&gSceneAnimConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
 }
@@ -1249,6 +1259,17 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigIk ||
         action == EditorAction::SceneSandboxRigMeshGroups ||
         action == EditorAction::SceneSandboxRigProp;
+    // Animation timeline (180..183): `value` is a placed index (an add or a
+    // capture) or a strip / key index; pose[0] is the op.
+    const bool anim_action = action == EditorAction::SceneAnimTimeline ||
+                             action == EditorAction::SceneAnimClip ||
+                             action == EditorAction::SceneAnimPoseKey ||
+                             action == EditorAction::SceneAnimMoveKey;
+    if (anim_action &&
+        (!pose_override ||
+         !anim::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimTimeline), value,
+                             pose_override->data())))
+        return false;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -2153,6 +2174,32 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYANM01: the animation timeline in its own 64 KiB Anim page.
+            {
+                auto* anim_source = memory + kEditorSceneAnimOffset;
+                auto* anim_sequence = reinterpret_cast<volatile LONG*>(anim_source + 8);
+                const LONG anim_first = InterlockedCompareExchange(anim_sequence, 0, 0);
+                if (!(anim_first & 1) && anim_first &&
+                    std::uint32_t(anim_first) != gSceneAnimSequence) {
+                    try {
+                        auto anim_block = std::make_unique<anim::WireBlock>();
+                        std::memcpy(anim_block.get(), anim_source, sizeof(anim::WireBlock));
+                        MemoryBarrier();
+                        if (anim_first == InterlockedCompareExchange(anim_sequence, 0, 0)) {
+                            gSceneAnimSequence = std::uint32_t(anim_first);
+                            anim::Timeline timeline;
+                            if (anim::decode(*anim_block, timeline)) {
+                                auto shared = std::make_shared<const anim::Timeline>(
+                                    std::move(timeline));
+                                std::atomic_store(&gSceneAnimConfig, shared);
+                                scene_sandbox_runtime::submit_timeline(shared);
+                                gSceneSandboxCleared = false;
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             // Publish live runtime diagnostics in the unused tail of the sandbox page.
             {
                 static std::uint32_t gSandboxStatusSeq = 0;
@@ -2325,6 +2372,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
             scene_sandbox_runtime::submit_pose(rig::PoseConfig{});
             gSceneRigSequence = 0;
+            std::atomic_store(&gSceneAnimConfig, std::shared_ptr<const anim::Timeline>{});
+            scene_sandbox_runtime::submit_timeline({});
+            gSceneAnimSequence = 0;
             gSceneSandboxCleared = true;
         }
     std::atomic_store(&gLiteReplay, std::shared_ptr<const EditorLiteReplayInfo>{});

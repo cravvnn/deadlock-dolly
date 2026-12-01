@@ -1076,9 +1076,48 @@ overhead, so a box shows a thin contact shadow while a posed character shows a
 full silhouette. **Visible** off hides both the object and its shadow. On other
 game builds this shadow is off, and everything else works as before.
 
-A pose is a still: characters hold it for the whole shot. The scene can hold
-152 posed controls and bones in total, and one character up to 64 bone
+A pose with no keys is a still: the character holds it for the whole shot. To
+change it over time, key it on the **Anim** timeline (below). The scene can
+hold 152 posed controls and bones in total, and one character up to 64 bone
 overrides.
+
+### Animate the scene (Anim timeline)
+
+The bottom bar has four modes: **Replay**, **Campaths**, **Curves** and
+**Anim**. **Anim** opens a timeline for the placed scene in shot seconds
+(10 s by default, 1 to 300 s). Click the time readout to type a time; type
+`t / d` (for example `2.5 / 12`) to also set the length. Drag the bar's top edge
+to make it taller.
+
+- **+ Add Clip** places the selected character's clip at the playhead. A
+  character with no clip opens **Browse clips** first. Drag a clip bar to move
+  it, or drag its left or right edge to trim it. Overlap two clips on one
+  character to crossfade between them. A light ramp marks the blend.
+- **+ Key Pose** keys the selected character's whole pose at the playhead:
+  quick controls, hands, face and extras, limb IK and the pelvis, and bone
+  overrides. Between keys the pose blends smoothly, and bones turn the short
+  way.
+- **+ Key Move** keys a character's, prop's or light's position, rotation
+  and scale at the playhead. For a light it also keys brightness and color.
+  Rotations turn the short way round.
+
+Click a diamond to select it and jump to its time. Drag it to retime it.
+Right-click it to choose **Smooth**, **Linear** or **Step** easing, or to
+delete it. Right-click a clip bar for **Loop clip**, **In place** and
+**Delete**. **Delete** in the toolbar removes the selection. Drag the ruler or
+any empty lane to scrub. The scene follows the pointer without adding an Undo
+step. The mouse wheel scrolls the lanes; over the ruler, or with **Ctrl**, it
+zooms the time. Hold **Alt** while dragging to skip the 0.01 s snap.
+
+Once an object has keys, editing it with the gizmo, the Rig drawer or the
+Scene drawer keys it again at the playhead, so the edit lands on the timeline.
+Every add, delete, easing change and finished drag is one Undo step and is
+saved with the shot. Deleting a placed object removes its tracks.
+
+While a campath plays or a capture runs, the timeline follows the shot clock.
+A replay that is playing also moves it. While everything is paused, **Play**
+runs the timeline on its own and **Loop** repeats it. **Escape** stops the
+timeline's own playback and any scrub.
 
 ## Playback behavior
 

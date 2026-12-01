@@ -21,10 +21,14 @@ the replay-event page:
 | replay event sideband | 2,125,824 | 32,768 |
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
-| total | | **2,203,648** |
+| **Anim timeline** (`DLYANM01` ABI 1) | **2,203,648** | **65,536** |
+| total | | **2,269,184** |
 
-`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_RIG_MAPPING_BYTES` are
-both 2,203,648 (`kMappingBytes`). The sandbox page ends at 2,191,360
+`native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
+both 2,269,184 (`kMappingBytes`); the rig page still ends at 2,203,648
+(`object_wire.SCENE_RIG_MAPPING_BYTES`) where the Anim page starts
+(`kEditorSceneAnimOffset = kEditorSceneRigOffset + kEditorSceneRigPageBytes`,
+`kEditorSceneAnimPageBytes = 65536`). The sandbox page ends at 2,191,360
 (`object_wire.SCENE_SANDBOX_MAPPING_BYTES`, `kEditorSceneSandboxOffset =
 2 * 1024 * 1024 + 61440`) and the rig page starts right there
 (`kEditorSceneRigOffset = kEditorSceneSandboxOffset +
@@ -411,10 +415,56 @@ pivot distance inside 24-2048 u.
 A `stock_prop` row carries the real model path; the library index is only the
 editor's fallback proxy shape. Legacy ids never move.
 
+### Anim timeline: `DLYANM01` in the Anim page — 52,528 bytes
+
+The bottom dock's Anim mode (`dolly/anim_timeline.py`,
+`native/include/dolly_anim_timeline.hpp`). One seqlocked block at the start of
+its own 64 KiB page, published with the scene (odd sequence while writing,
+even when complete). Little-endian, packed. Time is shot seconds.
+
+| part | struct | bytes | count | fields |
+| --- | --- | --- | --- | --- |
+| header | `<8s8I2f>` | 48 | 1 | magic `DLYANM01`, sequence, abi `1`, flags (bit 0 loop), strip count, pose key count, move key count, pose row count, reserved `0`, duration (1..300 s), playhead (0..duration) |
+| strip | `<3I4f>` | 28 | 64 | uid, clip id, flags (1 loop, 2 in place), start, length (>= 0.05 s), trim in (clip seconds), speed |
+| pose key | `<4If>` | 20 | 128 | uid, easing (0 Linear, 1 Smooth, 2 Step), first payload row, row count, time |
+| move key | `<3I12f>` | 60 | 256 | uid, easing, flags (1 light), time, position xyz, angles pitch / yaw / roll, scale, intensity, color rgb |
+| pose row | `<I3f>` | 16 | 2,048 | a `DLYRIG01` row without its uid: key, value[3] |
+
+A pose key's payload holds only the pose layers (quick controls, bone
+overrides, hands / face / extras, limb IK and the pelvis); a preset, clip,
+cloth, bodygroups or attachment row rejects the key. Native decodes the
+payload through `rig::decode` on a scratch block. A bad header (magic, ABI,
+odd sequence, counts past the arrays, duration out of range, a non-finite
+playhead or one past the duration, stray flags, reserved non-zero) rejects
+the block; a bad row (zero uid or clip id, a non-finite or out-of-range time,
+length, trim, speed, position, angle, scale, intensity or color, an unknown
+easing, stray flags, a payload out of range) is skipped and counted.
+
+Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
+
+- **Clock.** While a campath plays or a capture runs, the shot clock drives
+  the timeline; else the dock's scrub override, then a moving replay, then the
+  dock's own Play (wall clock); a new publication adopts its playhead. Loop
+  wraps into [0, duration), otherwise the clock holds at the end.
+- **Clips.** Per character, the covering strips with the two latest starts:
+  the later one fades in across the overlap (smoothstep of the overlap
+  fraction), rotations slerp and positions lerp bone by bone. Clip time is
+  `trim_in + (t - start) * speed`, then the clip's own loop or clamp.
+- **Poses.** Between the keys around `t`, eased by the earlier key: quick
+  controls, limb targets and the pelvis lerp, hands / face / extras lerp and
+  round (hand presets and Look at camera step at the middle), bones slerp
+  (a bone only one key moves turns from rest), a limb enabled in one key only
+  steps at the middle. Before the first key and after the last, the nearest
+  key holds.
+- **Moves.** Position and scale lerp, angles take the short way round, a
+  light's intensity and color lerp. A live gizmo drag of the same row wins.
+- Then pelvis + two-bone IK, constraints, cloth, the palette, hero props and
+  drop shadows run as before.
+
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 179` (177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 183` (179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -450,6 +500,10 @@ preset action, 168 before the stage 3 rig actions).
 | 177 | `scene_sandbox_rig_ik` | placed index | op (0..6), five values, merge in `pose[0..6]` (below) |
 | 178 | `scene_sandbox_rig_mesh_groups` | placed index | op (`0` set, `1` model default), mask bits 0..31, bits 32..63, then zeros |
 | 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
+| 180 | `scene_anim_timeline` | `0` | op (`0` duration 1..300 s, `1` playhead, `2` loop 0 / 1), the value, then zeros |
+| 181 | `scene_anim_clip` | placed index (add) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros |
+| 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete |
+| 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color) |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -553,6 +607,19 @@ stock prop row with the curated model, the prop's attach point and offset and
 Either way it is one Undo step and the character stays selected. Native
 rejects an id past the table and non-zero `pose[1..6]`; Python also rejects a
 prop not offered for that hero (`hero_props.props_for`) and a full scene.
+
+Actions 180-183 edit `project["anim_timeline"]` (omitted from the project
+file when it holds no track; format version 17). Every add, delete, easing
+change and drag release is one Undo step; a streamed edit with merge `1`
+coalesces into one. The playhead (op 1 of 180) is session state: it is
+published in the `DLYANM01` header but never recorded. A capture on a key
+already at that time replaces it. Editing an object that already has move or
+pose keys re-keys it at the playhead in the same Undo step (auto-key).
+Deleting a placed object drops its tracks in the same step. Native
+(`anim::valid_action`) rejects an unknown op, a target that is not an integer
+below 256 (or a non-zero target for 180), a time outside 0..300 s, a length,
+trim or speed out of range, stray strip flags, a merge other than 0 / 1 (or
+on an op that cannot merge) and non-zero unused values.
 
 ## Cache files
 

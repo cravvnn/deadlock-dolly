@@ -10,6 +10,7 @@
 #include "dolly_video.hpp"
 #include "dolly_protocol.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_anim_timeline.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -248,7 +249,14 @@ enum class EditorAction : std::uint32_t {
     // model default) and one hero extra prop spawned onto its bone or
     // removed again, each one undo step.
     SceneSandboxRigMeshGroups,
-    SceneSandboxRigProp
+    SceneSandboxRigProp,
+    // Animation timeline (the bottom dock's Anim mode): `value` is a placed
+    // index for an add / capture, else the strip or key index; pose[0] is the
+    // op (editor_wire.SANDBOX_ANIM_ACTIONS).
+    SceneAnimTimeline,
+    SceneAnimClip,
+    SceneAnimPoseKey,
+    SceneAnimMoveKey
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -324,8 +332,13 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIk) == 177
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigMeshGroups) == 178 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigProp) == 179,
               "Stable Scene sandbox appearance action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigProp;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 179, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimTimeline) == 180 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimClip) == 181 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimPoseKey) == 182 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimMoveKey) == 183,
+              "Stable animation timeline action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimMoveKey;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 183, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&
@@ -608,6 +621,11 @@ constexpr std::size_t kEditorSceneSandboxStatusOffset = kEditorSceneSandboxOffse
 // rows) stays zero and unused.
 static_assert(kEditorSceneRigOffset + sizeof(rig::RigWireBlock) <= kMappingBytes,
               "DLYRIG01 fits its rig page");
+// Editor -> native DLYANM01 animation timeline (dolly_anim_timeline.hpp) in its
+// own 64 KiB Anim page after the rig page (kEditorSceneAnimOffset).
+static_assert(sizeof(anim::WireBlock) <= kEditorSceneAnimPageBytes &&
+                  kEditorSceneAnimOffset + sizeof(anim::WireBlock) <= kMappingBytes,
+              "DLYANM01 fits its Anim page");
 static_assert(sizeof(SceneSandboxWireBlock) <= 25600, "DLYSCN01 ends before the old rig slot");
 constexpr std::uint32_t kEditorSceneSandboxStatusAbi = 1;
 #pragma pack(push, 1)
@@ -880,6 +898,8 @@ bool editor_scene_sandbox(SceneSandboxConfig& out) noexcept;
 std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexcept;
 // Last accepted DLYRIG01 pose block (null before the editor publishes one).
 std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
+// The last accepted DLYANM01 animation timeline (null before the first one).
+std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
 // Live sandbox runtime diagnostics for the overlay: module availability, world,
 // spawned props/lights, loading and failed models, and the last error.
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;

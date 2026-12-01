@@ -591,6 +591,7 @@ void OverlayPanel::clear_sandbox_override() noexcept {
     }
 }
 void OverlayPanel::cancel_sandbox_interaction() noexcept {
+    cancel_anim_interaction();
     if (!rail_design_)
         return;
     auto& sandbox = rail_design_->sandbox;

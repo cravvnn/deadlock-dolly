@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from dolly import editor_session, editor_wire, media_wire
+from dolly import anim_timeline, editor_session, editor_wire, media_wire
 from dolly import native_bridge as nb
 
 
@@ -217,7 +217,11 @@ class BlockPublishTests(unittest.TestCase):
              lambda odd: object_wire.pack_sandbox(odd, [], active=True)
              + bytes(object_wire.SCENE_RIG_OFFSET - object_wire.SCENE_SANDBOX_OFFSET
                      - object_wire.SCENE_SANDBOX.size)
-             + object_wire.pack_rig(4, [])),
+             + object_wire.pack_rig(4, [])
+             # The DLYANM01 timeline follows in the Anim page (empty, also 4).
+             + bytes(object_wire.SCENE_ANIM_OFFSET - object_wire.SCENE_RIG_OFFSET
+                     - object_wire.SCENE_RIG.size)
+             + anim_timeline.pack(4, {}, [])),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),
             ("prop_probe", lambda b: b.set_prop_probe("create"), editor_wire.PROP_PROBE_OFFSET,

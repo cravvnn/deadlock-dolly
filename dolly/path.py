@@ -20,6 +20,7 @@ from typing import Any, Iterable
 from .particles import (PARTICLE_DEFAULT, PARTICLE_IDS, PARTICLE_INTENSITY_DEFAULT,
                         PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN)
 from .object_model import PlacedObject, assign_uids, validate_objects
+from . import anim_timeline
 from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
 from .file_ops import replace_retrying
@@ -47,7 +48,10 @@ TRACK_FORMAT_VERSION = 15
 # parameters. Version 16 writes the full object record; older versions still
 # load (their objects use the legacy fields only).
 SANDBOX_FORMAT_VERSION = 16
-LATEST_FORMAT_VERSION = SANDBOX_FORMAT_VERSION
+# Animation timeline (clip strips, pose keys and move keys of placed objects).
+# Written only while the timeline holds a track, so other shots keep version 16.
+ANIM_FORMAT_VERSION = 17
+LATEST_FORMAT_VERSION = ANIM_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -615,6 +619,8 @@ class Project:
     particles_intensity: float = PARTICLE_INTENSITY_DEFAULT
     objects: list[PlacedObject] = field(default_factory=list)
     weather: WeatherSettings = WEATHER_OFF
+    # dolly.anim_timeline JSON; {} while the timeline holds no track.
+    anim_timeline: dict = field(default_factory=dict)
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -732,6 +738,7 @@ class Project:
         if not isinstance(self.objects, list) or len(self.objects) > MAX_OBJECTS:
             raise ValueError(f"A shot can hold at most {MAX_OBJECTS} placed objects")
         validate_objects(self.objects, "Placed objects")
+        anim_timeline.validate(self.anim_timeline)
 
     @property
     def duration(self) -> float:
@@ -985,6 +992,10 @@ class Project:
         if self.objects:
             version = SANDBOX_FORMAT_VERSION
             particles_used = True
+        anim = anim_timeline.validate(self.anim_timeline)
+        if anim:
+            version = ANIM_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1001,6 +1012,7 @@ class Project:
                if particles_used else {}),
             **({"objects": [obj.to_dict() for obj in self.objects]} if self.objects else {}),
             **({"weather": self.weather.to_dict()} if weather_used else {}),
+            **({"anim_timeline": anim} if anim else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
             "setup_values": {name: _json_cvar_value(value) for name, value in self.setup_values.items()},
@@ -1044,6 +1056,8 @@ class Project:
             allowed += ("objects",)
         if version >= WEATHER_FORMAT_VERSION:
             allowed += ("weather",)
+        if version >= ANIM_FORMAT_VERSION:
+            allowed += ("anim_timeline",)
         _members(obj, allowed, "project")
         keyframes: list[Keyframe] = []
         for i, raw in enumerate(_array(obj.get("keyframes", []), "Camera keyframes")):
@@ -1153,7 +1167,8 @@ class Project:
                       particles_intensity=obj.get("particles_intensity",
                                                   PARTICLE_INTENSITY_DEFAULT),
                       weather=(WeatherSettings.from_dict(obj["weather"])
-                               if "weather" in obj else WEATHER_OFF))
+                               if "weather" in obj else WEATHER_OFF),
+                      anim_timeline=anim_timeline.validate(obj.get("anim_timeline")))
         project.validate()
         if version < TRACK_FORMAT_VERSION and project.interpolation == "track":
             raise ValueError("Track interpolation requires project version 15")

@@ -447,6 +447,8 @@ bool OverlayPanel::clip_popup_open() const noexcept {
 }
 
 void OverlayPanel::escape_rail_drawers() noexcept {
+    // Escape also stops the Anim dock's own playback and any scrub.
+    stop_anim_transport();
     if (rail_design_) {
         auto& popup = rail_design_->sandbox.clip_popup;
         // The popup closes first; its own Escape a moment ago already did.

@@ -62,10 +62,13 @@ class WireLayoutTests(unittest.TestCase):
         self.assertLessEqual(weather.WIRE_OFFSET + weather.WIRE_BYTES,
                              object_wire.SCENE_SANDBOX_OFFSET)
         from dolly import native_bridge
-        # The rig page (DLYRIG01) follows the sandbox page and ends the mapping.
+        # The rig page (DLYRIG01) follows the sandbox page; the Anim page
+        # (DLYANM01) follows it and ends the mapping.
         self.assertEqual(object_wire.SCENE_RIG_OFFSET, object_wire.SCENE_SANDBOX_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_RIG_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2 * 1024 * 1024 + 61440 + 32768 + 12288)
+        self.assertEqual(object_wire.SCENE_ANIM_OFFSET, object_wire.SCENE_RIG_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_ANIM_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES,
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536)
 
     def test_legacy_object_block_is_unchanged(self):
         self.assertEqual(object_wire.OBJECT_CONFIG_MAGIC, b"DLYOBJ01")
@@ -324,8 +327,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[175:176], editor_wire.SANDBOX_CLOTH_ACTIONS)
         self.assertEqual(names[176:177], editor_wire.SANDBOX_DETAIL_ACTIONS)
         self.assertEqual(names[177:178], editor_wire.SANDBOX_IK_ACTIONS)
-        self.assertEqual(names[178:], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
-        self.assertEqual(len(names), 180)
+        self.assertEqual(names[178:180], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(names[180:], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(len(names), 184)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
                          [164, 165, 166, 167, 168])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_RIG_ACTIONS],
@@ -337,7 +341,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names.index("scene_sandbox_rig_ik"), 177)
         self.assertEqual(names.index("scene_sandbox_rig_mesh_groups"), 178)
         self.assertEqual(names.index("scene_sandbox_rig_prop"), 179)
-        self.assertEqual(names[-1], "scene_sandbox_rig_prop")
+        self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_ANIM_ACTIONS],
+                         [180, 181, 182, 183])
+        self.assertEqual(names[-1], "scene_anim_move_key")
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(editor_wire.SANDBOX_WORKFLOW_ACTIONS,
                          ("scene_sandbox_duplicate", "scene_sandbox_clear_all",

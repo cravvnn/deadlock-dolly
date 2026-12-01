@@ -1,0 +1,249 @@
+#pragma once
+// Animation timeline (the bottom dock's Anim mode): the DLYANM01 wire block,
+// its decode and the pure evaluator the runtime runs every game tick.
+//
+// Time is shot seconds, 0 .. duration (1 .. 300 s, 10 s by default), so the
+// same timeline plays in Replay mode and on a future stage. Three track kinds:
+//   * clip strips per character: a stock clip placed at `start` for `length`
+//     seconds from `trim_in` at `speed`; two strips that overlap on one
+//     character crossfade across the overlap (rotations slerp, positions lerp);
+//   * whole-pose keys per character: quick controls, hands / face / extras,
+//     limb IK and bone overrides, interpolated between the surrounding keys;
+//   * move keys per placed item (characters, props, lights): position, angles
+//     (shortest way round), scale and, for lights, intensity and color.
+// Everything here is engine-free and allocation-light; the Windows runtime
+// samples clips and writes palettes, this file only says what to show.
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+#include "dolly_rig_pose.hpp"
+
+namespace dolly::anim {
+
+inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'A', 'N', 'M', '0', '1'};
+inline constexpr std::uint32_t kWireAbi = 1;
+inline constexpr std::size_t kPageBytes = 65536;
+inline constexpr std::size_t kMaxStrips = 64;
+inline constexpr std::size_t kMaxPoseKeys = 128;
+inline constexpr std::size_t kMaxMoveKeys = 256;
+inline constexpr std::size_t kMaxPoseRows = 2048;
+// One pose key carries at most one DLYRIG01 character's worth of rows.
+inline constexpr std::size_t kMaxRowsPerKey = rig::kWireMaxRows;
+
+inline constexpr float kDurationMin = 1.0f;
+inline constexpr float kDurationMax = 300.0f;
+inline constexpr float kDurationDefault = 10.0f;
+inline constexpr float kStripMinLength = 0.05f;
+inline constexpr float kTrimMax = rig::kClipMaxTime;
+
+// Header flags.
+inline constexpr std::uint32_t kFlagLoop = 1;
+inline constexpr std::uint32_t kHeaderFlags = kFlagLoop;
+// Strip flags.
+inline constexpr std::uint32_t kStripLoop = 1, kStripInPlace = 2;
+inline constexpr std::uint32_t kStripFlags = kStripLoop | kStripInPlace;
+// Move key flags: the key carries a light's intensity and color.
+inline constexpr std::uint32_t kMoveLight = 1;
+
+enum class Easing : std::uint8_t { Linear = 0, Smooth = 1, Step = 2, Count };
+inline constexpr const char* kEasingLabels[] = {"Linear", "Smooth", "Step"};
+
+#pragma pack(push, 1)
+struct WireHeader {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t strip_count;
+    std::uint32_t pose_count;
+    std::uint32_t move_count;
+    std::uint32_t row_count;
+    std::uint32_t reserved;
+    float duration;
+    float playhead;
+};
+struct WireStrip {
+    std::uint32_t uid;
+    std::uint32_t clip_id;
+    std::uint32_t flags;
+    float start;
+    float length;
+    float trim_in;
+    float speed;
+};
+struct WirePoseKey {
+    std::uint32_t uid;
+    std::uint32_t easing;
+    std::uint32_t first;  // first payload row
+    std::uint32_t count;  // payload rows
+    float time;
+};
+struct WireMoveKey {
+    std::uint32_t uid;
+    std::uint32_t easing;
+    std::uint32_t flags;
+    float time;
+    float position[3];
+    float angles[3];
+    float scale;
+    float intensity;
+    float color[3];
+};
+// A pose payload row: a DLYRIG01 row without its uid.
+struct WirePoseRow {
+    std::uint32_t key;
+    float value[3];
+};
+struct WireBlock {
+    WireHeader header;
+    WireStrip strips[kMaxStrips];
+    WirePoseKey poses[kMaxPoseKeys];
+    WireMoveKey moves[kMaxMoveKeys];
+    WirePoseRow rows[kMaxPoseRows];
+};
+#pragma pack(pop)
+static_assert(sizeof(WireHeader) == 48, "DLYANM01 header is 48 bytes");
+static_assert(sizeof(WireStrip) == 28, "DLYANM01 strip is 28 bytes");
+static_assert(sizeof(WirePoseKey) == 20, "DLYANM01 pose key is 20 bytes");
+static_assert(sizeof(WireMoveKey) == 60, "DLYANM01 move key is 60 bytes");
+static_assert(sizeof(WirePoseRow) == 16, "DLYANM01 pose row is 16 bytes");
+static_assert(sizeof(WireBlock) == 52528, "DLYANM01 block is 52,528 bytes");
+static_assert(sizeof(WireBlock) <= kPageBytes, "DLYANM01 fits its 64 KiB page");
+
+struct Strip {
+    std::uint32_t uid = 0;
+    std::uint32_t clip_id = 0;
+    float start = 0.0f;
+    float length = 1.0f;
+    float trim_in = 0.0f;
+    float speed = 1.0f;
+    bool loop = true;
+    bool in_place = true;
+    float end() const noexcept { return start + length; }
+};
+struct PoseKey {
+    std::uint32_t uid = 0;
+    float time = 0.0f;
+    Easing easing = Easing::Smooth;
+    rig::Pose pose;
+};
+struct MoveKey {
+    std::uint32_t uid = 0;
+    float time = 0.0f;
+    Easing easing = Easing::Smooth;
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1.0f;
+    bool light = false;
+    float intensity = 1.0f;
+    float color[3]{1.0f, 1.0f, 1.0f};
+};
+
+// The decoded timeline. Strips keep the editor's order (the dock's strip
+// index); pose and move keys keep theirs too (the key index), and the
+// evaluator searches per uid by time.
+struct Timeline {
+    std::uint32_t sequence = 0;
+    std::uint32_t rejected = 0;
+    float duration = kDurationDefault;
+    float playhead = 0.0f;
+    bool loop = true;
+    std::vector<Strip> strips;
+    std::vector<PoseKey> poses;
+    std::vector<MoveKey> moves;
+
+    bool active() const noexcept { return !strips.empty() || !poses.empty() || !moves.empty(); }
+    bool has_strips(std::uint32_t uid) const noexcept;
+    bool has_poses(std::uint32_t uid) const noexcept;
+    bool has_moves(std::uint32_t uid) const noexcept;
+};
+
+// Whole-block decode. A bad header (magic, ABI, odd sequence, counts past the
+// arrays, a duration out of range, a non-finite or out-of-range playhead,
+// stray flags) rejects the block. A bad row is skipped and counted: zero uid,
+// zero clip id, non-finite or out-of-range time / length / trim / speed, an
+// unknown easing, stray flags, a payload past the rows or one DLYRIG01 would
+// reject.
+bool decode(const WireBlock& block, Timeline& out);
+
+// ----- Evaluation ------------------------------------------------------------------
+// The eased segment parameter: Linear u, Smooth the Hermite smoothstep, Step 0
+// until the next key.
+float ease(Easing easing, float u) noexcept;
+// a -> b the short way round (degrees), so 170 -> -170 passes through 180.
+float lerp_angle(float a, float b, float u) noexcept;
+// Shortest-path slerp of two rotations (nlerp when nearly parallel).
+rig::Quat slerp(const rig::Quat& a, const rig::Quat& b, float u) noexcept;
+// Positions and scale lerp, rotations slerp.
+rig::BoneTransform blend(const rig::BoneTransform& a, const rig::BoneTransform& b,
+                         float u) noexcept;
+// Blend two sampled frames bone by bone into `out` (sizes must agree).
+bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std::size_t count,
+                  float u, rig::BoneTransform* out) noexcept;
+
+// The timeline clock: `time` wrapped into [0, duration) when looping, else
+// clamped to [0, duration]. Non-finite time is 0.
+double wrap_time(double time, double duration, bool loop) noexcept;
+
+// One clip layer a character shows at a time: the strip, its clip-local time
+// and its weight. At most two layers: the earlier strip fading out and the
+// later one fading in across their overlap.
+struct ClipLayer {
+    const Strip* strip = nullptr;
+    double clip_time = 0.0;
+    float weight = 1.0f;
+};
+// The strip's clip-local seconds at timeline time `t` (before the clip's own
+// loop / clamp, which the sampler applies).
+double strip_clip_time(const Strip& strip, double t) noexcept;
+// The crossfade weight of the later strip `b` over the earlier `a` at `t`:
+// 0 at the start of their overlap, 1 at its end, smoothstepped in between.
+float crossfade_weight(const Strip& a, const Strip& b, double t) noexcept;
+// The layers of `uid` at `t` (0: no strip covers t). With three or more
+// covering strips the two latest starts win.
+std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
+                        ClipLayer out[2]) noexcept;
+
+// Interpolate two whole poses: quick controls and limb targets lerp, hands /
+// face / extras lerp and round (hand presets and Look at camera step at the
+// middle), bone overrides slerp as quaternions (a bone only one side has turns
+// from rest), the pelvis lerps. A limb on in one key only steps at the middle.
+// Preset, clip, cloth, bodygroups and attachment come from `a`.
+rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u);
+// The pose keys of `uid` at `t`: the first key before it, the last after it,
+// eased between the two around it (the earlier key's easing). False when the
+// uid has no pose key.
+bool evaluate_pose(const Timeline& timeline, std::uint32_t uid, double t, rig::Pose& out);
+
+struct MoveSample {
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1.0f;
+    bool light = false;
+    float intensity = 1.0f;
+    float color[3]{1.0f, 1.0f, 1.0f};
+    bool same(const MoveSample& other) const noexcept;
+};
+// The move keys of `uid` at `t` (held before the first and after the last);
+// false when the uid has no move key.
+bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t, MoveSample& out) noexcept;
+
+// Editor action payloads (editor_wire.SANDBOX_ANIM_ACTIONS). `kind` 0 is
+// SceneAnimTimeline, 1 SceneAnimClip, 2 SceneAnimPoseKey, 3 SceneAnimMoveKey;
+// `value` the target index and `pose` the seven values, pose[0] the op.
+// Rejects an unknown op, a non-integer or out-of-range target, a time outside
+// 0..300 s, a length, trim or speed out of range, stray flags, a merge other
+// than 0 / 1 (or on an op that cannot merge) and non-zero unused values.
+inline constexpr std::uint32_t kActionTargets = 256;
+bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
+
+// What the dock's overlap wedge draws: every pair of strips on one character
+// that overlap, as (earlier index, later index, overlap start, overlap end).
+struct Overlap {
+    std::size_t a = 0, b = 0;
+    float start = 0.0f, end = 0.0f;
+};
+std::vector<Overlap> overlaps(const Timeline& timeline);
+
+}  // namespace dolly::anim

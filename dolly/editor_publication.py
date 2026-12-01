@@ -306,6 +306,10 @@ def configure(app):
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
         selected = int(getattr(app, "_scene_selected", -1))
         cache = str(vpk_models.default_cache_dir())
+        # The animation timeline and the dock's committed playhead (session
+        # state, never in the shot history).
+        anim = getattr(app.project, "anim_timeline", None) or {}
+        anim_playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
         signature = (tuple((obj.uid, obj.library_id, obj.model, tuple(obj.position),
                             tuple(obj.angles), obj.scale, obj.name, obj.light_type,
                             tuple(obj.color), obj.intensity, obj.radius, obj.inner_cone,
@@ -313,12 +317,14 @@ def configure(app):
                             obj.visible, tuple(rig_pose.wire_rows(obj.rig_pose)))
                            for obj in objects),
                      sandbox_active, selected, cache,
-                     bool(getattr(app, "_vpk_thumbs_warmed", False)))
+                     bool(getattr(app, "_vpk_thumbs_warmed", False)),
+                     repr(anim), anim_playhead)
         if (getattr(app, "_native_sandbox_bridge", None) is not bridge
                 or getattr(app, "_native_sandbox_cache", None) != signature):
             publish_sandbox(objects, active=sandbox_active, selected=selected,
                             cache_dir=cache,
-                            prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)))
+                            prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)),
+                            anim=anim, anim_playhead=anim_playhead)
             app._native_sandbox_bridge, app._native_sandbox_cache = bridge, signature
     publish_follow = getattr(bridge, "configure_editor_follow", None)
     if callable(publish_follow):

@@ -809,6 +809,8 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
     // Sandbox clips follow the replay while it plays (wall clock otherwise).
     scene_sandbox_runtime::set_session_clock(demo.time,
                                              demo.playing && !demo.paused && !demo.seeking);
+    // The animation timeline follows the shot seconds of a playing path.
+    scene_sandbox_runtime::set_shot_clock(shot_phase);
 }
 
 static bool read_demo(DemoState& result) noexcept {

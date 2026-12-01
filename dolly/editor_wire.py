@@ -186,9 +186,32 @@ SANDBOX_IK_ACTIONS = ("scene_sandbox_rig_ik",)
 #             onto the character's bone, or removes it when already held
 # Exact ids: 178 rig_mesh_groups, 179 rig_prop.
 SANDBOX_APPEARANCE_ACTIONS = ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop")
+# Animation timeline (the bottom dock's Anim mode), appended strictly after
+# 179. `value` is the target: a placed index for an add / capture, else the
+# strip or key index (0..255). pose[0] is the op:
+#   anim_timeline: op 0 duration pose[1] (1..300 s); op 1 playhead pose[1]
+#                  (0..duration, session only, no Undo step); op 2 loop
+#                  pose[1] (0 / 1); pose[2..6] = 0
+#   anim_clip: op 0 add a strip on the character at `value`: pose[1] clip id
+#              (exact integer), pose[2] start, pose[3] length (>= 0.05 s),
+#              pose[4] speed (0.25..2), pose[5] flags (1 loop, 2 in place),
+#              pose[6] = 0; op 1 edit strip `value`: pose[1] start,
+#              pose[2] length, pose[3] trim in, pose[4] speed, pose[5] flags,
+#              pose[6] = 1 merges a drag into the previous step; op 2 delete
+#              strip `value`, pose[1..6] = 0
+#   anim_pose_key / anim_move_key: op 0 key the object at `value` at
+#              pose[1] seconds (a character's pose layers / any object's
+#              transform and a light's look); op 1 retime key `value` to
+#              pose[1], pose[6] = 1 merges a drag; op 2 set key `value`'s
+#              easing to pose[1] (0 linear, 1 smooth, 2 step); op 3 delete
+#              key `value`. Unused values are 0.
+# Exact ids: 180 anim_timeline, 181 anim_clip, 182 anim_pose_key,
+# 183 anim_move_key.
+SANDBOX_ANIM_ACTIONS = ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
+                        "scene_anim_move_key")
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
-                  + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS)
+                  + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

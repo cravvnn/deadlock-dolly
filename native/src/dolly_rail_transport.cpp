@@ -8,9 +8,12 @@
 #include <cstdio>
 #include <cstdlib>
 namespace dolly {
-// 188 px docked; the curve view is 341 px, plus 40 while a tangent lane shows.
+// 188 px docked; the curve view is 341 px, plus 40 while a tangent lane shows;
+// the Anim dock is 230 px by default and resizable (180 .. 560).
 float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
     const float s = panel_scale;
+    if (anim_view_)
+        return anim_dock_height() * s;
     if (!curve_view_)
         return 188 * s;
     const auto graph = visualization_snapshot();
@@ -35,6 +38,14 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                kills_ready = have_events && events.status == 2;
     const auto recording = editor_recording_status();
     const bool locked = editor_recording_locks_cameras(recording.state);
+    // A new replay session drops the Anim dock's playback and scrub.
+    if (const auto graph = visualization_snapshot()) {
+        if (graph->session_id() != anim_session_) {
+            if (anim_session_)
+                stop_anim_transport();
+            anim_session_ = graph->session_id();
+        }
+    }
     const float width = 1120 * s, height = docked_transport_height(state);
     const float left = (io.DisplaySize.x - width) * .5f;
     rail_bar_offset_.x = std::clamp(rail_bar_offset_.x, -left, left);
@@ -68,27 +79,16 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8 * s, 10 * s));
         draw_curve_workspace(state, list);
         ImGui::PopStyleVar(3);
+    } else if (anim_view_) {
+        cancel_position_graph();
+        draw_anim_workspace(state);
     } else {
         cancel_position_graph();
         k::BeginRegion(o, 1120);
         {
             f::Greyed dim(!state.ready || state.busy);
-            auto tab = [&](const char* name, float x, float w, int mode) {
-                k::At(x, 17);
-                if (k::Tab(name,
-                           mode == 0   ? !lite_campath_timeline_
-                           : mode == 1 ? lite_campath_timeline_
-                                       : false,
-                           w)) {
-                    curve_view_ = mode == 2;
-                    lite_campath_timeline_ = mode == 1;
-                    timeline_view_id_ = nullptr;
-                }
-            };
-            tab("Replay", 17, 64, 0);
-            tab("Campaths", 85, 84, 1);
-            tab("Curves", 173, 67, 2);
-            k::At(252, 17);
+            draw_dock_modes();
+            k::At(312, 17);
             if (k::Button("Play cinematic", 108, k::Btn::Primary,
                           state.camera_count < 2 || !have_list || state.playing || !state.paused ||
                               state.attach_preview || locked || cinematic_preparing_)) {

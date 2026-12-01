@@ -195,6 +195,7 @@ def _scene_changed(app, publish, message=None, merge_key=None):
     (the desktop records on slider release instead). The key names the placed
     object's stable ``uid``, so two different lights never merge.
     """
+    _anim_prune(app)
     previous = getattr(app, "_history_edit_group", None)
     app._history_edit_group = merge_key
     try:
@@ -286,6 +287,7 @@ def _scene_transform(app, event, publish):
     app.project = picks.set_transform(
         app.project, index, position=[pose[0], pose[1], pose[2]],
         angles=[pose[3], pose[4], pose[5]], scale=pose[6])
+    _anim_autokey(app, index, move=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "transform"))
 
 
@@ -307,6 +309,8 @@ def _scene_set(app, event, publish, *, kind, **changes):
     from . import object_picker as picks
     index = _scene_index(event)
     app.project = picks.set_properties(app.project, index, **changes)
+    if kind in ("color", "intensity"):
+        _anim_autokey(app, index, move=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, kind))
 
 
@@ -507,6 +511,7 @@ def _scene_rig_control(app, event, publish):
         raise ValueError("Choose a placed object first")
     pose = rig_pose.with_control(current[index].rig_pose, name, degrees)
     app.project = picks.set_rig_pose(app.project, index, pose)
+    _anim_autokey(app, index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{name}"))
 
 
@@ -521,6 +526,7 @@ def _scene_rig_bone(app, event, publish):
         raise ValueError("Choose a placed object first")
     pose = rig_pose.with_bone(current[index].rig_pose, key, (pitch, yaw, roll))
     app.project = picks.set_rig_pose(app.project, index, pose)
+    _anim_autokey(app, index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{key:08x}"))
 
 
@@ -734,6 +740,7 @@ def _scene_rig_detail(app, event, publish):
     if updated == previous:
         return
     app.project = picks.set_rig_pose(app.project, index, pose)
+    _anim_autokey(app, index, pose=True)
     label = current[index].name or "the character"
     message = None
     if not updated:
@@ -787,6 +794,7 @@ def _scene_rig_ik(app, event, publish):
     if rig_pose.validate(pose) == rig_pose.validate(current[index].rig_pose):
         return
     app.project = picks.set_rig_pose(app.project, index, pose)
+    _anim_autokey(app, index, pose=True)
     merge_key = _scene_merge_key(app, index, "rig:ik") if merge else None
     _scene_changed(app, publish, message, merge_key=merge_key)
 
@@ -845,6 +853,203 @@ def _scene_rig_prop(app, event, publish):
     prop = hero_props.HERO_PROPS[identity].label
     _scene_changed(app, publish,
                    f"{label} {'holds' if added else 'put away'} the {prop}.")
+
+
+# -- Animation timeline (editor_wire.SANDBOX_ANIM_ACTIONS) ---------------------
+
+def _anim_of(app):
+    return getattr(app.project, "anim_timeline", None) or {}
+
+
+def _anim_playhead(app):
+    from . import anim_timeline
+    duration, _loop = anim_timeline.settings(_anim_of(app))
+    try:
+        playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        playhead = 0.0
+    return min(duration, max(0.0, playhead)) if math.isfinite(playhead) else 0.0
+
+
+def _anim_set(app, timeline):
+    app.project = replace(app.project, anim_timeline=timeline)
+
+
+def _anim_prune(app):
+    """Drop the tracks of objects a scene edit removed (one Undo step with it)."""
+    from . import anim_timeline
+    timeline = getattr(getattr(app, "project", None), "anim_timeline", None)
+    if not timeline:
+        return
+    pruned = anim_timeline.prune(timeline, app.project.objects)
+    if pruned != timeline:
+        _anim_set(app, pruned)
+
+
+def _anim_autokey(app, index, *, move=False, pose=False):
+    """Auto-key: an edit of an object that already has keys of that kind
+    re-keys it at the playhead, so the timeline shows the edit (same Undo step)."""
+    from . import anim_timeline
+    timeline = getattr(getattr(app, "project", None), "anim_timeline", None)
+    if not timeline:
+        return
+    try:
+        obj = app.project.objects[index]
+    except (AttributeError, IndexError, TypeError):
+        return
+    uid = int(getattr(obj, "uid", 0) or 0)
+    playhead = _anim_playhead(app)
+    if move and anim_timeline.has_track(timeline, "moves", uid):
+        timeline, _key = anim_timeline.capture_move(timeline, uid, playhead, obj)
+    if pose and anim_timeline.has_track(timeline, "poses", uid):
+        timeline, _key = anim_timeline.capture_pose(timeline, uid, playhead, obj.rig_pose)
+    _anim_set(app, timeline)
+
+
+def _anim_index(event, limit):
+    value = event.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or value != int(value) or not 0 <= value < limit:
+        raise ValueError("Choose a timeline item first")
+    return int(value)
+
+
+def _anim_label(app, uid):
+    for obj in getattr(app.project, "objects", ()):
+        if obj.uid == uid:
+            return obj.name or "the object"
+    return "the object"
+
+
+def _scene_anim_timeline(app, event, publish):
+    """Duration, playhead and loop of the timeline. The playhead is session
+    state: it is published but never recorded in the shot history."""
+    from . import anim_timeline
+    op, value, *rest = _scene_pose_values(event, 7)
+    if op not in (0, 1, 2) or any(rest) or event.get("value") not in (0, 0.0):
+        raise ValueError("The timeline settings are invalid")
+    timeline = _anim_of(app)
+    if op == 1:
+        duration, _loop = anim_timeline.settings(timeline)
+        if not 0.0 <= value <= duration:
+            raise ValueError("The playhead must stay inside the timeline")
+        app._anim_playhead = round(value, 4) + 0.0
+        publish()
+        return
+    if op == 0:
+        if not anim_timeline.DURATION_MIN <= value <= anim_timeline.DURATION_MAX:
+            raise ValueError("The timeline lasts 1 to 300 seconds")
+        updated = anim_timeline.set_duration(timeline, value)
+        message = f"The timeline lasts {value:g} s."
+    else:
+        if value not in (0, 1):
+            raise ValueError("Loop must be on or off")
+        updated = anim_timeline.set_loop(timeline, bool(value))
+        message = "The timeline loops." if value else "The timeline plays once."
+    if not updated:
+        app.status_text.set("Add a clip strip or a key first.")
+        publish()
+        return
+    if updated == timeline:
+        return
+    _anim_set(app, updated)
+    _scene_changed(app, publish, message)
+
+
+def _scene_anim_clip(app, event, publish):
+    """Clip strips: add on a character, move / trim / retime (a drag merges
+    into one Undo step) and delete."""
+    from . import anim_timeline
+    op, a, b, c, d, e, merge = _scene_pose_values(event, 7)
+    timeline = _anim_of(app)
+    if op == 0:
+        index = _anim_index(event, len(app.project.objects))
+        obj = app.project.objects[index]
+        if not obj.is_character:
+            raise ValueError("Clip strips go on a character")
+        if a != int(a) or not 0 < a <= 0xFFFFFFFF or e != int(e) or not 0 <= e <= 3 or merge:
+            raise ValueError("The clip strip is invalid")
+        identity = int(a)
+        path = _scene_clip_path(app, identity)
+        timeline, _strip = anim_timeline.add_strip(
+            timeline, obj.uid, identity, b, max(anim_timeline.STRIP_MIN, c), path=path,
+            speed=d, loop=bool(int(e) & anim_timeline.STRIP_LOOP),
+            in_place=bool(int(e) & anim_timeline.STRIP_IN_PLACE))
+        _anim_set(app, timeline)
+        _scene_changed(app, publish, f"{obj.name or 'The character'} plays "
+                                     f"{_scene_clip_name(path)} at {b:.2f} s.")
+        return
+    index = _anim_index(event, len(timeline.get("clips", [])))
+    if op == 1:
+        if e != int(e) or not 0 <= e <= 3 or merge not in (0, 1):
+            raise ValueError("The clip strip is invalid")
+        updated = anim_timeline.update_strip(
+            timeline, index, start=a, length=b, trim_in=c, speed=d,
+            loop=bool(int(e) & anim_timeline.STRIP_LOOP),
+            in_place=bool(int(e) & anim_timeline.STRIP_IN_PLACE))
+        if updated == timeline:
+            return
+        uid = timeline["clips"][index]["uid"]
+        _anim_set(app, updated)
+        _scene_changed(app, publish, merge_key=f"anim:clip:{index}:{uid}" if merge else None)
+        return
+    if op == 2:
+        if any((a, b, c, d, e, merge)):
+            raise ValueError("The clip strip is invalid")
+        uid = timeline["clips"][index]["uid"]
+        _anim_set(app, anim_timeline.delete_strip(timeline, index))
+        _scene_changed(app, publish, f"Removed a clip strip from {_anim_label(app, uid)}.")
+        return
+    raise ValueError("The clip strip is invalid")
+
+
+def _scene_anim_key(app, event, publish, name):
+    """Pose keys (``name`` "poses") or move keys ("moves"): capture, retime,
+    easing and delete. A capture on an existing key replaces it."""
+    from . import anim_timeline
+    op, a, *rest = _scene_pose_values(event, 7)
+    merge = rest[-1]
+    if op not in (0, 1, 2, 3) or any(rest[:-1]) or merge not in (0, 1) \
+            or (merge and op != 1):
+        raise ValueError("The keyframe edit is invalid")
+    timeline = _anim_of(app)
+    noun = "pose" if name == "poses" else "move"
+    if op == 0:
+        index = _anim_index(event, len(app.project.objects))
+        obj = app.project.objects[index]
+        if name == "poses":
+            if not obj.is_character:
+                raise ValueError("Pose keys go on a character")
+            timeline, _key = anim_timeline.capture_pose(timeline, obj.uid, a, obj.rig_pose)
+        else:
+            timeline, _key = anim_timeline.capture_move(timeline, obj.uid, a, obj)
+        _anim_set(app, timeline)
+        _scene_changed(app, publish,
+                       f"Keyed the {noun} of {obj.name or 'the object'} at {a:.2f} s.")
+        return
+    index = _anim_index(event, len(timeline.get(name, [])))
+    uid = timeline[name][index]["uid"]
+    if op == 1:
+        updated = anim_timeline.retime_key(timeline, name, index, a)
+        if updated == timeline:
+            return
+        _anim_set(app, updated)
+        _scene_changed(app, publish,
+                       merge_key=f"anim:{noun}:{index}:{uid}" if merge else None)
+    elif op == 2:
+        if a != int(a) or not 0 <= a < len(anim_timeline.EASINGS):
+            raise ValueError("Choose Linear, Smooth or Step")
+        updated = anim_timeline.set_key_easing(timeline, name, index,
+                                               anim_timeline.EASINGS[int(a)])
+        if updated == timeline:
+            return
+        _anim_set(app, updated)
+        _scene_changed(app, publish, f"{anim_timeline.EASING_LABELS[int(a)]} easing.")
+    else:
+        if a:
+            raise ValueError("The keyframe edit is invalid")
+        _anim_set(app, anim_timeline.delete_key(timeline, name, index))
+        _scene_changed(app, publish, f"Removed a {noun} key of {_anim_label(app, uid)}.")
 
 
 def _native_operation(app, label, function, bridge, *, complete=None):
@@ -1283,6 +1488,13 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_mesh_groups(app, event, publish)
     elif action == "scene_sandbox_rig_prop":
         _scene_rig_prop(app, event, publish)
+    elif action == "scene_anim_timeline":
+        _scene_anim_timeline(app, event, publish)
+    elif action == "scene_anim_clip":
+        _scene_anim_clip(app, event, publish)
+    elif action in ("scene_anim_pose_key", "scene_anim_move_key"):
+        _scene_anim_key(app, event, publish,
+                        "poses" if action == "scene_anim_pose_key" else "moves")
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

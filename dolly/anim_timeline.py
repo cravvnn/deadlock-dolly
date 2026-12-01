@@ -1,0 +1,768 @@
+"""Animation timeline: the bottom dock's Anim mode, its JSON and DLYANM01.
+
+Time is shot seconds (``0 .. duration_s``, 1 .. 300 s, 10 s by default), so
+one timeline plays the same in Replay mode and on a future stage. The project
+stores it as ``project["anim_timeline"]`` and omits it while it holds no
+track, so older projects load (and save) exactly as before::
+
+    {"duration_s": 10.0, "loop": true,
+     "clips": [{"uid": 3, "clip_id": 123, "path": "models/.../x.vnmclip_c",
+                "start_s": 0.0, "duration_s": 1.2, "trim_in_s": 0.0,
+                "speed": 1.0, "loop": true, "in_place": true}],
+     "poses": [{"uid": 3, "time_s": 1.4, "easing": "smooth", "pose": {...}}],
+     "moves": [{"uid": 5, "time_s": 0.0, "easing": "linear",
+                "position": [x, y, z], "angles": [p, y, r], "scale": 1.0,
+                "intensity": 4.0, "color": [1, 0.8, 0.6]}]}
+
+* ``clips`` are clip strips on a character (``uid``). Two strips that
+  overlap on one character crossfade across the overlap.
+* ``poses`` are whole-pose keys: a ``rig_pose`` holding only the pose layers
+  (quick controls, bone overrides, hands / face / extras, limb IK).
+* ``moves`` key any placed item's transform; a light's key also carries its
+  intensity and color.
+
+``pack`` writes the seqlocked DLYANM01 block of the 64 KiB Anim page
+(``object_wire.SCENE_ANIM_OFFSET``); ``unpack`` reads it back for tests and
+diagnostics. The editing helpers return new dicts (the project keeps the
+previous one for Undo). ``evaluate_*`` mirror the native evaluator
+(``dolly_anim_timeline.cpp``) for tests and previews.
+"""
+from __future__ import annotations
+
+import copy
+import math
+import struct
+
+from . import rig_pose
+
+MAGIC = b"DLYANM01"
+ABI = 1
+PAGE_BYTES = 65536
+MAX_STRIPS = 64
+MAX_POSE_KEYS = 128
+MAX_MOVE_KEYS = 256
+MAX_POSE_ROWS = 2048
+MAX_ROWS_PER_KEY = rig_pose.MAX_WIRE_ROWS
+
+DURATION_MIN = 1.0
+DURATION_MAX = 300.0
+DURATION_DEFAULT = 10.0
+STRIP_MIN = 0.05
+TRIM_MAX = rig_pose.CLIP_MAX_TIME
+SPEED_RANGE = rig_pose.CLIP_SPEED_RANGE
+POSITION_LIMIT = 1_000_000.0
+ANGLE_LIMIT = 100_000.0
+SCALE_RANGE = (0.05, 20.0)
+INTENSITY_RANGE = (0.0, 100.0)
+# Two keys of one item closer than this are the same key (a capture replaces).
+SAME_TIME = 1e-3
+
+EASINGS = ("linear", "smooth", "step")
+EASING_LABELS = ("Linear", "Smooth", "Step")
+DEFAULT_EASING = "smooth"
+
+FLAG_LOOP = 1
+STRIP_LOOP = 1
+STRIP_IN_PLACE = 2
+MOVE_LIGHT = 1
+
+# The pose layers a pose key keeps from a character's rig_pose.
+POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS)
+
+HEADER = struct.Struct("<8s8I2f")
+STRIP = struct.Struct("<3I4f")
+POSE_KEY = struct.Struct("<4If")
+MOVE_KEY = struct.Struct("<3I12f")
+POSE_ROW = struct.Struct("<I3f")
+STRIPS_OFFSET = HEADER.size
+POSES_OFFSET = STRIPS_OFFSET + MAX_STRIPS * STRIP.size
+MOVES_OFFSET = POSES_OFFSET + MAX_POSE_KEYS * POSE_KEY.size
+ROWS_OFFSET = MOVES_OFFSET + MAX_MOVE_KEYS * MOVE_KEY.size
+BLOCK_BYTES = ROWS_OFFSET + MAX_POSE_ROWS * POSE_ROW.size
+assert HEADER.size == 48 and STRIP.size == 28 and POSE_KEY.size == 20
+assert MOVE_KEY.size == 60 and POSE_ROW.size == 16
+assert BLOCK_BYTES == 52528 and BLOCK_BYTES <= PAGE_BYTES
+
+_CLIP_FIELDS = ("uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed",
+                "loop", "in_place")
+_POSE_FIELDS = ("uid", "time_s", "easing", "pose")
+_MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "intensity", "color")
+
+
+# -- validation -----------------------------------------------------------------
+
+def _finite(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number")
+    return float(value)
+
+
+def _ranged(value, low, high, label):
+    number = _finite(value, label)
+    if not low <= number <= high:
+        raise ValueError(f"{label} must be between {low:g} and {high:g}")
+    return number
+
+
+def _time(value, label):
+    """A timeline time in shot seconds, rounded to 0.1 ms."""
+    return round(_ranged(value, 0.0, DURATION_MAX, label), 4) + 0.0
+
+
+def _uid(value, label):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value <= 0xFFFFFFFF:
+        raise ValueError(f"{label} must name a placed object")
+    return value
+
+
+def _flag(value, default, label):
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{label} must be true or false")
+    return value
+
+
+def _easing(value, label):
+    value = DEFAULT_EASING if value is None else value
+    if value not in EASINGS:
+        raise ValueError(f"{label} easing must be one of {', '.join(EASINGS)}")
+    return value
+
+
+def _vector(value, limit, label):
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{label} must hold three numbers")
+    return [round(_ranged(item, -limit, limit, label), 4) + 0.0 for item in value]
+
+
+def pose_layers(pose) -> dict:
+    """The pose layers of one ``rig_pose`` (what a pose key stores)."""
+    pose = rig_pose.validate(pose or {})
+    return rig_pose.validate({name: pose[name] for name in POSE_LAYERS if name in pose})
+
+
+def _clip(value, label):
+    if not isinstance(value, dict) or set(value) - set(_CLIP_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(_CLIP_FIELDS)}")
+    path = value.get("path")
+    identity = value.get("clip_id")
+    if path is not None:
+        path = rig_pose.clip_path(path)
+        if identity is not None and identity != rig_pose.clip_id(path):
+            raise ValueError(f"{label} clip_id does not match its path")
+        identity = rig_pose.clip_id(path)
+    if isinstance(identity, bool) or not isinstance(identity, int) \
+            or not 0 < identity <= 0xFFFFFFFF:
+        raise ValueError(f"{label} needs a clip path or a non-zero clip_id")
+    result = {"uid": _uid(value.get("uid"), f"{label} uid"), "clip_id": identity}
+    if path is not None:
+        result["path"] = path
+    result["start_s"] = _time(value.get("start_s", 0.0), f"{label} start")
+    length = _ranged(value.get("duration_s", 1.0), STRIP_MIN, DURATION_MAX, f"{label} duration")
+    result["duration_s"] = round(length, 4) + 0.0
+    result["trim_in_s"] = round(_ranged(value.get("trim_in_s", 0.0), 0.0, TRIM_MAX,
+                                        f"{label} trim"), 4) + 0.0
+    result["speed"] = round(_ranged(value.get("speed", 1.0), *SPEED_RANGE, f"{label} speed"),
+                            2) + 0.0
+    result["loop"] = _flag(value.get("loop"), True, f"{label} loop")
+    result["in_place"] = _flag(value.get("in_place"), True, f"{label} in place")
+    return result
+
+
+def _pose_key(value, label):
+    if not isinstance(value, dict) or set(value) - set(_POSE_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(_POSE_FIELDS)}")
+    pose = rig_pose.validate(value.get("pose") or {}, f"{label} pose")
+    if set(pose) - set(POSE_LAYERS):
+        raise ValueError(f"{label} pose holds only controls, bones, hands, face, extras and ik")
+    if rig_pose.row_count(pose) > MAX_ROWS_PER_KEY:
+        raise ValueError(f"{label} pose holds too many bones")
+    return {"uid": _uid(value.get("uid"), f"{label} uid"),
+            "time_s": _time(value.get("time_s"), f"{label} time"),
+            "easing": _easing(value.get("easing"), label), "pose": pose}
+
+
+def _move_key(value, label):
+    if not isinstance(value, dict) or set(value) - set(_MOVE_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(_MOVE_FIELDS)}")
+    result = {"uid": _uid(value.get("uid"), f"{label} uid"),
+              "time_s": _time(value.get("time_s"), f"{label} time"),
+              "easing": _easing(value.get("easing"), label),
+              "position": _vector(value.get("position"), POSITION_LIMIT, f"{label} position"),
+              "angles": _vector(value.get("angles"), ANGLE_LIMIT, f"{label} angles"),
+              "scale": round(_ranged(value.get("scale", 1.0), *SCALE_RANGE,
+                                     f"{label} scale"), 4) + 0.0}
+    has_intensity = value.get("intensity") is not None
+    has_color = value.get("color") is not None
+    if has_intensity != has_color:
+        raise ValueError(f"{label} light keys carry both intensity and color")
+    if has_intensity:
+        result["intensity"] = round(_ranged(value["intensity"], *INTENSITY_RANGE,
+                                            f"{label} intensity"), 4) + 0.0
+        color = value["color"]
+        if not isinstance(color, (list, tuple)) or len(color) != 3:
+            raise ValueError(f"{label} color must be red, green and blue")
+        result["color"] = [round(_ranged(c, 0.0, 1.0, f"{label} color"), 4) + 0.0
+                           for c in color]
+    return result
+
+
+def _no_twins(keys, label):
+    seen = {}
+    for key in keys:
+        for other in seen.get(key["uid"], ()):
+            if abs(other - key["time_s"]) < 1e-6:
+                raise ValueError(f"{label} holds two keys at one time for one object")
+        seen.setdefault(key["uid"], []).append(key["time_s"])
+
+
+def validate(value, label: str = "Anim timeline") -> dict:
+    """A normalized copy of ``value``; ``{}`` when it holds no track."""
+    if value is None or value == {}:
+        return {}
+    if not isinstance(value, dict) \
+            or set(value) - {"duration_s", "loop", "clips", "poses", "moves"}:
+        raise ValueError(f"{label} must hold only duration_s, loop, clips, poses and moves")
+    duration = round(_ranged(value.get("duration_s", DURATION_DEFAULT), DURATION_MIN,
+                             DURATION_MAX, f"{label} duration"), 4) + 0.0
+    loop = _flag(value.get("loop"), True, f"{label} loop")
+    lists = {}
+    for name, limit, check in (("clips", MAX_STRIPS, _clip), ("poses", MAX_POSE_KEYS, _pose_key),
+                               ("moves", MAX_MOVE_KEYS, _move_key)):
+        items = value.get(name, [])
+        if not isinstance(items, (list, tuple)):
+            raise ValueError(f"{label} {name} must be a list")
+        if len(items) > limit:
+            raise ValueError(f"{label} holds at most {limit} {name}")
+        lists[name] = [check(item, f"{label} {name[:-1]} {index}")
+                       for index, item in enumerate(items)]
+    _no_twins(lists["poses"], label)
+    _no_twins(lists["moves"], label)
+    if sum(rig_pose.row_count(key["pose"]) for key in lists["poses"]) > MAX_POSE_ROWS:
+        raise ValueError(f"{label} pose keys hold too many bones")
+    if not any(lists.values()):
+        return {}
+    result = {"duration_s": duration, "loop": loop}
+    for name in ("clips", "poses", "moves"):
+        if lists[name]:
+            result[name] = lists[name]
+    return result
+
+
+def is_empty(timeline) -> bool:
+    return not validate(timeline)
+
+
+def settings(timeline) -> tuple[float, bool]:
+    """``(duration_s, loop)`` of a validated (possibly empty) timeline."""
+    timeline = timeline or {}
+    return (float(timeline.get("duration_s", DURATION_DEFAULT)),
+            bool(timeline.get("loop", True)))
+
+
+# -- editing --------------------------------------------------------------------
+
+def _base(timeline, duration=None, loop=None):
+    result = copy.deepcopy(validate(timeline)) or {}
+    current_duration, current_loop = settings(timeline)
+    result["duration_s"] = current_duration if duration is None else duration
+    result["loop"] = current_loop if loop is None else loop
+    return result
+
+
+def _finish(result):
+    return validate(result)
+
+
+def set_duration(timeline, seconds) -> dict:
+    """A new duration; an empty timeline stays empty (nothing to keep)."""
+    seconds = round(_ranged(seconds, DURATION_MIN, DURATION_MAX, "Timeline duration"), 4) + 0.0
+    return _finish(_base(timeline, duration=seconds))
+
+
+def set_loop(timeline, loop) -> dict:
+    return _finish(_base(timeline, loop=bool(loop)))
+
+
+def add_strip(timeline, uid, clip_id, start, length, *, path=None, trim_in=0.0, speed=1.0,
+              loop=True, in_place=True) -> tuple[dict, int]:
+    """Append a clip strip; returns the timeline and the new strip's index."""
+    result = _base(timeline)
+    strip = {"uid": uid, "clip_id": clip_id, "start_s": start, "duration_s": length,
+             "trim_in_s": trim_in, "speed": speed, "loop": loop, "in_place": in_place}
+    if path:
+        strip["path"] = path
+    clips = result.setdefault("clips", [])
+    if len(clips) >= MAX_STRIPS:
+        raise ValueError(f"The timeline holds at most {MAX_STRIPS} clip strips")
+    clips.append(strip)
+    return _finish(result), len(clips) - 1
+
+
+def update_strip(timeline, index, *, start=None, length=None, trim_in=None, speed=None,
+                 loop=None, in_place=None) -> dict:
+    result = _base(timeline)
+    clips = result.get("clips", [])
+    if not 0 <= index < len(clips):
+        raise ValueError("Choose a clip strip first")
+    strip = clips[index]
+    for name, value in (("start_s", start), ("duration_s", length), ("trim_in_s", trim_in),
+                        ("speed", speed), ("loop", loop), ("in_place", in_place)):
+        if value is not None:
+            strip[name] = value
+    return _finish(result)
+
+
+def delete_strip(timeline, index) -> dict:
+    result = _base(timeline)
+    clips = result.get("clips", [])
+    if not 0 <= index < len(clips):
+        raise ValueError("Choose a clip strip first")
+    del clips[index]
+    return _finish(result)
+
+
+def _capture(result, name, key, limit):
+    keys = result.setdefault(name, [])
+    for index, existing in enumerate(keys):
+        if existing["uid"] == key["uid"] and abs(existing["time_s"] - key["time_s"]) < SAME_TIME:
+            key["easing"] = existing.get("easing", DEFAULT_EASING)
+            keys[index] = key
+            return index
+    if len(keys) >= limit:
+        raise ValueError(f"The timeline holds at most {limit} {name[:-1]} keys")
+    keys.append(key)
+    return len(keys) - 1
+
+
+def capture_pose(timeline, uid, time_s, pose, easing=DEFAULT_EASING) -> tuple[dict, int]:
+    """Key a character's pose layers at ``time_s`` (replacing a key already there)."""
+    result = _base(timeline)
+    key = {"uid": uid, "time_s": _time(time_s, "Pose key time"), "easing": easing,
+           "pose": pose_layers(pose)}
+    index = _capture(result, "poses", key, MAX_POSE_KEYS)
+    return _finish(result), index
+
+
+def _flag_of(obj, name) -> bool:
+    """A PlacedObject property (or a dict's flag) such as ``is_light``."""
+    value = obj.get(name, False) if isinstance(obj, dict) else getattr(obj, name, False)
+    return bool(value() if callable(value) else value)
+
+
+def _is_light(obj) -> bool:
+    kind = obj.get("kind", "") if isinstance(obj, dict) else getattr(obj, "kind", "")
+    return kind == "light" or _flag_of(obj, "is_light")
+
+
+def move_values(obj) -> dict:
+    """The move-key fields of one placed object (a light adds intensity and color)."""
+    get = (lambda name, default=None: getattr(obj, name, default)) if not isinstance(obj, dict) \
+        else (lambda name, default=None: obj.get(name, default))
+    values = {"position": list(get("position", (0.0, 0.0, 0.0))),
+              "angles": list(get("angles", (0.0, 0.0, 0.0))),
+              "scale": float(get("scale", 1.0))}
+    if _is_light(obj):
+        values["intensity"] = float(get("intensity", 1.0))
+        values["color"] = list(get("color", (1.0, 1.0, 1.0)))
+    return values
+
+
+def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_EASING) -> tuple[dict, int]:
+    """Key a placed object's transform (and a light's look) at ``time_s``."""
+    result = _base(timeline)
+    key = {"uid": uid, "time_s": _time(time_s, "Move key time"), "easing": easing,
+           **move_values(obj)}
+    index = _capture(result, "moves", key, MAX_MOVE_KEYS)
+    return _finish(result), index
+
+
+def _key_list(result, name, index):
+    keys = result.get(name, [])
+    if not 0 <= index < len(keys):
+        raise ValueError("Choose a keyframe first")
+    return keys
+
+
+def retime_key(timeline, name, index, time_s) -> dict:
+    """Move key ``index`` of ``"poses"`` or ``"moves"`` to ``time_s``."""
+    result = _base(timeline)
+    keys = _key_list(result, name, index)
+    time_s = _time(time_s, "Key time")
+    for other_index, other in enumerate(keys):
+        if other_index != index and other["uid"] == keys[index]["uid"] \
+                and abs(other["time_s"] - time_s) < SAME_TIME:
+            raise ValueError("Another key of this object sits at that time")
+    keys[index]["time_s"] = time_s
+    return _finish(result)
+
+
+def set_key_easing(timeline, name, index, easing) -> dict:
+    result = _base(timeline)
+    keys = _key_list(result, name, index)
+    keys[index]["easing"] = _easing(easing, "Key")
+    return _finish(result)
+
+
+def delete_key(timeline, name, index) -> dict:
+    result = _base(timeline)
+    keys = _key_list(result, name, index)
+    del keys[index]
+    return _finish(result)
+
+
+def key_at(timeline, name, uid, time_s):
+    """Index of ``uid``'s key at ``time_s`` in ``"poses"`` / ``"moves"`` (or None)."""
+    for index, key in enumerate((timeline or {}).get(name, [])):
+        if key["uid"] == uid and abs(key["time_s"] - time_s) < SAME_TIME:
+            return index
+    return None
+
+
+def has_track(timeline, name, uid) -> bool:
+    return any(item["uid"] == uid for item in (timeline or {}).get(name, []))
+
+
+def prune(timeline, objects) -> dict:
+    """Drop the tracks of objects that are gone (and character tracks of
+    objects that stopped being characters)."""
+    timeline = validate(timeline)
+    if not timeline:
+        return {}
+    uids = set()
+    characters = set()
+    for obj in objects or ():
+        uid = getattr(obj, "uid", 0) if not isinstance(obj, dict) else obj.get("uid", 0)
+        if uid:
+            uids.add(uid)
+            if _flag_of(obj, "is_character"):
+                characters.add(uid)
+    result = dict(timeline)
+    for name, keep in (("clips", characters), ("poses", characters), ("moves", uids)):
+        if name in result:
+            result[name] = [item for item in result[name] if item["uid"] in keep]
+    return validate(result)
+
+
+# -- DLYANM01 -------------------------------------------------------------------
+
+def _f32(value):
+    return struct.unpack("<f", struct.pack("<f", value))[0]
+
+
+def pack(sequence, timeline, objects=(), *, playhead=0.0) -> bytes:
+    """The DLYANM01 block (``BLOCK_BYTES``) for one validated timeline.
+
+    Rows of objects that are no longer placed are dropped (``objects`` empty
+    keeps every row). An empty timeline still publishes a valid empty block.
+    """
+    if isinstance(sequence, bool) or not isinstance(sequence, int) \
+            or not 0 <= sequence <= 0xFFFFFFFF:
+        raise ValueError("sequence must be an unsigned 32-bit integer")
+    timeline = validate(timeline)
+    duration, loop = settings(timeline)
+    playhead = min(duration, max(0.0, _finite(playhead, "Playhead")))
+    lights = None
+    uids = None
+    if objects:
+        uids = set()
+        lights = set()
+        for obj in objects:
+            uid = getattr(obj, "uid", 0) if not isinstance(obj, dict) else obj.get("uid", 0)
+            uids.add(uid)
+            if _is_light(obj):
+                lights.add(uid)
+
+    def placed(item):
+        return uids is None or item["uid"] in uids
+
+    clips = [c for c in timeline.get("clips", []) if placed(c)]
+    poses = [p for p in timeline.get("poses", []) if placed(p)]
+    moves = [m for m in timeline.get("moves", []) if placed(m)]
+    data = bytearray(BLOCK_BYTES)
+    rows = []
+    for index, clip in enumerate(clips):
+        flags = (STRIP_LOOP if clip["loop"] else 0) | (STRIP_IN_PLACE if clip["in_place"] else 0)
+        STRIP.pack_into(data, STRIPS_OFFSET + index * STRIP.size, clip["uid"], clip["clip_id"],
+                        flags, clip["start_s"], clip["duration_s"], clip["trim_in_s"],
+                        clip["speed"])
+    for index, key in enumerate(poses):
+        payload = rig_pose.wire_rows(key["pose"])
+        POSE_KEY.pack_into(data, POSES_OFFSET + index * POSE_KEY.size, key["uid"],
+                           EASINGS.index(key["easing"]), len(rows), len(payload), key["time_s"])
+        rows.extend(payload)
+    if len(rows) > MAX_POSE_ROWS:
+        raise ValueError("The timeline's pose keys hold too many bones")
+    for index, row in enumerate(rows):
+        POSE_ROW.pack_into(data, ROWS_OFFSET + index * POSE_ROW.size, *row)
+    for index, key in enumerate(moves):
+        light = "intensity" in key and (lights is None or key["uid"] in lights)
+        MOVE_KEY.pack_into(data, MOVES_OFFSET + index * MOVE_KEY.size, key["uid"],
+                           EASINGS.index(key["easing"]), MOVE_LIGHT if light else 0,
+                           key["time_s"], *key["position"], *key["angles"], key["scale"],
+                           key.get("intensity", 1.0) if light else 1.0,
+                           *(key.get("color", (1.0, 1.0, 1.0)) if light else (1.0, 1.0, 1.0)))
+    HEADER.pack_into(data, 0, MAGIC, sequence, ABI, FLAG_LOOP if loop else 0, len(clips),
+                     len(poses), len(moves), len(rows), 0, duration, playhead)
+    return bytes(data)
+
+
+def unpack(data) -> dict | None:
+    """Parse a DLYANM01 block back into ``{"timeline", "playhead", "sequence"}``."""
+    from . import object_wire
+    if len(data) != BLOCK_BYTES:
+        raise ValueError("Anim timeline block returned the wrong size")
+    if not any(data):
+        return None
+    (magic, sequence, abi, flags, strip_count, pose_count, move_count, row_count, reserved,
+     duration, playhead) = HEADER.unpack_from(data)
+    if magic != MAGIC or abi != ABI or sequence & 1 or flags & ~FLAG_LOOP or reserved \
+            or strip_count > MAX_STRIPS or pose_count > MAX_POSE_KEYS \
+            or move_count > MAX_MOVE_KEYS or row_count > MAX_POSE_ROWS \
+            or not math.isfinite(duration) or not DURATION_MIN <= duration <= DURATION_MAX \
+            or not math.isfinite(playhead) or not 0.0 <= playhead <= duration:
+        raise ValueError("Anim timeline block does not match this build")
+    timeline = {"duration_s": round(duration, 4), "loop": bool(flags & FLAG_LOOP)}
+    clips = []
+    for index in range(strip_count):
+        uid, identity, sflags, start, length, trim, speed = STRIP.unpack_from(
+            data, STRIPS_OFFSET + index * STRIP.size)
+        clips.append({"uid": uid, "clip_id": identity, "start_s": round(start, 4),
+                      "duration_s": round(length, 4), "trim_in_s": round(trim, 4),
+                      "speed": round(speed, 2), "loop": bool(sflags & STRIP_LOOP),
+                      "in_place": bool(sflags & STRIP_IN_PLACE)})
+    poses = []
+    for index in range(pose_count):
+        uid, easing, first, count, time_s = POSE_KEY.unpack_from(
+            data, POSES_OFFSET + index * POSE_KEY.size)
+        if easing >= len(EASINGS) or first + count > row_count or count > MAX_ROWS_PER_KEY:
+            raise ValueError("Anim timeline pose key is out of range")
+        rig = bytearray(object_wire.SCENE_RIG.size)
+        object_wire.SCENE_RIG_HEADER.pack_into(rig, 0, object_wire.SCENE_RIG_MAGIC, 2,
+                                               object_wire.SCENE_RIG_ABI, count, 0)
+        for row in range(count):
+            key, v0, v1, v2 = POSE_ROW.unpack_from(data, ROWS_OFFSET + (first + row) * POSE_ROW.size)
+            object_wire.SCENE_RIG_ROW.pack_into(
+                rig, object_wire.SCENE_RIG_HEADER.size + row * object_wire.SCENE_RIG_ROW.size,
+                1, key, v0, v1, v2)
+        decoded = (object_wire.unpack_rig(bytes(rig)) or {}).get("poses", {}) if count else {}
+        poses.append({"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
+                      "pose": rig_pose.validate(decoded.get(1, {}))})
+    moves = []
+    for index in range(move_count):
+        values = MOVE_KEY.unpack_from(data, MOVES_OFFSET + index * MOVE_KEY.size)
+        uid, easing, mflags, time_s = values[:4]
+        if easing >= len(EASINGS):
+            raise ValueError("Anim timeline move key is out of range")
+        key = {"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
+               "position": [round(v, 4) for v in values[4:7]],
+               "angles": [round(v, 4) for v in values[7:10]], "scale": round(values[10], 4)}
+        if mflags & MOVE_LIGHT:
+            key["intensity"] = round(values[11], 4)
+            key["color"] = [round(v, 4) for v in values[12:15]]
+        moves.append(key)
+    for name, items in (("clips", clips), ("poses", poses), ("moves", moves)):
+        if items:
+            timeline[name] = items
+    return {"sequence": sequence, "playhead": playhead, "timeline": validate(timeline)}
+
+
+# -- evaluation (mirrors dolly_anim_timeline.cpp) ------------------------------------
+
+def ease(easing, u) -> float:
+    u = min(1.0, max(0.0, float(u))) if math.isfinite(u) else 0.0
+    if easing == "linear":
+        return u
+    if easing == "smooth":
+        return u * u * (3.0 - 2.0 * u)
+    return 1.0 if u >= 1.0 else 0.0
+
+
+def lerp_angle(a, b, u) -> float:
+    """``a`` -> ``b`` the short way round, in degrees."""
+    delta = math.fmod(b - a, 360.0)
+    if delta > 180.0:
+        delta -= 360.0
+    elif delta < -180.0:
+        delta += 360.0
+    return a + delta * u
+
+
+def wrap_time(time_s, duration, loop) -> float:
+    if not math.isfinite(time_s) or not duration > 0:
+        return 0.0
+    if not loop:
+        return min(duration, max(0.0, time_s))
+    return time_s % duration
+
+
+def strip_end(strip) -> float:
+    return strip["start_s"] + strip["duration_s"]
+
+
+def strip_clip_time(strip, t) -> float:
+    return strip["trim_in_s"] + max(0.0, t - strip["start_s"]) * strip["speed"]
+
+
+def crossfade_weight(a, b, t) -> float:
+    """The later strip ``b``'s weight over ``a`` at ``t`` (0 .. 1 across the overlap)."""
+    begin, end = b["start_s"], min(strip_end(a), strip_end(b))
+    if not end > begin:
+        return 1.0
+    return ease("smooth", (t - begin) / (end - begin))
+
+
+def clip_layers(timeline, uid, t):
+    """``[(strip, clip_time, weight), ...]``: at most two layers of ``uid`` at ``t``."""
+    latest = previous = None
+    for strip in (timeline or {}).get("clips", []):
+        if strip["uid"] != uid or not strip["start_s"] <= t < strip_end(strip):
+            continue
+        if latest is None or strip["start_s"] >= latest["start_s"]:
+            previous, latest = latest, strip
+        elif previous is None or strip["start_s"] >= previous["start_s"]:
+            previous = strip
+    if latest is None:
+        return []
+    if previous is None:
+        return [(latest, strip_clip_time(latest, t), 1.0)]
+    weight = crossfade_weight(previous, latest, t)
+    return [(previous, strip_clip_time(previous, t), 1.0 - weight),
+            (latest, strip_clip_time(latest, t), weight)]
+
+
+def _bracket(keys, uid, t):
+    before = after = None
+    for key in keys:
+        if key["uid"] != uid:
+            continue
+        if key["time_s"] <= t:
+            if before is None or key["time_s"] >= before["time_s"]:
+                before = key
+        elif after is None or key["time_s"] < after["time_s"]:
+            after = key
+    return before, after
+
+
+def _segment(before, after, t):
+    span = after["time_s"] - before["time_s"]
+    return ease(before["easing"], (t - before["time_s"]) / span) if span > 0 else 1.0
+
+
+def evaluate_move(timeline, uid, t):
+    """The move sample of ``uid`` at ``t`` (``None`` without move keys)."""
+    before, after = _bracket((timeline or {}).get("moves", []), uid, t)
+    if before is None and after is None:
+        return None
+    a = before or after
+    b = after or before
+    u = _segment(a, b, t) if before is not None and after is not None else 0.0
+    result = {"position": [x + (y - x) * u for x, y in zip(a["position"], b["position"])],
+              "angles": [lerp_angle(x, y, u) for x, y in zip(a["angles"], b["angles"])],
+              "scale": a["scale"] + (b["scale"] - a["scale"]) * u}
+    if "intensity" in a or "intensity" in b:
+        ia, ib = a.get("intensity", 1.0), b.get("intensity", 1.0)
+        ca, cb = a.get("color", [1.0] * 3), b.get("color", [1.0] * 3)
+        result["intensity"] = ia + (ib - ia) * u
+        result["color"] = [x + (y - x) * u for x, y in zip(ca, cb)]
+    return result
+
+
+def _angles_quat(angles):
+    pitch, yaw, roll = (math.radians(v) for v in angles)
+    cr, sr = math.cos(roll / 2), math.sin(roll / 2)
+    cp, sp = math.cos(pitch / 2), math.sin(pitch / 2)
+    cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
+    # yaw(Z) * pitch(Y) * roll(X), as rig::angles_quat.
+    return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy)
+
+
+def _quat_angles(q):
+    x, y, z, w = q
+    roll = math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
+    pitch = math.asin(min(1.0, max(-1.0, 2 * (w * y - z * x))))
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return [math.degrees(pitch), math.degrees(yaw), math.degrees(roll)]
+
+
+def slerp(a, b, u):
+    cosine = sum(x * y for x, y in zip(a, b))
+    if cosine < 0:
+        b, cosine = tuple(-v for v in b), -cosine
+    wa, wb = 1 - u, u
+    if cosine < 0.9995:
+        angle = math.acos(min(1.0, cosine))
+        wa = math.sin((1 - u) * angle) / math.sin(angle)
+        wb = math.sin(u * angle) / math.sin(angle)
+    q = tuple(x * wa + y * wb for x, y in zip(a, b))
+    length = math.sqrt(sum(v * v for v in q)) or 1.0
+    return tuple(v / length for v in q)
+
+
+def blend_bone(a, b, u):
+    """Bone override angles ``a`` -> ``b`` (pitch, yaw, roll) as a quaternion slerp."""
+    return _quat_angles(slerp(_angles_quat(a), _angles_quat(b), u))
+
+
+def evaluate_pose(timeline, uid, t):
+    """The interpolated pose layers of ``uid`` at ``t`` (``None`` without pose keys)."""
+    before, after = _bracket((timeline or {}).get("poses", []), uid, t)
+    if before is None and after is None:
+        return None
+    if before is None or after is None:
+        return copy.deepcopy((before or after)["pose"])
+    u = _segment(before, after, t)
+    if u <= 0:
+        return copy.deepcopy(before["pose"])
+    if u >= 1:
+        return copy.deepcopy(after["pose"])
+    a, b = before["pose"], after["pose"]
+    result = {}
+    controls = {}
+    for name in rig_pose.CONTROL_IDS:
+        value = a.get("controls", {}).get(name, 0.0)
+        value += (b.get("controls", {}).get(name, 0.0) - value) * u
+        if value:
+            controls[name] = rig_pose.clamp_control(name, value)
+    if controls:
+        result["controls"] = controls
+    bones = {}
+    for key in sorted(set(a.get("bones", {})) | set(b.get("bones", {}))):
+        angles = blend_bone(a.get("bones", {}).get(key, [0.0] * 3),
+                            b.get("bones", {}).get(key, [0.0] * 3), u)
+        if any(abs(v) > 1e-9 for v in angles):
+            bones[key] = angles
+    if bones:
+        result["bones"] = bones
+    for group in rig_pose.DETAIL_GROUPS:
+        values_a = rig_pose.detail_values(a, group)
+        values_b = rig_pose.detail_values(b, group)
+        block = {}
+        for name, va, vb in zip(rig_pose.GROUP_DETAILS[group], values_a, values_b):
+            if name in ("preset_l", "preset_r", "look_at"):
+                value = va if u < 0.5 else vb
+            else:
+                value = int(math.floor(va + (vb - va) * u + 0.5))
+            if value:
+                block[name] = value
+        block = rig_pose.validate_details(block, group)
+        if block:
+            result[group] = block
+    ik = {}
+    ik_a, ik_b = a.get("ik", {}), b.get("ik", {})
+    for name in rig_pose.IK_LIMBS:
+        if name in ik_a and name in ik_b:
+            ik[name] = {"target": [x + (y - x) * u for x, y in zip(ik_a[name]["target"],
+                                                                 ik_b[name]["target"])],
+                        "roll": ik_a[name]["roll"] + (ik_b[name]["roll"] - ik_a[name]["roll"]) * u}
+        elif name in (ik_a if u < 0.5 else ik_b):
+            ik[name] = copy.deepcopy((ik_a if u < 0.5 else ik_b)[name])
+    pelvis = ik_a.get("pelvis_z", 0.0) + (ik_b.get("pelvis_z", 0.0) - ik_a.get("pelvis_z", 0.0)) * u
+    if pelvis:
+        ik["pelvis_z"] = pelvis
+    if ik:
+        result["ik"] = ik
+    return rig_pose.validate(result)

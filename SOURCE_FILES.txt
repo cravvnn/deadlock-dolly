@@ -1565,5 +1565,12 @@ native/src/dolly_rig_appearance.cpp
 native/tests/rig_appearance_tests.cpp
 dolly/hero_props.py
 tests/test_rig_appearance.py
+native/include/dolly_anim_timeline.hpp
+native/src/dolly_anim_timeline.cpp
+native/src/dolly_anim_panel.cpp
+native/tests/anim_timeline_tests.cpp
+native/tests/anim_dock_regressions.hpp
+dolly/anim_timeline.py
+tests/test_anim_timeline.py
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

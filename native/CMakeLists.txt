@@ -226,6 +226,7 @@ if(WIN32)
         src/dolly_object_picker_ui.cpp
         src/dolly_sandbox_scene_ui.cpp
         src/dolly_clip_popup.cpp
+        src/dolly_anim_panel.cpp
         src/dolly_renderer_diagnostics_win.cpp
         src/dolly_video_win.cpp
         src/dolly_reshade_win.cpp
@@ -435,9 +436,11 @@ endif()
 # layer) are pure math over the same types too, and so is the two-bone limb IK.
 # Appearance (bodygroup labels, the curated hero extra props, attach points and
 # the bone-parented prop transform) is pure math over the same types as well.
+# The animation timeline (DLYANM01 decode, clip-strip crossfades, pose and move
+# key interpolation, the dock's action payload rules) is pure math too.
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
-    src/dolly_rig_appearance.cpp)
+    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -546,6 +549,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_appearance_tests COMMAND rig_appearance_tests)
     set_tests_properties(native_rig_appearance_tests PROPERTIES TIMEOUT 120)
+endif()
+# Animation timeline: DLYANM01 round trip and rejection, easing, shortest-angle
+# moves, light fades, whole-pose slerp and clip-strip crossfades. With the game
+# installed it crossfades two of Abrams' stock clips on his own skeleton.
+if(BUILD_TESTING)
+    add_executable(anim_timeline_tests tests/anim_timeline_tests.cpp)
+    target_include_directories(anim_timeline_tests PRIVATE src)
+    target_link_libraries(anim_timeline_tests PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(anim_timeline_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_anim_timeline_tests COMMAND anim_timeline_tests)
+    set_tests_properties(native_anim_timeline_tests PROPERTIES TIMEOUT 120)
 endif()
 # The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding,
 # per-model constraint lists): engine-free, so its CTest runs against the

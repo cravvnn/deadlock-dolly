@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 #include "MinHook.h"
+#include "dolly_anim_timeline.hpp"
 #include "dolly_clip_service.hpp"
 #include "dolly_rig_appearance.hpp"
 #include "dolly_rig_cloth.hpp"
@@ -344,6 +345,14 @@ struct RigState {
     std::uint32_t attach_valid = 0;
     double look_camera[3]{};
     bool look_live = false;
+    // Animation timeline: the two sampled strips of a crossfade (blended into
+    // clip_pose) and the timeline time / revision the palette last showed.
+    std::vector<rig::BoneTransform> fade_a, fade_b;
+    double anim_shown = -1.0;
+    std::uint32_t anim_shown_revision = 0;
+    bool anim_shown_idle = false;
+    double anim_solved = -1.0;
+    std::uint32_t anim_solved_revision = 0;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
@@ -520,6 +529,30 @@ constexpr double kLookResolve = 0.05;
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
+
+// Animation timeline (DLYANM01). The bridge worker submits the decoded
+// timeline; the game thread adopts it, runs its clock and evaluates it. The
+// dock's transport (Play / Pause) and a live scrub are overlay state guarded
+// by gAnimMutex; the clock the dock draws is published back under it.
+std::mutex gAnimMutex;
+std::shared_ptr<const anim::Timeline> gAnimDesired;
+std::atomic<std::uint32_t> gAnimRevision{0};
+std::uint32_t gAppliedAnimRevision = 0;
+std::shared_ptr<const anim::Timeline> gAnim;
+bool gAnimPlaying = false;     // the dock's Play (guarded)
+bool gAnimScrubbing = false;   // a live playhead drag (guarded)
+double gAnimScrubTime = 0.0;   // guarded
+AnimClock gAnimClockOut{};     // guarded
+// Game thread: the timeline time this tick and the publication whose
+// playhead it last adopted.
+double gAnimTime = 0.0;
+double gAnimShownTime = -1.0;
+std::uint32_t gAnimAdopted = 0;
+bool gAnimMoves = false;  // the last reconcile applied move keys
+// The shot clock: shot seconds while a camera path plays (and records), so a
+// capture shows the timeline frame-accurately from the shot start.
+std::atomic<double> gShotTime{-1.0};
+std::atomic<std::uint32_t> gShotStamp{0};
 
 // Riggable characters: the last accepted DLYRIG01 pose block and the overlay's
 // read-only view of every live rig.
@@ -1606,6 +1639,29 @@ double wall_seconds() noexcept {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 }
 
+// The pose a character shows: its published DLYRIG01 pose, with the
+// timeline's interpolated pose keys in place of its pose layers (quick
+// controls, bone overrides, hands / face / extras, limb IK) when it has any.
+// The base preset, cloth, bodygroups and attachment stay the published ones.
+const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed) noexcept {
+    const rig::Pose* published = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
+    if (!gAnim || !gAnim->has_poses(uid))
+        return published;
+    try {
+        rig::Pose sampled;
+        if (!anim::evaluate_pose(*gAnim, uid, gAnimTime, sampled))
+            return published;
+        keyed = published ? *published : rig::Pose{};
+        keyed.controls = sampled.controls;
+        keyed.bones = std::move(sampled.bones);
+        keyed.details = sampled.details;
+        keyed.ik = sampled.ik;
+        return &keyed;
+    } catch (...) {
+        return published;
+    }
+}
+
 // The clip frame a character shows this tick: the base skeleton with the
 // sampled locals and the carried accessories the clip keeps on their hands.
 struct ClipFrame {
@@ -1644,9 +1700,98 @@ void erase_clip_status(std::uint32_t uid) noexcept {
             slot = ClipStatus{};
 }
 
+// Game thread: the timeline's clip strips of one character at gAnimTime. One
+// strip samples straight into clip_pose; two overlapping strips sample into
+// the fade scratch and crossfade (positions lerp, rotations slerp). A strip
+// still decoding on the worker leaves the other at full weight.
+void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
+                   ClipFrame& frame) noexcept {
+    anim::ClipLayer layers[2];
+    const std::size_t count = anim::clip_layers(*gAnim, item.uid, gAnimTime, layers);
+    if (!count)
+        return;
+    std::shared_ptr<const clip_service::Prepared> prepared[2];
+    bool ready[2]{};
+    for (std::size_t i = 0; i < count; ++i) {
+        switch (clip_service::prepared(state.shape, layers[i].strip->clip_id, prepared[i])) {
+        case clip_service::State::Loading:
+            frame.status.loading = true;
+            break;
+        case clip_service::State::Failed:
+            frame.status.failed = true;
+            break;
+        case clip_service::State::Ready:
+            ready[i] = prepared[i] && prepared[i]->clip;
+            break;
+        }
+    }
+    if (!ready[0] && !ready[1])
+        return;
+    const bool blend = count == 2 && ready[0] && ready[1];
+    const std::size_t dominant =
+        blend ? (layers[1].weight >= 0.5f ? 1 : 0) : (ready[0] ? 0 : 1);
+    const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+    const std::size_t bones = state.clip_pose.bind_local.size();
+    frame.changed = !(state.animating && state.anim_shown == gAnimTime &&
+                      state.anim_shown_revision == gAppliedAnimRevision &&
+                      state.anim_shown_idle == idle && state.shown_id == 0);
+    if (frame.changed) {
+        auto sample = [&](std::size_t i, rig::BoneTransform* out) {
+            const anim::Strip& strip = *layers[i].strip;
+            return vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
+                                        layers[i].clip_time, strip.loop, strip.in_place, out,
+                                        bones);
+        };
+        bool sampled = false;
+        try {
+            if (blend) {
+                state.fade_a.resize(bones);
+                state.fade_b.resize(bones);
+                sampled = sample(0, state.fade_a.data()) && sample(1, state.fade_b.data()) &&
+                          anim::blend_frames(state.fade_a.data(), state.fade_b.data(), bones,
+                                             layers[1].weight,
+                                             state.clip_pose.bind_local.data());
+            } else {
+                sampled = sample(dominant, state.clip_pose.bind_local.data());
+            }
+        } catch (...) {
+            sampled = false;
+        }
+        if (!sampled) {
+            frame.status.failed = true;
+            return;
+        }
+        // shown_id 0 marks a timeline frame, so a committed clip resamples.
+        state.shown_id = 0;
+        state.shown_time = -1.0;
+        state.anim_shown = gAnimTime;
+        state.anim_shown_revision = gAppliedAnimRevision;
+        state.anim_shown_idle = idle;
+    }
+    const auto& shown = *prepared[dominant];
+    const anim::Strip& strip = *layers[dominant].strip;
+    frame.status.loading = false;
+    frame.status.failed = false;
+    frame.status.clip_id = strip.clip_id;
+    frame.status.time = float(vnmclip::clip_time(*shown.clip, layers[dominant].clip_time, strip.loop));
+    frame.status.duration = shown.clip->duration;
+    frame.status.frames = shown.clip->frame_count;
+    frame.status.matched = std::uint32_t(shown.binding.matched);
+    frame.status.retargeted = shown.retargeted;
+    if (state.prepared != prepared[dominant])
+        state.prepared = prepared[dominant];
+    frame.active = true;
+    frame.base = &state.clip_pose;
+    frame.attach = &shown.attach;
+    frame.id = strip.clip_id;
+    frame.time = layers[dominant].clip_time;
+}
+
 // Game thread. The evaluation stack: a live preview of this character wins,
-// then its committed clip on the stage clock, else no clip (the Idle / Bind
-// base). Quick controls, overrides and a ring drag layer on top in solve_rig.
+// then its timeline clip strips, then its committed clip on the stage clock,
+// else no clip (the Idle / Bind base). Quick controls, overrides (or the
+// timeline's pose keys) and a ring drag layer on top in solve_rig.
 // A clip still decoding on the worker leaves the base in place for a frame or
 // two; nothing here reads the disk or decodes.
 void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
@@ -1679,6 +1824,11 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
         } else {
             time = std::max(0.0, wall_seconds() - gClipPreviewStart);
         }
+    } else if (gAnim && gAnim->has_strips(item.uid)) {
+        // Timeline clip strips own this character's clip (its committed clip
+        // waits); no strip under the playhead shows the base.
+        timeline_clip(state, item, pose, frame);
+        return;
     } else if (committed) {
         id = committed->id;
         loop = committed->loop;
@@ -2043,7 +2193,8 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         root.position[axis] = transform.position[axis];
     root.scale = transform.scale;
     root.rotation = {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]};
-    const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
+    rig::Pose keyed;
+    const rig::Pose* pose = shown_pose(item.uid, keyed);
     try {
         // A live rotate-ring drag replaces one bone's published angles for
         // this solve only; the published pose itself is never mutated.
@@ -2244,9 +2395,12 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     if (!owned.object || !owned.rig)
         return false;
     RigState& state = *owned.rig;
-    const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
+    rig::Pose keyed;
+    const rig::Pose* pose = shown_pose(item.uid, keyed);
     ClipFrame clip;
     evaluate_clip(state, item, pose, clip);
+    state.anim_solved = gAnimTime;
+    state.anim_solved_revision = gAppliedAnimRevision;
     const bool restore = !clip.active && state.animating;
     const bool draping = cloth_ticking(state, pose) ||
                          gClothResetUid.load(std::memory_order_acquire) == item.uid ||
@@ -2289,7 +2443,13 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
 // character whose clip moves (a playing clip, a hover or scrub preview, a
 // clip that just stopped, or a pending freeze). The palette, the posed-limb
 // bounds and the grounded drop shadow follow every new frame.
-void advance_stage_clock() noexcept {
+struct StageStep {
+    double wall = 0.0;    // wall seconds since the last tick (<= 0.1)
+    double replay = 0.0;  // replay seconds while the replay moves
+    bool moving = false;
+};
+StageStep advance_stage_clock() noexcept {
+    StageStep result;
     const double wall = wall_seconds();
     const double wall_step = gLastWall < 0.0 ? 0.0 : std::clamp(wall - gLastWall, 0.0, 0.1);
     gLastWall = wall;
@@ -2302,6 +2462,111 @@ void advance_stage_clock() noexcept {
         step = std::clamp(replay - gLastReplay, 0.0, 0.25);
     gLastReplay = moving && std::isfinite(replay) ? replay : -1.0;
     gStageTime += step;
+    result.wall = wall_step;
+    result.moving = moving;
+    result.replay = moving ? step : 0.0;
+    return result;
+}
+
+void publish_anim_clock(bool playing, bool scrubbing, bool shot) noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimClockOut.active = gAnim && gAnim->active();
+    gAnimClockOut.time = gAnimTime;
+    gAnimClockOut.playing = playing;
+    gAnimClockOut.scrubbing = scrubbing;
+    gAnimClockOut.shot = shot;
+    gAnimClockOut.sequence = gAnim ? gAnim->sequence : 0;
+    gAnimClockOut.duration = gAnim ? gAnim->duration : anim::kDurationDefault;
+    gAnimClockOut.loop = gAnim ? gAnim->loop : true;
+}
+
+// Game thread, every tick: adopt a new timeline and run its clock. A camera
+// path playing (or recording) drives it with shot seconds; else a live scrub
+// holds it; else a moving replay advances it by the replay's own step; else
+// the dock's Play advances it on the wall clock; else it holds the playhead
+// the editor last published.
+void advance_anim_clock(const StageStep& step) noexcept {
+    const std::uint32_t revision = gAnimRevision.load(std::memory_order_acquire);
+    if (revision != gAppliedAnimRevision) {
+        std::lock_guard<std::mutex> lock(gAnimMutex);
+        gAnim = gAnimDesired;
+        gAppliedAnimRevision = revision;
+    }
+    bool playing = false, scrubbing = false;
+    double scrub = 0.0;
+    {
+        std::lock_guard<std::mutex> lock(gAnimMutex);
+        playing = gAnimPlaying;
+        scrubbing = gAnimScrubbing;
+        scrub = gAnimScrubTime;
+    }
+    if (!gAnim || !gAnim->active()) {
+        gAnimTime = 0.0;
+        gAnimAdopted = 0;
+        publish_anim_clock(false, false, false);
+        return;
+    }
+    const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+    const double shot = gShotTime.load(std::memory_order_acquire);
+    const bool shot_live = shot >= 0.0 && std::isfinite(shot) &&
+                           tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
+    const double duration = gAnim->duration;
+    if (gAnim->sequence != gAnimAdopted) {
+        gAnimAdopted = gAnim->sequence;
+        if (!shot_live && !scrubbing && !step.moving && !playing)
+            gAnimTime = gAnim->playhead;
+    }
+    if (shot_live) {
+        gAnimTime = shot;
+    } else if (scrubbing) {
+        gAnimTime = scrub;
+    } else if (step.moving) {
+        gAnimTime += step.replay;
+    } else if (playing) {
+        gAnimTime += step.wall;
+        if (!gAnim->loop && gAnimTime >= duration) {
+            gAnimTime = duration;
+            std::lock_guard<std::mutex> lock(gAnimMutex);
+            gAnimPlaying = playing = false;
+        }
+    }
+    gAnimTime = anim::wrap_time(gAnimTime, duration, gAnim->loop);
+    publish_anim_clock(playing, scrubbing, shot_live);
+}
+
+// The dock's transport and scrub, dropped with no editor action (Escape, a
+// session change, a world teardown, shutdown). Never touches ImGui.
+void reset_anim_transport() noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimPlaying = false;
+    gAnimScrubbing = false;
+    gAnimClockOut.playing = gAnimClockOut.scrubbing = false;
+}
+
+// Apply every move key at gAnimTime onto `config` (position, angles, scale,
+// and a light's intensity and color). True when any row changed.
+bool apply_anim_moves(Config& config) noexcept {
+    if (!gAnim || gAnim->moves.empty())
+        return false;
+    bool any = false;
+    const std::uint32_t count =
+        std::min<std::uint32_t>(config.count, std::uint32_t(scene_sandbox::kMaxItems));
+    for (std::uint32_t index = 0; index < count; ++index) {
+        Item& item = config.items[index];
+        anim::MoveSample sample;
+        if (!item.uid || !anim::evaluate_move(*gAnim, item.uid, gAnimTime, sample))
+            continue;
+        if (!scene_sandbox::apply_drag_override(config, item.uid, sample.position, sample.angles,
+                                                sample.scale))
+            continue;
+        if (item.is_light && sample.light) {
+            item.intensity = std::clamp(sample.intensity, 0.0f, 100.0f);
+            for (int axis = 0; axis < 3; ++axis)
+                item.color[axis] = std::clamp(sample.color[axis], 0.0f, 1.0f);
+        }
+        any = true;
+    }
+    return any;
 }
 
 void animate_clips(const Config& config) noexcept {
@@ -2313,11 +2578,16 @@ void animate_clips(const Config& config) noexcept {
             continue;
         RigState& state = *owned.rig;
         const std::uint32_t uid = owned.state.uid;
-        const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
+        rig::Pose keyed;
+        const rig::Pose* pose = shown_pose(uid, keyed);
+        const bool timeline = gAnim && (gAnim->has_strips(uid) || gAnim->has_poses(uid));
+        const bool timeline_moved =
+            timeline && (state.anim_solved != gAnimTime ||
+                         state.anim_solved_revision != gAppliedAnimRevision);
         // Constraints landing from the worker re-solve a still pose once.
         const bool constraints_arrived = poll_constraints(state);
         const bool arrived = poll_mesh_groups(state) || constraints_arrived;
-        const bool wants = (pose && pose->clip.active()) ||
+        const bool wants = timeline_moved || (pose && pose->clip.active()) ||
                            (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
                            state.animating || freeze == uid || arrived ||
                            cloth_ticking(state, pose) ||
@@ -2328,7 +2598,7 @@ void animate_clips(const Config& config) noexcept {
         const Item* item = config.find(uid);
         if (!item)
             continue;
-        if (apply_rig_pose(owned, *item, freeze == uid || arrived))
+        if (apply_rig_pose(owned, *item, freeze == uid || arrived || timeline_moved))
             sync_drop_shadow(owned, *item, true);
     }
 }
@@ -3212,6 +3482,54 @@ void set_view_camera(const double position[3]) noexcept {
     gViewCameraSet.store(true, std::memory_order_release);
 }
 
+void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept {
+    {
+        std::lock_guard<std::mutex> lock(gAnimMutex);
+        gAnimDesired = std::move(timeline);
+        if (!gAnimDesired || !gAnimDesired->active()) {
+            gAnimPlaying = false;
+            gAnimScrubbing = false;
+        }
+    }
+    gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void set_shot_clock(double shot_time) noexcept {
+    gShotTime.store(std::isfinite(shot_time) ? shot_time : -1.0, std::memory_order_release);
+    gShotStamp.store(gTicks.load(std::memory_order_relaxed), std::memory_order_release);
+}
+
+void set_anim_playing(bool playing) noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimPlaying = playing && gAnimDesired && gAnimDesired->active();
+    gAnimClockOut.playing = gAnimPlaying;
+}
+
+void set_anim_scrub(double time) noexcept {
+    if (!std::isfinite(time))
+        return;
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimScrubbing = true;
+    gAnimScrubTime = std::max(0.0, time);
+    gAnimClockOut.time = gAnimScrubTime;
+    gAnimClockOut.scrubbing = true;
+}
+
+void clear_anim_scrub() noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimScrubbing = false;
+    gAnimClockOut.scrubbing = false;
+}
+
+void clear_anim_overrides() noexcept {
+    reset_anim_transport();
+}
+
+AnimClock anim_clock() noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    return gAnimClockOut;
+}
+
 void set_session_clock(double replay_time, bool moving) noexcept {
     gReplayTime.store(std::isfinite(replay_time) ? replay_time : 0.0, std::memory_order_release);
     gReplayMoving.store(moving && std::isfinite(replay_time), std::memory_order_release);
@@ -3236,6 +3554,7 @@ void tick_on_game_thread() noexcept {
         clear_bone_drag_override();
         clear_ik_drag_override();
         clear_clip_preview();
+        reset_anim_transport();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
         void* dying = gWorld.load(std::memory_order_acquire);
@@ -3258,6 +3577,7 @@ void tick_on_game_thread() noexcept {
             clear_bone_drag_override();
             clear_ik_drag_override();
             clear_clip_preview();
+            reset_anim_transport();
             gFreezeUid.store(0, std::memory_order_release);
             gClothResetUid.store(0, std::memory_order_release);
             drop_all(true);
@@ -3275,6 +3595,7 @@ void tick_on_game_thread() noexcept {
         clear_bone_drag_override();
         clear_ik_drag_override();
         clear_clip_preview();
+        reset_anim_transport();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
         drop_all(true);
@@ -3338,7 +3659,10 @@ void tick_on_game_thread() noexcept {
                            gClipPreviewLive.id != preview.id))
         gClipPreviewStart = wall_seconds();
     gClipPreviewLive = preview;
-    advance_stage_clock();
+    const StageStep stage_step = advance_stage_clock();
+    advance_anim_clock(stage_step);
+    const bool anim_moves = gAnim && !gAnim->moves.empty();
+    const bool anim_changed = anim_moves && gAnimTime != gAnimShownTime;
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
@@ -3349,10 +3673,10 @@ void tick_on_game_thread() noexcept {
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
         pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision &&
-        ik_revision == gAppliedIkDragRevision) {
-        // Playing clips still move every frame (the held gizmo pose stays on
-        // the private copy while a drag rests).
-        const Config& current = drag.active && override_used ? override_config : *desired;
+        ik_revision == gAppliedIkDragRevision && !anim_changed && anim_moves == gAnimMoves) {
+        // Playing clips still move every frame (the held gizmo pose and the
+        // timeline's moves stay on the private copy while they rest).
+        const Config& current = override_used ? override_config : *desired;
         animate_clips(current);
         sync_appearance(current);
         return;
@@ -3362,14 +3686,20 @@ void tick_on_game_thread() noexcept {
         gAppliedPose = std::atomic_load(&gDesiredPose);
     const Config* effective = desired.get();
     override_used = false;
-    if (drag.active) {
+    if (drag.active || anim_moves) {
         override_config = *desired;
-        if (scene_sandbox::apply_drag_override(override_config, drag.uid, drag.position,
-                                               drag.angles, drag.scale)) {
-            effective = &override_config;
+        // Keyed moves first; a live gizmo drag of the same row wins.
+        if (anim_moves && apply_anim_moves(override_config))
             override_used = true;
-        }
+        if (drag.active &&
+            scene_sandbox::apply_drag_override(override_config, drag.uid, drag.position,
+                                               drag.angles, drag.scale))
+            override_used = true;
+        if (override_used)
+            effective = &override_config;
     }
+    gAnimMoves = anim_moves;
+    gAnimShownTime = gAnimTime;
     for (std::size_t index = 0; index < gLiveCount; ++index)
         gReconcileInput[index] = gLive[index].state;
     const Plan plan = scene_sandbox::reconcile(*effective, gReconcileInput.data(), gLiveCount,
@@ -3475,6 +3805,12 @@ void shutdown() noexcept {
         gFreezeBones.clear();
     }
     clip_service::stop();
+    reset_anim_transport();
+    {
+        std::lock_guard<std::mutex> lock(gAnimMutex);
+        gAnimDesired.reset();
+    }
+    gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
     std::atomic_store(&gDesired, std::shared_ptr<const Config>{});
     std::atomic_store(&gDesiredPose, std::shared_ptr<const rig::PoseConfig>{});
     gPoseRevision.fetch_add(1, std::memory_order_acq_rel);

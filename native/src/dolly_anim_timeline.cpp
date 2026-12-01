@@ -1,0 +1,500 @@
+#include "dolly_anim_timeline.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+
+namespace dolly::anim {
+namespace {
+
+bool finite(float value) noexcept {
+    return std::isfinite(value);
+}
+
+bool time_ok(float value, float limit) noexcept {
+    return finite(value) && value >= 0.0f && value <= limit;
+}
+
+float dot(const rig::Quat& a, const rig::Quat& b) noexcept {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+}
+
+rig::Quat normalized(const rig::Quat& q) noexcept {
+    const float length = std::sqrt(dot(q, q));
+    if (!(length > 1e-12f))
+        return rig::Quat{};
+    return {q.x / length, q.y / length, q.z / length, q.w / length};
+}
+
+float lerp(float a, float b, float u) noexcept {
+    return a + (b - a) * u;
+}
+
+// The pose payload of one key, decoded with the DLYRIG01 rules (one scratch
+// block, so a payload DLYRIG01 would reject is rejected here too).
+bool decode_payload(const WirePoseRow* rows, std::uint32_t count, rig::RigWireBlock& scratch,
+                    rig::Pose& out) {
+    if (count > kMaxRowsPerKey)
+        return false;
+    std::memset(&scratch.header, 0, sizeof(scratch.header));
+    std::memcpy(scratch.header.magic, rig::kWireMagic, sizeof(rig::kWireMagic));
+    scratch.header.sequence = 2;
+    scratch.header.abi = rig::kWireAbi;
+    scratch.header.count = count;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const std::uint32_t key = rows[i].key;
+        // A pose key holds only the pose layers: no preset, clip, cloth,
+        // bodygroups or attachment.
+        if (key == rig::kPresetKey || key == rig::kClipKey || key == rig::kClothKey ||
+            key == rig::kMeshGroupKey || rig::is_attach_key(key))
+            return false;
+        scratch.rows[i].uid = 1;
+        scratch.rows[i].key = key;
+        std::memcpy(scratch.rows[i].value, rows[i].value, sizeof(scratch.rows[i].value));
+    }
+    rig::PoseConfig config;
+    if (!rig::decode(scratch, config) || config.rejected)
+        return false;
+    out = config.entries.empty() ? rig::Pose{} : std::move(config.entries.front().pose);
+    return true;
+}
+
+template <class Key>
+void bracket(const std::vector<Key>& keys, std::uint32_t uid, double t, const Key*& before,
+             const Key*& after) noexcept {
+    before = after = nullptr;
+    for (const Key& key : keys) {
+        if (key.uid != uid)
+            continue;
+        if (key.time <= t) {
+            if (!before || key.time >= before->time)
+                before = &key;
+        } else if (!after || key.time < after->time) {
+            after = &key;
+        }
+    }
+}
+
+}  // namespace
+
+bool Timeline::has_strips(std::uint32_t uid) const noexcept {
+    for (const Strip& strip : strips)
+        if (strip.uid == uid)
+            return true;
+    return false;
+}
+
+bool Timeline::has_poses(std::uint32_t uid) const noexcept {
+    for (const PoseKey& key : poses)
+        if (key.uid == uid)
+            return true;
+    return false;
+}
+
+bool Timeline::has_moves(std::uint32_t uid) const noexcept {
+    for (const MoveKey& key : moves)
+        if (key.uid == uid)
+            return true;
+    return false;
+}
+
+bool decode(const WireBlock& block, Timeline& out) {
+    const WireHeader& header = block.header;
+    if (std::memcmp(header.magic, kWireMagic, sizeof(kWireMagic)) != 0 ||
+        header.abi != kWireAbi || (header.sequence & 1u) || (header.flags & ~kHeaderFlags) ||
+        header.strip_count > kMaxStrips || header.pose_count > kMaxPoseKeys ||
+        header.move_count > kMaxMoveKeys || header.row_count > kMaxPoseRows ||
+        header.reserved != 0 || !finite(header.duration) || header.duration < kDurationMin ||
+        header.duration > kDurationMax || !time_ok(header.playhead, header.duration))
+        return false;
+    Timeline result;
+    result.sequence = header.sequence;
+    result.duration = header.duration;
+    result.playhead = header.playhead;
+    result.loop = (header.flags & kFlagLoop) != 0;
+    for (std::uint32_t i = 0; i < header.strip_count; ++i) {
+        const WireStrip& row = block.strips[i];
+        if (!row.uid || !row.clip_id || (row.flags & ~kStripFlags) ||
+            !time_ok(row.start, kDurationMax) || !finite(row.length) ||
+            row.length < kStripMinLength || row.length > kDurationMax ||
+            !time_ok(row.trim_in, kTrimMax) || !finite(row.speed) ||
+            row.speed < rig::kClipSpeedMin - 1e-6f || row.speed > rig::kClipSpeedMax + 1e-6f) {
+            ++result.rejected;
+            continue;
+        }
+        Strip strip;
+        strip.uid = row.uid;
+        strip.clip_id = row.clip_id;
+        strip.start = row.start;
+        strip.length = row.length;
+        strip.trim_in = row.trim_in;
+        strip.speed = row.speed;
+        strip.loop = (row.flags & kStripLoop) != 0;
+        strip.in_place = (row.flags & kStripInPlace) != 0;
+        result.strips.push_back(strip);
+    }
+    auto scratch = std::make_unique<rig::RigWireBlock>();
+    for (std::uint32_t i = 0; i < header.pose_count; ++i) {
+        const WirePoseKey& row = block.poses[i];
+        PoseKey key;
+        if (!row.uid || row.easing >= std::uint32_t(Easing::Count) ||
+            !time_ok(row.time, kDurationMax) || row.first > header.row_count ||
+            row.count > header.row_count - row.first ||
+            !decode_payload(block.rows + row.first, row.count, *scratch, key.pose)) {
+            ++result.rejected;
+            continue;
+        }
+        key.uid = row.uid;
+        key.time = row.time;
+        key.easing = Easing(row.easing);
+        result.poses.push_back(std::move(key));
+    }
+    for (std::uint32_t i = 0; i < header.move_count; ++i) {
+        const WireMoveKey& row = block.moves[i];
+        bool ok = row.uid && row.easing < std::uint32_t(Easing::Count) &&
+                  !(row.flags & ~kMoveLight) && time_ok(row.time, kDurationMax) &&
+                  finite(row.scale) && row.scale >= 0.05f && row.scale <= 20.0f;
+        for (int axis = 0; axis < 3 && ok; ++axis)
+            ok = finite(row.position[axis]) && std::abs(row.position[axis]) <= 1.0e6f &&
+                 finite(row.angles[axis]) && std::abs(row.angles[axis]) <= 1.0e5f;
+        if (ok && (row.flags & kMoveLight)) {
+            ok = finite(row.intensity) && row.intensity >= 0.0f && row.intensity <= 100.0f;
+            for (int axis = 0; axis < 3 && ok; ++axis)
+                ok = finite(row.color[axis]) && row.color[axis] >= 0.0f && row.color[axis] <= 1.0f;
+        }
+        if (!ok) {
+            ++result.rejected;
+            continue;
+        }
+        MoveKey key;
+        key.uid = row.uid;
+        key.time = row.time;
+        key.easing = Easing(row.easing);
+        key.light = (row.flags & kMoveLight) != 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            key.position[axis] = row.position[axis];
+            key.angles[axis] = row.angles[axis];
+            key.color[axis] = key.light ? row.color[axis] : 1.0f;
+        }
+        key.scale = row.scale;
+        key.intensity = key.light ? row.intensity : 1.0f;
+        result.moves.push_back(key);
+    }
+    out = std::move(result);
+    return true;
+}
+
+float ease(Easing easing, float u) noexcept {
+    if (!finite(u))
+        return 0.0f;
+    u = std::clamp(u, 0.0f, 1.0f);
+    switch (easing) {
+    case Easing::Linear:
+        return u;
+    case Easing::Smooth:
+        return u * u * (3.0f - 2.0f * u);
+    case Easing::Step:
+    case Easing::Count:
+        break;
+    }
+    return u >= 1.0f ? 1.0f : 0.0f;
+}
+
+float lerp_angle(float a, float b, float u) noexcept {
+    float delta = std::fmod(b - a, 360.0f);
+    if (delta > 180.0f)
+        delta -= 360.0f;
+    else if (delta < -180.0f)
+        delta += 360.0f;
+    return a + delta * u;
+}
+
+rig::Quat slerp(const rig::Quat& a, const rig::Quat& b_in, float u) noexcept {
+    rig::Quat b = b_in;
+    float cosine = dot(a, b);
+    if (cosine < 0.0f) {
+        b = {-b.x, -b.y, -b.z, -b.w};
+        cosine = -cosine;
+    }
+    float wa = 1.0f - u, wb = u;
+    if (cosine < 0.9995f) {
+        const float angle = std::acos(std::min(1.0f, cosine));
+        const float sine = std::sin(angle);
+        wa = std::sin((1.0f - u) * angle) / sine;
+        wb = std::sin(u * angle) / sine;
+    }
+    return normalized(
+        {a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb, a.w * wa + b.w * wb});
+}
+
+rig::BoneTransform blend(const rig::BoneTransform& a, const rig::BoneTransform& b,
+                         float u) noexcept {
+    if (u <= 0.0f)
+        return a;
+    if (u >= 1.0f)
+        return b;
+    rig::BoneTransform out;
+    for (int axis = 0; axis < 3; ++axis)
+        out.position[axis] = lerp(a.position[axis], b.position[axis], u);
+    out.scale = lerp(a.scale, b.scale, u);
+    out.rotation = slerp(a.rotation, b.rotation, u);
+    return out;
+}
+
+bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std::size_t count,
+                  float u, rig::BoneTransform* out) noexcept {
+    if (!a || !b || !out || !finite(u))
+        return false;
+    for (std::size_t bone = 0; bone < count; ++bone)
+        out[bone] = blend(a[bone], b[bone], u);
+    return true;
+}
+
+double wrap_time(double time, double duration, bool loop) noexcept {
+    if (!std::isfinite(time) || !std::isfinite(duration) || duration <= 0.0)
+        return 0.0;
+    if (!loop)
+        return std::clamp(time, 0.0, duration);
+    double wrapped = std::fmod(time, duration);
+    if (wrapped < 0.0)
+        wrapped += duration;
+    return wrapped;
+}
+
+double strip_clip_time(const Strip& strip, double t) noexcept {
+    return double(strip.trim_in) + std::max(0.0, t - double(strip.start)) * double(strip.speed);
+}
+
+float crossfade_weight(const Strip& a, const Strip& b, double t) noexcept {
+    const double begin = b.start;
+    const double end = std::min(a.end(), b.end());
+    if (!(end > begin))
+        return 1.0f;
+    return ease(Easing::Smooth, float((t - begin) / (end - begin)));
+}
+
+std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
+                        ClipLayer out[2]) noexcept {
+    // The two covering strips with the latest starts (ties: the later index).
+    const Strip* latest = nullptr;
+    const Strip* previous = nullptr;
+    for (const Strip& strip : timeline.strips) {
+        if (strip.uid != uid || t < strip.start || t >= strip.end())
+            continue;
+        if (!latest || strip.start >= latest->start) {
+            previous = latest;
+            latest = &strip;
+        } else if (!previous || strip.start >= previous->start) {
+            previous = &strip;
+        }
+    }
+    if (!latest)
+        return 0;
+    if (!previous) {
+        out[0] = {latest, strip_clip_time(*latest, t), 1.0f};
+        return 1;
+    }
+    const float weight = crossfade_weight(*previous, *latest, t);
+    out[0] = {previous, strip_clip_time(*previous, t), 1.0f - weight};
+    out[1] = {latest, strip_clip_time(*latest, t), weight};
+    return 2;
+}
+
+rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
+    if (!(u > 0.0f))
+        return a;
+    if (u >= 1.0f) {
+        rig::Pose result = b;
+        result.preset = a.preset;
+        result.clip = a.clip;
+        result.cloth = a.cloth;
+        result.mesh = a.mesh;
+        result.attach = a.attach;
+        return result;
+    }
+    rig::Pose result = a;
+    for (std::size_t control = 0; control < rig::kControlCount; ++control)
+        result.controls[control] = rig::clamp_control(
+            rig::Control(control), lerp(a.controls[control], b.controls[control], u));
+    for (std::size_t index = 0; index < rig::kDetailCount; ++index) {
+        const auto detail = rig::Detail(index);
+        const bool stepped = detail == rig::Detail::HandPresetL ||
+                             detail == rig::Detail::HandPresetR || detail == rig::Detail::LookAt;
+        if (stepped)
+            result.details[index] = u < 0.5f ? a.details[index] : b.details[index];
+        else
+            result.details[index] = std::int8_t(rig::clamp_detail(
+                detail,
+                std::floor(lerp(float(a.details[index]), float(b.details[index]), u) + 0.5f)));
+    }
+    // Bone overrides: the union of both keys, each slerped from its rest when
+    // one side leaves it alone.
+    result.bones.clear();
+    auto turn = [&](std::uint32_t key, const rig::BoneAngles& from, const rig::BoneAngles& to) {
+        const rig::Quat q = slerp(rig::angles_quat(from), rig::angles_quat(to), u);
+        result.set_bone(key, rig::quat_angles(q));
+    };
+    for (const rig::BoneOverride& bone : a.bones) {
+        const rig::BoneAngles* other = b.find(bone.key);
+        turn(bone.key, bone.angles, other ? *other : rig::BoneAngles{});
+    }
+    for (const rig::BoneOverride& bone : b.bones)
+        if (!a.find(bone.key))
+            turn(bone.key, rig::BoneAngles{}, bone.angles);
+    for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
+        const rig::LimbTarget& from = a.ik.limbs[limb];
+        const rig::LimbTarget& to = b.ik.limbs[limb];
+        rig::LimbTarget& into = result.ik.limbs[limb];
+        if (from.enabled && to.enabled) {
+            into.enabled = true;
+            for (int axis = 0; axis < 3; ++axis)
+                into.target[axis] = lerp(from.target[axis], to.target[axis], u);
+            into.roll = rig::quantize_ik_roll(lerp(from.roll, to.roll, u));
+        } else {
+            into = u < 0.5f ? from : to;
+        }
+    }
+    result.ik.pelvis_z = rig::quantize_pelvis(lerp(a.ik.pelvis_z, b.ik.pelvis_z, u));
+    return result;
+}
+
+bool evaluate_pose(const Timeline& timeline, std::uint32_t uid, double t, rig::Pose& out) {
+    const PoseKey* before = nullptr;
+    const PoseKey* after = nullptr;
+    bracket(timeline.poses, uid, t, before, after);
+    if (!before && !after)
+        return false;
+    if (!before) {
+        out = after->pose;
+        return true;
+    }
+    if (!after) {
+        out = before->pose;
+        return true;
+    }
+    const double span = double(after->time) - double(before->time);
+    const float u = span > 0.0 ? ease(before->easing, float((t - before->time) / span)) : 1.0f;
+    out = blend_pose(before->pose, after->pose, u);
+    return true;
+}
+
+bool MoveSample::same(const MoveSample& other) const noexcept {
+    for (int axis = 0; axis < 3; ++axis)
+        if (position[axis] != other.position[axis] || angles[axis] != other.angles[axis] ||
+            color[axis] != other.color[axis])
+            return false;
+    return scale == other.scale && light == other.light && intensity == other.intensity;
+}
+
+bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t,
+                   MoveSample& out) noexcept {
+    const MoveKey* before = nullptr;
+    const MoveKey* after = nullptr;
+    bracket(timeline.moves, uid, t, before, after);
+    if (!before && !after)
+        return false;
+    const MoveKey& a = before ? *before : *after;
+    const MoveKey& b = after ? *after : *before;
+    float u = 0.0f;
+    if (before && after) {
+        const double span = double(b.time) - double(a.time);
+        u = span > 0.0 ? ease(a.easing, float((t - a.time) / span)) : 1.0f;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        out.position[axis] = lerp(a.position[axis], b.position[axis], u);
+        out.angles[axis] = lerp_angle(a.angles[axis], b.angles[axis], u);
+        out.color[axis] = lerp(a.color[axis], b.color[axis], u);
+    }
+    out.scale = lerp(a.scale, b.scale, u);
+    out.light = a.light || b.light;
+    out.intensity = lerp(a.intensity, b.intensity, u);
+    return true;
+}
+
+bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
+    if (!pose || !std::isfinite(value) || value < 0 || value != std::floor(value) ||
+        value >= double(kActionTargets))
+        return false;
+    for (int i = 0; i < 7; ++i)
+        if (!std::isfinite(pose[i]))
+            return false;
+    const double op = pose[0];
+    if (op < 0 || op != std::floor(op))
+        return false;
+    auto zero = [&](int from, int to) {
+        for (int i = from; i <= to; ++i)
+            if (pose[i] != 0.0)
+                return false;
+        return true;
+    };
+    auto in_time = [](double t) { return t >= 0.0 && t <= double(kDurationMax); };
+    auto merge_ok = [](double m) { return m == 0.0 || m == 1.0; };
+    auto flags_ok = [](double f) {
+        return f >= 0 && f <= double(kStripFlags) && f == std::floor(f);
+    };
+    auto speed_ok = [](double v) {
+        return v >= double(rig::kClipSpeedMin) - 1e-6 && v <= double(rig::kClipSpeedMax) + 1e-6;
+    };
+    auto length_ok = [](double v) {
+        return v >= double(kStripMinLength) - 1e-6 && v <= double(kDurationMax);
+    };
+    switch (kind) {
+    case 0:  // duration, playhead, loop
+        if (value != 0)
+            return false;
+        if (op == 0)
+            return pose[1] >= double(kDurationMin) && pose[1] <= double(kDurationMax) &&
+                   zero(2, 6);
+        if (op == 1)
+            return in_time(pose[1]) && zero(2, 6);
+        if (op == 2)
+            return (pose[1] == 0.0 || pose[1] == 1.0) && zero(2, 6);
+        return false;
+    case 1:  // clip strips
+        if (op == 0)
+            return pose[1] >= 1 && pose[1] <= 4294967295.0 && pose[1] == std::floor(pose[1]) &&
+                   in_time(pose[2]) && length_ok(pose[3]) && speed_ok(pose[4]) &&
+                   flags_ok(pose[5]) && pose[6] == 0.0;
+        if (op == 1)
+            return in_time(pose[1]) && length_ok(pose[2]) && pose[3] >= 0.0 &&
+                   pose[3] <= double(kTrimMax) && speed_ok(pose[4]) && flags_ok(pose[5]) &&
+                   merge_ok(pose[6]);
+        if (op == 2)
+            return zero(1, 6);
+        return false;
+    case 2:  // pose keys
+    case 3:  // move keys
+        if (op == 0)
+            return in_time(pose[1]) && zero(2, 6);
+        if (op == 1)
+            return in_time(pose[1]) && zero(2, 5) && merge_ok(pose[6]);
+        if (op == 2)
+            return pose[1] >= 0 && pose[1] < double(Easing::Count) &&
+                   pose[1] == std::floor(pose[1]) && zero(2, 6);
+        if (op == 3)
+            return zero(1, 6);
+        return false;
+    default:
+        return false;
+    }
+}
+
+std::vector<Overlap> overlaps(const Timeline& timeline) {
+    std::vector<Overlap> result;
+    const auto& strips = timeline.strips;
+    for (std::size_t i = 0; i < strips.size(); ++i)
+        for (std::size_t j = i + 1; j < strips.size(); ++j) {
+            if (strips[i].uid != strips[j].uid)
+                continue;
+            const bool i_first = strips[i].start <= strips[j].start;
+            const std::size_t a = i_first ? i : j, b = i_first ? j : i;
+            const float start = strips[b].start;
+            const float end = std::min(strips[a].end(), strips[b].end());
+            if (end > start)
+                result.push_back({a, b, start, end});
+        }
+    return result;
+}
+
+}  // namespace dolly::anim

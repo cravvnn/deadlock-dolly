@@ -226,7 +226,23 @@ public:
     std::uint64_t timeline_drags() const noexcept { return timeline_drags_; }
     float timeline_view_start() const noexcept { return timeline_view_start_; }
     float timeline_view_end() const noexcept { return timeline_view_end_; }
-    unsigned timeline_mode() const noexcept { return curve_view_ ? 2u : lite_campath_timeline_ ? 1u : 0u; }
+    unsigned timeline_mode() const noexcept {
+        return anim_view_ ? 3u : curve_view_ ? 2u : lite_campath_timeline_ ? 1u : 0u;
+    }
+    // The bottom dock: Replay 0, Campaths 1, Curves 2, Anim 3.
+    void set_dock_mode(unsigned mode) noexcept;
+    // Anim dock diagnostics (screen px): 0 dock, 1 Play, 2 Loop, 3 time, 4 + Key Pose,
+    // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes.
+    ImVec4 anim_rect(unsigned index) const noexcept { return index < 11 ? anim_.rects[index] : ImVec4(); }
+    ImVec4 dock_mode_rect(unsigned index) const noexcept { return index < 4 ? dock_mode_rects_[index] : ImVec4(); }
+    float anim_playhead_x() const noexcept { return anim_.playhead_x; }
+    int anim_drag() const noexcept { return anim_.drag; }
+    int anim_selection_kind() const noexcept { return anim_.sel_kind; }
+    int anim_selection_index() const noexcept { return anim_.sel_index; }
+    float anim_dock_height() const noexcept;
+    void set_anim_dock_height(float height) noexcept { anim_.height = height; }
+    void cancel_anim_interaction() noexcept;
+    void stop_anim_transport() noexcept;
     ImVec2 position_graph_selected_point() const noexcept { return position_graph_selected_point_; }
     int curve_group() const noexcept { return curve_group_; }
     bool curve_compare() const noexcept { return curve_compare_; }
@@ -456,6 +472,30 @@ private:
     std::shared_ptr<const VisualizationPath> curve_before_;
     void draw_curve_workspace(const EditorSnapshot& state, const EditorCameraList& list);
     bool draw_timeline_modes();
+    bool draw_dock_modes();
+    void draw_anim_workspace(const EditorSnapshot& state);
+    bool anim_view_ = false;
+    std::uint64_t anim_session_ = 0;
+    ImVec4 dock_mode_rects_[4]{};
+    struct AnimDock {
+        float height = 230.0f;
+        int drag = 0, drag_index = -1;
+        int sel_kind = 0, sel_index = -1;  // 1 strip, 2 pose key, 3 move key
+        int menu_kind = 0, menu_index = -1;
+        float press_x = 0;
+        bool moved = false;
+        double scrub_time = 0;
+        float origin_time = 0, draft_time = 0;
+        anim::Strip origin_strip{}, draft_strip{};
+        bool time_editing = false, time_focus = false;
+        char time_draft[32]{};
+        bool fitted = false;
+        float fitted_duration = 0;
+        double view_start = 0, view_end = 10;
+        float scroll = 0;
+        float playhead_x = 0;
+        ImVec4 rects[11]{};
+    } anim_;
     unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;
     static void roster_label(const EditorRosterEntry& entry, char* out, std::size_t capacity);

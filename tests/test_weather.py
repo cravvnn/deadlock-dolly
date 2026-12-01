@@ -340,8 +340,8 @@ class SceneDrawerActions(unittest.TestCase):
         self.assertEqual(names.index("set_weather_quality"), 148)
         self.assertEqual(names[148], "set_weather_quality")
         self.assertIn("SetWeatherQuality) == 148", header)
-        # Scene sandbox v2 appended 149..177 after the weather quality action.
-        self.assertIn("kEditorActionLast) == 179", header)
+        # Scene sandbox v2 and the Anim timeline appended 149..183 after it.
+        self.assertIn("kEditorActionLast) == 183", header)
 
     def test_dispatch_set_weather_quality_updates_shot_and_rejects_bad_values(self):
         from types import SimpleNamespace

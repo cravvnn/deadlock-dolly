@@ -51,9 +51,10 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # block lives in one appended 4 KiB page after it; keep this in step with
 # dolly_protocol.hpp kMappingBytes. Replay events append a separate 32 KiB block
 # after dolly/object_wire.OBJECT_MAPPING_BYTES, the Scene sandbox appends its
-# own 32 KiB page after that and the character poses (DLYRIG01) a 12 KiB rig
-# page after the sandbox; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288
+# own 32 KiB page after that, the character poses (DLYRIG01) a 12 KiB rig
+# page after the sandbox and the animation timeline (DLYANM01) a 64 KiB Anim
+# page after the rig page; no existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -275,6 +276,7 @@ class NativeBridge(MediaTransport):
         self._editor_object_sequence = 0
         self._editor_scene_sandbox_sequence = 0
         self._editor_scene_rig_sequence = 0
+        self._editor_scene_anim_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1082,7 +1084,7 @@ class NativeBridge(MediaTransport):
             self._publish_block(wire.OBJECT_CONFIG_OFFSET, "_editor_object_sequence", build)
 
     def configure_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
-                                prewarmed=False):
+                                prewarmed=False, anim=None, anim_playhead=0.0):
         """Optional Scene sandbox v2 block: stable-uid rows plus the thumbnail cache.
 
         The block lives in its own appended 32 KiB page
@@ -1100,6 +1102,12 @@ class NativeBridge(MediaTransport):
             self._publish_block(
                 wire.SCENE_RIG_OFFSET, "_editor_scene_rig_sequence",
                 lambda odd: wire.pack_rig(odd, objects))
+            # The animation timeline rides in its own seqlocked Anim page.
+            from . import anim_timeline
+            self._publish_block(
+                wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
+                lambda odd: anim_timeline.pack(odd, anim or {}, objects,
+                                               playhead=float(anim_playhead or 0.0)))
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""

@@ -15,6 +15,8 @@
 #include "../src/dolly_rail_icons.h"
 #include "dolly_sandbox_catalog.hpp"
 #include "../vendor/imgui/backends/imgui_impl_dx11.h"
+// anim_dock_regressions.hpp (included after this file).
+static void anim_dock_regressions(const char* output);
 // The expected timings come from Kara's supplied rail.cpp (EaseAnim and Frame),
 // checked against the actual window geometry and emitted text, not a test tween.
 static void rail_motion_regressions() {
@@ -4111,6 +4113,7 @@ static void rail_regressions(const char* output, bool motion = false) {
     sandbox_regressions();
     rail_ui_fix_regressions(nullptr);
     rig_tab_regressions(nullptr);
+    anim_dock_regressions(nullptr);
     SyntheticViewer viewer;
     SetEnvironmentVariableA("DOLLY_OVERLAY_UI", nullptr);
     auto* previous = ImGui::GetCurrentContext();
