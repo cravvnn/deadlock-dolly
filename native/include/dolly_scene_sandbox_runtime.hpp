@@ -24,6 +24,10 @@
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox.hpp"
 
+namespace dolly::clip_service {
+struct Shape;
+}
+
 namespace dolly::scene_sandbox_runtime {
 
 // `last_error` values. 0 means none.
@@ -86,6 +90,10 @@ struct RigInfo {
     // base the last solve used.
     bool idle_available = false;
     rig::Preset preset = rig::Preset::Bind;
+    // What the clip worker binds this character's clips to (bind and idle
+    // skeletons); null when clips cannot play on it. The Browse clips stick
+    // figure samples through it (sample_clip_pose).
+    std::shared_ptr<const clip_service::Shape> clip_shape;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
@@ -146,6 +154,7 @@ struct ClipRow {
     std::uint32_t id = 0;       // vnmclip::clip_id of `path` (the DLYRIG01 clip id)
     std::uint8_t category = 6;  // kClipCategoryLabels index
     bool additive = false;      // shown as ADD (plays its +non_additive variant)
+    bool additive_only = false; // additive with no +non_additive variant (ADDITIVE badge)
     bool looping = false;       // shown as LOOP
     bool own = true;            // the character's own clip; else shared / another hero
     std::uint32_t frames = 0;
@@ -177,10 +186,12 @@ std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
 // Overlay thread: live clip preview of one character, with no wire round trip
 // and no editor action. `uid` plays clip `id` on top of its published pose:
 // from its start and looping at the frame rate (`time` < 0, a hover), or held
-// at exactly `time` seconds (a scrub drag). Clearing returns to the published
-// pose (its committed clip, or the base). Thread-safe, guarded like the bone
-// drag override.
-void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time = -1.0f) noexcept;
+// at exactly `time` seconds (a scrub drag, or the Browse clips popup's own
+// clock). `in_place` 0 / 1 overrides the committed clip's In place for the
+// preview; -1 keeps it. Clearing returns to the published pose (its committed
+// clip, or the base). Thread-safe, guarded like the bone drag override.
+void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time = -1.0f,
+                      int in_place = -1) noexcept;
 void clear_clip_preview() noexcept;
 
 // What one character's clip showed on the last game tick.
@@ -198,6 +209,27 @@ struct ClipStatus {
 };
 // Overlay thread: false when `uid` showed no clip.
 bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept;
+
+// One frame of a clip on a character's skeleton in model space, for the
+// Browse clips stick figure.
+enum class ClipPoseState : std::uint8_t { Loading = 0, Ready, Failed };
+struct ClipPose {
+    std::vector<float> positions;  // x, y, z per skeleton bone (model space)
+    float time = 0.0f;             // clip-local seconds of the frame
+    float duration = 0.0f;
+    std::uint32_t frames = 0;
+    std::uint32_t matched = 0;  // target bones the clip drives
+    std::uint32_t bones = 0;    // target skeleton bones
+    bool retargeted = false;    // another skeleton's clip, matched by bone name
+};
+// Overlay thread: clip `id` sampled at `time` seconds on `uid`'s skeleton (its
+// Idle base when the character rests in Idle) through the clip worker's
+// decoded clip. Never blocks and never reads the disk: Loading queues the
+// decode once and returns at once; Failed for a row that is not a live rigged
+// character, an unknown id or a clip that cannot bind. `out.positions` is
+// reused, so a steady preview allocates nothing.
+ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time, bool loop,
+                               bool in_place, ClipPose& out) noexcept;
 
 // Freeze to pose. The overlay asks; the next game tick solves the frame it
 // shows (clip, quick controls and bone overrides) into at most 64 bone

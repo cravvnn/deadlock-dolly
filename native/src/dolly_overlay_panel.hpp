@@ -60,8 +60,18 @@ public:
     // The rail uses the same control bodies and revision-bound actions as classic.
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
     bool rail_enabled() const noexcept { return rail_enabled_; }
-    bool rail_drawers_open() const noexcept { return rail_selected_ >= 0 || rail_paths_open_; }
+    bool rail_drawers_open() const noexcept {
+        return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open();
+    }
     void close_rail_drawers() noexcept { rail_selected_ = -1; rail_paths_open_ = false; }
+    // The editor's Escape: the Browse clips popup closes first (and an Escape
+    // its own key handling just used is not spent twice), then the drawers.
+    void escape_rail_drawers() noexcept;
+    // The floating Browse clips popup of the Rig drawer (dolly_clip_popup.cpp).
+    bool clip_popup_open() const noexcept;
+    // Its last drawn window rect (screen px; empty while closed). The scene
+    // overlay treats it as chrome: no pick, drag, orbit or wheel dolly under it.
+    ImVec4 clip_popup_rect() const noexcept { return clip_popup_rect_; }
     // Tabs 0..5 are the top rail and Campaths, 6 the left Weather / Scene
     // drawer and 7 the left Rig drawer (shown while the scene holds a character).
     static constexpr unsigned kRailTabs = 8;
@@ -162,6 +172,24 @@ public:
     int sandbox_clip_cursor() const noexcept;
     bool sandbox_clip_freezing() const noexcept;
     void set_sandbox_clip_category(int category) noexcept;
+    // Browse clips popup (tests): rects last drawn (0 window, 1 title bar, 2
+    // close X, 3 list, 4 first row, 5 its star, 6 stick-figure canvas, 7
+    // search field, 8 resize grip, 9 / 10 the two scopes, 11 Favorites,
+    // 12 + n category facet n, 20 + n status facet n), the filtered rows and
+    // facet counts, the focused and selected clip, the orbit and the last
+    // projected stick figure.
+    ImVec4 clip_popup_widget_rect(unsigned which) const noexcept;
+    unsigned clip_popup_visible() const noexcept;
+    int clip_popup_badge_count(unsigned facet) const noexcept;
+    int clip_popup_category_count(unsigned facet) const noexcept;
+    std::uint32_t clip_popup_focus() const noexcept;
+    std::uint32_t clip_popup_selected() const noexcept;
+    ImVec4 clip_popup_orbit() const noexcept;  // yaw, pitch, zoom, gesture
+    // x, y of the projected kept joint `kept` and the visible joint count.
+    ImVec4 clip_popup_joint(unsigned kept) const noexcept;
+    unsigned clip_popup_stick_bones() const noexcept;
+    double clip_popup_clock() const noexcept;
+    void set_clip_popup_search(const char* text) noexcept;
     // F8 middle-mouse orbit: a live orbit / pan gesture and its pivot.
     bool sandbox_orbit_active() const noexcept;
     ImVec4 sandbox_orbit_pivot() const noexcept;
@@ -239,6 +267,9 @@ private:
     // (selector, Idle / Bind, Reset, Pose | Clips) in its own region above the
     // scrolling body; otherwise the body of the chosen page.
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
+    // The Browse clips popup, drawn after the drawers so it floats on top.
+    void draw_clip_popup(const EditorSnapshot& state);
+    ImVec4 clip_popup_rect_{};
     // The docked transport height (screen px), whatever its drag offset.
     float docked_transport_height(const EditorSnapshot& state) const;
     // F8 viewport orbit (middle mouse), pan (Shift + middle mouse) and wheel

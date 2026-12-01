@@ -2578,6 +2578,13 @@ static void rig_tab_regressions(const char* output) {
         own->own_count = std::uint32_t(own->rows.size());
         auto all = std::make_shared<sr::ClipCatalog>(*own);
         all->shared = true;
+        // A shared additive-only aim layer (ADDITIVE) and a one-frame pose
+        // (STATIC) for the Browse clips status badges.
+        all->rows.push_back(make_row("aim_matrix_add", "Aim Matrix", 2, 1.00f, true, true,
+                                     "Shared"));
+        all->rows.back().additive_only = true;
+        all->rows.push_back(make_row("pose_victory", "Pose Victory", 5, 0.0f, false, false,
+                                     "Shared"));
         all->rows.push_back(make_row("melee_light_a", "Melee Light A", 4, 0.90f, false, false,
                                      "Abrams"));
         all->rows.push_back(
@@ -2609,8 +2616,8 @@ static void rig_tab_regressions(const char* output) {
                 "Clips: the list does not fill the 378 px content width");
 
         // Multi-token search: "light melee a" finds Melee Light A only.
-        // The search field sits 8 + 18 + 8 px above the list (30 px tall).
-        io.AddMousePosEvent(list.x + 40.0f * s, list.y - 49.0f * s);
+        // The search field sits 8 + 30 + 8 px above the list (30 px tall).
+        io.AddMousePosEvent(list.x + 40.0f * s, list.y - 61.0f * s);
         settle(2);
         io.AddMouseButtonEvent(0, true);
         frame();
@@ -2834,6 +2841,424 @@ static void rig_tab_regressions(const char* output) {
                     "Clips: hovering a shared clip did not preview it");
         }
         capture("left_rig_clips_all_heroes");
+
+        // 9c. Browse clips: the floating three-pane popup. Facet counts and
+        //     status badges, live hover / selection / keyboard previews with
+        //     no editor action, the stick figure, orbit, Apply, Freeze to pose
+        //     and every way it closes (X, Escape, deselection, a cancel with
+        //     no ImGui context).
+        {
+            auto click_at = [&](float x, float y) {
+                io.AddMousePosEvent(x, y);
+                settle(2);
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                settle(2);  // the filters rebuild the frame after the click
+            };
+            auto click = [&](const ImVec4& r) {
+                click_at(std::round((r.x + r.z) * .5f), std::round((r.y + r.w) * .5f));
+            };
+            auto open_popup = [&]() {
+                io.AddMousePosEvent(-100, -100);
+                settle(2);
+                ctx->NavNextActivateId =
+                    drawer()->GetID("Browse clips...##sandbox-clip-browse");
+                frame();
+                settle(6);
+            };
+            auto whole = [](float v) { return std::abs(v - std::round(v)) < 1e-3f; };
+            observed_actions.clear();
+            const auto sets_before = sr::clip_preview_sets;
+            open_popup();
+            require(panel.clip_popup_open() && panel.rail_drawers_open(),
+                    "Browse clips: the button did not open the popup");
+            const ImVec4 win = panel.clip_popup_widget_rect(0);
+            const ImVec4 rig_drawer = panel.rail_drawer_rect(7);
+            require(!empty(win) && win.x >= 0 && win.y >= 0 && win.z <= 1920 && win.w <= 1080,
+                    "Browse clips: the popup is off screen");
+            require(std::abs((win.z - win.x) - std::round(900 * s)) <= 1.0f &&
+                        std::abs((win.w - win.y) - std::round(580 * s)) <= 1.0f &&
+                        whole(win.x) && whole(win.y) && whole(win.z) && whole(win.w),
+                    "Browse clips: the popup is not 900 x 580 on whole pixels");
+            require(win.x >= rig_drawer.z || win.z <= rig_drawer.x,
+                    "Browse clips: the popup covers the Rig drawer");
+            require(panel.clip_popup_rect().z > panel.clip_popup_rect().x,
+                    "Browse clips: the scene overlay does not know the popup rect");
+            // All heroes & shared carried over from the drawer: every row,
+            // one status each.
+            require(panel.clip_popup_visible() == all->rows.size() &&
+                        panel.clip_popup_badge_count(0) == int(all->rows.size()) &&
+                        panel.clip_popup_badge_count(1) == int(own->rows.size()) &&
+                        panel.clip_popup_badge_count(2) == 3 &&
+                        panel.clip_popup_badge_count(3) == 1 &&
+                        panel.clip_popup_badge_count(4) == 1,
+                    "Browse clips: OK / RETARGET / ADDITIVE / STATIC counts are wrong");
+            require(panel.clip_popup_category_count(0) == int(all->rows.size()) &&
+                        panel.clip_popup_category_count(1 + 4) == 4,
+                    "Browse clips: the category counts are wrong");
+            require(observed_actions.empty(), "Browse clips: opening sent an editor action");
+            // Panes sit inside the window, rows are 28 px whole pixels.
+            const ImVec4 list_rect = panel.clip_popup_widget_rect(3);
+            const ImVec4 canvas = panel.clip_popup_widget_rect(6);
+            const ImVec4 first_row = panel.clip_popup_widget_rect(4);
+            require(!empty(list_rect) && !empty(canvas) && list_rect.x > win.x &&
+                        canvas.z < win.z && canvas.x > list_rect.z && list_rect.w < win.w &&
+                        canvas.w < win.w,
+                    "Browse clips: a pane spills out of the popup");
+            require(std::abs((first_row.w - first_row.y) - std::round(28 * s)) <= 0.5f &&
+                        whole(first_row.x) && whole(first_row.y),
+                    "Browse clips: list rows are not 28 px on whole pixels");
+
+            // Status facet: RETARGET lists the three retargeted clips; the
+            // category counts follow it.
+            click(panel.clip_popup_widget_rect(20 + 2));
+            require(panel.clip_popup_visible() == 3 && panel.clip_popup_category_count(0) == 3,
+                    "Browse clips: the RETARGET status did not filter");
+            click(panel.clip_popup_widget_rect(20));
+            // Category: Melee (facet 1 + 4) is three own clips and Abrams'.
+            click(panel.clip_popup_widget_rect(12 + 5));
+            require(panel.clip_popup_visible() == 4, "Browse clips: Melee is not 4 clips");
+            click(panel.clip_popup_widget_rect(12));
+            require(panel.clip_popup_visible() == all->rows.size(),
+                    "Browse clips: All did not bring every clip back");
+            // Scope: This hero lists the own clips only.
+            click(panel.clip_popup_widget_rect(9));
+            settle(2);
+            require(panel.clip_popup_visible() == own->rows.size(),
+                    "Browse clips: This hero did not list the own clips");
+            click(panel.clip_popup_widget_rect(10));
+            settle(2);
+            require(panel.clip_popup_visible() == all->rows.size(),
+                    "Browse clips: All heroes & shared did not come back");
+            // Favorites toggle: the starred Idle Stand only.
+            click(panel.clip_popup_widget_rect(11));
+            require(panel.clip_popup_visible() == 1, "Browse clips: Favorites is not one clip");
+            click(panel.clip_popup_widget_rect(11));
+            // Real typing: "light melee a" finds both Melee Light A clips; the
+            // field's x clears it.
+            click(panel.clip_popup_widget_rect(7));
+            io.AddInputCharactersUTF8("light melee a");
+            settle(3);
+            require(panel.clip_popup_visible() == 2,
+                    "Browse clips: the multi-word search did not narrow");
+            {
+                const ImVec4 field = panel.clip_popup_widget_rect(7);
+                click_at(field.z - 18.0f * s, (field.y + field.w) * .5f);
+                settle(2);
+            }
+            require(panel.clip_popup_visible() == all->rows.size(),
+                    "Browse clips: the clear button did not empty the search");
+            require(observed_actions.empty(), "Browse clips: filtering sent an editor action");
+
+            // Hover: after 80 ms the row is the focus, previewed live in game
+            // on the popup's clock (a held time, In place) and on the stick
+            // figure. No editor action.
+            const ImVec4 row = panel.clip_popup_widget_rect(4);
+            const ImVec2 row_centre((row.x + row.z) * .5f, (row.y + row.w) * .5f);
+            const float row_h = row.w - row.y;
+            io.AddMousePosEvent(row_centre.x, row_centre.y);
+            frame();
+            require(panel.clip_popup_focus() != own->rows[0].id ||
+                        sr::clip_preview_id != own->rows[0].id,
+                    "Browse clips: the hover preview started before 80 ms");
+            settle(10);
+            require(panel.clip_popup_focus() == own->rows[0].id &&
+                        sr::clip_preview_uid == hero.uid && sr::clip_preview_id == own->rows[0].id &&
+                        sr::clip_preview_time >= 0.0f && sr::clip_preview_in_place == 1 &&
+                        sr::clip_preview_sets > sets_before,
+                    "Browse clips: hovering a row did not preview it in game");
+            require(sr::clip_pose_last_id == own->rows[0].id && sr::clip_pose_last_in_place,
+                    "Browse clips: the stick figure did not sample the hovered clip");
+            {
+                const unsigned bones = panel.clip_popup_stick_bones();
+                require(bones >= 20 && bones < info->names.size(),
+                        "Browse clips: the stick figure did not drop the root and helpers");
+                const ImVec4 last = panel.clip_popup_joint(0);
+                require(unsigned(last.w) == bones,
+                        "Browse clips: not every stick joint projected");
+                for (unsigned kept = 0; kept < bones; ++kept) {
+                    const ImVec4 j = panel.clip_popup_joint(kept);
+                    require(std::isfinite(j.x) && std::isfinite(j.y) && j.z == 1.0f &&
+                                j.x > canvas.x && j.x < canvas.z && j.y > canvas.y &&
+                                j.y < canvas.w,
+                            "Browse clips: a stick joint left the canvas");
+                }
+            }
+            // The clock runs: a later frame samples a later time.
+            {
+                const double before = panel.clip_popup_clock();
+                settle(6);
+                require(panel.clip_popup_clock() > before,
+                        "Browse clips: the preview clock does not run");
+            }
+            require(observed_actions.empty(), "Browse clips: hovering sent an editor action");
+            // Off the list: the committed melee clip shows by itself again.
+            const auto clears = sr::clip_preview_clears;
+            io.AddMousePosEvent((win.x + win.z) * .5f, win.y + 8.0f * s);
+            settle(3);
+            require(sr::clip_preview_id == 0 && sr::clip_preview_clears == clears + 1 &&
+                        panel.clip_popup_focus() == melee.id,
+                    "Browse clips: leaving the row did not restore the active clip");
+            // Click selects (no action) and previews at once; Down walks.
+            click_at(row_centre.x, row_centre.y + row_h);
+            require(panel.clip_popup_selected() == own->rows[1].id &&
+                        sr::clip_preview_id == own->rows[1].id && observed_actions.empty(),
+                    "Browse clips: a click did not select and preview the row");
+            io.AddKeyEvent(ImGuiKey_DownArrow, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_DownArrow, false);
+            io.AddMousePosEvent((win.x + win.z) * .5f, win.y + 8.0f * s);
+            settle(3);
+            require(panel.clip_popup_selected() == own->rows[2].id &&
+                        sr::clip_preview_id == own->rows[2].id && observed_actions.empty(),
+                    "Browse clips: Down did not move the selection and preview");
+
+            // Orbit: drag turns, the wheel zooms (and never dollies the game
+            // camera), double-click resets.
+            {
+                const ImVec2 c((canvas.x + canvas.z) * .5f, (canvas.y + canvas.w) * .5f);
+                const ImVec4 orbit0 = panel.clip_popup_orbit();
+                io.AddMousePosEvent(c.x, c.y);
+                settle(2);
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMousePosEvent(c.x + 60.0f, c.y + 20.0f);
+                frame();
+                io.AddMousePosEvent(c.x + 100.0f, c.y + 30.0f);
+                frame();
+                require(panel.clip_popup_orbit().w == 3.0f, "Browse clips: no orbit gesture");
+                io.AddMouseButtonEvent(0, false);
+                frame();
+                const ImVec4 orbit1 = panel.clip_popup_orbit();
+                require(orbit1.x < orbit0.x - 10.0f && orbit1.y > orbit0.y,
+                        "Browse clips: dragging the canvas did not orbit");
+                dolly::orbit_steps.clear();
+                io.AddMouseWheelEvent(0.0f, 2.0f);
+                frame();
+                require(panel.clip_popup_orbit().z > orbit1.z && dolly::orbit_steps.empty(),
+                        "Browse clips: the wheel did not zoom the stick figure only");
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+                const ImVec4 orbit2 = panel.clip_popup_orbit();
+                require(orbit2.x == orbit0.x && orbit2.y == orbit0.y && orbit2.z == 1.0f,
+                        "Browse clips: double-click did not reset the orbit");
+                require(observed_actions.empty(), "Browse clips: orbiting sent an editor action");
+            }
+
+            // Apply: one SceneSandboxRigClip for the selection with the
+            // popup's Loop / In place / Speed.
+            observed_actions.clear();
+            {
+                auto* popup_window = find("##clip-popup");
+                require(popup_window != nullptr, "Browse clips: popup window missing");
+                ctx->NavNextActivateId = popup_window->GetID("Apply##clip-popup-apply");
+                frame();
+                settle(2);
+            }
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneSandboxRigClip &&
+                        observed_actions[0].value == 1.0 &&
+                        observed_actions[0].pose[0] == double(own->rows[2].id) &&
+                        observed_actions[0].pose[1] == 0.0 && observed_actions[0].pose[2] == 1.0 &&
+                        observed_actions[0].pose[3] == 3.0 && observed_actions[0].pose[4] == 0.0,
+                    "Browse clips: Apply did not send the selected clip as one action");
+            require(sr::clip_preview_id == 0 && panel.clip_popup_focus() == own->rows[2].id,
+                    "Browse clips: the applied clip is still previewed over itself");
+
+            // The capture: All heroes & shared with every badge in view, a
+            // gold star, and Abrams' Melee Light A (RETARGET) hovered.
+            {
+                std::uint32_t abrams_melee = 0;
+                for (const auto& r : all->rows)
+                    if (r.owner == "Abrams" && r.category == 4)
+                        abrams_melee = r.id;
+                sr::clip_pose_retargeted = {abrams_melee};
+                int at = -1;
+                for (std::size_t i = 0; i < all->rows.size(); ++i)
+                    if (all->rows[i].id == abrams_melee)
+                        at = int(i);
+                require(at >= 0, "Browse clips: Abrams' melee row missing");
+                auto* list_window = find("##clip-popup-list");
+                require(list_window != nullptr, "Browse clips: the list child is missing");
+                ImGui::SetScrollY(list_window, 1e6f);
+                settle(3);
+                const ImVec4 lr = panel.clip_popup_widget_rect(3);
+                const float row_y = lr.y + 4.0f * s + (float(at) + .5f) * row_h -
+                                    list_window->Scroll.y;
+                // Its star: a gold favorite, saved with the drawer's.
+                click_at(lr.x + 4.0f * s + 14.0f * s, row_y);
+                require(panel.clip_popup_category_count(0) == int(all->rows.size()) &&
+                            observed_actions.size() == 1,
+                        "Browse clips: the star click changed the filters or sent an action");
+                {
+                    std::ifstream saved(clip_dir / "clip_favorites.txt");
+                    std::string text((std::istreambuf_iterator<char>(saved)),
+                                     std::istreambuf_iterator<char>());
+                    char hex[12];
+                    std::snprintf(hex, sizeof(hex), "%08x", abrams_melee);
+                    require(text.find(hex) != std::string::npos,
+                            "Browse clips: the star was not saved to clip_favorites.txt");
+                }
+                io.AddMousePosEvent(lr.x + 120.0f * s, row_y);
+                settle(30);
+                require(panel.clip_popup_focus() == abrams_melee &&
+                            sr::clip_preview_id == abrams_melee,
+                        "Browse clips: the retargeted clip is not previewed");
+                capture("clip_popup_warp");
+            }
+
+            // Freeze to pose: holds the shown frame, asks the runtime, streams
+            // the solved bones in order.
+            observed_actions.clear();
+            sr::clip_freeze_requested = 0;
+            {
+                auto* popup_window = find("##clip-popup");
+                ctx->NavNextActivateId = popup_window->GetID("Freeze to pose##clip-popup-freeze");
+                frame();
+                frame();
+            }
+            require(sr::clip_freeze_requested == hero.uid && panel.sandbox_clip_freezing() &&
+                        sr::clip_preview_id != 0 && sr::clip_preview_time >= 0.0f &&
+                        observed_actions.empty(),
+                    "Browse clips: Freeze to pose did not hold and request the shown frame");
+            {
+                const double held = panel.clip_popup_clock();
+                settle(3);
+                require(panel.clip_popup_clock() == held || !panel.sandbox_clip_freezing(),
+                        "Browse clips: the frame moved while freezing");
+            }
+            sr::clip_freeze_stub.clear();
+            for (const char* bone : {"pelvis", "arm_upper_L"}) {
+                dolly::rig::BoneOverride o;
+                o.key = dolly::rig::bone_key(bone);
+                o.angles = {3.0f, 4.0f, -5.0f};
+                sr::clip_freeze_stub.push_back(o);
+            }
+            sr::clip_freeze_ready = true;
+            settle(3);
+            require(!panel.sandbox_clip_freezing() && observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneSandboxRigFreeze &&
+                        observed_actions[1].pose[1] == 1.0 && observed_actions[1].pose[2] == 2.0,
+                    "Browse clips: the frozen frame was not streamed");
+            io.AddMousePosEvent((win.x + win.z) * .5f, win.y + 8.0f * s);
+            settle(3);
+            require(panel.clip_popup_selected() == 0 && sr::clip_preview_id == 0,
+                    "Browse clips: a preview covers the frozen pose");
+            require(panel.clip_popup_focus() != 0 || panel.clip_popup_joint(0).w == 0.0f,
+                    "Browse clips: a stale stick figure stayed with nothing focused");
+
+            // Loading and failed clips never stall a frame and say so.
+            sr::clip_pose_loading_id = own->rows[3].id;
+            {
+                ImGui::SetScrollY(find("##clip-popup-list"), 0.0f);
+                settle(3);
+                const ImVec4 top = panel.clip_popup_widget_rect(4);
+                io.AddMousePosEvent(top.x + 120.0f * s, top.y + 3.5f * row_h);
+                settle(8);
+                require(panel.clip_popup_focus() == own->rows[3].id &&
+                            sr::clip_preview_id == own->rows[3].id,
+                        "Browse clips: a decoding clip was not previewed in game");
+            }
+            sr::clip_pose_loading_id = 0;
+
+            // Close: the X button.
+            click(panel.clip_popup_widget_rect(2));
+            require(!panel.clip_popup_open() && sr::clip_preview_id == 0 &&
+                        panel.rail_rig_drawer_open(),
+                    "Browse clips: X did not close the popup and end its preview");
+            settle(2);
+            require(empty(panel.clip_popup_rect()), "Browse clips: a closed popup kept its rect");
+
+            // Escape: the popup's own Escape closes it, and the editor's
+            // Escape right after does not also close the drawer.
+            open_popup();
+            {
+                const ImVec4 r = panel.clip_popup_widget_rect(4);
+                io.AddMousePosEvent(r.x + 120.0f * s, (r.y + r.w) * .5f);
+                settle(8);
+                require(sr::clip_preview_id != 0, "Browse clips: no preview before Escape");
+            }
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            frame();
+            require(!panel.clip_popup_open() && sr::clip_preview_id == 0,
+                    "Browse clips: Escape did not close the popup");
+            panel.escape_rail_drawers();
+            frame();
+            require(panel.rail_rig_drawer_open(),
+                    "Browse clips: one Escape closed both the popup and the drawer");
+            // The editor's Escape alone (hook path) closes the popup first.
+            open_popup();
+            settle(30);
+            require(panel.clip_popup_open() && panel.rail_drawers_open(),
+                    "Browse clips: did not reopen");
+            panel.escape_rail_drawers();
+            frame();
+            require(!panel.clip_popup_open() && panel.rail_rig_drawer_open(),
+                    "Browse clips: the editor's Escape did not close the popup first");
+
+            // Deletion: once the character leaves the scene the popup closes
+            // and ends its preview. (Selecting a prop while the Rig drawer is
+            // open hands the drawer straight back to the character.)
+            open_popup();
+            require(panel.clip_popup_open(), "Browse clips: did not reopen");
+            {
+                const auto saved_uid = hero.uid;
+                hero.uid = saved_uid + 1000;
+                sb.sequence += 1;
+                frame();
+                frame();
+                require(!panel.clip_popup_open() && sr::clip_preview_id == 0,
+                        "Browse clips: deleting the character did not close the popup");
+                hero.uid = saved_uid;
+                sb.sequence += 1;
+                settle(30);
+                require(panel.rail_rig_drawer_open(), "Browse clips: the Rig drawer closed");
+                observed_actions.clear();
+            }
+
+            // A cancel from outside any frame, with and without an ImGui
+            // context: the preview ends, nothing touches ImGui.
+            open_popup();
+            {
+                const ImVec4 r = panel.clip_popup_widget_rect(4);
+                io.AddMousePosEvent(r.x + 120.0f * s, (r.y + r.w) * .5f);
+                settle(8);
+                require(panel.clip_popup_open() && sr::clip_preview_id != 0,
+                        "Browse clips: no preview before the cancel");
+            }
+            ImGui::SetCurrentContext(nullptr);
+            panel.cancel_sandbox_interaction();
+            ImGui::SetCurrentContext(ctx);
+            require(!panel.clip_popup_open() && sr::clip_preview_id == 0 &&
+                        empty(panel.clip_popup_widget_rect(0)),
+                    "Browse clips: a context-free cancel left the popup or its preview");
+            open_popup();
+            panel.cancel_sandbox_interaction();
+            require(!panel.clip_popup_open(), "Browse clips: a cancel left the popup open");
+            // Closing the Rig drawer closes it as well.
+            open_popup();
+            require(panel.clip_popup_open(), "Browse clips: did not reopen");
+            press("##rail-tab7");
+            settle(3);
+            require(!panel.clip_popup_open() && sr::clip_preview_id == 0,
+                    "Browse clips: the popup outlived its drawer");
+            press("##rail-tab7");
+            settle(40);
+            require(panel.rail_rig_drawer_open(), "Browse clips: the Rig drawer did not reopen");
+            io.AddMousePosEvent(-100, -100);
+            settle(3);
+            sr::clip_pose_retargeted.clear();
+            observed_actions.clear();
+        }
         // Leaving the page ends the preview.
         ctx->NavNextActivateId = host()->GetID("Pose##sandbox-rig-page-pose");
         frame();
@@ -2888,8 +3313,10 @@ static void rig_tab_regressions(const char* output) {
                 "sticky header and scroll hairline, 22 px transport clearance, transport "
                 "drag / dock, Yaw ring drag / commit / Esc, bone-dot priority and middle-mouse "
                 "orbit, pan and wheel, Clips search / category / favorites / hover and keyboard "
-                "preview / apply / Pause / In place / Freeze stream / Clear / shared scope "
-                "passed.\n");
+                "preview / apply / Pause / In place / Freeze stream / Clear / shared scope, "
+                "Browse clips popup facets / badges / search / hover and keyboard preview / "
+                "stick figure / orbit / Apply / Freeze / X, Esc, deletion and context-free "
+                "cancel passed.\n");
 }
 
 static void rail_regressions(const char* output, bool motion = false) {

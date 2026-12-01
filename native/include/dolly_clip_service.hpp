@@ -27,6 +27,9 @@ struct Shape {
     std::shared_ptr<const rig::Skeleton> bind;
     // The idle preset's carried accessories (rig::resolve_attachments).
     std::vector<rig::Attachment> attach;
+    // The skeleton with the idle preset's locals (the Idle base), or null when
+    // the model has none. Same bones as `bind`.
+    std::shared_ptr<const rig::Skeleton> idle;
 };
 
 // One clip bound to one character, ready to sample on the game thread.
@@ -66,6 +69,14 @@ void configure(const std::filesystem::path& vpk, const std::filesystem::path& ca
 std::shared_ptr<const scene_sandbox_runtime::ClipCatalog> catalog(const std::string& model,
                                                                   bool shared,
                                                                   const std::string& vpk_hint);
+// Model-space bone origins (x, y, z per bone of `base`) of `prepared` at
+// `time_s` on `base` (the bind or idle skeleton the clip is bound to): the
+// Browse clips stick figure. `scratch` and `out` are reused, so a frame
+// allocates nothing once they have grown; no I/O.
+bool sample_positions(const Prepared& prepared, const rig::Skeleton& base, double time_s,
+                      bool loop, bool in_place, std::vector<rig::BoneTransform>& scratch,
+                      std::vector<float>& out) noexcept;
+
 // Game thread: clip `id` bound to `shape`. Ready fills `out`; Loading queues
 // the decode once; Failed for an unknown id or a clip that cannot bind.
 State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,

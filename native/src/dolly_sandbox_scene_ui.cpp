@@ -559,6 +559,76 @@ bool OverlayPanel::sandbox_clip_freezing() const noexcept {
     const auto& freeze = rail_design_->sandbox.clips.freeze;
     return freeze.waiting || freeze.streaming;
 }
+ImVec4 OverlayPanel::clip_popup_widget_rect(unsigned which) const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& p = rail_design_->sandbox.clip_popup;
+    switch (which) {
+    case 0: return p.rect;
+    case 1: return p.title_rect;
+    case 2: return p.close_rect;
+    case 3: return p.list_rect;
+    case 4: return p.first_row_rect;
+    case 5: return p.first_star_rect;
+    case 6: return p.canvas_rect;
+    case 7: return p.search_rect;
+    case 8: return p.resize_rect;
+    case 9: return p.scope_rect[0];
+    case 10: return p.scope_rect[1];
+    case 11: return p.favorites_rect;
+    default: break;
+    }
+    if (which >= 12 && which < 12 + unsigned(clip_browse::kCategoryFacets))
+        return p.category_rect[which - 12];
+    if (which >= 20 && which < 20 + unsigned(clip_browse::kBadgeFacets))
+        return p.badge_rect[which - 20];
+    return ImVec4();
+}
+unsigned OverlayPanel::clip_popup_visible() const noexcept {
+    return rail_design_ ? unsigned(rail_design_->sandbox.clip_popup.filtered.visible.size()) : 0u;
+}
+int OverlayPanel::clip_popup_badge_count(unsigned facet) const noexcept {
+    return rail_design_ && facet < unsigned(clip_browse::kBadgeFacets)
+               ? rail_design_->sandbox.clip_popup.filtered.badge_counts[facet]
+               : 0;
+}
+int OverlayPanel::clip_popup_category_count(unsigned facet) const noexcept {
+    return rail_design_ && facet < unsigned(clip_browse::kCategoryFacets)
+               ? rail_design_->sandbox.clip_popup.filtered.category_counts[facet]
+               : 0;
+}
+std::uint32_t OverlayPanel::clip_popup_focus() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.clip_popup.focus : 0u;
+}
+std::uint32_t OverlayPanel::clip_popup_selected() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.clip_popup.selected : 0u;
+}
+ImVec4 OverlayPanel::clip_popup_orbit() const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& p = rail_design_->sandbox.clip_popup;
+    return ImVec4(p.orbit.yaw, p.orbit.pitch, p.orbit.zoom, float(p.gesture));
+}
+ImVec4 OverlayPanel::clip_popup_joint(unsigned kept) const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& p = rail_design_->sandbox.clip_popup.projected;
+    if (kept >= p.x.size())
+        return ImVec4(0, 0, 0, float(p.count));
+    return ImVec4(p.x[kept], p.y[kept], p.visible[kept] ? 1.f : 0.f, float(p.count));
+}
+unsigned OverlayPanel::clip_popup_stick_bones() const noexcept {
+    return rail_design_ ? unsigned(rail_design_->sandbox.clip_popup.stick.bones.size()) : 0u;
+}
+double OverlayPanel::clip_popup_clock() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.clip_popup.clock : 0.0;
+}
+void OverlayPanel::set_clip_popup_search(const char* text) noexcept {
+    if (!rail_design_)
+        return;
+    auto& search = rail_design_->sandbox.clip_popup.search;
+    std::snprintf(search, sizeof(search), "%s", text ? text : "");
+}
 void OverlayPanel::set_sandbox_clip_category(int category) noexcept {
     if (rail_design_)
         rail_design_->sandbox.clips.category = category;
@@ -717,6 +787,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
     if (io.MousePos.y < top)
         over_drawer = true;
+    // The floating Browse clips popup is chrome too.
+    {
+        const ImVec4 popup = clip_popup_rect();
+        if (popup.z > popup.x && io.MousePos.x >= popup.x - 4 * scale &&
+            io.MousePos.x <= popup.z + 4 * scale && io.MousePos.y >= popup.y - 4 * scale &&
+            io.MousePos.y <= popup.w + 4 * scale)
+            over_drawer = true;
+    }
     // Any open popup (the HSV colour picker, a dropdown list) overhangs its
     // drawer and is drawn on top of the stage. Without this a click or hover on
     // the popup would pick or drag the 3D object behind it.

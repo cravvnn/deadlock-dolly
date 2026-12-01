@@ -1,6 +1,7 @@
 // Kara's production component/layout port. All values come from editor publications;
 // all changes use the existing bounded editor action queue, never preview simulation.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_clip_ui.hpp"
 #include "dolly_object_picker.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_sandbox_catalog.hpp"
@@ -798,7 +799,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
                           clips.catalog->rows.size());
         else
             std::snprintf(title_detail, sizeof(title_detail), "%s",
-                          clips.catalog && clips.catalog->failed ? "Unavailable" : "Indexing\xE2\x80\xA6");
+                          clips.catalog && clips.catalog->failed ? "Unavailable" : "Indexing...");
         k::SectionTitle("Clips", nullptr, title_detail);
     }
     k::VGap(10);
@@ -833,19 +834,39 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     }
     k::EndRow();
     k::VGap(8);
-    k::BeginRow(18, 8);
+    k::BeginRow(30, 8);
     {
         bool shared = clips.shared;
         if (k::Checkbox("All heroes & shared##sandbox-clip-scope", &shared) && !measuring)
             clips.shared = shared;
         k::ItemTooltip("Also list every other hero's clips and the shared animations. They "
                        "retarget onto this character by bone name; its weapons stay in hand.");
-        if (building && ready) {
-            const char* text = "Indexing\xE2\x80\xA6";
-            const float w = std::ceil(k::TextWidth(text, k::Role::Small));
-            k::Spring(w);
-            k::Text(text, t::text_dim, k::Role::Small, 18, w);
+        // The full three-pane browser floats beside the drawer; this compact
+        // page stays for quick picks.
+        const char* browse = "Browse clips...##sandbox-clip-browse";
+        const float browse_width = std::ceil(k::TextWidth(browse)) + 26;
+        const char* text = "Indexing...";
+        const float text_width =
+            building && ready ? std::ceil(k::TextWidth(text, k::Role::Small)) + 8 : 0.0f;
+        k::Spring(text_width + browse_width);
+        if (text_width > 0)
+            k::Text(text, t::text_dim, k::Role::Small, 18, text_width - 8);
+        auto& popup = sandbox.clip_popup;
+        if (k::Button(browse, browse_width, popup.open && popup.uid == uid ? k::Btn::Primary
+                                                                           : k::Btn::Secondary) &&
+            !measuring) {
+            if (popup.open && popup.uid == uid) {
+                clip_popup_close(d);
+            } else {
+                clip_popup_close(d);
+                popup.open = true;
+                popup.uid = uid;
+                popup.shared = clips.shared;
+                popup.frame = ImGui::GetFrameCount();
+            }
         }
+        k::ItemTooltip("Opens the full clip browser: scope and categories, status badges and "
+                       "a live 3D stick-figure preview beside the character.");
     }
     k::EndRow();
     k::VGap(8);
@@ -867,7 +888,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
                        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
         if (!count) {
             const char* text = !clips.catalog || (!clips.catalog->ready && !clips.catalog->failed)
-                                   ? "Reading this character's clips\xE2\x80\xA6"
+                                   ? "Reading this character's clips..."
                                : clips.catalog->failed ? "Clips are unavailable for this model."
                                : clips.category == 1 ? "No favorite clips yet. Click a star."
                                                      : "No clips match this search.";
@@ -1008,6 +1029,9 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         }
         if (target && target == applied && target_time < 0)
             target = 0;
+        // The Browse clips popup owns the live preview while it is open.
+        if (sandbox.clip_popup.open)
+            target = 0;
         if (!clips.freeze.waiting && !clips.freeze.streaming)
             clip_show_preview(clips, target ? uid : 0, target, target_time);
     }
@@ -1036,7 +1060,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         const std::string& name = active ? clip_name(clips, applied) : std::string("No clip");
         const char* detail = !active ? "Click a clip to play it"
                              : has_status && status.clip_id == applied && status.loading
-                                 ? "Loading\xE2\x80\xA6"
+                                 ? "Loading..."
                              : has_status && status.clip_id == applied && status.failed
                                  ? "Cannot play"
                              : row && !row->owner.empty() ? row->owner.c_str()
@@ -1135,7 +1159,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         k::BeginRow(30, 8);
         const float half = (k::Avail() - 8) / 2;
         const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
-        if (k::Button(freezing ? "Freezing\xE2\x80\xA6##sandbox-clip-freeze"
+        if (k::Button(freezing ? "Freezing...##sandbox-clip-freeze"
                                : "Freeze to pose##sandbox-clip-freeze",
                       half, k::Btn::Primary, !active || freezing) &&
             !measuring) {
@@ -1164,6 +1188,31 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     }
 }
 }  // namespace
+namespace clip_ui {
+void favorites_sync(Clips& clips, const std::string& dir) {
+    if (!dir.empty() && dir != clips.favorites_dir)
+        clip_favorites_load(clips, dir);
+}
+void toggle_favorite(Clips& clips, std::uint32_t id) { clip_toggle_favorite(clips, id); }
+bool send(RailDesignState& d, unsigned selected_index, std::uint32_t id, float time, float speed,
+          bool loop, bool in_place, bool paused, bool merge) {
+    return clip_send(d, selected_index, id, time, speed, loop, in_place, paused, merge);
+}
+void star(ImDrawList* dl, ImVec2 centre, float radius, ImU32 colour, bool filled,
+          float thickness) {
+    sandbox_star(dl, centre, radius, colour, filled, thickness);
+}
+std::string fit(std::string_view text, float width_design, k::Role role) {
+    return sandbox_fit(text, width_design, role);
+}
+void note_applied(Clips& clips, std::uint32_t uid, std::uint32_t id, double now) {
+    clips.pending_uid = uid;
+    clips.pending_id = id;
+    clips.pending_until = now + 1.5;
+    clips.name_id = 0;
+    clips.scrub_until = -1;
+}
+}  // namespace clip_ui
 // Every frame before the rail (and on Escape): a Clips list that was not drawn
 // on the last frame ends its live preview, and a solved Freeze to pose streams
 // one bone per editor event (rig freeze wire) until Python commits it.
@@ -1177,12 +1226,17 @@ void clip_browser_frame(RailDesignState& d, bool cancel) noexcept {
             clips.scrubbing = false;
             clips.scrub_until = -1;
             clip_show_preview(clips, 0, 0, -1);
+            clip_popup_close(d);
             return;
         }
         if (!ImGui::GetCurrentContext())
             return;
         const double now = ImGui::GetTime();
         const int frame = ImGui::GetFrameCount();
+        // A Browse clips popup that was not drawn on the last frame (its drawer
+        // closed, the rail hidden) closes and ends its preview.
+        if (d.sandbox.clip_popup.open && d.sandbox.clip_popup.frame < frame - 1)
+            clip_popup_close(d);
         if (clips.list_frame < frame - 1 &&
             (clips.preview_id || clips.scrubbing || clips.keyboard)) {
             clips.keyboard = false;
@@ -1266,7 +1320,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                 }
         std::string detail = bone_name ? std::string(bone_name) : std::string();
         if (detail.size() > 24)
-            detail = detail.substr(0, 23) + "\xE2\x80\xA6";
+            detail = detail.substr(0, 21) + "...";
         k::SectionTitle("Selected bone", nullptr, detail.empty() ? nullptr : detail.c_str());
         k::VGap(10);
         rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);

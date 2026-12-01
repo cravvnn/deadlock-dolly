@@ -1,4 +1,5 @@
 #pragma once
+#include "dolly_clip_browse.hpp"
 #include "dolly_rail_fields.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_sandbox_catalog.hpp"
@@ -229,6 +230,87 @@ struct SandboxUiState {
         // regression (clicked through the same hit tests the user hits).
         ImVec4 first_row_rect{}, first_star_rect{}, list_rect{};
     } clips;
+    // The floating Browse clips popup (Rig drawer Clips page > Browse clips...):
+    // scope and category tree, the virtualized list with status badges and a
+    // live stick-figure preview of the focused clip. Its own playback clock
+    // drives both the stick figure and the in-game preview; nothing commits
+    // until Apply or Freeze to pose.
+    struct ClipPopup {
+        bool open = false;
+        std::uint32_t uid = 0;  // the character it browses
+        // Window rect (screen px, whole pixels); placed on first draw.
+        bool placed = false;
+        float placed_scale = 0;
+        float x = 0, y = 0, w = 0, h = 0;
+        // 1 move (title bar), 2 resize (corner grip), 3 orbit (canvas).
+        int gesture = 0;
+        // Facets: scope, favorites, category (clip_browse category facet in
+        // display order) and status (clip_browse badge facet).
+        bool shared = false;
+        bool favorites = false;
+        int category = 0;
+        int badge = 0;
+        char search[96]{};
+        std::shared_ptr<const scene_sandbox_runtime::ClipCatalog> catalog;
+        // The shared catalog's size once one was seen for this model.
+        std::string all_model;
+        std::size_t all_count = 0;
+        clip_browse::Filtered filtered;
+        std::string filter_key;
+        const void* filter_catalog = nullptr;
+        unsigned filter_favorites = ~0u;
+        // Selection: the row the keyboard and Apply act on (index into
+        // `filtered.visible`, -1 none) and its clip id (kept across filters).
+        int cursor = -1;
+        std::uint32_t selected = 0;
+        bool scroll_to_cursor = false;
+        // Hover: the row under the pointer and since when; a row hovered for
+        // kClipHoverDelay becomes the focus.
+        std::uint32_t hover_id = 0;
+        double hover_since = 0;
+        // The clip previewed now (stick figure and in game) and why:
+        // 0 none, 1 hover, 2 selection, 3 the committed clip.
+        std::uint32_t focus = 0;
+        int focus_source = 0;
+        // A Freeze to pose sent from here: once it lands the selection ends,
+        // so the frozen pose shows instead of a preview over it.
+        bool freeze_sent = false;
+        // Preview playback: an unwrapped clock (the sampler wraps a loop and
+        // accumulates root motion), Play / Pause, Loop, In place, Speed.
+        double clock = 0;
+        bool playing = true;
+        bool loop = true;
+        bool in_place = true;
+        float speed = 1.0f;
+        bool scrubbing = false;
+        // Stick figure: orbit, the silhouette of the character's skeleton and
+        // its framing radius, the last sampled frame.
+        clip_browse::Orbit orbit;
+        clip_browse::StickRig stick;
+        const void* stick_info = nullptr;
+        std::uint32_t stick_uid = 0;
+        float radius = 0;
+        float height = 0;
+        scene_sandbox_runtime::ClipPose pose;
+        std::uint32_t pose_id = 0;
+        int pose_state = -1;  // -1 none, else scene_sandbox_runtime::ClipPoseState
+        clip_browse::Projected projected;
+        double sample_ms = 0;
+        // What was handed to the runtime as the live preview (0 none).
+        std::uint32_t preview_uid = 0, preview_id = 0;
+        float preview_time = -1;
+        int preview_in_place = -1;
+        // The ImGui frame the popup last drew; one not drawn closes it.
+        int frame = -1;
+        // When the popup's own Escape closed it: the editor's Escape that
+        // follows must not also close the drawers.
+        double escape_at = -1;
+        // Rects last drawn (tests click through the same hit tests).
+        ImVec4 rect{}, title_rect{}, close_rect{}, list_rect{}, first_row_rect{},
+            first_star_rect{}, canvas_rect{}, search_rect{}, resize_rect{};
+        ImVec4 scope_rect[2]{}, favorites_rect{}, category_rect[clip_browse::kCategoryFacets]{},
+            badge_rect[clip_browse::kBadgeFacets]{};
+    } clip_popup;
 
     bool busy() const noexcept { return drag_active || gizmo.active || ring.active; }
 };
@@ -315,4 +397,7 @@ struct RailDesignState {
 // Escape): ends a preview whose list is no longer drawn and streams a solved
 // Freeze to pose (dolly_rail_drawers.cpp).
 void clip_browser_frame(RailDesignState& d, bool cancel = false) noexcept;
+// Close the Browse clips popup and end its live preview. Never calls ImGui, so
+// it is safe from a cancel with no ImGui context (dolly_clip_popup.cpp).
+void clip_popup_close(RailDesignState& d) noexcept;
 }

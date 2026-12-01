@@ -1542,6 +1542,11 @@ native/tests/vnmclip_tests.cpp
 native/include/dolly_clip_service.hpp
 native/src/dolly_clip_service.cpp
 native/tests/clip_service_tests.cpp
+native/include/dolly_clip_browse.hpp
+native/src/dolly_clip_browse.cpp
+native/tests/clip_browse_tests.cpp
+native/src/dolly_clip_ui.hpp
+native/src/dolly_clip_popup.cpp
 native/include/dolly_rig_constraints.hpp
 native/src/dolly_rig_constraints.cpp
 native/tests/rig_constraints_tests.cpp

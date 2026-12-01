@@ -399,6 +399,7 @@ struct ClipPreview {
     std::uint32_t uid = 0;
     std::uint32_t id = 0;
     float time = -1.0f;  // < 0: play from the start, looping
+    std::int8_t in_place = -1;  // -1 the committed clip's In place, else 0 / 1
 };
 ClipPreview gClipPreview;
 std::uint64_t gClipPreviewRevision = 0;
@@ -1545,7 +1546,9 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
     if (gClipPreviewLive.active && gClipPreviewLive.uid == item.uid && gClipPreviewLive.id) {
         id = gClipPreviewLive.id;
         preview = true;
-        in_place = committed ? committed->in_place : true;
+        in_place = gClipPreviewLive.in_place >= 0 ? gClipPreviewLive.in_place != 0
+                   : committed                    ? committed->in_place
+                                                  : true;
         if (gClipPreviewLive.time >= 0.0f) {
             time = gClipPreviewLive.time;
             loop = committed ? committed->loop : true;
@@ -1774,6 +1777,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         info->classes = state.classes;
         info->parents = state.skeleton.parents;
         info->control_mask = rig::control_mask(state.map);
+        info->clip_shape = state.shape;
         info->world_origins.resize(state.matrices.size() * 3);
         for (std::size_t bone = 0; bone < state.matrices.size(); ++bone)
             for (int axis = 0; axis < 3; ++axis)
@@ -1946,6 +1950,8 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
                 shape->model.compare(shape->model.size() - 2, 2, "_c") == 0)
                 shape->model.resize(shape->model.size() - 2);
             shape->bind = std::make_shared<const rig::Skeleton>(rig_state->skeleton);
+            if (rig_state->has_idle())
+                shape->idle = std::make_shared<const rig::Skeleton>(rig_state->idle);
             shape->attach = rig_state->attach;
             rig_state->clip_pose = rig_state->skeleton;
             rig_state->shape = std::move(shape);
@@ -2446,7 +2452,7 @@ std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
     }
 }
 
-void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time) noexcept {
+void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time, int in_place) noexcept {
     if (!uid || !id || !std::isfinite(time) || time > rig::kClipMaxTime)
         return;
     std::lock_guard<std::mutex> lock(gDragMutex);
@@ -2454,6 +2460,7 @@ void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time) noexcept 
     gClipPreview.uid = uid;
     gClipPreview.id = id;
     gClipPreview.time = time < 0.0f ? -1.0f : time;
+    gClipPreview.in_place = std::int8_t(in_place < 0 ? -1 : in_place ? 1 : 0);
     ++gClipPreviewRevision;
 }
 
@@ -2475,6 +2482,47 @@ bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
             return true;
         }
     return false;
+}
+
+ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time, bool loop,
+                               bool in_place, ClipPose& out) noexcept {
+    if (!uid || !id || !std::isfinite(time))
+        return ClipPoseState::Failed;
+    try {
+        const auto info = rig_info(uid);
+        const auto shape = info ? info->clip_shape : nullptr;
+        if (!shape || !shape->bind)
+            return ClipPoseState::Failed;
+        std::shared_ptr<const clip_service::Prepared> prepared;
+        switch (clip_service::prepared(shape, id, prepared)) {
+        case clip_service::State::Loading:
+            return ClipPoseState::Loading;
+        case clip_service::State::Failed:
+            return ClipPoseState::Failed;
+        case clip_service::State::Ready:
+            break;
+        }
+        if (!prepared || !prepared->clip)
+            return ClipPoseState::Failed;
+        const bool idle = info->preset == rig::Preset::Idle && shape->idle &&
+                          shape->idle->size() == shape->bind->size();
+        const rig::Skeleton& base = idle ? *shape->idle : *shape->bind;
+        // Overlay thread only: the scratch transforms grow once.
+        thread_local std::vector<rig::BoneTransform> scratch;
+        if (!clip_service::sample_positions(*prepared, base, time, loop, in_place, scratch,
+                                            out.positions))
+            return ClipPoseState::Failed;
+        const auto& clip = *prepared->clip;
+        out.time = float(vnmclip::clip_time(clip, time, loop));
+        out.duration = clip.duration;
+        out.frames = clip.frame_count;
+        out.matched = std::uint32_t(prepared->binding.matched);
+        out.bones = std::uint32_t(base.size());
+        out.retargeted = prepared->retargeted;
+        return ClipPoseState::Ready;
+    } catch (...) {
+        return ClipPoseState::Failed;
+    }
 }
 
 void request_clip_freeze(std::uint32_t uid) noexcept {

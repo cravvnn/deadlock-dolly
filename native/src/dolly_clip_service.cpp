@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -622,6 +623,7 @@ void append_rows(const vnmclip::ClipIndex& index, bool own, const std::string& o
                                                         scene_sandbox_runtime::kClipCategoryCount -
                                                             1));
         row.additive = clip.additive;
+        row.additive_only = clip.additive && !clip.has_non_additive;
         row.looping = clip.looping;
         row.own = own;
         row.frames = clip.frames;
@@ -631,6 +633,34 @@ void append_rows(const vnmclip::ClipIndex& index, bool own, const std::string& o
         row.path = clip.path;
         row.haystack = lowered(clip.name + " " + owner + " " + clip.stem);
         rows.push_back(std::move(row));
+    }
+}
+
+bool sample_positions(const Prepared& prepared, const rig::Skeleton& base, double time_s,
+                      bool loop, bool in_place, std::vector<rig::BoneTransform>& scratch,
+                      std::vector<float>& out) noexcept {
+    try {
+        if (!prepared.clip || prepared.binding.track.size() != base.size() || !base.size() ||
+            base.parents.size() != base.size() || !std::isfinite(time_s))
+            return false;
+        scratch.resize(base.size());
+        if (!vnmclip::sample_clip(*prepared.clip, prepared.binding, base, time_s, loop, in_place,
+                                  scratch.data(), scratch.size()))
+            return false;
+        // Parents precede children: each local becomes its model transform in
+        // place, reading only parents already resolved.
+        for (std::size_t bone = 0; bone < scratch.size(); ++bone) {
+            const int parent = base.parents[bone];
+            if (parent >= 0 && std::size_t(parent) < bone)
+                scratch[bone] = rig::concat(scratch[std::size_t(parent)], scratch[bone]);
+        }
+        out.resize(scratch.size() * 3);
+        for (std::size_t bone = 0; bone < scratch.size(); ++bone)
+            for (int axis = 0; axis < 3; ++axis)
+                out[bone * 3 + std::size_t(axis)] = scratch[bone].position[axis];
+        return true;
+    } catch (...) {
+        return false;
     }
 }
 

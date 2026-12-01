@@ -853,6 +853,42 @@ A character keeps its weapon and book in hand while it plays its own clips'
 weapon motion, and in another hero's or a shared clip the weapon stays in its
 hand.
 
+### Browse clips
+
+**Browse clips...** (next to **All heroes & shared** on the Clips page) opens a
+larger floating window for the same clips, placed beside the character so it
+stays in view. Drag its title bar to move it and its lower-right corner to
+resize it. **X**, **Close** or **Esc** closes it; it also closes with the Rig
+drawer, when the character is deleted, when the session ends and when F8 hides
+the editor. Its preview never changes your project.
+
+- **Left:** **This hero** or **All heroes & shared**, **Favorites** (the gold
+  stars, shared with the Clips page), the categories (All, Idle, Move, Combat,
+  Melee, Ability, Hideout / UI, Other) and a **Status** filter. Every choice
+  shows how many clips it holds for the current search and filters.
+- **Middle:** the search (every word, any order; **x** clears it), the number
+  of matching clips and the list. Each row has its star, name, owner (with All
+  heroes & shared), status and length. The status is one word:
+  - **OK**: the character's own clip.
+  - **RETARGET**: another hero's or a shared clip, played by bone name.
+  - **ADDITIVE**: a layer clip with no full-body version. (Build 6891 ships
+    every layer clip with a full-body version, so none show up today.)
+  - **STATIC**: a single frame (a pose).
+- **Hover** a row to preview it, live on the character in the replay and on
+  the stick figure on the right; moving off the list shows the selected or
+  playing clip again. **Click** selects a row; **Up** / **Down** walk the list
+  and **Enter** (or a double-click) applies.
+- **Right:** a stick figure of the character playing the clip (left side blue,
+  right side gold, centre white; face, cloth and helper bones are left out).
+  Drag it to turn around the figure, use the wheel to zoom and double-click to
+  reset the view. Under it: the clip's name, status, owner, frames and length,
+  how many of the character's bones the clip moves (for example "118 / 121
+  bones"; hover it for the clip's path), **Time**, **Play** / **Pause**,
+  **Loop**, **In place** and **Speed**.
+- **Apply** plays the selected clip on the character with those settings, as
+  one Undo step. **Freeze to pose** turns the shown frame into bone
+  overrides, like the Clips page's button.
+
 The drawer always ends 22 px above the docked timeline bar. Dragging the bar
 up by its empty background never shrinks the drawer; double-click the bar's
 background to dock it again.

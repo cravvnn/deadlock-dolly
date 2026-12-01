@@ -866,7 +866,7 @@ void render_overlay(IDXGISwapChain* chain) {
         else if (state.bone_picker)
             panel_ui.draw_bone_picker(state, picker_portrait);
         else if (panel_ui.rail_enabled()) {
-            if (rail_escape_requested.exchange(false)) panel_ui.close_rail_drawers();
+            if (rail_escape_requested.exchange(false)) panel_ui.escape_rail_drawers();
             if (!rail_background_attempted) {
                 rail_background_attempted = true;
                 rail_background_view = load_rail_background(device);

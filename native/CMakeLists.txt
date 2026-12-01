@@ -225,6 +225,7 @@ if(WIN32)
         src/dolly_bone_picker_ui.cpp
         src/dolly_object_picker_ui.cpp
         src/dolly_sandbox_scene_ui.cpp
+        src/dolly_clip_popup.cpp
         src/dolly_renderer_diagnostics_win.cpp
         src/dolly_video_win.cpp
         src/dolly_reshade_win.cpp
@@ -428,7 +429,10 @@ endif()
 # tests anywhere; the Windows runtime and the editor wire binding use it.
 # The riggable-character FK solver, bone classifier and DLYRIG01 decode live in
 # the same engine-free library.
-add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp)
+# The Browse clips popup's badges, faceted filter and stick-figure projection
+# are pure math over the same types, so they live here too.
+add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
+    src/dolly_clip_browse.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -497,6 +501,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_clip_service_tests COMMAND clip_service_tests)
     set_tests_properties(native_clip_service_tests PROPERTIES TIMEOUT 120)
+    add_executable(clip_browse_tests tests/clip_browse_tests.cpp)
+    target_include_directories(clip_browse_tests PRIVATE src)
+    target_link_libraries(clip_browse_tests PRIVATE dolly_clip_service)
+    if(MSVC)
+        target_compile_options(clip_browse_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_clip_browse_tests COMMAND clip_browse_tests)
+    set_tests_properties(native_clip_browse_tests PROPERTIES TIMEOUT 180)
     add_executable(vnmclip_tests tests/vnmclip_tests.cpp)
     target_include_directories(vnmclip_tests PRIVATE src)
     target_link_libraries(vnmclip_tests PRIVATE dolly_vnmclip)

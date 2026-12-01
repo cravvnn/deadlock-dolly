@@ -1071,11 +1071,13 @@ std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
 }
 std::uint32_t clip_preview_uid = 0, clip_preview_id = 0;
 float clip_preview_time = -1;
+int clip_preview_in_place = -1;
 std::uint32_t clip_preview_sets = 0, clip_preview_clears = 0;
-void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time) noexcept {
+void set_clip_preview(std::uint32_t uid, std::uint32_t id, float time, int in_place) noexcept {
     clip_preview_uid = uid;
     clip_preview_id = id;
     clip_preview_time = time;
+    clip_preview_in_place = in_place;
     ++clip_preview_sets;
 }
 void clear_clip_preview() noexcept {
@@ -1091,6 +1093,74 @@ bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
         return false;
     out = clip_status_stub;
     return true;
+}
+// Browse clips stick figure: the installed rig_info_stub's pose taken back into
+// model space (+X forward, +Y left, +Z up from its first bone), with a stride
+// whose arm and leg swing depends on the clip and the time, and root travel
+// unless in place. `clip_pose_loading_id` answers Loading, `clip_pose_failed_id`
+// Failed; `clip_pose_retargeted` marks clips matched by bone name.
+std::uint32_t clip_pose_loading_id = 0, clip_pose_failed_id = 0;
+std::uint32_t clip_pose_calls = 0, clip_pose_last_id = 0;
+double clip_pose_last_time = -1;
+bool clip_pose_last_in_place = true;
+float clip_pose_duration = 1.0f;
+std::vector<std::uint32_t> clip_pose_retargeted;
+ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time, bool loop,
+                               bool in_place, ClipPose& out) noexcept {
+    ++clip_pose_calls;
+    clip_pose_last_id = id;
+    clip_pose_last_time = time;
+    clip_pose_last_in_place = in_place;
+    const auto info = rig_info_stub;
+    if (!info || info->uid != uid || !id || !std::isfinite(time) || id == clip_pose_failed_id)
+        return ClipPoseState::Failed;
+    if (id == clip_pose_loading_id)
+        return ClipPoseState::Loading;
+    const std::size_t bones = std::min(info->names.size(), info->world_origins.size() / 3);
+    if (!bones)
+        return ClipPoseState::Failed;
+    const float duration = std::max(clip_pose_duration, 0.05f);
+    const double local = loop ? std::fmod(std::max(time, 0.0), double(duration))
+                              : std::clamp(time, 0.0, double(duration));
+    const float phase = float(6.283185307179586 * local / duration);
+    const float amount = 0.6f + float(id % 5u) * 0.25f;
+    const float* origin = &info->world_origins[0];
+    out.positions.resize(bones * 3);
+    const float travel = in_place ? 0.0f : float(time) * 90.0f;
+    for (std::size_t bone = 0; bone < bones; ++bone) {
+        const float* w = &info->world_origins[bone * 3];
+        float x = origin[0] - w[0], y = origin[1] - w[1], z = w[2] - origin[2];
+        const std::string& name = info->names[bone];
+        const bool left = !name.empty() && name.back() == 'L';
+        const float sign = left ? 1.0f : -1.0f;
+        if (name.rfind("arm_lower", 0) == 0 || name.rfind("hand", 0) == 0) {
+            const float reach = name.rfind("hand", 0) == 0 ? 16.0f : 8.0f;
+            x += std::sin(phase) * reach * amount * sign;
+            z += (1.0f - std::cos(phase)) * 2.0f * amount;
+        }
+        if (name.rfind("leg_lower", 0) == 0 || name.rfind("ankle", 0) == 0 ||
+            name.rfind("ball", 0) == 0) {
+            const float reach = name.rfind("leg_lower", 0) == 0 ? 7.0f : 14.0f;
+            x -= std::sin(phase) * reach * amount * sign;
+            z += std::max(0.0f, std::sin(phase) * sign) * 6.0f * amount;
+        }
+        if (name.rfind("spine", 0) == 0 || name.rfind("neck", 0) == 0 || name == "head")
+            x += std::sin(phase * 2.0f) * 1.2f * amount;
+        if (bone)
+            x += travel;
+        out.positions[bone * 3] = x;
+        out.positions[bone * 3 + 1] = y;
+        out.positions[bone * 3 + 2] = z;
+    }
+    out.time = float(local);
+    out.duration = duration;
+    out.frames = std::uint32_t(duration * 30.0f) + 1;
+    out.bones = std::uint32_t(bones);
+    const bool retargeted = std::find(clip_pose_retargeted.begin(), clip_pose_retargeted.end(),
+                                      id) != clip_pose_retargeted.end();
+    out.matched = retargeted ? std::uint32_t(bones) - 3 : std::uint32_t(bones);
+    out.retargeted = retargeted;
+    return ClipPoseState::Ready;
 }
 std::uint32_t clip_freeze_requested = 0;
 std::vector<rig::BoneOverride> clip_freeze_stub;
