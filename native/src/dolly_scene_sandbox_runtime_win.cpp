@@ -18,6 +18,7 @@
 #include <vector>
 #include "MinHook.h"
 #include "dolly_clip_service.hpp"
+#include "dolly_rig_appearance.hpp"
 #include "dolly_rig_cloth.hpp"
 #include "dolly_rig_expressions.hpp"
 #include "dolly_rig_ik.hpp"
@@ -90,6 +91,32 @@ constexpr std::size_t kSlotAttributeSync = 138;
 constexpr unsigned char kSceneObjectBoundsPrologue[] = {
     0x48, 0x89, 0x7C, 0x24, 0x10, 0x55, 0x48, 0x8D, 0x6C,
     0x24, 0xA9, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00};
+// Bodygroups (analysis/scene-sandbox-6883/stage19-appearance/RE_NOTES.md).
+// A CSceneObject keeps its mesh group mask in the byte at +0xAF when it is
+// 1..0xFF, else in the uint64 at attrs+0x420 (attrs = [obj+0xC0], made by
+// slot 127 GetOrCreateAttributes) with the byte 0; no attributes means every
+// group. The draw loop's getter (0x4E6E0) reads exactly that and the CMDL
+// setter tail (0x17FD32) writes it; both bodies are pinned, so a moved
+// layout turns the toggles off instead of writing blind.
+constexpr std::uintptr_t kSceneMeshMaskGetter = 0x04E6E0;
+constexpr std::uintptr_t kSceneMeshMaskSetter = 0x17FD32;
+constexpr std::size_t kObjectMeshMaskByte = 0xAF;
+constexpr std::size_t kAttributesMeshMask = 0x420;
+constexpr unsigned char kMeshMaskGetterBytes[] = {
+    0x0F, 0xB6, 0x87, 0xAF, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x1C, 0x48, 0x8B,
+    0x87, 0xC0, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x09, 0x48, 0x8B, 0x80,
+    0x20, 0x04, 0x00, 0x00, 0xEB, 0x07, 0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF};
+constexpr unsigned char kMeshMaskSetterBytes[] = {
+    0x49, 0x83, 0xFF, 0xFF, 0x75, 0x2A, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00, 0xC6,
+    0x83, 0xAF, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x07, 0x4C, 0x89, 0xB8,
+    0x20, 0x04, 0x00, 0x00, 0x4C, 0x8B, 0x7C, 0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00,
+    0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x49, 0x8D, 0x47, 0xFF, 0x48, 0x3D, 0xFE, 0x00,
+    0x00, 0x00, 0x77, 0x17, 0x44, 0x88, 0xBB, 0xAF, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0x7C,
+    0x24, 0x60, 0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00, 0x5F, 0x5D, 0x5B, 0xC3, 0x48,
+    0x83, 0xBB, 0xC0, 0x00, 0x00, 0x00, 0x00, 0xC6, 0x83, 0xAF, 0x00, 0x00, 0x00, 0x00,
+    0x75, 0x13, 0x48, 0x8B, 0x0D, 0x83, 0xB1, 0x74, 0x00, 0x48, 0x8B, 0xD3, 0x48, 0x8B,
+    0x01, 0xFF, 0x90, 0xF8, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00,
+    0xEB, 0x99};
 // Optional client CLightObjectDesc normalizer, one exact reviewed client per
 // row. Any other client keeps the module gate and uses the pure fallback.
 // The same rows optionally carry the reviewed Citadel drop-shadow pair
@@ -302,6 +329,19 @@ struct RigState {
     // skeleton a pelvis offset moves.
     rig::IkRig ik;
     rig::Skeleton lifted;
+    // Bodygroups: the model's mesh groups once the worker read them, the
+    // mask the engine gave the object at spawn (the model default) and the
+    // mask Dolly last wrote (`mesh_written` false: never touched).
+    std::shared_ptr<const rig::MeshGroups> mesh;
+    bool mesh_pending = false;
+    bool mesh_spawn_valid = false;
+    std::uint64_t mesh_spawn = ~0ull;
+    bool mesh_written = false;
+    std::uint64_t mesh_applied = 0;
+    // World frame of each attach point (rig::AttachPoint) on the last solve,
+    // bit per point that resolved: what attached props ride on.
+    rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
+    std::uint32_t attach_valid = 0;
     double look_camera[3]{};
     bool look_live = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
@@ -372,6 +412,10 @@ bool gDestroyHooked = false;
 // barn rows keep the CreateLightObject path.
 CreateBarnFn gCreateBarn = nullptr;
 AttributesFn gAttributes = nullptr;
+// Bodygroups: GetOrCreateAttributes plus both pinned mask bodies.
+AttributesFn gMeshMaskAttributes = nullptr;
+bool gMeshMaskReady = false;
+std::atomic<std::uint32_t> gAttachedProps{0};
 AttributeSyncFn gAttributeSync = nullptr;
 ObjectBoundsFn gObjectBounds = nullptr;
 bool gBarnReady = false;
@@ -1299,6 +1343,18 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         gObjectBounds = reinterpret_cast<ObjectBoundsFn>(gSceneBase + kSceneObjectBounds);
         gBarnReady = true;
     }
+    // Bodygroups are optional too: the exact attributes slot and both mask
+    // bodies, or the toggles stay off.
+    gMeshMaskReady = false;
+    gMeshMaskAttributes = nullptr;
+    if (exact_slot(gSceneVtable, kSlotAttributes, gSceneBase, kSceneAttributesSlot) &&
+        bytes_match(gSceneBase + kSceneMeshMaskGetter, kMeshMaskGetterBytes,
+                    sizeof(kMeshMaskGetterBytes)) &&
+        bytes_match(gSceneBase + kSceneMeshMaskSetter, kMeshMaskSetterBytes,
+                    sizeof(kMeshMaskSetterBytes))) {
+        gMeshMaskAttributes = reinterpret_cast<AttributesFn>(gSceneVtable[kSlotAttributes]);
+        gMeshMaskReady = true;
+    }
     // The client normalizer is optional: hashing client.dll is only worth it
     // when the image size already matches a reviewed row, and the pure fallback
     // covers any other build without weakening the module gate above.
@@ -1743,6 +1799,27 @@ bool poll_constraints(RigState& state) noexcept {
     return true;
 }
 
+// Bodygroups landing from the worker: true once, when the drawer's view of
+// the character should be republished.
+bool poll_mesh_groups(RigState& state) noexcept {
+    if (!state.mesh_pending || !state.shape)
+        return false;
+    std::shared_ptr<const rig::MeshGroups> groups;
+    clip_service::State result = clip_service::State::Failed;
+    try {
+        result = clip_service::mesh_groups(state.shape->model, groups);
+    } catch (...) {
+        result = clip_service::State::Failed;
+    }
+    if (result == clip_service::State::Loading)
+        return false;
+    state.mesh_pending = false;
+    if (result != clip_service::State::Ready || !groups)
+        return false;
+    state.mesh = std::move(groups);
+    return true;
+}
+
 // The twist history for this solve: kept while the same clip plays on from
 // the previous frame, reset on any cut (another clip, a backward or long
 // jump, a base change); none for a still pose.
@@ -2057,6 +2134,18 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         world_root.rotation = rig::quat_normalize(world_root.rotation);
         for (std::size_t bone = 0; bone < constrained.model.size(); ++bone)
             state.matrices[bone] = rig::to_matrix(rig::concat(world_root, constrained.model[bone]));
+        // Attach points after every pass (FK, IK, constraints, cloth): held
+        // props follow exactly what the palette shows.
+        state.attach_valid = 0;
+        for (std::size_t point = 0; point < rig::kAttachPointCount; ++point) {
+            const int bone = rig::attach_bone(state.map, rig::AttachPoint(point));
+            if (bone < 0 || std::size_t(bone) >= constrained.model.size())
+                continue;
+            rig::BoneTransform frame = rig::concat(world_root, constrained.model[std::size_t(bone)]);
+            frame.rotation = rig::quat_normalize(frame.rotation);
+            state.attach_frames[point] = frame;
+            state.attach_valid |= 1u << point;
+        }
         std::vector<rig::Quat> frames;
         if (want_info) {
             frames.resize(constrained.frames.size());
@@ -2113,6 +2202,16 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             info->root_position[axis] = world_root.position[axis];
         info->root_rotation = world_root.rotation;
         info->root_scale = world_root.scale;
+        std::memcpy(info->attach_frames, state.attach_frames, sizeof(info->attach_frames));
+        info->attach_valid = state.attach_valid;
+        info->mesh_supported = gMeshMaskReady;
+        if (state.mesh) {
+            info->mesh_loaded = true;
+            info->mesh_groups = state.mesh->names;
+            info->mesh_default =
+                state.mesh_spawn_valid ? state.mesh_spawn : state.mesh->default_mask;
+        }
+        info->mesh_mask = state.mesh_written ? state.mesh_applied : info->mesh_default;
         // The frames the viewport rotate rings turn about (pure math, bounded
         // by the skeleton; an unsolvable set just leaves the rings on the root).
         if (frames.size() == state.matrices.size()) {
@@ -2209,7 +2308,8 @@ void animate_clips(const Config& config) noexcept {
         const std::uint32_t uid = owned.state.uid;
         const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
         // Constraints landing from the worker re-solve a still pose once.
-        const bool arrived = poll_constraints(state);
+        const bool constraints_arrived = poll_constraints(state);
+        const bool arrived = poll_mesh_groups(state) || constraints_arrived;
         const bool wants = (pose && pose->clip.active()) ||
                            (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
                            state.animating || freeze == uid || arrived ||
@@ -2224,6 +2324,159 @@ void animate_clips(const Config& config) noexcept {
         if (apply_rig_pose(owned, *item, freeze == uid || arrived))
             sync_drop_shadow(owned, *item, true);
     }
+}
+
+// ----- bodygroups and attached props ---------------------------------------
+
+// The mask the draw loop uses for `object` (the 0x4E6E0 getter).
+bool read_mesh_mask(void* object, std::uint64_t& out) noexcept {
+    if (!gMeshMaskReady || !object)
+        return false;
+    __try {
+        const auto* bytes = static_cast<const unsigned char*>(object);
+        if (const unsigned char small = bytes[kObjectMeshMaskByte]) {
+            out = small;
+            return true;
+        }
+        const auto* attributes =
+            *reinterpret_cast<const unsigned char* const*>(bytes + kObjectAttributes);
+        out = attributes
+                  ? *reinterpret_cast<const std::uint64_t*>(attributes + kAttributesMeshMask)
+                  : ~0ull;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The CMDL setter's three cases (0x17FD32): every group, a small mask in
+// the byte, anything else in the attributes block (created on demand).
+bool write_mesh_mask(void* object, std::uint64_t mask) noexcept {
+    if (!gMeshMaskReady || !object)
+        return false;
+    __try {
+        auto* bytes = static_cast<unsigned char*>(object);
+        auto** attributes = reinterpret_cast<unsigned char**>(bytes + kObjectAttributes);
+        if (mask == ~0ull) {
+            bytes[kObjectMeshMaskByte] = 0;
+            if (*attributes)
+                *reinterpret_cast<std::uint64_t*>(*attributes + kAttributesMeshMask) = mask;
+            return true;
+        }
+        if (mask - 1 <= 0xFE) {
+            bytes[kObjectMeshMaskByte] = static_cast<unsigned char>(mask);
+            return true;
+        }
+        bytes[kObjectMeshMaskByte] = 0;
+        if (!*attributes)
+            gMeshMaskAttributes(gScene, object);
+        if (!*attributes)
+            return false;
+        *reinterpret_cast<std::uint64_t*>(*attributes + kAttributesMeshMask) = mask;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Bring one character's mask in line with its pose: the picked mask, or
+// back to the spawn mask once the pick is reset. An untouched character is
+// never written.
+void sync_mesh_mask(Owned& owned) noexcept {
+    if (!gMeshMaskReady || !owned.object || !owned.rig)
+        return;
+    RigState& state = *owned.rig;
+    const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(owned.state.uid) : nullptr;
+    if (pose && pose->mesh.active) {
+        if (state.mesh_written && state.mesh_applied == pose->mesh.mask)
+            return;
+        if (write_mesh_mask(owned.object, pose->mesh.mask)) {
+            state.mesh_written = true;
+            state.mesh_applied = pose->mesh.mask;
+            state.info_at = -1.0;
+        }
+        return;
+    }
+    if (!state.mesh_written)
+        return;
+    const std::uint64_t base = state.mesh_spawn_valid ? state.mesh_spawn
+                               : state.mesh            ? state.mesh->default_mask
+                                                       : ~0ull;
+    write_mesh_mask(owned.object, base);
+    state.mesh_written = false;
+    state.info_at = -1.0;
+}
+
+// The pose holding the DLYRIG01 attach row of `uid`, or null when the row
+// rides on nothing.
+const rig::Pose* attached_pose(std::uint32_t uid) noexcept {
+    const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
+    return pose && pose->attach.active() && pose->attach.parent != uid ? pose : nullptr;
+}
+
+// Write a prop's world matrix when it moved; true when it did.
+bool write_object_matrix(void* object, const rig::Matrix3x4& matrix) noexcept {
+    __try {
+        auto* target = static_cast<unsigned char*>(object) + kObjectPropMatrix;
+        if (!std::memcmp(target, &matrix, sizeof(matrix)))
+            return false;
+        std::memcpy(target, &matrix, sizeof(matrix));
+        if (gMeshBounds)
+            gMeshBounds(object);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Every attached prop onto its bone: the parent's attach frame from its
+// last solve, else the parent row's own root (still loading, a static
+// fallback or a skeleton without that bone), else its offset as world (the
+// parent row is gone). Runs after every solve of the tick.
+void follow_attached(const Config& config) noexcept {
+    std::uint32_t attached = 0;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        Owned& owned = gLive[index];
+        if (!owned.object || owned.rig || owned.state.is_light || owned.barn_count)
+            continue;
+        const rig::Pose* pose = attached_pose(owned.state.uid);
+        if (!pose)
+            continue;
+        const Item* item = config.find(owned.state.uid);
+        if (!item)
+            continue;
+        const rig::PropAttach& attach = pose->attach;
+        rig::BoneTransform frame{};
+        frame.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+        const Owned* parent = find_owned(attach.parent);
+        const std::uint32_t bit = 1u << std::uint32_t(attach.point);
+        if (parent && parent->rig && (parent->rig->attach_valid & bit)) {
+            frame = parent->rig->attach_frames[std::size_t(attach.point)];
+        } else if (const Item* root = config.find(attach.parent)) {
+            scene_sandbox::Transform transform{};
+            if (scene_sandbox::build_transform(*root, transform)) {
+                for (int axis = 0; axis < 3; ++axis)
+                    frame.position[axis] = transform.position[axis];
+                frame.scale = transform.scale;
+                frame.rotation = {transform.quat[0], transform.quat[1], transform.quat[2],
+                                  transform.quat[3]};
+            }
+        }
+        rig::BoneTransform world{};
+        if (!rig::attached_world(frame, item->position, item->angles, item->scale, world))
+            continue;
+        ++attached;
+        if (write_object_matrix(owned.object, rig::to_matrix(world)))
+            sync_drop_shadow(owned, *item);
+    }
+    gAttachedProps.store(attached, std::memory_order_relaxed);
+}
+
+// The tick's last pass: bodygroups, then held props on their bones.
+void sync_appearance(const Config& config) noexcept {
+    for (std::size_t index = 0; index < gLiveCount; ++index)
+        sync_mesh_mask(gLive[index]);
+    follow_attached(config);
 }
 
 void count_rigs() noexcept {
@@ -2305,6 +2558,11 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
             rig_state->constraints_pending = true;
             poll_constraints(*rig_state);
         }
+        // And its bodygroups (one read per model path).
+        if (rig_state->shape) {
+            rig_state->mesh_pending = true;
+            poll_mesh_groups(*rig_state);
+        }
     }
     void* object = nullptr;
     if (rig_state) {
@@ -2325,6 +2583,8 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
         return;
     }
     sync_flags(object, item);
+    if (rig_state)
+        rig_state->mesh_spawn_valid = read_mesh_mask(object, rig_state->mesh_spawn);
     add_owned(object, item, LiveState::Spawned, &rig_state);
     if (Owned* owned = find_owned(item.uid)) {
         if (rig_state)
@@ -2593,7 +2853,10 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
         Owned* owned = find_owned(plan.transforms[index]);
         const Item* item = desired.find(plan.transforms[index]);
         if (owned && item) {
-            update_transform(owned->object, *item);
+            // An attached prop's row holds its offset on the bone; the
+            // follow pass writes its world matrix.
+            if (!attached_pose(item->uid))
+                update_transform(owned->object, *item);
             // Bone palettes are world space: a moved character re-solves.
             if (owned->rig)
                 apply_rig_pose(*owned, *item);
@@ -3069,7 +3332,9 @@ void tick_on_game_thread() noexcept {
         ik_revision == gAppliedIkDragRevision) {
         // Playing clips still move every frame (the held gizmo pose stays on
         // the private copy while a drag rests).
-        animate_clips(drag.active && override_used ? override_config : *desired);
+        const Config& current = drag.active && override_used ? override_config : *desired;
+        animate_clips(current);
+        sync_appearance(current);
         return;
     }
     const bool pose_changed = pose_revision != gAppliedPoseRevision;
@@ -3127,6 +3392,7 @@ void tick_on_game_thread() noexcept {
     gIkDragSolvedUid = ik_drag.active ? ik_drag.uid : 0;
     gAppliedIkDragRevision = ik_revision;
     animate_clips(*effective);
+    sync_appearance(*effective);
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;
@@ -3208,6 +3474,8 @@ SceneSandboxRuntimeStatus status() noexcept {
     result.last_owner_handle = gLastOwnerHandle.load(std::memory_order_relaxed);
     result.rigged_characters = gRiggedCount.load(std::memory_order_relaxed);
     result.drop_shadows = gDropShadows.load(std::memory_order_relaxed);
+    result.mesh_masks = gMeshMaskReady ? 1u : 0u;
+    result.attached_props = gAttachedProps.load(std::memory_order_relaxed);
     result.world_ptr = reinterpret_cast<std::uint64_t>(gWorld.load(std::memory_order_acquire));
     std::uint32_t loading = 0, failed = 0, cached = 0;
     for (const auto& slot : gSlots) {

@@ -18,6 +18,7 @@
 #include <thread>
 #include "MinHook.h"
 #include "dolly_editor.hpp"
+#include "dolly_rig_appearance.hpp"
 #include "dolly_lite.hpp"
 #include "dolly_replay_events.hpp"
 #include "dolly_bone_picker.hpp"
@@ -1245,7 +1246,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigFreeze ||
         action == EditorAction::SceneSandboxRigCloth ||
         action == EditorAction::SceneSandboxRigDetail ||
-        action == EditorAction::SceneSandboxRigIk;
+        action == EditorAction::SceneSandboxRigIk ||
+        action == EditorAction::SceneSandboxRigMeshGroups ||
+        action == EditorAction::SceneSandboxRigProp;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1337,6 +1340,28 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     if (std::abs(p[i]) > double(rig::kBoneAngleLimit))
                         return false;
             }
+        } else if (action == EditorAction::SceneSandboxRigMeshGroups) {
+            // pose[0] op: 0 sets the mask, [1] its low and [2] its high 32
+            // bits; 1 resets to the model default (mask words 0). [3..6] zero.
+            const auto& p = *pose_override;
+            if ((p[0] != 0 && p[0] != 1) || p[3] != 0 || p[4] != 0 || p[5] != 0 || p[6] != 0)
+                return false;
+            for (unsigned i = 1; i < 3; ++i)
+                if (p[i] < 0 || p[i] > 4294967295.0 || p[i] != std::floor(p[i]) ||
+                    (p[0] == 1 && p[i] != 0))
+                    return false;
+        } else if (action == EditorAction::SceneSandboxRigProp) {
+            // pose[0] hero prop id (rig::hero_props, the table index); the
+            // editor spawns it onto the character's bone, or removes it when
+            // the character already holds it. [1..6] zero.
+            const auto& p = *pose_override;
+            std::size_t props = 0;
+            rig::hero_props(props);
+            if (p[0] < 0 || p[0] >= double(props) || p[0] != std::floor(p[0]))
+                return false;
+            for (unsigned i = 1; i < 7; ++i)
+                if (p[i] != 0)
+                    return false;
         } else if (action == EditorAction::SceneSandboxRigDetail) {
             // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
             // controls 4..7 of the group as biased bytes (value + 128, low

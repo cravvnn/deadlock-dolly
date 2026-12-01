@@ -433,8 +433,11 @@ endif()
 # are pure math over the same types, so they live here too.
 # Hands, face and hero extras (the per-character auto-mapping and its pose
 # layer) are pure math over the same types too, and so is the two-bone limb IK.
+# Appearance (bodygroup labels, the curated hero extra props, attach points and
+# the bone-parented prop transform) is pure math over the same types as well.
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
-    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp)
+    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
+    src/dolly_rig_appearance.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -530,6 +533,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_ik_tests COMMAND rig_ik_tests)
     set_tests_properties(native_rig_ik_tests PROPERTIES TIMEOUT 120)
+endif()
+# Appearance: bodygroup mask rows, the bone-parented prop rows and transform,
+# the curated hero extra props. With the game installed it reads every bundled
+# character's mesh groups and checks every curated prop path in pak01_dir.vpk.
+if(BUILD_TESTING)
+    add_executable(rig_appearance_tests tests/rig_appearance_tests.cpp)
+    target_include_directories(rig_appearance_tests PRIVATE src)
+    target_link_libraries(rig_appearance_tests PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(rig_appearance_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_appearance_tests COMMAND rig_appearance_tests)
+    set_tests_properties(native_rig_appearance_tests PROPERTIES TIMEOUT 120)
 endif()
 # The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding,
 # per-model constraint lists): engine-free, so its CTest runs against the

@@ -576,7 +576,7 @@ bool Pose::edited() const noexcept {
 
 bool Pose::empty() const noexcept {
     return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default() &&
-           !ik.active();
+           !ik.active() && !mesh.active && !attach.active();
 }
 
 bool LimbIk::any_limb() const noexcept {
@@ -1882,6 +1882,61 @@ bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcep
     return true;
 }
 
+bool encode_mesh_row(const MeshGroupMask& mesh, float out[3]) noexcept {
+    if (!mesh.active)
+        return false;
+    out[0] = float(std::uint32_t(mesh.mask & 0xFFFFFFu));
+    out[1] = float(std::uint32_t((mesh.mask >> 24) & 0xFFFFFFu));
+    out[2] = float(std::uint32_t(mesh.mask >> 48) | kMeshGroupValid);
+    return true;
+}
+
+bool decode_mesh_row(const float value[3], MeshGroupMask& out) noexcept {
+    std::uint32_t words[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const float v = value[i];
+        if (!finite(v) || v < 0.0f || v != std::floor(v) || v >= 16777216.0f)
+            return false;
+        words[i] = std::uint32_t(v);
+    }
+    if ((words[2] & ~(kMeshGroupValid | 0xFFFFu)) || !(words[2] & kMeshGroupValid))
+        return false;
+    out.active = true;
+    out.mask = std::uint64_t(words[0]) | (std::uint64_t(words[1]) << 24) |
+               (std::uint64_t(words[2] & 0xFFFFu) << 48);
+    return true;
+}
+
+bool encode_attach_row(const PropAttach& attach, std::uint32_t uid, std::uint32_t& key,
+                       float out[3]) noexcept {
+    if (!attach.active() || attach.parent == uid || attach.point >= AttachPoint::Count)
+        return false;
+    key = kAttachKey | (std::uint32_t(attach.point) << 16);
+    out[0] = float(attach.parent & 0xFFFFu);
+    out[1] = float(attach.parent >> 16);
+    out[2] = 0.0f;
+    return true;
+}
+
+bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t uid,
+                       PropAttach& out) noexcept {
+    if (!is_attach_key(key) || (key >> 24) != 0 || out.active())
+        return false;
+    const std::uint32_t point = (key >> 16) & 0xFFu;
+    if (point >= kAttachPointCount || value[2] != 0.0f)
+        return false;
+    for (int i = 0; i < 2; ++i)
+        if (!finite(value[i]) || value[i] < 0.0f || value[i] > 65535.0f ||
+            value[i] != std::floor(value[i]))
+            return false;
+    const std::uint32_t parent = std::uint32_t(value[0]) | (std::uint32_t(value[1]) << 16);
+    if (!parent || parent == uid)
+        return false;
+    out.parent = parent;
+    out.point = AttachPoint(point);
+    return true;
+}
+
 bool decode(const RigWireBlock& block, PoseConfig& out) {
     const RigWireHeader& header = block.header;
     if (std::memcmp(header.magic, kWireMagic, sizeof(kWireMagic)) != 0 ||
@@ -1954,6 +2009,19 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 entry->pose.details[d] = decoded.details[d];
         } else if (is_ik_key(row.key)) {
             if (!decode_ik_row(row.key, row.value, entry->pose.ik)) {
+                ++result.rejected;
+                continue;
+            }
+        } else if (row.key == kMeshGroupKey) {
+            // One bodygroups row per character.
+            MeshGroupMask mesh;
+            if (entry->pose.mesh.active || !decode_mesh_row(row.value, mesh)) {
+                ++result.rejected;
+                continue;
+            }
+            entry->pose.mesh = mesh;
+        } else if (is_attach_key(row.key)) {
+            if (!decode_attach_row(row.key, row.value, row.uid, entry->pose.attach)) {
                 ++result.rejected;
                 continue;
             }

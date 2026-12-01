@@ -83,6 +83,12 @@ when nothing is on, so older shots load unchanged; each enabled limb and a
 non-zero pelvis costs one DLYRIG01 row (``IK_KEY``). Resetting the pose clears
 it; freezing a clip keeps it (the limbs stay pinned over the frozen frame).
 
+An optional ``mesh_group_mask`` picks the character's bodygroups: bit ``i``
+shows the model's mesh group ``i`` (its ``m_meshGroups`` order), 0..2^64-1.
+It is omitted while the character shows its model default, so older shots
+load unchanged; a picked mask costs one DLYRIG01 row (``MESH_KEY``). Resetting
+or freezing the pose keeps it (it is the character's look, not its pose).
+
 Pure: no I/O, no engine access.
 """
 from __future__ import annotations
@@ -177,6 +183,15 @@ IK_ROLL_LIMIT = 120.0
 IK_PELVIS_LIMIT = 40.0
 IK_TARGET_LIMIT = 4096.0
 IK_FIELDS = (*IK_LIMBS, "pelvis_z")
+# Bodygroups (row kind MESH_KEY): the 64-bit mask as three exact integers
+# below 2^24, the last carrying MESH_VALID so a zero mask is not "no row".
+MESH_KEY = 0x105
+MESH_VALID = 1 << 16
+MESH_MASK_MAX = (1 << 64) - 1
+# Attached props (row kind ATTACH_KEY, on the prop's own uid): the parent
+# character's uid and the attach point (native rig::AttachPoint order).
+ATTACH_KEY = 0x106
+ATTACH_POINTS = ("hand_R", "hand_L", "head", "pelvis", "chest")
 MAX_BONES_PER_OBJECT = 64
 # DLYRIG01 capacity shared by every placed object (ABI 2, its own rig page).
 MAX_WIRE_ROWS = 512
@@ -577,6 +592,59 @@ def decode_ik_row(key, v0, v1, v2, into: dict) -> dict:
     return into
 
 
+def validate_mesh_mask(value, label: str = "Mesh group mask") -> int:
+    """A bodygroup mask as an int (0..2^64-1); raises on anything else."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MESH_MASK_MAX:
+        raise ValueError(f"{label} must be a whole number from 0 to 2^64-1")
+    return value
+
+
+def encode_mesh_row(mask: int) -> tuple[float, float, float]:
+    mask = validate_mesh_mask(mask)
+    return (float(mask & 0xFFFFFF), float(mask >> 24 & 0xFFFFFF),
+            float(mask >> 48 | MESH_VALID))
+
+
+def decode_mesh_row(v0, v1, v2) -> int:
+    words = []
+    for value in (v0, v1, v2):
+        if not isinstance(value, (int, float)) or not math.isfinite(value) \
+                or value != int(value) or not 0 <= value < 1 << 24:
+            raise ValueError("Mesh group row values must be whole numbers below 2^24")
+        words.append(int(value))
+    if not words[2] & MESH_VALID or words[2] & ~(MESH_VALID | 0xFFFF):
+        raise ValueError("Mesh group row is missing its valid flag")
+    return words[0] | words[1] << 24 | (words[2] & 0xFFFF) << 48
+
+
+def encode_attach_row(parent: int, point: str) -> tuple[int, float, float, float]:
+    """The DLYRIG01 row that puts a prop on ``parent``'s ``point``."""
+    if point not in ATTACH_POINTS:
+        raise ValueError("Unknown attach point")
+    if isinstance(parent, bool) or not isinstance(parent, int) or not 0 < parent <= 0xFFFFFFFF:
+        raise ValueError("An attached prop needs its character's uid")
+    return (ATTACH_KEY | ATTACH_POINTS.index(point) << 16, float(parent & 0xFFFF),
+            float(parent >> 16), 0.0)
+
+
+def is_attach_key(key: int) -> bool:
+    return not key & BONE_KEY_BIT and key & 0xFFFF == ATTACH_KEY
+
+
+def decode_attach_row(key, v0, v1, v2) -> tuple[int, str]:
+    point = key >> 16 & 0xFF
+    if not is_attach_key(key) or key >> 24 or point >= len(ATTACH_POINTS) or v2 != 0:
+        raise ValueError("Bad attach row")
+    for value in (v0, v1):
+        if not isinstance(value, (int, float)) or not math.isfinite(value) \
+                or value != int(value) or not 0 <= value <= 0xFFFF:
+            raise ValueError("Bad attach row parent")
+    parent = int(v0) | int(v1) << 16
+    if not parent:
+        raise ValueError("Bad attach row parent")
+    return parent, ATTACH_POINTS[point]
+
+
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number")
@@ -600,9 +668,9 @@ def validate(value, label: str = "Rig pose") -> dict:
         return {}
     if not isinstance(value, dict) \
             or set(value) - {"controls", "bones", "preset", "clip", "cloth", "ik",
-                             *DETAIL_GROUPS}:
+                             "mesh_group_mask", *DETAIL_GROUPS}:
         raise ValueError(f"{label} must hold only a preset, a clip, cloth, hands, face, "
-                         "extras, ik, controls and bones")
+                         "extras, ik, mesh_group_mask, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -649,6 +717,9 @@ def validate(value, label: str = "Rig pose") -> dict:
     ik = validate_ik(value.get("ik"), f"{label} IK")
     if ik:
         result["ik"] = ik
+    if value.get("mesh_group_mask") is not None:
+        result["mesh_group_mask"] = validate_mesh_mask(value["mesh_group_mask"],
+                                                       f"{label} mesh_group_mask")
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -675,6 +746,8 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
             rows.append((DETAIL_KEY, *encode_detail_row(group, detail_values(pose, group))))
     if (pose or {}).get("ik"):
         rows.extend(encode_ik_rows(pose["ik"]))
+    if (pose or {}).get("mesh_group_mask") is not None:
+        rows.append((MESH_KEY, *encode_mesh_row(pose["mesh_group_mask"])))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -689,7 +762,8 @@ def row_count(pose: dict) -> int:
     cloth = 1 if pose.get("cloth") and not cloth_is_default(pose["cloth"]) else 0
     details = sum(1 for group in DETAIL_GROUPS if pose.get(group))
     ik = len(validate_ik(pose.get("ik"))) if pose.get("ik") else 0
-    return preset + clip + cloth + details + ik + len(pose.get("controls", {})) \
+    mesh = 1 if pose.get("mesh_group_mask") is not None else 0
+    return preset + clip + cloth + details + ik + mesh + len(pose.get("controls", {})) \
         + len(pose.get("bones", {}))
 
 
@@ -875,11 +949,34 @@ def without_ik(pose: dict) -> dict:
     return _with_ik(pose, {})
 
 
+def mesh_mask_of(pose: dict):
+    """The picked bodygroup mask, or ``None`` while the model default shows."""
+    return validate(pose).get("mesh_group_mask")
+
+
+def with_mesh_mask(pose: dict, mask) -> dict:
+    """A new pose showing bodygroup ``mask`` (``None`` back to the model
+    default); everything else is kept."""
+    result = validate(pose)
+    if mask is None:
+        result.pop("mesh_group_mask", None)
+    else:
+        result["mesh_group_mask"] = validate_mesh_mask(mask)
+    return validate(result)
+
+
+def _keep_look(current: dict, result: dict) -> dict:
+    if current.get("mesh_group_mask") is not None:
+        result = with_mesh_mask(result, current["mesh_group_mask"])
+    return result
+
+
 def reset_pose(pose: dict) -> dict:
     """Reset pose: the quick controls, overrides, hands, face, extras, limb IK
-    and clip go; the base preset and the cloth settings stay."""
+    and clip go; the base preset, the cloth settings and the bodygroups stay."""
     current = validate(pose)
-    return with_cloth(with_preset({}, preset_of(current)), current.get("cloth"))
+    return _keep_look(current, with_cloth(with_preset({}, preset_of(current)),
+                                          current.get("cloth")))
 
 
 def frozen(pose: dict, bones) -> dict:
@@ -901,7 +998,7 @@ def frozen(pose: dict, bones) -> dict:
         result = _with_ik(result, current["ik"])
     for key, angles in bones.items():
         result = with_bone(result, int(key, 16) if isinstance(key, str) else key, angles)
-    return result
+    return _keep_look(current, result)
 
 
 __all__ = [
@@ -921,4 +1018,7 @@ __all__ = [
     "IK_FIELDS", "IK_KEY", "IK_LIMBS", "IK_LIMB_LABELS", "IK_PELVIS_LIMIT", "IK_PELVIS_PART",
     "IK_ROLL_LIMIT", "IK_TARGET_LIMIT", "decode_ik_row", "encode_ik_rows", "ik_of", "ik_pelvis",
     "ik_roll", "is_ik_key", "validate_ik", "with_ik_limb", "with_pelvis", "without_ik",
+    "ATTACH_KEY", "ATTACH_POINTS", "MESH_KEY", "MESH_MASK_MAX", "MESH_VALID",
+    "decode_attach_row", "decode_mesh_row", "encode_attach_row", "encode_mesh_row",
+    "is_attach_key", "mesh_mask_of", "validate_mesh_mask", "with_mesh_mask",
 ]

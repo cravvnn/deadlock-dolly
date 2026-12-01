@@ -242,7 +242,13 @@ enum class EditorAction : std::uint32_t {
     // Limb IK (Rig drawer Pose page and the viewport IK handles), appended
     // strictly after 176: one limb's target, roll and on / off, the pelvis
     // offset, a section reset or one baked bone, plus a merge flag.
-    SceneSandboxRigIk
+    SceneSandboxRigIk,
+    // Appearance (Rig drawer Pose page), appended strictly after 177: a
+    // character's bodygroups (the 64-bit mesh group mask, or back to the
+    // model default) and one hero extra prop spawned onto its bone or
+    // removed again, each one undo step.
+    SceneSandboxRigMeshGroups,
+    SceneSandboxRigProp
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -315,8 +321,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigDetail) ==
               "Stable Scene sandbox hands / face / extras action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIk) == 177,
               "Stable Scene sandbox limb IK action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigIk;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 177, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigMeshGroups) == 178 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigProp) == 179,
+              "Stable Scene sandbox appearance action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigProp;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 179, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&

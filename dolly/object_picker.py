@@ -42,6 +42,12 @@ def objects(project) -> list:
     return list(getattr(project, "objects", None) or [])
 
 
+def _rig_rows(obj) -> int:
+    """DLYRIG01 rows one object costs: its pose plus its attach row."""
+    from . import rig_pose
+    return rig_pose.row_count(obj.rig_pose) + (1 if getattr(obj, "attach_uid", 0) else 0)
+
+
 def _next_uid(items) -> int:
     """A stable non-zero identity for a new row (legacy rows may still carry 0)."""
     highest = max((getattr(item, "uid", 0) for item in items), default=0)
@@ -87,7 +93,7 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
     item = candidate.objects[-1]
     if item.is_character:
         pose = rig_pose.default_pose(model)
-        others = sum(rig_pose.row_count(obj.rig_pose) for obj in candidate.objects[:-1])
+        others = sum(_rig_rows(obj) for obj in candidate.objects[:-1])
         if pose and others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS:
             item.rig_pose = pose
             candidate.validate()
@@ -123,14 +129,75 @@ def _model_label(model: str) -> str:
 
 
 def remove(project, index):
-    """Return a new project without the object at ``index``."""
+    """Return a new project without the object at ``index``; a character
+    takes the hero props riding on it along."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    gone = current[index].uid
     candidate = deepcopy(project)
-    candidate.objects = current[:index] + current[index + 1:]
+    candidate.objects = [obj for i, obj in enumerate(current)
+                         if i != index and not (gone and obj.attach_uid == gone)]
     candidate.validate()
     return candidate
+
+
+def attached_props(project, index) -> list[int]:
+    """Indices of the props riding on the character at ``index``."""
+    current = objects(project)
+    if not 0 <= index < len(current) or not current[index].uid:
+        return []
+    uid = current[index].uid
+    return [i for i, obj in enumerate(current) if obj.attach_uid == uid]
+
+
+def hero_prop_index(project, index, identity) -> int:
+    """The index of hero prop ``identity`` riding on the character at
+    ``index``, or -1 when it holds none."""
+    from . import hero_props
+    current = objects(project)
+    for i in attached_props(project, index):
+        if hero_props.is_prop_model(identity, current[i].model):
+            return i
+    return -1
+
+
+def toggle_hero_prop(project, index, identity):
+    """Spawn hero prop ``identity`` onto the character at ``index`` (its
+    attach point, its curated offset), or remove it when the character
+    already holds it. Returns ``(project, added)``."""
+    from . import hero_props
+    from . import rig_pose
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    character = current[index]
+    if not character.is_character:
+        raise ValueError("Only a placed character can hold a hero prop")
+    if isinstance(identity, bool) or not isinstance(identity, int) \
+            or identity not in hero_props.props_for(character.model):
+        raise ValueError("Choose one of this hero's props")
+    held = hero_prop_index(project, index, identity)
+    if held >= 0:
+        return remove(project, held), False
+    if len(current) >= MAX_OBJECTS:
+        raise ValueError(f"Place at most {MAX_OBJECTS} objects in a shot")
+    if sum(_rig_rows(obj) for obj in current) + 1 > rig_pose.MAX_WIRE_ROWS:
+        raise ValueError("The scene holds too many posed bones; reset a pose first")
+    prop = hero_props.HERO_PROPS[identity]
+    candidate = deepcopy(project)
+    existing = list(getattr(candidate, "objects", None) or [])
+    assign_uids(existing)
+    label = character.name or _model_label(character.model)
+    item = PlacedObject(library_id=STOCK_PROP_ID, model=prop.model,
+                        position=list(prop.position), angles=list(prop.angles),
+                        scale=float(prop.scale), kind="prop",
+                        name=f"{label} {prop.label}"[:NAME_MAX], uid=_next_uid(existing),
+                        cast_shadows=character.cast_shadows,
+                        attach_uid=existing[index].uid, attach_bone=prop.point)
+    candidate.objects = existing + [item]
+    candidate.validate()
+    return candidate, True
 
 
 def clear_objects(project):
@@ -181,9 +248,13 @@ def duplicate(project, index, *, offset=DUPLICATE_OFFSET):
                       source.position[1], source.position[2]]
     clone.name = _next_name(source.name)
     from . import rig_pose
-    if sum(rig_pose.row_count(obj.rig_pose) for obj in existing)             + rig_pose.row_count(clone.rig_pose) > rig_pose.MAX_WIRE_ROWS:
-        # The shared pose block is full: the copy starts at rest.
+    if sum(_rig_rows(obj) for obj in existing) + _rig_rows(clone) > rig_pose.MAX_WIRE_ROWS:
+        # The shared pose block is full: the copy starts at rest (a held prop
+        # copy stands on its own at its offset from the bone).
         clone.rig_pose = {}
+        if clone.attach_uid and sum(_rig_rows(obj) for obj in existing) + 1 \
+                > rig_pose.MAX_WIRE_ROWS:
+            clone.attach_uid, clone.attach_bone = 0, ""
     existing.append(clone)
     candidate.objects = existing
     candidate.validate()
@@ -324,13 +395,17 @@ def set_model(project, index, model, *, name=None):
     item = candidate.objects[index]
     if item.model != model:
         # A pose belongs to one skeleton; a different model starts over in its
-        # spawn pose (Idle when it has one).
+        # spawn pose (Idle when it has one), with the model's own bodygroups.
         from . import rig_pose
         from .object_model import is_character_model
-        pose = rig_pose.default_pose(model) if is_character_model(model) else {}
-        others = sum(rig_pose.row_count(obj.rig_pose)
-                     for i, obj in enumerate(candidate.objects) if i != index)
+        posable = is_character_model(model) and not item.attach_uid
+        pose = rig_pose.default_pose(model) if posable else {}
+        others = sum(_rig_rows(obj) for i, obj in enumerate(candidate.objects) if i != index)
         item.rig_pose = pose if others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS else {}
+        if not posable and item.uid:
+            # Not a character any more: the props it held go with its pose.
+            candidate.objects = [obj for obj in candidate.objects
+                                 if obj.attach_uid != item.uid]
     item.model = model
     item.name = str(name) if name is not None else _model_label(model)
     candidate.validate()
@@ -346,7 +421,7 @@ def set_rig_pose(project, index, pose):
     if not current[index].is_character:
         raise ValueError("Only a placed character can be posed")
     normalized = rig_pose.validate(pose)
-    others = sum(rig_pose.row_count(obj.rig_pose) for i, obj in enumerate(current) if i != index)
+    others = sum(_rig_rows(obj) for i, obj in enumerate(current) if i != index)
     if others + rig_pose.row_count(normalized) > rig_pose.MAX_WIRE_ROWS:
         raise ValueError("The scene holds too many posed bones; reset a pose first")
     candidate = deepcopy(project)

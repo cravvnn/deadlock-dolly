@@ -776,6 +776,58 @@ bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResour
     return false;
 }
 
+bool load_mesh_groups(const std::uint8_t* data, std::size_t size, MeshGroups& out,
+                      std::string* error) {
+    try {
+        if (!data || size < 16)
+            throw std::runtime_error("empty model resource");
+        s2::CompiledResource resource(std::vector<std::uint8_t>(data, data + size));
+        const s2::ResourceBlock* block = resource.find_block("DATA");
+        if (!block)
+            throw std::runtime_error("model has no DATA block");
+        // Only the two appearance members are built.
+        static const std::vector<std::string> kSkip = {
+            "m_refMeshes", "m_refPhysicsData", "m_refPhysicsHitboxData", "m_refAnimGroups",
+            "m_refSequenceGroups", "m_materialGroups", "m_remappingTable",
+            "m_remappingTableStarts", "m_boneFlexDrivers", "m_refLODGroupMasks",
+            "m_refMeshGroupMasks", "m_refPhysGroupMasks", "m_lodGroupSwitchDistances",
+            "m_modelSkeleton", "m_modelInfo", "m_attachments", "m_refAnimIncludeModels",
+            "m_AnimatedMaterialAttributes"};
+        const s2::Kv3Doc doc = resource.decode_kv3_block(*block, false, &kSkip);
+        MeshGroups result;
+        const s2::Kv3& names = doc.root["m_meshGroups"];
+        if (names.type == s2::Kv3::Type::Array) {
+            for (const s2::Kv3& name : names.arr) {
+                if (name.type != s2::Kv3::Type::String)
+                    throw std::runtime_error("mesh group name is not a string");
+                if (result.names.size() < 256)
+                    result.names.push_back(name.s.substr(0, 64));
+            }
+        } else if (!names.is_null()) {
+            throw std::runtime_error("m_meshGroups is not an array");
+        }
+        const s2::Kv3& mask = doc.root["m_nDefaultMeshGroupMask"];
+        if (mask.type == s2::Kv3::Type::UInt)
+            result.default_mask = mask.u;
+        else if (mask.type == s2::Kv3::Type::Int)
+            result.default_mask = std::uint64_t(mask.i);
+        else if (!mask.is_null())
+            throw std::runtime_error("m_nDefaultMeshGroupMask is not an integer");
+        else
+            result.default_mask = result.all_bits();
+        result.valid = true;
+        out = std::move(result);
+        return true;
+    } catch (const std::exception& e) {
+        if (error)
+            *error = e.what();
+    } catch (...) {
+        if (error)
+            *error = "model resource could not be read";
+    }
+    return false;
+}
+
 // ----- fallback twists ---------------------------------------------------------------
 
 namespace {

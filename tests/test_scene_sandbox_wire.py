@@ -323,8 +323,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[173:175], editor_wire.SANDBOX_CLIP_ACTIONS)
         self.assertEqual(names[175:176], editor_wire.SANDBOX_CLOTH_ACTIONS)
         self.assertEqual(names[176:177], editor_wire.SANDBOX_DETAIL_ACTIONS)
-        self.assertEqual(names[177:], editor_wire.SANDBOX_IK_ACTIONS)
-        self.assertEqual(len(names), 178)
+        self.assertEqual(names[177:178], editor_wire.SANDBOX_IK_ACTIONS)
+        self.assertEqual(names[178:], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(len(names), 180)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
                          [164, 165, 166, 167, 168])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_RIG_ACTIONS],
@@ -334,7 +335,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names.index("scene_sandbox_rig_cloth"), 175)
         self.assertEqual(names.index("scene_sandbox_rig_detail"), 176)
         self.assertEqual(names.index("scene_sandbox_rig_ik"), 177)
-        self.assertEqual(names[-1], "scene_sandbox_rig_ik")
+        self.assertEqual(names.index("scene_sandbox_rig_mesh_groups"), 178)
+        self.assertEqual(names.index("scene_sandbox_rig_prop"), 179)
+        self.assertEqual(names[-1], "scene_sandbox_rig_prop")
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(editor_wire.SANDBOX_WORKFLOW_ACTIONS,
                          ("scene_sandbox_duplicate", "scene_sandbox_clear_all",
@@ -355,7 +358,9 @@ class ActionAbiTests(unittest.TestCase):
                                 (174, "scene_sandbox_rig_freeze"),
                                 (175, "scene_sandbox_rig_cloth"),
                                 (176, "scene_sandbox_rig_detail"),
-                                (177, "scene_sandbox_rig_ik")):
+                                (177, "scene_sandbox_rig_ik"),
+                                (178, "scene_sandbox_rig_mesh_groups"),
+                                (179, "scene_sandbox_rig_prop")):
             with self.subTest(action=name):
                 data = bytearray(editor_wire.STATUS_BYTES)
                 editor_wire.HEADER.pack_into(

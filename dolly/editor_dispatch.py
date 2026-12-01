@@ -454,7 +454,11 @@ def _scene_focus_camera(app, event, publish):
     recording = video.status().get("state") if video is not None else None
     if status.get("playing") or recording in ACTIVE_STATES:
         raise ValueError("Pause the replay and finish recording before focusing the camera.")
-    pose = picks.focus_pose(objects[index])
+    target = objects[index]
+    if target.attach_uid:
+        # A held prop's transform is its offset on the bone: frame the hero.
+        target = next((obj for obj in objects if obj.uid == target.attach_uid), target)
+    pose = picks.focus_pose(target)
     project = app.project
     shot_time = float(_value(app, "shot_time", 0) or 0)
     label = objects[index].name or "the placed object"
@@ -785,6 +789,59 @@ def _scene_rig_ik(app, event, publish):
     app.project = picks.set_rig_pose(app.project, index, pose)
     merge_key = _scene_merge_key(app, index, "rig:ik") if merge else None
     _scene_changed(app, publish, message, merge_key=merge_key)
+
+
+def _scene_rig_mesh_groups(app, event, publish):
+    """One character's bodygroups (``editor_wire.SANDBOX_APPEARANCE_ACTIONS``):
+    ``pose[0]`` 0 sets the mask from ``pose[1]`` (bits 0..31) and ``pose[2]``
+    (bits 32..63), 1 goes back to the model default. One undo step each."""
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    op, low, high, *rest = _scene_pose_values(event, 7)
+    if op not in (0, 1) or any(rest) \
+            or any(v != int(v) or not 0 <= v < 1 << 32 for v in (low, high)) \
+            or (op == 1 and (low or high)):
+        raise ValueError("The bodygroup settings are invalid")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    pose = current[index].rig_pose
+    mask = None if op == 1 else int(low) | int(high) << 32
+    if rig_pose.mesh_mask_of(pose) == mask:
+        return
+    app.project = picks.set_rig_pose(app.project, index, rig_pose.with_mesh_mask(pose, mask))
+    label = current[index].name or "the character"
+    message = f"Reset the bodygroups of {label}." if mask is None else None
+    _scene_changed(app, publish, message)
+
+
+def _scene_rig_prop(app, event, publish):
+    """Hero extra prop (``editor_wire.SANDBOX_APPEARANCE_ACTIONS``): spawn
+    entry ``pose[0]`` onto the character at ``value`` (its bone, its curated
+    offset), or remove it when the character already holds it. One undo step
+    either way."""
+    from . import hero_props
+    from . import object_picker as picks
+    index = _scene_index(event)
+    identity, *rest = _scene_pose_values(event, 7)
+    if identity != int(identity) or not 0 <= identity < len(hero_props.HERO_PROPS) \
+            or any(rest):
+        raise ValueError("Choose one of this hero's props")
+    identity = int(identity)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    character = current[index]
+    project, added = picks.toggle_hero_prop(app.project, index, identity)
+    app.project = project
+    # The hero stays selected so the drawer keeps its Appearance section.
+    app._scene_selected = next((i for i, obj in enumerate(picks.objects(project))
+                                if obj.uid == character.uid), -1)
+    label = character.name or "the character"
+    prop = hero_props.HERO_PROPS[identity].label
+    _scene_changed(app, publish,
+                   f"{label} {'holds' if added else 'put away'} the {prop}.")
 
 
 def _native_operation(app, label, function, bridge, *, complete=None):
@@ -1219,6 +1276,10 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_detail(app, event, publish)
     elif action == "scene_sandbox_rig_ik":
         _scene_rig_ik(app, event, publish)
+    elif action == "scene_sandbox_rig_mesh_groups":
+        _scene_rig_mesh_groups(app, event, publish)
+    elif action == "scene_sandbox_rig_prop":
+        _scene_rig_prop(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

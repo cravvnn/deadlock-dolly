@@ -89,6 +89,11 @@ State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
 // be read.
 State constraints(const std::shared_ptr<const Shape>& shape,
                   std::shared_ptr<const rig::ConstraintRig>& out);
+// Game thread: the bodygroups (mesh group names and default mask) of `model`
+// (lowercase "models/.../x.vmdl"), read once per model path on the worker.
+// Ready fills `out`; Loading queues the read once; Failed when the model
+// cannot be read.
+State mesh_groups(const std::string& model, std::shared_ptr<const rig::MeshGroups>& out);
 // A model's constraint list with its fallback twists, bound to `bind`.
 std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,
                                                                  const rig::Skeleton& bind);

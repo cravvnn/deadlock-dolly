@@ -65,6 +65,10 @@ struct SceneSandboxRuntimeStatus {
     // Live Citadel drop-shadow decals (visible shadow-casting props on a
     // reviewed client).
     std::uint32_t drop_shadows = 0;
+    // Bodygroup toggles are live (the reviewed mesh group mask layout).
+    std::uint32_t mesh_masks = 0;
+    // Props riding on a character bone this tick.
+    std::uint32_t attached_props = 0;
 };
 
 // Overlay thread: what the runtime learned about one live rigged row, for the
@@ -123,6 +127,20 @@ struct RigInfo {
     float root_position[3]{};
     rig::Quat root_rotation{};
     float root_scale = 1.0f;
+    // Bodygroups (dolly_rig_appearance.hpp). `mesh_loaded`: the worker read
+    // the model's mesh groups (`mesh_groups`, `mesh_default`); `mesh_mask` is
+    // what the object shows; `mesh_supported` false when this build's mask
+    // layout was not verified (the drawer greys the toggles).
+    bool mesh_supported = false;
+    bool mesh_loaded = false;
+    std::vector<std::string> mesh_groups;
+    std::uint64_t mesh_default = ~0ull;
+    std::uint64_t mesh_mask = ~0ull;
+    // World frame of each attach point (rig::AttachPoint) on the last solve,
+    // bit per point that resolved: the viewport gizmo edits an attached
+    // prop's offset in this frame.
+    rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
+    std::uint32_t attach_valid = 0;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty

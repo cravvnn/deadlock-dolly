@@ -1471,14 +1471,18 @@ enum PoseSection : int {
     kSectionFace,
     kSectionExtras,
     kSectionBone,
-    kSectionIk,  // drawn right under Quick pose
+    kSectionIk,          // drawn right under Quick pose
+    kSectionAppearance,  // drawn right above Selected bone
     kSectionCount
 };
 constexpr const char* kSectionLabels[kSectionCount] = {
     "Quick pose##rig-section-quick", "Hands##rig-section-hands", "Face##rig-section-face",
-    "Extras##rig-section-extras", "Selected bone##rig-section-bone", "Limb IK##rig-section-ik"};
+    "Extras##rig-section-extras", "Selected bone##rig-section-bone", "Limb IK##rig-section-ik",
+    "Appearance##rig-section-appearance"};
 // SandboxUiState::rig_rects slot of each section header.
-constexpr int section_rect(int section) { return section == kSectionIk ? 14 : 6 + section; }
+constexpr int section_rect(int section) {
+    return section == kSectionIk ? 14 : section == kSectionAppearance ? 21 : 6 + section;
+}
 
 // One collapsible section header with its dim summary on the right; opening
 // it closes whichever section was open. Returns whether it is open.
@@ -2001,6 +2005,221 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
 // The Rig drawer body under the sticky header: the Pose page (3D workflow
 // bar, then the exclusive Quick pose, Limb IK, Hands, Face, Extras and
 // Selected bone sections) or the Clips / Cloth pages.
+// ----- Pose page: Appearance ------------------------------------------------------
+// One SceneSandboxRigMeshGroups (action 178): op 0 sets the mask (two exact
+// 32-bit words), op 1 goes back to the model default.
+bool mesh_send(RailDesignState& d, unsigned selected_index, std::uint64_t mask, bool reset) {
+    CameraPose p{};
+    p[0] = reset ? 1.0 : 0.0;
+    if (!reset) {
+        p[1] = double(std::uint32_t(mask & 0xFFFFFFFFu));
+        p[2] = double(std::uint32_t(mask >> 32));
+    }
+    return d.send(EditorAction::SceneSandboxRigMeshGroups, selected_index, &p);
+}
+
+// The character's bodygroups and hero props, rebuilt only when the row or
+// its published mesh group names change (never per frame).
+SandboxUiState::AppearanceEdit& appearance_of(SandboxUiState& sandbox, const ss::Item& item,
+                                               const scene_sandbox_runtime::RigInfo* info) {
+    auto& a = sandbox.appearance;
+    if (a.uid != item.uid || a.model != item.wire_model) {
+        a = {};
+        a.uid = item.uid;
+        a.model = item.wire_model;
+        a.props = rig::hero_props_for(item.wire_model);
+    }
+    static const std::vector<std::string> kNone;
+    const auto& names = info && info->mesh_loaded ? info->mesh_groups : kNone;
+    if (a.names != names) {
+        a.names = names;
+        rig::MeshGroups groups;
+        groups.names = names;
+        groups.valid = true;
+        a.bodies = rig::bodygroups(groups);
+    }
+    return a;
+}
+
+// Whether the Appearance section has anything to offer: more than one
+// bodygroup choice, or a curated hero prop.
+bool appearance_offered(const SandboxUiState::AppearanceEdit& a) {
+    std::size_t choices = 0;
+    for (const auto& body : a.bodies)
+        choices += body.groups.size();
+    return choices > 1 || !a.props.empty();
+}
+
+// The mask the toggles show: a click still travelling, else the published
+// pick, else the model default.
+std::uint64_t appearance_mask(SandboxUiState::AppearanceEdit& a,
+                              const scene_sandbox_runtime::RigInfo* info, const rig::Pose* pose,
+                              double now) {
+    const std::uint64_t published =
+        pose && pose->mesh.active ? pose->mesh.mask : info ? info->mesh_default : ~0ull;
+    if (a.mask_until >= 0 && now < a.mask_until && a.mask != published)
+        return a.mask;
+    a.mask_until = -1;
+    return published;
+}
+
+// The scene row of hero prop `id` riding on `parent`, or -1.
+int held_prop(const SceneSandboxConfig& scene, const rig::PoseConfig* poses, std::uint32_t parent,
+              std::size_t id) {
+    if (!poses)
+        return -1;
+    const unsigned count = std::min<unsigned>(scene.count, unsigned(ss::kMaxItems));
+    for (unsigned at = 0; at < count; ++at) {
+        const rig::Pose* pose = poses->find(scene.items[at].uid);
+        if (pose && pose->attach.active() && pose->attach.parent == parent &&
+            rig::hero_prop_model(id, scene.items[at].wire_model))
+            return int(at);
+    }
+    return -1;
+}
+
+// Bodygroups: a pill row per bodygroup with two or three choices, a dropdown
+// for more, a checkbox for a lone part; then the hero's extra props as one
+// click pills that light while held. Every click is one undo step.
+void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                        unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
+                        const rig::Pose* pose) {
+    auto& a = appearance_of(sandbox, item, info);
+    const double now = ImGui::GetTime();
+    const bool live = info != nullptr && !d.measuring;
+    std::size_t choices = 0;
+    for (const auto& body : a.bodies)
+        choices += body.groups.size();
+    if (choices > 1) {
+        const bool usable = info && info->mesh_supported;
+        const std::uint64_t shown = appearance_mask(a, info, pose, now);
+        const bool picked = pose && pose->mesh.active;
+        const auto commit = [&](std::uint64_t next) {
+            if (next == shown || !live || !usable)
+                return;
+            a.mask = next;
+            a.mask_until = now + 1.0;
+            mesh_send(d, selected_index, next, false);
+        };
+        // Caption, the (i), then this part's Reset.
+        k::BeginRow(18, 8);
+        k::Text("Bodygroups", t::text_dim, k::Role::Small, 18);
+        k::InfoButton("##rig-appearance-info",
+                      usable ? "Show or hide parts of the hero's model: a held weapon, an "
+                               "alternate hand, a head. Reset returns to the model default."
+                             : "Bodygroups are not available on this game build.");
+        sandbox.rig_rects[25] = last_item_rect();
+        if (section_reset("Reset##rig-appearance-reset", picked && usable) && live) {
+            a.mask_until = -1;
+            mesh_send(d, selected_index, 0, true);
+        }
+        sandbox.rig_rects[23] = last_item_rect();
+        k::ItemTooltip("Every part back to the model default.");
+        k::EndRow();
+        k::VGap(8);
+        f::Greyed grey(!usable);
+        bool first = true;
+        const auto mark = [&] {
+            if (first)
+                sandbox.rig_rects[22] = last_item_rect();
+            first = false;
+        };
+        for (std::size_t b = 0; b < a.bodies.size(); ++b) {
+            const rig::Bodygroup& body = a.bodies[b];
+            const std::size_t n = body.groups.size();
+            char id[64];
+            if (n == 1) {
+                bool on = (shown >> body.groups[0]) & 1u;
+                std::snprintf(id, sizeof(id), "%s##rig-body-%zu", body.choices[0].c_str(), b);
+                k::BeginRow(18, 8);
+                if (k::Checkbox(id, &on, !usable))
+                    commit(rig::with_mesh_group(shown, body.groups[0], on));
+                mark();
+                k::EndRow();
+                k::VGap(8);
+                continue;
+            }
+            k::BeginRow(30, 6);
+            k::Label(sandbox_fit(body.label, 76, k::Role::Body).c_str(), 76);
+            if (n <= 3) {
+                const float width = std::floor((k::Avail() - 6.0f * float(n - 1)) / float(n));
+                for (std::size_t c = 0; c < n; ++c) {
+                    const bool on = (shown >> body.groups[c]) & 1u;
+                    const std::string text = sandbox_fit(body.choices[c], width - 16, k::Role::Body);
+                    std::snprintf(id, sizeof(id), "%s##rig-body-%zu-%zu", text.c_str(), b, c);
+                    if (k::Tab(id, on, width) && !on)
+                        commit(rig::with_bodygroup_choice(shown, body, c));
+                    mark();
+                }
+            } else {
+                std::vector<const char*> items;
+                int current = -1;
+                for (std::size_t c = 0; c < n; ++c) {
+                    items.push_back(body.choices[c].c_str());
+                    if (current < 0 && ((shown >> body.groups[c]) & 1u))
+                        current = int(c);
+                }
+                int pick = current;
+                std::snprintf(id, sizeof(id), "##rig-body-%zu", b);
+                if (k::Dropdown(id, &pick, items.data(), int(n), k::Avail(), !usable) &&
+                    pick != current && pick >= 0)
+                    commit(rig::with_bodygroup_choice(shown, body, std::size_t(pick)));
+                mark();
+            }
+            k::EndRow();
+            k::VGap(8);
+        }
+    }
+    if (a.props.empty())
+        return;
+    if (choices > 1)
+        k::VGap(4);
+    const auto scene_ptr = editor_scene_sandbox_snapshot();
+    const auto poses = editor_scene_rig_snapshot();
+    k::BeginRow(18, 8);
+    k::Text("Hero props", t::text_dim, k::Role::Small, 18);
+    k::InfoButton("##rig-props-info",
+                  "One click puts the prop on the hero's bone; it follows every pose, IK "
+                  "and clip. Click again to remove it. Select it in the scene to move it.");
+    k::EndRow();
+    k::VGap(8);
+    std::size_t count = 0;
+    const rig::HeroProp* table = rig::hero_props(count);
+    const std::size_t per_row = std::min<std::size_t>(a.props.size(), 3);
+    bool first = true;
+    for (std::size_t at = 0; at < a.props.size(); at += per_row) {
+        const std::size_t end = std::min(a.props.size(), at + per_row);
+        k::BeginRow(30, 6);
+        const float width =
+            std::floor((k::Avail() - 6.0f * float(per_row - 1)) / float(per_row));
+        for (std::size_t i = at; i < end; ++i) {
+            const std::size_t id = a.props[i];
+            if (id >= count)
+                continue;
+            bool held = scene_ptr && held_prop(*scene_ptr, poses.get(), item.uid, id) >= 0;
+            if (a.prop == int(id) && now < a.prop_until && held != a.prop_held)
+                held = a.prop_held;
+            char label[64];
+            std::snprintf(label, sizeof(label), "%s##rig-prop-%zu",
+                          sandbox_fit(table[id].label, width - 16, k::Role::Body).c_str(), id);
+            if (k::Tab(label, held, width) && live) {
+                CameraPose p{};
+                p[0] = double(id);
+                if (d.send(EditorAction::SceneSandboxRigProp, selected_index, &p)) {
+                    a.prop = int(id);
+                    a.prop_held = !held;
+                    a.prop_until = now + 1.0;
+                }
+            }
+            if (first)
+                sandbox.rig_rects[24] = last_item_rect();
+            first = false;
+        }
+        k::EndRow();
+        k::VGap(8);
+    }
+}
+
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
               unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
               const rig::Pose* pose) {
@@ -2024,13 +2243,15 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     auto& shown = detail_shown(sandbox, item, pose);
     const rig::LimbIk& ik = ik_shown(sandbox, item.uid, pose, ImGui::GetTime());
     const std::uint32_t ik_mask = rig_info ? rig_info->ik_mask : 0u;
+    auto& look = appearance_of(sandbox, item, rig_info);
     // A section the hero cannot use never stays open.
     const bool offered[kSectionCount] = {true,
                                          (features & rig::kFeatureHands) != 0,
                                          (features & rig::kFeatureFace) != 0,
                                          (features & rig::kFeatureExtras) != 0,
                                          true,
-                                         ik_mask != 0};
+                                         ik_mask != 0,
+                                         appearance_offered(look)};
     if (sandbox.pose_section >= 0 && sandbox.pose_section < kSectionCount &&
         !offered[sandbox.pose_section] && !d.measuring)
         sandbox.pose_section = kSectionBone;
@@ -2117,7 +2338,30 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             extras_section(d, sandbox, item, selected_index, features);
         }
     }
-    // 5. Selected bone: opens by itself when a bone is picked in the viewport.
+    // 5. Appearance: bodygroups and hero extra props.
+    if (offered[kSectionAppearance]) {
+        split();
+        char summary[40]{};
+        const bool custom = pose && pose->mesh.active &&
+                            (!rig_info || pose->mesh.mask != rig_info->mesh_default);
+        int held = 0;
+        if (const auto scene_ptr = editor_scene_sandbox_snapshot()) {
+            const auto poses = editor_scene_rig_snapshot();
+            for (std::size_t id : look.props)
+                held += held_prop(*scene_ptr, poses.get(), item.uid, id) >= 0 ? 1 : 0;
+        }
+        if (custom && held)
+            std::snprintf(summary, sizeof(summary), "Custom, %d prop%s", held, held > 1 ? "s" : "");
+        else if (custom)
+            std::snprintf(summary, sizeof(summary), "Custom");
+        else if (held)
+            std::snprintf(summary, sizeof(summary), "%d prop%s", held, held > 1 ? "s" : "");
+        if (pose_section_header(d, sandbox, kSectionAppearance, summary)) {
+            k::VGap(10);
+            appearance_section(d, sandbox, item, selected_index, rig_info, pose);
+        }
+    }
+    // 6. Selected bone: opens by itself when a bone is picked in the viewport.
     split();
     {
         const char* bone_name = nullptr;
@@ -3790,6 +4034,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 } else {
                     bool visible = item->visible();
                     bool players = item->include_in_players();
+                    // A hero prop riding on a bone edits its offset there.
+                    const auto held_poses = editor_scene_rig_snapshot();
+                    const rig::Pose* held_pose =
+                        held_poses ? held_poses->find(item->uid) : nullptr;
+                    const bool held = held_pose && held_pose->attach.active();
                     k::Label("Model path", 84);
                     k::VGap(4);
                     k::Field(item->wire_model[0] ? item->wire_model : item->model);
@@ -3811,14 +4060,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                     if (sandbox.transform_open) {
                         k::VGap(10);
-                        transform("Position X###sandbox-px", item->position[0], -4096.f, 4096.f,
-                                  "%.1f", 0, f::Snaps(16));
+                        transform(held ? "Offset X###sandbox-px" : "Position X###sandbox-px",
+                                  item->position[0], -4096.f, 4096.f, "%.1f", 0, f::Snaps(16));
                         k::VGap(4);
-                        transform("Position Y###sandbox-py", item->position[1], -4096.f, 4096.f,
-                                  "%.1f", 1, f::Snaps(16));
+                        transform(held ? "Offset Y###sandbox-py" : "Position Y###sandbox-py",
+                                  item->position[1], -4096.f, 4096.f, "%.1f", 1, f::Snaps(16));
                         k::VGap(4);
-                        transform("Position Z###sandbox-pz", item->position[2], -4096.f, 4096.f,
-                                  "%.1f", 2, f::Snaps(16));
+                        transform(held ? "Offset Z###sandbox-pz" : "Position Z###sandbox-pz",
+                                  item->position[2], -4096.f, 4096.f, "%.1f", 2, f::Snaps(16));
                         k::VGap(10);
                         transform("Pitch###sandbox-pitch", item->angles[0], -90.f, 90.f,
                                   "%.0f\xC2\xB0", 3);

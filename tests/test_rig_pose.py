@@ -1037,7 +1037,7 @@ class ClothTests(unittest.TestCase):
     def test_native_cloth_action_and_row_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigCloth) == 175", header)
-        self.assertIn("kEditorActionLast) == 177", header)
+        self.assertIn("kEditorActionLast) == 179", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
@@ -1091,7 +1091,7 @@ class DetailTests(unittest.TestCase):
         self.assertIn("kDetailKey = 0x103", header)
         self.assertIn("kDetailBias = 128", header)
         self.assertIn("kIkKey = 0x104", header)
-        self.assertIn("kReservedBodygroupKey = 0x105", header)
+        self.assertIn("kMeshGroupKey = 0x105", header)
 
     def test_blocks_normalize_and_defaults_are_omitted(self):
         self.assertEqual(rig_pose.validate({"preset": "idle", "hands": {}, "face": {"smile": 0},
@@ -1224,7 +1224,7 @@ class DetailTests(unittest.TestCase):
     def test_native_detail_action_is_declared_and_validated(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigDetail) == 176", header)
-        self.assertIn("kEditorActionLast) == 177", header)
+        self.assertIn("kEditorActionLast) == 179", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigDetail", source)
         self.assertEqual(editor_wire.SANDBOX_DETAIL_ACTIONS, ("scene_sandbox_rig_detail",))
@@ -1418,11 +1418,11 @@ class LimbIkTests(unittest.TestCase):
     def test_native_ik_action_section_and_rows_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigIk) == 177", header)
-        self.assertIn("kEditorActionLast) == 177", header)
+        self.assertIn("kEditorActionLast) == 179", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigIk", source)
         self.assertEqual(editor_wire.SANDBOX_IK_ACTIONS, ("scene_sandbox_rig_ik",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1], "scene_sandbox_rig_ik")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-3], "scene_sandbox_rig_ik")
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
             encoding="utf-8")
         self.assertIn('{"L Arm", "R Arm", "L Leg", "R Leg"}', pose_header)

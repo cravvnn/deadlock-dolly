@@ -750,7 +750,7 @@ void test_wire() {
                                   float(128 | 128 << 8 | 128 << 16)};
     push(9, kDetailKey, default_row);  // an all-default group
     const float reserved[3] = {0, 0, 0};
-    push(9, kReservedBodygroupKey, reserved);
+    push(9, kMeshGroupKey, reserved);
     block.header.count = n;
     PoseConfig config;
     require(decode(block, config), "block decodes");

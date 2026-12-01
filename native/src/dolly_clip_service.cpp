@@ -70,6 +70,12 @@ struct ConstraintSlot {
 };
 constexpr std::size_t kMaxConstraintSlots = 64;
 constexpr std::size_t kMaxConstraintModels = 32;
+// Bodygroups, one small entry per model path (a few dozen names at most).
+struct MeshSlot {
+    State state = State::Loading;
+    std::shared_ptr<const rig::MeshGroups> groups;
+};
+constexpr std::size_t kMaxMeshModels = 128;
 struct CatalogRequest {
     std::string model;
     bool shared = false;
@@ -169,11 +175,33 @@ public:
         return State::Loading;
     }
 
+    State mesh_groups(const std::string& model, std::shared_ptr<const rig::MeshGroups>& out) {
+        if (model.empty())
+            return State::Failed;
+        std::unique_lock<std::mutex> lock(mutex_);
+        auto it = mesh_slots_.find(model);
+        if (it != mesh_slots_.end()) {
+            out = it->second.groups;
+            return it->second.state;
+        }
+        if (mesh_slots_.size() >= kMaxMeshModels) {
+            // Forget the finished entries; a later spawn reads its model again.
+            for (auto at = mesh_slots_.begin(); at != mesh_slots_.end();)
+                at = at->second.state == State::Loading ? std::next(at) : mesh_slots_.erase(at);
+        }
+        mesh_slots_.emplace(model, MeshSlot{});
+        mesh_queue_.push_back(model);
+        start_locked();
+        wake_.notify_all();
+        return State::Loading;
+    }
+
     bool wait_idle(int timeout_ms) {
         std::unique_lock<std::mutex> lock(mutex_);
         return idle_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
             return !pending_catalog_ && prepare_queue_.empty() && constraint_queue_.empty() &&
-                   !busy_catalog_ && !busy_prepare_ && !busy_constraints_;
+                   mesh_queue_.empty() && !busy_catalog_ && !busy_prepare_ &&
+                   !busy_constraints_ && !busy_mesh_;
         });
     }
 
@@ -195,6 +223,8 @@ public:
         constraint_queue_.clear();
         constraint_slots_.clear();
         constraint_lists_.clear();
+        mesh_queue_.clear();
+        mesh_slots_.clear();
         catalogs_.clear();
         cache_.reset();
         library_.reset();
@@ -255,6 +285,28 @@ private:
                 if (it != constraint_slots_.end()) {
                     it->second.rig = std::move(result);
                     it->second.state = ok ? State::Ready : State::Failed;
+                }
+                idle_.notify_all();
+                continue;
+            }
+            // Bodygroups next: one small read per spawned model path.
+            if (!mesh_queue_.empty()) {
+                const std::string model = std::move(mesh_queue_.front());
+                mesh_queue_.pop_front();
+                busy_mesh_ = true;
+                lock.unlock();
+                std::shared_ptr<const rig::MeshGroups> result;
+                try {
+                    result = load_mesh_groups(model);
+                } catch (...) {
+                    result.reset();
+                }
+                lock.lock();
+                busy_mesh_ = false;
+                auto it = mesh_slots_.find(model);
+                if (it != mesh_slots_.end()) {
+                    it->second.groups = std::move(result);
+                    it->second.state = it->second.groups ? State::Ready : State::Failed;
                 }
                 idle_.notify_all();
                 continue;
@@ -486,6 +538,21 @@ private:
         return out != nullptr;
     }
 
+    // Worker thread: a model's mesh groups and default mask from its DATA
+    // block (never on the game thread).
+    std::shared_ptr<const rig::MeshGroups> load_mesh_groups(const std::string& model) {
+        const auto lib = library(std::string(), nullptr);
+        if (!lib)
+            return {};
+        std::vector<std::uint8_t> bytes;
+        if (!lib->read(model + "_c", bytes))
+            return {};
+        auto groups = std::make_shared<rig::MeshGroups>();
+        if (!rig::load_mesh_groups(bytes.data(), bytes.size(), *groups))
+            return {};
+        return groups;
+    }
+
     std::shared_ptr<const Prepared> prepare(const std::shared_ptr<const Shape>& shape,
                                             std::uint32_t id) {
         if (!shape || !shape->bind)
@@ -539,6 +606,9 @@ private:
     std::optional<CatalogRequest> pending_catalog_;
     CatalogRequest running_catalog_;
     bool busy_catalog_ = false, busy_prepare_ = false, busy_constraints_ = false;
+    bool busy_mesh_ = false;
+    std::unordered_map<std::string, MeshSlot> mesh_slots_;
+    std::deque<std::string> mesh_queue_;
     std::map<const Shape*, ConstraintSlot> constraint_slots_;
     std::deque<const Shape*> constraint_queue_;
     std::unordered_map<std::string, std::shared_ptr<const rig::ConstraintList>> constraint_lists_;
@@ -698,6 +768,10 @@ State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
 State constraints(const std::shared_ptr<const Shape>& shape,
                   std::shared_ptr<const rig::ConstraintRig>& out) {
     return worker().constraints(shape, out);
+}
+
+State mesh_groups(const std::string& model, std::shared_ptr<const rig::MeshGroups>& out) {
+    return worker().mesh_groups(model, out);
 }
 
 std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,

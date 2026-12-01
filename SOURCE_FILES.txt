@@ -1560,5 +1560,10 @@ native/tests/rig_controls_tests.cpp
 native/include/dolly_rig_ik.hpp
 native/src/dolly_rig_ik.cpp
 native/tests/rig_ik_tests.cpp
+native/include/dolly_rig_appearance.hpp
+native/src/dolly_rig_appearance.cpp
+native/tests/rig_appearance_tests.cpp
+dolly/hero_props.py
+tests/test_rig_appearance.py
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

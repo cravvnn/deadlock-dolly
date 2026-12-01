@@ -171,8 +171,73 @@ drawer writes the preset's own values, `rig::hand_preset_shape`). The JSON
 controls by name (a preset by name, `look_at` as a boolean) and are omitted at
 rest, so older projects load unchanged. A bad group, an out-of-range control,
 a non-integer, a group at rest or a second row for the same group rejects the
-row. Reset pose clears them; Freeze to pose keeps them. Key `0x105`
-(bodygroups) is reserved.
+row. Reset pose clears them; Freeze to pose keeps them.
+
+Key `0x105` is a character's bodygroups (`rig_pose.MESH_KEY`,
+`rig::kMeshGroupKey`), one row per uid, written only while the user picked a
+mask (the model default writes nothing). Bit `i` of the 64-bit mask shows the
+model's mesh group `i` (`m_meshGroups` order in the `.vmdl_c` `DATA` block).
+The mask travels as three exact integers below 2^24, so no mask is ever a NaN
+pattern and `0` (everything hidden) is still a row:
+
+| value | meaning |
+| --- | --- |
+| `value[0]` | mask bits 0..23 |
+| `value[1]` | mask bits 24..47 |
+| `value[2]` | mask bits 48..63, OR `0x10000` (`kMeshGroupValid`) |
+
+A row without the valid flag, a bit above it, a non-integer or a second row
+for the same uid rejects the row. The JSON `rig_pose["mesh_group_mask"]` is
+the integer mask (0..2^64-1), omitted at the default, so older projects load
+unchanged. Reset pose and Freeze to pose keep it (it is the character's look,
+not its pose); a new model on the row clears it.
+
+Key `0x106` puts a placed prop on a character's bone (`rig_pose.ATTACH_KEY`,
+`rig::kAttachKey`). It sits on the **prop's own** uid, one row per prop:
+
+| part | meaning |
+| --- | --- |
+| key bits `0..15` | `0x106` |
+| key bits `16..23` | attach point: `0` hand_R, `1` hand_L, `2` head, `3` pelvis, `4` chest |
+| `value[0]` | parent character uid & 0xFFFF |
+| `value[1]` | parent character uid >> 16 |
+| `value[2]` | `0` |
+
+A zero or self parent, a point above 4, stray key bits above 23, a non-integer
+half or a second row for the same prop rejects the row. The JSON object holds
+`"attach_uid"` (the character's uid) and `"attach_bone"` (the point id), both
+omitted while the prop stands alone; the prop's `position`, `angles` and
+`scale` are then its offset in the bone's frame. An attached row never carries
+the rig flag (a hero prop lives in a hero model folder but never poses), and
+its attach row counts against the 512-row budget. Deleting the character
+deletes the props riding on it in the same Undo step; a character whose model
+stops being a character drops them too.
+
+The runtime resolves the attach points once per solve, after FK, the pelvis
+offset and limb IK, the bone constraints and cloth (`rig::attach_bone`: the
+right / left hand, else the forearm; the head, else the top neck bone; the
+pelvis; the top spine bone), and composes each attached prop's world matrix
+as `bone frame * local` every tick (`rig::attached_world`). Only a changed
+matrix is written (obj+0x30, then the bounds refresh and the drop shadow). A
+parent that is still loading, spawned as a static prop or lacks the bone falls
+back to its row's own root; a parent row that is gone leaves the offset as
+world space (Python never publishes that). World teardown drops every handle
+with the rest of the sandbox. `RigInfo::attach_frames` (bit per valid point in
+`attach_valid`) carries the frames to the viewport gizmo, which edits an
+attached prop in world space and sends its offset back in the bone's frame.
+
+Bodygroups are applied natively on the character's scene object only when
+the reviewed build-6891 layout matches: scene vtable slot 127
+(GetOrCreateAttributes, `0xD6EB0`), the draw loop's mask getter at `0x4E6E0`
+(39 bytes pinned) and the CMDL `SetMeshGroupMask` tail at `0x17FD32` (128
+bytes pinned). The mask lives in the byte at obj+0xAF when it is 1..0xFF,
+else in the uint64 at attrs+0x420 (attrs = obj+0xC0, created on demand) with
+the byte 0; all groups is byte 0 plus `~0` in an existing block. Every access
+is SEH-guarded. The model's mesh groups and default mask are read once per
+model path on the clip worker (`clip_service::mesh_groups`); the mask the
+engine gave the object at spawn is the default a Reset restores. On any other
+build the toggles stay off (`SceneSandboxRuntimeStatus::mesh_masks` 0,
+`RigInfo::mesh_supported` false) and nothing is written.
 
 Key `0x104` is limb IK (`rig_pose.IK_KEY`, `rig::kIkKey`), at most one row per
 part per uid:
@@ -350,7 +415,7 @@ editor's fallback proxy shape. Legacy ids never move.
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 177` (176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 179` (177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -384,6 +449,8 @@ preset action, 168 before the stage 3 rig actions).
 | 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
 | 176 | `scene_sandbox_rig_detail` | placed index | group (0..2), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
 | 177 | `scene_sandbox_rig_ik` | placed index | op (0..6), five values, merge in `pose[0..6]` (below) |
+| 178 | `scene_sandbox_rig_mesh_groups` | placed index | op (`0` set, `1` model default), mask bits 0..31, bits 32..63, then zeros |
+| 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -471,6 +538,22 @@ op 6 bone overrides (`RigInfo::ik_bake`) and then the limb off, so turning IK
 off keeps the pose exactly. An edit equal to the stored pose records nothing.
 Native rejects an op outside 0..6, a merge other than 0 / 1, an on flag other
 than 0 / 1, an out-of-range target, roll or pelvis and non-zero unused values.
+
+Action 178 sets a character's bodygroups from the Pose page's Appearance
+section. `pose[0]` `0` sets the mask from two exact 32-bit words (`pose[1]`
+bits 0..31, `pose[2]` bits 32..63); `1` goes back to the model default with
+both words `0`. Each click is one Undo step; a mask equal to the stored one
+records nothing. Native rejects another op, a word that is not an integer in
+0..2^32-1, mask words on a reset and non-zero `pose[3..6]`.
+
+Action 179 is one hero extra prop (`hero_props.HERO_PROPS`, mirrored by
+`rig::hero_props`; the id is the table index and the table only grows at the
+end). If the character at `value` does not hold it yet, Python appends a
+stock prop row with the curated model, the prop's attach point and offset and
+`attach_uid` = the character's uid; if it does, the prop row is removed.
+Either way it is one Undo step and the character stays selected. Native
+rejects an id past the table and non-zero `pose[1..6]`; Python also rejects a
+prop not offered for that hero (`hero_props.props_for`) and a full scene.
 
 ## Cache files
 

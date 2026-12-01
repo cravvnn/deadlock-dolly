@@ -1768,6 +1768,37 @@ static void rail_ui_fix_regressions(const char* output) {
             frame();
             settle(6);
         }
+        {
+            // Appearance fits the 378 px column at every scale: a hero with
+            // Bebop's bodygroups shows its pills, Reset and (i) inside.
+            auto rig = std::const_pointer_cast<dolly::scene_sandbox_runtime::RigInfo>(
+                dolly::scene_sandbox_runtime::rig_info_stub);
+            require(rig != nullptr, "Rail UI fixes: the Rig stub is missing");
+            const char* const groups[]{"default_@0_#&body", "hand_@0_#&default_hand",
+                                       "hand_@1_#&hook", "weapon_front_@0_#&empty",
+                                       "weapon_front_@1_#&gun_front_choice",
+                                       "weapon_base_@0_#&empty",
+                                       "weapon_base_@1_#&gun_base_choice"};
+            rig->mesh_supported = rig->mesh_loaded = true;
+            rig->mesh_groups.assign(std::begin(groups), std::end(groups));
+            rig->mesh_default = rig->mesh_mask = 0x2B;
+            ctx->NavNextActivateId = drawer()->GetID("Appearance##rig-section-appearance");
+            frame();
+            settle(20);
+            require(panel.sandbox_pose_section() == 6, "Rail UI fixes: Appearance did not open");
+            const ImVec4 header = panel.rail_rig_header_rect();
+            const auto inside = [&](ImVec4 r) {
+                return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
+            };
+            require(inside(panel.sandbox_rig_rect(21)) && inside(panel.sandbox_rig_rect(22)) &&
+                        inside(panel.sandbox_rig_rect(23)) && inside(panel.sandbox_rig_rect(25)),
+                    "Rail UI fixes: Appearance spills out of 378 px");
+            capture("rig_appearance_open");
+            rig->mesh_loaded = false;
+            rig->mesh_groups.clear();
+            panel.set_sandbox_pose_section(4);
+            settle(6);
+        }
         // The Pose page opens on Selected bone; Quick pose is its own
         // section (opening it closes Selected bone).
         require(panel.sandbox_pose_section() == 4,
@@ -3863,6 +3894,170 @@ static void rig_tab_regressions(const char* output) {
         observed_actions.clear();
     }
 
+    // 9g. Appearance: a calm section above Selected bone, only for a hero
+    //     with bodygroups or curated props. Bodygroup pills pick one choice
+    //     (one action 178 with the whole mask), Reset goes back to the model
+    //     default, a hero prop pill sends one action 179 and lights while
+    //     the prop rides on the hero; a build without the reviewed mask
+    //     layout greys the toggles and sends nothing.
+    {
+        namespace rig = dolly::rig;
+        const char* const bebop_groups[]{"default_@0_#&body",
+                                         "hand_@0_#&default_hand",
+                                         "hand_@1_#&hook",
+                                         "weapon_front_@0_#&empty",
+                                         "weapon_front_@1_#&gun_front_choice",
+                                         "weapon_base_@0_#&empty",
+                                         "weapon_base_@1_#&gun_base_choice"};
+        // Haze offers neither: no section.
+        settle(4);
+        require(empty(panel.sandbox_rig_rect(21)),
+                "Appearance: a hero without bodygroups or props offers the section");
+        std::snprintf(hero.name, sizeof(hero.name), "Bebop");
+        std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/bebop/bebop.vmdl");
+        std::snprintf(hero.wire_model, sizeof(hero.wire_model),
+                      "models/heroes_staging/bebop/bebop.vmdl_c");
+        sb.sequence += 1;
+        info->mesh_supported = true;
+        info->mesh_loaded = true;
+        info->mesh_groups.assign(std::begin(bebop_groups), std::end(bebop_groups));
+        info->mesh_default = info->mesh_mask = 0x2B;
+        settle(6);
+        {
+            const ImVec4 section = panel.sandbox_rig_rect(21), bone = panel.sandbox_rig_rect(10);
+            require(!empty(section) && !empty(bone) && section.w <= bone.y,
+                    "Appearance: the section is missing or not above Selected bone");
+        }
+        io.AddMousePosEvent(-100, -100);
+        ctx->NavNextActivateId = drawer()->GetID("Appearance##rig-section-appearance");
+        frame();
+        settle(10);
+        require(panel.sandbox_pose_section() == 6, "Appearance: the section did not open");
+        const ImVec4 header = panel.rail_rig_header_rect();
+        const auto inside = [&](ImVec4 r) {
+            return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
+        };
+        require(inside(panel.sandbox_rig_rect(22)) && inside(panel.sandbox_rig_rect(23)) &&
+                    inside(panel.sandbox_rig_rect(24)) && inside(panel.sandbox_rig_rect(25)),
+                "Appearance: a control is missing or spills out of 378 px");
+        require(std::abs((panel.sandbox_rig_rect(25).z - panel.sandbox_rig_rect(25).x) -
+                         16.0f * s) <= 1.0f,
+                "Appearance: the bodygroups (i) is not Kara's 16 px button");
+        // Hook: bit 2 on, bit 1 off, one unmerged action 178.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Hook##rig-body-1-1");
+        frame();
+        settle(3);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigMeshGroups &&
+                    observed_actions[0].value == 1.0 && observed_actions[0].pose[0] == 0.0 &&
+                    observed_actions[0].pose[1] == double(0x2D) && observed_actions[0].pose[2] == 0.0,
+                "Appearance: Hook did not send the whole mask once");
+        auto publish = [&](const auto& edit) {
+            auto poses = std::make_shared<rig::PoseConfig>(*dolly::rig_pose_stub);
+            poses->sequence += 1;
+            edit(*poses);
+            dolly::rig_pose_stub = poses;
+            settle(3);
+        };
+        publish([&](rig::PoseConfig& poses) {
+            poses.entries[0].pose.mesh = {true, 0x2D};
+        });
+        // The same choice again sends nothing; Reset goes back to the default.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Hook##rig-body-1-1");
+        frame();
+        settle(3);
+        require(observed_actions.empty(), "Appearance: the shown choice sent again");
+        ctx->NavNextActivateId = drawer()->GetID("Reset##rig-appearance-reset");
+        frame();
+        settle(3);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigMeshGroups &&
+                    observed_actions[0].pose[0] == 1.0 && observed_actions[0].pose[1] == 0.0 &&
+                    observed_actions[0].pose[2] == 0.0,
+                "Appearance: Reset did not send one op 1");
+        // The lone body part is a checkbox; turning it off keeps the rest.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Body##rig-body-0");
+        frame();
+        settle(3);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].pose[1] == double(0x2D & ~1u),
+                "Appearance: the Body checkbox did not clear only its bit");
+        // The editor publishes the Hook pick; the shown mask follows it.
+        publish([&](rig::PoseConfig& poses) { poses.entries[0].pose.mesh = {true, 0x2D}; });
+        settle(70);
+        // Hook Hand: one action 179 for this hero.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Hook Hand##rig-prop-0");
+        frame();
+        settle(3);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigProp &&
+                    observed_actions[0].value == 1.0 && observed_actions[0].pose[0] == 0.0 &&
+                    observed_actions[0].pose[1] == 0.0,
+                "Appearance: Hook Hand did not send one action 179");
+        // The editor spawns it on hand_R: the pill stays lit, the summary counts it.
+        auto& held = sb.items[2];
+        held = crate;
+        held.uid = 30;
+        std::snprintf(held.name, sizeof(held.name), "Bebop Hook Hand");
+        std::snprintf(held.model, sizeof(held.model),
+                      "models/heroes_staging/bebop/bebop_hand_projectile.vmdl");
+        std::snprintf(held.wire_model, sizeof(held.wire_model),
+                      "models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c");
+        held.position[0] = 2.0f;
+        held.position[1] = held.position[2] = 0.0f;
+        sb.count = 3;
+        sb.sequence += 1;
+        publish([&](rig::PoseConfig& poses) {
+            rig::PoseEntry entry;
+            entry.uid = held.uid;
+            entry.pose.attach = {hero.uid, rig::AttachPoint::HandR};
+            poses.entries.push_back(entry);
+        });
+        // The hand frame the runtime publishes carries the prop's marker.
+        info->attach_valid = 1u << std::size_t(rig::AttachPoint::HandR);
+        info->attach_frames[0].position[0] = hero.position[0] - 3.0f;
+        info->attach_frames[0].position[1] = hero.position[1] + 16.0f;
+        info->attach_frames[0].position[2] = hero.position[2] + 38.0f;
+        info->attach_frames[0].rotation = rig::Quat{0.0f, 0.0f, 1.0f, 0.0f};
+        settle(4);
+        capture("appearance_ui_warp");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Hook Hand##rig-prop-0");
+        frame();
+        settle(3);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigProp,
+                "Appearance: a held prop's pill did not send its removal");
+        // Without the reviewed mask layout the toggles are greyed and silent.
+        info->mesh_supported = false;
+        settle(3);
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Default hand##rig-body-1-0");
+        frame();
+        settle(3);
+        require(observed_actions.empty(), "Appearance: an unsupported build sent a mask");
+        // Back to Haze: no bodygroups, no props, no section.
+        sb.count = 2;
+        sb.sequence += 1;
+        publish([&](rig::PoseConfig& poses) { poses.entries.resize(1); });
+        std::snprintf(hero.name, sizeof(hero.name), "Haze");
+        std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/haze/haze.vmdl");
+        std::snprintf(hero.wire_model, sizeof(hero.wire_model),
+                      "models/heroes_staging/haze/haze.vmdl_c");
+        info->mesh_loaded = false;
+        info->mesh_groups.clear();
+        info->attach_valid = 0;
+        panel.set_sandbox_pose_section(0);
+        settle(6);
+        require(empty(panel.sandbox_rig_rect(21)),
+                "Appearance: the section outlived the hero's bodygroups");
+        observed_actions.clear();
+    }
+
     // 10. The last character leaves: the Rig drawer closes and its pill goes.
     sb.count = 1;
     sb.selected = ~0u;
@@ -3906,7 +4101,8 @@ static void rig_tab_regressions(const char* output) {
                 "preview / apply / Pause / In place / Freeze stream / Clear / shared scope, "
                 "Browse clips popup facets / badges / search / hover and keyboard preview / "
                 "stick figure / orbit / Apply / Freeze / X, Limb IK section / pills / Pin feet / "
-                "Pelvis height / diamond drag / axis arm / Esc / bake Off / Reset, Esc, deletion "
+                "Pelvis height / diamond drag / axis arm / Esc / bake Off / Reset, Appearance "
+                "bodygroup pills / checkbox / Reset / hero prop toggle / greyed build, Esc, deletion "
                 "and context-free cancel passed.\n");
 }
 

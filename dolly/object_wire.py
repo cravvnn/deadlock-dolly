@@ -47,7 +47,13 @@ character's animation clip, one row packed NaN-proof by
 one row and only when they differ from the defaults; ``key`` 0x103 is one
 hands / face / extras group; a key whose low 16 bits are 0x104 is limb IK
 (``rig_pose.encode_ik_rows``: one row per enabled limb, part and roll in the
-key, the model-space target in the values, plus one pelvis row).
+key, the model-space target in the values, plus one pelvis row); ``key``
+0x105 is the character's picked bodygroup mask (``rig_pose.encode_mesh_row``,
+three exact 24-bit words plus a valid flag, only while not the model
+default). ``key`` 0x106 sits on a prop's own uid and puts it on a character's
+bone (``rig_pose.encode_attach_row``: the attach point in key bits 16..23,
+the parent uid as two exact 16-bit halves); the prop's row then holds its
+offset in that bone's frame and never carries the rig flag.
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 
@@ -177,7 +183,8 @@ def scene_row_flags(obj) -> int:
     if (obj.kind if hasattr(obj, "kind") else obj.get("kind", "")) == "light" \
             or is_light_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
-    elif is_character_model(_attr(obj, "model", "") or ""):
+    elif is_character_model(_attr(obj, "model", "") or "") \
+            and not _attr(obj, "attach_uid", 0):
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     return flags
 
@@ -186,13 +193,21 @@ def pack_rig(sequence, objects):
     """Pack the DLYRIG01 pose block: every placed character's sparse pose rows.
 
     Rows follow the object order; uids are resolved exactly as ``pack_sandbox``
-    resolves them. A light or a non-character row never contributes rows.
+    resolves them. A light or a non-character row never contributes pose
+    rows; an attached prop contributes its one attach row.
     """
     sequence = _uint(sequence, "sequence")
     if not isinstance(objects, (list, tuple)) or len(objects) > MAX_OBJECTS:
         raise ValueError(f"At most {MAX_OBJECTS} objects can be placed")
     rows = []
     for index, obj in enumerate(objects):
+        parent = _attr(obj, "attach_uid", 0) or 0
+        if parent:
+            uid = _uint(_attr(obj, "uid", 0) or index + 1, "uid")
+            if parent == uid:
+                raise ValueError("A prop cannot ride on itself")
+            rows.append((uid, *rig_pose.encode_attach_row(
+                _uint(parent, "attach uid"), _attr(obj, "attach_bone", "") or "")))
         pose = rig_pose.validate(_attr(obj, "rig_pose", {}) or {})
         if not pose:
             continue
@@ -261,6 +276,17 @@ def unpack_rig(data):
             pose[group] = block
         elif rig_pose.is_ik_key(key):
             rig_pose.decode_ik_row(key, v0, v1, v2, pose.setdefault("ik", {}))
+        elif key == rig_pose.MESH_KEY:
+            if "mesh_group_mask" in pose:
+                raise ValueError("Rig pose block holds two bodygroup rows for one character")
+            pose["mesh_group_mask"] = rig_pose.decode_mesh_row(v0, v1, v2)
+        elif rig_pose.is_attach_key(key):
+            if "attach" in pose:
+                raise ValueError("Rig pose block holds two attach rows for one prop")
+            parent, point = rig_pose.decode_attach_row(key, v0, v1, v2)
+            if parent == uid:
+                raise ValueError("Rig pose attach row names its own prop")
+            pose["attach"] = {"uid": parent, "bone": point}
         elif key < len(rig_pose.CONTROL_IDS):
             if v1 or v2:
                 raise ValueError("Rig pose control row carries trailing values")

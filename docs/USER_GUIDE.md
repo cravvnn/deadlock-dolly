@@ -785,8 +785,9 @@ The Rig drawer:
   it is on, the Scene page also shows the dots. Hover a dot to see the bone's
   name and click it to pick that bone. Its tooltip lists the viewport gestures
   (drag a bone ring to rotate, middle mouse to orbit).
-- Under **Show bones** the Pose page has up to six sections: **Quick pose**,
-  **Limb IK**, **Hands**, **Face**, **Extras** and **Selected bone**. Only one
+- Under **Show bones** the Pose page has up to seven sections: **Quick pose**,
+  **Limb IK**, **Hands**, **Face**, **Extras**, **Appearance** and **Selected
+  bone**. Only one
   is open at a time (opening one closes the others), and each closed section
   shows a short dim summary such as **3 posed**, **2 limbs**, **L Point, R
   Fist** or **Looking**. A section the character has no bones for is not
@@ -801,7 +802,8 @@ The Rig drawer:
   swing each arm, bend each elbow) and **Legs** (stride each leg, bend each
   knee). Only one group is open at a time: opening one closes the others. Each
   slider acts on the right bones of every hero skeleton.
-- **Limb IK**, **Hands**, **Face** and **Extras** are described below.
+- **Limb IK**, **Hands**, **Face**, **Extras** and **Appearance** are
+  described below.
 
 Characters follow their model's own bone rules, as in the game: the forearm
 and upper-arm twist bones turn with the hand and arm, so a turned wrist keeps
@@ -879,6 +881,33 @@ toggle or a Reset.
 Hands, face and extras layer on the Idle or Bind base, a quick pose and a
 playing clip; bone overrides, the model's bone rules and the cloth apply
 after them. **Freeze to pose** keeps them.
+
+### Appearance: bodygroups and hero props
+
+**Appearance** (above Selected bone) shows up on a hero whose model has
+bodygroups or that has hero props to hold. Its closed summary reads
+**Custom** when the bodygroups differ from the model default and counts the
+props it holds.
+
+- **Bodygroups** shows or hides parts of the hero's model, for example
+  Bebop's hook hand or the guns on his arm. A part with one piece is a
+  checkbox; a part with two or three choices is a row of pills (one is always
+  picked); a part with more choices is a dropdown. **Reset** goes back to the
+  model default. On a game build Dolly has not reviewed, the toggles are
+  greyed and the model keeps its default look.
+- **Hero props** lists the props made for that hero (Bebop's **Hook Hand**,
+  Billy's **Nail** and **Chain** and so on). One click puts the prop on
+  the hero's hand, head, chest or pelvis; a lit pill means the hero holds it,
+  and a second click removes it. The prop follows the hero through every
+  pose, Limb IK, clip and the cloth.
+
+A held prop is a normal scene object: select it in the scene list or the
+viewport to move it with the gizmo, hide it, change its shadows or delete it.
+Its **Offset X / Y / Z** and angles are kept relative to the bone it rides
+on, so it stays in the hand as the arm moves. Deleting the hero deletes its
+props with it, and a duplicated prop rides on the same bone. Each bodygroup
+pick, Reset and prop click is one Undo step, and the project saves the
+bodygroups only when they differ from the model default.
 
 ### Play animation clips
 

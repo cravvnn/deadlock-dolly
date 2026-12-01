@@ -2386,6 +2386,50 @@ void editor_framing_checks() {
     }
     require(!editor_enqueue(EditorAction(std::uint32_t(kEditorActionLast) + 1)),
             "Unknown editor action entered the event ring");
+    {
+        // Appearance: a full 64-bit mask travels as two exact 32-bit words;
+        // a reset carries none; a hero prop id must name a table entry.
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose mask{};
+        mask[1] = 4294967295.0;
+        mask[2] = 2147483648.0;
+        const auto serial = dolly::gLastEvent;
+        require(editor_enqueue(EditorAction::SceneSandboxRigMeshGroups, 3, &mask) &&
+                    dolly::gEvents[serial % kEditorEventCount].action == 178 &&
+                    dolly::gEvents[serial % kEditorEventCount].pose[2] == 2147483648.0,
+                "Bodygroup mask cannot enter the real event ring");
+        CameraPose bad = mask;
+        bad[0] = 1;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigMeshGroups, 3, &bad),
+                "Bodygroup reset accepted mask words");
+        bad = mask;
+        bad[1] = 4294967296.0;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigMeshGroups, 3, &bad),
+                "Bodygroup mask word past 32 bits was accepted");
+        bad = {};
+        bad[0] = 0.5;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigMeshGroups, 3, &bad),
+                "Fractional bodygroup op was accepted");
+        dolly::gAcknowledged = dolly::gLastEvent;
+        std::size_t props = 0;
+        dolly::rig::hero_props(props);
+        CameraPose prop{};
+        prop[0] = double(props - 1);
+        require(editor_enqueue(EditorAction::SceneSandboxRigProp, 2, &prop) &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action == 179,
+                "Hero prop cannot enter the real event ring");
+        prop[0] = double(props);
+        require(!editor_enqueue(EditorAction::SceneSandboxRigProp, 2, &prop),
+                "Hero prop past the table was accepted");
+        prop[0] = 0;
+        prop[1] = 1;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigProp, 2, &prop),
+                "Hero prop carried extra words");
+        prop[1] = 0;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigProp, 64, &prop),
+                "Hero prop for a row past the sandbox was accepted");
+        dolly::gAcknowledged = dolly::gLastEvent;
+    }
     dolly::gAcknowledged = dolly::gLastEvent;
     const auto preparation_serial = dolly::gLastEvent;
     require(editor_enqueue(EditorAction::PrepareCinematic,42,&request),

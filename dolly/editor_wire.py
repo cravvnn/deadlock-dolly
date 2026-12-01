@@ -177,9 +177,18 @@ SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
 #              yaw, roll, pose[5] = 0 (Off keeps the solved pose this way)
 # Exact id: 177 rig_ik.
 SANDBOX_IK_ACTIONS = ("scene_sandbox_rig_ik",)
+# Appearance (Rig drawer Pose page), appended strictly after 177:
+#   rig_mesh_groups: value = placed index, pose[0] = op (0 set, 1 back to the
+#                    model default), pose[1] = mask bits 0..31, pose[2] = bits
+#                    32..63 (both 0 for a reset), pose[3..6] = 0
+#   rig_prop: value = placed character index, pose[0] = hero prop id
+#             (hero_props.HERO_PROPS index), pose[1..6] = 0; spawns the prop
+#             onto the character's bone, or removes it when already held
+# Exact ids: 178 rig_mesh_groups, 179 rig_prop.
+SANDBOX_APPEARANCE_ACTIONS = ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop")
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
-                  + SANDBOX_IK_ACTIONS)
+                  + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

@@ -10,6 +10,12 @@ catalog; this owns one record.
 Legacy shots only carried ``library_id``, ``model``, ``position``, ``angles``
 and ``scale``. Every later field is optional on load and filled with the value
 the old object picker implied, so those shots still open without a migration.
+
+A prop can ride on a character's bone (a hero extra prop): ``attach_uid`` is
+the character's uid and ``attach_bone`` the attach point
+(``rig_pose.ATTACH_POINTS``). Its ``position``, ``angles`` and ``scale`` are
+then the offset in that bone's frame. Both fields are omitted while the prop
+stands on its own.
 """
 from __future__ import annotations
 
@@ -38,7 +44,7 @@ LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
 _LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
 _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
-                   "visible", "uid", "rig_pose")
+                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone")
 # Stock model folders whose skinned models are posable characters (heroes, their
 # work-in-progress and staging variants, NPCs). A model here that turns out to
 # carry no character skeleton is spawned as an ordinary static prop.
@@ -75,6 +81,10 @@ class PlacedObject:
     # Riggable characters only (see dolly/rig_pose.py); empty for every other
     # object, and omitted from the saved JSON while empty.
     rig_pose: dict = field(default_factory=dict)
+    # Hero extra props: the character uid and attach point this prop rides
+    # on (0 and "" for a free-standing object).
+    attach_uid: int = 0
+    attach_bone: str = ""
 
     @property
     def resolved_kind(self) -> str:
@@ -88,8 +98,13 @@ class PlacedObject:
         return self.resolved_kind == "light"
 
     @property
+    def is_attached(self) -> bool:
+        return bool(self.attach_uid)
+
+    @property
     def is_character(self) -> bool:
-        return not self.is_light and is_character_model(self.model)
+        # A held prop can live in a hero's model folder; it never poses.
+        return not self.is_light and not self.attach_uid and is_character_model(self.model)
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -136,6 +151,21 @@ class PlacedObject:
         pose = rig_pose.validate(self.rig_pose, label + " rig pose")
         if pose and not self.is_character:
             raise ValueError(f"{label} only a character model can hold a rig pose")
+        if isinstance(self.attach_uid, bool) or not isinstance(self.attach_uid, int) \
+                or not 0 <= self.attach_uid <= 0xFFFFFFFF:
+            raise ValueError(f"{label} attach uid is invalid")
+        if not isinstance(self.attach_bone, str):
+            raise ValueError(f"{label} attach bone must be text")
+        if self.attach_uid:
+            if self.attach_bone not in rig_pose.ATTACH_POINTS:
+                raise ValueError(f"{label} attach bone must be one of "
+                                 + ", ".join(rig_pose.ATTACH_POINTS))
+            if self.is_light or not self.model:
+                raise ValueError(f"{label} only a model prop can ride on a character")
+            if self.attach_uid == self.uid:
+                raise ValueError(f"{label} cannot ride on itself")
+        elif self.attach_bone:
+            raise ValueError(f"{label} attach bone needs an attach uid")
 
     def to_dict(self) -> dict:
         self.validate()
@@ -161,6 +191,9 @@ class PlacedObject:
         pose = rig_pose.validate(self.rig_pose)
         if pose:
             result["rig_pose"] = pose
+        if self.attach_uid:
+            result["attach_uid"] = int(self.attach_uid)
+            result["attach_bone"] = self.attach_bone
         return result
 
     @classmethod
@@ -236,11 +269,15 @@ def validate_objects(objects, label: str = "Objects") -> None:
         if not isinstance(obj, PlacedObject):
             raise ValueError(f"{label} entry {index} must be a PlacedObject")
         obj.validate(f"{label} entry {index}")
-        rig_rows += rig_pose.row_count(obj.rig_pose)
+        rig_rows += rig_pose.row_count(obj.rig_pose) + (1 if obj.attach_uid else 0)
         if obj.uid:
             if obj.uid in seen:
                 raise ValueError(f"{label} entry {index} has a duplicate uid")
             seen.add(obj.uid)
+    characters = {obj.uid for obj in objects if obj.uid and obj.is_character}
+    for index, obj in enumerate(objects):
+        if obj.attach_uid and obj.attach_uid not in characters:
+            raise ValueError(f"{label} entry {index} rides on a character that is not placed")
     if rig_rows > rig_pose.MAX_WIRE_ROWS:
         raise ValueError(
             f"{label} can store at most {rig_pose.MAX_WIRE_ROWS} pose entries across all characters")

@@ -1,0 +1,299 @@
+"""Appearance: bodygroup masks (row 0x105), hero extra props riding on a
+character's bone (row 0x106), their JSON, the drawer actions 178 / 179 with
+undo, and the Python hero prop table against the native one."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+import unittest
+
+from dolly import (editor_wire, hero_props, object_picker as picks, object_wire, rig_pose,
+                   vpk_models)
+from dolly.object_model import PlacedObject, validate_objects
+from dolly.path import Project
+import test_scene_sandbox_wire as sandbox_cases
+
+ROOT = Path(__file__).resolve().parents[1]
+BEBOP = "models/heroes_staging/bebop/bebop.vmdl_c"
+BILLY = "models/heroes_wip/punkgoat/punkgoat.vmdl_c"
+CRATE = "models/props_street/citi_crate_01.vmdl_c"
+HOOK = 0   # Bebop Hook Hand
+CHAIN = 2  # Billy Chain
+
+
+def heroes():
+    project = picks.place_stock_prop(Project(name="Look"), BEBOP, [10.0, 20.0, 30.0])
+    project = picks.place_stock_prop(project, BILLY, [100.0, 0.0, 0.0])
+    return picks.place_stock_prop(project, CRATE, [0.0, 0.0, 0.0])
+
+
+class MeshMaskTests(unittest.TestCase):
+    def test_row_round_trips_every_width(self):
+        for mask in (0, 1, 0x2B, 0xFF, 0x100, 0xFFFFFF, 1 << 24, 1 << 47, 1 << 48,
+                     0x8000_0000_0000_0001, rig_pose.MESH_MASK_MAX):
+            with self.subTest(mask=hex(mask)):
+                row = rig_pose.encode_mesh_row(mask)
+                self.assertTrue(all(value == int(value) and 0 <= value < 1 << 24
+                                    for value in row))
+                self.assertTrue(int(row[2]) & rig_pose.MESH_VALID)
+                self.assertEqual(rig_pose.decode_mesh_row(*row), mask)
+
+    def test_bad_rows_and_values_reject(self):
+        for bad in ((0.0, 0.0, 0.0), (0.5, 0.0, float(rig_pose.MESH_VALID)),
+                    (float(1 << 24), 0.0, float(rig_pose.MESH_VALID)),
+                    (0.0, 0.0, float(rig_pose.MESH_VALID | 1 << 17)),
+                    (-1.0, 0.0, float(rig_pose.MESH_VALID))):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                rig_pose.decode_mesh_row(*bad)
+        for bad in (-1, 1 << 64, 1.0, True, "3"):
+            with self.subTest(mask=bad), self.assertRaises(ValueError):
+                rig_pose.validate_mesh_mask(bad)
+
+    def test_pose_json_is_sparse_and_survives_reset_and_freeze(self):
+        self.assertEqual(rig_pose.validate({"preset": "idle"}), {"preset": "idle"})
+        pose = rig_pose.with_mesh_mask({"preset": "idle", "controls": {"head_yaw": 20}}, 0x2D)
+        self.assertEqual(pose["mesh_group_mask"], 0x2D)
+        self.assertEqual(rig_pose.row_count(pose), 3)
+        self.assertIn((rig_pose.MESH_KEY, *rig_pose.encode_mesh_row(0x2D)),
+                      rig_pose.wire_rows(pose))
+        # The look stays on a pose reset and a freeze; None goes back to default.
+        self.assertEqual(rig_pose.reset_pose(pose), {"preset": "idle", "mesh_group_mask": 0x2D})
+        self.assertEqual(rig_pose.frozen(pose, {})["mesh_group_mask"], 0x2D)
+        self.assertEqual(rig_pose.with_mesh_mask(pose, None),
+                         {"preset": "idle", "controls": {"head_yaw": 20.0}})
+        # A zero mask (everything hidden) is a real pick, not "no row".
+        self.assertEqual(rig_pose.with_mesh_mask({}, 0), {"mesh_group_mask": 0})
+        self.assertEqual(rig_pose.row_count({"mesh_group_mask": 0}), 1)
+        # The full 64-bit mask survives JSON exactly.
+        full = rig_pose.with_mesh_mask({}, rig_pose.MESH_MASK_MAX)
+        self.assertEqual(rig_pose.validate(json.loads(json.dumps(full))), full)
+
+    def test_older_shots_load_identically(self):
+        project = heroes()
+        saved = json.loads(json.dumps(project.to_dict()))
+        for entry in saved["objects"]:
+            self.assertNotIn("attach_uid", entry)
+            self.assertNotIn("attach_bone", entry)
+            self.assertNotIn("mesh_group_mask", entry.get("rig_pose", {}))
+        self.assertEqual(Project.from_dict(saved).to_dict(), saved)
+
+    def test_wire_round_trip_through_the_rig_block(self):
+        project = heroes()
+        project = picks.set_rig_pose(project, 0, rig_pose.with_mesh_mask(
+            project.objects[0].rig_pose, 0x8000_0000_0000_002D))
+        decoded = object_wire.unpack_rig(object_wire.pack_rig(4, project.objects))
+        uid = project.objects[0].uid
+        self.assertEqual(decoded["poses"][uid]["mesh_group_mask"], 0x8000_0000_0000_002D)
+
+    def test_native_constants_match(self):
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn("kMeshGroupKey = 0x105", header)
+        self.assertIn("kMeshGroupValid = 1u << 16", header)
+        self.assertIn("kAttachKey = 0x106", header)
+        self.assertIn('{"hand_R","hand_L","head","pelvis","chest"}', re.sub(r"\s+", "", header))
+        self.assertEqual(rig_pose.ATTACH_POINTS, ("hand_R", "hand_L", "head", "pelvis", "chest"))
+
+
+class HeroPropTableTests(unittest.TestCase):
+    def test_python_table_mirrors_the_native_one(self):
+        source = (ROOT / "native" / "src" / "dolly_rig_appearance.cpp").read_text(
+            encoding="utf-8")
+        table = source[source.index("kHeroProps[] = {"):]
+        table = table[:table.index("\n};")]
+        rows = re.findall(
+            r'\{"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*AttachPoint::(\w+),\s*'
+            r'\{([^}]*)\},\s*\{([^}]*)\},\s*([0-9.]+)f\}', table)
+        points = {"HandR": "hand_R", "HandL": "hand_L", "Head": "head", "Pelvis": "pelvis",
+                  "Chest": "chest"}
+
+        def floats(text):
+            return tuple(float(v.strip().rstrip("f")) for v in text.split(","))
+
+        self.assertEqual(len(rows), len(hero_props.HERO_PROPS))
+        for row, prop in zip(rows, hero_props.HERO_PROPS):
+            with self.subTest(prop=prop.label):
+                self.assertEqual((row[0], row[1], row[2], points[row[3]]),
+                                 (prop.hero, prop.label, prop.model, prop.point))
+                self.assertEqual(floats(row[4]), prop.position)
+                self.assertEqual(floats(row[5]), prop.angles)
+                self.assertEqual(float(row[6]), prop.scale)
+
+    def test_labels_are_plain_ascii_and_models_are_stock_paths(self):
+        for prop in hero_props.HERO_PROPS:
+            self.assertTrue(prop.label.isascii() and 0 < len(prop.label) <= 16)
+            self.assertTrue(prop.model.startswith(prop.hero.split("/")[0] + "/heroes"))
+            self.assertTrue(prop.model.endswith(".vmdl_c"))
+
+    def test_props_offered_per_hero(self):
+        self.assertEqual(hero_props.props_for(BEBOP), (0, 1))
+        self.assertEqual(hero_props.props_for(BILLY.upper().replace("/", "\\")), (2, 3, 4))
+        self.assertEqual(hero_props.props_for("models/heroes_staging/haze/haze.vmdl_c"), ())
+        # A prop never offers a copy of itself.
+        self.assertNotIn(0, hero_props.props_for(hero_props.HERO_PROPS[0].model))
+
+
+class AttachedPropTests(unittest.TestCase):
+    def test_toggle_spawns_onto_the_bone_and_removes_again(self):
+        project, added = picks.toggle_hero_prop(heroes(), 0, HOOK)
+        self.assertTrue(added)
+        prop = project.objects[-1]
+        self.assertEqual((prop.attach_uid, prop.attach_bone), (project.objects[0].uid, "hand_R"))
+        self.assertEqual(prop.position, [2.0, 0.0, 0.0])
+        self.assertFalse(prop.is_character)
+        self.assertEqual(picks.hero_prop_index(project, 0, HOOK), len(project.objects) - 1)
+        self.assertEqual(picks.attached_props(project, 0), [len(project.objects) - 1])
+        # The prop never carries the rig flag even though it lives in a hero folder.
+        flags = object_wire.scene_row_flags(prop)
+        self.assertFalse(flags & object_wire.SCENE_SANDBOX_ROW_FLAG_RIG)
+        # Its one attach row rides on its own uid.
+        decoded = object_wire.unpack_rig(object_wire.pack_rig(2, project.objects))
+        self.assertEqual(decoded["poses"][prop.uid],
+                         {"attach": {"uid": project.objects[0].uid, "bone": "hand_R"}})
+        again, added = picks.toggle_hero_prop(project, 0, HOOK)
+        self.assertFalse(added)
+        self.assertEqual(len(again.objects), 3)
+
+    def test_wrong_hero_and_non_characters_reject(self):
+        with self.assertRaises(ValueError):
+            picks.toggle_hero_prop(heroes(), 0, CHAIN)
+        with self.assertRaises(ValueError):
+            picks.toggle_hero_prop(heroes(), 2, HOOK)
+        with self.assertRaises(ValueError):
+            picks.toggle_hero_prop(heroes(), 0, 99)
+
+    def test_json_round_trip_and_validation(self):
+        project, _ = picks.toggle_hero_prop(heroes(), 1, CHAIN)
+        saved = json.loads(json.dumps(project.to_dict()))
+        self.assertEqual(saved["objects"][-1]["attach_bone"], "hand_L")
+        self.assertEqual(Project.from_dict(saved).to_dict(), saved)
+        bad = json.loads(json.dumps(saved))
+        bad["objects"][-1]["attach_bone"] = "tail"
+        with self.assertRaises(ValueError):
+            Project.from_dict(bad)
+        orphan = json.loads(json.dumps(saved))
+        orphan["objects"][-1]["attach_uid"] = 999
+        with self.assertRaises(ValueError):
+            Project.from_dict(orphan)
+        loose = PlacedObject(library_id="stock_prop", model=CRATE, attach_bone="hand_R")
+        with self.assertRaises(ValueError):
+            loose.validate()
+
+    def test_deleting_the_hero_takes_its_props(self):
+        project, _ = picks.toggle_hero_prop(heroes(), 0, HOOK)
+        project, _ = picks.toggle_hero_prop(project, 0, HOOK + 1)
+        project, _ = picks.toggle_hero_prop(project, 1, CHAIN)
+        self.assertEqual(len(project.objects), 6)
+        after = picks.remove(project, 0)
+        self.assertEqual([obj.model for obj in after.objects], [BILLY, CRATE,
+                                                                 hero_props.HERO_PROPS[CHAIN].model])
+        validate_objects(after.objects)
+        # Deleting the prop alone keeps the hero.
+        alone = picks.remove(project, 3)
+        self.assertEqual(len(alone.objects), 5)
+
+    def test_a_hero_turned_prop_drops_what_it_held(self):
+        project, _ = picks.toggle_hero_prop(heroes(), 0, HOOK)
+        project = picks.set_model(project, 0, CRATE)
+        self.assertEqual(len(project.objects), 3)
+        self.assertFalse(any(obj.attach_uid for obj in project.objects))
+
+    def test_attach_rows_count_against_the_block(self):
+        project, _ = picks.toggle_hero_prop(heroes(), 0, HOOK)
+        rows = object_wire.pack_rig(2, project.objects)
+        count = object_wire.SCENE_RIG_HEADER.unpack_from(rows)[3]
+        expected = sum(rig_pose.row_count(obj.rig_pose) for obj in project.objects) + 1
+        self.assertEqual(count, expected)
+
+    def test_duplicate_of_a_held_prop_stays_on_the_bone(self):
+        project, _ = picks.toggle_hero_prop(heroes(), 0, HOOK)
+        clone = picks.duplicate(project, 3).objects[-1]
+        self.assertEqual((clone.attach_uid, clone.attach_bone), (project.objects[0].uid, "hand_R"))
+
+
+class AppearanceDispatchTests(unittest.TestCase):
+    def make_app(self):
+        app = sandbox_cases.DispatchTests.make_app(self, history=True)
+        rows = app._vpk_catalog.rows + (
+            vpk_models.ModelRow(2, "Characters", False, "Bebop", BEBOP,
+                                vpk_models.thumb_relpath(BEBOP)),)
+        app._vpk_catalog = vpk_models.Catalog("pak01_dir.vpk", 10, 20, rows)
+        return app
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_actions_are_appended_after_limb_ik(self):
+        self.assertEqual(editor_wire.SANDBOX_APPEARANCE_ACTIONS,
+                         ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop"))
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-2:], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
+        self.assertIn("SceneSandboxRigProp) == 179", header)
+        self.assertIn("kEditorActionLast) == 179", header)
+        wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
+            encoding="utf-8")
+        self.assertIn("kEditorActionLast) == 179", wire_doc)
+
+    def test_bodygroups_set_and_reset_with_undo(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        high = 0x8000_0000
+        self.dispatch(app, "scene_sandbox_rig_mesh_groups", 0, [0, 0x2D, high, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose["mesh_group_mask"],
+                         0x2D | high << 32)
+        steps = len(app.history_keys)
+        # The same mask again is no step.
+        self.dispatch(app, "scene_sandbox_rig_mesh_groups", 0, [0, 0x2D, high, 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), steps)
+        self.dispatch(app, "scene_sandbox_rig_mesh_groups", 0, [1, 0, 0, 0, 0, 0, 0])
+        self.assertNotIn("mesh_group_mask", app.project.objects[0].rig_pose)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["mesh_group_mask"], 0x2D | high << 32)
+        state = app.shot_history.move(redo=True)
+        self.assertNotIn("mesh_group_mask", state.project.objects[0].rig_pose)
+        for bad in ([2, 0, 0, 0, 0, 0, 0], [1, 1, 0, 0, 0, 0, 0], [0, 1 << 32, 0, 0, 0, 0, 0],
+                    [0, 0.5, 0, 0, 0, 0, 0], [0, 1, 0, 1, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_mesh_groups", 0, bad)
+
+    def test_hero_prop_is_one_undo_step_each_way(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_prop", 0, [HOOK, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.objects), 2)
+        self.assertEqual(app.project.objects[1].attach_bone, "hand_R")
+        self.assertEqual(app._scene_selected, 0)
+        self.dispatch(app, "scene_sandbox_rig_prop", 0, [HOOK, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.objects), 1)
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.objects), 2)
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.objects), 1)
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[1].attach_uid, state.project.objects[0].uid)
+        for bad in ([CHAIN, 0, 0, 0, 0, 0, 0], [HOOK, 1, 0, 0, 0, 0, 0],
+                    [len(hero_props.HERO_PROPS), 0, 0, 0, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_prop", 0, bad)
+
+    def test_held_prop_moves_in_its_bone_frame(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_prop", 0, [HOOK + 1, 0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_transform", 1, [1, 2, 3, 10, 20, 30, 0.5])
+        prop = app.project.objects[1]
+        self.assertEqual((prop.position, prop.angles, prop.scale),
+                         ([1.0, 2.0, 3.0], [10.0, 20.0, 30.0], 0.5))
+        self.assertEqual(prop.attach_bone, "hand_L")
+        # Deleting the hero is one undo step that brings both back.
+        self.dispatch(app, "scene_sandbox_delete", 0)
+        self.assertEqual(app.project.objects, [])
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.objects), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -29,6 +29,7 @@
 //
 // Nothing here touches Windows or the engine, and nothing allocates while
 // evaluating except on the first solve of a new skeleton.
+#include "dolly_rig_appearance.hpp"
 #include "dolly_rig_pose.hpp"
 
 #include <array>
@@ -126,6 +127,11 @@ struct ModelResource {
 // no key-value text or no list returns true with an empty list.
 bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResource& out,
                          std::string* error = nullptr);
+// A whole `.vmdl_c`'s bodygroups: the DATA block's m_meshGroups names and its
+// m_nDefaultMeshGroupMask. Every other member is skipped unbuilt. False for an
+// unreadable resource; a model without mesh groups returns true with none.
+bool load_mesh_groups(const std::uint8_t* data, std::size_t size, MeshGroups& out,
+                      std::string* error = nullptr);
 
 // The standard Source 2 tilt/twist rules for every `_TWIST` / `_TWIST1` /
 // `_NOTWIST` bone of `skeleton` that `list` does not already drive, when the

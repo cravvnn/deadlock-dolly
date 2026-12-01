@@ -7,6 +7,7 @@
 #include "dolly_object_picker.hpp"
 #include "dolly_overlay.hpp"
 #include "dolly_rail_design.hpp"
+#include "dolly_rig_appearance.hpp"
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_scrub_math.hpp"
@@ -39,6 +40,70 @@ constexpr double kProbeFreshFrames = 3.0;
 // otherwise a stale sample from a previous angle would place the object
 // somewhere the user is not pointing at.
 constexpr double kProbeScreenRadius = 64.0;
+
+// ----- held props --------------------------------------------------------------
+// A hero prop riding on a character's bone publishes its offset in the
+// bone's frame. The viewport draws and drags it in world space: these map
+// the row's seven values (position, pitch / yaw / roll, scale) to the world
+// pose and back, through the frame the runtime last solved (the parent's
+// root while that is not published yet).
+bool held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                const rig::PoseConfig* poses, std::uint32_t uid, rig::BoneTransform& frame) {
+    const rig::Pose* pose = poses ? poses->find(uid) : nullptr;
+    if (!pose || !pose->attach.active())
+        return false;
+    const auto point = std::size_t(pose->attach.point);
+    if (const auto info = scene_sandbox_runtime::rig_info(pose->attach.parent))
+        if (point < rig::kAttachPointCount && (info->attach_valid & (1u << point))) {
+            frame = info->attach_frames[point];
+            return true;
+        }
+    for (unsigned index = 0; index < scene_count; ++index) {
+        if (scene.items[index].uid != pose->attach.parent)
+            continue;
+        ss::Transform transform{};
+        if (!ss::build_transform(scene.items[index], transform))
+            return false;
+        for (int axis = 0; axis < 3; ++axis)
+            frame.position[axis] = transform.position[axis];
+        frame.scale = transform.scale;
+        frame.rotation = {transform.quat[0], transform.quat[1], transform.quat[2],
+                          transform.quat[3]};
+        return true;
+    }
+    return false;
+}
+
+bool held_to_world(const rig::BoneTransform& frame, const double local[7], double world[7]) {
+    const float position[3] = {float(local[0]), float(local[1]), float(local[2])};
+    const float angles[3] = {float(local[3]), float(local[4]), float(local[5])};
+    rig::BoneTransform out{};
+    if (!rig::attached_world(frame, position, angles, float(local[6]), out))
+        return false;
+    float turned[3]{};
+    rig::source_angles(out.rotation, turned);
+    for (int axis = 0; axis < 3; ++axis) {
+        world[axis] = out.position[axis];
+        world[axis + 3] = turned[axis];
+    }
+    world[6] = out.scale;
+    return true;
+}
+
+bool held_to_local(const rig::BoneTransform& frame, const double world[7], double local[7]) {
+    float position[3]{}, angles[3]{};
+    const float turned[3] = {float(world[3]), float(world[4]), float(world[5])};
+    if (!rig::attached_local_position(frame, world, position) ||
+        !rig::attached_local_angles(frame, turned, angles) || !(frame.scale > 1e-6f))
+        return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        local[axis] = position[axis];
+        local[axis + 3] = angles[axis];
+    }
+    local[6] = std::clamp(world[6] / double(frame.scale), double(ss::kScaleMin),
+                          double(ss::kScaleMax));
+    return true;
+}
 
 // A held Move gesture owns the mouse wheel for push / pull.
 bool gizmo_wheel_mode(const SandboxUiState& sandbox) {
@@ -996,10 +1061,29 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         bool on_screen = false;
     };
     auto& gizmo = sandbox.gizmo;
+    // Held props: the gizmo works on their world pose and every value it
+    // sends goes back into the bone's frame.
+    const auto held_poses = editor_scene_rig_snapshot();
+    const auto world_of = [&](const ss::Item& item, double out[7]) {
+        double row[7] = {item.position[0], item.position[1], item.position[2], item.angles[0],
+                         item.angles[1],   item.angles[2],   item.scale};
+        rig::BoneTransform frame{};
+        if (!held_frame(scene, scene_count, held_poses.get(), item.uid, frame) ||
+            !held_to_world(frame, row, out))
+            std::copy(row, row + 7, out);
+    };
+    // The seven values the editor stores for a gizmo pose of `uid`.
+    const auto row_of = [&](std::uint32_t uid, const double world[7], double out[7]) {
+        rig::BoneTransform frame{};
+        if (!held_frame(scene, scene_count, held_poses.get(), uid, frame) ||
+            !held_to_local(frame, world, out))
+            std::copy(world, world + 7, out);
+    };
     // The selected object's render pose follows the live gizmo values and, after
     // the release, the committed override pose until the publication reflects
     // it. Markers, axes and light helpers therefore share one pose and never
-    // snap back during the handoff window.
+    // snap back during the handoff window. A held prop shows where its bone
+    // carries it.
     auto live_item = [&](const ss::Item& item) {
         ss::Item preview = item;
         const double* pose = nullptr;
@@ -1009,13 +1093,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             else if (gizmo.override_active)
                 pose = gizmo.override_pose;
         }
-        if (pose) {
-            for (int axis = 0; axis < 3; ++axis) {
-                preview.position[axis] = float(pose[axis]);
-                preview.angles[axis] = float(pose[axis + 3]);
-            }
-            preview.scale = float(pose[6]);
+        double world[7];
+        if (!pose) {
+            world_of(item, world);
+            pose = world;
         }
+        for (int axis = 0; axis < 3; ++axis) {
+            preview.position[axis] = float(pose[axis]);
+            preview.angles[axis] = float(pose[axis + 3]);
+        }
+        preview.scale = float(pose[6]);
         return preview;
     };
 
@@ -1122,23 +1209,28 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     live[6] = scrub::GizmoSnapScale(live[6], double(ss::kScaleMin),
                                                     double(ss::kScaleMax));
             }
-            // Every frame of the gesture: push the live pose to the runtime.
-            const float position[3] = {float(live[0]), float(live[1]), float(live[2])};
-            const float angles[3] = {float(live[3]), float(live[4]), float(live[5])};
+            // Every frame of the gesture: push the live pose to the runtime
+            // (a held prop's offset on its bone).
+            double row[7];
+            row_of(gizmo.uid, live, row);
+            const float position[3] = {float(row[0]), float(row[1]), float(row[2])};
+            const float angles[3] = {float(row[3]), float(row[4]), float(row[5])};
             scene_sandbox_runtime::set_drag_override(gizmo.uid, position, angles,
-                                                     float(live[6]));
+                                                     float(row[6]));
             gizmo.override_active = true;
         } else {
+            double row[7];
+            row_of(gizmo.uid, gizmo.live, row);
             CameraPose pose{};
             for (int axis = 0; axis < 7; ++axis)
-                pose[axis] = gizmo.live[axis];
+                pose[axis] = row[axis];
             if (d.send(EditorAction::SceneSandboxTransform, double(index), &pose)) {
                 sandbox.mirror_uid = gizmo.uid;
                 for (int axis = 0; axis < 3; ++axis) {
-                    sandbox.pose[axis] = gizmo.live[axis];
-                    sandbox.pose[axis + 3] = gizmo.live[axis + 3];
+                    sandbox.pose[axis] = row[axis];
+                    sandbox.pose[axis + 3] = row[axis + 3];
                 }
-                sandbox.pose[6] = gizmo.live[6];
+                sandbox.pose[6] = row[6];
                 sandbox.pose_pending_until = now + 1;
                 // Hold the override until the publication reflects the commit
                 // (bounded to .35 s) so there is never a one-frame snap back.
@@ -1148,12 +1240,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     gizmo.override_pose[axis] = gizmo.live[axis];
                 gizmo.override_until = now + .35;
                 gizmo.override_seq = scene.sequence;
-                const float position[3] = {float(gizmo.live[0]), float(gizmo.live[1]),
-                                           float(gizmo.live[2])};
-                const float angles[3] = {float(gizmo.live[3]), float(gizmo.live[4]),
-                                         float(gizmo.live[5])};
+                const float position[3] = {float(row[0]), float(row[1]), float(row[2])};
+                const float angles[3] = {float(row[3]), float(row[4]), float(row[5])};
                 scene_sandbox_runtime::set_drag_override(gizmo.uid, position, angles,
-                                                         float(gizmo.live[6]));
+                                                         float(row[6]));
                 gizmo.override_active = true;
             }
             gizmo.active = false;
@@ -1166,13 +1256,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 target = &scene.items[index];
         bool reflected = target != nullptr;
         if (target) {
+            // Compared as rows: a held prop publishes its offset on the bone.
+            double row[7];
+            row_of(gizmo.uid, gizmo.override_pose, row);
             for (int axis = 0; axis < 3; ++axis) {
-                reflected &= std::abs(double(target->position[axis]) -
-                                      gizmo.override_pose[axis]) < .05;
-                reflected &= std::abs(double(target->angles[axis]) -
-                                      gizmo.override_pose[axis + 3]) < .05;
+                reflected &= std::abs(double(target->position[axis]) - row[axis]) < .05;
+                reflected &= std::abs(double(target->angles[axis]) - row[axis + 3]) < .05;
             }
-            reflected &= std::abs(double(target->scale) - gizmo.override_pose[6]) < .001;
+            reflected &= std::abs(double(target->scale) - row[6]) < .001;
         }
         // The object vanished, a newer block arrived, the commit is reflected or
         // the .35 s window closed: the published pose is authoritative again.
@@ -2105,13 +2196,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 for (int axis = 0; axis < 7; ++axis)
                     gizmo.base[axis] = gizmo.override_pose[axis];
             } else {
-                gizmo.base[0] = item.position[0];
-                gizmo.base[1] = item.position[1];
-                gizmo.base[2] = item.position[2];
-                gizmo.base[3] = item.angles[0];
-                gizmo.base[4] = item.angles[1];
-                gizmo.base[5] = item.angles[2];
-                gizmo.base[6] = item.scale;
+                world_of(item, gizmo.base);
             }
             for (int axis = 0; axis < 7; ++axis)
                 gizmo.live[axis] = gizmo.base[axis];
@@ -2146,13 +2231,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     for (int axis = 0; axis < 7; ++axis)
                         gizmo.base[axis] = gizmo.override_pose[axis];
                 } else {
-                    gizmo.base[0] = item.position[0];
-                    gizmo.base[1] = item.position[1];
-                    gizmo.base[2] = item.position[2];
-                    gizmo.base[3] = item.angles[0];
-                    gizmo.base[4] = item.angles[1];
-                    gizmo.base[5] = item.angles[2];
-                    gizmo.base[6] = item.scale;
+                    world_of(item, gizmo.base);
                 }
                 for (int axis = 0; axis < 7; ++axis)
                     gizmo.live[axis] = gizmo.base[axis];

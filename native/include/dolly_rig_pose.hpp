@@ -360,6 +360,34 @@ struct LimbIk {
 float quantize_ik_roll(float degrees) noexcept;
 float quantize_pelvis(float units) noexcept;
 
+// ----- Appearance -------------------------------------------------------------------
+// Bodygroups: the model's mesh group mask (bit i shows m_meshGroups[i]). Only a
+// mask the user picked travels; `active` false keeps the model's own default
+// (m_nDefaultMeshGroupMask), so a mask of 0 (everything hidden) stays distinct
+// from "default".
+struct MeshGroupMask {
+    bool active = false;
+    std::uint64_t mask = 0;
+    bool same(const MeshGroupMask& other) const noexcept {
+        return active == other.active && (!active || mask == other.mask);
+    }
+};
+// Bone-parented props: where a placed prop rides on a live character. The
+// points resolve through each skeleton's rig map (hand_R / hand_L / head /
+// pelvis / the top spine bone), so one table serves every hero.
+enum class AttachPoint : std::uint8_t { HandR = 0, HandL, Head, Pelvis, Chest, Count };
+inline constexpr std::size_t kAttachPointCount = std::size_t(AttachPoint::Count);
+inline constexpr const char* kAttachPointIds[kAttachPointCount] = {"hand_R", "hand_L", "head",
+                                                                   "pelvis", "chest"};
+struct PropAttach {
+    std::uint32_t parent = 0;  // the character's uid; 0 is a free prop
+    AttachPoint point = AttachPoint::HandR;
+    bool active() const noexcept { return parent != 0; }
+    bool same(const PropAttach& other) const noexcept {
+        return parent == other.parent && (!parent || point == other.point);
+    }
+};
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
@@ -370,8 +398,12 @@ struct Pose {
     std::array<std::int8_t, kDetailCount> details{};
     // Limb IK and the pelvis offset (solved after the bone overrides).
     LimbIk ik{};
+    // Bodygroups (a character) and the bone a placed prop rides on (a prop).
+    MeshGroupMask mesh{};
+    PropAttach attach{};
 
-    // No controls, no overrides, no details, no IK, no clip, default cloth and the bind base.
+    // No controls, no overrides, no details, no IK, no clip, default cloth, the
+    // default bodygroups, no attachment and the bind base.
     bool empty() const noexcept;
     // Any quick control, detail or bone override (the base preset is not an edit).
     bool edited() const noexcept;
@@ -695,12 +727,27 @@ inline constexpr std::uint32_t kDetailKey = 0x103;
 //   part 4 (pelvis):  value[0] = pelvis_z (0.1 steps, non-zero, |v| <= 40),
 //                     value[1..2] = 0, roll field 0.
 // A repeated part, a part above 4 or a value out of range rejects the row.
-// Key 0x105 (bodygroups) is reserved.
 inline constexpr std::uint32_t kIkKey = 0x104;
 inline constexpr std::uint32_t kIkPelvisPart = 4;
-inline constexpr std::uint32_t kReservedBodygroupKey = 0x105;
 constexpr bool is_ik_key(std::uint32_t key) noexcept {
     return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kIkKey;
+}
+// key == kMeshGroupKey: a character's bodygroups, one row, only while the user
+// picked a mask. Exact integers below 2^24, so no mask is a NaN pattern:
+//   value[0] = mask bits 0..23
+//   value[1] = mask bits 24..47
+//   value[2] = mask bits 48..63 | kMeshGroupValid
+// A row without the valid flag, a stray bit above it or a second row rejects.
+inline constexpr std::uint32_t kMeshGroupKey = 0x105;
+inline constexpr std::uint32_t kMeshGroupValid = 1u << 16;
+// Row kind 0x106 (kAttachKey), on the placed prop's own uid: the prop rides on
+// a character's bone. key = 0x106 | point << 16 (AttachPoint, bits 16..23; the
+// rest zero); value[0] = parent uid & 0xFFFF, value[1] = parent uid >> 16,
+// value[2] = 0. A zero or self parent, a point past AttachPoint::Count, stray
+// key bits or a second row for the same prop rejects the row.
+inline constexpr std::uint32_t kAttachKey = 0x106;
+constexpr bool is_attach_key(std::uint32_t key) noexcept {
+    return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kAttachKey;
 }
 inline constexpr int kDetailBias = 128;
 // The three row values of an active clip; false (and `out` untouched) for no
@@ -722,6 +769,14 @@ bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group = nul
 bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
                    float out[3]) noexcept;
 bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcept;
+// The bodygroups row; false for a mask that is not active.
+bool encode_mesh_row(const MeshGroupMask& mesh, float out[3]) noexcept;
+bool decode_mesh_row(const float value[3], MeshGroupMask& out) noexcept;
+// The attachment row of a prop (`uid` is the prop's own, for the self check).
+bool encode_attach_row(const PropAttach& attach, std::uint32_t uid, std::uint32_t& key,
+                       float out[3]) noexcept;
+bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t uid,
+                       PropAttach& out) noexcept;
 
 #pragma pack(push, 1)
 struct RigWireHeader {

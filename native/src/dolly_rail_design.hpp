@@ -1,6 +1,7 @@
 #pragma once
 #include "dolly_clip_browse.hpp"
 #include "dolly_rail_fields.hpp"
+#include "dolly_rig_appearance.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_sandbox_catalog.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -116,10 +117,12 @@ struct SandboxUiState {
     // Limb IK header (empty when the character has no chains), 15 the row
     // of limb pills, 16 Pin feet, 17 the Pelvis height slider, 18 the Limb IK
     // (i), 19 the selected limb's Elbow / Knee roll slider, 20 the Limb IK
-    // section Reset.
-    ImVec4 rig_rects[21]{};
+    // section Reset, 21 the Appearance header (empty when not offered), 22
+    // the first bodygroup control, 23 the bodygroups Reset, 24 the first
+    // hero prop button, 25 the bodygroups (i).
+    ImVec4 rig_rects[26]{};
     // Pose page: the one open section (0 Quick pose, 1 Hands, 2 Face,
-    // 3 Extras, 4 Selected bone, 5 Limb IK, -1 none). Opening one closes the
+    // 3 Extras, 4 Selected bone, 5 Limb IK, 6 Appearance, -1 none). Opening one closes the
     // others; a bone picked in the viewport opens Selected bone. It opens on
     // Selected bone, so the drawer starts as calm as before.
     int pose_section = 4;
@@ -145,6 +148,21 @@ struct SandboxUiState {
         double until = -1;
         double sent_at = -1;
     } cloth_edit;
+    // Appearance: the character's bodygroups (rebuilt only when its
+    // published mesh group names change), its offered hero props, and the
+    // mask / held prop shown while a click travels to the editor.
+    struct AppearanceEdit {
+        std::uint32_t uid = 0;
+        std::string model;
+        std::vector<std::string> names;
+        std::vector<rig::Bodygroup> bodies;
+        std::vector<std::size_t> props;
+        std::uint64_t mask = 0;
+        double mask_until = -1;
+        int prop = -1;
+        bool prop_held = false;
+        double prop_until = -1;
+    } appearance;
     // Limb IK: the limb the pills and the viewport diamonds select (rig::Limb,
     // -1 none), and the IK block shown while an edit travels to the editor
     // (a pill, a field, a slider drag, a diamond drag), held until the
