@@ -575,7 +575,7 @@ bool Pose::edited() const noexcept {
 }
 
 bool Pose::empty() const noexcept {
-    return preset == Preset::Bind && !edited() && !clip.active();
+    return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default();
 }
 
 const BoneAngles* Pose::find(std::uint32_t key) const noexcept {
@@ -1496,6 +1496,67 @@ bool decode_clip_row(const float value[3], ClipRef& out) noexcept {
     return true;
 }
 
+namespace {
+// An amount in [0, max] rounded to its 0.01 step (exactly the float of the
+// integer centi value / 100, so encode -> decode -> encode is a fixed point).
+bool cloth_amount(float& value, float max) noexcept {
+    if (!finite(value))
+        return false;
+    const long centi = std::lround(double(std::clamp(value, 0.0f, max)) * 100.0);
+    value = float(centi) / 100.0f;
+    return true;
+}
+}  // namespace
+
+bool normalize_cloth(ClothSettings& settings) noexcept {
+    ClothSettings result = settings;
+    if (!cloth_amount(result.stiffness, 1.0f) || !cloth_amount(result.damping, 1.0f) ||
+        !cloth_amount(result.gravity, kClothStrengthMax) ||
+        !cloth_amount(result.wind, kClothStrengthMax))
+        return false;
+    settings = result;
+    return true;
+}
+
+bool encode_cloth_row(const ClothSettings& cloth, float out[3]) noexcept {
+    ClothSettings c = cloth;
+    if (!out || !normalize_cloth(c))
+        return false;
+    const auto centi = [](float v) { return std::uint32_t(std::lround(double(v) * 100.0)); };
+    const std::uint32_t flags =
+        (c.enabled ? kClothFlagEnabled : 0u) | (c.freeze ? kClothFlagFreeze : 0u);
+    out[0] = float(flags);
+    out[1] = float(centi(c.stiffness) | (centi(c.damping) << 8));
+    out[2] = float(centi(c.gravity) | (centi(c.wind) << 8));
+    return true;
+}
+
+bool decode_cloth_row(const float value[3], ClothSettings& out) noexcept {
+    if (!value)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!finite(value[i]) || value[i] < 0.0f || value[i] != std::floor(value[i]) ||
+            value[i] >= float(1u << 16))
+            return false;
+    const auto flags = std::uint32_t(value[0]);
+    const auto a = std::uint32_t(value[1]);
+    const auto b = std::uint32_t(value[2]);
+    const std::uint32_t stiffness = a & 0xFFu, damping = a >> 8;
+    const std::uint32_t gravity = b & 0xFFu, wind = b >> 8;
+    if (flags > (kClothFlagEnabled | kClothFlagFreeze) || stiffness > 100 || damping > 100 ||
+        gravity > 200 || wind > 200)
+        return false;
+    ClothSettings cloth;
+    cloth.enabled = (flags & kClothFlagEnabled) != 0;
+    cloth.freeze = (flags & kClothFlagFreeze) != 0;
+    cloth.stiffness = float(stiffness) / 100.0f;
+    cloth.damping = float(damping) / 100.0f;
+    cloth.gravity = float(gravity) / 100.0f;
+    cloth.wind = float(wind) / 100.0f;
+    out = cloth;
+    return true;
+}
+
 // ----- freeze to pose -------------------------------------------------------------
 
 BoneAngles quat_angles(const Quat& input) noexcept {
@@ -1645,6 +1706,15 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 continue;
             }
             entry->pose.clip = clip;
+        } else if (row.key == kClothKey) {
+            // One row per character, and only for non-default settings.
+            ClothSettings cloth;
+            if (!entry->pose.cloth.is_default() || !decode_cloth_row(row.value, cloth) ||
+                cloth.is_default()) {
+                ++result.rejected;
+                continue;
+            }
+            entry->pose.cloth = cloth;
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);

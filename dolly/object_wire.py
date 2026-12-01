@@ -41,7 +41,9 @@ degrees in value[0]; a key with bit 31 is a bone override (pitch, yaw, roll);
 ``key`` 0x100 is the base preset (value[0] = 1 for the bundled idle pose), one
 row per character however many bones the preset moves; ``key`` 0x101 is the
 character's animation clip, one row packed NaN-proof by
-``rig_pose.encode_clip_row`` (id as two exact integers, flags, speed, time).
+``rig_pose.encode_clip_row`` (id as two exact integers, flags, speed, time);
+``key`` 0x102 is its secondary-motion settings (``rig_pose.encode_cloth_row``),
+one row and only when they differ from the defaults.
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 
@@ -230,6 +232,10 @@ def unpack_rig(data):
             if "clip" in pose:
                 raise ValueError("Rig pose block holds two clips for one character")
             pose["clip"] = rig_pose.decode_clip_row(v0, v1, v2)
+        elif key == rig_pose.CLOTH_KEY:
+            if "cloth" in pose:
+                raise ValueError("Rig pose block holds two cloth rows for one character")
+            pose["cloth"] = rig_pose.decode_cloth_row(v0, v1, v2)
         elif key < len(rig_pose.CONTROL_IDS):
             pose.setdefault("controls", {})[rig_pose.CONTROL_IDS[key]] = v0
         else:

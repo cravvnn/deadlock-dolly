@@ -241,13 +241,12 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
         if (pose && pose->controls[index] != 0.0f)
             ++posed;
     }
-    char summary[32];
+    // Only a count worth reading: nothing for a group at rest.
+    char summary[32]{};
     if (!offered)
         std::snprintf(summary, sizeof(summary), "Not on this rig");
     else if (posed)
         std::snprintf(summary, sizeof(summary), "%d posed", posed);
-    else
-        std::snprintf(summary, sizeof(summary), "Rest");
     k::BeginRow(18, 6);
     // An accordion: opening one group closes the other two.
     if (k::Disclosure(meta_group.label, &sandbox.quick_open[group]) &&
@@ -255,9 +254,11 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
         for (int other = 0; other < 3; ++other)
             if (other != group)
                 sandbox.quick_open[other] = false;
-    const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
-    k::Spring(width);
-    k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+    if (summary[0]) {
+        const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
+        k::Spring(width);
+        k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+    }
     k::EndRow();
     if (!sandbox.quick_open[group])
         return;
@@ -792,16 +793,12 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     const bool has_status = sr::clip_status(uid, status);
 
     // 1. Search + Category.
-    {
-        char title_detail[48];
-        if (clips.catalog && clips.catalog->ready)
-            std::snprintf(title_detail, sizeof(title_detail), "%zu clips",
-                          clips.catalog->rows.size());
-        else
-            std::snprintf(title_detail, sizeof(title_detail), "%s",
-                          clips.catalog && clips.catalog->failed ? "Unavailable" : "Indexing...");
-        k::SectionTitle("Clips", nullptr, title_detail);
-    }
+    // Only a state worth reading beside the title (the search hint already
+    // counts the clips).
+    k::SectionTitle("Clips", nullptr,
+                    clips.catalog && clips.catalog->ready ? nullptr
+                    : clips.catalog && clips.catalog->failed ? "Unavailable"
+                                                             : "Indexing...");
     k::VGap(10);
     bool search_active = false;
     k::BeginRow(30, 8);
@@ -843,7 +840,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
                        "retarget onto this character by bone name; its weapons stay in hand.");
         // The full three-pane browser floats beside the drawer; this compact
         // page stays for quick picks.
-        const char* browse = "Browse clips...##sandbox-clip-browse";
+        const char* browse = "Browse clips##sandbox-clip-browse";
         const float browse_width = std::ceil(k::TextWidth(browse)) + 26;
         const char* text = "Indexing...";
         const float text_width =
@@ -1064,8 +1061,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
                              : has_status && status.clip_id == applied && status.failed
                                  ? "Cannot play"
                              : row && !row->owner.empty() ? row->owner.c_str()
-                             : paused_now                 ? "Paused"
-                                                          : "Playing";
+                                                          : "";
         const float detail_width = std::ceil(k::TextWidth(detail, k::Role::Small));
         const std::string fitted = sandbox_fit(name, k::Avail() - detail_width - 12, k::Role::BodyMedium);
         k::Text(fitted.c_str(), active ? t::text_primary : t::text_dim, k::Role::BodyMedium, 18,
@@ -1291,6 +1287,171 @@ void clip_browser_frame(RailDesignState& d, bool cancel) noexcept {
     }
 }
 namespace {
+ImVec4 last_item_rect() {
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    return ImVec4(a.x, a.y, b.x, b.y);
+}
+// ----- Cloth page ---------------------------------------------------------------
+// Secondary motion of the selected character: Simulate cloth, Freeze drape,
+// Reset and the four amounts. A toggle or Reset is one undo step; slider
+// drags stream live (about 20 Hz) and merge into one step per character.
+bool cloth_send(RailDesignState& d, unsigned selected_index, const rig::ClothSettings& c,
+                bool merge) {
+    CameraPose p{};
+    p[0] = double((c.enabled ? rig::kClothFlagEnabled : 0u) |
+                  (c.freeze ? rig::kClothFlagFreeze : 0u));
+    p[1] = double(std::clamp(c.stiffness, 0.0f, 1.0f));
+    p[2] = double(std::clamp(c.damping, 0.0f, 1.0f));
+    p[3] = double(std::clamp(c.gravity, 0.0f, rig::kClothStrengthMax));
+    p[4] = double(std::clamp(c.wind, 0.0f, rig::kClothStrengthMax));
+    p[5] = merge ? 1.0 : 0.0;
+    return d.send(EditorAction::SceneSandboxRigCloth, selected_index, &p);
+}
+
+void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
+                const rig::Pose* pose) {
+    const double now = ImGui::GetTime();
+    auto& edit = sandbox.cloth_edit;
+    const rig::ClothSettings published = pose ? pose->cloth : rig::ClothSettings{};
+    if (edit.uid != item.uid) {
+        edit = {};
+        edit.uid = item.uid;
+        edit.value = published;
+    } else if (!edit.dragging && (now >= edit.until || edit.value.same(published))) {
+        edit.value = published;
+        edit.until = -1;
+    }
+    rig::ClothSettings shown = edit.value;
+    sandbox.rig_rects[4] = sandbox.rig_rects[5] = ImVec4();
+    if (info && info->cloth_nodes == 0) {
+        k::SectionTitle("Cloth");
+        k::VGap(10);
+        k::Text("No coat, hair or chains to simulate on this character.", t::text_dim,
+                k::Role::Small, 18);
+        return;
+    }
+    auto commit = [&](const rig::ClothSettings& next, bool merge) {
+        edit.value = next;
+        edit.until = now + 1.0;
+        if (cloth_send(d, selected_index, next, merge))
+            edit.sent_at = now;
+    };
+    // What moves: "2 coat, 2 chains" in the (i) beside the toggle.
+    char about[320];
+    {
+        const std::uint32_t coat = info ? info->cloth_pieces[0] : 0u;
+        const std::uint32_t hair = info ? info->cloth_pieces[1] : 0u;
+        const std::uint32_t chain = info ? info->cloth_pieces[2] : 0u;
+        // Only the kinds this character has: "1 coat and 2 chains".
+        char pieces[96] = "its coat, hair and chains";
+        if (info) {
+            char part[3][32]{};
+            int parts = 0;
+            if (coat)
+                std::snprintf(part[parts++], sizeof(part[0]), "%u coat%s", coat, coat == 1 ? "" : "s");
+            if (hair)
+                std::snprintf(part[parts++], sizeof(part[0]), "%u hair piece%s", hair,
+                              hair == 1 ? "" : "s");
+            if (chain)
+                std::snprintf(part[parts++], sizeof(part[0]), "%u chain%s", chain,
+                              chain == 1 ? "" : "s");
+            if (parts == 1)
+                std::snprintf(pieces, sizeof(pieces), "%s", part[0]);
+            else if (parts == 2)
+                std::snprintf(pieces, sizeof(pieces), "%s and %s", part[0], part[1]);
+            else if (parts == 3)
+                std::snprintf(pieces, sizeof(pieces), "%s, %s and %s", part[0], part[1], part[2]);
+        }
+        std::snprintf(about, sizeof(about),
+                      "Simulates %s (%u bones) after the pose and clip: gravity, the shot's "
+                      "weather wind and the character's own motion move them. Bones you pose "
+                      "by hand keep their pose. Freeze drape holds the current billow for a "
+                      "still.",
+                      pieces, info ? info->cloth_nodes : 0u);
+    }
+    k::BeginRow(30, 8);
+    {
+        bool on = shown.enabled;
+        if (k::Checkbox("Simulate cloth##sandbox-cloth-on", &on) && !d.measuring) {
+            rig::ClothSettings next = shown;
+            next.enabled = on;
+            commit(next, false);
+        }
+        k::Spring(k::kInfoButtonSize);
+        k::InfoButton("##sandbox-cloth-info", about);
+        sandbox.rig_rects[4] = last_item_rect();
+    }
+    k::EndRow();
+    k::VGap(6);
+    k::BeginRow(30, 8);
+    {
+        bool frozen = shown.freeze;
+        if (k::Checkbox("Freeze drape##sandbox-cloth-freeze", &frozen, !shown.enabled) &&
+            !d.measuring) {
+            rig::ClothSettings next = shown;
+            next.freeze = frozen;
+            commit(next, false);
+        }
+        k::ItemTooltip("Holds the drape exactly as it is now, for a still shot or a render.");
+    }
+    {
+        const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
+        k::Spring(reset_width);
+        if (k::Button("Reset##sandbox-cloth-reset", reset_width, k::Btn::Secondary) &&
+            !d.measuring) {
+            if (!shown.is_default() || !published.is_default())
+                commit(rig::ClothSettings{}, false);
+            else
+                edit.value = published;
+            scene_sandbox_runtime::reset_cloth(item.uid);
+        }
+        k::ItemTooltip("Default settings, and the drape settles from rest.");
+    }
+    k::EndRow();
+    split();
+    k::SectionTitle("Motion");
+    k::VGap(10);
+    struct Amount {
+        const char* label;
+        float rig::ClothSettings::*field;
+        float max;
+        float reset;
+    };
+    const Amount amounts[] = {
+        {"Stiffness", &rig::ClothSettings::stiffness, 1.0f, rig::kClothStiffness},
+        {"Damping", &rig::ClothSettings::damping, 1.0f, rig::kClothDamping},
+        {"Gravity", &rig::ClothSettings::gravity, rig::kClothStrengthMax, rig::kClothGravity},
+        {"Wind", &rig::ClothSettings::wind, rig::kClothStrengthMax, rig::kClothWind},
+    };
+    bool any_active = false;
+    for (const Amount& amount : amounts) {
+        char label[64];
+        std::snprintf(label, sizeof(label), "%s###cloth-%u-%s", amount.label, item.uid,
+                      amount.label);
+        float value = shown.*amount.field;
+        f::SliderOpts opts = f::Resets(amount.reset, !shown.enabled);
+        opts.snapStep = 0.05f;
+        const auto e = f::SliderLine(label, &value, 0.0f, amount.max, "%.2f", 76, 0, opts);
+        any_active |= e.active;
+        sandbox.rig_rects[5] = last_item_rect();
+        if ((e.changed || e.released) && !d.measuring) {
+            rig::ClothSettings next = edit.value;
+            next.*amount.field = value;
+            rig::normalize_cloth(next);
+            edit.value = next;
+            edit.until = now + 1.0;
+            // Live while dragging (throttled), always on release.
+            if (e.released || now - edit.sent_at >= 0.05) {
+                if (cloth_send(d, selected_index, next, true))
+                    edit.sent_at = now;
+            }
+        }
+        k::VGap(4);
+    }
+    edit.dragging = any_active;
+}
+
 // The Rig drawer body under the sticky header: the Pose page (3D workflow
 // bar, Selected bone, Quick pose) or the Clips page.
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
@@ -1300,14 +1461,16 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         clip_page(d, sandbox, item, selected_index, pose);
         return;
     }
+    if (sandbox.rig_page == 2) {
+        cloth_page(d, sandbox, item, selected_index, rig_info, pose);
+        return;
+    }
     // 3D workflow bar; the gesture help lives in the Show bones tooltip.
     k::BeginRow(18, 8);
     k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
     k::EndRow();
-    k::ItemTooltip("Drag bone ring to rotate \xC2\xB7 MMB orbit. Click a bone dot to select "
-                   "it, drag a ring to turn it (Ctrl fine, Shift fast, Alt 15\xC2\xB0 steps, "
-                   "Esc cancels). Middle mouse orbits the camera, Shift pans, the wheel "
-                   "dollies.");
+    k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, Shift "
+                   "fast, Alt 15\xC2\xB0 steps, Esc cancels).");
     split();
     // 3. Selected bone.
     {
@@ -1328,14 +1491,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     split();
     // 4. Quick pose, three calm groups collapsed by default.
     {
-        int posed_controls = 0;
-        if (pose)
-            for (float value : pose->controls)
-                posed_controls += value != 0.0f;
-        char detail[32];
-        std::snprintf(detail, sizeof(detail), "%d / %zu posed", posed_controls,
-                      rig::kControlCount);
-        k::SectionTitle("Quick pose", nullptr, detail);
+        k::SectionTitle("Quick pose");
         for (int group = 0; group < 3; ++group) {
             k::VGap(10);
             rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
@@ -1343,6 +1499,9 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     }
 }
 }  // namespace
+// The drawer's gestures, behind the header (i).
+constexpr const char* kRigHeaderInfo =
+    "Drag bone ring to rotate. MMB orbits, Shift+MMB pans. Right-click any slider to reset.";
 // The left Rig drawer: one calm column for posing a placed character. The
 // sticky header (a selector when the scene holds several, the base pose and
 // the Pose | Clips pages) stays put while the body scrolls under it: the 3D
@@ -1414,8 +1573,11 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         }
         k::BeginRow(30, 10);
         k::Label("Character", 76);
-        const int picked = f::Combo("##rig-character", current, labels.data(),
-                                    int(labels.size()), labels[std::size_t(current)]);
+        const int picked =
+            f::Combo("##rig-character", current, labels.data(), int(labels.size()),
+                     labels[std::size_t(current)], k::Avail() - k::kInfoButtonSize - 10);
+        k::InfoButton("##rig-header-info", kRigHeaderInfo);
+        sandbox.rig_rects[3] = last_item_rect();
         k::EndRow();
         if (picked >= 0 && characters[std::size_t(picked)] != selected_index && !measuring) {
             const unsigned index = characters[std::size_t(picked)];
@@ -1429,12 +1591,18 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
             }
         }
     } else {
-        char detail[48];
-        if (rig_info)
-            std::snprintf(detail, sizeof(detail), "%zu bones", rig_info->names.size());
-        else
-            std::snprintf(detail, sizeof(detail), "Not live");
-        k::SectionTitle(item.name[0] ? item.name : "Character", nullptr, detail);
+        // Name on the left, Kara's (i) on the right; "Not live" only while
+        // the character has not spawned.
+        k::BeginRow(18, 8);
+        k::Text(item.name[0] ? item.name : "Character", t::text_primary, k::Role::Title, 18);
+        const char* state = rig_info ? nullptr : "Not live";
+        const float state_width = state ? std::ceil(k::TextWidth(state, k::Role::Small)) + 8 : 0;
+        k::Spring(state_width + k::kInfoButtonSize);
+        if (state)
+            k::Text(state, t::text_dim, k::Role::Small, 18, state_width - 8);
+        k::InfoButton("##rig-header-info", kRigHeaderInfo);
+        sandbox.rig_rects[3] = last_item_rect();
+        k::EndRow();
     }
     k::VGap(10);
     // Base pose (the bundled stand idle or the bind pose) and Reset pose. The
@@ -1491,8 +1659,13 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     k::BeginRow(30, 6);
     if (k::Tab("Pose##sandbox-rig-page-pose", sandbox.rig_page == 0, 72) && !measuring)
         sandbox.rig_page = 0;
+    sandbox.rig_rects[0] = last_item_rect();
     if (k::Tab("Clips##sandbox-rig-page-clips", sandbox.rig_page == 1, 72) && !measuring)
         sandbox.rig_page = 1;
+    sandbox.rig_rects[1] = last_item_rect();
+    if (k::Tab("Cloth##sandbox-rig-page-cloth", sandbox.rig_page == 2, 72) && !measuring)
+        sandbox.rig_page = 2;
+    sandbox.rig_rects[2] = last_item_rect();
     k::EndRow();
 }
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {

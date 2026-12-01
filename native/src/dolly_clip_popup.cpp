@@ -600,8 +600,12 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     popup.close_rect = rect4(close);
     bool close_now = false;
     {
+        // Kara's (i) left of the close button: the popup's keys and gestures.
+        const float info_size = k::kInfoButtonSize * sc;
+        const ImVec2 info_at(std::round(close.Min.x - 8 * sc - info_size),
+                             std::round((close.Min.y + close.Max.y - info_size) * .5f));
         ImGui::SetCursorScreenPos(title.Min);
-        ImGui::InvisibleButton("##clip-popup-title", ImVec2(close.Min.x - title.Min.x - 4 * sc,
+        ImGui::InvisibleButton("##clip-popup-title", ImVec2(info_at.x - title.Min.x - 4 * sc,
                                                             title.GetHeight()));
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
             popup.gesture = 1;
@@ -622,7 +626,14 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         dl->AddLine(ImVec2(c.x - arm, c.y + arm), ImVec2(c.x + arm, c.y - arm), ink, 1.5f * sc);
         if (close_hover)
             k::ShowTooltip("Close (Esc)");
-        // "Browse clips · Abrams" and the hint.
+        ImGui::SetCursorScreenPos(info_at);
+        ImGui::InvisibleButton("##clip-popup-info", ImVec2(info_size, info_size));
+        const bool info_hover = ImGui::IsItemHovered();
+        k::PaintInfoButton(dl, info_at, info_hover);
+        if (info_hover)
+            k::ShowTooltip("Up/Down browse, Enter applies, Esc closes. Drag the 3D preview to "
+                           "orbit, wheel zooms.");
+        // "Browse clips · Abrams".
         const float ty = title.Min.y + 14 * sc;
         k::PaintText(dl, k::Role::Title, "Browse clips", ImVec2(title.Min.x + kPad * sc, ty), 18,
                      t::U32(t::text_primary));
@@ -631,12 +642,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         who = clip_ui::fit(who, 220, k::Role::Body);
         k::PaintText(dl, k::Role::Body, who.c_str(), ImVec2(std::round(x), ty), 18,
                      t::U32(t::text_muted));
-        const char* hint = "Up / Down browse  \xC2\xB7  Enter applies  \xC2\xB7  Esc closes";
-        const float hint_w = k::TextWidth(hint, k::Role::Small);
-        const float hint_x = close.Min.x - (12 + hint_w) * sc;
-        if (hint_x > x + (k::TextWidth(who.c_str(), k::Role::Body) + 24) * sc)
-            k::PaintText(dl, k::Role::Small, hint, ImVec2(std::round(hint_x), ty + 1 * sc), 18,
-                         t::U32(t::text_dim));
         dl->AddRectFilled(ImVec2(win.Min.x + 1, title.Max.y), ImVec2(win.Max.x - 1, title.Max.y + 1),
                           t::U32(t::border_soft));
     }
@@ -1035,14 +1040,6 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                                                    std::round(canvas.Min.y + canvas.GetHeight() * .5f - 9 * sc))
                                           : ImVec2(canvas.Min.x + 10 * sc, canvas.Min.y + 8 * sc);
                 k::PaintText(dl, k::Role::Small, state, at, 18, t::U32(t::text_muted));
-            }
-            const char* help = "Drag orbits \xC2\xB7 Wheel zooms \xC2\xB7 Double-click resets";
-            if (canvas_hover) {
-                const float w = k::TextWidth(help, k::Role::Small);
-                k::PaintText(dl, k::Role::Small, help,
-                             ImVec2(std::round(canvas.Max.x - (w + 10) * sc),
-                                    std::round(canvas.Max.y - 26 * sc)),
-                             18, t::U32(t::text_dim));
             }
         }
         k::VGap(14);

@@ -2,6 +2,7 @@
 #pragma once
 #include "dolly_editor.hpp"
 #include "dolly_bone_picker.hpp"
+#include "dolly_rig_pose.hpp"
 #include "dolly_visualization.hpp"
 #include "dolly_retry_backoff.hpp"
 #include "imgui.h"
@@ -167,6 +168,11 @@ public:
     // favorite star, 2 the list), the filtered row count, a favorite, the
     // keyboard row and the Freeze to pose stream state.
     ImVec4 sandbox_clip_rect(unsigned which) const noexcept;
+    // Rig drawer (tests): SandboxUiState::rig_rects[which], the page shown
+    // (0 Pose, 1 Clips, 2 Cloth) and the Cloth page's shown settings.
+    ImVec4 sandbox_rig_rect(unsigned which) const noexcept;
+    int sandbox_rig_page() const noexcept;
+    rig::ClothSettings sandbox_cloth_shown() const noexcept;
     unsigned sandbox_clip_visible() const noexcept;
     bool sandbox_clip_favorite(std::uint32_t id) const noexcept;
     int sandbox_clip_cursor() const noexcept;

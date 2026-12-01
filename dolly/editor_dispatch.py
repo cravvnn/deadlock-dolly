@@ -533,8 +533,9 @@ def _scene_rig_reset(app, event, publish):
         pose = rig_pose.without_bone(current[index].rig_pose, key)
         message = f"Reset one bone of {label}."
     else:
-        # The quick controls and overrides go; the chosen base (idle) stays.
-        pose = rig_pose.with_preset({}, rig_pose.preset_of(current[index].rig_pose))
+        # The quick controls and overrides go; the chosen base (idle) and
+        # the cloth settings stay.
+        pose = rig_pose.reset_pose(current[index].rig_pose)
         message = f"Reset the pose of {label}."
     app.project = picks.set_rig_pose(app.project, index, pose)
     _scene_changed(app, publish, message)
@@ -664,6 +665,44 @@ def _scene_rig_freeze(app, event, publish):
     count = len(pending["bones"])
     _scene_changed(app, publish,
                    f"Froze {label}'s clip frame into {count} bone{'s' if count != 1 else ''}.")
+
+
+def _scene_rig_cloth(app, event, publish):
+    """Secondary-motion settings of one character. A toggle or Reset is its
+    own undo step; ``pose[5] == 1`` merges a slider drag with the previous
+    step of the same character."""
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    flags, stiffness, damping, gravity, wind, merge = _scene_pose_values(event, 6)
+    if flags != int(flags) or not 0 <= flags <= 3 or merge not in (0, 1):
+        raise ValueError("The cloth settings are invalid")
+    for name, value in (("stiffness", stiffness), ("damping", damping), ("gravity", gravity),
+                        ("wind", wind)):
+        low, high = rig_pose.CLOTH_RANGES[name]
+        if not low <= value <= high:
+            raise ValueError(f"Cloth {name} must be between {low:g} and {high:g}")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    flags = int(flags)
+    cloth = {"enabled": bool(flags & rig_pose.CLOTH_FLAG_ENABLED),
+             "freeze": bool(flags & rig_pose.CLOTH_FLAG_FREEZE),
+             "stiffness": stiffness, "damping": damping, "gravity": gravity, "wind": wind}
+    previous = rig_pose.cloth_of(current[index].rig_pose)
+    pose = rig_pose.with_cloth(current[index].rig_pose, cloth)
+    if rig_pose.cloth_of(pose) == previous:
+        return
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    label = current[index].name or "the character"
+    updated = rig_pose.cloth_of(pose)
+    message = None
+    if updated["enabled"] != previous["enabled"]:
+        message = f"Cloth simulation {'on' if updated['enabled'] else 'off'} for {label}."
+    elif updated["freeze"] != previous["freeze"]:
+        message = f"{'Froze' if updated['freeze'] else 'Released'} the drape of {label}."
+    merge_key = _scene_merge_key(app, index, "rig:cloth") if merge else None
+    _scene_changed(app, publish, message, merge_key=merge_key)
 
 
 def _native_operation(app, label, function, bridge, *, complete=None):
@@ -1092,6 +1131,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_clip(app, event, publish)
     elif action == "scene_sandbox_rig_freeze":
         _scene_rig_freeze(app, event, publish)
+    elif action == "scene_sandbox_rig_cloth":
+        _scene_rig_cloth(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

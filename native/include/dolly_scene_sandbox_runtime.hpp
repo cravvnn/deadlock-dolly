@@ -94,6 +94,12 @@ struct RigInfo {
     // skeletons); null when clips cannot play on it. The Browse clips stick
     // figure samples through it (sample_clip_pose).
     std::shared_ptr<const clip_service::Shape> clip_shape;
+    // Secondary motion (dolly_rig_cloth.hpp): detected pieces per kind (coat,
+    // hair, chain), simulated nodes (0: nothing to drape) and whether the
+    // last solve applied the pass.
+    std::uint32_t cloth_pieces[3]{};
+    std::uint32_t cloth_nodes = 0;
+    bool cloth_live = false;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
@@ -234,6 +240,10 @@ ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time,
 // Freeze to pose. The overlay asks; the next game tick solves the frame it
 // shows (clip, quick controls and bone overrides) into at most 64 bone
 // overrides on the character's base preset (rig::freeze_overrides).
+// Overlay thread: snap a character's coat, hair and chain drape back to rest
+// on the next tick (the drawer's Cloth Reset). Settings are untouched.
+void reset_cloth(std::uint32_t uid) noexcept;
+
 void request_clip_freeze(std::uint32_t uid) noexcept;
 // Overlay thread: the solved overrides, once; false while pending.
 bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) noexcept;

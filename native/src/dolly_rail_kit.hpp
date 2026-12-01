@@ -127,6 +127,12 @@ void ShortcutChip(const char* keys, float w = HUG);        // Overlay / Shortcut
 bool Keycap(const char* id, const char* keys, float w = 140.0f,
             KeycapState s = KeycapState::Default);
 void InfoIcon(const char* tooltip); // 13x13, tooltip on hover
+// Kara's (i) button: a 16 px muted circle with a vector "i" (no font glyph), brighter on hover, `tooltip` on hover.
+// In a row like any widget; returns whether it is hovered.
+bool InfoButton(const char* id, const char* tooltip);
+// The same button at `topLeft` (screen px) on `dl`, for hand-laid headers; `hovered` brightens it.
+void PaintInfoButton(ImDrawList* dl, ImVec2 topLeft, bool hovered);
+constexpr float kInfoButtonSize = 16.0f;
 void ItemTooltip(const char* text); // call right after any item: Figma info-bubble tooltip on hover
 void ShowTooltip(const char* text); // shows the info-bubble tooltip now (at the mouse)
 

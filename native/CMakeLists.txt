@@ -483,12 +483,33 @@ if(BUILD_TESTING)
     add_test(NAME native_rig_constraints_tests COMMAND rig_constraints_tests)
     set_tests_properties(native_rig_constraints_tests PROPERTIES TIMEOUT 120)
 endif()
+# Secondary motion (coat, hair and chain drape) after FK and the bone
+# constraints: chain detection from a skeleton's names and the bounded damped
+# spring solver. Engine-free; its CTest checks every installed character when
+# the game is present.
+add_library(dolly_rig_cloth STATIC src/dolly_rig_cloth.cpp)
+target_include_directories(dolly_rig_cloth PUBLIC include PRIVATE src)
+target_link_libraries(dolly_rig_cloth PUBLIC dolly_scene_sandbox)
+if(MSVC)
+    target_compile_options(dolly_rig_cloth PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(rig_cloth_tests tests/rig_cloth_tests.cpp)
+    target_include_directories(rig_cloth_tests PRIVATE src)
+    target_link_libraries(rig_cloth_tests PRIVATE dolly_rig_cloth dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(rig_cloth_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_cloth_tests COMMAND rig_cloth_tests)
+    set_tests_properties(native_rig_cloth_tests PROPERTIES TIMEOUT 120)
+endif()
 # The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding,
 # per-model constraint lists): engine-free, so its CTest runs against the
 # installed game when present.
 add_library(dolly_clip_service STATIC src/dolly_clip_service.cpp)
 target_include_directories(dolly_clip_service PUBLIC include PRIVATE src)
-target_link_libraries(dolly_clip_service PUBLIC dolly_vnmclip dolly_rig_constraints dolly_path)
+target_link_libraries(dolly_clip_service PUBLIC dolly_vnmclip dolly_rig_constraints dolly_rig_cloth
+                      dolly_path)
 if(MSVC)
     target_compile_options(dolly_clip_service PRIVATE /W4 /EHsc /permissive-)
 endif()

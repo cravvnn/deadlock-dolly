@@ -1580,7 +1580,12 @@ static void rail_ui_fix_regressions(const char* output) {
         std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/haze/haze.vmdl");
         std::snprintf(hero.wire_model, sizeof(hero.wire_model),
                       "models/heroes_staging/haze/haze.vmdl_c");
-        install_haze_rig(hero);
+        {
+            // Haze drapes her two forearm ties (6 nodes) on the Cloth page.
+            const auto haze = install_haze_rig(hero);
+            haze->cloth_pieces[2] = 2;
+            haze->cloth_nodes = 6;
+        }
 
         ImTextureID background = 0;
         ID3D11Device* device = nullptr;
@@ -1726,6 +1731,38 @@ static void rail_ui_fix_regressions(const char* output) {
         require(panel.rail_rig_drawer_open() && !panel.rail_other_drawer_open() &&
                     !panel.rail_scene_drawer_open(),
                 "Rail UI fixes: the Rig drawer did not open");
+        {
+            // Pose | Clips | Cloth and Kara's (i) fit the 378 px header at
+            // every scale; the Cloth page's (i) and sliders stay inside too.
+            const ImVec4 header = panel.rail_rig_header_rect();
+            const auto inside = [&](ImVec4 r) {
+                return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
+            };
+            const ImVec4 pose_tab = panel.sandbox_rig_rect(0), clips_tab = panel.sandbox_rig_rect(1),
+                         cloth_tab = panel.sandbox_rig_rect(2), info = panel.sandbox_rig_rect(3);
+            if (!inside(cloth_tab) || !inside(info))
+                std::fprintf(stderr, "%s: header %.1f..%.1f, tabs %.1f..%.1f, (i) %.1f..%.1f\n",
+                             config.tag, header.x, header.z, pose_tab.x, cloth_tab.z, info.x,
+                             info.z);
+            require(inside(pose_tab) && inside(clips_tab) && inside(cloth_tab) &&
+                        pose_tab.z <= clips_tab.x && clips_tab.z <= cloth_tab.x &&
+                        pose_tab.y == clips_tab.y && clips_tab.y == cloth_tab.y,
+                    "Rail UI fixes: Pose | Clips | Cloth do not fit in one 378 px row");
+            require(inside(info) && std::abs((info.z - info.x) - 16.0f * s) <= 1.0f &&
+                        std::abs((info.w - info.y) - 16.0f * s) <= 1.0f,
+                    "Rail UI fixes: the Rig header (i) is not a 16 px button in the header");
+            ctx->NavNextActivateId = drawer()->GetID("Cloth##sandbox-rig-page-cloth");
+            frame();
+            settle(6);
+            require(panel.sandbox_rig_page() == 2, "Rail UI fixes: the Cloth tab did not open");
+            const ImVec4 cloth_info = panel.sandbox_rig_rect(4), last = panel.sandbox_rig_rect(5);
+            require(inside(cloth_info) && inside(last),
+                    "Rail UI fixes: the Cloth page spills out of 378 px");
+            capture("cloth_page");
+            ctx->NavNextActivateId = drawer()->GetID("Pose##sandbox-rig-page-pose");
+            frame();
+            settle(6);
+        }
         ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
         frame();
         settle(40);
@@ -2863,7 +2900,7 @@ static void rig_tab_regressions(const char* output) {
                 io.AddMousePosEvent(-100, -100);
                 settle(2);
                 ctx->NavNextActivateId =
-                    drawer()->GetID("Browse clips...##sandbox-clip-browse");
+                    drawer()->GetID("Browse clips##sandbox-clip-browse");
                 frame();
                 settle(6);
             };
@@ -3271,6 +3308,87 @@ static void rig_tab_regressions(const char* output) {
         sr::clip_catalog_shared_stub.reset();
         std::memset(sb.cache_dir.data(), 0, sb.cache_dir.size());
         std::filesystem::remove_all(clip_dir, clip_error);
+    }
+
+    // 9d. Cloth page: Simulate cloth / Freeze drape / Reset each send one
+    //     action 175 (no merge); Reset also snaps the drape; a character
+    //     with nothing to drape shows the calm empty state.
+    {
+        info->cloth_pieces[0] = 0;
+        info->cloth_pieces[2] = 2;
+        info->cloth_nodes = 6;
+        auto host = [&]() { return find("##rail-tab7"); };
+        io.AddMousePosEvent(-100, -100);
+        ctx->NavNextActivateId = host()->GetID("Cloth##sandbox-rig-page-cloth");
+        frame();
+        settle(6);
+        require(panel.sandbox_rig_page() == 2, "Cloth: the tab did not open the page");
+        {
+            const ImVec4 header = panel.rail_rig_header_rect();
+            const ImVec4 tab = panel.sandbox_rig_rect(2), about = panel.sandbox_rig_rect(4),
+                         last = panel.sandbox_rig_rect(5), head_info = panel.sandbox_rig_rect(3);
+            require(!empty(tab) && tab.z <= header.z + .5f && !empty(head_info) &&
+                        head_info.z <= header.z + .5f,
+                    "Cloth: the tab or the header (i) leaves the header");
+            require(!empty(about) && !empty(last) && last.z <= header.z + .5f &&
+                        std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
+                    "Cloth: the page (i) or its sliders are missing or spill");
+        }
+        {
+            // The (i) tooltip names what drapes.
+            const ImVec4 about = panel.sandbox_rig_rect(4);
+            io.AddMousePosEvent((about.x + about.z) * .5f, (about.y + about.w) * .5f);
+            settle(4);
+            capture("cloth_ui");
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+        }
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Simulate cloth##sandbox-cloth-on");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigCloth &&
+                    observed_actions[0].pose[0] == 0.0 &&
+                    std::abs(observed_actions[0].pose[1] - 0.45) < 1e-6 &&
+                    observed_actions[0].pose[5] == 0.0,
+                "Cloth: Simulate cloth did not send one unmerged action 175");
+        require(!panel.sandbox_cloth_shown().enabled,
+                "Cloth: the toggle did not hold until DLYRIG01 agrees");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Freeze drape##sandbox-cloth-freeze");
+        frame();
+        settle(2);
+        require(observed_actions.empty(), "Cloth: Freeze drape is live while cloth is off");
+        ctx->NavNextActivateId = drawer()->GetID("Simulate cloth##sandbox-cloth-on");
+        frame();
+        ctx->NavNextActivateId = drawer()->GetID("Freeze drape##sandbox-cloth-freeze");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 2 && observed_actions[1].pose[0] == 3.0,
+                "Cloth: Freeze drape did not send enabled + freeze");
+        observed_actions.clear();
+        dolly::scene_sandbox_runtime::cloth_reset_requested = 0;
+        ctx->NavNextActivateId = drawer()->GetID("Reset##sandbox-cloth-reset");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 1.0 &&
+                    std::abs(observed_actions[0].pose[3] - 0.55) < 1e-6 &&
+                    std::abs(observed_actions[0].pose[4] - 0.50) < 1e-6 &&
+                    dolly::scene_sandbox_runtime::cloth_reset_requested == hero.uid,
+                "Cloth: Reset did not send the defaults and snap the drape");
+        // Nothing to drape: the calm empty state, no controls.
+        info->cloth_nodes = 0;
+        info->cloth_pieces[2] = 0;
+        settle(3);
+        require(empty(panel.sandbox_rig_rect(4)) && empty(panel.sandbox_rig_rect(5)),
+                "Cloth: a character without chains still shows the controls");
+        info->cloth_nodes = 6;
+        info->cloth_pieces[2] = 2;
+        ctx->NavNextActivateId = host()->GetID("Pose##sandbox-rig-page-pose");
+        frame();
+        settle(3);
+        observed_actions.clear();
     }
 
     // 10. The last character leaves: the Rig drawer closes and its pill goes.

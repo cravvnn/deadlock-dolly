@@ -1242,7 +1242,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigReset ||
         action == EditorAction::SceneSandboxRigPreset ||
         action == EditorAction::SceneSandboxRigClip ||
-        action == EditorAction::SceneSandboxRigFreeze;
+        action == EditorAction::SceneSandboxRigFreeze ||
+        action == EditorAction::SceneSandboxRigCloth;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1289,6 +1290,14 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 p[1] > double(rig::kClipMaxTime) || p[2] < double(rig::kClipSpeedMin) - 1e-6 ||
                 p[2] > double(rig::kClipSpeedMax) + 1e-6 || p[3] < 0 || p[3] > 7 ||
                 p[3] != std::floor(p[3]) || (p[4] != 0 && p[4] != 1))
+                return false;
+        } else if (action == EditorAction::SceneSandboxRigCloth) {
+            // pose[0] flags (rig::kClothFlag*), [1] stiffness, [2] damping
+            // (0..1), [3] gravity, [4] wind (0..2), [5] 1 merges a slider drag.
+            const auto& p = *pose_override;
+            if (p[0] < 0 || p[0] > 3 || p[0] != std::floor(p[0]) || p[1] < 0 || p[1] > 1 ||
+                p[2] < 0 || p[2] > 1 || p[3] < 0 || p[3] > double(rig::kClothStrengthMax) ||
+                p[4] < 0 || p[4] > double(rig::kClothStrengthMax) || (p[5] != 0 && p[5] != 1))
                 return false;
         } else if (action == EditorAction::SceneSandboxRigFreeze) {
             // pose[0] token, [1] slot, [2] total (0..64), [3] bone key (0 only

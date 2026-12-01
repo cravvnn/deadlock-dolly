@@ -119,6 +119,42 @@ rejects the row. The JSON `rig_pose["clip"]` record (`path` or `clip_id`,
 so older projects load unchanged. The mapping size does not change: the clip
 row shares the 152-row budget.
 
+Key `0x102` is the character's secondary-motion (cloth) settings, at most one
+row per uid and only while they differ from the defaults (`rig_pose.CLOTH_KEY`,
+`rig::kClothKey`). Every value is an exact integer below 2^16:
+
+| value | contents |
+| --- | --- |
+| `value[0]` | flags: `1` simulate, `2` freeze drape (0..3) |
+| `value[1]` | `stiffness_centi \| damping_centi << 8` (each 0..100) |
+| `value[2]` | `gravity_centi \| wind_centi << 8` (each 0..200) |
+
+Defaults: simulate on, freeze off, stiffness 0.45, damping 0.65, gravity 0.55,
+wind 0.50. The JSON `rig_pose["cloth"]` record (`enabled`, `freeze`,
+`stiffness`, `damping`, `gravity`, `wind`, rounded to hundredths) is omitted
+when it equals the defaults, so older projects load unchanged and a default
+character costs no row. A duplicate cloth row, a non-integer, an out-of-range
+field or a row equal to the defaults rejects the row. Reset pose and Freeze to
+pose keep the cloth settings.
+
+The runtime (`dolly_rig_cloth.cpp`) runs after FK and the bone constraints and
+before the skinning palette. At spawn it detects the chains from bone names
+(hair, coat, cape, skirt, scarf, ribbon, strap, chain, tie, tail and similar;
+fingers, twist / helper / IK bones, the face, role bones and constraint slaves
+are excluded) and the parentless `$cloth_*` sheet (nodes near a body bone,
+linked to the nearest node above). It is bounded to 256 chains and 768 nodes.
+Every node rests on its FK result (a clip animates the sheet itself); sheet
+nodes only move, never turn, so the shared coat triangles cannot fold. Each
+tick an angular damped spring (short segments stiffen in proportion, so a sag
+never compounds down a long chain) moves the free nodes with gravity, inertia
+and the shot
+weather's wind (a light breeze when weather is off), clamps every swing to 65
+degrees, projects the bone lengths, keeps the nodes out of the torso and leg
+capsules and holds dt to 1/30 s in 1/60 s steps. A cut (clip change, time jump,
+base change), a root move over 64 u or the drawer's Reset snaps the drape to
+rest and settles it. A bone the user posed by hand keeps its pose. Freeze
+drape holds the last drape.
+
 The runtime samples the clip at `time + (stage - anchor) x speed`
 (just `time` when paused). Its stage clock follows the replay clock while the
 replay plays (`set_session_clock`, published from `publish_weather_clock`)
@@ -207,7 +243,7 @@ editor's fallback proxy shape. Legacy ids never move.
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 174` (172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 175` (174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -238,6 +274,7 @@ preset action, 168 before the stage 3 rig actions).
 | 172 | `scene_sandbox_rig_preset` | placed index | preset id in `pose[0]` (`0` bind, `1` idle) |
 | 173 | `scene_sandbox_rig_clip` | placed index | clip id (`0` clears), time, speed, flags, merge in `pose[0..4]` |
 | 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
+| 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -289,6 +326,13 @@ bone overrides and clip with the frozen bones (`rig_pose.frozen`) as one Undo
 step. `total` 0 (slot 0, key 0) freezes an unposed frame. Any gap or a
 different token drops the stream with an error. Both actions republish
 DLYRIG01.
+
+Action 175 sets a character's cloth settings from the Rig drawer's Cloth
+page. Simulate cloth, Freeze drape and Reset are each one Undo step; slider
+drags stream with `merge` = 1 (about 20 Hz, and on release) and merge into the
+previous step of the same character under `sandbox:rig:cloth:<uid>`. Settings
+equal to the stored ones record nothing. Reset also asks the runtime to snap
+the drape to rest (`scene_sandbox_runtime::reset_cloth`).
 
 ## Cache files
 

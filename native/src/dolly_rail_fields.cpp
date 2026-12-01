@@ -763,7 +763,8 @@ void Truncated(const char* text, float w, const ImVec4& col, float lineHeight) {
     std::string shown = text;
     const bool cut = kit::TextWidth(text) > w;
     if (cut) {
-        static const char* const kEllipsis = "\xE2\x80\xA6";
+        // ASCII: the rail fonts carry Latin-1 only, so U+2026 would draw as "?".
+        static const char* const kEllipsis = "...";
         const float ew = kit::TextWidth(kEllipsis);
         size_t n = shown.size();
         while (n > 0 && kit::TextWidth(shown.substr(0, n).c_str()) + ew > w) {

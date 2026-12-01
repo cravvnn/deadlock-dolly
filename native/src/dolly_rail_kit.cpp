@@ -911,6 +911,30 @@ void InfoIcon(const char* tooltip) {
         ShowTooltip(tooltip);
 }
 
+void PaintInfoButton(ImDrawList* dl, ImVec2 o, bool hovered) {
+    const float s = S();
+    const float r = kInfoButtonSize * 0.5f * s;
+    const ImVec2 c(o.x + r, o.y + r);
+    dl->AddCircleFilled(c, r, C(hovered ? theme::button_hover : theme::button_default), 32);
+    dl->AddCircle(c, r - 0.5f, C(hovered ? theme::text_muted : theme::border_default), 32, 1.0f);
+    const ImU32 ink = C(hovered ? theme::text_primary : theme::text_muted);
+    // The "i": a round dot over a 5 px stem, centred (vector, so no font can turn it into "?").
+    dl->AddCircleFilled(ImVec2(c.x, c.y - 3.6f * s), 1.05f * s, ink, 12);
+    dl->AddLine(ImVec2(c.x, c.y - 1.2f * s), ImVec2(c.x, c.y + 4.0f * s), ink, 1.5f * s);
+}
+
+bool InfoButton(const char* id, const char* tooltip) {
+    ImRect r = Place(kInfoButtonSize, kInfoButtonSize);
+    const ImGuiID gid = ImGui::GetID(id ? id : "##info-button");
+    if (!ImGui::ItemAdd(r, gid))
+        return false;
+    const bool hov = ClaimHover(r, gid); // pressing it never drags the drawer
+    PaintInfoButton(DL(), r.Min, hov);
+    if (hov && tooltip)
+        ShowTooltip(tooltip);
+    return hov;
+}
+
 void ItemTooltip(const char* text) {
     if (text && ImGui::IsItemHovered())
         ShowTooltip(text);

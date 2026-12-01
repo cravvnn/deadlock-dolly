@@ -553,6 +553,17 @@ bool OverlayPanel::sandbox_clip_favorite(std::uint32_t id) const noexcept {
 int OverlayPanel::sandbox_clip_cursor() const noexcept {
     return rail_design_ ? rail_design_->sandbox.clips.cursor : -1;
 }
+ImVec4 OverlayPanel::sandbox_rig_rect(unsigned which) const noexcept {
+    if (!rail_design_ || which >= std::size(rail_design_->sandbox.rig_rects))
+        return {};
+    return rail_design_->sandbox.rig_rects[which];
+}
+int OverlayPanel::sandbox_rig_page() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.rig_page : 0;
+}
+rig::ClothSettings OverlayPanel::sandbox_cloth_shown() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.cloth_edit.value : rig::ClothSettings{};
+}
 bool OverlayPanel::sandbox_clip_freezing() const noexcept {
     if (!rail_design_)
         return false;

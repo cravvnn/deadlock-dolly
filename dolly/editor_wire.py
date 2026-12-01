@@ -149,8 +149,15 @@ SANDBOX_RIG_ACTIONS = ("scene_sandbox_rig_control", "scene_sandbox_rig_bone",
 #               last slot commits the whole freeze as one undo step.
 # Exact ids: 173 rig_clip, 174 rig_freeze.
 SANDBOX_CLIP_ACTIONS = ("scene_sandbox_rig_clip", "scene_sandbox_rig_freeze")
+# Secondary motion (Rig drawer Cloth page), appended strictly after 174:
+#   rig_cloth: value = placed index, pose[0] = flags (1 enabled, 2 freeze),
+#              pose[1..4] = stiffness, damping (0..1), gravity, wind (0..2),
+#              pose[5] = 1 merges a slider drag into the previous step of the
+#              same character
+# Exact id: 175 rig_cloth.
+SANDBOX_CLOTH_ACTIONS = ("scene_sandbox_rig_cloth",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
-                  + SANDBOX_CLIP_ACTIONS)
+                  + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

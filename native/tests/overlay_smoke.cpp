@@ -1162,6 +1162,8 @@ ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time,
     out.retargeted = retargeted;
     return ClipPoseState::Ready;
 }
+std::uint32_t cloth_reset_requested = 0;
+void reset_cloth(std::uint32_t uid) noexcept { cloth_reset_requested = uid; }
 std::uint32_t clip_freeze_requested = 0;
 std::vector<rig::BoneOverride> clip_freeze_stub;
 bool clip_freeze_ready = false;

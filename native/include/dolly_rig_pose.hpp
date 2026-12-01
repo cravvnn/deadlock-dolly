@@ -229,13 +229,44 @@ struct ClipRef {
     }
 };
 
+// Secondary motion (dolly_rig_cloth.hpp): coat, hair and chain drape run
+// after FK and the bone constraints. On by default for every character that
+// has secondary chains; `freeze` holds the drape the character shows. The
+// four amounts are 0..1 (gravity and wind 0..2), carried in 0.01 steps.
+inline constexpr float kClothStiffness = 0.45f;
+inline constexpr float kClothDamping = 0.65f;
+inline constexpr float kClothGravity = 0.55f;
+inline constexpr float kClothWind = 0.50f;
+inline constexpr float kClothStrengthMax = 2.0f;  // gravity and wind
+struct ClothSettings {
+    bool enabled = true;
+    bool freeze = false;
+    float stiffness = kClothStiffness;  // [0, 1]
+    float damping = kClothDamping;      // [0, 1]
+    float gravity = kClothGravity;      // [0, kClothStrengthMax]
+    float wind = kClothWind;            // [0, kClothStrengthMax]
+
+    bool is_default() const noexcept {
+        return enabled && !freeze && stiffness == kClothStiffness && damping == kClothDamping &&
+               gravity == kClothGravity && wind == kClothWind;
+    }
+    bool same(const ClothSettings& other) const noexcept {
+        return enabled == other.enabled && freeze == other.freeze &&
+               stiffness == other.stiffness && damping == other.damping &&
+               gravity == other.gravity && wind == other.wind;
+    }
+};
+// Clamp every amount to its range and its 0.01 step; false for a non-finite one.
+bool normalize_cloth(ClothSettings& settings) noexcept;
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
     Preset preset = Preset::Bind;
     ClipRef clip{};
+    ClothSettings cloth{};
 
-    // No controls, no overrides, no clip and the bind base.
+    // No controls, no overrides, no clip, default cloth and the bind base.
     bool empty() const noexcept;
     // Any quick control or bone override (the base preset is not an edit).
     bool edited() const noexcept;
@@ -521,16 +552,27 @@ Matrix3x4 to_matrix(const BoneTransform& transform) noexcept;
 // flags: bit 0 loop, bit 1 in place, bit 2 paused; centi = speed * 100 in
 // [25, 200]. A raw 32-bit id is never bit-cast into a float, so no id can
 // land on a NaN or infinity pattern that a finite check would drop.
+// key == kClothKey: the character's secondary-motion settings, one row, only
+// when they differ from the defaults. Exact integers again:
+//   value[0] = flags (bit 0 enabled, bit 1 freeze)          [0, 3]
+//   value[1] = stiffness_centi | damping_centi << 8          each [0, 100]
+//   value[2] = gravity_centi | wind_centi << 8               each [0, 200]
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'R', 'I', 'G', '0', '1'};
 inline constexpr std::uint32_t kWireAbi = 1;
 inline constexpr std::size_t kWireMaxRows = 152;
 inline constexpr std::uint32_t kPresetKey = 0x100;
 inline constexpr std::uint32_t kClipKey = 0x101;
 inline constexpr std::uint32_t kClipFlagLoop = 1, kClipFlagInPlace = 2, kClipFlagPaused = 4;
+inline constexpr std::uint32_t kClothKey = 0x102;
+inline constexpr std::uint32_t kClothFlagEnabled = 1, kClothFlagFreeze = 2;
 // The three row values of an active clip; false (and `out` untouched) for no
 // clip or a value outside the ranges above.
 bool encode_clip_row(const ClipRef& clip, float out[3]) noexcept;
 bool decode_clip_row(const float value[3], ClipRef& out) noexcept;
+// The three row values of cloth settings (normalized first); false for a
+// non-finite amount. decode rejects anything encode would never write.
+bool encode_cloth_row(const ClothSettings& cloth, float out[3]) noexcept;
+bool decode_cloth_row(const float value[3], ClothSettings& out) noexcept;
 
 #pragma pack(push, 1)
 struct RigWireHeader {

@@ -39,6 +39,17 @@ the start (playing) or held (paused) time in seconds, ``speed`` 0.25..2.0 in
 unchanged. It costs one DLYRIG01 row (``CLIP_KEY``), packed NaN-proof: the
 32-bit id travels as two exact small integers, never bit-cast into a float.
 
+An optional ``cloth`` record tunes the character's secondary motion (coat,
+hair and chain drape, native ``dolly_rig_cloth.cpp``)::
+
+    "cloth": {"enabled": true, "freeze": false, "stiffness": 0.45,
+              "damping": 0.65, "gravity": 0.55, "wind": 0.5}
+
+Stiffness and damping are 0..1, gravity and wind 0..2, all in 0.01 steps.
+It is omitted while every value is at its default (drape on, not frozen),
+so older shots load unchanged, and costs one DLYRIG01 row (``CLOTH_KEY``)
+otherwise. Resetting the pose keeps it.
+
 Pure: no I/O, no engine access.
 """
 from __future__ import annotations
@@ -82,6 +93,17 @@ CLIP_SPEED_RANGE = (0.25, 2.0)
 CLIP_MAX_TIME = 3600.0
 CLIP_FIELDS = ("path", "clip_id", "time", "speed", "loop", "in_place", "paused")
 _CLIP_PATH_RE = re.compile(r"^[a-z0-9_./+\-]+\.vnmclip_c$")
+# One row per character whose secondary motion differs from the defaults
+# (native rig::kClothKey): flags, then two amounts per value, each in 0.01
+# steps packed as exact integers.
+CLOTH_KEY = 0x102
+CLOTH_FLAG_ENABLED = 1
+CLOTH_FLAG_FREEZE = 2
+CLOTH_DEFAULTS = {"enabled": True, "freeze": False, "stiffness": 0.45, "damping": 0.65,
+                  "gravity": 0.55, "wind": 0.5}
+CLOTH_RANGES = {"stiffness": (0.0, 1.0), "damping": (0.0, 1.0), "gravity": (0.0, 2.0),
+                "wind": (0.0, 2.0)}
+CLOTH_FIELDS = tuple(CLOTH_DEFAULTS)
 MAX_BONES_PER_OBJECT = 64
 # DLYRIG01 capacity shared by every placed object.
 MAX_WIRE_ROWS = 152
@@ -259,6 +281,50 @@ def decode_clip_row(v0, v1, v2) -> dict:
             "paused": bool(flags & CLIP_FLAG_PAUSED)}
 
 
+def validate_cloth(value, label: str = "Rig cloth") -> dict:
+    """A normalized, complete copy of one cloth record (see the module
+    docstring); missing fields take their defaults."""
+    if value is None:
+        return dict(CLOTH_DEFAULTS)
+    if not isinstance(value, dict) or set(value) - set(CLOTH_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(CLOTH_FIELDS)}")
+    result = {"enabled": _flag(value.get("enabled"), True, f"{label} enabled"),
+              "freeze": _flag(value.get("freeze"), False, f"{label} freeze")}
+    for name, (low, high) in CLOTH_RANGES.items():
+        amount = _finite(value.get(name, CLOTH_DEFAULTS[name]), f"{label} {name}")
+        result[name] = math.floor(min(high, max(low, amount)) * 100 + 0.5) / 100
+    return result
+
+
+def cloth_is_default(cloth) -> bool:
+    return validate_cloth(cloth) == CLOTH_DEFAULTS
+
+
+def encode_cloth_row(cloth) -> tuple[float, float, float]:
+    """The exact-integer DLYRIG01 values of a cloth record (rig::encode_cloth_row)."""
+    cloth = validate_cloth(cloth)
+    flags = (CLOTH_FLAG_ENABLED if cloth["enabled"] else 0) \
+        | (CLOTH_FLAG_FREEZE if cloth["freeze"] else 0)
+    centi = {name: int(math.floor(cloth[name] * 100 + 0.5)) for name in CLOTH_RANGES}
+    return (float(flags), float(centi["stiffness"] | centi["damping"] << 8),
+            float(centi["gravity"] | centi["wind"] << 8))
+
+
+def decode_cloth_row(v0, v1, v2) -> dict:
+    """Inverse of ``encode_cloth_row``; raises for a row native would reject."""
+    for value in (v0, v1, v2):
+        if not math.isfinite(value) or value < 0 or value != int(value) or value >= 1 << 16:
+            raise ValueError("Rig cloth row is out of range")
+    flags, first, second = int(v0), int(v1), int(v2)
+    stiffness, damping = first & 0xFF, first >> 8
+    gravity, wind = second & 0xFF, second >> 8
+    if flags > 3 or stiffness > 100 or damping > 100 or gravity > 200 or wind > 200:
+        raise ValueError("Rig cloth row is out of range")
+    return {"enabled": bool(flags & CLOTH_FLAG_ENABLED), "freeze": bool(flags & CLOTH_FLAG_FREEZE),
+            "stiffness": stiffness / 100, "damping": damping / 100,
+            "gravity": gravity / 100, "wind": wind / 100}
+
+
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number")
@@ -280,8 +346,9 @@ def validate(value, label: str = "Rig pose") -> dict:
     """
     if value is None or value == {}:
         return {}
-    if not isinstance(value, dict) or set(value) - {"controls", "bones", "preset", "clip"}:
-        raise ValueError(f"{label} must hold only a preset, a clip, controls and bones")
+    if not isinstance(value, dict) \
+            or set(value) - {"controls", "bones", "preset", "clip", "cloth"}:
+        raise ValueError(f"{label} must hold only a preset, a clip, cloth, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -317,6 +384,10 @@ def validate(value, label: str = "Rig pose") -> dict:
         result["preset"] = preset
     if value.get("clip") is not None:
         result["clip"] = validate_clip(value["clip"], f"{label} clip")
+    if value.get("cloth") is not None:
+        cloth = validate_cloth(value["cloth"], f"{label} cloth")
+        if cloth != CLOTH_DEFAULTS:
+            result["cloth"] = cloth
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -336,6 +407,8 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
         rows.append((PRESET_KEY, float(PRESETS.index(preset)), 0.0, 0.0))
     if (pose or {}).get("clip"):
         rows.append((CLIP_KEY, *encode_clip_row(pose["clip"])))
+    if (pose or {}).get("cloth") and not cloth_is_default(pose["cloth"]):
+        rows.append((CLOTH_KEY, *encode_cloth_row(pose["cloth"])))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -347,7 +420,8 @@ def row_count(pose: dict) -> int:
     pose = pose or {}
     preset = 1 if pose.get("preset", "bind") != "bind" else 0
     clip = 1 if pose.get("clip") else 0
-    return preset + clip + len(pose.get("controls", {})) + len(pose.get("bones", {}))
+    cloth = 1 if pose.get("cloth") and not cloth_is_default(pose["cloth"]) else 0
+    return preset + clip + cloth + len(pose.get("controls", {})) + len(pose.get("bones", {}))
 
 
 def model_key(model) -> str:
@@ -447,6 +521,30 @@ def with_clip(pose: dict, clip) -> dict:
     return validate(result)
 
 
+def cloth_of(pose: dict) -> dict:
+    """The pose's complete cloth settings (the defaults when none are stored)."""
+    return validate_cloth(validate(pose).get("cloth"))
+
+
+def with_cloth(pose: dict, cloth) -> dict:
+    """A new pose with its cloth settings replaced (``None`` restores the
+    defaults); everything else is kept."""
+    result = validate(pose)
+    cloth = validate_cloth(cloth)
+    if cloth == CLOTH_DEFAULTS:
+        result.pop("cloth", None)
+    else:
+        result["cloth"] = cloth
+    return validate(result)
+
+
+def reset_pose(pose: dict) -> dict:
+    """Reset pose: the quick controls, overrides and clip go; the base preset
+    and the cloth settings stay."""
+    current = validate(pose)
+    return with_cloth(with_preset({}, preset_of(current)), current.get("cloth"))
+
+
 def frozen(pose: dict, bones) -> dict:
     """Freeze to pose: a new pose on the same base preset whose only edits are
     ``bones`` (``{"9a3c12ef": [pitch, yaw, roll]}`` or integer keys), the
@@ -456,19 +554,21 @@ def frozen(pose: dict, bones) -> dict:
         raise ValueError("Frozen bones must be an object")
     if len(bones) > MAX_BONES_PER_OBJECT:
         raise ValueError(f"A character can override at most {MAX_BONES_PER_OBJECT} bones")
-    result = with_preset({}, preset_of(pose))
+    result = with_cloth(with_preset({}, preset_of(pose)), validate(pose).get("cloth"))
     for key, angles in bones.items():
         result = with_bone(result, int(key, 16) if isinstance(key, str) else key, angles)
     return result
 
 
 __all__ = [
-    "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CLIP_FIELDS", "CLIP_FLAG_IN_PLACE", "CLIP_FLAG_LOOP",
+    "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CLOTH_DEFAULTS", "CLOTH_FIELDS", "CLOTH_FLAG_ENABLED",
+    "CLOTH_FLAG_FREEZE", "CLOTH_KEY", "CLOTH_RANGES", "CLIP_FIELDS", "CLIP_FLAG_IN_PLACE", "CLIP_FLAG_LOOP",
     "CLIP_FLAG_PAUSED", "CLIP_KEY", "CLIP_MAX_TIME", "CLIP_SPEED_RANGE", "CONTROLS",
     "CONTROL_IDS", "CONTROL_INDEX", "CONTROL_RANGES", "IDLE_PRESET_MODELS",
     "MAX_BONES_PER_OBJECT", "MAX_WIRE_ROWS", "PRESETS", "PRESET_KEY", "bone_key",
     "clamp_control", "clip_flags", "clip_id", "clip_of", "clip_path", "decode_clip_row",
     "default_pose", "encode_clip_row", "frozen", "has_idle_preset", "key_text", "model_key",
     "preset_of", "row_count", "validate", "validate_clip", "wire_rows", "with_bone",
-    "with_clip", "with_control", "with_preset", "without_bone",
+    "with_clip", "with_control", "with_preset", "without_bone", "cloth_is_default", "cloth_of",
+    "decode_cloth_row", "encode_cloth_row", "reset_pose", "validate_cloth", "with_cloth",
 ]

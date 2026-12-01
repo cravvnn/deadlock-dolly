@@ -106,8 +106,21 @@ struct SandboxUiState {
     // Rig drawer: the Quick pose groups (Head & spine, Arms, Legs), collapsed
     // by default so the drawer opens calm; at most one is open at a time.
     bool quick_open[3]{};
-    // Rig drawer page under the sticky header: 0 Pose, 1 Clips.
+    // Rig drawer page under the sticky header: 0 Pose, 1 Clips, 2 Cloth.
     int rig_page = 0;
+    // Rig drawer rects last drawn (tests): 0..2 the Pose / Clips / Cloth
+    // tabs, 3 the header (i), 4 the Cloth page (i), 5 its last slider.
+    ImVec4 rig_rects[6]{};
+    // Cloth page: the settings shown while an edit travels to the editor
+    // (a slider drag, a toggle), held until the DLYRIG01 publication agrees
+    // or `until` passes. `sent_at` throttles the live drag updates.
+    struct ClothEdit {
+        std::uint32_t uid = 0;
+        rig::ClothSettings value{};
+        bool dragging = false;
+        double until = -1;
+        double sent_at = -1;
+    } cloth_edit;
     // Viewport rotate ring under the pointer (0 Pitch, 1 Yaw, 2 Roll, -1 none).
     int ring_hover = -1;
     // A rotate-ring drag on the picked bone. The engine follows `live` every

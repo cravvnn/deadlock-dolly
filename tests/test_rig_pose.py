@@ -912,5 +912,118 @@ class IdlePresetAssetTests(unittest.TestCase):
             rp.parse_skeleton(text.replace("[ -1, 0 ]", "[ 1, 0 ]"))
 
 
+class ClothTests(unittest.TestCase):
+    """Secondary motion settings: the record field, its one DLYRIG01 row
+    (0x102), the drawer action 175 with merged slider drags, and Reset pose /
+    Freeze keeping them."""
+
+    def make_app(self):
+        return RigDispatchTests.make_app(self)
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_defaults_are_omitted_and_values_normalize(self):
+        self.assertEqual(rig_pose.cloth_of({}), rig_pose.CLOTH_DEFAULTS)
+        self.assertEqual(rig_pose.with_cloth({"preset": "idle"}, rig_pose.CLOTH_DEFAULTS),
+                         {"preset": "idle"})
+        self.assertEqual(rig_pose.validate({"preset": "idle",
+                                            "cloth": dict(rig_pose.CLOTH_DEFAULTS)}),
+                         {"preset": "idle"})
+        pose = rig_pose.with_cloth({"preset": "idle"}, {"wind": 1.234, "gravity": 9})
+        self.assertEqual(pose["cloth"]["wind"], 1.23)
+        self.assertEqual(pose["cloth"]["gravity"], 2.0)
+        self.assertEqual(pose["cloth"]["stiffness"], 0.45)
+        for bad in ({"wind": float("nan")}, {"enabled": 1}, {"colour": 1}, [1, 2],
+                    {"stiffness": True}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate_cloth(bad)
+
+    def test_cloth_costs_one_row_and_round_trips(self):
+        cloth = {"enabled": True, "freeze": True, "stiffness": 0.8, "damping": 0.1,
+                 "gravity": 1.75, "wind": 2.0}
+        pose = rig_pose.with_cloth({"preset": "idle", "controls": {"head_yaw": 10.0}}, cloth)
+        self.assertEqual(rig_pose.row_count(pose), 3)
+        rows = rig_pose.wire_rows(pose)
+        self.assertIn(rig_pose.CLOTH_KEY, [row[0] for row in rows])
+        row = next(row for row in rows if row[0] == rig_pose.CLOTH_KEY)
+        self.assertEqual(row[1:], (3.0, float(80 | 10 << 8), float(175 | 200 << 8)))
+        self.assertEqual(rig_pose.decode_cloth_row(*row[1:]), cloth)
+        project = picks.set_rig_pose(hero_project(), 0, pose)
+        unpacked = object_wire.unpack_rig(object_wire.pack_rig(6, project.objects))
+        self.assertEqual(unpacked["poses"][project.objects[0].uid]["cloth"], cloth)
+        self.assertEqual(Project.from_dict(project.to_dict()).objects[0].rig_pose, pose)
+        for bad in ((4.0, 0.0, 0.0), (1.0, float(101), 0.0), (1.0, 0.0, float(201 << 8)),
+                    (1.5, 0.0, 0.0), (1.0, float(1 << 16), 0.0), (-1.0, 0.0, 0.0)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.decode_cloth_row(*bad)
+        # A second cloth row for the same character is malformed.
+        data = bytearray(object_wire.pack_rig(6, project.objects))
+        struct.pack_into("<2I3f", data, 24 + 3 * 20, project.objects[0].uid,
+                         rig_pose.CLOTH_KEY, *row[1:])
+        struct.pack_into("<I", data, 20, 4)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(bytes(data))
+
+    def test_toggles_and_merged_slider_drag_with_undo(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        before = len(app.history_keys)
+        # Simulate cloth off: its own step and a status line.
+        self.dispatch(app, "scene_sandbox_rig_cloth", 0, [0, 0.45, 0.65, 0.55, 0.5, 0])
+        self.assertFalse(app.project.objects[0].rig_pose["cloth"]["enabled"])
+        self.assertIn("Cloth simulation off", app.status)
+        self.assertEqual(len(app.history_keys), before + 1)
+        # The same settings again record nothing.
+        self.dispatch(app, "scene_sandbox_rig_cloth", 0, [0, 0.45, 0.65, 0.55, 0.5, 0])
+        self.assertEqual(len(app.history_keys), before + 1)
+        self.dispatch(app, "scene_sandbox_rig_cloth", 0, [1, 0.45, 0.65, 0.55, 0.5, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, {"preset": "idle"})
+        toggled = len(app.history_keys)
+        # A Wind drag streams merged updates: one undo step.
+        for wind in (0.6, 0.9, 1.4, 1.8):
+            self.dispatch(app, "scene_sandbox_rig_cloth", 0, [1, 0.45, 0.65, 0.55, wind, 1])
+        self.assertEqual(len(set(app.history_keys[toggled:])), 1)
+        self.assertIsNotNone(app.history_keys[-1])
+        self.assertEqual(app.project.objects[0].rig_pose["cloth"]["wind"], 1.8)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose, {"preset": "idle"})
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[0].rig_pose["cloth"]["wind"], 1.8)
+        # Freeze drape, then Reset pose and Freeze to pose keep the settings.
+        self.dispatch(app, "scene_sandbox_rig_cloth", 0, [3, 0.45, 0.65, 0.55, 1.8, 0])
+        self.assertIn("Froze the drape", app.status)
+        self.dispatch(app, "scene_sandbox_rig_control", 0, [1, 35, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
+        cloth = app.project.objects[0].rig_pose["cloth"]
+        self.assertEqual((cloth["freeze"], cloth["wind"]), (True, 1.8))
+        self.assertNotIn("controls", app.project.objects[0].rig_pose)
+        key = rig_pose.bone_key("head")
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_freeze", 0, [42, 0, 1, key, 1.0, 2.0, 3.0])
+        self.assertEqual(app.project.objects[0].rig_pose["cloth"], cloth)
+        for bad in ([4, 0.5, 0.5, 0.5, 0.5, 0], [1.5, 0.5, 0.5, 0.5, 0.5, 0],
+                    [1, 1.5, 0.5, 0.5, 0.5, 0], [1, 0.5, -0.1, 0.5, 0.5, 0],
+                    [1, 0.5, 0.5, 2.5, 0.5, 0], [1, 0.5, 0.5, 0.5, 0.5, 2]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_cloth", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_cloth", 5, [1, 0.5, 0.5, 0.5, 0.5, 0])
+
+    def test_native_cloth_action_and_row_are_declared(self):
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxRigCloth) == 175", header)
+        self.assertIn("kEditorActionLast) == 175", header)
+        source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
+        pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
+            encoding="utf-8")
+        self.assertIn("kClothKey = 0x102", pose_header)
+        self.assertEqual(rig_pose.CLOTH_KEY, 0x102)
+        self.assertEqual(editor_wire.SANDBOX_CLOTH_ACTIONS, ("scene_sandbox_rig_cloth",))
+
+
 if __name__ == "__main__":
     unittest.main()

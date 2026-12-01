@@ -18,8 +18,10 @@
 #include <vector>
 #include "MinHook.h"
 #include "dolly_clip_service.hpp"
+#include "dolly_rig_cloth.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_weather_runtime.hpp"
 
 namespace dolly::scene_sandbox_runtime {
 namespace {
@@ -277,6 +279,17 @@ struct RigState {
     std::uint32_t twist_clip = 0;
     double twist_time = -1.0;
     bool twist_idle = false;
+    // Secondary motion (coat, hair, chains): the detected chains, rebuilt
+    // once the constraints land so no constraint slave is ever simulated,
+    // and the live simulation. `cloth_at` is the wall time of the last step;
+    // `cloth_clip` / `cloth_time` / `cloth_idle` detect a cut.
+    std::shared_ptr<const rig::ClothRig> cloth;
+    rig::ClothState cloth_state;
+    double cloth_at = -1.0;
+    std::uint32_t cloth_clip = 0;
+    double cloth_time = -1.0;
+    bool cloth_idle = false;
+    bool cloth_live = false;  // the last solve applied the pass
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
@@ -419,6 +432,8 @@ std::array<ClipStatus, scene_sandbox::kMaxItems> gClipStatus{};
 std::atomic<std::uint32_t> gFreezeUid{0};
 std::uint32_t gFreezeReadyUid = 0;
 std::vector<rig::BoneOverride> gFreezeBones;
+// Cloth Reset from the drawer: the uid whose drape snaps to rest next tick.
+std::atomic<std::uint32_t> gClothResetUid{0};
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
@@ -1615,6 +1630,49 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.time = time;
 }
 
+// Detect the character's secondary chains (bind skeleton, its classes and,
+// once loaded, its constraint slaves). Cheap: one pass over the names and a
+// nearest-node search over the cloth sheet. A model without any stays null.
+void build_cloth(RigState& state) noexcept {
+    try {
+        const std::vector<char>* constrained =
+            state.constraints && state.constraints->fits(state.skeleton)
+                ? &state.constraints->constrained
+                : nullptr;
+        auto cloth = std::make_shared<rig::ClothRig>(
+            rig::build_cloth_rig(state.skeleton, state.classes, constrained));
+        if (cloth->empty() || !cloth->fits(state.skeleton))
+            cloth.reset();
+        state.cloth = std::move(cloth);
+        state.cloth_state = rig::ClothState{};
+    } catch (...) {
+        state.cloth.reset();
+    }
+}
+
+// The scene wind for secondary motion: the shot weather when it is on, else
+// a light breeze.
+rig::ClothEnvironment cloth_wind() noexcept {
+    weather::Settings settings;
+    if (weather_runtime::panel_settings(settings))
+        return rig::cloth_environment(settings.enabled(), settings.wind_direction,
+                                      settings.wind_speed, settings.gusts);
+    return rig::cloth_environment(false, 0.0f, 0.0f, 1.0f);
+}
+
+// Whether a drape still moves on its own (wind, settling) and so needs a
+// solve every tick even with no clip playing.
+bool cloth_ticking(const RigState& state, const rig::Pose* pose) noexcept {
+    if (!state.cloth)
+        return false;
+    const rig::ClothSettings settings = pose ? pose->cloth : rig::ClothSettings{};
+    if (!settings.enabled)
+        return state.cloth_live;  // one more solve puts the plain pose back
+    if (settings.freeze)
+        return !state.cloth_live;
+    return !state.cloth_live || !state.cloth_state.settled;
+}
+
 // Game thread: picks up the character's bound constraints once the worker
 // has them. True on the tick they arrive (the pose re-solves with them).
 bool poll_constraints(RigState& state) noexcept {
@@ -1635,6 +1693,7 @@ bool poll_constraints(RigState& state) noexcept {
         return false;
     state.constraints = std::move(bound);
     state.twist = rig::TwistHistory{};
+    build_cloth(state);
     return true;
 }
 
@@ -1718,6 +1777,37 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
     gFreezeReadyUid = uid;
 }
 
+// The secondary pass of one solve: steps the drape by the wall time since
+// the last solve (nothing within the same instant) and snaps it to rest on a
+// cut (another clip, a jump in its time, a base change) or a drawer Reset.
+void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
+                 const ClipFrame* clip, bool idle, const rig::BoneTransform& root,
+                 std::vector<rig::BoneTransform>& model) noexcept {
+    state.cloth_live = false;
+    if (!state.cloth)
+        return;
+    const rig::ClothSettings settings = pose ? pose->cloth : rig::ClothSettings{};
+    const double now = wall_seconds();
+    rig::ClothStep step;
+    step.dt = state.cloth_at < 0.0 ? 0.0f : float(std::clamp(now - state.cloth_at, 0.0, 0.25));
+    step.pose = pose;
+    const std::uint32_t clip_id = clip && clip->active ? clip->id : 0u;
+    const double clip_time = clip_id ? clip->time : -1.0;
+    constexpr double kLongestStep = 0.5;
+    step.cut = clip_id != state.cloth_clip || idle != state.cloth_idle ||
+               (clip_id && (clip_time < state.cloth_time ||
+                            clip_time - state.cloth_time > kLongestStep));
+    std::uint32_t expected = uid;
+    if (gClothResetUid.compare_exchange_strong(expected, 0, std::memory_order_acq_rel))
+        state.cloth_state.reset();
+    state.cloth_clip = clip_id;
+    state.cloth_time = clip_time;
+    state.cloth_idle = idle;
+    state.cloth_at = now;
+    state.cloth_live =
+        rig::apply_cloth(*state.cloth, settings, cloth_wind(), step, root, model, state.cloth_state);
+}
+
 std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const ClipFrame* clip,
                                    bool want_info, bool& solved) noexcept {
     solved = false;
@@ -1756,12 +1846,28 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         // The model's constraints run on the FK pose (twist bones follow their
         // hands, helpers their drivers), then the user's own turns on those
         // bones layer on top. The rotate-ring frames come from the same solve.
-        std::vector<rig::Quat> frames;
         rig::TwistHistory* history = twist_history(state, clipped ? clip : nullptr, idle);
-        if (!rig::solve_world_constrained(base, deltas, attach, state.constraints.get(), history,
-                                          root, state.matrices.data(), state.matrices.size(),
-                                          want_info ? &frames : nullptr))
+        rig::ConstrainedSolve constrained;
+        if (!rig::solve_constrained(base, deltas, attach, state.constraints.get(), history,
+                                    constrained, want_info) ||
+            constrained.model.size() != state.matrices.size())
             return {};
+        // Secondary motion last: coat, hair and chains drape over whatever
+        // the FK and constraint passes produced (idle, hand pose or clip);
+        // a bone the user turned by hand keeps its pose.
+        solve_cloth(state, item.uid, pose, clipped ? clip : nullptr, idle, root,
+                    constrained.model);
+        rig::BoneTransform world_root = root;
+        world_root.rotation = rig::quat_normalize(world_root.rotation);
+        for (std::size_t bone = 0; bone < constrained.model.size(); ++bone)
+            state.matrices[bone] = rig::to_matrix(rig::concat(world_root, constrained.model[bone]));
+        std::vector<rig::Quat> frames;
+        if (want_info) {
+            frames.resize(constrained.frames.size());
+            for (std::size_t bone = 0; bone < frames.size(); ++bone)
+                frames[bone] = rig::quat_normalize(
+                    rig::quat_multiply(world_root.rotation, constrained.frames[bone]));
+        }
         solved = true;
         if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
             solve_freeze(state, base, deltas, idle, item.uid);
@@ -1784,6 +1890,12 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                 info->world_origins[bone * 3 + axis] = state.matrices[bone].m[axis][3];
         if (state.constraints)
             info->constrained = state.constraints->constrained;
+        if (state.cloth) {
+            for (std::size_t kind = 0; kind < std::size_t(rig::ClothKind::Count); ++kind)
+                info->cloth_pieces[kind] = state.cloth->trees[kind];
+            info->cloth_nodes = std::uint32_t(state.cloth->nodes.size());
+        }
+        info->cloth_live = state.cloth_live;
         // The frames the viewport rotate rings turn about (pure math, bounded
         // by the skeleton; an unsolvable set just leaves the rings on the root).
         if (frames.size() == state.matrices.size()) {
@@ -1813,15 +1925,18 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     ClipFrame clip;
     evaluate_clip(state, item, pose, clip);
     const bool restore = !clip.active && state.animating;
-    if (!force && clip.active && !clip.changed && !restore &&
+    const bool draping = cloth_ticking(state, pose) ||
+                         gClothResetUid.load(std::memory_order_acquire) == item.uid;
+    if (!force && clip.active && !clip.changed && !restore && !draping &&
         gFreezeUid.load(std::memory_order_acquire) != item.uid) {
         publish_clip_status(clip.status);
         return false;
     }
-    // A playing clip republishes the drawer's bone view at ~15 Hz; a still
-    // pose publishes on every solve.
+    // A playing clip or a moving drape republishes the drawer's bone view at
+    // ~15 Hz; any other still pose publishes on every solve.
     const double now = wall_seconds();
-    const bool want_info = !clip.active || force || now - state.info_at >= 0.066;
+    const bool moving = clip.active || (draping && !force);
+    const bool want_info = !moving || force || now - state.info_at >= 0.066;
     bool solved = false;
     auto info = solve_rig(state, item, &clip, want_info, solved);
     if (!solved)
@@ -1879,7 +1994,9 @@ void animate_clips(const Config& config) noexcept {
         const bool arrived = poll_constraints(state);
         const bool wants = (pose && pose->clip.active()) ||
                            (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
-                           state.animating || freeze == uid || arrived;
+                           state.animating || freeze == uid || arrived ||
+                           cloth_ticking(state, pose) ||
+                           gClothResetUid.load(std::memory_order_acquire) == uid;
         if (!wants || (state.solved_tick == tick && !arrived))
             continue;
         const Item* item = config.find(uid);
@@ -1959,6 +2076,9 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
             rig_state->shape.reset();
             rig_state->clip_pose = rig::Skeleton{};
         }
+        // Secondary chains, rebuilt without constraint slaves once the
+        // constraints land.
+        build_cloth(*rig_state);
         // Queue the model's bone constraints on the worker (one read per
         // model); the first solves below run without them until they land.
         // DOLLY_RIG_CONSTRAINTS=0 leaves them off (A/B comparisons).
@@ -2525,6 +2645,11 @@ ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time,
     }
 }
 
+void reset_cloth(std::uint32_t uid) noexcept {
+    if (uid)
+        gClothResetUid.store(uid, std::memory_order_release);
+}
+
 void request_clip_freeze(std::uint32_t uid) noexcept {
     if (!uid)
         return;
@@ -2776,6 +2901,7 @@ void shutdown() noexcept {
     clear_bone_drag_override();
     clear_clip_preview();
     gFreezeUid.store(0, std::memory_order_release);
+    gClothResetUid.store(0, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lock(gClipMutex);
         gClipStatus.fill(ClipStatus{});

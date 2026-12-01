@@ -855,10 +855,10 @@ hand.
 
 ### Browse clips
 
-**Browse clips...** (next to **All heroes & shared** on the Clips page) opens a
+**Browse clips** (next to **All heroes & shared** on the Clips page) opens a
 larger floating window for the same clips, placed beside the character so it
 stays in view. Drag its title bar to move it and its lower-right corner to
-resize it. **X**, **Close** or **Esc** closes it; it also closes with the Rig
+resize it. Hover the **(i)** beside **X** for its keys. **X**, **Close** or **Esc** closes it; it also closes with the Rig
 drawer, when the character is deleted, when the session ends and when F8 hides
 the editor. Its preview never changes your project.
 
@@ -888,6 +888,28 @@ the editor. Its preview never changes your project.
 - **Apply** plays the selected clip on the character with those settings, as
   one Undo step. **Freeze to pose** turns the shown frame into bone
   overrides, like the Clips page's button.
+
+### Cloth, hair and chains
+
+The **Cloth** page (the third tab, after **Pose** and **Clips**) makes a
+character's coat, hair, scarves, ties and chains swing on their own: they
+hang with gravity, follow the character's motion and blow in the shot's
+weather wind (a light breeze when the weather is off). It works in Idle, Bind,
+a hand pose and any clip. A bone you turn by hand keeps your pose. Hover the
+**(i)** for what this character drapes; Abrams' coat and chains move, Haze has
+only her forearm ties. A character with nothing to drape says so.
+
+- **Simulate cloth** (on by default) turns it on or off for this character.
+- **Freeze drape** holds the drape exactly as it is, for a still shot or a
+  render.
+- **Reset** puts the settings back to their defaults and lets the drape settle
+  from rest.
+- **Stiffness** (how firmly the pieces return to their shape), **Damping**
+  (how quickly they calm down), **Gravity** and **Wind** (0 to 2x). Right-click
+  a slider to reset it. A drag is one Undo step.
+
+The settings are saved with the project; Reset pose and Freeze to pose keep
+them.
 
 The drawer always ends 22 px above the docked timeline bar. Dragging the bar
 up by its empty background never shrinks the drawer; double-click the bar's
