@@ -19,6 +19,7 @@ import check_game_update
 import format_cpp
 import release_files
 import release_status
+import stage_ci_release
 import update_game
 
 
@@ -168,6 +169,45 @@ class ReleaseStatus(unittest.TestCase):
         self.assertIn('STATUS: LOCAL AHEAD', self.status('0.7.50-beta', '0.7.51-beta')[0])
         self.assertIn('STATUS: LOCAL BEHIND', self.status('0.7.51', '0.7.51-beta')[0])
         self.assertIn('STATUS: VERSION MATCH', self.status('0.7.51-beta', '0.7.51-beta')[0])
+
+
+class StageCiRelease(unittest.TestCase):
+    def artifact(self, folder, version='9.9.9-beta', built=None, source=None, sums_for=None):
+        import zipfile
+        windows, src = (folder / name for name in stage_ci_release.release_names(version))
+        with zipfile.ZipFile(windows, 'w') as archive:
+            archive.writestr('DeadlockDolly/_internal/native/build_info.json',
+                             json.dumps({'version': built or version}))
+        with zipfile.ZipFile(src, 'w') as archive:
+            archive.writestr('dolly/__init__.py', f'__version__ = "{source or version}"\n')
+        lines = [f'{release_files.sha256(path)}  {path.name}' for path in (windows, src)]
+        if sums_for is not None:
+            lines[0] = f'{"0" * 64}  {windows.name}'
+        (folder / 'SHA256SUMS.txt').write_text('\r\n'.join(lines) + '\r\n', encoding='utf-8')
+        return windows, src
+
+    def test_matching_artifact_stages_both_zips_and_sums(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            windows, src = self.artifact(folder)
+            files = stage_ci_release.verify_artifact(folder, '9.9.9-beta')
+            self.assertEqual(files, [windows, src, folder / 'SHA256SUMS.txt'])
+
+    def test_wrong_hash_or_version_is_refused(self):
+        for kwargs in ({'sums_for': True}, {'built': '9.9.8-beta'}, {'source': '9.9.8-beta'}):
+            with self.subTest(**kwargs), tempfile.TemporaryDirectory() as temp:
+                folder = Path(temp)
+                self.artifact(folder, **kwargs)
+                with self.assertRaises(ValueError):
+                    stage_ci_release.verify_artifact(folder, '9.9.9-beta')
+
+    def test_missing_source_zip_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            _, src = self.artifact(folder)
+            src.unlink()
+            with self.assertRaises(ValueError):
+                stage_ci_release.verify_artifact(folder, '9.9.9-beta')
 
 
 class FormatCpp(unittest.TestCase):

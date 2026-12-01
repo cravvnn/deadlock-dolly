@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 347,
+  "accounted_units": 348,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -10,7 +10,7 @@
     "generated data/schema": 10,
     "child-job contract open": 3,
     "native owner/delegated contract open": 134,
-    "offline-tool scope": 27
+    "offline-tool scope": 28
   },
   "families": {
     "L05": 23,
@@ -20,7 +20,7 @@
     "L01": 95,
     "L02": 51,
     "L04": 69,
-    "L06": 27
+    "L06": 28
   },
   "backlog": {
     "L01": {
@@ -12234,6 +12234,49 @@
       "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
     },
     {
+      "path": "tools/stage_ci_release.py",
+      "sha256": "09b3235e1f1267858c5d5ed4e127113878361bed50e6c82d558c8cba89a75847",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L06",
+      "disposition": "offline-tool scope",
+      "reason": "Invoked as a local tool/job; generated files/processes are checked by build/release owners. No claim of formal tool crash/network correctness.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_build_tooling.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Stage a finished GitHub Actions Windows build into the local dist folder.",
+        "classes": [],
+        "functions": [
+          "_run",
+          "release_names",
+          "verify_artifact",
+          "find_run",
+          "main"
+        ],
+        "imports": [
+          "__future__",
+          "argparse",
+          "datetime",
+          "json",
+          "pathlib",
+          "re",
+          "release_files",
+          "shutil",
+          "subprocess",
+          "sys",
+          "tempfile",
+          "zipfile"
+        ],
+        "persistent_state_signals": [
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130": "2026-11-30: CI-built release staging tool (publisher workflow); see commit log"
+    },
+    {
       "path": "tools/tla/check.mjs",
       "sha256": "0d0aaca04344ad0f22883d2efb1732c940a32f6fb3c5ccf794161f403816d614",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -20809,6 +20852,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tools/stage_ci_release.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tools/tla/LICENSE.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -20846,7 +20894,7 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 605,
-    "implementation/tool": 347,
+    "implementation/tool": 348,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
     "test/support input": 107,

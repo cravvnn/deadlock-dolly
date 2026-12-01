@@ -2,11 +2,14 @@
 
 [Documentation](README.md) · [User guide](USER_GUIDE.md)
 
-Build and test release packages locally. Publishing source, creating a version
-tag or publishing a GitHub Release must not start a hosted build. The retained
-`.github/workflows/windows.yml` is manual-only; use it only if you explicitly
-choose to spend GitHub Actions minutes. Do not rerun an old hosted failure as part
-of the normal release process.
+Anyone can build and test the packages locally with the commands below. Published
+release packages come from a manual run of `.github/workflows/windows.yml`
+(**Build Windows app**) on the release commit, after the local checks pass; the
+maintainer then stages that run's files with `tools/stage_ci_release.py` and
+publishes by hand (see [publishing](internal/UPDATING.md#for-the-publisher)).
+Publishing source, creating a version tag or publishing a GitHub Release must not
+start a hosted build, and the workflow stays manual-only. Do not rerun an old
+hosted failure as part of the normal release process.
 
 ## Update the source repository
 

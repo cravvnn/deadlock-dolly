@@ -152,21 +152,38 @@ updating the body cannot replace the parser inside an older running executable.
 1. Use a new increasing version in `dolly/__init__.py` for every public build.
    Update the README's static version badge, Current source line and current
    release-notes link to the same version.
-2. Build locally with `tools/build_windows.py`; do not build on GitHub Actions.
-   The build includes Dolly.exe with embedded update/recovery, a file manifest, bundled
-   FFmpeg, and matching native/Python components. Both GUI and updater smoke
-   checks must pass.
-3. Create a release from the intended commit on main, using a tag such as
+2. Run the local checks (native build and tests, Python tests, TLA models) and,
+   for a game update, the bounded live check on your own PC; GitHub Actions
+   cannot run the game. Push the release commit to `main`.
+3. Build the release on GitHub Actions: run **Build Windows app**
+   (`gh workflow run windows.yml --ref main -f sign=false`, or `sign=true` once
+   SignPath signing is in use). The run builds both ZIPs with
+   `tools/build_windows.py`, so the Windows ZIP includes Dolly.exe with embedded
+   update/recovery, a file manifest, bundled FFmpeg and matching native/Python
+   components, and both GUI and updater smoke checks must pass.
+4. When the run succeeds, bring it back to your PC:
+
+   ```
+   python tools/stage_ci_release.py --commit <released commit> --dist-root <your dist folder>
+   ```
+
+   It downloads that commit's build, checks `SHA256SUMS.txt` and the version in
+   both ZIPs, and writes `<version>-<date>/` with the Windows ZIP, the Source ZIP,
+   `SHA256SUMS.txt` and `Release_Description.md` (the release notes to paste).
+   It never tags, uploads or publishes. Publish from that folder only; a local
+   `tools/build_windows.py` build is still possible, but its native binaries do
+   not rebuild byte-for-byte, so do not mix its files with the CI build's.
+5. Create a release from the intended commit on main, using a tag such as
    `v0.6.52-alpha`. Attach only the generated
    `Deadlock_Dolly_0.6.52-alpha_Windows_x64.zip`: it is what users install and
    the only asset the updater reads. Leave
-   `Deadlock_Dolly_0.6.52-alpha_Source.zip` and `SHA256SUMS.txt` in `dist/` as
-   local build records. Source is public, so developers use the tag or the
+   `Deadlock_Dolly_0.6.52-alpha_Source.zip` and `SHA256SUMS.txt` in the dist folder as
+   build records. Source is public, so developers use the tag or the
    repository; release notes may describe them as records, not attachments.
-4. Leave GitHub's pre-release box unchecked and mark the release Latest.
+6. Leave GitHub's pre-release box unchecked and mark the release Latest.
    "alpha" can remain in the title and version. GitHub must expose the uploaded
    Windows asset's SHA-256 digest before the updater accepts it.
-5. Experimental branches should publish as pre-releases and should not be Latest.
+7. Experimental branches should publish as pre-releases and should not be Latest.
 
 Selection follows GitHub's Latest designation, not branch polling. The publisher
 is responsible for designating a main-branch build as Latest. A push or source

@@ -780,6 +780,7 @@ tools/generate_ui_tokens.py
 tools/publish_definitions.py
 tools/release_files.py
 tools/release_status.py
+tools/stage_ci_release.py
 tools/update_game.py
 assets/fonts/inter/Inter-Bold.ttf
 assets/fonts/inter/Inter-Medium.ttf
