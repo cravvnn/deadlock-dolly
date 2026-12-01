@@ -257,6 +257,22 @@ void test_actions() {
         set({3});
         require(anim::valid_action(kind, 5, p), "delete key");
     }
+    set({3, 77, 1.2, 0.15, 1.0, 2, 0});
+    require(anim::valid_action(1, 4, p), "chain a clip");
+    set({3, 77, 1.2, 0.15, 1.0, 2, 0.8});
+    require(anim::valid_action(1, 4, p), "chain promoting the active clip");
+    set({3, 77, 1.2, 1.5, 1.0, 2, 0});
+    require(!anim::valid_action(1, 4, p), "chain blend above 1 s");
+    set({3, 77, 1.2, 0.15, 1.0, 2, 0.01});
+    require(!anim::valid_action(1, 4, p), "promoted clip too short");
+    set({3, 0, 1.2, 0.15, 1.0, 2, 0});
+    require(!anim::valid_action(1, 4, p), "chain needs a clip id");
+    set({4, 0.15});
+    require(anim::valid_action(1, 4, p), "duplicate after");
+    set({4, 0.15, 1});
+    require(!anim::valid_action(1, 4, p), "duplicate after carries only the blend");
+    set({5});
+    require(!anim::valid_action(1, 4, p), "unknown strip op");
     set({0, 2.0});
     p[3] = std::numeric_limits<double>::quiet_NaN();
     require(!anim::valid_action(2, 0, p), "NaN anywhere rejects");
@@ -305,7 +321,11 @@ void test_crossfade() {
             "the fade starts near 0");
     require(anim::clip_layers(timeline, 3, 1.5, layers) == 1 && layers[0].strip->clip_id == 200,
             "the later strip after the overlap");
-    require(anim::clip_layers(timeline, 3, 3.0, layers) == 0, "nothing after the last strip");
+    require(anim::clip_layers(timeline, 3, 3.0, layers) == 1 && layers[0].hold &&
+                layers[0].strip->clip_id == 200 && layers[0].index == 1 &&
+                near(layers[0].clip_time, 0.5 + 2.0 * 2.0, 1e-3),
+            "after the last strip its final frame holds");
+    require(anim::clip_layers(timeline, 9, 3.0, layers) == 0, "no strip, no layer");
     const auto pairs = anim::overlaps(timeline);
     require(pairs.size() == 1 && pairs[0].a == 0 && pairs[0].b == 1 &&
                 near(pairs[0].start, 0.6) && near(pairs[0].end, 1.0),
@@ -324,6 +344,188 @@ void test_crossfade() {
     flipped = {-flipped.x, -flipped.y, -flipped.z, -flipped.w};
     const rig::Quat half = anim::slerp(a.rotation, flipped, 0.5f);
     require(near(std::abs(rig::quat_angles(half).yaw), 45.0, 1e-2), "slerp takes the short way");
+}
+
+// ----- clip chaining ---------------------------------------------------------------
+
+anim::Timeline timeline_of(const anim::WireBlock& block) {
+    anim::Timeline timeline;
+    require(anim::decode(block, timeline), "chain block decodes");
+    return timeline;
+}
+
+void test_plan_chain() {
+    auto block = empty_block(4.0f);
+    // The first strip on a character starts at 0 s.
+    auto plan = anim::plan_chain(timeline_of(*block), 3, 1.2f, 0.15f);
+    require(plan.ok && !plan.chained && plan.start == 0.0f && near(plan.length, 1.2) &&
+                plan.blend == 0.0f && plan.duration == 4.0f,
+            "first chained strip at 0 s");
+    // The next overlaps the last strip by the default blend.
+    add_strip(*block, 3, 100, 0.0f, 1.2f);
+    plan = anim::plan_chain(timeline_of(*block), 3, 0.9f, 0.15f);
+    require(plan.ok && plan.chained && plan.after == 0 && near(plan.start, 1.05) &&
+                near(plan.blend, 0.15),
+            "second strip overlaps by 0.15 s");
+    // A short clip clamps the blend to 40 % of its length.
+    plan = anim::plan_chain(timeline_of(*block), 3, 0.2f, 0.15f);
+    require(near(plan.blend, 0.08) && near(plan.start, 1.12), "short clip clamps the blend");
+    // A short previous strip clamps it too.
+    auto shorter = empty_block();
+    add_strip(*shorter, 3, 100, 0.0f, 0.1f);
+    plan = anim::plan_chain(timeline_of(*shorter), 3, 2.0f, 0.5f);
+    require(near(plan.blend, 0.04) && near(plan.start, 0.06), "short previous strip clamps");
+    require(near(anim::chain_blend(5.0f, 10.0f, 10.0f), 1.0), "blend at most 1 s");
+    require(anim::chain_blend(-1.0f, 10.0f, 10.0f) == 0.0f, "blend at least 0 s");
+    require(anim::chain_blend(std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f) == 0.0f,
+            "NaN blend is 0");
+    // It follows the strip that ends last, whatever the order, and another
+    // character's strips stay apart.
+    add_strip(*block, 3, 200, 1.05f, 2.5f);  // ends 3.55
+    add_strip(*block, 3, 300, 0.5f, 0.5f);
+    add_strip(*block, 4, 400, 0.0f, 9.0f);
+    plan = anim::plan_chain(timeline_of(*block), 3, 1.0f, 0.15f);
+    require(plan.after == 1 && near(plan.start, 3.4), "after the strip that ends last");
+    // The duration grows to the next whole second past the end.
+    require(near(plan.duration, 5.0), "4 s timeline grows to 5 s for a 4.4 s chain");
+    plan = anim::plan_chain(timeline_of(*block), 4, 1.0f, 0.15f);
+    require(near(plan.start, 8.85) && near(plan.duration, 10.0), "other character, own chain");
+    // No room past 300 s.
+    auto full = empty_block(300.0f);
+    add_strip(*full, 3, 100, 0.0f, 300.0f);
+    plan = anim::plan_chain(timeline_of(*full), 3, 1.0f, 0.0f);
+    require(!plan.ok, "no room after 300 s");
+    auto edge = empty_block(300.0f);
+    add_strip(*edge, 3, 100, 0.0f, 299.0f);
+    plan = anim::plan_chain(timeline_of(*edge), 3, 5.0f, 0.15f);
+    require(plan.ok && near(plan.start + plan.length, 300.0, 1e-3) && plan.duration == 300.0f,
+            "the last strip is cut at 300 s");
+    auto order_block = empty_block();
+    add_strip(*order_block, 3, 100, 2.0f, 1.0f);
+    add_strip(*order_block, 4, 100, 0.0f, 1.0f);
+    add_strip(*order_block, 3, 200, 0.0f, 1.0f);
+    const auto order = anim::chain_order(timeline_of(*order_block), 3);
+    require(order.size() == 2 && order[0] == 2 && order[1] == 0, "chain order by start");
+}
+
+// A fake clip library for chain_offset: clip 100 runs +100 units per second
+// along X, clip 200 turns 90 degrees per second on the spot while drifting
+// +10 Y per second, clip 300 stands still.
+bool fake_motion(void*, const anim::Strip& strip, double clip_time, anim::Planar& out) {
+    out = anim::Planar{};
+    if (strip.in_place && strip.clip_id != 200)
+        return true;
+    if (strip.clip_id == 100)
+        out.x = float(100.0 * clip_time);
+    else if (strip.clip_id == 200) {
+        out.yaw = float(1.5707963 * clip_time);
+        if (!strip.in_place)
+            out.y = float(10.0 * clip_time);
+    }
+    return true;
+}
+
+// The root a layer shows: its offset, then its own motion.
+anim::Planar shown(const anim::Timeline& timeline, const anim::ClipLayer& layer) {
+    anim::Planar offset, motion;
+    require(anim::chain_offset(timeline, layer.index, &fake_motion, nullptr, offset),
+            "chain offset known");
+    fake_motion(nullptr, *layer.strip, layer.clip_time, motion);
+    return anim::compose(offset, motion);
+}
+
+anim::Planar blended(const anim::Timeline& timeline, std::uint32_t uid, double t) {
+    anim::ClipLayer layers[2];
+    const std::size_t count = anim::clip_layers(timeline, uid, t, layers);
+    require(count > 0, "a layer at t");
+    anim::Planar a = shown(timeline, layers[0]);
+    if (count == 1)
+        return a;
+    const anim::Planar b = shown(timeline, layers[1]);
+    const float u = layers[1].weight;
+    a.x += (b.x - a.x) * u;
+    a.y += (b.y - a.y) * u;
+    a.yaw += (b.yaw - a.yaw) * u;
+    return a;
+}
+
+void test_root_chain() {
+    // Planar algebra.
+    const anim::Planar p{3.0f, -2.0f, 0.7f};
+    const anim::Planar identity = anim::compose(p, anim::inverse(p));
+    require(near(identity.x, 0) && near(identity.y, 0) && near(identity.yaw, 0),
+            "p * inverse(p) = identity");
+    const anim::Planar turned = anim::compose({0, 0, 1.5707963f}, {10, 0, 0});
+    require(near(turned.x, 0, 1e-3) && near(turned.y, 10, 1e-3), "compose turns the child");
+    const auto back = anim::planar_of(anim::planar_transform(p));
+    require(near(back.x, 3) && near(back.y, -2) && near(back.yaw, 0.7, 1e-5),
+            "planar round trip");
+
+    // Run 0 .. 1 s (100 u/s), melee 0.85 .. 1.85 s, run again 1.7 .. 2.7 s,
+    // all travelling.
+    auto block = empty_block();
+    add_strip(*block, 3, 100, 0.0f, 1.0f, 0.0f, 1.0f, anim::kStripLoop);
+    add_strip(*block, 3, 200, 0.85f, 1.0f, 0.0f, 1.0f, 0u);
+    add_strip(*block, 3, 100, 1.7f, 1.0f, 0.0f, 1.0f, anim::kStripLoop);
+    const anim::Timeline timeline = timeline_of(*block);
+    anim::Planar offset;
+    require(anim::chain_offset(timeline, 0, &fake_motion, nullptr, offset) && offset.x == 0 &&
+                offset.y == 0 && offset.yaw == 0,
+            "the first strip plays as before");
+    require(anim::chain_offset(timeline, 1, &fake_motion, nullptr, offset) &&
+                near(offset.x, 85.0, 1e-3) && near(offset.y, 0.0),
+            "the melee starts where the run is at 0.85 s");
+    // No teleport: the blended root moves smoothly through every hand-off.
+    double worst = 0.0;
+    anim::Planar last = blended(timeline, 3, 0.0);
+    for (double t = 0.005; t < 3.5; t += 0.005) {
+        const anim::Planar now = blended(timeline, 3, t);
+        worst = std::max(worst, double(std::hypot(now.x - last.x, now.y - last.y)));
+        last = now;
+    }
+    // 100 u/s at 5 ms is 0.5 u per step; a snap back to the origin is ~100 u.
+    require(worst < 1.5, "continuous root motion across the chain");
+    // The second run carries the melee's turn: it heads along +Y from 1.7 s.
+    const anim::Planar at_2_2 = blended(timeline, 3, 2.2);
+    const anim::Planar at_2_6 = blended(timeline, 3, 2.6);
+    const double heading = std::atan2(at_2_6.y - at_2_2.y, at_2_6.x - at_2_2.x);
+    require(near(heading, 1.5707963 * 0.85, 0.02) &&
+                near(std::hypot(at_2_6.x - at_2_2.x, at_2_6.y - at_2_2.y), 40.0, 0.5),
+            "the next run follows the turn the melee had made");
+    // Hold forward: past the last strip the final frame holds.
+    const anim::Planar at_3 = blended(timeline, 3, 3.0);
+    const anim::Planar at_9 = blended(timeline, 3, 9.0);
+    require(near(at_3.x, at_9.x) && near(at_3.y, at_9.y) && near(std::hypot(at_3.x - at_2_6.x, at_3.y - at_2_6.y), 10.0, 0.1),
+            "the final frame holds after the last strip");
+
+    // All In place: nothing carries (exactly as before).
+    auto still = empty_block();
+    add_strip(*still, 5, 100, 0.0f, 1.0f);
+    add_strip(*still, 5, 200, 0.85f, 1.0f);
+    add_strip(*still, 5, 100, 1.7f, 1.0f);
+    const anim::Timeline locked = timeline_of(*still);
+    for (std::size_t i = 0; i < 3; ++i) {
+        require(anim::chain_offset(locked, i, &fake_motion, nullptr, offset) && offset.x == 0 &&
+                    offset.y == 0 && offset.yaw == 0,
+                "In place strips carry no offset");
+    }
+    for (double t = 0.0; t < 3.0; t += 0.05) {
+        const anim::Planar now = blended(locked, 5, t);
+        require(near(now.x, 0.0) && near(now.y, 0.0), "In place stays on the spot");
+    }
+    // A gap: the next strip starts where the earlier one held.
+    auto gap = empty_block();
+    add_strip(*gap, 6, 100, 0.0f, 1.0f, 0.0f, 1.0f, 0u);
+    add_strip(*gap, 6, 100, 2.0f, 1.0f, 0.0f, 1.0f, 0u);
+    const anim::Timeline gapped = timeline_of(*gap);
+    require(near(blended(gapped, 6, 1.5).x, 100.0, 0.05) &&
+                near(blended(gapped, 6, 2.0).x, 100.0, 0.05) &&
+                near(blended(gapped, 6, 2.5).x, 150.0, 0.05),
+            "a gap holds, then the next strip carries on");
+    // Unknown motion (a clip still decoding) answers identity.
+    auto unknown = [](void*, const anim::Strip&, double, anim::Planar&) { return false; };
+    require(!anim::chain_offset(timeline, 2, unknown, nullptr, offset) && offset.x == 0,
+            "unknown motion is identity");
 }
 
 void test_pose_slerp() {
@@ -527,6 +729,73 @@ void test_installed_crossfade() {
     require(anim::clip_layers(timeline, uid, 2.2, layers) == 1, "2.2 s: the melee");
     std::printf("  abrams crossfade: %zu bones, widest arc %.1f deg, arc error %.2e\n", bones,
                 moved * 57.29578, worst);
+
+    // Continuous root motion: Run -> Melee -> Run with In place off travels on
+    // from each hand-off (the shown roots, offset and sampled, never jump).
+    struct Clips {
+        const vnmclip::DecodedClip* run;
+        const vnmclip::DecodedClip* melee;
+        std::uint32_t run_id;
+    } clips{run_clip.get(), melee_clip.get(), vnmclip::clip_id(run)};
+    auto motion = [](void* context, const anim::Strip& strip, double clip_time,
+                     anim::Planar& out) {
+        const auto& c = *static_cast<const Clips*>(context);
+        const auto* clip = strip.clip_id == c.run_id ? c.run : c.melee;
+        out = anim::planar_of(vnmclip::root_motion(*clip, clip_time, strip.loop, strip.in_place));
+        return true;
+    };
+    auto chain = empty_block();
+    add_strip(*chain, uid, vnmclip::clip_id(run), 0.0f, 1.2f, 0.0f, 1.0f, anim::kStripLoop);
+    add_strip(*chain, uid, vnmclip::clip_id(melee), 1.05f, 0.67f, 0.0f, 1.0f, 0u);
+    add_strip(*chain, uid, vnmclip::clip_id(run), 1.6f, 1.2f, 0.0f, 1.0f, anim::kStripLoop);
+    const anim::Timeline chained = timeline_of(*chain);
+    std::vector<rig::BoneTransform> fa(bones), fb(bones);
+    // The shown root bone (the first root) of the blended frame at t.
+    auto root_at = [&](double t) {
+        const std::size_t count = anim::clip_layers(chained, uid, t, layers);
+        require(count > 0, "a chain layer");
+        auto shown = [&](const anim::ClipLayer& layer, std::vector<rig::BoneTransform>& out) {
+            require(sample(layer, out), "sample a chain layer");
+            anim::Planar offset;
+            require(anim::chain_offset(chained, layer.index, motion, &clips, offset),
+                    "chain offset");
+            const rig::BoneTransform shift = anim::planar_transform(offset);
+            for (std::size_t bone = 0; bone < bones; ++bone)
+                if (skeleton->parents[bone] < 0)
+                    out[bone] = rig::concat(shift, out[bone]);
+        };
+        shown(layers[0], fa);
+        if (count == 2) {
+            shown(layers[1], fb);
+            anim::blend_frames(fa.data(), fb.data(), bones, layers[1].weight, mixed.data());
+        } else {
+            mixed = fa;
+        }
+        for (std::size_t bone = 0; bone < bones; ++bone)
+            if (skeleton->parents[bone] < 0)
+                return mixed[bone];
+        return mixed[0];
+    };
+    const rig::BoneTransform start = root_at(0.0);
+    rig::BoneTransform last = start;
+    double step = 0.0, travel = 0.0;
+    for (double t = 0.01; t <= 3.5; t += 0.01) {
+        const rig::BoneTransform now = root_at(t);
+        const double d = std::hypot(now.position[0] - last.position[0],
+                                    now.position[1] - last.position[1]);
+        step = std::max(step, d);
+        last = now;
+    }
+    travel = std::hypot(last.position[0] - start.position[0],
+                        last.position[1] - start.position[1]);
+    const rig::BoneTransform held = root_at(6.0);
+    require(near(held.position[0], last.position[0], 1e-3) &&
+                near(held.position[1], last.position[1], 1e-3),
+            "the final frame holds after the chain");
+    // A run covers ~3-4 u per 10 ms; snapping back to the origin would be tens.
+    require(step < 8.0, "no teleport across the Abrams chain");
+    require(travel > 100.0, "the chain travels on (no snap back to the origin)");
+    std::printf("  abrams chain: travel %.1f u, widest 10 ms step %.2f u\n", travel, step);
 }
 
 }  // namespace
@@ -539,6 +808,8 @@ int main() {
         test_actions();
         test_easing_and_angles();
         test_crossfade();
+        test_plan_chain();
+        test_root_chain();
         test_pose_slerp();
         test_moves();
         test_installed_crossfade();

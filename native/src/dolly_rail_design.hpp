@@ -318,7 +318,7 @@ struct SandboxUiState {
         } freeze;
         // First row, its star and the Freeze button last drawn, for the rail
         // regression (clicked through the same hit tests the user hits).
-        ImVec4 first_row_rect{}, first_star_rect{}, list_rect{};
+        ImVec4 first_row_rect{}, first_star_rect{}, list_rect{}, chain_rect{};
     } clips;
     // The floating Browse clips popup (Rig drawer Clips page > Browse clips...):
     // scope and category tree, the virtualized list with status badges and a
@@ -328,6 +328,9 @@ struct SandboxUiState {
     struct ClipPopup {
         bool open = false;
         std::uint32_t uid = 0;  // the character it browses
+        // Opened by the Anim dock's + Add Clip: it stays while the dock shows
+        // Anim, with or without the Rig drawer.
+        bool from_dock = false;
         // Window rect (screen px, whole pixels); placed on first draw.
         bool placed = false;
         float placed_scale = 0;
@@ -397,10 +400,14 @@ struct SandboxUiState {
         double escape_at = -1;
         // Rects last drawn (tests click through the same hit tests).
         ImVec4 rect{}, title_rect{}, close_rect{}, list_rect{}, first_row_rect{},
-            first_star_rect{}, canvas_rect{}, search_rect{}, resize_rect{};
+            first_star_rect{}, canvas_rect{}, search_rect{}, resize_rect{}, chain_rect{};
         ImVec4 scope_rect[2]{}, favorites_rect{}, category_rect[clip_browse::kCategoryFacets]{},
             badge_rect[clip_browse::kBadgeFacets]{};
     } clip_popup;
+
+    // + Chain's default crossfade (the Anim dock's Blend field, 0..1 s;
+    // anim::kChainBlendDefault). Browse clips and the Clips page chain with it.
+    float chain_blend = 0.15f;
 
     bool busy() const noexcept {
         return drag_active || gizmo.active || ring.active || ik_drag.active;

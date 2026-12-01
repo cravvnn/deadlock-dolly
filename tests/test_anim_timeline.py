@@ -300,7 +300,96 @@ class EvaluatorTests(unittest.TestCase):
         self.assertAlmostEqual(tb, 0.5 + 0.2 * 2.0)
         (only,) = anim.clip_layers(value, 7, 1.5)
         self.assertEqual(only[0]["clip_id"], 200)
-        self.assertEqual(anim.clip_layers(value, 7, 3.0), [])
+        # Hold forward: past the last strip its final frame holds.
+        ((held, held_time, held_weight),) = anim.clip_layers(value, 7, 3.0)
+        self.assertEqual((held["clip_id"], held_weight), (200, 1.0))
+        self.assertAlmostEqual(held_time, 0.5 + 2.0 * 2.0, places=3)
+        self.assertEqual(anim.clip_layers(value, 8, 3.0), [])
+
+    def test_plan_chain_blends_clamps_and_grows(self):
+        empty = anim.validate({"duration_s": 4.0, "clips": [strip(uid=9, length=1.0)]})
+        plan = anim.plan_chain(empty, 3, 1.2)
+        self.assertEqual((plan["start_s"], plan["blend_s"], plan["after"]), (0.0, 0.0, None))
+        value = anim.validate({"duration_s": 4.0, "clips": [strip(uid=3, length=1.2)]})
+        plan = anim.plan_chain(value, 3, 0.9, 0.15)
+        self.assertAlmostEqual(plan["start_s"], 1.05)
+        self.assertAlmostEqual(plan["blend_s"], 0.15)
+        # Short clips clamp the blend to 40 % of either strip.
+        self.assertAlmostEqual(anim.plan_chain(value, 3, 0.2, 0.15)["blend_s"], 0.08)
+        short = anim.validate({"clips": [strip(uid=3, length=0.1)]})
+        self.assertAlmostEqual(anim.plan_chain(short, 3, 2.0, 0.5)["blend_s"], 0.04)
+        self.assertEqual(anim.chain_blend(5.0, 10.0, 10.0), 1.0)
+        self.assertEqual(anim.chain_blend(-1.0, 10.0, 10.0), 0.0)
+        self.assertEqual(anim.chain_blend(NAN, 1.0, 1.0), 0.0)
+        # The duration grows to the next whole second past the chain's end.
+        value, index = anim.chain_strip(value, 3, 0x2002, 2.5, 0.15)
+        self.assertEqual(index, 1)
+        self.assertAlmostEqual(value["clips"][1]["start_s"], 1.05)
+        self.assertEqual(value["duration_s"], 4.0)
+        value, _index = anim.chain_strip(value, 3, 0x2003, 1.0, 0.15)
+        self.assertAlmostEqual(value["clips"][2]["start_s"], 3.4)
+        self.assertEqual(value["duration_s"], 5.0)
+        self.assertEqual(anim.chain_count(value, 3), 3)
+        self.assertEqual(anim.chain_order(value, 3), [0, 1, 2])
+        full = anim.validate({"duration_s": 300.0,
+                              "clips": [strip(uid=3, length=300.0)]})
+        self.assertIsNone(anim.plan_chain(full, 3, 1.0, 0.0))
+        with self.assertRaises(ValueError):
+            anim.chain_strip(full, 3, 0x2004, 1.0, 0.0)
+
+    def test_continuous_root_motion_and_hold(self):
+        # Clip 100 runs +100 u/s along X; clip 200 turns 90 deg/s and drifts
+        # +10 Y/s when travelling.
+        def motion(item, clip_time):
+            if item["clip_id"] == 100:
+                return (0.0, 0.0, 0.0) if item["in_place"] else (100.0 * clip_time, 0.0, 0.0)
+            return (0.0, 0.0 if item["in_place"] else 10.0 * clip_time,
+                    math.pi / 2 * clip_time)
+
+        def shown(value, uid, t):
+            layers = anim.clip_layers(value, uid, t)
+            points = []
+            for item, clip_time, weight in layers:
+                index = next(i for i, c in enumerate(value["clips"]) if c is item)
+                points.append((anim.compose(anim.chain_offset(value, index, motion),
+                                            motion(item, clip_time)), weight))
+            if len(points) == 1:
+                return points[0][0]
+            (a, _wa), (b, wb) = points
+            return tuple(a[i] + (b[i] - a[i]) * wb for i in range(3))
+
+        value = anim.validate({"clips": [
+            strip(uid=3, clip_id=100, length=1.0, in_place=False),
+            strip(uid=3, clip_id=200, start=0.85, length=1.0, loop=False, in_place=False),
+            strip(uid=3, clip_id=100, start=1.7, length=1.0, in_place=False)]})
+        self.assertEqual(anim.chain_offset(value, 0, motion), (0.0, 0.0, 0.0))
+        offset = anim.chain_offset(value, 1, motion)
+        self.assertAlmostEqual(offset[0], 85.0)
+        # Strip 2 starts where strip 1 is: no teleport anywhere along the chain.
+        last, worst = shown(value, 3, 0.0), 0.0
+        for step in range(1, 700):
+            now = shown(value, 3, step * 0.005)
+            worst = max(worst, math.hypot(now[0] - last[0], now[1] - last[1]))
+            last = now
+        self.assertLess(worst, 1.5)
+        self.assertGreater(math.hypot(last[0], last[1]), 100.0)
+        # Hold forward after the final strip.
+        self.assertEqual(shown(value, 3, 3.0), shown(value, 3, 9.0))
+        # In place throughout: nothing carries, nothing drifts.
+        still = anim.validate({"clips": [
+            strip(uid=5, clip_id=100, length=1.0),
+            strip(uid=5, clip_id=200, start=0.85, length=1.0),
+            strip(uid=5, clip_id=100, start=1.7, length=1.0)]})
+        for index in range(3):
+            self.assertEqual(anim.chain_offset(still, index, motion), (0.0, 0.0, 0.0))
+        for step in range(60):
+            x, y, _yaw = shown(still, 5, step * 0.05)
+            self.assertAlmostEqual(x, 0.0)
+            self.assertAlmostEqual(y, 0.0)
+        # A planar transform undone by its inverse.
+        back = anim.compose((3.0, -2.0, 0.7), anim.inverse((3.0, -2.0, 0.7)))
+        for value_ in back:
+            self.assertAlmostEqual(value_, 0.0)
 
     def test_pose_slerp_under_each_easing(self):
         for easing in anim.EASINGS:
@@ -377,6 +466,63 @@ class DispatchTests(unittest.TestCase):
                     [2, 1, 0, 0, 0, 0, 0]):
             with self.subTest(pose=bad), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_clip", 0, bad)
+
+    def test_chain_promotes_the_active_clip_in_one_undo_step(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        # The character plays Run (not In place) in DLYRIG01.
+        self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1001, 0.0, 1.0, 1, 0])
+        self.assertTrue(rig_pose.clip_of(app.project.objects[hero].rig_pose))
+        steps = len(app.history_keys)
+        # + Chain Melee: Run becomes strip 0 at 0 s, Melee follows it.
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1002, 0.67, 0.15, 1.0, 0, 0.6])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        clips = app.project.anim_timeline["clips"]
+        self.assertEqual([c["clip_id"] for c in clips], [0x1001, 0x1002])
+        self.assertEqual((clips[0]["start_s"], clips[0]["duration_s"]), (0.0, 0.6))
+        self.assertFalse(clips[0]["in_place"])
+        self.assertAlmostEqual(clips[1]["start_s"], 0.6 - 0.15)
+        self.assertFalse(rig_pose.clip_of(app.project.objects[hero].rig_pose))
+        # Two more in a row: each overlaps the last by the clamped blend.
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1003, 3.0, 0.15, 1.0, 3, 0.6])
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1004, 0.2, 0.15, 1.0, 3, 0])
+        clips = app.project.anim_timeline["clips"]
+        self.assertEqual(len(clips), 4)
+        self.assertAlmostEqual(clips[2]["start_s"], 0.45 + 0.67 - 0.15)
+        self.assertAlmostEqual(clips[3]["start_s"], anim.strip_end(clips[2]) - 0.08)
+        self.assertEqual(app.project.anim_timeline["duration_s"], 10.0)
+        self.assertEqual(len(app.history_keys), steps + 3)
+        # One Undo removes exactly one link; the first one brings the clip back.
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.anim_timeline["clips"]), 3)
+        app.shot_history.move()
+        state = app.shot_history.move()
+        self.assertEqual(state.project.anim_timeline, {})
+        self.assertTrue(rig_pose.clip_of(state.project.objects[hero].rig_pose))
+
+    def test_chain_of_the_playing_clip_only_promotes_and_grows_duration(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1001, 0.0, 1.0, 3, 0])
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1001, 0.6, 0.15, 1.0, 3, 0.6])
+        self.assertEqual(len(app.project.anim_timeline["clips"]), 1)
+        # Duplicate after: chains copies; a long one grows the duration.
+        self.dispatch(app, "scene_anim_clip", 0, [4, 0.15, 0, 0, 0, 0, 0])
+        clips = app.project.anim_timeline["clips"]
+        self.assertEqual(len(clips), 2)
+        self.assertAlmostEqual(clips[1]["start_s"], 0.6 - 0.15)
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1005, 12.0, 0.15, 1.0, 3, 0])
+        self.assertEqual(app.project.anim_timeline["duration_s"], 13.0)
+        for bad in ([3, 0, 1.0, 0.15, 1.0, 3, 0], [3, 7, 1.0, 1.5, 1.0, 3, 0],
+                    [3, 7, 0.01, 0.15, 1.0, 3, 0], [3, 7, 1.0, 0.15, 1.0, 4, 0],
+                    [3, 7, 1.0, 0.15, 1.0, 3, 0.01]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_clip", hero, bad)
+        for bad in ([4, 1.5, 0, 0, 0, 0, 0], [4, 0.1, 1, 0, 0, 0, 0]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_clip", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_clip", 9, [4, 0.1, 0, 0, 0, 0, 0])
 
     def test_pose_keys_capture_retime_ease_and_autokey(self):
         app = self.make_app()

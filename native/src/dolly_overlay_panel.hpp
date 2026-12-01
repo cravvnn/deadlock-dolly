@@ -197,7 +197,7 @@ public:
     // Browse clips popup (tests): rects last drawn (0 window, 1 title bar, 2
     // close X, 3 list, 4 first row, 5 its star, 6 stick-figure canvas, 7
     // search field, 8 resize grip, 9 / 10 the two scopes, 11 Favorites,
-    // 12 + n category facet n, 20 + n status facet n), the filtered rows and
+    // 12 + n category facet n, 20 + n status facet n, 40 + Chain), the filtered rows and
     // facet counts, the focused and selected clip, the orbit and the last
     // projected stick figure.
     ImVec4 clip_popup_widget_rect(unsigned which) const noexcept;
@@ -232,8 +232,13 @@ public:
     // The bottom dock: Replay 0, Campaths 1, Curves 2, Anim 3.
     void set_dock_mode(unsigned mode) noexcept;
     // Anim dock diagnostics (screen px): 0 dock, 1 Play, 2 Loop, 3 time, 4 + Key Pose,
-    // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes.
-    ImVec4 anim_rect(unsigned index) const noexcept { return index < 11 ? anim_.rects[index] : ImVec4(); }
+    // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes, 11 Blend,
+    // 12 the first crossfade band; and what the last frame painted.
+    ImVec4 anim_rect(unsigned index) const noexcept {
+        return index < 12 ? anim_.rects[index] : index == 12 ? anim_.overlap_rect : ImVec4();
+    }
+    int anim_trims_drawn() const noexcept { return anim_.trims_drawn; }
+    int anim_crossfades_drawn() const noexcept { return anim_.crossfades_drawn; }
     ImVec4 dock_mode_rect(unsigned index) const noexcept { return index < 4 ? dock_mode_rects_[index] : ImVec4(); }
     float anim_playhead_x() const noexcept { return anim_.playhead_x; }
     int anim_drag() const noexcept { return anim_.drag; }
@@ -494,7 +499,9 @@ private:
         double view_start = 0, view_end = 10;
         float scroll = 0;
         float playhead_x = 0;
-        ImVec4 rects[11]{};
+        ImVec4 rects[12]{};
+        ImVec4 overlap_rect{};
+        int trims_drawn = 0, crossfades_drawn = 0;
     } anim_;
     unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;

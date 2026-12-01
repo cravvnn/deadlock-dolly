@@ -193,6 +193,8 @@ struct ClipLayer {
     const Strip* strip = nullptr;
     double clip_time = 0.0;
     float weight = 1.0f;
+    std::size_t index = 0;  // the strip's index in timeline.strips
+    bool hold = false;      // past the strip's end: its last frame held
 };
 // The strip's clip-local seconds at timeline time `t` (before the clip's own
 // loop / clamp, which the sampler applies).
@@ -200,10 +202,62 @@ double strip_clip_time(const Strip& strip, double t) noexcept;
 // The crossfade weight of the later strip `b` over the earlier `a` at `t`:
 // 0 at the start of their overlap, 1 at its end, smoothstepped in between.
 float crossfade_weight(const Strip& a, const Strip& b, double t) noexcept;
-// The layers of `uid` at `t` (0: no strip covers t). With three or more
-// covering strips the two latest starts win.
+// The clip-local seconds a strip holds once it has ended: a hair before its
+// end, so a looping clip holds its last frame rather than wrapping to frame 0.
+inline constexpr double kHoldLead = 1e-4;
+double hold_clip_time(const Strip& strip) noexcept;
+// The layers of `uid` at `t`. With three or more covering strips the two
+// latest starts win. Where no strip covers t, the strip that ended last
+// before t holds its last frame (one layer, `hold`): after the final strip
+// and in a gap between two. 0 before the character's first strip.
 std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
                         ClipLayer out[2]) noexcept;
+
+// ----- Clip chaining -------------------------------------------------------------
+// + Chain places a clip after the character's last strip with a short
+// crossfade: blend = min(default, 40 % of either strip), 0 .. 1 s.
+inline constexpr float kChainBlendDefault = 0.15f;
+inline constexpr float kChainBlendMax = 1.0f;
+inline constexpr float kChainBlendShare = 0.4f;
+float chain_blend(float blend, float previous_length, float length) noexcept;
+struct ChainPlan {
+    float start = 0.0f;     // the new strip's start
+    float length = 0.0f;    // its length (cut at kDurationMax)
+    float blend = 0.0f;     // its overlap with the strip before (0 for the first)
+    float duration = 0.0f;  // the timeline's duration after the chain
+    std::size_t after = 0;  // the strip it follows (when `chained`)
+    bool chained = false;   // false: the character's first strip, at 0 s
+    bool ok = false;        // false: no room left before kDurationMax
+};
+// Where + Chain puts a `length`-second strip on `uid`: after the strip that
+// ends last, overlapping it by chain_blend; at 0 s when the character has no
+// strip. The duration grows to the next whole second past the chain's end.
+ChainPlan plan_chain(const Timeline& timeline, std::uint32_t uid, float length,
+                     float blend) noexcept;
+// The strips of `uid` in play order (start, then index).
+std::vector<std::size_t> chain_order(const Timeline& timeline, std::uint32_t uid);
+
+// Ground travel of a clip's root: X / Y in model units and the turn about +Z
+// in radians. Chaining carries it from one strip into the next.
+struct Planar {
+    float x = 0.0f, y = 0.0f, yaw = 0.0f;
+};
+// `a` then `b` in a's frame.
+Planar compose(const Planar& a, const Planar& b) noexcept;
+Planar inverse(const Planar& a) noexcept;
+Planar planar_of(const rig::BoneTransform& transform) noexcept;
+rig::BoneTransform planar_transform(const Planar& planar) noexcept;
+// The ground root motion the sampler shows for `strip` at clip-local
+// `clip_time` (in place: the first frame's X / Y). False while unknown.
+using RootMotion = bool (*)(void* context, const Strip& strip, double clip_time, Planar& out);
+// Continuous root motion: the ground offset strip `index` plays under, so a
+// travelling strip starts where the one before it is at the moment it comes
+// in (its start, or the earlier strip's end after a gap) and nothing snaps
+// back to the origin. A hand-off between two In place strips carries nothing,
+// so an all In place chain stays exactly where it was. Identity for the
+// first strip; false (identity) while a clip's motion is still unknown.
+bool chain_offset(const Timeline& timeline, std::size_t index, RootMotion motion, void* context,
+                  Planar& out);
 
 // Interpolate two whole poses: quick controls and limb targets lerp, hands /
 // face / extras lerp and round (hand presets and Look at camera step at the
@@ -232,6 +286,11 @@ bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t, MoveSa
 // Editor action payloads (editor_wire.SANDBOX_ANIM_ACTIONS). `kind` 0 is
 // SceneAnimTimeline, 1 SceneAnimClip, 2 SceneAnimPoseKey, 3 SceneAnimMoveKey;
 // `value` the target index and `pose` the seven values, pose[0] the op.
+// SceneAnimClip op 3 chains clip pose[1] onto the character at `value`
+// (pose[2] its length, pose[3] the default blend 0..1 s, pose[4] speed,
+// pose[5] flags, pose[6] the length of the character's active clip to
+// promote first, 0 for none); op 4 chains a copy of strip `value` after the
+// character's last strip (pose[1] the default blend, pose[2..6] = 0).
 // Rejects an unknown op, a non-integer or out-of-range target, a time outside
 // 0..300 s, a length, trim or speed out of range, stray flags, a merge other
 // than 0 / 1 (or on an op that cannot merge) and non-zero unused values.

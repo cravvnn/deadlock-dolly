@@ -1164,7 +1164,8 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
     // Freeze to pose / Clear.
     {
         k::BeginRow(30, 8);
-        const float half = (k::Avail() - 8) / 2;
+        const float chain_width = std::ceil(k::TextWidth("+ Chain")) + 26;
+        const float half = (k::Avail() - chain_width - 16) / 2;
         const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
         if (k::Button(freezing ? "Freezing...##sandbox-clip-freeze"
                                : "Freeze to pose##sandbox-clip-freeze",
@@ -1180,6 +1181,13 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         }
         k::ItemTooltip("Bakes the frame on screen into bone overrides (at most 64) on the "
                        "Idle or Bind base and stops the clip, as one undo step.");
+        if (k::Button("+ Chain##sandbox-clip-chain", chain_width, k::Btn::Secondary, !active) &&
+            !measuring)
+            clip_ui::chain(d, selected_index, uid, applied, speed_now, loop_now, in_place_now);
+        if (!measuring)
+            clips.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
         if (k::Button("Clear##sandbox-clip-clear", half, k::Btn::Secondary, !active) &&
             !measuring) {
             if (clip_send(d, selected_index, 0, 0.0f, 1.0f, true, true, false, false)) {

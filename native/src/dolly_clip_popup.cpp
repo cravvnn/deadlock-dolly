@@ -7,7 +7,8 @@
 // playback controls. Hovering or selecting a row previews it live on the
 // character in the game (scene_sandbox_runtime::set_clip_preview, no editor
 // action) and on the stick figure, both on the popup's own clock; Apply
-// (action 173) and Freeze to pose (action 174) are the only commits.
+// (action 173), + Chain (an Anim strip, action 181) and Freeze to pose
+// (action 174) are the only commits.
 //
 // Nothing here reads the disk or decodes: the catalog and the decoded clips
 // come from the clip worker (scene_sandbox_runtime::clip_catalog /
@@ -430,6 +431,7 @@ void clip_popup_close(RailDesignState& d) noexcept {
         auto& popup = d.sandbox.clip_popup;
         show_preview(popup, 0, 0, -1, -1);
         popup.open = false;
+        popup.from_dock = false;
         popup.gesture = 0;
         popup.scrubbing = false;
         popup.hover_id = 0;
@@ -485,8 +487,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             if (scene_ptr->items[at].uid == popup.uid && scene_ptr->items[at].rig())
                 index = at;
     }
-    if (!rail_rig_drawer_open() || rail_picker_mode_ || !s.ready || index == ~0u ||
-        sandbox.selected != index) {
+    const bool host = rail_rig_drawer_open() || (popup.from_dock && anim_view_);
+    if (!host || rail_picker_mode_ || !s.ready || index == ~0u || sandbox.selected != index) {
         clip_popup_close(d);
         return;
     }
@@ -993,10 +995,12 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
 
     // ----- Right pane: stick figure, details, controls -----
     bool apply = apply_index;
+    bool chain = false;
     bool freeze = false;
     {
         k::BeginRegion(ImVec2(right_x, body_top), right_w);
-        constexpr float details = 18 + 6 + 18 + 4 + 18 + 14 + 30 + 6 + 30 + 6 + 30 + 14 + 30;
+        constexpr float details =
+            18 + 6 + 18 + 4 + 18 + 14 + 30 + 6 + 30 + 6 + 30 + 14 + 30 + 8 + 30;
         const float canvas_h = std::max(120.f, body_h - details - 14);
         const ImRect canvas = snap(k::Place(0, canvas_h));
         popup.canvas_rect = rect4(canvas);
@@ -1151,20 +1155,29 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.speed = std::clamp(popup.speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
         }
         k::VGap(14);
-        // Apply / Freeze to pose / Close.
+        // Apply / + Chain, then Freeze to pose / Close.
         {
             k::BeginRow(30, 8);
             const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
-            const float freeze_w = std::ceil(k::TextWidth("Freeze to pose")) + 26;
-            const float close_w = 66;
-            const float apply_w = k::Avail() - freeze_w - close_w - 16;
-            if (k::Button("Apply##clip-popup-apply", apply_w, k::Btn::Primary, !target))
+            const float half = (k::Avail() - 8) / 2;
+            if (k::Button("Apply##clip-popup-apply", half, k::Btn::Primary, !target))
                 apply = true;
             k::ItemTooltip("Plays this clip on the character with these Loop, In place and "
                            "Speed settings, as one undo step.");
+            if (k::Button("+ Chain##clip-popup-chain", half, k::Btn::Secondary, !target))
+                chain = true;
+            popup.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+            k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
+            k::EndRow();
+        }
+        k::VGap(8);
+        {
+            k::BeginRow(30, 8);
+            const float close_w = 66;
             if (k::Button(freezing ? "Freezing...##clip-popup-freeze"
                                    : "Freeze to pose##clip-popup-freeze",
-                          freeze_w, k::Btn::Secondary, !popup.focus || freezing))
+                          k::Avail() - close_w - 8, k::Btn::Secondary, !popup.focus || freezing))
                 freeze = true;
             k::ItemTooltip("Bakes the frame on screen into bone overrides (at most 64) on the "
                            "Idle or Bind base, as one undo step.");
@@ -1219,6 +1232,16 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.selected = id;
             popup.playing = true;
         }
+    }
+    // + Chain keeps the popup open, so a run of clicks builds the chain live.
+    if (chain && target) {
+        const std::uint32_t id = popup.cursor >= 0 &&
+                                         popup.cursor < int(popup.filtered.visible.size())
+                                     ? popup.catalog->rows[popup.filtered.visible[std::size_t(
+                                                               popup.cursor)]].id
+                                     : target;
+        if (clip_ui::chain(d, index, uid, id, popup.speed, popup.loop, popup.in_place))
+            popup.selected = id;
     }
     if (freeze && popup.focus && !freezing) {
         // Hold the frame on screen (the runtime solves the shown pose), then

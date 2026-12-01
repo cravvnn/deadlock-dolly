@@ -1700,10 +1700,27 @@ void erase_clip_status(std::uint32_t uid) noexcept {
             slot = ClipStatus{};
 }
 
+// Game thread (anim::chain_offset): the ground root motion the sampler shows
+// for a strip of the character whose RigState is `context`.
+bool chain_motion(void* context, const anim::Strip& strip, double clip_time,
+                  anim::Planar& out) {
+    const auto& state = *static_cast<const RigState*>(context);
+    std::shared_ptr<const clip_service::Prepared> prepared;
+    if (clip_service::prepared(state.shape, strip.clip_id, prepared) !=
+            clip_service::State::Ready ||
+        !prepared || !prepared->clip)
+        return false;
+    out = anim::planar_of(
+        vnmclip::root_motion(*prepared->clip, clip_time, strip.loop, strip.in_place));
+    return true;
+}
+
 // Game thread: the timeline's clip strips of one character at gAnimTime. One
 // strip samples straight into clip_pose; two overlapping strips sample into
 // the fade scratch and crossfade (positions lerp, rotations slerp). A strip
-// still decoding on the worker leaves the other at full weight.
+// still decoding on the worker leaves the other at full weight. Chained
+// strips carry the ground travel of the strips before them (continuous root
+// motion), and past the last strip its final frame holds.
 void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
                    ClipFrame& frame) noexcept {
     anim::ClipLayer layers[2];
@@ -1737,11 +1754,24 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
                       state.anim_shown_revision == gAppliedAnimRevision &&
                       state.anim_shown_idle == idle && state.shown_id == 0);
     if (frame.changed) {
+        bool settled = true;
         auto sample = [&](std::size_t i, rig::BoneTransform* out) {
             const anim::Strip& strip = *layers[i].strip;
-            return vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
-                                        layers[i].clip_time, strip.loop, strip.in_place, out,
-                                        bones);
+            if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
+                                      layers[i].clip_time, strip.loop, strip.in_place, out,
+                                      bones))
+                return false;
+            // The chain's ground travel goes under the roots.
+            anim::Planar offset;
+            if (!anim::chain_offset(*gAnim, layers[i].index, &chain_motion, &state, offset))
+                settled = false;
+            if (offset.x != 0.0f || offset.y != 0.0f || offset.yaw != 0.0f) {
+                const rig::BoneTransform shift = anim::planar_transform(offset);
+                for (std::size_t bone = 0; bone < bones && bone < base.size(); ++bone)
+                    if (bone >= base.parents.size() || base.parents[bone] < 0)
+                        out[bone] = rig::concat(shift, out[bone]);
+            }
+            return true;
         };
         bool sampled = false;
         try {
@@ -1765,7 +1795,8 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
         // shown_id 0 marks a timeline frame, so a committed clip resamples.
         state.shown_id = 0;
         state.shown_time = -1.0;
-        state.anim_shown = gAnimTime;
+        // A chain whose earlier clips still decode resamples once they land.
+        state.anim_shown = settled ? gAnimTime : -1.0;
         state.anim_shown_revision = gAppliedAnimRevision;
         state.anim_shown_idle = idle;
     }

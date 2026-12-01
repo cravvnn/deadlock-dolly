@@ -10,6 +10,12 @@
 //    and a clip-bar drag each send exactly one retime / edit action;
 //  - + Key Pose captures the selected character at the playhead, Delete
 //    removes the selected key, and Escape clears every override;
+//  - Option A crossfades: overlapping strips fuse into one band with an X,
+//    trim handles show only on a hovered strip (an edge inside a crossfade
+//    only while it is the edge under the pointer), the band names its length;
+//  - the Blend field sits in the toolbar row; right-click Duplicate after
+//    chains a copy; + Add Clip opens Browse clips over the dock and its
+//    + Chain sends one chain action and keeps the popup open;
 //  - cancelling with no ImGui context makes no ImGui call.
 // With `output`, writes the 1080p review capture (PPM) there.
 static void anim_dock_regressions(const char* output) {
@@ -86,15 +92,25 @@ static void anim_dock_regressions(const char* output) {
             auto catalog = std::make_shared<sr::ClipCatalog>();
             catalog->model = hero.model;
             catalog->ready = true;
-            sr::ClipRow run, melee;
+            sr::ClipRow run, melee, idle;
             run.id = 0x1001;
             run.name = "Item Run N";
             run.duration = 0.6f;
+            run.frames = 19;
+            run.looping = true;
             melee.id = 0x1002;
             melee.name = "Melee Quick 1";
             melee.duration = 0.67f;
-            catalog->rows = {run, melee};
-            catalog->own_count = 2;
+            melee.frames = 21;
+            melee.category = 4;
+            idle.id = 0x1003;
+            idle.name = "Hideout Stand Idle";
+            idle.duration = 1.8f;
+            idle.frames = 55;
+            idle.looping = true;
+            idle.category = 0;
+            catalog->rows = {run, melee, idle};
+            catalog->own_count = 3;
             sr::clip_catalog_stub = catalog;
         }
         auto timeline = std::make_shared<an::Timeline>();
@@ -111,7 +127,11 @@ static void anim_dock_regressions(const char* output) {
         melee.start = 0.6f;
         melee.length = 1.6f;
         melee.loop = false;
-        timeline->strips = {run, melee};
+        an::Strip idle = run;
+        idle.clip_id = 0x1003;
+        idle.start = 2.05f;  // a 0.15 s crossfade out of the melee
+        idle.length = 1.8f;
+        timeline->strips = {run, melee, idle};
         an::PoseKey look;
         look.uid = 2;
         look.time = 1.4f;
@@ -264,16 +284,21 @@ static void anim_dock_regressions(const char* output) {
 
         // 2. The toolbar: one row, no overlaps, inside the dock.
         const ImVec4 area = panel.anim_rect(0);
-        for (unsigned i = 1; i <= 8; ++i) {
-            const ImVec4 r = panel.anim_rect(i);
+        constexpr unsigned kToolbar[]{1, 2, 3, 4, 5, 6, 7, 11, 8};
+        for (unsigned at = 0; at < 9; ++at) {
+            const ImVec4 r = panel.anim_rect(kToolbar[at]);
             require(!empty(r), "Anim dock: a toolbar control is missing");
             require(r.x >= area.x && r.z <= area.z && r.y >= area.y && r.w <= area.w,
                     "Anim dock: a toolbar control leaves the dock");
             for (unsigned pill = 0; pill < 4; ++pill)
                 require(!overlap(r, panel.dock_mode_rect(pill)),
                         "Anim dock: a toolbar control overlaps a mode pill");
-            for (unsigned j = i + 1; j <= 8; ++j)
-                require(!overlap(r, panel.anim_rect(j)), "Anim dock: two toolbar controls overlap");
+            for (unsigned next = at + 1; next < 9; ++next)
+                require(!overlap(r, panel.anim_rect(kToolbar[next])),
+                        "Anim dock: two toolbar controls overlap");
+            if (at)
+                require(r.x >= panel.anim_rect(kToolbar[at - 1]).z,
+                        "Anim dock: the toolbar is not one left-to-right row");
         }
         const ImVec4 ruler = panel.anim_rect(9), lanes = panel.anim_rect(10);
         require(!empty(ruler) && !empty(lanes) && ruler.w <= lanes.y + 1.0f &&
@@ -283,6 +308,42 @@ static void anim_dock_regressions(const char* output) {
         auto x_at = [&](double time) { return x0 + float(time / 4.0) * (x1 - x0); };
         auto y_at = [&](float design) { return dock->Pos.y + design * s; };
         capture("anim_dock_ui_warp");
+
+        // 2b. Option A crossfades: two fused bands with an X, no trim handle
+        //     at rest, handles only where the pointer is.
+        const float lane_y = y_at(115.0f);  // Abrams' Clip lane centre
+        move(ImVec2(-100, -100));
+        frame();
+        require(panel.anim_crossfades_drawn() == 2, "Anim dock: the two crossfades are not drawn");
+        const ImVec4 band = panel.anim_rect(12);
+        require(!empty(band) && std::abs(band.x - x_at(0.6)) <= 1.5f &&
+                    std::abs(band.z - x_at(1.0)) <= 1.5f && band.y >= lanes.y && band.w <= lanes.w,
+                "Anim dock: the first crossfade band is out of place");
+        require(panel.anim_trims_drawn() == 0, "Anim dock: trim handles show with no hover");
+        move(ImVec2(x_at(0.3), lane_y));
+        frame();
+        require(panel.anim_trims_drawn() == 1,
+                "Anim dock: a hovered strip shows more than its free edge");
+        move(ImVec2(x_at(0.6) + 2.0f * s, lane_y));
+        frame();
+        require(panel.anim_trims_drawn() == 1,
+                "Anim dock: the edge inside the crossfade does not show alone under the pointer");
+        move(ImVec2(x_at(1.4), lane_y));
+        frame();
+        require(panel.anim_trims_drawn() == 0,
+                "Anim dock: a strip between two crossfades shows its inner edges on hover");
+        move(ImVec2(x_at(3.2), lane_y));
+        frame();
+        require(panel.anim_trims_drawn() == 1, "Anim dock: the last strip's free edge is hidden");
+        move(ImVec2(x_at(0.8), lane_y));
+        frame();
+        frame();
+        bool named = false;
+        for (auto* window : ctx->Windows)
+            named |= window->Active && std::strstr(window->Name, "##Tooltip") != nullptr;
+        require(named, "Anim dock: hovering a crossfade does not show its length");
+        move(ImVec2(-100, -100));
+        frame();
 
         // 3. Ruler scrub: the runtime override follows; the release commits once.
         observed_actions.clear();
@@ -368,6 +429,74 @@ static void anim_dock_regressions(const char* output) {
                 "Anim dock: Delete did not remove the selected strip");
         require(panel.anim_selection_kind() == 0, "Anim dock: Delete kept the selection");
 
+        // 6b. Right-click a strip: Duplicate after chains a copy (op 4).
+        observed_actions.clear();
+        move(ImVec2(x_at(0.3), lane_y));
+        button(1, true);
+        button(1, false);
+        settle(2);
+        ImGuiWindow* menu = nullptr;
+        for (auto* window : ctx->Windows)
+            if (window->Active && std::strstr(window->Name, "##Popup"))
+                menu = window;
+        require(menu != nullptr, "Anim dock: right-click did not open the strip menu");
+        ctx->NavNextActivateId = menu->GetID("Duplicate after");
+        settle(3);
+        require(!observed_actions.empty() &&
+                    observed_actions.back().action == dolly::EditorAction::SceneAnimClip &&
+                    observed_actions.back().value == 0 && observed_actions.back().pose[0] == 4 &&
+                    std::abs(observed_actions.back().pose[1] - an::kChainBlendDefault) < 1e-6,
+                "Anim dock: Duplicate after is not one chain action");
+        move(ImVec2(-100, -100));
+        settle(2);
+
+        // 6c. + Add Clip with no playing clip opens Browse clips over the
+        //     dock; + Chain sends one chain action and the popup stays.
+        observed_actions.clear();
+        activate("+ Add Clip###anim-add-clip");
+        settle(4);
+        require(panel.clip_popup_open(), "Anim dock: + Add Clip did not open Browse clips");
+        const ImVec4 popup_rect = panel.clip_popup_widget_rect(0);
+        const ImVec4 chain_rect = panel.clip_popup_widget_rect(40);
+        require(!empty(chain_rect) && chain_rect.x >= popup_rect.x && chain_rect.z <= popup_rect.z &&
+                    chain_rect.w <= popup_rect.w,
+                "Browse clips: + Chain is missing or leaves the popup");
+        const ImVec4 row = panel.clip_popup_widget_rect(4);
+        require(!empty(row), "Browse clips: no first row");
+        move(ImVec2(row.x + (row.z - row.x) * .5f, (row.y + row.w) * .5f));
+        button(0, true);
+        button(0, false);
+        settle(8);
+        observed_actions.clear();
+        const ImVec2 chain_at((chain_rect.x + chain_rect.z) * .5f, (chain_rect.y + chain_rect.w) * .5f);
+        move(chain_at);
+        settle(2);
+        button(0, true);
+        button(0, false);
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                    observed_actions[0].value == 1 && observed_actions[0].pose[0] == 3 &&
+                    observed_actions[0].pose[1] >= 0x1001 && observed_actions[0].pose[1] <= 0x1003 &&
+                    observed_actions[0].pose[2] >= 0.6 - 1e-4 &&
+                    std::abs(observed_actions[0].pose[3] - an::kChainBlendDefault) < 1e-6 &&
+                    observed_actions[0].pose[6] == 0.0,
+                "Browse clips: + Chain is not one chain action");
+        {
+            double p[7];
+            for (int i = 0; i < 7; ++i)
+                p[i] = observed_actions[0].pose[i];
+            require(an::valid_action(1, observed_actions[0].value, p),
+                    "Browse clips: the chain action does not validate");
+        }
+        require(panel.clip_popup_open(), "Browse clips: + Chain closed the popup");
+        // The proof capture: the chain's X crossfades with a hovered strip,
+        // beside Browse clips and its + Chain.
+        move(ImVec2(x_at(3.2), lane_y));
+        settle(2);
+        capture("anim_crossfade_option_a_warp");
+        move(ImVec2(-100, -100));
+
         // 7. Escape stops the dock's playback; a scrub left open is cleared
         //    with no ImGui context.
         sr::set_anim_playing(true);
@@ -406,8 +535,9 @@ static void anim_dock_regressions(const char* output) {
         dolly::anim_timeline_stub.reset();
         sr::anim_clock_stub = {};
         std::printf("Anim dock %s: 4 mode pills clear of Play cinematic and the Curves groups, "
-                    "one-row toolbar, scrub, diamond select / retime, clip drag, + Key Pose, "
-                    "Delete and Escape passed.\n",
+                    "one-row toolbar with Blend, Option A crossfades and hover-only trims, "
+                    "scrub, diamond select / retime, clip drag, + Key Pose, Delete, Duplicate "
+                    "after, Browse clips + Chain and Escape passed.\n",
                     config.tag);
     }
 }

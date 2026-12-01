@@ -762,6 +762,8 @@ ImVec4 OverlayPanel::clip_popup_widget_rect(unsigned which) const noexcept {
         return p.category_rect[which - 12];
     if (which >= 20 && which < 20 + unsigned(clip_browse::kBadgeFacets))
         return p.badge_rect[which - 20];
+    if (which == 40)
+        return p.chain_rect;  // + Chain
     return ImVec4();
 }
 unsigned OverlayPanel::clip_popup_visible() const noexcept {

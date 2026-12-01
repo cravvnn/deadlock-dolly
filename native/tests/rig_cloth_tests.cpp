@@ -769,6 +769,48 @@ void test_installed() {
             worst_rest_turn = std::max(worst_rest_turn, rest_turn);
             worst_sheet_move = std::max(worst_sheet_move, sheet_move);
         }
+        if (slug == "abrams") {
+            // A travelling clip (item_run_n, In place off): the coat's sheet
+            // roots, which no clip drives, travel with the body through FK
+            // and the constraints; In place keeps them where they hang.
+            namespace vc = dolly::vnmclip;
+            const std::string run = "models/heroes_wip/abrams/clips/item_run_n.vnmclip_c";
+            const auto clip = vc::load_clip(*library, run, &error);
+            require(clip != nullptr, "decode item_run_n: " + error);
+            vc::ClipBinding binding;
+            require(vc::make_binding(*clip, model.skeleton, binding), "bind item_run_n");
+            auto posed = [&](double t, bool in_place) {
+                Skeleton frame = model.skeleton;
+                require(vc::sample_clip(*clip, binding, model.skeleton, t, true, in_place,
+                                        frame.bind_local.data(), frame.size()),
+                        "sample item_run_n");
+                std::vector<BoneTransform> out;
+                require(solve_model(frame, {}, out) && apply_constraints(constraints, out),
+                        "solve item_run_n");
+                return out;
+            };
+            const auto start = posed(0.0, false), ran = posed(0.5, false);
+            const auto still = posed(0.5, true);
+            const float tx = ran[0].position[0] - start[0].position[0];
+            const float ty = ran[0].position[1] - start[0].position[1];
+            require(std::hypot(tx, ty) > 60.0f, "Abrams' run travels");
+            float lag = 0.0f, drift = 0.0f;
+            std::size_t undriven = 0;
+            for (std::size_t b = 0; b < model.skeleton.size(); ++b) {
+                if (model.skeleton.names[b].rfind("$cloth", 0) != 0)
+                    continue;
+                ++undriven;
+                lag = std::max(lag, std::hypot(ran[b].position[0] - start[b].position[0] - tx,
+                                               ran[b].position[1] - start[b].position[1] - ty));
+                drift = std::max(drift, std::hypot(still[b].position[0] - start[b].position[0],
+                                                   still[b].position[1] - start[b].position[1]));
+            }
+            require(undriven > 100, "Abrams has coat sheet bones");
+            std::printf("  abrams run: travel %.1f u, coat sheet lag %.2f u, in place drift %.2f u\n",
+                        double(std::hypot(tx, ty)), double(lag), double(drift));
+            require(lag < 20.0f, "Abrams' coat travels with a run (In place off)");
+            require(drift < 20.0f, "Abrams' coat stays put on an In place run");
+        }
         if (!rig.empty())
             ++with_cloth;
         total_nodes += rig.nodes.size();

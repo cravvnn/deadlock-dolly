@@ -956,11 +956,79 @@ def _scene_anim_timeline(app, event, publish):
     _scene_changed(app, publish, message)
 
 
+def _anim_chain(app, event, publish, values):
+    """+ Chain (op 3): place clip ``a`` after the character's last strip with
+    a short crossfade, as one Undo step. A character with no strip yet first
+    turns its playing clip into strip 0 (and stops it), so the chain starts
+    from what is on screen; chaining that same clip only promotes it."""
+    from . import anim_timeline, rig_pose
+    from . import object_picker as picks
+    _op, a, length, blend, speed, flags, promote = values
+    index = _anim_index(event, len(app.project.objects))
+    obj = app.project.objects[index]
+    if not obj.is_character:
+        raise ValueError("Clip strips go on a character")
+    if a != int(a) or not 0 < a <= 0xFFFFFFFF or flags != int(flags) \
+            or not 0 <= flags <= 3 or not 0.0 <= blend <= anim_timeline.CHAIN_BLEND_MAX \
+            or not anim_timeline.STRIP_MIN <= length <= anim_timeline.DURATION_MAX \
+            or not (promote == 0 or anim_timeline.STRIP_MIN <= promote
+                    <= anim_timeline.DURATION_MAX):
+        raise ValueError("The clip chain is invalid")
+    identity, flags = int(a), int(flags)
+    timeline = _anim_of(app)
+    label = obj.name or "The character"
+    chained = True
+    active = rig_pose.clip_of(obj.rig_pose)
+    if promote and active and not anim_timeline.chain_count(timeline, obj.uid):
+        timeline, _strip = anim_timeline.chain_strip(
+            timeline, obj.uid, active["clip_id"], promote, blend, path=active.get("path"),
+            speed=active["speed"], loop=active["loop"], in_place=active["in_place"])
+        app.project = picks.set_rig_pose(app.project, index,
+                                         rig_pose.with_clip(obj.rig_pose, None))
+        chained = active["clip_id"] != identity
+    path = _scene_clip_path(app, identity)
+    if chained:
+        timeline, _strip = anim_timeline.chain_strip(
+            timeline, obj.uid, identity, length, blend, path=path, speed=speed,
+            loop=bool(flags & anim_timeline.STRIP_LOOP),
+            in_place=bool(flags & anim_timeline.STRIP_IN_PLACE))
+    _anim_set(app, timeline)
+    count = anim_timeline.chain_count(timeline, obj.uid)
+    _scene_changed(app, publish, f"{label} chains {_scene_clip_name(path)} "
+                                 f"({count} clip{'s' if count != 1 else ''} in chain).")
+
+
+def _anim_duplicate_after(app, event, publish, values):
+    """Duplicate after (op 4): chain a copy of strip ``value`` after its
+    character's last strip with the default blend ``a``."""
+    from . import anim_timeline
+    _op, blend, *rest = values
+    if any(rest) or not 0.0 <= blend <= anim_timeline.CHAIN_BLEND_MAX:
+        raise ValueError("The clip chain is invalid")
+    timeline = _anim_of(app)
+    source = timeline["clips"][_anim_index(event, len(timeline.get("clips", [])))]
+    timeline, _strip = anim_timeline.chain_strip(
+        timeline, source["uid"], source["clip_id"], source["duration_s"], blend,
+        path=source.get("path"), trim_in=source["trim_in_s"], speed=source["speed"],
+        loop=source["loop"], in_place=source["in_place"])
+    _anim_set(app, timeline)
+    count = anim_timeline.chain_count(timeline, source["uid"])
+    _scene_changed(app, publish, f"{_anim_label(app, source['uid'])} chains another "
+                                 f"{_scene_clip_name(source.get('path'))} ({count} clips in chain).")
+
+
 def _scene_anim_clip(app, event, publish):
     """Clip strips: add on a character, move / trim / retime (a drag merges
-    into one Undo step) and delete."""
+    into one Undo step), delete, chain a clip (op 3) and duplicate after (op 4)."""
     from . import anim_timeline
-    op, a, b, c, d, e, merge = _scene_pose_values(event, 7)
+    values = _scene_pose_values(event, 7)
+    op, a, b, c, d, e, merge = values
+    if op == 3:
+        _anim_chain(app, event, publish, values)
+        return
+    if op == 4:
+        _anim_duplicate_after(app, event, publish, values)
+        return
     timeline = _anim_of(app)
     if op == 0:
         index = _anim_index(event, len(app.project.objects))

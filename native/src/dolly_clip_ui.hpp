@@ -24,6 +24,16 @@ void star(ImDrawList* dl, ImVec2 centre, float radius, ImU32 colour, bool filled
 // `text` cut at whole UTF-8 code points to fit `width_design` in `role`.
 std::string fit(std::string_view text, float width_design,
                 rail_kit::Role role = rail_kit::Role::Small);
+// + Chain (SceneAnimClip op 3, defined in dolly_anim_panel.cpp): clip `id`
+// after character `uid`'s last Anim strip with the dock's default blend, as
+// one undo step. A character with no strip first turns its playing clip into
+// strip 0 (the editor stops that clip in the same step).
+bool chain(RailDesignState& d, unsigned selected_index, std::uint32_t uid, std::uint32_t id,
+           float speed, bool loop, bool in_place);
+// The clip strips character `uid` holds on the Anim timeline.
+std::size_t chain_count(std::uint32_t uid);
+// "Adds ... (3 clips in chain)." for the + Chain tooltips.
+std::string chain_tooltip(const RailDesignState& d, std::uint32_t uid);
 // The inline page's optimistic apply, so its header and list follow an apply
 // made from the popup.
 void note_applied(Clips& clips, std::uint32_t uid, std::uint32_t id, double now);

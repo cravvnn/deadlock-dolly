@@ -1091,8 +1091,28 @@ to make it taller.
 
 - **+ Add Clip** places the selected character's clip at the playhead. A
   character with no clip opens **Browse clips** first. Drag a clip bar to move
-  it, or drag its left or right edge to trim it. Overlap two clips on one
-  character to crossfade between them. A light ramp marks the blend.
+  it, or drag its left or right edge to trim it. Trim handles appear on the
+  clip under the pointer or the selected one. Overlap two clips on one
+  character to crossfade between them: the overlap shows as one tinted band
+  with a soft X (the outgoing clip fading out, the incoming one fading in).
+  Hover the band to see the crossfade length.
+- **+ Chain** builds a sequence in one click. In **Browse clips** (beside
+  **Apply**) or under the **Clips** page's list, it adds the clip after the
+  character's last clip on the timeline with a short crossfade, as one Undo
+  step. Browse clips stays open, so you can click **Run**, **+ Chain**,
+  **Melee**, **+ Chain**, **Idle**, **+ Chain** in a row and watch the chain
+  grow; the button's tooltip shows how many clips are in the chain. The
+  first + Chain on a character that is already playing a clip turns that
+  clip into the first strip at 0 s, so the chain starts from what you see.
+  The timeline grows to fit the chain. The crossfade is the toolbar's
+  **Blend** (0.15 s by default, 0 to 1 s), and never more than 40 % of either
+  clip.
+- With **In place** off, a chain travels: each clip starts where the one
+  before it is, carrying its ground position and turn, so **Run** into
+  **Melee** into **Run** keeps moving forward instead of snapping back. With
+  **In place** on, clips stay on the spot as before. After the last clip, the
+  character holds its final frame; in a gap between clips it holds the
+  earlier clip's last frame.
 - **+ Key Pose** keys the selected character's whole pose at the playhead:
   quick controls, hands, face and extras, limb IK and the pelvis, and bone
   overrides. Between keys the pose blends smoothly, and bones turn the short
@@ -1103,8 +1123,9 @@ to make it taller.
 
 Click a diamond to select it and jump to its time. Drag it to retime it.
 Right-click it to choose **Smooth**, **Linear** or **Step** easing, or to
-delete it. Right-click a clip bar for **Loop clip**, **In place** and
-**Delete**. **Delete** in the toolbar removes the selection. Drag the ruler or
+delete it. Right-click a clip bar for **Toggle In place**, **Toggle Loop**,
+**Duplicate after** (chains another copy after the character's last clip)
+and **Delete**. **Delete** in the toolbar removes the selection. Drag the ruler or
 any empty lane to scrub. The scene follows the pointer without adding an Undo
 step. The mouse wheel scrolls the lanes; over the ruler, or with **Ctrl**, it
 zooms the time. Hold **Alt** while dragging to skip the 0.01 s snap.

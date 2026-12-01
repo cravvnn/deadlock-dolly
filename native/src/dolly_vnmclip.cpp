@@ -700,18 +700,7 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
     std::uint32_t f0, f1;
     float alpha;
     frame_pair(clip, t, f0, f1, alpha);
-    // Root motion for this time, carried over whole loops unless in place.
-    BoneTransform motion = clip.root_motion_at(t);
-    if (in_place) {
-        const BoneTransform first = clip.root_motion.front();
-        motion.position[0] = first.position[0];
-        motion.position[1] = first.position[1];
-    } else if (loop && clip.duration > 0.0f && clip.frame_count > 1) {
-        const double loops = std::floor(time_s / double(clip.duration));
-        if (std::fabs(loops) >= 1.0)
-            motion = rig::concat(
-                power(clip.root_total, (long long)std::clamp(loops, -1e6, 1e6)), motion);
-    }
+    const BoneTransform motion = root_motion(clip, time_s, loop, in_place);
     // A target root takes its track in the clip's model space (Deadlock's model
     // skeletons root the pelvis, their clip skeletons hang it off root_motion),
     // then the root motion.
@@ -767,10 +756,45 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
         }
         out[i] = finite(s) ? s : b;
     }
+    // A root the clip does not drive (a model's cloth sheet roots) follows the
+    // first driven root rigidly, so with In place off it travels with the body
+    // instead of staying at the origin.
+    std::size_t driven = base.size();
+    for (std::size_t i = 0; i < base.size() && driven == base.size(); ++i)
+        if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) >= 0)
+            driven = i;
+    if (driven < base.size()) {
+        const BoneTransform carry =
+            rig::concat(out[driven], inverse(base.bind_local[driven]));
+        for (std::size_t i = 0; i < base.size(); ++i)
+            if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) < 0) {
+                const BoneTransform s = rig::concat(carry, base.bind_local[i]);
+                out[i] = finite(s) ? s : base.bind_local[i];
+            }
+    }
     return true;
 }
 
 }  // namespace
+
+BoneTransform root_motion(const DecodedClip& clip, double time_s, bool loop,
+                          bool in_place) noexcept {
+    if (!clip.valid() || !std::isfinite(time_s))
+        return BoneTransform{};
+    // Root motion for this time, carried over whole loops unless in place.
+    BoneTransform motion = clip.root_motion_at(clip_time(clip, time_s, loop));
+    if (in_place) {
+        const BoneTransform first = clip.root_motion.front();
+        motion.position[0] = first.position[0];
+        motion.position[1] = first.position[1];
+    } else if (loop && clip.duration > 0.0f && clip.frame_count > 1) {
+        const double loops = std::floor(time_s / double(clip.duration));
+        if (std::fabs(loops) >= 1.0)
+            motion = rig::concat(
+                power(clip.root_total, (long long)std::clamp(loops, -1e6, 1e6)), motion);
+    }
+    return motion;
+}
 
 bool make_binding(const DecodedClip& clip, const rig::Skeleton& target, ClipBinding& out) {
     out.track.assign(target.size(), -1);

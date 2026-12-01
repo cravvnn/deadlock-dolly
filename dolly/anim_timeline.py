@@ -62,6 +62,10 @@ EASING_LABELS = ("Linear", "Smooth", "Step")
 DEFAULT_EASING = "smooth"
 
 FLAG_LOOP = 1
+CHAIN_BLEND_DEFAULT = 0.15
+CHAIN_BLEND_MAX = 1.0
+CHAIN_BLEND_SHARE = 0.4
+HOLD_LEAD = 1e-4
 STRIP_LOOP = 1
 STRIP_IN_PLACE = 2
 MOVE_LIGHT = 1
@@ -313,6 +317,63 @@ def update_strip(timeline, index, *, start=None, length=None, trim_in=None, spee
         if value is not None:
             strip[name] = value
     return _finish(result)
+
+
+def chain_blend(blend, previous_length, length) -> float:
+    """The crossfade + Chain gives a strip: ``min(blend, 40 % of either strip)``."""
+    values = [float(v) for v in (blend, previous_length, length)]
+    if not all(math.isfinite(v) for v in values):
+        return 0.0
+    blend = min(CHAIN_BLEND_MAX, max(0.0, values[0]))
+    return max(0.0, min(blend, values[1] * CHAIN_BLEND_SHARE, values[2] * CHAIN_BLEND_SHARE))
+
+
+def plan_chain(timeline, uid, length, blend=CHAIN_BLEND_DEFAULT) -> dict | None:
+    """Where + Chain puts a ``length``-second strip on ``uid`` (mirrors
+    ``anim::plan_chain``): after the strip that ends last, overlapping it by
+    ``chain_blend``; at 0 s for the character's first strip. The duration grows
+    to the next whole second past the end. ``None`` when no room is left."""
+    timeline = timeline or {}
+    duration, _loop = settings(timeline)
+    length = float(length)
+    if not math.isfinite(length) or length < STRIP_MIN:
+        length = STRIP_MIN
+    last = after = None
+    for index, strip in enumerate(timeline.get("clips", [])):
+        if strip["uid"] == uid and (last is None or strip_end(strip) >= strip_end(last)):
+            last, after = strip, index
+    start = overlap = 0.0
+    if last is not None:
+        overlap = chain_blend(blend, last["duration_s"], length)
+        start = round(max(0.0, strip_end(last) - overlap), 4) + 0.0
+        overlap = max(0.0, strip_end(last) - start)
+    if start > DURATION_MAX - STRIP_MIN:
+        return None
+    length = min(length, DURATION_MAX - start)
+    end = start + length
+    if end > duration:
+        duration = min(DURATION_MAX, float(math.ceil(end - 1e-4)))
+    return {"start_s": start, "duration_s": length, "blend_s": overlap,
+            "timeline_s": max(DURATION_MIN, duration), "after": after}
+
+
+def chain_strip(timeline, uid, clip_id, length, blend=CHAIN_BLEND_DEFAULT, *, path=None,
+                trim_in=0.0, speed=1.0, loop=True, in_place=True) -> tuple[dict, int]:
+    """+ Chain: append a strip after ``uid``'s chain (``plan_chain``) and grow
+    the duration so the whole chain plays. Returns the timeline and the index."""
+    plan = plan_chain(timeline, uid, length, blend)
+    if plan is None:
+        raise ValueError(f"The timeline ends at {DURATION_MAX:g} s; there is no room to chain")
+    result, index = add_strip(timeline, uid, clip_id, plan["start_s"], plan["duration_s"],
+                              path=path, trim_in=trim_in, speed=speed, loop=loop,
+                              in_place=in_place)
+    if plan["timeline_s"] > settings(result)[0]:
+        result = set_duration(result, plan["timeline_s"])
+    return result, index
+
+
+def chain_count(timeline, uid) -> int:
+    return sum(1 for strip in (timeline or {}).get("clips", []) if strip["uid"] == uid)
 
 
 def delete_strip(timeline, index) -> dict:
@@ -614,23 +675,78 @@ def crossfade_weight(a, b, t) -> float:
     return ease("smooth", (t - begin) / (end - begin))
 
 
+def hold_clip_time(strip) -> float:
+    """The clip-local seconds a strip holds after its end (its last frame)."""
+    lead = min(HOLD_LEAD, strip["duration_s"] * 0.5)
+    return strip_clip_time(strip, strip_end(strip) - lead)
+
+
 def clip_layers(timeline, uid, t):
-    """``[(strip, clip_time, weight), ...]``: at most two layers of ``uid`` at ``t``."""
-    latest = previous = None
+    """``[(strip, clip_time, weight), ...]``: at most two layers of ``uid`` at
+    ``t``. Where no strip covers ``t`` the strip that ended last holds its last
+    frame (after the final strip and in a gap); ``[]`` before the first."""
+    latest = previous = ended = None
     for strip in (timeline or {}).get("clips", []):
-        if strip["uid"] != uid or not strip["start_s"] <= t < strip_end(strip):
+        if strip["uid"] != uid or t < strip["start_s"]:
+            continue
+        if t >= strip_end(strip):
+            if ended is None or strip_end(strip) > strip_end(ended) or (
+                    strip_end(strip) == strip_end(ended)
+                    and strip["start_s"] >= ended["start_s"]):
+                ended = strip
             continue
         if latest is None or strip["start_s"] >= latest["start_s"]:
             previous, latest = latest, strip
         elif previous is None or strip["start_s"] >= previous["start_s"]:
             previous = strip
     if latest is None:
-        return []
+        return [] if ended is None else [(ended, hold_clip_time(ended), 1.0)]
     if previous is None:
         return [(latest, strip_clip_time(latest, t), 1.0)]
     weight = crossfade_weight(previous, latest, t)
     return [(previous, strip_clip_time(previous, t), 1.0 - weight),
             (latest, strip_clip_time(latest, t), weight)]
+
+
+def chain_order(timeline, uid) -> list[int]:
+    """The strip indices of ``uid`` in play order (start, then index)."""
+    clips = (timeline or {}).get("clips", [])
+    order = [index for index, strip in enumerate(clips) if strip["uid"] == uid]
+    return sorted(order, key=lambda index: clips[index]["start_s"])
+
+
+def compose(a, b):
+    """Ground transforms ``(x, y, yaw radians)``: ``a`` then ``b`` in a's frame."""
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], a[2] + b[2])
+
+
+def inverse(a):
+    c, s = math.cos(a[2]), math.sin(a[2])
+    return (-(c * a[0] + s * a[1]), -(-s * a[0] + c * a[1]), -a[2])
+
+
+def chain_offset(timeline, index, motion):
+    """The ground offset strip ``index`` plays under (mirrors
+    ``anim::chain_offset``): a travelling strip starts where the strip before it
+    is when it comes in; two In place strips carry nothing. ``motion(strip,
+    clip_time)`` is the ground root motion ``(x, y, yaw)`` the sampler shows."""
+    clips = (timeline or {}).get("clips", [])
+    if not 0 <= index < len(clips):
+        return (0.0, 0.0, 0.0)
+    order = chain_order(timeline, clips[index]["uid"])
+    offset = (0.0, 0.0, 0.0)
+    for at in range(1, len(order)):
+        if order[at - 1] == index:
+            break
+        before, strip = clips[order[at - 1]], clips[order[at]]
+        if before["in_place"] and strip["in_place"]:
+            continue
+        handoff = (strip_clip_time(before, strip["start_s"])
+                   if strip["start_s"] < strip_end(before) else hold_clip_time(before))
+        offset = compose(compose(offset, motion(before, handoff)),
+                         inverse(motion(strip, strip_clip_time(strip, strip["start_s"]))))
+    return offset
 
 
 def _bracket(keys, uid, t):

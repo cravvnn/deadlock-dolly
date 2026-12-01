@@ -449,7 +449,24 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 - **Clips.** Per character, the covering strips with the two latest starts:
   the later one fades in across the overlap (smoothstep of the overlap
   fraction), rotations slerp and positions lerp bone by bone. Clip time is
-  `trim_in + (t - start) * speed`, then the clip's own loop or clamp.
+  `trim_in + (t - start) * speed`, then the clip's own loop or clamp. Where
+  no strip covers `t`, the strip that ended last holds its final frame
+  (hold forward: after the last strip and in a gap; clip time
+  `end - 0.1 ms`, so a loop does not wrap to frame 0). Before a
+  character's first strip nothing plays from the timeline.
+- **Continuous root motion.** Strips of one character play in start order
+  (ties: index). At each hand-off where either strip is not In place, the
+  later strip's roots go under a ground offset (X, Y and the turn about +Z,
+  `anim::chain_offset`) so it starts where the earlier strip is when it comes
+  in: `offset(k) = offset(j) * motion(j, its clip time at k.start, or its
+  held end after a gap) * inverse(motion(k, k's start))`. `motion` is the
+  root motion the sampler shows (`vnmclip::root_motion`: carried over whole
+  loops, the first frame's X / Y when In place). Two In place strips carry
+  nothing, so an all In place chain plays exactly as before. A clip still
+  decoding leaves the offset at identity and the frame resamples once it
+  lands. A model root no clip track drives (Abrams' `$cloth` coat sheet
+  roots) follows the first driven root rigidly in `vnmclip::sample_clip`, so
+  a travelling clip carries the coat instead of leaving it at the origin.
 - **Poses.** Between the keys around `t`, eased by the earlier key: quick
   controls, limb targets and the pelvis lerp, hands / face / extras lerp and
   round (hand presets and Look at camera step at the middle), bones slerp
@@ -501,7 +518,7 @@ preset action, 168 before the stage 3 rig actions).
 | 178 | `scene_sandbox_rig_mesh_groups` | placed index | op (`0` set, `1` model default), mask bits 0..31, bits 32..63, then zeros |
 | 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
 | 180 | `scene_anim_timeline` | `0` | op (`0` duration 1..300 s, `1` playhead, `2` loop 0 / 1), the value, then zeros |
-| 181 | `scene_anim_clip` | placed index (add) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros |
+| 181 | `scene_anim_clip` | placed index (add, chain) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros; op `3` chain: clip id, length, blend (0..1 s), speed, flags, promote length (0 or >= 0.05 s); op `4` duplicate after: blend, zeros |
 | 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete |
 | 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color) |
 
@@ -620,6 +637,20 @@ Deleting a placed object drops its tracks in the same step. Native
 below 256 (or a non-zero target for 180), a time outside 0..300 s, a length,
 trim or speed out of range, stray strip flags, a merge other than 0 / 1 (or
 on an op that cannot merge) and non-zero unused values.
+
+**+ Chain** (181 op 3, from Browse clips, the Clips page and the dock's
+Duplicate after as op 4) needs no new action id: `kEditorActionLast` stays
+183. The strip goes after the character's strip that ends last, overlapping
+it by `blend = min(default, 0.4 * previous length, 0.4 * new length)` (the
+dock's Blend field, 0.15 s by default, 0..1 s); the first strip on a
+character starts at 0 s. The duration grows to the next whole second past
+the new end (at most 300 s; no room left is an error). When the character
+has no strip yet and `promote` is non-zero, its playing DLYRIG01 clip first
+becomes strip 0 at 0 s (`promote` seconds long, its speed, Loop and In
+place) and stops, all in the same Undo step; chaining that same clip only
+promotes it. Duplicate after (op 4) chains a copy of strip `value` (its
+trim, speed and flags) the same way. Native also rejects a blend outside
+0..1 s and a promote length below 0.05 s or above 300 s.
 
 ## Cache files
 

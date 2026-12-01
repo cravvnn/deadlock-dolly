@@ -1,6 +1,9 @@
 // The bottom dock's Anim mode: the shared Replay | Campaths | Curves | Anim
 // mode pills and the calm Kara animation timeline (clip strips, pose and move
-// keys of the placed scene, a scrubbable playhead).
+// keys of the placed scene, a scrubbable playhead). Overlapping strips fuse
+// into one blend band with a soft X crossfade; + Chain (here, in Browse clips
+// and on the Clips page) appends clips after a character's last strip.
+#include "dolly_clip_ui.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_visualization_runtime.hpp"
@@ -15,6 +18,7 @@
 namespace dolly {
 namespace {
 namespace k = rail_kit;
+namespace f = rail_fields;
 namespace t = rail_theme;
 namespace sr = scene_sandbox_runtime;
 
@@ -32,9 +36,12 @@ constexpr float kLanesY = 79;
 constexpr float kClipLane = 24, kKeyLane = 22, kCameraLane = 18, kLaneGap = 2;
 constexpr float kEdgeGrab = 6;      // clip edge trim band
 constexpr float kDiamond = 5.5f;    // diamond half size
+constexpr float kBlendX = 951;      // the Blend field
 constexpr const char* kAnimInfo =
     "Drag playhead to scrub. Drag clip bars to move or trim edges; overlap two clips to "
-    "crossfade. Drag diamonds to retime; right-click for easing.";
+    "crossfade. + Chain in Browse clips appends a clip with the Blend crossfade. Drag "
+    "diamonds to retime; right-click for easing or strip options.";
+static_assert(anim::kChainBlendDefault == 0.15f, "SandboxUiState::chain_blend starts at 0.15 s");
 
 enum DragKind : int {
     DragNone = 0,
@@ -89,6 +96,25 @@ float clip_seconds(const SceneSandboxConfig* scene, std::uint32_t uid, std::uint
     if (sr::clip_status(uid, status) && status.clip_id == id && status.duration > 0.0f)
         return status.duration;
     return 1.0f;
+}
+
+// The overlap windows of one character's strips (as drawn, drafts included):
+// earlier index, later index and the window in seconds.
+std::vector<anim::Overlap> strip_overlaps(const std::vector<anim::Strip>& strips,
+                                          std::uint32_t uid) {
+    std::vector<anim::Overlap> result;
+    for (std::size_t i = 0; i < strips.size(); ++i)
+        for (std::size_t j = i + 1; j < strips.size(); ++j) {
+            if (strips[i].uid != uid || strips[j].uid != uid)
+                continue;
+            const bool i_first = strips[i].start <= strips[j].start;
+            const std::size_t a = i_first ? i : j, b = i_first ? j : i;
+            const float start = strips[b].start;
+            const float end = std::min(strips[a].end(), strips[b].end());
+            if (end > start)
+                result.push_back({a, b, start, end});
+        }
+    return result;
 }
 
 double nice_step(double seconds_per_px) {
@@ -309,6 +335,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 auto& popup = d.sandbox.clip_popup;
                 clip_popup_close(d);
                 popup.open = true;
+                popup.from_dock = true;
                 popup.uid = chosen->uid;
                 popup.frame = ImGui::GetFrameCount();
             }
@@ -337,6 +364,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         anim_.rects[7] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        // Blend: + Chain's default crossfade (0..1 s), presentation state the
+        // Browse clips popup and the Clips page share.
+        k::PaintText(dl, k::Role::Small, "Blend", screen(kBlendX, 25), 14, t::U32(t::text_muted));
+        k::At(kBlendX + 38, 17);
+        {
+            double blend = d.sandbox.chain_blend;
+            const auto e = f::DragField("##anim-blend", &blend, 0.01, anim::kChainBlendDefault, 68,
+                                        false, 0.05);
+            if (e.changed || e.released)
+                d.sandbox.chain_blend = float(
+                    std::clamp(std::round(blend * 100.0) / 100.0, 0.0, double(anim::kChainBlendMax)));
+            k::ItemTooltip("+ Chain crossfade in seconds (0 to 1; at most 40 % of either clip). "
+                           "Drag, or click to type.");
+        }
+        anim_.rects[11] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         k::At(1087, 24);
         k::InfoButton("##anim-info", kAnimInfo);
         anim_.rects[8] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
@@ -505,6 +548,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 }
             }
         } else if (lane_hit->kind == LaneClip) {
+            // An edge beats a body (so both edges inside a crossfade stay
+            // grabbable); among bodies the later start wins.
+            float best_start = -1.0f;
             for (std::size_t i = 0; i < timeline->strips.size(); ++i) {
                 const auto& strip = timeline->strips[i];
                 if (strip.uid != lane_hit->uid)
@@ -512,9 +558,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const float x0 = x_of(strip.start), x1 = x_of(strip.end());
                 if (mouse_x < x0 - 2 || mouse_x > x1 + 2)
                     continue;
+                const int edge =
+                    mouse_x - x0 <= kEdgeGrab ? -1 : x1 - mouse_x <= kEdgeGrab ? 1 : 0;
+                if (hit_kind == 1 && hit_edge != 0 && edge == 0)
+                    continue;
+                if (hit_kind == 1 && (hit_edge == 0) == (edge == 0) && strip.start < best_start)
+                    continue;
                 hit_kind = 1;
                 hit_index = int(i);
-                hit_edge = mouse_x - x0 <= kEdgeGrab ? -1 : x1 - mouse_x <= kEdgeGrab ? 1 : 0;
+                hit_edge = edge;
+                best_start = strip.start;
             }
         }
     }
@@ -686,10 +739,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 p[5] = (clip_loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u);
                 d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
             };
-            if (ImGui::MenuItem("Loop clip", nullptr, strip.loop))
-                edit(!strip.loop, strip.in_place);
-            if (ImGui::MenuItem("In place", nullptr, strip.in_place))
+            if (ImGui::MenuItem("Toggle In place", nullptr, strip.in_place))
                 edit(strip.loop, !strip.in_place);
+            if (ImGui::MenuItem("Toggle Loop", nullptr, strip.loop))
+                edit(!strip.loop, strip.in_place);
+            if (ImGui::MenuItem("Duplicate after")) {
+                // A copy chained after the character's last strip.
+                CameraPose p{};
+                p[0] = 4;
+                p[1] = d.sandbox.chain_blend;
+                d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+            }
             ImGui::Separator();
             if (ImGui::MenuItem("Delete")) {
                 CameraPose p{};
@@ -731,81 +791,181 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         1.5f * s);
         }
     }
+    anim_.trims_drawn = 0;
+    anim_.crossfades_drawn = 0;
+    anim_.overlap_rect = ImVec4();
     if (timeline) {
-        // Clip bars, with the crossfade ramp where two overlap.
-        for (std::size_t i = 0; i < timeline->strips.size(); ++i) {
-            anim::Strip strip = timeline->strips[i];
-            const bool dragging = (anim_.drag == DragStripMove || anim_.drag == DragStripLeft ||
-                                   anim_.drag == DragStripRight) &&
-                                  anim_.drag_index == int(i);
-            if (dragging)
-                strip = anim_.draft_strip;
-            const Lane* lane = nullptr;
-            for (const Lane& candidate : lanes)
-                if (candidate.kind == LaneClip && candidate.uid == strip.uid)
-                    lane = &candidate;
-            if (!lane)
+        // The strips as drawn: a strip being dragged shows its draft.
+        std::vector<anim::Strip> shown = timeline->strips;
+        const bool strip_drag = anim_.drag == DragStripMove || anim_.drag == DragStripLeft ||
+                                anim_.drag == DragStripRight;
+        if (strip_drag && anim_.drag_index >= 0 && anim_.drag_index < int(shown.size()))
+            shown[std::size_t(anim_.drag_index)] = anim_.draft_strip;
+        const bool pointer_free = hovered && anim_.drag == DragNone &&
+                                  !ImGui::IsPopupOpen("##anim-menu");
+        const ImU32 band_fill = t::U32(t::Rgb(ui::rail::ACCENT, .20f));
+        const ImU32 curve_ink = t::U32(t::Rgb(0xdfe7ff, .42f));
+        const ImU32 handle_ink = t::U32(t::Rgb(0xf3f6ff, .85f));
+        for (const Lane& lane : lanes) {
+            if (lane.kind != LaneClip)
                 continue;
-            const float top = lane_top(*lane) + 2, bottom = lane_top(*lane) + lane->h - 2;
-            const float x0 = x_of(strip.start), x1 = x_of(strip.end());
-            const bool chosen_strip = anim_.sel_kind == 1 && anim_.sel_index == int(i);
-            ImVec4 fill = t::accent_default;
-            fill.w = chosen_strip ? .55f : .32f;
-            dl->AddRectFilled(screen(x0, top), screen(x1, bottom), t::U32(fill), 4 * s);
-            dl->AddRect(screen(x0, top), screen(x1, bottom),
-                        chosen_strip ? t::U32(t::text_primary) : accent, 4 * s, 0,
-                        chosen_strip ? 1.5f * s : s);
-            // Trim grips.
-            dl->AddRectFilled(screen(x0 + 1, top + 5), screen(x0 + 3, bottom - 5),
-                              t::U32(t::text_primary));
-            dl->AddRectFilled(screen(x1 - 3, top + 5), screen(x1 - 1, bottom - 5),
-                              t::U32(t::text_primary));
-        }
-        const auto pairs = anim::overlaps(*timeline);
-        for (const auto& overlap : pairs) {
-            const auto& a = timeline->strips[overlap.a];
-            const Lane* lane = nullptr;
-            for (const Lane& candidate : lanes)
-                if (candidate.kind == LaneClip && candidate.uid == a.uid)
-                    lane = &candidate;
-            if (!lane)
+            const float top = lane_top(lane) + 2, bottom = lane_top(lane) + lane.h - 2;
+            if (bottom < kLanesY || top > lanes_bottom)
                 continue;
-            const float top = lane_top(*lane) + 2, bottom = lane_top(*lane) + lane->h - 2;
-            const float x0 = x_of(overlap.start), x1 = x_of(overlap.end);
-            // A soft ramp: the incoming clip's weight rises across the overlap.
-            const ImU32 clear = ImGui::GetColorU32(ImVec4(1, 1, 1, 0.0f));
-            const ImU32 soft = ImGui::GetColorU32(ImVec4(1, 1, 1, 0.18f));
-            dl->AddRectFilledMultiColor(screen(x0, top), screen(x1, bottom), clear, soft, soft,
-                                        clear);
-            dl->AddLine(screen(x0, bottom - 1), screen(x1, top + 1), t::U32(t::text_primary),
-                        1.25f * s);
-        }
-        // Clip names, after any fade-in ramp so the ramp never crosses them.
-        for (std::size_t i = 0; i < timeline->strips.size(); ++i) {
-            anim::Strip strip = timeline->strips[i];
-            if ((anim_.drag == DragStripMove || anim_.drag == DragStripLeft ||
-                 anim_.drag == DragStripRight) &&
-                anim_.drag_index == int(i))
-                strip = anim_.draft_strip;
-            const Lane* lane = nullptr;
-            for (const Lane& candidate : lanes)
-                if (candidate.kind == LaneClip && candidate.uid == strip.uid)
-                    lane = &candidate;
-            if (!lane)
-                continue;
-            const float top = lane_top(*lane) + 2, bottom = lane_top(*lane) + lane->h - 2;
-            float x0 = std::max(x_of(strip.start), kTrackX);
-            for (const auto& overlap : pairs)
-                if (overlap.b == i)
-                    x0 = std::max(x0, x_of(overlap.end));
-            const float x1 = x_of(strip.end()) - 4;
-            if (x1 - x0 < 24)
-                continue;
-            const std::string name = clip_label(scene.get(), strip.uid, strip.clip_id);
-            dl->PushClipRect(screen(x0, top), screen(x1, bottom), true);
-            k::PaintText(dl, k::Role::Small, name.c_str(), screen(x0 + 6, top + 3), 14,
-                         t::U32(t::text_primary));
-            dl->PopClipRect();
+            const auto pairs = strip_overlaps(shown, lane.uid);
+            // Each strip's own (non-overlapped) span: the outgoing bar runs up
+            // to its overlap, the incoming one starts after it.
+            struct Span {
+                float x0, x1;          // the strip
+                float solo0, solo1;    // its own region
+                bool inner_l, inner_r;  // an edge inside a crossfade
+            };
+            std::vector<Span> spans(shown.size());
+            for (std::size_t i = 0; i < shown.size(); ++i) {
+                if (shown[i].uid != lane.uid)
+                    continue;
+                Span& span = spans[i];
+                span.x0 = span.solo0 = x_of(shown[i].start);
+                span.x1 = span.solo1 = x_of(shown[i].end());
+                span.inner_l = span.inner_r = false;
+                for (const auto& overlap : pairs) {
+                    if (overlap.b == i) {
+                        span.solo0 = std::max(span.solo0, x_of(overlap.end));
+                        span.inner_l = true;
+                    }
+                    if (overlap.a == i) {
+                        span.solo1 = std::min(span.solo1, x_of(overlap.start));
+                        span.inner_r = true;
+                    }
+                }
+            }
+            // 1. Bars: each strip fills its own span once (no double tint),
+            //    rounded only on the ends that are not inside a crossfade.
+            for (std::size_t i = 0; i < shown.size(); ++i) {
+                if (shown[i].uid != lane.uid)
+                    continue;
+                const Span& span = spans[i];
+                if (span.solo1 - span.solo0 < 0.5f)
+                    continue;
+                const bool chosen_strip = anim_.sel_kind == 1 && anim_.sel_index == int(i);
+                const bool hot = pointer_free && hit_kind == 1 && hit_index == int(i);
+                ImVec4 fill = t::accent_default;
+                fill.w = chosen_strip ? .52f : hot ? .40f : .32f;
+                ImDrawFlags corners = ImDrawFlags_RoundCornersNone;
+                if (!span.inner_l)
+                    corners |= ImDrawFlags_RoundCornersLeft;
+                if (!span.inner_r)
+                    corners |= ImDrawFlags_RoundCornersRight;
+                dl->AddRectFilled(screen(span.solo0, top), screen(span.solo1, bottom),
+                                  t::U32(fill), 4 * s, corners);
+            }
+            // 2. Blend bands: one cohesive tint with a soft X, the outgoing
+            //    weight falling top-left to bottom-right and the incoming one
+            //    rising bottom-left to top-right (smoothstep, as the evaluator).
+            for (const auto& overlap : pairs) {
+                const float bx0 = x_of(overlap.start), bx1 = x_of(overlap.end);
+                if (bx1 - bx0 < 0.5f)
+                    continue;
+                dl->AddRectFilled(screen(bx0, top), screen(bx1, bottom), band_fill);
+                constexpr int kSteps = 24;
+                ImVec2 out_curve[kSteps + 1], in_curve[kSteps + 1];
+                const float inset = 2.5f;
+                for (int step = 0; step <= kSteps; ++step) {
+                    const float u = float(step) / kSteps;
+                    const float w = anim::ease(anim::Easing::Smooth, u);
+                    const float x = bx0 + (bx1 - bx0) * u;
+                    const float span_y = (bottom - inset) - (top + inset);
+                    out_curve[step] = screen(x, top + inset + span_y * w);
+                    in_curve[step] = screen(x, bottom - inset - span_y * w);
+                }
+                dl->AddPolyline(out_curve, kSteps + 1, curve_ink, ImDrawFlags_None, 1.25f * s);
+                dl->AddPolyline(in_curve, kSteps + 1, curve_ink, ImDrawFlags_None, 1.25f * s);
+                ++anim_.crossfades_drawn;
+                if (anim_.overlap_rect.z <= anim_.overlap_rect.x) {
+                    const ImVec2 lo = screen(bx0, top), hi = screen(bx1, bottom);
+                    anim_.overlap_rect = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                }
+                // Hovering the band names its length.
+                if (pointer_free && lane_hit == &lane && mouse_x >= bx0 && mouse_x <= bx1 &&
+                    !(hit_kind == 1 && hit_edge != 0)) {
+                    char tip[40];
+                    std::snprintf(tip, sizeof(tip), "Crossfade %.2f s",
+                                  double(overlap.end - overlap.start));
+                    k::ShowTooltip(tip);
+                }
+            }
+            // 3. Outlines: a faint rim around each fused run of strips, a crisp
+            //    one around the selected strip.
+            {
+                std::vector<std::size_t> order;
+                for (std::size_t i = 0; i < shown.size(); ++i)
+                    if (shown[i].uid == lane.uid && spans[i].x1 - spans[i].x0 >= 0.5f)
+                        order.push_back(i);
+                std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                    return shown[a].start < shown[b].start;
+                });
+                const ImU32 rim = t::U32(t::Rgb(ui::rail::ACCENT_HOVER, .55f));
+                for (std::size_t at = 0; at < order.size();) {
+                    float x0 = spans[order[at]].x0, x1 = spans[order[at]].x1;
+                    std::size_t next = at + 1;
+                    while (next < order.size() && spans[order[next]].x0 < x1) {
+                        x1 = std::max(x1, spans[order[next]].x1);
+                        ++next;
+                    }
+                    dl->AddRect(screen(x0, top), screen(x1, bottom), rim, 4 * s, 0, s);
+                    at = next;
+                }
+                if (anim_.sel_kind == 1 && anim_.sel_index >= 0 &&
+                    anim_.sel_index < int(shown.size()) &&
+                    shown[std::size_t(anim_.sel_index)].uid == lane.uid) {
+                    const Span& span = spans[std::size_t(anim_.sel_index)];
+                    dl->AddRect(screen(span.x0, top), screen(span.x1, bottom),
+                                t::U32(t::Rgb(0xf3f6ff, .85f)), 4 * s, 0, 1.25f * s);
+                }
+            }
+            // 4. Trim handles only on a hovered or selected strip; an edge
+            //    inside a crossfade only while it is the edge under the
+            //    pointer (or being dragged).
+            for (std::size_t i = 0; i < shown.size(); ++i) {
+                if (shown[i].uid != lane.uid)
+                    continue;
+                const Span& span = spans[i];
+                const bool chosen_strip = anim_.sel_kind == 1 && anim_.sel_index == int(i);
+                const bool hot = pointer_free && hit_kind == 1 && hit_index == int(i);
+                const bool dragged = strip_drag && anim_.drag_index == int(i);
+                if (!chosen_strip && !hot && !dragged)
+                    continue;
+                for (int side : {-1, 1}) {
+                    const bool inner = side < 0 ? span.inner_l : span.inner_r;
+                    const bool edge_hot = (hot && hit_edge == side) ||
+                                          (dragged && anim_.drag == (side < 0 ? DragStripLeft
+                                                                                : DragStripRight));
+                    if (inner && !edge_hot)
+                        continue;
+                    if (dragged && anim_.drag == DragStripMove)
+                        continue;
+                    const float x = side < 0 ? span.x0 + 2.5f : span.x1 - 4.5f;
+                    dl->AddRectFilled(screen(x, top + 5), screen(x + 2, bottom - 5),
+                                      edge_hot ? handle_ink : t::U32(t::Rgb(0xf3f6ff, .55f)),
+                                      1 * s);
+                    ++anim_.trims_drawn;
+                }
+            }
+            // 5. Clip names, kept to each strip's own span (never under an X).
+            for (std::size_t i = 0; i < shown.size(); ++i) {
+                if (shown[i].uid != lane.uid)
+                    continue;
+                const Span& span = spans[i];
+                const float x0 = std::max(span.solo0, kTrackX);
+                const float x1 = span.solo1 - 4;
+                if (x1 - x0 < 24)
+                    continue;
+                const std::string name = clip_label(scene.get(), shown[i].uid, shown[i].clip_id);
+                dl->PushClipRect(screen(x0, top), screen(x1, bottom), true);
+                k::PaintText(dl, k::Role::Small, name.c_str(), screen(x0 + 6, top + 3), 14,
+                             t::U32(t::text_primary));
+                dl->PopClipRect();
+            }
         }
         // Diamonds: pose keys and move keys (a key at 0 s shows whole).
         dl->PushClipRect(screen(kTrackX - kDiamond - 1, kLanesY), screen(kTrackEnd + kDiamond + 1, lanes_bottom),
@@ -880,5 +1040,56 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     }
     k::EndRegion();
 }
+
+namespace clip_ui {
+std::size_t chain_count(std::uint32_t uid) {
+    const auto timeline = editor_scene_anim_snapshot();
+    std::size_t count = 0;
+    if (timeline)
+        for (const auto& strip : timeline->strips)
+            count += strip.uid == uid ? 1u : 0u;
+    return count;
+}
+
+std::string chain_tooltip(const RailDesignState& d, std::uint32_t uid) {
+    const std::size_t count = chain_count(uid);
+    char text[200];
+    std::snprintf(text, sizeof(text),
+                  "Adds this clip after the character's last clip on the Anim timeline with a "
+                  "%.2f s crossfade, as one undo step. %zu clip%s in chain.",
+                  double(d.sandbox.chain_blend), count, count == 1 ? "" : "s");
+    return text;
+}
+
+bool chain(RailDesignState& d, unsigned selected_index, std::uint32_t uid, std::uint32_t id,
+           float speed, bool loop, bool in_place) {
+    if (!uid || !id)
+        return false;
+    const auto scene = editor_scene_sandbox_snapshot();
+    speed = std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin,
+                       rig::kClipSpeedMax);
+    const float length = std::clamp(clip_seconds(scene.get(), uid, id) / speed,
+                                    anim::kStripMinLength, anim::kDurationMax);
+    // A character with no strip yet: its playing clip becomes strip 0.
+    double promote = 0.0;
+    if (!chain_count(uid)) {
+        const auto poses = editor_scene_rig_snapshot();
+        const rig::Pose* pose = poses ? poses->find(uid) : nullptr;
+        if (pose && pose->clip.active())
+            promote = std::clamp(
+                double(clip_seconds(scene.get(), uid, pose->clip.id) / pose->clip.speed),
+                double(anim::kStripMinLength), double(anim::kDurationMax));
+    }
+    CameraPose p{};
+    p[0] = 3;
+    p[1] = double(id);
+    p[2] = length;
+    p[3] = std::clamp(double(d.sandbox.chain_blend), 0.0, double(anim::kChainBlendMax));
+    p[4] = speed;
+    p[5] = (loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u);
+    p[6] = promote;
+    return d.send(EditorAction::SceneAnimClip, double(selected_index), &p);
+}
+}  // namespace clip_ui
 
 }  // namespace dolly

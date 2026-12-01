@@ -274,14 +274,28 @@ float crossfade_weight(const Strip& a, const Strip& b, double t) noexcept {
     return ease(Easing::Smooth, float((t - begin) / (end - begin)));
 }
 
+double hold_clip_time(const Strip& strip) noexcept {
+    const double lead = std::min(kHoldLead, double(strip.length) * 0.5);
+    return strip_clip_time(strip, double(strip.end()) - lead);
+}
+
 std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
                         ClipLayer out[2]) noexcept {
-    // The two covering strips with the latest starts (ties: the later index).
+    // The two covering strips with the latest starts (ties: the later index),
+    // and the strip that ended last before t for the hold.
     const Strip* latest = nullptr;
     const Strip* previous = nullptr;
+    const Strip* ended = nullptr;
+    const Strip* const first = timeline.strips.data();
     for (const Strip& strip : timeline.strips) {
-        if (strip.uid != uid || t < strip.start || t >= strip.end())
+        if (strip.uid != uid || t < strip.start)
             continue;
+        if (t >= strip.end()) {
+            if (!ended || strip.end() > ended->end() ||
+                (strip.end() == ended->end() && strip.start >= ended->start))
+                ended = &strip;
+            continue;
+        }
         if (!latest || strip.start >= latest->start) {
             previous = latest;
             latest = &strip;
@@ -289,16 +303,138 @@ std::size_t clip_layers(const Timeline& timeline, std::uint32_t uid, double t,
             previous = &strip;
         }
     }
-    if (!latest)
-        return 0;
+    if (!latest) {
+        if (!ended)
+            return 0;
+        out[0] = {ended, hold_clip_time(*ended), 1.0f, std::size_t(ended - first), true};
+        return 1;
+    }
     if (!previous) {
-        out[0] = {latest, strip_clip_time(*latest, t), 1.0f};
+        out[0] = {latest, strip_clip_time(*latest, t), 1.0f, std::size_t(latest - first), false};
         return 1;
     }
     const float weight = crossfade_weight(*previous, *latest, t);
-    out[0] = {previous, strip_clip_time(*previous, t), 1.0f - weight};
-    out[1] = {latest, strip_clip_time(*latest, t), weight};
+    out[0] = {previous, strip_clip_time(*previous, t), 1.0f - weight,
+              std::size_t(previous - first), false};
+    out[1] = {latest, strip_clip_time(*latest, t), weight, std::size_t(latest - first), false};
     return 2;
+}
+
+// ----- Clip chaining -------------------------------------------------------------
+
+float chain_blend(float blend, float previous_length, float length) noexcept {
+    if (!finite(blend) || !finite(previous_length) || !finite(length))
+        return 0.0f;
+    blend = std::clamp(blend, 0.0f, kChainBlendMax);
+    return std::max(0.0f, std::min({blend, previous_length * kChainBlendShare,
+                                    length * kChainBlendShare}));
+}
+
+std::vector<std::size_t> chain_order(const Timeline& timeline, std::uint32_t uid) {
+    std::vector<std::size_t> order;
+    for (std::size_t i = 0; i < timeline.strips.size(); ++i)
+        if (timeline.strips[i].uid == uid)
+            order.push_back(i);
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return timeline.strips[a].start < timeline.strips[b].start;
+    });
+    return order;
+}
+
+ChainPlan plan_chain(const Timeline& timeline, std::uint32_t uid, float length,
+                     float blend) noexcept {
+    ChainPlan plan;
+    plan.duration = timeline.duration;
+    if (!finite(length) || length < kStripMinLength)
+        length = kStripMinLength;
+    const Strip* last = nullptr;
+    for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
+        const Strip& strip = timeline.strips[i];
+        if (strip.uid == uid && (!last || strip.end() >= last->end())) {
+            last = &strip;
+            plan.after = i;
+        }
+    }
+    if (last) {
+        plan.chained = true;
+        plan.blend = chain_blend(blend, last->length, length);
+        // Kept to the 1/10000 s the project stores.
+        plan.start = std::round(std::max(0.0f, last->end() - plan.blend) * 10000.0f) / 10000.0f;
+        plan.blend = std::max(0.0f, last->end() - plan.start);
+    }
+    if (plan.start > kDurationMax - kStripMinLength)
+        return plan;
+    plan.length = std::min(length, kDurationMax - plan.start);
+    const float end = plan.start + plan.length;
+    if (end > plan.duration)
+        plan.duration = std::min(kDurationMax, std::ceil(end - 1e-4f));
+    plan.duration = std::max(plan.duration, kDurationMin);
+    plan.ok = true;
+    return plan;
+}
+
+Planar compose(const Planar& a, const Planar& b) noexcept {
+    const float c = std::cos(a.yaw), s = std::sin(a.yaw);
+    Planar out;
+    out.x = a.x + c * b.x - s * b.y;
+    out.y = a.y + s * b.x + c * b.y;
+    out.yaw = a.yaw + b.yaw;
+    return out;
+}
+
+Planar inverse(const Planar& a) noexcept {
+    const float c = std::cos(a.yaw), s = std::sin(a.yaw);
+    Planar out;
+    out.x = -(c * a.x + s * a.y);
+    out.y = -(-s * a.x + c * a.y);
+    out.yaw = -a.yaw;
+    return out;
+}
+
+Planar planar_of(const rig::BoneTransform& transform) noexcept {
+    const rig::Quat q = normalized(transform.rotation);
+    Planar out;
+    out.x = transform.position[0];
+    out.y = transform.position[1];
+    out.yaw = std::atan2(2.0f * (q.w * q.z + q.x * q.y), 1.0f - 2.0f * (q.y * q.y + q.z * q.z));
+    if (!finite(out.x) || !finite(out.y) || !finite(out.yaw))
+        return Planar{};
+    return out;
+}
+
+rig::BoneTransform planar_transform(const Planar& planar) noexcept {
+    rig::BoneTransform out;
+    out.position[0] = planar.x;
+    out.position[1] = planar.y;
+    out.position[2] = 0.0f;
+    out.scale = 1.0f;
+    out.rotation = {0.0f, 0.0f, std::sin(planar.yaw * 0.5f), std::cos(planar.yaw * 0.5f)};
+    return out;
+}
+
+bool chain_offset(const Timeline& timeline, std::size_t index, RootMotion motion, void* context,
+                  Planar& out) {
+    out = Planar{};
+    if (index >= timeline.strips.size() || !motion)
+        return false;
+    const std::vector<std::size_t> order = chain_order(timeline, timeline.strips[index].uid);
+    Planar offset;
+    for (std::size_t at = 1; at < order.size() && order[at - 1] != index; ++at) {
+        const Strip& before = timeline.strips[order[at - 1]];
+        const Strip& strip = timeline.strips[order[at]];
+        if (before.in_place && strip.in_place)
+            continue;
+        // The hand-off: where the earlier strip is when this one comes in.
+        const double handoff = strip.start < before.end() ? strip_clip_time(before, strip.start)
+                                                          : hold_clip_time(before);
+        Planar from, to;
+        if (!motion(context, before, handoff, from) ||
+            !motion(context, strip, strip_clip_time(strip, strip.start), to))
+            return false;
+        offset = compose(compose(offset, from), inverse(to));
+    }
+    out = offset;
+    return true;
 }
 
 rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
@@ -439,6 +575,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     auto length_ok = [](double v) {
         return v >= double(kStripMinLength) - 1e-6 && v <= double(kDurationMax);
     };
+    auto blend_ok = [](double v) { return v >= 0.0 && v <= double(kChainBlendMax); };
     switch (kind) {
     case 0:  // duration, playhead, loop
         if (value != 0)
@@ -462,6 +599,12 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
                    merge_ok(pose[6]);
         if (op == 2)
             return zero(1, 6);
+        if (op == 3)
+            return pose[1] >= 1 && pose[1] <= 4294967295.0 && pose[1] == std::floor(pose[1]) &&
+                   length_ok(pose[2]) && blend_ok(pose[3]) && speed_ok(pose[4]) &&
+                   flags_ok(pose[5]) && (pose[6] == 0.0 || length_ok(pose[6]));
+        if (op == 4)
+            return blend_ok(pose[1]) && zero(2, 6);
         return false;
     case 2:  // pose keys
     case 3:  // move keys

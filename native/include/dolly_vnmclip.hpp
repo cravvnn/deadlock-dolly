@@ -160,10 +160,16 @@ bool make_binding(const DecodedClip& clip, const rig::Skeleton& target, ClipBind
 // space plus the clip's root motion: `in_place` drops the root motion's XY
 // travel (and holds a clip root's own XY at its first frame) while keeping
 // height, turning and the pelvis sway; otherwise the root motion accumulates
-// over whole loops. No allocation, no I/O.
+// over whole loops. A root the clip does not drive (a model's cloth sheet
+// roots) follows the first driven root rigidly, so it travels with the body.
+// No allocation, no I/O.
 bool sample_clip(const DecodedClip& clip, const ClipBinding& binding, const rig::Skeleton& base,
                  double time_s, bool loop, bool in_place, rig::BoneTransform* out,
                  std::size_t out_count) noexcept;
+// The root motion sample_clip puts under the roots at `time_s`: the clip's
+// motion carried over whole loops, or its first frame's X / Y when in place.
+rig::BoneTransform root_motion(const DecodedClip& clip, double time_s, bool loop,
+                               bool in_place) noexcept;
 // Same without a precomputed binding (bones are matched on the fly).
 bool sample_clip(const DecodedClip& clip, const rig::Skeleton& base, double time_s, bool loop,
                  bool in_place, rig::BoneTransform* out, std::size_t out_count) noexcept;
