@@ -1535,5 +1535,9 @@ native/profiles/deadlock-2026-11-30-6891-complete.json
 third_party/cvar_unlocker/unlocker-build-6891.patch
 native/profiles/deadlock-2026-12-01-6894-complete.json
 third_party/cvar_unlocker/unlocker-build-6894.patch
+native/include/dolly_vnmclip.hpp
+native/src/dolly_source2_kv3.hpp
+native/src/dolly_vnmclip.cpp
+native/tests/vnmclip_tests.cpp
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

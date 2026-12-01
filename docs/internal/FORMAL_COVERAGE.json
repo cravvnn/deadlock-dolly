@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 366,
+  "accounted_units": 369,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -9,7 +9,7 @@
     "stateful partial/open": 126,
     "generated data/schema": 11,
     "child-job contract open": 3,
-    "native owner/delegated contract open": 147,
+    "native owner/delegated contract open": 150,
     "offline-tool scope": 28
   },
   "families": {
@@ -9214,6 +9214,38 @@
       }
     },
     {
+      "path": "native/include/dolly_vnmclip.hpp",
+      "sha256": "b966606c0d422649aed5ab8c0696fe6d2273f838ac6f1ee04a55af524da6cebb",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/vnmclip_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_rig_pose.hpp",
+          "cstddef",
+          "cstdint",
+          "filesystem",
+          "functional",
+          "list",
+          "memory",
+          "mutex",
+          "string",
+          "string_view",
+          "unordered_map",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130clips": "2026-11-30 Step 1 clips: added. Source 2 VPK/KV3 container decoding shared with the map baker (dolly_source2_kv3.hpp), the .vnmclip_c / .vnmskel_c decoder, per-hero and shared clip index with on-disk cache, 32-clip LRU and the SessionClock sampling seam (dolly_vnmclip). Covered by native/tests/vnmclip_tests.cpp (synthetic plus installed build 6891 VPK checks)."
+    },
+    {
       "path": "native/include/dolly_weather_runtime.hpp",
       "sha256": "e427bb4584d9866f3aad82e7963364c0ab35630397b5bd1c3a4830ebead8bd75",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -10130,7 +10162,7 @@
     },
     {
       "path": "native/src/dolly_map_grid.cpp",
-      "sha256": "1a61634b998c31336f8763834ff9b9012859e78db684184db5f62634f99e0ce4",
+      "sha256": "79e58abe6a27ae68bd52bca89c0ef8df21e2f06326c48b314b7a2e2471b42a3b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10141,6 +10173,7 @@
       "source_structure": {
         "includes": [
           "dolly_map_grid.hpp",
+          "dolly_source2_kv3.hpp",
           "dolly_zstd_lz4.hpp",
           "algorithm",
           "array",
@@ -10162,7 +10195,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Map collision baker (VPK, KV3 physics, nav) and .dmapgrid cache; the weather runtime bakes the replay's map on a background thread."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Map collision baker (VPK, KV3 physics, nav) and .dmapgrid cache; the weather runtime bakes the replay's map on a background thread.",
+      "reconciliation_20261130clips": "2026-11-30: the VPK / KV3 / resource decoders moved to dolly_source2_kv3.hpp, shared with the clip decoder; behaviour unchanged."
     },
     {
       "path": "native/src/dolly_media_win.cpp",
@@ -10375,7 +10409,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "e29ce4f6e62d208acea3370cc49773ef5de274a4297da8cbead3e7962f5ecd32",
+      "sha256": "7952b143e80d081c464e9089c56dfb03df7e20fd08b4632235548181bd136a0c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10606,7 +10640,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "916a24273514b7f61b6e0692c2d17af5ad6071d66d59cfa105c751de78bf9e5f",
+      "sha256": "69b58dbf2c4b2605f7fa6dbb0aca9dae04fecf284c2941d1f2245d709c785439",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10632,7 +10666,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "eba9ef848d07c9bdfc67650196b0e2cbb07cdda5a620f0fb3e2952c9f0883cc0",
+      "sha256": "2f1d9d761ec79551f5e95bc32fb0a13445e0fe6ad67fa37e783b83798a60f463",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10824,7 +10858,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "5284d920a6f10be0b1d0f63b0503e5704c095bc47f9606fb5ccb552b3c47ef53",
+      "sha256": "4e2069a9609a5d594d1281c4ce37331182f43b5d6a0af5f2ff109c75b64f05dd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10890,7 +10924,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "1e00995a4327179b0f7b9493d173471fe1359205643884d8855974ec29f6619a",
+      "sha256": "bb9abae0f8ef47abe5e209aae8f7bd3dd18c1cc92027beff6c2d64355fe4b9b9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11329,6 +11363,38 @@
       "reconciliation_20261124": "2026-11-24: reviewed Deadlock build 6866 compatibility data; see commit log"
     },
     {
+      "path": "native/src/dolly_source2_kv3.hpp",
+      "sha256": "97445ac48dbfa14d962199ae6d5ef813a0adb9bec5e628fbe9089d9a4693e10f",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/vnmclip_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_zstd_lz4.hpp",
+          "algorithm",
+          "cstdint",
+          "cstdio",
+          "cstring",
+          "filesystem",
+          "fstream",
+          "stdexcept",
+          "string",
+          "unordered_map",
+          "utility",
+          "vector"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130clips": "2026-11-30 Step 1 clips: added. Source 2 VPK/KV3 container decoding shared with the map baker (dolly_source2_kv3.hpp), the .vnmclip_c / .vnmskel_c decoder, per-hero and shared clip index with on-disk cache, 32-clip LRU and the SessionClock sampling seam (dolly_vnmclip). Covered by native/tests/vnmclip_tests.cpp (synthetic plus installed build 6891 VPK checks)."
+    },
+    {
       "path": "native/src/dolly_ui_layout.cpp",
       "sha256": "9516bb10c4faaf20ef1cc91c0a9fd99dc2d07b0dd1456fc94f00e5e24cb24ced",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -11585,6 +11651,39 @@
         ],
         "persistent_state_signals": []
       }
+    },
+    {
+      "path": "native/src/dolly_vnmclip.cpp",
+      "sha256": "bfd20c3c7e52e667f8a09da6497fb0bc20c0126bfafbc95e9857e27b8fd8c9af",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/vnmclip_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_vnmclip.hpp",
+          "dolly_source2_kv3.hpp",
+          "algorithm",
+          "atomic",
+          "chrono",
+          "cmath",
+          "cstdio",
+          "cstdlib",
+          "cstring",
+          "fstream",
+          "limits",
+          "map",
+          "thread"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130clips": "2026-11-30 Step 1 clips: added. Source 2 VPK/KV3 container decoding shared with the map baker (dolly_source2_kv3.hpp), the .vnmclip_c / .vnmskel_c decoder, per-hero and shared clip index with on-disk cache, 32-clip LRU and the SessionClock sampling seam (dolly_vnmclip). Covered by native/tests/vnmclip_tests.cpp (synthetic plus installed build 6891 VPK checks)."
     },
     {
       "path": "native/src/dolly_weather_runtime_win.cpp",
@@ -18485,6 +18584,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/include/dolly_vnmclip.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/include/dolly_weather_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -19556,6 +19660,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/src/dolly_source2_kv3.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/dolly_ui_layout.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -19592,6 +19701,11 @@
     },
     {
       "path": "native/src/dolly_vmdl_thumb.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/src/dolly_vnmclip.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -19922,6 +20036,11 @@
     },
     {
       "path": "native/tests/vmdl_thumb_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/vnmclip_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -21645,10 +21764,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 614,
-    "implementation/tool": 365,
+    "implementation/tool": 368,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 120,
+    "test/support input": 121,
     "external dependency/resource": 214
   },
   "unclassified": 0,

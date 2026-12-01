@@ -245,7 +245,12 @@ void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item
     else
         std::snprintf(summary, sizeof(summary), "Rest");
     k::BeginRow(18, 6);
-    k::Disclosure(meta_group.label, &sandbox.quick_open[group]);
+    // An accordion: opening one group closes the other two.
+    if (k::Disclosure(meta_group.label, &sandbox.quick_open[group]) &&
+        sandbox.quick_open[group])
+        for (int other = 0; other < 3; ++other)
+            if (other != group)
+                sandbox.quick_open[other] = false;
     const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
     k::Spring(width);
     k::Text(summary, t::text_dim, k::Role::Small, 18, width);
@@ -432,13 +437,71 @@ void OverlayPanel::sync_sandbox_selection(const SceneSandboxConfig& scene, unsig
     if (sandbox.selected != ~0u && sandbox.selected >= scene_count)
         sandbox.selected = ~0u;
 }
+namespace {
+// The Rig drawer body under the sticky header: the Pose page (3D workflow
+// bar, Selected bone, Quick pose) or the Clips page.
+void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+              unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
+              const rig::Pose* pose) {
+    if (sandbox.rig_page == 1) {
+        k::SectionTitle("Clips", nullptr, "Step 2");
+        k::VGap(10);
+        f::Wrapped("Clips browser loading in Step 2", t::text_dim, k::Role::Small);
+        return;
+    }
+    // 3D workflow bar; the gesture help lives in the Show bones tooltip.
+    k::BeginRow(18, 8);
+    k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
+    k::EndRow();
+    k::ItemTooltip("Drag bone ring to rotate \xC2\xB7 MMB orbit. Click a bone dot to select "
+                   "it, drag a ring to turn it (Ctrl fine, Shift fast, Alt 15\xC2\xB0 steps, "
+                   "Esc cancels). Middle mouse orbits the camera, Shift pans, the wheel "
+                   "dollies.");
+    split();
+    // 3. Selected bone.
+    {
+        const char* bone_name = nullptr;
+        if (rig_info && sandbox.rig_bone_key)
+            for (const auto& name : rig_info->names)
+                if (rig::bone_key(name) == sandbox.rig_bone_key) {
+                    bone_name = name.c_str();
+                    break;
+                }
+        std::string detail = bone_name ? std::string(bone_name) : std::string();
+        if (detail.size() > 24)
+            detail = detail.substr(0, 23) + "\xE2\x80\xA6";
+        k::SectionTitle("Selected bone", nullptr, detail.empty() ? nullptr : detail.c_str());
+        k::VGap(10);
+        rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
+    }
+    split();
+    // 4. Quick pose, three calm groups collapsed by default.
+    {
+        int posed_controls = 0;
+        if (pose)
+            for (float value : pose->controls)
+                posed_controls += value != 0.0f;
+        char detail[32];
+        std::snprintf(detail, sizeof(detail), "%d / %zu posed", posed_controls,
+                      rig::kControlCount);
+        k::SectionTitle("Quick pose", nullptr, detail);
+        for (int group = 0; group < 3; ++group) {
+            k::VGap(10);
+            rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
+        }
+    }
+}
+}  // namespace
 // The left Rig drawer: one calm column for posing a placed character. The
-// character header (a selector when the scene holds several) and its base
-// pose, the 3D workflow bar, the Selected bone card the viewport rings and
-// dots drive, then Quick pose split into three collapsed groups.
-void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
+// sticky header (a selector when the scene holds several, the base pose and
+// the Pose | Clips pages) stays put while the body scrolls under it: the 3D
+// workflow bar, the Selected bone card the viewport rings and dots drive,
+// then Quick pose split into three collapsed groups.
+void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool header) {
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
+    if (header)
+        d.measuring = measuring;
     const double now = ImGui::GetTime();
     const bool live = s.ready && !s.busy;
     const auto scene_ptr = editor_scene_sandbox_snapshot();
@@ -447,7 +510,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
     const bool published = scene_ptr != nullptr;
     const unsigned scene_count =
         std::min<unsigned>(published ? scene.count : 0u, unsigned(ss::kMaxItems));
-    if (!measuring)
+    if (!measuring && header)
         sync_sandbox_selection(scene, scene_count, published, now);
     std::vector<unsigned> characters;
     for (unsigned index = 0; index < scene_count; ++index)
@@ -455,6 +518,8 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
             characters.push_back(index);
     f::Greyed dim(!live);
     if (characters.empty()) {
+        if (!header)
+            return;
         k::SectionTitle("Rig");
         k::VGap(10);
         f::Wrapped("Place a hero or NPC from the Library to pose it here.", t::text_dim,
@@ -466,8 +531,8 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
     unsigned selected_index = sandbox.selected;
     if (selected_index >= scene_count || !scene.items[selected_index].rig()) {
         selected_index = characters.front();
-        if (!measuring && !sandbox.select_pending && d.send(EditorAction::SceneSandboxSelect,
-                                                            double(selected_index))) {
+        if (header && !measuring && !sandbox.select_pending &&
+            d.send(EditorAction::SceneSandboxSelect, double(selected_index))) {
             sandbox.selected = selected_index;
             sandbox.select_pending = true;
             sandbox.select_pending_seq = 0;
@@ -481,6 +546,10 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
     const rig::Pose* pose = rig_poses ? rig_poses->find(item.uid) : nullptr;
     const bool posed = pose && pose->edited();
     const bool idle = pose && pose->preset == rig::Preset::Idle;
+    if (!header) {
+        rig_page(d, sandbox, item, selected_index, rig_info.get(), pose);
+        return;
+    }
 
     // 1. Character header: its name, or a selector across the scene's characters.
     if (characters.size() > 1) {
@@ -558,52 +627,13 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
     }
     k::EndRow();
     k::VGap(12);
-    // 2. 3D workflow bar.
-    {
-        k::BeginRow(18, 8);
-        k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
-        const char* hint = "Drag bone ring to rotate \xC2\xB7 MMB orbit";
-        const float hint_width = std::ceil(k::TextWidth(hint, k::Role::Small));
-        k::Spring(hint_width);
-        k::Text(hint, t::text_dim, k::Role::Small, 18, hint_width);
-        k::EndRow();
-        k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, "
-                       "Shift fast, Alt 15\xC2\xB0 steps, Esc cancels). Middle mouse orbits "
-                       "the camera, Shift pans, the wheel dollies.");
-    }
-    split();
-    // 3. Selected bone.
-    {
-        const char* bone_name = nullptr;
-        if (rig_info && sandbox.rig_bone_key)
-            for (const auto& name : rig_info->names)
-                if (rig::bone_key(name) == sandbox.rig_bone_key) {
-                    bone_name = name.c_str();
-                    break;
-                }
-        std::string detail = bone_name ? std::string(bone_name) : std::string();
-        if (detail.size() > 24)
-            detail = detail.substr(0, 23) + "\xE2\x80\xA6";
-        k::SectionTitle("Selected bone", nullptr, detail.empty() ? nullptr : detail.c_str());
-        k::VGap(10);
-        rig_bone_card(d, sandbox, item, selected_index, rig_info.get(), pose);
-    }
-    split();
-    // 4. Quick pose, three calm groups collapsed by default.
-    {
-        int posed_controls = 0;
-        if (pose)
-            for (float value : pose->controls)
-                posed_controls += value != 0.0f;
-        char detail[32];
-        std::snprintf(detail, sizeof(detail), "%d / %zu posed", posed_controls,
-                      rig::kControlCount);
-        k::SectionTitle("Quick pose", nullptr, detail);
-        for (int group = 0; group < 3; ++group) {
-            k::VGap(10);
-            rig_quick_group(d, sandbox, item, selected_index, rig_info.get(), pose, group);
-        }
-    }
+    // 2. The drawer's pages: posing by hand, or the character's own clips.
+    k::BeginRow(30, 6);
+    if (k::Tab("Pose##sandbox-rig-page-pose", sandbox.rig_page == 0, 72) && !measuring)
+        sandbox.rig_page = 0;
+    if (k::Tab("Clips##sandbox-rig-page-clips", sandbox.rig_page == 1, 72) && !measuring)
+        sandbox.rig_page = 1;
+    k::EndRow();
 }
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;

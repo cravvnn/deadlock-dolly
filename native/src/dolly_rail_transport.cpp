@@ -8,6 +8,17 @@
 #include <cstdio>
 #include <cstdlib>
 namespace dolly {
+// 188 px docked; the curve view is 341 px, plus 40 while a tangent lane shows.
+float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
+    const float s = panel_scale;
+    if (!curve_view_)
+        return 188 * s;
+    const auto graph = visualization_snapshot();
+    const bool tangents = graph && graph->smooth_position() &&
+                          state.selected_camera < graph->graph_keys().size() &&
+                          (curve_compare_ ? (curve_lanes_ & 1u) != 0 : curve_group_ == 0);
+    return (341 + (tangents ? 40 : 0)) * s;
+}
 void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     namespace k = rail_kit;
     namespace t = rail_theme;
@@ -24,11 +35,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                kills_ready = have_events && events.status == 2;
     const auto recording = editor_recording_status();
     const bool locked = editor_recording_locks_cameras(recording.state);
-    const auto graph = visualization_snapshot();
-    const bool tangents = graph && graph->smooth_position() &&
-                          state.selected_camera < graph->graph_keys().size() &&
-                          (curve_compare_ ? (curve_lanes_ & 1u) != 0 : curve_group_ == 0);
-    const float width = 1120 * s, height = curve_view_ ? (341 + (tangents ? 40 : 0)) * s : 188 * s;
+    const float width = 1120 * s, height = docked_transport_height(state);
     const float left = (io.DisplaySize.x - width) * .5f;
     rail_bar_offset_.x = std::clamp(rail_bar_offset_.x, -left, left);
     rail_bar_offset_.y =
@@ -360,12 +367,17 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         k::EndRegion();
     }
     // Kara's bar can be moved by its unused background; double-click docks it.
-    if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&
+    // A press on bare background makes the window's own move id active (ImGui
+    // does so even for NoMove windows): that press owns the drag until the
+    // release, even when the pointer outruns the bar.
+    const bool background = GImGui->ActiveId == ImGui::GetCurrentWindow()->MoveId;
+    if (background && ImGui::IsMouseDragging(0)) {
+        rail_bar_offset_.x += io.MouseDelta.x;
+        rail_bar_offset_.y += io.MouseDelta.y;
+    }
+    if (ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered() &&
+        (background || !ImGui::IsAnyItemActive()) &&
         !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
-        if (ImGui::IsMouseDragging(0)) {
-            rail_bar_offset_.x += io.MouseDelta.x;
-            rail_bar_offset_.y += io.MouseDelta.y;
-        }
         if (ImGui::IsMouseDoubleClicked(0))
             rail_bar_offset_ = ImVec2();
     }

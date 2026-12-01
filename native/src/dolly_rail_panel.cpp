@@ -301,6 +301,17 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         // Closed pills: Weather / Scene 104 px (its stacked icon), Rig 80 px,
         // 9 px apart. Alone, the Scene pill is centred at 45 % of the stage.
         constexpr float scene_pill = 104, rig_pill = 80, pill_gap = 9;
+        // The Rig drawer's sticky header sits 12 px above its scrolling body;
+        // the hairline between them shows once the body scrolls.
+        constexpr float header_gap = 12;
+        // An open drawer stops 22 px above the docked transport. Dragging the
+        // transport up off its dock never shrinks the drawer, and the drawer
+        // never drops under 360 px.
+        const float max_height =
+            std::max(360 * s, io.DisplaySize.y - 84 * s - (docked_transport_height(state) + 8 * s) -
+                                  22 * s);
+        rail_rig_header_rect_ = ImVec4();
+        rail_rig_hairline_ = false;
         bool has_rig = false;
         const auto scene_ptr = editor_scene_sandbox_snapshot();
         if (scene_ptr) {
@@ -352,9 +363,20 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 const int previous_page = lite_page_;
                 lite_page_ = 4;
                 ImGui::BeginDisabled();
-                k::BeginRegion(ImGui::GetWindowPos(), content_width);
+                float header_block = 0;
+                if (tab == 7) {
+                    k::BeginRegion(ImGui::GetWindowPos(), content_width);
+                    draw_rig_drawer(state, true, true);
+                    rail_rig_header_height_ = k::EndRegion();
+                    header_block = rail_rig_header_height_ + header_gap;
+                }
+                k::BeginRegion(ImVec2(ImGui::GetWindowPos().x,
+                                      ImGui::GetWindowPos().y + header_block * s),
+                               content_width);
                 draw_kara_drawer(state, tab, true);
-                rail_body_height_[tab] = d.used_height;
+                rail_body_height_[tab] = tab != 7            ? d.used_height
+                                         : d.used_height > 0 ? header_block + d.used_height
+                                                             : rail_rig_header_height_;
                 ImGui::EndDisabled();
                 lite_page_ = previous_page;
                 ImGui::End();
@@ -378,7 +400,6 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 tween.started = ImGui::GetTime();
             }
             const float target_height = reduced_motion_ ? wanted_height : height_at();
-            const float max_height = io.DisplaySize.y - 294 * s;
             const float open_height = std::min(target_height * s, max_height);
             const bool scroll = target_height * s > max_height;
             d.gutter[side].set(scroll);
@@ -434,7 +455,21 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 ImGui::PushStyleVar(ImGuiStyleVar_DisabledAlpha, 1.f);
                 ImGui::BeginDisabled(!selected || progress < .98f);
                 ImGui::SetCursorScreenPos(ImVec2(a.x + pad * s, a.y + pad * s));
-                const float body_height = std::max(1.f, height - 2 * pad * s);
+                // Rig: the sticky header has its own region outside the scroll
+                // child (rail_kit regions never nest), so it never scrolls.
+                float header_block = 0;
+                if (tab == 7) {
+                    const ImVec2 at(a.x + pad * s, a.y + pad * s);
+                    k::BeginRegion(at, content_width);
+                    draw_rig_drawer(state, false, true);
+                    rail_rig_header_height_ = k::EndRegion();
+                    header_block = rail_rig_header_height_ + header_gap;
+                    rail_rig_header_rect_ = ImVec4(at.x, at.y, at.x + content_width * s,
+                                                   at.y + rail_rig_header_height_ * s);
+                    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + header_block * s));
+                }
+                const float body_height = std::max(1.f, height - (2 * pad + header_block) * s);
+                float scroll_y = 0;
                 if (scroll) {
                     const float scroll_width =
                         (content_width + scroll_gap) * s + style.ScrollbarSize;
@@ -443,12 +478,26 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                 }
                 k::BeginRegion(ImGui::GetCursorScreenPos(), content_width);
                 draw_kara_drawer(state, tab);
-                if (std::abs(rail_body_height_[tab] - d.used_height) > .01f)
-                    rail_body_height_[tab] = d.used_height;
+                const float used = tab != 7       ? d.used_height
+                                   : d.used_height > 0 ? header_block + d.used_height
+                                                       : rail_rig_header_height_;
+                if (std::abs(rail_body_height_[tab] - used) > .01f)
+                    rail_body_height_[tab] = used;
                 if (scroll) {
                     ImGui::SetCursorPosY(d.used_height * s);
                     ImGui::Dummy(ImVec2(1, 1));
+                    scroll_y = ImGui::GetScrollY();
                     ImGui::EndChild();
+                }
+                if (tab == 7) {
+                    rail_rig_scroll_y_ = scroll_y;
+                    rail_rig_hairline_ = scroll && scroll_y > 0;
+                    if (rail_rig_hairline_) {
+                        const float y = std::round(rail_rig_header_rect_.w +
+                                                   header_gap * .5f * s);
+                        dl->AddRectFilled(ImVec2(a.x + s, y), ImVec2(a.x + clip_width, y + s),
+                                          t::U32(t::border_soft));
+                    }
                 }
                 ImGui::EndDisabled();
                 ImGui::PopStyleVar();

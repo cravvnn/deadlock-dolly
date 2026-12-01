@@ -774,10 +774,15 @@ The Rig drawer:
   arms hang naturally instead of the T-like bind pose. A character whose model
   has no bundled idle pose shows only **Bind**. **Reset** clears the quick pose
   and every bone override but keeps the base.
+- **Pose** and **Clips** switch the page below. The header (character, base
+  pose, Reset and these two tabs) stays at the top while a long page scrolls
+  under it; a thin line under the header shows once the page has scrolled.
+  The **Clips** page is a placeholder for the upcoming clip browser.
 - **Show bones** draws a dot on each bone of the region (the main joints for
   **All**) in the replay view. It turns on each time the Rig drawer opens; when
   it is on, the Scene page also shows the dots. Hover a dot to see the bone's
-  name and click it to pick that bone.
+  name and click it to pick that bone. Its tooltip lists the viewport gestures
+  (drag a bone ring to rotate, middle mouse to orbit).
 - **Selected bone** picks a region (All, Head, Torso, L Arm, R Arm, L Leg, R
   Leg, Other) and a bone, then sets its **Pitch**, **Yaw** and **Roll**. A bone
   override applies on top of the quick pose. **Reset bone** removes one bone's
@@ -785,7 +790,12 @@ The Rig drawer:
 - **Quick pose** has three groups, closed until you open them: **Head &
   spine** (head pitch and yaw, spine bend and twist), **Arms** (raise and
   swing each arm, bend each elbow) and **Legs** (stride each leg, bend each
-  knee). Each slider acts on the right bones of every hero skeleton.
+  knee). Only one group is open at a time: opening one closes the others. Each
+  slider acts on the right bones of every hero skeleton.
+
+The drawer always ends 22 px above the docked timeline bar. Dragging the bar
+up by its empty background never shrinks the drawer; double-click the bar's
+background to dock it again.
 
 ### Rotate a bone in the viewport
 

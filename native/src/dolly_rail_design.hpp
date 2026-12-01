@@ -100,8 +100,10 @@ struct SandboxUiState {
     int drop_source = 0;
     double last_probe_serial = 0;
     // Rig drawer: the Quick pose groups (Head & spine, Arms, Legs), collapsed
-    // by default so the drawer opens calm.
+    // by default so the drawer opens calm; at most one is open at a time.
     bool quick_open[3]{};
+    // Rig drawer page under the sticky header: 0 Pose, 1 Clips.
+    int rig_page = 0;
     // Viewport rotate ring under the pointer (0 Pitch, 1 Yaw, 2 Roll, -1 none).
     int ring_hover = -1;
     // A rotate-ring drag on the picked bone. The engine follows `live` every

@@ -1713,24 +1713,34 @@ static void rail_ui_fix_regressions(const char* output) {
                 "The Scene pill did not come back after Replay and shot closed");
         capture("top_closed");
 
-        // 2. Left Rig drawer with every Quick pose group open: the page
-        //    scrolls, and its scrollbar keeps clear of the handle strip
-        //    without narrowing rows.
+        // 2. Left Rig drawer with its tallest Quick pose group (Arms) open
+        //    over the taller Curves bar: the page scrolls under its sticky
+        //    header, and its scrollbar keeps clear of the handle strip without
+        //    narrowing rows.
+        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Curves");
+        frame();
+        settle(4);
+        require(panel.timeline_mode() == 2, "Rail UI fixes: Curves did not open");
         press("##rail-tab7");
         settle(40);
         require(panel.rail_rig_drawer_open() && !panel.rail_other_drawer_open() &&
                     !panel.rail_scene_drawer_open(),
                 "Rail UI fixes: the Rig drawer did not open");
-        for (const char* group : {"Head & spine##rig-quick-0", "Arms##rig-quick-1",
-                                  "Legs##rig-quick-2"}) {
-            ctx->NavNextActivateId = drawer()->GetID(group);
-            frame();
-            settle(10);
-        }
+        ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
+        frame();
         settle(40);
         auto* scroll = find("##drawer-scroll");
         require(scroll != nullptr && scroll->ScrollbarY,
                 "Rail UI fixes: the open Rig drawer does not scroll");
+        {
+            const ImVec4 header = panel.rail_rig_header_rect();
+            require(!empty(header) && header.w <= scroll->InnerClipRect.Min.y + .5f,
+                    "Rail UI fixes: the Rig header is not above its scrolling body");
+            const ImVec4 open = panel.rail_drawer_rect(7);
+            const float dock = find("##lite-timeline")->Pos.y;
+            require(std::abs(open.w - (dock - 22.0f * s)) <= 1.0f,
+                    "Rail UI fixes: the Rig drawer does not stop 22 px above the Curves bar");
+        }
         ImGui::SetScrollY(scroll, 0.0f);
         settle(8);
         const ImRect bar = ImGui::GetWindowScrollbarRect(scroll, ImGuiAxis_Y);
@@ -1799,6 +1809,10 @@ static void rail_ui_fix_regressions(const char* output) {
         require(panel.rail_rig_drawer_open(), "Esc in Pitch typing closed the Rig drawer");
         io.AddMousePosEvent(-100, -100);
         settle(4);
+        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Replay");
+        frame();
+        settle(4);
+        require(panel.timeline_mode() == 0, "Rail UI fixes: Curves did not return to Replay");
 
         // 4. Mutual exclusion both ways: Campaths closes the left drawer, and a
         //    click on the pill while it is still sliding away closes Campaths.
@@ -2124,6 +2138,109 @@ static void rig_tab_regressions(const char* output) {
             "Rig tab: the open Arms group does not show only its sliders");
     capture("left_rig_drawer_quickpose");
 
+    // 5b. The groups are an accordion: Head & spine closes Arms, and Arms
+    //     closes Head & spine again.
+    ctx->NavNextActivateId = drawer()->GetID("Head & spine##rig-quick-0");
+    frame();
+    settle(30);
+    require(panel.sandbox_quick_group(0) && !panel.sandbox_quick_group(1) &&
+                !panel.sandbox_quick_group(2),
+            "Rig tab: opening Head & spine did not close Arms");
+    ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
+    frame();
+    settle(30);
+    require(!panel.sandbox_quick_group(0) && panel.sandbox_quick_group(1) &&
+                !panel.sandbox_quick_group(2),
+            "Rig tab: opening Arms did not close Head & spine");
+
+    // 5c. Over the taller Curves bar the Arms page scrolls under the sticky
+    //     header: the header keeps its place above the scroll child, and the
+    //     hairline under it shows only once the body scrolls.
+    {
+        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Curves");
+        frame();
+        settle(40);
+        require(panel.timeline_mode() == 2, "Rig tab: Curves did not open");
+        auto* body = find("##drawer-scroll");
+        require(body != nullptr && body->ScrollbarY,
+                "Rig tab: the Arms page does not scroll over the Curves bar");
+        const ImVec4 open = panel.rail_drawer_rect(7);
+        require(std::abs(open.w - (find("##lite-timeline")->Pos.y - 22.0f * s)) <= 1.0f,
+                "Rig tab: the drawer does not stop 22 px above the docked Curves bar");
+        const ImVec4 header = panel.rail_rig_header_rect();
+        auto* host = find("##rail-tab7");
+        require(!empty(header) && host != nullptr && header.y >= host->ClipRect.Min.y &&
+                    header.w <= body->InnerClipRect.Min.y + .5f &&
+                    header.w - header.y >= 90.0f * s,
+                "Rig tab: the sticky header is clipped or overlaps the scrolling body");
+        require(!panel.rail_rig_hairline() && panel.rail_rig_scroll_y() == 0.0f,
+                "Rig tab: the header hairline shows before the body scrolls");
+        ImGui::SetScrollY(body, 160.0f * s);
+        settle(4);
+        const ImVec4 still = panel.rail_rig_header_rect();
+        require(panel.rail_rig_scroll_y() > 0.0f && panel.rail_rig_hairline(),
+                "Rig tab: the header hairline did not show once the body scrolled");
+        require(still.x == header.x && still.y == header.y && still.z == header.z &&
+                    still.w == header.w && still.w <= body->InnerClipRect.Min.y + .5f,
+                "Rig tab: the sticky header moved while the body scrolled");
+        capture("left_rig_sticky_header");
+        ImGui::SetScrollY(body, 0.0f);
+        settle(4);
+        require(!panel.rail_rig_hairline(), "Rig tab: the hairline stayed at the top");
+        ctx->NavNextActivateId = find("##lite-timeline")->GetID("Replay");
+        frame();
+        settle(40);
+        require(panel.timeline_mode() == 0, "Rig tab: Curves did not return to Replay");
+    }
+
+    // 5d. Dragging the transport up off its dock never crushes the drawer.
+    {
+        const ImVec4 before = panel.rail_drawer_rect(7);
+        auto* dock = find("##lite-timeline");
+        require(dock != nullptr, "Rig tab: the transport is missing");
+        ImVec2 grip(-1, -1);
+        for (float y = dock->Pos.y + dock->Size.y - 6.0f * s; y > dock->Pos.y && grip.x < 0;
+             y -= 4.0f * s)
+            for (float x = dock->Pos.x + dock->Size.x * .5f; x < dock->Pos.x + dock->Size.x;
+                 x += 16.0f * s) {
+                io.AddMousePosEvent(x, y);
+                frame();
+                frame();
+                if (ctx->HoveredWindow == dock && ctx->HoveredId == 0) {
+                    grip = ImVec2(x, y);
+                    break;
+                }
+            }
+        require(grip.x >= 0, "Rig tab: no bare transport background to drag");
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        const float lift = 420.0f * s;
+        for (int step = 1; step <= 21; ++step) {
+            io.AddMousePosEvent(grip.x, grip.y - lift * float(step) / 21);
+            frame();
+        }
+        io.AddMouseButtonEvent(0, false);
+        settle(40);
+        require(panel.rail_bar_offset().y < -300.0f * s,
+                "Rig tab: the transport did not drag up off its dock");
+        const ImVec4 after = panel.rail_drawer_rect(7);
+        require(std::abs(after.y - before.y) < .5f && std::abs(after.w - before.w) < .5f &&
+                    after.w - after.y >= 360.0f * s,
+                "Rig tab: dragging the transport up shrank the Rig drawer");
+        capture("left_rig_transport_lifted");
+        // A double-click on the same bare background docks it again.
+        for (int click = 0; click < 2; ++click) {
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        }
+        io.AddMousePosEvent(-100, -100);
+        settle(20);
+        require(panel.rail_bar_offset().x == 0.0f && panel.rail_bar_offset().y == 0.0f,
+                "Rig tab: a double-click did not dock the transport again");
+    }
+
     // 6. Pick hand_L by its dot, then drag its Yaw ring.
     dolly::VisualizationView rig_view{};
     rig_view.pose = snapshot.pose;
@@ -2424,9 +2541,10 @@ static void rig_tab_regressions(const char* output) {
     ImGui::SetCurrentContext(previous);
     snapshot = saved_snapshot;
     dolly::scene_sandbox_stub = *saved_stub;
-    std::printf("Rig tab: dual centred pills, Open Rig, calm Rig drawer, Quick pose groups, "
-                "Yaw ring drag / commit / Esc, bone-dot priority and middle-mouse orbit, pan "
-                "and wheel passed.\n");
+    std::printf("Rig tab: dual centred pills, Open Rig, calm Rig drawer, Quick pose accordion, "
+                "sticky header and scroll hairline, 22 px transport clearance, transport "
+                "drag / dock, Yaw ring drag / commit / Esc, bone-dot priority and middle-mouse "
+                "orbit, pan and wheel passed.\n");
 }
 
 static void rail_regressions(const char* output, bool motion = false) {

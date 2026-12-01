@@ -74,6 +74,13 @@ public:
     }
     bool rail_scene_drawer_open() const noexcept { return rail_selected_ == 6; }
     bool rail_rig_drawer_open() const noexcept { return rail_selected_ == 7; }
+    // Rig drawer sticky header (screen rect, empty while not drawn), the body
+    // scroll offset under it and whether its hairline shows.
+    ImVec4 rail_rig_header_rect() const noexcept { return rail_rig_header_rect_; }
+    float rail_rig_scroll_y() const noexcept { return rail_rig_scroll_y_; }
+    bool rail_rig_hairline() const noexcept { return rail_rig_hairline_; }
+    // The transport's drag offset from its dock (screen px).
+    ImVec2 rail_bar_offset() const noexcept { return rail_bar_offset_; }
     // Either left-edge drawer (Weather / Scene or Rig).
     bool rail_left_drawer_open() const noexcept {
         return rail_selected_ == 6 || rail_selected_ == 7;
@@ -205,6 +212,9 @@ private:
     bool sandbox_color_popup_ = false;
     ImVec2 rail_paths_position_{}, rail_paths_size_{};
     ImVec2 rail_bar_offset_{};
+    ImVec4 rail_rig_header_rect_{};
+    float rail_rig_header_height_ = 0, rail_rig_scroll_y_ = 0;
+    bool rail_rig_hairline_ = false;
     ImVec4 rail_track_rect_{};
     ImTextureID rail_background_ = 0;
     ImFont* rail_font_ = nullptr;
@@ -216,8 +226,12 @@ private:
     float rail_font_dpi_=1;
     std::shared_ptr<RailDesignState> rail_design_;
     void draw_kara_drawer(const EditorSnapshot& state, unsigned tab, bool measuring = false);
-    // Left Rig drawer body (tab 7).
-    void draw_rig_drawer(const EditorSnapshot& state, bool measuring);
+    // Left Rig drawer (tab 7). `header` draws the sticky character header
+    // (selector, Idle / Bind, Reset, Pose | Clips) in its own region above the
+    // scrolling body; otherwise the body of the chosen page.
+    void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
+    // The docked transport height (screen px), whatever its drag offset.
+    float docked_transport_height(const EditorSnapshot& state) const;
     // F8 viewport orbit (middle mouse), pan (Shift + middle mouse) and wheel
     // dolly around the selection. Runs before the sandbox overlay gate, so it
     // also works with an empty scene.

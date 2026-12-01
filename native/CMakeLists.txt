@@ -450,6 +450,26 @@ if(BUILD_TESTING)
     set_tests_properties(native_rig_pose_tests PROPERTIES TIMEOUT 15)
 endif()
 
+# AnimGraph2 `.vnmclip_c` clips: reader, quantized track decoder, sampler,
+# per-hero clip index and LRU decode cache. Engine-free; the shared VPK and
+# binary KV3 readers live in src/dolly_source2_kv3.hpp.
+add_library(dolly_vnmclip STATIC src/dolly_vnmclip.cpp)
+target_include_directories(dolly_vnmclip PUBLIC include PRIVATE src)
+target_link_libraries(dolly_vnmclip PUBLIC dolly_scene_sandbox)
+if(MSVC)
+    target_compile_options(dolly_vnmclip PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(vnmclip_tests tests/vnmclip_tests.cpp)
+    target_include_directories(vnmclip_tests PRIVATE src)
+    target_link_libraries(vnmclip_tests PRIVATE dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(vnmclip_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_vnmclip_tests COMMAND vnmclip_tests)
+    set_tests_properties(native_vnmclip_tests PROPERTIES TIMEOUT 60)
+endif()
+
 # Self-contained compiled-model thumbnail renderer: Source 2 resource blocks,
 # binary KV3, LZ4, MeshOptimizer codecs and a shaded software rasterizer.
 # Engine-free, so it builds and tests anywhere; DollyNative exports its C ABI.
