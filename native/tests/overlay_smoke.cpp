@@ -999,6 +999,20 @@ std::shared_ptr<const rig::PoseConfig> rig_pose_stub;
 std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept {
     return rig_pose_stub;
 }
+// F8 middle-mouse orbit: every queued step, merged exactly as the camera owner
+// would see it, so the rail regression can check orbit, pan and wheel dolly.
+std::vector<OrbitStep> orbit_steps;
+bool orbit_refused = false;
+bool editor_request_orbit(const OrbitStep& step) noexcept {
+    if (orbit_refused || step.empty())
+        return false;
+    try {
+        orbit_steps.push_back(step);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
 } // namespace dolly
 
 namespace dolly::scene_sandbox_runtime {
@@ -1022,6 +1036,22 @@ void set_drag_override(std::uint32_t uid, const float position[3], const float a
 void clear_drag_override() noexcept {
     drag_override_uid = 0;
     ++drag_override_clears;
+}
+// Live bone-ring drag override (Rig drawer): observable like the gizmo one.
+std::uint32_t bone_override_uid = 0, bone_override_key = 0;
+std::uint32_t bone_override_sets = 0, bone_override_clears = 0;
+float bone_override_angles[3]{};
+void set_bone_drag_override(std::uint32_t uid, std::uint32_t key,
+                            const float angles[3]) noexcept {
+    bone_override_uid = uid;
+    bone_override_key = key;
+    ++bone_override_sets;
+    for (int axis = 0; axis < 3; ++axis)
+        bone_override_angles[axis] = angles[axis];
+}
+void clear_bone_drag_override() noexcept {
+    bone_override_uid = bone_override_key = 0;
+    ++bone_override_clears;
 }
 // Live skeleton of a spawned character (none unless a test sets it).
 std::shared_ptr<const RigInfo> rig_info_stub;
@@ -4475,6 +4505,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-left") == 0) {
             rail_left_captures(argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-rig") == 0) {
+            rig_tab_regressions(argv[2]);
             return 0;
         }
         const bool rail_hook = argc==2 && std::strcmp(argv[1],"--rail-hook-check")==0;

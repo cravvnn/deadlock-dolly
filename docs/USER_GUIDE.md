@@ -753,26 +753,75 @@ NPC bodies from your own Deadlock install. Dolly never ships game models; the
 list and every skeleton come from your local `pak01_dir.vpk`. Drag a character
 into the replay like any other prop, then select it on the **Scene** page.
 
-A placed character's inspector shows **Character · Rig** once its skeleton is
-live, and a **Pose / Rig** section under **Transform & layers**:
+A placed character's inspector on the **Scene** page shows **Character · Rig**
+once its skeleton is live, and one calm **Pose** row: its state (**Idle**,
+**Bind** or **Posed**) and an **Open Rig** button.
 
-- **Quick pose** sliders turn the head, bend and twist the spine, raise and
-  swing each arm, bend each elbow and knee, and stride each leg. Each one acts
-  on the right bones of every hero skeleton.
-- **Idle pose** and **Bind pose** pick the base the edits start from. Most
-  heroes and NPCs have an idle pose: the first frame of their own stand-idle
-  animation, so the arms hang naturally instead of the T-like bind pose. A
-  character whose model has no bundled idle pose shows neither button.
-- **Bone control** picks a region (All, Head, Torso, Left arm, Right arm, Left
-  leg, Right leg, Other) and a bone, then sets its **Pitch**, **Yaw** and
-  **Roll**. A bone override applies on top of the quick pose. **All** lists the
-  main joints.
-- **Show bone in viewport** draws a dot on each bone of the region (the main
-  joints for **All**) in the replay view. Hover a dot to see the bone's name and
-  click it to pick that bone for the sliders. The Move, Rotate and Scale handles
-  and the drawers always win over a dot under them.
-- **Reset pose** clears the quick pose and every bone override but keeps the
-  Idle or Bind base; **Reset bone** removes one bone's override.
+While the scene holds at least one character, a second **Rig** pill (a small
+posed figure) sits right below the Weather / Scene pill on the left edge. The
+two are centred together; with no character only the Weather / Scene pill
+shows. **Open Rig** or a click on the pill opens the **Rig** drawer. It
+replaces the Scene drawer and any top drawer, just as those replace each
+other.
+
+The Rig drawer:
+
+- The character's name and bone count, or a **Character** selector when the
+  scene holds several. Opening the drawer selects a character if a prop or
+  light was selected.
+- **Idle** and **Bind** pick the base the edits start from. Most heroes and NPCs
+  have an idle pose: the first frame of their own stand-idle animation, so the
+  arms hang naturally instead of the T-like bind pose. A character whose model
+  has no bundled idle pose shows only **Bind**. **Reset** clears the quick pose
+  and every bone override but keeps the base.
+- **Show bones** draws a dot on each bone of the region (the main joints for
+  **All**) in the replay view. It turns on each time the Rig drawer opens; when
+  it is on, the Scene page also shows the dots. Hover a dot to see the bone's
+  name and click it to pick that bone.
+- **Selected bone** picks a region (All, Head, Torso, L Arm, R Arm, L Leg, R
+  Leg, Other) and a bone, then sets its **Pitch**, **Yaw** and **Roll**. A bone
+  override applies on top of the quick pose. **Reset bone** removes one bone's
+  override.
+- **Quick pose** has three groups, closed until you open them: **Head &
+  spine** (head pitch and yaw, spine bend and twist), **Arms** (raise and
+  swing each arm, bend each elbow) and **Legs** (stride each leg, bend each
+  knee). Each slider acts on the right bones of every hero skeleton.
+
+### Rotate a bone in the viewport
+
+With the Rig drawer open, the picked bone has three rotate rings around it:
+**Pitch** (coral), **Yaw** (mint) and **Roll** (blue). They keep about the same
+size on screen at any distance. A ring brightens under the pointer and a small
+label names it with the bone's current angle. Drag a ring to turn the bone.
+The character, its held weapons and its ground shadow follow the drag every
+frame. While you drag, the drawers fade so the character stays in view, and a
+label reads the live angle.
+
+- **Ctrl** turns at 0.2× for fine work, **Shift** at 2.5×, and **Alt** snaps
+  to 15° steps. Pressing or releasing a key mid-drag never makes the bone
+  jump.
+- Releasing the mouse makes the turn one Undo step. **Esc** during a drag puts
+  the bone back and records nothing.
+- In the Rig drawer a click goes first to the drawers, then to a ring, then
+  to a bone dot, then to another object's marker. The Move, Rotate and Scale
+  handles stay with the Scene page, where they still win over a dot under
+  them.
+
+### Orbit the camera (F8)
+
+In the paused F8 camera, hold the **middle mouse button** and drag to orbit
+around the selected character's torso, or around the selected prop or light.
+With nothing selected the camera orbits a point 160 u ahead. Left and right
+turn all the way round; up and down stop at 82° above or below. The view stays
+on the pivot. Hold **Shift** while you drag to pan instead. The pivot moves
+with the view.
+
+With an object selected or the Rig drawer open, the mouse wheel dollies toward
+or away from the pivot, between 24 u and 2048 u. Hold **Ctrl** for 0.25× steps
+or **Shift** for 2.5× steps. The wheel is left alone over the drawers or a
+popup, while a held Move gizmo uses it to push or pull, and during a Library
+tile drag. WASD flight and **Capture camera** work from the orbited view,
+which stays where you leave it.
 
 A raised arm or a wide stride stays visible near the edges of the screen: the
 character's culling box grows to cover its posed limbs.

@@ -507,8 +507,9 @@ class IdlePresetTests(unittest.TestCase):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigPreset) == 172", header)
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
-        self.assertIn("Idle pose##sandbox-rig-idle", drawer)
-        self.assertIn("Bind pose##sandbox-rig-bind", drawer)
+        self.assertIn("Idle##sandbox-rig-idle", drawer)
+        self.assertIn("Bind##sandbox-rig-bind", drawer)
+        self.assertIn("Open Rig##sandbox-open-rig", drawer)
         self.assertIn("EditorAction::SceneSandboxRigPreset", drawer)
 
 

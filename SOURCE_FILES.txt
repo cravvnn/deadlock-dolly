@@ -183,6 +183,7 @@ docs/internal/NATIVE_CAMERA.md
 docs/internal/NATIVE_EFFECTS.md
 docs/internal/PRELOAD.md
 docs/internal/README.md
+docs/internal/RIGGING_IK_FK_BRIEF.md
 docs/internal/SHIPPED_VISUAL_FIXES.md
 docs/internal/STAGE1_TESTING.md
 docs/internal/STAGE2_TESTING.md

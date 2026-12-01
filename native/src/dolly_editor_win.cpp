@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include "MinHook.h"
 #include "dolly_editor.hpp"
@@ -44,6 +45,11 @@ std::shared_ptr<const EditorLevelViewConfig> gLevelViewConfig;
 // One-shot live reset armed by the level-view key; consumed on the next
 // rendered manual frame, so no project action, event or Undo step is created.
 std::atomic<bool> gLevelViewRequest{false};
+// F8 viewport orbit: pointer steps from the overlay, merged until the camera
+// owner applies them to its live manual pose (same frame rules as level view).
+std::mutex gOrbitMutex;
+OrbitStep gOrbitPending{};
+bool gOrbitHas = false;
 std::shared_ptr<const EditorObjectConfig> gObjectConfig;
 std::uint32_t gPropProbeSequence = 0;  // last consumed prop-probe request sequence
 std::shared_ptr<const EditorCameraList> gCameraList;
@@ -909,6 +915,38 @@ bool editor_apply_level_view(CameraPose& pose) noexcept {
         level->standard_aspect <= 4.0)
         pose[6] = level->standard_aspect;
     return true;
+}
+bool editor_request_orbit(const OrbitStep& step) noexcept {
+    if (step.empty())
+        return false;
+    const auto state = editor_snapshot();
+    if (!state.enabled || !state.ready || !state.paused || !state.manual_active ||
+        state.playing || state.busy || state.attach_preview || state.bone_picker ||
+        state.object_picker || state.owner != EditorOwner::Panel ||
+        editor_recording_locks_cameras(editor_recording_status().state))
+        return false;
+    std::lock_guard<std::mutex> lock(gOrbitMutex);
+    if (!gOrbitHas)
+        gOrbitPending = OrbitStep{};
+    orbit_merge(gOrbitPending, step);
+    gOrbitHas = true;
+    return true;
+}
+bool editor_apply_orbit_view(CameraPose& pose) noexcept {
+    OrbitStep step{};
+    {
+        std::lock_guard<std::mutex> lock(gOrbitMutex);
+        if (!gOrbitHas)
+            return false;
+        step = gOrbitPending;
+        gOrbitPending = OrbitStep{};
+        gOrbitHas = false;
+    }
+    // Only the live manual pose moves: no saved camera, project state or Undo
+    // entry, exactly like level view. Flight resumes from wherever it lands.
+    if (!gConnected.load() || gOwner.load() != EditorOwner::Panel)
+        return false;
+    return orbit_apply(pose, step);
 }
 bool editor_framing_grid_enabled() noexcept {
     auto grid = std::atomic_load(&gFramingGridConfig);
@@ -2152,6 +2190,11 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         std::atomic_store(&gFramingGridConfig, std::shared_ptr<const EditorFramingGridConfig>{});
         std::atomic_store(&gLevelViewConfig, std::shared_ptr<const EditorLevelViewConfig>{});
         gLevelViewRequest.store(false, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(gOrbitMutex);
+            gOrbitPending = OrbitStep{};
+            gOrbitHas = false;
+        }
         std::atomic_store(&gObjectConfig, std::shared_ptr<const EditorObjectConfig>{});
         std::atomic_store(&gCameraList, std::shared_ptr<const EditorCameraList>{});
         if (!gSceneSandboxCleared) {

@@ -10,6 +10,8 @@
 #include "dolly_scene_sandbox.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_scrub_math.hpp"
+#include "dolly_flight.hpp"
+#include "dolly_source_axes.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
@@ -380,6 +382,56 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     }
     }
 }
+// Ring names in Pitch, Yaw, Roll order (the override angle each one turns).
+constexpr const char* kRingNames[3]{"Pitch", "Yaw", "Roll"};
+
+// Re-anchor a ring drag at the pointer without a jump: the angle so far is
+// already folded into the caller's base.
+void reanchor_ring(rig::RingDrag& drag, ImVec2 mouse) {
+    drag.anchor[0] = mouse.x;
+    drag.anchor[1] = mouse.y;
+    drag.turned = 0.0;
+    drag.last_angle = std::atan2(mouse.y - drag.centre[1], mouse.x - drag.centre[0]);
+}
+
+// The orbit pivot: the selected character's torso (between its pelvis and
+// head), a selected prop or light, or a point ahead of the camera.
+void orbit_pivot(const EditorSnapshot& state, const SandboxUiState& sandbox,
+                 const SceneSandboxConfig& scene, unsigned scene_count, double out[3]) {
+    const auto& pose = state.pose;
+    const SourceAxes axes = source_axes(pose[3], pose[4], pose[5]);
+    for (int axis = 0; axis < 3; ++axis)
+        out[axis] = pose[std::size_t(axis)] + axes.forward[std::size_t(axis)] * kOrbitFallbackDistance;
+    if (sandbox.selected >= scene_count)
+        return;
+    const ss::Item& item = scene.items[sandbox.selected];
+    for (int axis = 0; axis < 3; ++axis)
+        out[axis] = double(item.position[axis]);
+    if (!item.rig())
+        return;
+    // A character stands on its origin: lift to its chest until the skeleton is live.
+    out[2] += 40.0 * std::clamp(double(item.scale), 0.05, 20.0);
+    const auto info = scene_sandbox_runtime::rig_info(item.uid);
+    if (!info)
+        return;
+    const std::size_t bones = std::min(info->classes.size(), info->world_origins.size() / 3);
+    int pelvis = -1, head = -1;
+    for (std::size_t bone = 0; bone < bones; ++bone) {
+        if (info->classes[bone].role == rig::Role::Pelvis && pelvis < 0)
+            pelvis = int(bone);
+        if (info->classes[bone].role == rig::Role::Head && head < 0)
+            head = int(bone);
+    }
+    if (pelvis < 0 || head < 0)
+        return;
+    double torso[3]{};
+    for (int axis = 0; axis < 3; ++axis)
+        torso[axis] = .5 * (double(info->world_origins[std::size_t(pelvis) * 3 + axis]) +
+                            double(info->world_origins[std::size_t(head) * 3 + axis]));
+    if (std::isfinite(torso[0]) && std::isfinite(torso[1]) && std::isfinite(torso[2]))
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = torso[axis];
+}
 } // namespace
 
 bool OverlayPanel::sandbox_interaction_active() const noexcept {
@@ -403,6 +455,14 @@ void OverlayPanel::clear_sandbox_override() noexcept {
     gizmo.override_active = false;
     gizmo.override_until = -1;
     gizmo.override_seq = 0;
+    // A held rotate-ring commit would fight the restored publication too.
+    auto& ring = rail_design_->sandbox.ring;
+    if (!ring.active && ring.override_active) {
+        scene_sandbox_runtime::clear_bone_drag_override();
+        ring.override_active = false;
+        ring.override_until = -1;
+        ring.override_seq = 0;
+    }
 }
 void OverlayPanel::cancel_sandbox_interaction() noexcept {
     if (!rail_design_)
@@ -417,6 +477,14 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.gizmo.override_active = false;
     sandbox.gizmo.override_until = -1;
     sandbox.gizmo.override_seq = 0;
+    if (sandbox.ring.active || sandbox.ring.override_active)
+        scene_sandbox_runtime::clear_bone_drag_override();
+    sandbox.ring.active = false;
+    sandbox.ring.override_active = false;
+    sandbox.ring.override_until = -1;
+    sandbox.ring.override_seq = 0;
+    sandbox.ring_hover = -1;
+    sandbox.orbit.active = false;
     weather_runtime::clear_surface_probe();
 }
 unsigned OverlayPanel::sandbox_page() const noexcept {
@@ -451,6 +519,124 @@ void OverlayPanel::set_sandbox_rig_show_bone(bool show) noexcept {
 bool OverlayPanel::sandbox_gizmo_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active;
 }
+bool OverlayPanel::sandbox_rig_show_bone() const noexcept {
+    return rail_design_ && rail_design_->sandbox.rig_show_bone;
+}
+int OverlayPanel::sandbox_ring_hover() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.ring_hover : -1;
+}
+bool OverlayPanel::sandbox_ring_active() const noexcept {
+    return rail_design_ && rail_design_->sandbox.ring.active;
+}
+ImVec4 OverlayPanel::sandbox_ring_angles() const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& ring = rail_design_->sandbox.ring;
+    return ImVec4(ring.live[0], ring.live[1], ring.live[2], float(ring.ring));
+}
+bool OverlayPanel::sandbox_quick_group(unsigned group) const noexcept {
+    return rail_design_ && group < 3 && rail_design_->sandbox.quick_open[group];
+}
+bool OverlayPanel::sandbox_orbit_active() const noexcept {
+    return rail_design_ && rail_design_->sandbox.orbit.active;
+}
+ImVec4 OverlayPanel::sandbox_orbit_pivot() const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& orbit = rail_design_->sandbox.orbit;
+    return ImVec4(float(orbit.pivot[0]), float(orbit.pivot[1]), float(orbit.pivot[2]),
+                  orbit.pan ? 1.f : 0.f);
+}
+
+void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_chrome) {
+    if (!rail_design_)
+        return;
+    auto& sandbox = rail_design_->sandbox;
+    auto& orbit = sandbox.orbit;
+    auto& io = ImGui::GetIO();
+    // Only the F8 editor drives the live paused manual camera this way.
+    const bool camera_live = state.enabled && state.ready && state.paused && state.manual_active &&
+                             !state.playing && !state.busy && !state.attach_preview &&
+                             !state.bone_picker && !state.object_picker &&
+                             state.owner == EditorOwner::Panel && state.horizontal_fov > 1 &&
+                             !rail_picker_mode_;
+    if (!camera_live) {
+        orbit.active = false;
+        return;
+    }
+    const auto scene_ptr = editor_scene_sandbox_snapshot();
+    static const SceneSandboxConfig kEmptyScene{};
+    const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
+    const unsigned scene_count =
+        std::min<unsigned>(scene_ptr ? scene.count : 0u, unsigned(ss::kMaxItems));
+    const float scale = rail_layout_scale(io.DisplaySize);
+    const bool gesture = sandbox.drag_active || sandbox.gizmo.active || sandbox.ring.active;
+    if (orbit.active && (!ImGui::IsMouseDown(2) || gesture))
+        orbit.active = false;
+    if (!orbit.active && ImGui::IsMouseClicked(2) && !over_chrome && !gesture &&
+        !ImGui::IsAnyItemActive()) {
+        orbit.active = true;
+        orbit.last = io.MousePos;
+        orbit_pivot(state, sandbox, scene, scene_count, orbit.pivot);
+    }
+    if (orbit.active) {
+        orbit.pan = io.KeyShift;
+        const double dx = double(io.MousePos.x) - double(orbit.last.x);
+        const double dy = double(io.MousePos.y) - double(orbit.last.y);
+        orbit.last = io.MousePos;
+        if ((dx != 0.0 || dy != 0.0) && std::isfinite(dx) && std::isfinite(dy)) {
+            OrbitStep step{};
+            for (int axis = 0; axis < 3; ++axis)
+                step.pivot[axis] = orbit.pivot[axis];
+            step.has_pivot = true;
+            CameraPose pose = state.pose;
+            if (orbit.pan) {
+                // Grab-pan at the pivot depth: the pivot keeps its place under
+                // the pointer and travels with the camera.
+                const SourceAxes axes = source_axes(pose[3], pose[4], pose[5]);
+                double depth = 0;
+                for (int axis = 0; axis < 3; ++axis)
+                    depth += (orbit.pivot[axis] - pose[std::size_t(axis)]) *
+                             axes.forward[std::size_t(axis)];
+                const double units =
+                    orbit_pan_units(depth, state.horizontal_fov, double(io.DisplaySize.x));
+                orbit_pan_vector(pose, dx, dy, units, step.pan);
+            } else {
+                // Turntable: horizontal turns about world Z, vertical tilts,
+                // clamped at +/-82 degrees; Ctrl is fine. The view eases onto
+                // the pivot while it turns.
+                const double rate =
+                    kOrbitDegreesPerPixel / double(std::max(scale, .25f)) * (io.KeyCtrl ? .25 : 1.);
+                step.yaw = -dx * rate;
+                step.pitch = dy * rate;
+                step.aim = 1. - std::exp(-double(std::clamp(io.DeltaTime, 0.f, .1f)) / .2);
+            }
+            if (editor_request_orbit(step))
+                for (int axis = 0; axis < 3; ++axis)
+                    orbit.pivot[axis] += step.pan[axis];
+        }
+    }
+    // Wheel dolly along the orbit arm while something is selected (or the Rig
+    // drawer is open), never over chrome or a popup, during a held Move
+    // gesture (its depth push / pull) or a Library tile drag.
+    if (io.MouseWheel != 0.0f && !over_chrome && !sandbox.drag_active && !sandbox.gizmo.active &&
+        !sandbox.ring.active && (sandbox.selected < scene_count || rail_rig_drawer_open())) {
+        OrbitStep step{};
+        if (orbit.active) {
+            for (int axis = 0; axis < 3; ++axis)
+                step.pivot[axis] = orbit.pivot[axis];
+        } else {
+            orbit_pivot(state, sandbox, scene, scene_count, step.pivot);
+            for (int axis = 0; axis < 3; ++axis)
+                orbit.pivot[axis] = step.pivot[axis];
+        }
+        step.has_pivot = true;
+        const double rate = io.KeyCtrl ? .25 : io.KeyShift ? 2.5 : 1.;
+        step.zoom = orbit_zoom_factor(double(io.MouseWheel), rate);
+        if (editor_request_orbit(step))
+            io.MouseWheel = 0.0f;
+    }
+}
 
 void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Consume the Escape handoff even when this frame cannot draw: the panel
@@ -477,32 +663,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // pickable whenever objects exist even while every drawer is closed: flying
     // in Native Camera then pressing F8 always lets you click a placed prop.
     const bool scene_drawer_open = rail_scene_drawer_open();
+    // Rig drawer: posing mode. The object gizmo steps aside for the bone
+    // rings and dots, and every opening of the drawer shows the bones.
+    const bool rig_mode = rail_rig_drawer_open();
+    if (rig_mode && !sandbox.rig_drawer_seen)
+        sandbox.rig_show_bone = true;
+    sandbox.rig_drawer_seen = rig_mode;
     const bool scene_page = sandbox.page == 1 || sandbox.page == 2;
     auto& io = ImGui::GetIO();
-    const bool allowed =
-        state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
-        ((scene_drawer_open && scene_page) ||
-         (scene_count > 0 && !rail_other_drawer_open() &&
-          (!scene_drawer_open || scene_page)));
-    auto abandon = [&] {
-        sandbox.drag_active = false;
-        sandbox.drag_distance_override = false;
-        if (sandbox.gizmo.active || sandbox.gizmo.override_active)
-            scene_sandbox_runtime::clear_drag_override();
-        sandbox.gizmo.active = false;
-        sandbox.gizmo.override_active = false;
-        sandbox.gizmo.override_until = -1;
-        sandbox.gizmo.override_seq = 0;
-        sandbox.hover_axis = -1;
-        weather_runtime::clear_surface_probe();
-    };
-    if (cancel_requested)
-        abandon();
-    if (!allowed) {
-        abandon();
-        return;
-    }
-
     // The scene window covers the stage and is created before the rail, so the
     // rail, its drawers and the transport stay on top for input and pixels.
     // Drops and gizmos are refused geometrically over any of that chrome.
@@ -510,9 +678,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     const float top = 74 * scale;
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     bool over_drawer = false;
-    // Closed left-edge Scene pill included: rail_drawer_rect(6) is the pill
-    // until the drawer opens, then its full 0..w, y..y+h body.
-    for (unsigned tab = 0; tab < 7; ++tab) {
+    // Closed left-edge pills included: rail_drawer_rect(6) / (7) is the pill
+    // until its drawer opens, then the full 0..w, y..y+h body.
+    for (unsigned tab = 0; tab < kRailTabs; ++tab) {
         const ImVec4 rect = rail_drawer_rect(tab);
         if (rect.z - rect.x <= .5f || rect.w - rect.y <= .5f)
             continue;
@@ -543,6 +711,39 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         over_drawer = true;
     const bool in_scene = io.MousePos.x >= 0 && io.MousePos.x <= display_w &&
                           io.MousePos.y >= top && io.MousePos.y <= display_h && !over_drawer;
+
+    // F8 middle-mouse orbit, pan and wheel dolly: any view, empty scene included.
+    update_viewport_orbit(state, !in_scene);
+    const bool allowed =
+        state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
+        ((scene_drawer_open && scene_page) ||
+         (scene_count > 0 && !rail_other_drawer_open() &&
+          (!scene_drawer_open || scene_page)));
+    auto abandon = [&] {
+        sandbox.drag_active = false;
+        sandbox.drag_distance_override = false;
+        if (sandbox.gizmo.active || sandbox.gizmo.override_active)
+            scene_sandbox_runtime::clear_drag_override();
+        sandbox.gizmo.active = false;
+        sandbox.gizmo.override_active = false;
+        sandbox.gizmo.override_until = -1;
+        sandbox.gizmo.override_seq = 0;
+        sandbox.hover_axis = -1;
+        if (sandbox.ring.active || sandbox.ring.override_active)
+            scene_sandbox_runtime::clear_bone_drag_override();
+        sandbox.ring.active = false;
+        sandbox.ring.override_active = false;
+        sandbox.ring.override_until = -1;
+        sandbox.ring.override_seq = 0;
+        sandbox.ring_hover = -1;
+        weather_runtime::clear_surface_probe();
+    };
+    if (cancel_requested)
+        abandon();
+    if (!allowed) {
+        abandon();
+        return;
+    }
 
     const float old_scale = panel_scale;
     panel_scale = scale;
@@ -773,6 +974,90 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
 
+    // Rotate-ring drag on the picked bone: the runtime re-solves the character
+    // with the live angles every frame (mesh, held weapons and shadow follow);
+    // exactly one SceneSandboxRigBone commits on release, Esc restores the
+    // pre-drag angles and sends nothing.
+    auto& ring = sandbox.ring;
+    const auto rig_poses = editor_scene_rig_snapshot();
+    if (ring.active) {
+        unsigned index = unsigned(scene_sandbox::kMaxItems);
+        for (unsigned i = 0; i < scene_count; ++i)
+            if (scene.items[i].uid == ring.uid)
+                index = i;
+        const auto cancel = [&] {
+            scene_sandbox_runtime::clear_bone_drag_override();
+            ring.active = false;
+            ring.override_active = false;
+            ring.override_until = -1;
+            ring.override_seq = 0;
+            for (int axis = 0; axis < 3; ++axis)
+                ring.live[axis] = ring.start[axis];
+        };
+        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) || index >= scene_count) {
+            cancel();
+        } else if (ImGui::IsMouseDown(0)) {
+            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
+            if (mods.snap)
+                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-ring-snap"),
+                                   ImGuiInputFlags_LockUntilRelease);
+            if (mods.bits() != ring.mods) {
+                // Fold the turn so far into the base: a modifier never jumps.
+                ring.mods = mods.bits();
+                for (int axis = 0; axis < 3; ++axis)
+                    ring.base[axis] = ring.live[axis];
+                reanchor_ring(ring.math, io.MousePos);
+            }
+            const double turned = rig::ring_drag_update(ring.math, io.MousePos.x, io.MousePos.y);
+            const int axis = std::clamp(ring.ring, 0, 2);
+            const float value =
+                rig::ring_value(ring.base[axis], turned, scrub::GizmoRate(mods), mods.snap);
+            if (value != ring.live[axis] || !ring.override_active) {
+                ring.live[axis] = value;
+                scene_sandbox_runtime::set_bone_drag_override(ring.uid, ring.key, ring.live);
+                ring.override_active = true;
+            }
+        } else {
+            bool changed = false;
+            for (int axis = 0; axis < 3; ++axis)
+                changed |= std::abs(ring.live[axis] - ring.start[axis]) > 1e-3f;
+            CameraPose pose{};
+            pose[0] = double(ring.key);
+            for (int axis = 0; axis < 3; ++axis)
+                pose[std::size_t(axis) + 1] = double(ring.live[axis]);
+            if (changed && d.send(EditorAction::SceneSandboxRigBone, double(index), &pose)) {
+                // Hold the live angles until DLYRIG01 reflects the commit
+                // (bounded to .35 s) so the release never snaps back.
+                for (int axis = 0; axis < 3; ++axis)
+                    ring.sent_angles[axis] = ring.live[axis];
+                ring.sent = true;
+                ring.override_until = now + .35;
+                ring.override_seq = rig_poses ? rig_poses->sequence : 0;
+                scene_sandbox_runtime::set_bone_drag_override(ring.uid, ring.key, ring.live);
+                ring.override_active = true;
+                ring.active = false;
+            } else {
+                cancel();
+            }
+        }
+    }
+    if (!ring.active && ring.override_active) {
+        const rig::Pose* pose = rig_poses ? rig_poses->find(ring.uid) : nullptr;
+        const rig::BoneAngles* angles = pose ? pose->find(ring.key) : nullptr;
+        const rig::BoneAngles shown = angles ? *angles : rig::BoneAngles{};
+        const bool reflected = std::abs(shown.pitch - ring.sent_angles[0]) < .05f &&
+                               std::abs(shown.yaw - ring.sent_angles[1]) < .05f &&
+                               std::abs(shown.roll - ring.sent_angles[2]) < .05f;
+        const bool superseded = rig_poses && rig_poses->sequence != ring.override_seq;
+        if (reflected || superseded || now > ring.override_until) {
+            scene_sandbox_runtime::clear_bone_drag_override();
+            ring.override_active = false;
+            ring.override_until = -1;
+            ring.override_seq = 0;
+        }
+    }
+
     std::array<Marker, scene_sandbox::kMaxItems> markers{};
     for (unsigned index = 0; index < scene_count; ++index) {
         const ss::Item preview = live_item(scene.items[index]);
@@ -855,16 +1140,17 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
     }
 
-    // Pose / Rig bone dots: the selected character's control bones for the
-    // drawer's region ("All": the main joints), capped so facial and cloth
-    // helpers never flood the stage. Dim dots, a bright accent ring on the
-    // picked bone joined to its parent, a hover ring and a name pill. They read
-    // the last solved palette, so they follow each committed pose. Only shown
-    // while Pose / Rig is open with Show bone in viewport on; otherwise the
+    // Bone dots: the selected character's control bones for the Rig drawer's
+    // region ("All": the main joints), capped so facial and cloth helpers
+    // never flood the stage. Dim dots, a bright accent ring on the picked bone
+    // joined to its parent, a hover ring and a name pill. They read the last
+    // solved palette, so they follow every pose, a live ring drag included.
+    // Shown while Show bones is on (the Rig drawer turns it on); otherwise the
     // viewport picks objects exactly as before.
     std::shared_ptr<const scene_sandbox_runtime::RigInfo> rig_live;
     std::vector<rig::ScreenDot> bone_dots;
-    if (sandbox.rig_open && sandbox.rig_show_bone && sandbox.selected < scene_count &&
+    int rig_picked = -1;
+    if (sandbox.rig_show_bone && sandbox.selected < scene_count &&
         scene.items[sandbox.selected].rig())
         rig_live = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid);
     if (!rig_live)
@@ -887,6 +1173,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 picked = int(bone);
         if (picked >= 0 && std::find(handles.begin(), handles.end(), picked) == handles.end())
             handles.push_back(picked);
+        rig_picked = picked;
         bone_dots.reserve(handles.size());
         for (int bone : handles) {
             rig::ScreenDot dot{};
@@ -950,7 +1237,47 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
 
+    // The rotate rings around the picked bone: Pitch, Yaw and Roll gimbal
+    // rings at a steady 38 px on screen, turning about the bone's own override
+    // frame (live angles while dragging, the commit until it publishes).
+    rig::RingShape ring_shape{};
+    bool rings_ok = false;
+    if (rig_live && rig_picked >= 0 && std::size_t(rig_picked) < rig_bones) {
+        const ss::Item& owner = scene.items[sandbox.selected];
+        rig::RingCamera camera{};
+        for (int axis = 0; axis < 6; ++axis)
+            camera.pose[axis] = view.pose[std::size_t(axis)];
+        camera.horizontal_fov = view.horizontal_fov;
+        camera.width = view.width;
+        camera.height = view.height;
+        rig::Quat frame{};
+        if (rig_live->frames.size() >= (std::size_t(rig_picked) + 1) * 4) {
+            const float* q = &rig_live->frames[std::size_t(rig_picked) * 4];
+            frame = rig::Quat{q[0], q[1], q[2], q[3]};
+        } else {
+            ss::Transform transform{};
+            if (ss::build_transform(owner, transform))
+                frame = rig::Quat{transform.quat[0], transform.quat[1], transform.quat[2],
+                                  transform.quat[3]};
+        }
+        rig::BoneAngles angles{};
+        const bool same = ring.uid == owner.uid && ring.key == sandbox.rig_bone_key;
+        if (same && ring.active)
+            angles = {ring.live[0], ring.live[1], ring.live[2]};
+        else if (same && ring.override_active)
+            angles = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
+        else if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
+            if (const rig::BoneAngles* found = pose->find(sandbox.rig_bone_key))
+                angles = *found;
+        const Vec3 centre = rig_origin(std::size_t(rig_picked));
+        rings_ok = rig::build_rings(camera, centre.data(), frame, angles,
+                                    rig::kRingRadiusPx * scale, ring_shape);
+    }
+
     // Markers, the selected object's clickable axis gizmo and its free handle.
+    // In the Rig drawer the object gizmo steps aside: the character's marker
+    // stays, but the bone rings and dots own the pointer.
+    const bool object_gizmo = !rig_mode;
     const bool move_tool = sandbox.tool == 0;
     // Generous world hover pick: 28 px around an object marker, nearest wins.
     int hover_object = -1;
@@ -983,7 +1310,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                           : hovered ? t::text_primary : t::text_muted);
         dl->AddLine(ImVec2(marker.screen.x, marker.screen.y),
                     ImVec2(marker.screen.x, marker.screen.y + 18 * scale), ink, scale);
-        if (selected) {
+        if (selected && object_gizmo) {
             dl->AddCircle(marker.screen, 10 * scale, ink, 24, 1.4f * scale);
             dl->AddCircle(marker.screen, 2.5f * scale, ink, 12);
             const ss::Item preview = live_item(scene.items[index]);
@@ -1072,17 +1399,56 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Rotate / Scale start their gesture on the selected marker itself:
     // its 13 px core is a gizmo handle too, so a bone dot never steals hover or click.
     bool marker_handle = false;
-    if (!move_tool && sandbox.selected < scene_count && markers[sandbox.selected].on_screen) {
+    if (!move_tool && object_gizmo && sandbox.selected < scene_count &&
+        markers[sandbox.selected].on_screen) {
         const float mdx = io.MousePos.x - markers[sandbox.selected].screen.x;
         const float mdy = io.MousePos.y - markers[sandbox.selected].screen.y;
         marker_handle = mdx * mdx + mdy * mdy <= (13 * scale) * (13 * scale);
     }
-    // Bone dot under the pointer: gizmo handles keep their hover, and a live
-    // gesture or drop never highlights a bone.
+    // Rotate rings: the object gizmo keeps its hover, then a ring beats the
+    // dots. Pitch coral, Yaw mint, Roll accent; dimmed at rest, bright under
+    // the pointer or while dragged (the other two fade back).
+    int hover_ring = -1;
+    if (rings_ok) {
+        if (in_scene && !sandbox.drag_active && !sandbox.gizmo.active && !ring.active &&
+            hover_axis < 0 && !hover_center && !marker_handle)
+            hover_ring = rig::pick_ring(ring_shape, io.MousePos.x, io.MousePos.y,
+                                        rig::kRingHitPx * scale);
+        const ImVec4 colours[3]{t::Rgb(ui::rail::DANGER), t::curve_y, t::curve_x};
+        const int dragged = ring.active ? ring.ring : -1;
+        // Two passes: the quiet rings first, the hot one on top.
+        for (int at = 0; at < 6; ++at) {
+            const int which = at % 3;
+            const bool hot = dragged == which || (dragged < 0 && hover_ring == which);
+            if (hot != (at >= 3))
+                continue;
+            const bool quiet = dragged >= 0 && dragged != which;
+            const float alpha = hot ? 1.0f : quiet ? 0.22f : 0.72f;
+            const float weight = (hot ? 2.6f : 1.6f) * scale;
+            const ImU32 colour = tint(colours[which], alpha);
+            for (int k = 0; k < rig::kRingSegments; ++k) {
+                const int next = (k + 1) % rig::kRingSegments;
+                if (!ring_shape.visible[which][k] || !ring_shape.visible[which][next])
+                    continue;
+                dl->AddLine(ImVec2(ring_shape.points[which][k][0], ring_shape.points[which][k][1]),
+                            ImVec2(ring_shape.points[which][next][0],
+                                   ring_shape.points[which][next][1]),
+                            colour, weight);
+            }
+        }
+        if (ring.active) {
+            // A quiet spoke from the bone to the pointer reads the turn.
+            dl->AddLine(ImVec2(ring_shape.centre[0], ring_shape.centre[1]), io.MousePos,
+                        tint(colours[std::clamp(ring.ring, 0, 2)], 0.55f), 1.0f * scale);
+        }
+    }
+    sandbox.ring_hover = hover_ring;
+    // Bone dot under the pointer: gizmo handles and rings keep their hover,
+    // and a live gesture or drop never highlights a bone.
     const float bone_radius = 9 * scale;
     int hover_bone = -1;
-    if (rig_live && in_scene && !sandbox.drag_active && !sandbox.gizmo.active && hover_axis < 0 &&
-        !hover_center && !marker_handle)
+    if (rig_live && in_scene && !sandbox.drag_active && !sandbox.gizmo.active && !ring.active &&
+        hover_axis < 0 && !hover_center && !marker_handle && hover_ring < 0)
         hover_bone = rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
                                    io.MousePos.y, bone_radius);
     sandbox.rig_hover_bone = hover_bone;
@@ -1104,8 +1470,21 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     // Kara hover name pill for the object under the pointer (its own handle or
-    // an axis keeps the stage clean instead).
-    if (hover_bone >= 0 && std::size_t(hover_bone) < rig_bones) {
+    // an axis keeps the stage clean instead). A hovered ring shows its angle.
+    if (hover_ring >= 0 && rings_ok) {
+        const ss::Item& owner = scene.items[sandbox.selected];
+        rig::BoneAngles angles{};
+        if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
+            if (const rig::BoneAngles* found = pose->find(sandbox.rig_bone_key))
+                angles = *found;
+        if (ring.override_active && ring.uid == owner.uid && ring.key == sandbox.rig_bone_key)
+            angles = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
+        const float values[3]{angles.pitch, angles.yaw, angles.roll};
+        char label[48];
+        std::snprintf(label, sizeof(label), "%s \xC2\xB7 %+.0f\xC2\xB0", kRingNames[hover_ring],
+                      values[hover_ring]);
+        readout_pill(dl, io.MousePos, label, io.DisplaySize, scale);
+    } else if (hover_bone >= 0 && std::size_t(hover_bone) < rig_bones) {
         const auto dot = std::find_if(bone_dots.begin(), bone_dots.end(),
                                       [&](const rig::ScreenDot& d) { return d.bone == hover_bone; });
         if (dot != bone_dots.end()) {
@@ -1122,8 +1501,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Mouse picking: the selected object's axis/centre handle wins over its
     // marker; another marker click selects it. Empty space is left alone so a
     // drag never accidentally re-places an object.
-    if (in_scene && ImGui::IsMouseClicked(0) && !sandbox.drag_active &&
-        !sandbox.gizmo.active) {
+    if (in_scene && ImGui::IsMouseClicked(0) && !sandbox.drag_active && !sandbox.gizmo.active &&
+        !ring.active) {
         int hit = -1;
         float best = 28 * scale;
         for (unsigned index = 0; index < scene_count; ++index) {
@@ -1139,7 +1518,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
         int axis_hit = -1;
         bool centre_hit = false;
-        if (move_tool && sandbox.selected < scene_count &&
+        if (move_tool && object_gizmo && sandbox.selected < scene_count &&
             markers[sandbox.selected].on_screen && (hit < 0 || hit == int(sandbox.selected))) {
             const ImVec2 origin = markers[sandbox.selected].screen;
             const float origin_dx = io.MousePos.x - origin.x;
@@ -1164,9 +1543,46 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             rig_live ? rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
                                      io.MousePos.y, bone_radius)
                      : -1;
+        const int ring_hit =
+            rings_ok ? rig::pick_ring(ring_shape, io.MousePos.x, io.MousePos.y,
+                                      rig::kRingHitPx * scale)
+                     : -1;
         const rig::ViewportClick click = rig::resolve_click(
-            false, false, axis_hit >= 0 || centre_hit || marker_handle, bone_hit, hit);
-        if (click == rig::ViewportClick::Bone && std::size_t(bone_hit) < rig_bones) {
+            false, false, object_gizmo && (axis_hit >= 0 || centre_hit || marker_handle),
+            ring_hit, bone_hit, hit);
+        if (click == rig::ViewportClick::Ring) {
+            // Grab a ring: start from the published angles (or a commit that
+            // has not published yet) and preview every frame from here.
+            sandbox_pointer_consumed_ = true;
+            const ss::Item& owner = scene.items[sandbox.selected];
+            const std::uint32_t key = sandbox.rig_bone_key;
+            rig::BoneAngles base{};
+            if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
+                if (const rig::BoneAngles* found = pose->find(key))
+                    base = *found;
+            if (ring.override_active && ring.uid == owner.uid && ring.key == key)
+                base = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
+            else if (ring.override_active)
+                scene_sandbox_runtime::clear_bone_drag_override();
+            if (rig::ring_drag_begin(ring_shape, ring_hit, io.MousePos.x, io.MousePos.y,
+                                     ring.math)) {
+                ring.active = true;
+                ring.ring = ring_hit;
+                ring.uid = owner.uid;
+                ring.key = key;
+                ring.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
+                const float start[3]{base.pitch, base.yaw, base.roll};
+                for (int axis = 0; axis < 3; ++axis)
+                    ring.start[axis] = ring.base[axis] = ring.live[axis] = start[axis];
+                ring.sent = false;
+                ring.override_until = -1;
+                ring.override_seq = 0;
+                scene_sandbox_runtime::set_bone_drag_override(ring.uid, ring.key, ring.live);
+                ring.override_active = true;
+            } else {
+                ring.override_active = false;
+            }
+        } else if (click == rig::ViewportClick::Bone && std::size_t(bone_hit) < rig_bones) {
             // Pick the bone for the Bone control sliders. Its region stays when
             // the dot came from it ("All" lists every main joint).
             sandbox_pointer_consumed_ = true;
@@ -1176,7 +1592,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                 cls.role != rig::Role::None && !cls.helper;
             if (!in_all && sandbox.rig_region != int(cls.region))
                 sandbox.rig_region = int(cls.region);
-        } else if (axis_hit >= 0 || centre_hit) {
+        } else if (object_gizmo && (axis_hit >= 0 || centre_hit)) {
             sandbox_pointer_consumed_ = true;
             const auto& item = scene.items[sandbox.selected];
             auto& gizmo = sandbox.gizmo;
@@ -1221,7 +1637,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.select_pending_until = now + 1;
                 sandbox.mirror_uid = scene.items[index].uid;
                 d.send(EditorAction::SceneSandboxSelect, index);
-            } else {
+            } else if (object_gizmo) {
                 const auto& item = scene.items[index];
                 auto& gizmo = sandbox.gizmo;
                 const bool same_override = gizmo.override_active && gizmo.uid == item.uid;
@@ -1256,7 +1672,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Safe viewport hotkeys, only while Objects and lights is the live page, no
     // text field owns the keyboard and a placed object is selected.
     if (state.paused && !state.busy && !sandbox.drag_active && !sandbox.gizmo.active &&
-        !io.WantTextInput && !ImGui::IsAnyItemActive() && sandbox.selected < scene_count) {
+        !ring.active && !io.WantTextInput && !ImGui::IsAnyItemActive() && sandbox.selected < scene_count) {
         const unsigned selected = sandbox.selected;
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteAlways))
             d.send(EditorAction::SceneSandboxDuplicate, selected);
@@ -1342,6 +1758,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             std::snprintf(label, sizeof(label), "Scale %.2fx%s", gizmo.live[6],
                           suffix);
         }
+        readout_pill(dl, io.MousePos, label, io.DisplaySize, scale);
+    }
+    if (ring.active) {
+        const unsigned held = ring.mods;
+        const char* const pace = (held & 1u) ? " (Fine)" : (held & 2u) ? " (Fast)" : "";
+        const int axis = std::clamp(ring.ring, 0, 2);
+        char label[96];
+        std::snprintf(label, sizeof(label), "%s \xC2\xB7 %+.0f\xC2\xB0%s%s", kRingNames[axis],
+                      ring.live[axis], pace, (held & 4u) ? " (Snap)" : "");
         readout_pill(dl, io.MousePos, label, io.DisplaySize, scale);
     }
 

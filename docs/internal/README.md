@@ -27,6 +27,8 @@ Their versioned examples are not a substitute for the current UI guides.
 - [Replay preload](PRELOAD.md)
 - [Layer export implementation and validation](LAYER_EXPORT.md)
 - [Shipped visual fixes](SHIPPED_VISUAL_FIXES.md)
+- [Scene sandbox wire contract](SCENE_SANDBOX_WIRE.md)
+- [Rigging brief: FK today, IK / foot lock / cloth / clip extension points](RIGGING_IK_FK_BRIEF.md)
 
 ## Historical investigations and plans
 

@@ -6,6 +6,7 @@
 #include <cstring>
 #include <memory>
 #include "dolly_path.hpp"
+#include "dolly_flight.hpp"
 #include "dolly_video.hpp"
 #include "dolly_protocol.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -822,6 +823,14 @@ bool editor_framing_grid_enabled() noexcept;
 // normal framing. Consumed once per rendered manual frame; false when no
 // request was pending or the editor does not own the live manual camera.
 bool editor_apply_level_view(CameraPose& pose) noexcept;
+// F8 viewport orbit (overlay thread): queue one middle-mouse orbit / pan /
+// wheel-dolly step for the live paused manual camera. Refused unless the panel
+// owns that camera (not playing, busy, recording or in a picker). Steps that
+// arrive between two rendered frames merge.
+bool editor_request_orbit(const OrbitStep& step) noexcept;
+// Camera owner: apply and clear the pending orbit step on the live manual pose
+// in the frame that renders it; false when none was pending.
+bool editor_apply_orbit_view(CameraPose& pose) noexcept;
 // Published level-view config (binding and normal framing); false while no
 // valid block has arrived.
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;

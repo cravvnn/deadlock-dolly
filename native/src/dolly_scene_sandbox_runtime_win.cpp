@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -347,6 +348,20 @@ std::mutex gDragMutex;
 DragOverride gDrag;
 std::uint64_t gDragRevision = 0;
 std::uint64_t gAppliedDragRevision = 0;
+// Live rotate-ring preview of one bone (guarded by gDragMutex like gDrag). The
+// game thread copies it once per tick into gBoneDragLive, which solve_rig reads.
+struct BoneDragOverride {
+    bool active = false;
+    std::uint32_t uid = 0;
+    std::uint32_t key = 0;
+    float angles[3]{};
+};
+BoneDragOverride gBoneDrag;
+std::uint64_t gBoneDragRevision = 0;
+std::uint64_t gAppliedBoneDragRevision = 0;
+BoneDragOverride gBoneDragLive;
+// The character last solved with a ring override, so a release re-solves it.
+std::uint32_t gBoneDragSolvedUid = 0;
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
@@ -1411,11 +1426,21 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
     root.scale = transform.scale;
     root.rotation = {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]};
     const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
-    // The idle preset is the base layer; the quick controls and bone overrides
-    // compose on top of it exactly as they do on the bind pose.
-    const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
-    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
     try {
+        // A live rotate-ring drag replaces one bone's published angles for
+        // this solve only; the published pose itself is never mutated.
+        rig::Pose dragged;
+        if (gBoneDragLive.active && gBoneDragLive.uid == item.uid) {
+            if (pose)
+                dragged = *pose;
+            dragged.set_bone(gBoneDragLive.key, {gBoneDragLive.angles[0], gBoneDragLive.angles[1],
+                                                 gBoneDragLive.angles[2]});
+            pose = &dragged;
+        }
+        // The idle preset is the base layer; the quick controls and bone
+        // overrides compose on top of it exactly as they do on the bind pose.
+        const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
+        const rig::Skeleton& base = idle ? state.idle : state.skeleton;
         const auto deltas = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
                                                    : std::vector<rig::Quat>{};
         static const std::vector<rig::Attachment> kNone;
@@ -1434,6 +1459,19 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item) noexcept {
         for (std::size_t bone = 0; bone < state.matrices.size(); ++bone)
             for (int axis = 0; axis < 3; ++axis)
                 info->world_origins[bone * 3 + axis] = state.matrices[bone].m[axis][3];
+        // The frames the viewport rotate rings turn about (pure math, bounded
+        // by the skeleton; an unsolvable set just leaves the rings on the root).
+        std::vector<rig::Quat> frames;
+        if (rig::bone_frames(base, deltas, idle ? state.attach : kNone, root.rotation, frames) &&
+            frames.size() == state.matrices.size()) {
+            info->frames.resize(frames.size() * 4);
+            for (std::size_t bone = 0; bone < frames.size(); ++bone) {
+                info->frames[bone * 4] = frames[bone].x;
+                info->frames[bone * 4 + 1] = frames[bone].y;
+                info->frames[bone * 4 + 2] = frames[bone].z;
+                info->frames[bone * 4 + 3] = frames[bone].w;
+            }
+        }
         return info;
     } catch (...) {
         return {};
@@ -1954,6 +1992,29 @@ void set_drag_override(std::uint32_t uid, const float position[3], const float a
     ++gDragRevision;
 }
 
+void set_bone_drag_override(std::uint32_t uid, std::uint32_t key, const float angles[3]) noexcept {
+    if (!uid || !rig::is_bone_key(key) || !angles)
+        return;
+    for (int axis = 0; axis < 3; ++axis)
+        if (!std::isfinite(angles[axis]) || std::abs(angles[axis]) > rig::kBoneAngleLimit)
+            return;
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    gBoneDrag.active = true;
+    gBoneDrag.uid = uid;
+    gBoneDrag.key = key;
+    for (int axis = 0; axis < 3; ++axis)
+        gBoneDrag.angles[axis] = angles[axis];
+    ++gBoneDragRevision;
+}
+
+void clear_bone_drag_override() noexcept {
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    if (!gBoneDrag.active)
+        return;
+    gBoneDrag.active = false;
+    ++gBoneDragRevision;
+}
+
 void clear_drag_override() noexcept {
     std::lock_guard<std::mutex> lock(gDragMutex);
     if (gDrag.active)
@@ -1976,6 +2037,7 @@ void tick_on_game_thread() noexcept {
         // Session release: delete every Dolly object while the scene system and
         // world are still valid, then let shutdown() finish the teardown.
         clear_drag_override();
+        clear_bone_drag_override();
         void* dying = gWorld.load(std::memory_order_acquire);
         if (dying && world_alive(dying))
             drop_all(false);
@@ -1993,6 +2055,7 @@ void tick_on_game_thread() noexcept {
         if (killed == gWorld.load(std::memory_order_acquire)) {
             // The override pointed at objects in the destroyed world.
             clear_drag_override();
+            clear_bone_drag_override();
             drop_all(true);
             gWorld.store(nullptr, std::memory_order_release);
             gWorldReady.store(0, std::memory_order_relaxed);
@@ -2005,6 +2068,7 @@ void tick_on_game_thread() noexcept {
         // The world died without the hook (or before it was installed). Its
         // objects are gone with it; never dereference them again.
         clear_drag_override();
+        clear_bone_drag_override();
         drop_all(true);
         gWorld.store(nullptr, std::memory_order_release);
         gWorldReady.store(0, std::memory_order_relaxed);
@@ -2044,11 +2108,16 @@ void tick_on_game_thread() noexcept {
     // private copy is reused so a 120 fps drag allocates nothing per frame.
     DragOverride drag{};
     std::uint64_t drag_revision = 0;
+    BoneDragOverride bone_drag{};
+    std::uint64_t bone_revision = 0;
     {
         std::lock_guard<std::mutex> lock(gDragMutex);
         drag = gDrag;
         drag_revision = gDragRevision;
+        bone_drag = gBoneDrag;
+        bone_revision = gBoneDragRevision;
     }
+    gBoneDragLive = bone_drag;
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
@@ -2056,7 +2125,7 @@ void tick_on_game_thread() noexcept {
     // of a 120 fps drag must stay cheap.
     if (desired->sequence == gAppliedSequence && revision == gAppliedLoadRevision &&
         gHandlesGeneration == generation && drag_revision == gAppliedDragRevision &&
-        pose_revision == gAppliedPoseRevision)
+        pose_revision == gAppliedPoseRevision && bone_revision == gAppliedBoneDragRevision)
         return;
     const bool pose_changed = pose_revision != gAppliedPoseRevision;
     if (pose_changed)
@@ -2086,7 +2155,24 @@ void tick_on_game_thread() noexcept {
             }
         }
         gAppliedPoseRevision = pose_revision;
+    } else if (bone_revision != gAppliedBoneDragRevision) {
+        // A ring drag frame: re-solve only the dragged character (and, on
+        // release, the one it last overrode) so a 120 fps drag stays cheap.
+        const std::uint32_t current = bone_drag.active ? bone_drag.uid : 0;
+        for (std::size_t index = 0; index < gLiveCount; ++index) {
+            if (!gLive[index].rig || !gLive[index].object)
+                continue;
+            const std::uint32_t uid = gLive[index].state.uid;
+            if (!uid || (uid != current && uid != gBoneDragSolvedUid))
+                continue;
+            if (const Item* item = effective->find(uid)) {
+                apply_rig_pose(gLive[index], *item);
+                sync_drop_shadow(gLive[index], *item, true);
+            }
+        }
     }
+    gBoneDragSolvedUid = bone_drag.active ? bone_drag.uid : 0;
+    gAppliedBoneDragRevision = bone_revision;
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;
@@ -2136,6 +2222,7 @@ void shutdown() noexcept {
     player_capture::set_scene_world_observer(nullptr);
     uninstall_destroy_hook();
     clear_drag_override();
+    clear_bone_drag_override();
     std::atomic_store(&gDesired, std::shared_ptr<const Config>{});
     std::atomic_store(&gDesiredPose, std::shared_ptr<const rig::PoseConfig>{});
     gPoseRevision.fetch_add(1, std::memory_order_acq_rel);

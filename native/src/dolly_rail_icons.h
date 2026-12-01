@@ -5,8 +5,9 @@
 namespace dolly::rail_icons {
 
 // Scene is drawn between Look and Export; its index is appended so saved layouts and
-// tab-index checks for Export and Campaths stay valid.
-enum class Rail { Camera, Follow, Bone, Look, Export, Campaths, Scene, Count };
+// tab-index checks for Export and Campaths stay valid. Rig (the left-edge pill
+// under Scene while the scene holds a character) is appended after it.
+enum class Rail { Camera, Follow, Bone, Look, Export, Campaths, Scene, Rig, Count };
 
 // Rail icon in its 23x23 Figma box, centred at `center` (screen px), stroke 1.4 x scale.
 void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col);

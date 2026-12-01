@@ -113,6 +113,38 @@ falls back to the static prop path. The status tail's former reserved field
 (`fields[16]` in `unpack_sandbox_status`) is now `rigged_characters`, the count
 of live posable characters.
 
+#### Ring drag preview (native only, no wire)
+
+A viewport rotate-ring drag in the left Rig drawer never writes DLYRIG01 or
+the action queue while it moves. The overlay hands the live angles of one bone
+to `scene_sandbox_runtime::set_bone_drag_override(uid, key, angles)`. The
+override sits under the runtime's drag mutex with a revision counter. On the
+next game tick the runtime re-solves that character alone with the bone's
+published angles replaced by the live ones. That re-solve pushes the bone
+palette, the attached weapons and the drop shadow (`sync_drop_shadow`), and
+publishes the solved override frames (`RigInfo::frames`, world x, y, z, w per
+bone; `rig::bone_frames`) so the rings turn with the bone. Releasing the drag
+enqueues exactly one action 170 (`scene_sandbox_rig_bone`). The override is held
+until the DLYRIG01 publication reflects the commit (all three angles within
+0.05 degrees), a newer publication sequence supersedes it, or 0.35 s passes, so
+the release never snaps back. Esc, a cancel, the world stopping or a dead world
+clears it with no action. Ring geometry and drag math (`build_rings`,
+`pick_ring`, `ring_drag_begin` / `update`, `ring_value`) are pure functions in
+`dolly_rig_pose.cpp`.
+
+#### F8 orbit (native only, no wire)
+
+Middle-mouse orbit, Shift pan and the wheel dolly in the paused F8 panel camera
+never touch the shared mapping either. The overlay queues an `OrbitStep`
+(`dolly_flight.hpp`: pivot, yaw, pitch, pan, zoom, aim) through
+`editor_request_orbit`. Requests are refused unless the editor is enabled,
+ready, paused and in manual panel ownership, with no playback, busy state,
+attach preview, picker or recording lock. Steps merge under a mutex. The bridge's
+manual branch consumes them with `editor_apply_orbit_view(manual_pose)` right
+after the level-view request, so the orbit edits the live manual pose like WASD
+does and nothing snaps it back. Pitch stays inside +/-82 degrees and the
+pivot distance inside 24-2048 u.
+
 ### Library indices
 
 `0 marker, 1 arrow, 2 sphere, 3 crate, 4 barrel, 5 pillar, 6 poster,
@@ -190,7 +222,8 @@ Actions 169-171 (stage 3) edit a placed character's `rig_pose` in Python, the
 only owner of the pose. A control or bone edit merges per object and control
 (`sandbox:rig:<control or key>:<uid>`); a reset is its own Undo step. A whole
 reset keeps the base preset. Action 172 switches the base preset as its own
-Undo step. Changing a character's model clears its pose.
+Undo step. Changing a character's model clears its pose. A viewport ring drag
+commits through action 170 once, on release, so it is one Undo step as well.
 
 ## Cache files
 

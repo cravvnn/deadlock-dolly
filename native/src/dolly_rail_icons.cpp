@@ -95,6 +95,14 @@ const RailIcon kRail[(int)Rail::Count] = {
      "C 6.4 3.4 8.4 1.9 10.9 1.9 C 13.7 1.9 15.9 3.9 16.2 6.5 "
      "C 18.3 6.6 20 8.1 20 10 C 20 11.2 19.1 12.2 17.8 12.2 Z "
      "M 7.6 15.2 L 6.2 19.4 M 12 15.2 L 10.6 19.4 M 16.4 15.2 L 15 19.4"},
+    // Rig: a posed figure (one arm raised, a stride) on the same 1.4 stroke;
+    // the head ring and the joint dots are added in DrawRail.
+    {0.0f, 0.0f,
+     "M 11.5 7.6 L 11.5 13.6 "
+     "M 11.5 9.0 L 7.3 10.8 L 4.8 7.2 "
+     "M 11.5 9.0 L 15.5 11.5 L 18.0 14.6 "
+     "M 11.5 13.6 L 8.7 17.3 L 9.0 21.2 "
+     "M 11.5 13.6 L 14.6 16.7 L 16.6 20.5"},
 };
 
 std::vector<Sub> Parse(const char* s, ImVec2 origin, float scale) {
@@ -275,6 +283,16 @@ void DrawRail(ImDrawList* dl, Rail id, ImVec2 center, float scale, ImU32 col) {
     ImVec2 box(center.x - 11.5f * scale, center.y - 11.5f * scale);
     StrokeSvg(dl, ic.path, ImVec2(box.x + ic.x * scale, box.y + ic.y * scale), scale, 1.4f * scale,
               col, true);
+    if (id == Rail::Rig) {
+        // Head ring and joint dots (elbows, pelvis, knees): bones, not a pictogram.
+        dl->AddCircle(ImVec2(box.x + 11.5f * scale, box.y + 4.4f * scale), 2.5f * scale, col, 20,
+                      1.4f * scale);
+        constexpr float joints[][2] = {{7.3f, 10.8f}, {15.5f, 11.5f}, {11.5f, 13.6f},
+                                       {8.7f, 17.3f}, {14.6f, 16.7f}};
+        for (const auto& joint : joints)
+            dl->AddCircleFilled(ImVec2(box.x + joint[0] * scale, box.y + joint[1] * scale),
+                                1.45f * scale, col, 12);
+    }
 }
 
 } // namespace dolly::rail_icons

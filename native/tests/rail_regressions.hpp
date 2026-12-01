@@ -1205,7 +1205,7 @@ static void rail_left_captures(const char* output) {
     auto drawer = [&]() -> ImGuiWindow* {
         if (auto* child = find("##drawer-scroll"))
             return child;
-        return find("##rail-tab6");
+        return find(panel.rail_rig_drawer_open() ? "##rail-tab7" : "##rail-tab6");
     };
     settle(20);
 
@@ -1348,8 +1348,8 @@ static void rail_left_captures(const char* output) {
     capture("left_drag_fade");
     io.AddMouseButtonEvent(0, false);
     frame();
-    // 7. A placed character: the Pose / Rig disclosure with its quick pose
-    //    sliders, then Bone control further down the same drawer.
+    // 7. A placed character: the Scene page keeps one Pose summary row with
+    //    Open Rig, which switches to the left Rig drawer.
     {
         auto& hero = sb.items[4];
         hero = sb.items[0];
@@ -1369,43 +1369,27 @@ static void rail_left_captures(const char* output) {
         ctx->NavNextActivateId = drawer()->GetID("Scene (5)##scene-page");
         frame();
         settle(30);
-        ctx->NavNextActivateId = drawer()->GetID("Pose / Rig##sandbox-rig");
-        frame();
-        settle(20);
-        require(find("##drawer-scroll") != nullptr,
-                "Left rail capture: Pose / Rig drawer missing");
-        if (auto* scroll = find("##drawer-scroll")) {
-            ImGui::SetScrollY(scroll, 0.0f);
-            settle(4);
-            // Bring the disclosure header to the top of the drawer.
-            ImGui::SetScrollY(scroll, std::min(scroll->ScrollMax.y, 330.0f));
-            settle(6);
-        }
         capture("left_scene_rig");
-        if (auto* scroll = find("##drawer-scroll")) {
-            ImGui::SetScrollY(scroll, scroll->ScrollMax.y);
-            settle(6);
-        }
+        ctx->NavNextActivateId = drawer()->GetID("Open Rig##sandbox-open-rig");
+        frame();
+        settle(40);
+        require(panel.rail_rig_drawer_open() && panel.sandbox_rig_show_bone(),
+                "Left rail capture: Open Rig did not open the Rig drawer with bones shown");
         capture("left_scene_rig_bones");
-        // 7b. Idle pose / Bind pose sit beside Reset pose; Bind sends action
-        //     172 with preset 0, and an idle base with no edits keeps Reset
-        //     pose enabled only while controls or overrides exist.
-        if (auto* scroll = find("##drawer-scroll")) {
-            ImGui::SetScrollY(scroll, std::min(scroll->ScrollMax.y, 330.0f));
-            settle(6);
-        }
+        // 7b. Idle / Bind sit beside Reset; Bind sends action 172 with preset
+        //     0, and the active Idle tab never re-sends its preset.
         observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Bind pose##sandbox-rig-bind");
+        ctx->NavNextActivateId = drawer()->GetID("Bind##sandbox-rig-bind");
         frame();
         require(observed_actions.size() == 1 &&
                     observed_actions[0].action == dolly::EditorAction::SceneSandboxRigPreset &&
                     observed_actions[0].value == 4.0 && observed_actions[0].pose[0] == 0.0,
-                "Bind pose did not send the rig preset action");
+                "Bind did not send the rig preset action");
         settle(70);  // the optimistic Bind highlight expires back to the publication
         observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Idle pose##sandbox-rig-idle");
+        ctx->NavNextActivateId = drawer()->GetID("Idle##sandbox-rig-idle");
         frame();
-        require(observed_actions.empty(), "The active Idle pose tab re-sent its preset");
+        require(observed_actions.empty(), "The active Idle tab re-sent its preset");
         settle(4);
         capture("left_scene_rig_presets");
 
@@ -1427,7 +1411,7 @@ static void rail_left_captures(const char* output) {
             return ImVec2(point.x, point.y);
         };
         require(panel.sandbox_rig_region() == int(dolly::rig::Region::Count),
-                "Bone control does not open on All");
+                "Selected bone does not open on All");
         const ImVec2 hand = dot(11);
         io.AddMousePosEvent(hand.x + 3, hand.y - 2);
         settle(4);
@@ -1444,7 +1428,8 @@ static void rail_left_captures(const char* output) {
         require(observed_actions.empty(), "Picking a bone dot sent an editor action");
         settle(6);
         capture("left_scene_rig_viewport_pick");
-        // The Move gizmo centre beats the ball dots tucked inside it.
+        // In the Rig drawer the object gizmo is gone: the ball dot at the
+        // feet is pickable.
         dolly::VisualizationPoint feet{};
         require(dolly::project_visualization_point(
                     rig_view, {hero.position[0], hero.position[1], hero.position[2]}, feet),
@@ -1452,19 +1437,32 @@ static void rail_left_captures(const char* output) {
         const ImVec2 ball = dot(19);
         require(std::hypot(ball.x - feet.x, ball.y - feet.y) < 13.0f,
                 "Rig capture: ball dot is not inside the gizmo centre");
+        io.AddMousePosEvent(ball.x, ball.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(!panel.sandbox_gizmo_active() &&
+                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("ball_L"),
+                "In the Rig drawer the ball dot did not win over the object gizmo");
+        settle(2);
+        // On the Scene page the Move gizmo centre beats the ball dots tucked
+        // inside it.
+        open_scene();
+        require(panel.rail_scene_drawer_open(), "Left rail capture: Scene drawer did not reopen");
         io.AddMousePosEvent(feet.x, feet.y);
         settle(2);
         io.AddMouseButtonEvent(0, true);
         frame();
         require(panel.sandbox_gizmo_active() &&
-                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("hand_L"),
+                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("ball_L"),
                 "A bone dot stole the gizmo centre handle");
         io.AddMouseButtonEvent(0, false);
         frame();
         panel.cancel_sandbox_interaction();
         settle(2);
-        // A click on the drawer over the stage never reaches a dot behind it,
-        // and with Show bone in viewport off the dots neither draw nor pick.
+        // With Show bones off the dots neither draw nor pick.
         panel.set_sandbox_rig_show_bone(false);
         const ImVec2 other = dot(15);
         io.AddMousePosEvent(other.x, other.y);
@@ -1474,7 +1472,7 @@ static void rail_left_captures(const char* output) {
         io.AddMouseButtonEvent(0, false);
         frame();
         require(panel.sandbox_rig_hover_bone() == -1 &&
-                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("hand_L"),
+                    panel.sandbox_rig_bone_key() == dolly::rig::bone_key("ball_L"),
                 "Hidden bone dots still picked a bone");
         panel.set_sandbox_rig_show_bone(true);
         io.AddMousePosEvent(-100, -100);
@@ -1497,8 +1495,9 @@ static void rail_left_captures(const char* output) {
     snapshot = saved_snapshot;
     dolly::scene_sandbox_stub = *saved_stub;
     std::printf("Left rail captures: closed pill, Library, Scene + gizmo, value hover / typing, "
-                "HSV popover, Weather, the mid-drag fade, Pose / Rig with Idle / Bind pose and "
-                "the viewport bone dots (hover, pick, gizmo priority) written to %s\n", output);
+                "HSV popover, Weather, the mid-drag fade, the Pose summary, the Rig drawer "
+                "with Idle / Bind and the viewport bone dots (hover, pick, priority) "
+                "written to %s\n", output);
 }
 
 // The three rail fixes from live review, rendered at the real layout scales:
@@ -1610,7 +1609,7 @@ static void rail_ui_fix_regressions(const char* output) {
         auto drawer = [&]() -> ImGuiWindow* {
             if (auto* child = find("##drawer-scroll"))
                 return child;
-            return find("##rail-tab6");
+            return find(panel.rail_rig_drawer_open() ? "##rail-tab7" : "##rail-tab6");
         };
         auto press = [&](const char* window) {
             auto* tab = find(window);
@@ -1690,11 +1689,13 @@ static void rail_ui_fix_regressions(const char* output) {
                 "Replay and shot did not open");
         for (int index = 0; index < 40; ++index) {
             frame();
-            require(!overlap(panel.rail_drawer_rect(6), panel.rail_drawer_rect(0)),
-                    "The Scene pill overlaps the opening Replay and shot drawer");
+            require(!overlap(panel.rail_drawer_rect(6), panel.rail_drawer_rect(0)) &&
+                        !overlap(panel.rail_drawer_rect(7), panel.rail_drawer_rect(0)),
+                    "A left pill overlaps the opening Replay and shot drawer");
         }
-        require(empty(panel.rail_drawer_rect(6)) && empty(panel.rail_tab_rect(6)),
-                "The Scene pill did not hide behind an open top drawer");
+        require(empty(panel.rail_drawer_rect(6)) && empty(panel.rail_tab_rect(6)) &&
+                    empty(panel.rail_drawer_rect(7)) && empty(panel.rail_tab_rect(7)),
+                "The left pills did not hide behind an open top drawer");
         if (auto* receded = find("##rail-tab6"))
             require(receded->Pos.x + receded->Size.x <= 0.5f,
                     "The hidden Scene pill is still on screen");
@@ -1712,25 +1713,28 @@ static void rail_ui_fix_regressions(const char* output) {
                 "The Scene pill did not come back after Replay and shot closed");
         capture("top_closed");
 
-        // 2. Left drawer, Scene page, Pose / Rig open: the page scrolls, and its
-        //    scrollbar keeps clear of the handle strip without narrowing rows.
-        press("##rail-tab6");
+        // 2. Left Rig drawer with every Quick pose group open: the page
+        //    scrolls, and its scrollbar keeps clear of the handle strip
+        //    without narrowing rows.
+        press("##rail-tab7");
         settle(40);
-        require(panel.rail_scene_drawer_open() && !panel.rail_other_drawer_open(),
-                "Rail UI fixes: the Scene drawer did not open");
-        ctx->NavNextActivateId = drawer()->GetID("Scene (2)##scene-page");
-        frame();
-        settle(30);
-        ctx->NavNextActivateId = drawer()->GetID("Pose / Rig##sandbox-rig");
-        frame();
+        require(panel.rail_rig_drawer_open() && !panel.rail_other_drawer_open() &&
+                    !panel.rail_scene_drawer_open(),
+                "Rail UI fixes: the Rig drawer did not open");
+        for (const char* group : {"Head & spine##rig-quick-0", "Arms##rig-quick-1",
+                                  "Legs##rig-quick-2"}) {
+            ctx->NavNextActivateId = drawer()->GetID(group);
+            frame();
+            settle(10);
+        }
         settle(40);
         auto* scroll = find("##drawer-scroll");
         require(scroll != nullptr && scroll->ScrollbarY,
-                "Rail UI fixes: the Pose / Rig page does not scroll");
-        ImGui::SetScrollY(scroll, scroll->ScrollMax.y);
+                "Rail UI fixes: the open Rig drawer does not scroll");
+        ImGui::SetScrollY(scroll, 0.0f);
         settle(8);
         const ImRect bar = ImGui::GetWindowScrollbarRect(scroll, ImGuiAxis_Y);
-        const ImVec4 handle = panel.rail_tab_rect(6);
+        const ImVec4 handle = panel.rail_tab_rect(7);
         const float gap = handle.x - bar.Max.x;
         if (gap < 10.0f * s - .5f || gap > 14.5f * s)
             std::fprintf(stderr, "%s: scrollbar %.1f..%.1f, handle strip at %.1f (gap %.1f)\n",
@@ -1743,7 +1747,7 @@ static void rail_ui_fix_regressions(const char* output) {
                 "The left drawer handle strip is no longer 44 px");
         capture("left_scrollbar");
 
-        // 3. Typing "-25" over the Bone control Pitch value.
+        // 3. Typing "-25" over the Selected bone Pitch value.
         char label[64];
         std::snprintf(label, sizeof(label), "Pitch###rig-%u-b%08x-0", hero.uid,
                       panel.sandbox_rig_bone_key());
@@ -1792,27 +1796,39 @@ static void rail_ui_fix_regressions(const char* output) {
         frame();
         require(ctx->TempInputId == 0 || ctx->TempInputId != ctx->ActiveId,
                 "Esc did not cancel typing over Pitch");
-        require(panel.rail_scene_drawer_open(), "Esc in Pitch typing closed the left drawer");
+        require(panel.rail_rig_drawer_open(), "Esc in Pitch typing closed the Rig drawer");
         io.AddMousePosEvent(-100, -100);
         settle(4);
 
         // 4. Mutual exclusion both ways: Campaths closes the left drawer, and a
         //    click on the pill while it is still sliding away closes Campaths.
         press("##rail-tab5");
-        require(!panel.rail_scene_drawer_open() && panel.rail_other_drawer_open(),
-                "Opening Campaths did not close the left drawer");
-        press("##rail-tab6");
-        require(panel.rail_scene_drawer_open() && !panel.rail_other_drawer_open(),
-                "Opening the left drawer did not close Campaths");
+        require(!panel.rail_left_drawer_open() && panel.rail_other_drawer_open(),
+                "Opening Campaths did not close the Rig drawer");
+        press("##rail-tab7");
+        require(panel.rail_rig_drawer_open() && !panel.rail_other_drawer_open(),
+                "Opening the Rig drawer did not close Campaths");
         press("##rail-tab0");
-        require(!panel.rail_scene_drawer_open() && panel.rail_other_drawer_open(),
-                "Opening Replay and shot did not close the left drawer");
+        require(!panel.rail_left_drawer_open() && panel.rail_other_drawer_open(),
+                "Opening Replay and shot did not close the Rig drawer");
         settle(40);
-        require(empty(panel.rail_drawer_rect(6)), "The pill came back under Replay and shot");
+        require(empty(panel.rail_drawer_rect(6)) && empty(panel.rail_drawer_rect(7)),
+                "A left pill came back under Replay and shot");
         panel.close_rail_drawers();
         settle(40);
-        require(!empty(panel.rail_drawer_rect(6)) && panel.rail_drawer_rect(6).x == 0,
-                "The pill did not return after the drawers closed");
+        require(!empty(panel.rail_drawer_rect(6)) && panel.rail_drawer_rect(6).x == 0 &&
+                    !empty(panel.rail_drawer_rect(7)) && panel.rail_drawer_rect(7).x == 0,
+                "The left pills did not return after the drawers closed");
+        // The Scene pill slides off while the Rig drawer is open and back after.
+        press("##rail-tab7");
+        settle(40);
+        require(empty(panel.rail_drawer_rect(6)) && !overlap(panel.rail_drawer_rect(6),
+                                                             panel.rail_drawer_rect(7)),
+                "The Scene pill stayed out beside the open Rig drawer");
+        press("##rail-tab7");
+        settle(40);
+        require(!panel.rail_left_drawer_open() && !empty(panel.rail_drawer_rect(6)),
+                "The Scene pill did not return after the Rig drawer closed");
 
         dolly::scene_sandbox_runtime::rig_info_stub.reset();
         dolly::rig_pose_stub.reset();
@@ -1836,10 +1852,588 @@ static void rail_ui_fix_regressions(const char* output) {
     }
 }
 
+// The left Rig drawer and its 3D tools, rendered at 1080p:
+//  - one centred Weather / Scene pill with no character, two pills (9 px apart,
+//    centred together) once the scene holds one, and the Rig pill hover peek;
+//  - the Scene page keeps a one-row Pose summary with Open Rig, which opens
+//    the calm Rig drawer (bones shown, Quick pose groups collapsed);
+//  - a rotate-ring drag previews through the runtime bone override, commits
+//    one SceneSandboxRigBone on release and holds until DLYRIG01 reflects it;
+//    Esc restores the angles and sends nothing;
+//  - in the Rig drawer a bone dot wins over the object gizmo;
+//  - middle-mouse orbit around the torso, Shift pan and the wheel dolly.
+// With `output`, writes the four review captures (PPM) there.
+static void rig_tab_regressions(const char* output) {
+    namespace rf = dolly::rail_fields;
+    namespace ss = dolly::scene_sandbox;
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.style_panel();
+    panel.load_panel_fonts(1.0f);
+    io.Fonts->Build();
+    const float s = dolly::rail_layout_scale(io.DisplaySize);
+    snapshot = {};
+    snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+    snapshot.manual_active = true;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 4;
+    snapshot.horizontal_fov = 90;
+    snapshot.duration = 8;
+    snapshot.speed = 400;
+    snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+    std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Ready.");
+    auto& sb = dolly::scene_sandbox_stub;
+    std::memset(&sb, 0, sizeof(sb));
+    sb.sequence = 8;
+    sb.flags = ss::kHeaderActive;
+    sb.count = 1;
+    sb.selected = ~0u;
+    auto& crate = sb.items[0];
+    crate.uid = 1;
+    crate.flags = ss::kRowVisible | ss::kRowShadows;
+    crate.library_index = ss::kStockPropIndex;
+    crate.position[0] = 260.0f;
+    crate.position[1] = -40.0f;
+    crate.position[2] = 35.0f;
+    crate.scale = 1.0f;
+    std::snprintf(crate.name, sizeof(crate.name), "Citi Crate 01");
+    std::snprintf(crate.model, sizeof(crate.model), "models/props_street/citi_crate_01.vmdl");
+    std::snprintf(crate.wire_model, sizeof(crate.wire_model),
+                  "models/props_street/citi_crate_01.vmdl_c");
+
+    ImTextureID background = 0;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* view = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    auto frame = [&] {
+        if (device)
+            ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+    };
+    auto settle = [&](int count) {
+        for (int index = 0; index < count; ++index)
+            frame();
+    };
+    auto find = [&](const char* part) -> ImGuiWindow* {
+        for (auto* window : ctx->Windows)
+            if (window->Active && std::strstr(window->Name, part))
+                return window;
+        return nullptr;
+    };
+    auto drawer = [&]() -> ImGuiWindow* {
+        if (auto* child = find("##drawer-scroll"))
+            return child;
+        return find(panel.rail_rig_drawer_open() ? "##rail-tab7" : "##rail-tab6");
+    };
+    auto press = [&](const char* window) {
+        auto* tab = find(window);
+        require(tab != nullptr, "Rig tab: pill window missing");
+        ctx->NavNextActivateId = tab->GetID("##rail-button");
+        frame();
+    };
+    const auto empty = [](ImVec4 r) { return r.z <= r.x || r.w <= r.y; };
+    settle(20);
+    if (output) {
+        D3D_FEATURE_LEVEL level{};
+        require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
+                                            0, D3D11_SDK_VERSION, &device, &level, &context)),
+                "Rig tab capture WARP device failed");
+        require(ImGui_ImplDX11_Init(device, context), "Rig tab capture renderer failed");
+        ImGui_ImplDX11_NewFrame();
+        background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+        require(background != 0, "Rig tab capture background missing");
+        dolly::sandbox_catalog::textures::attach(device);
+        desc.Width = 1920;
+        desc.Height = 1080;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                    SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+                "Rig tab capture target failed");
+        std::error_code error;
+        std::filesystem::create_directories(output, error);
+    }
+    auto capture = [&](const char* name) {
+        if (!device) {
+            frame();
+            return;
+        }
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+        const float clear[] = {.08f, .09f, .1f, 1};
+        context->ClearRenderTargetView(view, clear);
+        context->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        D3D11_TEXTURE2D_DESC staging = desc;
+        staging.BindFlags = 0;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)),
+                "Rig tab capture readback failed");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)),
+                "Rig tab capture map failed");
+        const auto path = std::filesystem::path(output) / (std::string(name) + ".ppm");
+        std::ofstream file(path, std::ios::binary);
+        file << "P6\n" << 1920u << " " << 1080u << "\n255\n";
+        for (unsigned y = 0; y < 1080; ++y)
+            for (unsigned x = 0; x < 1920; ++x)
+                file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4,
+                           3);
+        context->Unmap(readback, 0);
+        readback->Release();
+        std::printf("Rig tab capture: %s\n", path.u8string().c_str());
+    };
+    const float centre_y = 1080.0f * .45f;
+
+    // 1. No character: the single Weather / Scene pill, centred at 45 %.
+    {
+        const ImVec4 scene_pill = panel.rail_drawer_rect(6);
+        require(!empty(scene_pill) && scene_pill.x == 0 &&
+                    std::abs((scene_pill.y + scene_pill.w) * .5f - centre_y) <= 1.0f &&
+                    std::abs(scene_pill.w - scene_pill.y - 104.0f * s) <= 1.0f,
+                "Rig tab: the lone Scene pill is not centred at 45 %");
+        require(empty(panel.rail_drawer_rect(7)) && empty(panel.rail_tab_rect(7)),
+                "Rig tab: a Rig pill shows with no character in the scene");
+    }
+
+    // 2. A character arrives: two pills, 9 px apart, centred together.
+    auto& hero = sb.items[1];
+    hero = crate;
+    hero.uid = 9;
+    hero.flags = ss::kRowVisible | ss::kRowShadows | ss::kRowRig;
+    hero.position[0] = 170.0f;
+    hero.position[1] = -210.0f;
+    hero.position[2] = 35.0f;
+    hero.angles[1] = 180.0f;
+    std::snprintf(hero.name, sizeof(hero.name), "Haze");
+    std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/haze/haze.vmdl");
+    std::snprintf(hero.wire_model, sizeof(hero.wire_model),
+                  "models/heroes_staging/haze/haze.vmdl_c");
+    sb.count = 2;
+    sb.sequence = 9;
+    const auto info = install_haze_rig(hero);
+    settle(40);
+    {
+        const ImVec4 top = panel.rail_drawer_rect(6), low = panel.rail_drawer_rect(7);
+        require(!empty(top) && !empty(low) && top.x == 0 && low.x == 0,
+                "Rig tab: both left pills must show once the scene holds a character");
+        require(std::abs(low.y - top.w - 9.0f * s) <= 1.5f,
+                "Rig tab: the pills are not 9 px apart");
+        require(std::abs((top.y + low.w) * .5f - centre_y) <= 1.5f,
+                "Rig tab: the two pills are not centred together");
+        require(std::abs(low.w - low.y - 80.0f * s) <= 1.0f &&
+                    std::abs(low.z - low.x - 65.0f * s) <= 1.0f,
+                "Rig tab: the closed Rig pill is not 65 x 80 px");
+        const ImVec4 handle = panel.rail_tab_rect(7);
+        require(!empty(handle), "Rig tab: the Rig pill has no handle");
+    }
+    capture("left_dual_pills_closed");
+    {
+        // Hover peek: the Rig pill widens 65 -> 90 px; the Scene pill stays.
+        const ImVec4 low = panel.rail_drawer_rect(7);
+        io.AddMousePosEvent(20.0f * s, (low.y + low.w) * .5f);
+        settle(30);
+        const ImVec4 peek = panel.rail_drawer_rect(7);
+        require(std::abs(peek.z - peek.x - 90.0f * s) <= 1.0f &&
+                    std::abs(panel.rail_drawer_rect(6).z - 65.0f * s) <= 1.0f,
+                "Rig tab: the Rig pill hover peek is not 65 -> 90 px");
+        io.AddMousePosEvent(-100, -100);
+        settle(30);
+    }
+
+    // 3. The Scene page: one Pose summary row and Open Rig, no quick sliders.
+    char quick_label[3][96]{};
+    {
+        const dolly::rig::Control picks[3]{dolly::rig::Control::HeadPitch,
+                                           dolly::rig::Control::ArmRaiseL,
+                                           dolly::rig::Control::KneeL};
+        for (int at = 0; at < 3; ++at)
+            std::snprintf(quick_label[at], sizeof(quick_label[at]), "%s###rig-%u-c%zu",
+                          dolly::rig::control_info(picks[at]).label, hero.uid,
+                          std::size_t(picks[at]));
+    }
+    press("##rail-tab6");
+    settle(40);
+    sb.selected = 1;
+    sb.sequence = 10;
+    ctx->NavNextActivateId = drawer()->GetID("Scene (2)##scene-page");
+    frame();
+    settle(30);
+    require(panel.rail_scene_drawer_open() && panel.sandbox_selection() == 1,
+            "Rig tab: the Scene page did not open on the character");
+    for (const auto* label : quick_label)
+        require(!rf::FindReadout(label, nullptr),
+                "Rig tab: the Scene page still draws quick pose sliders");
+    observed_actions.clear();
+    ctx->NavNextActivateId = drawer()->GetID("Open Rig##sandbox-open-rig");
+    frame();
+    settle(40);
+    require(panel.rail_rig_drawer_open() && !panel.rail_scene_drawer_open() &&
+                !panel.rail_other_drawer_open(),
+            "Rig tab: Open Rig did not switch to the Rig drawer");
+    require(observed_actions.empty(), "Rig tab: Open Rig sent an editor action");
+
+    // 4. The calm Rig drawer: bones shown, Quick pose groups collapsed, no
+    //    scrolling, the Scene pill slid away.
+    require(panel.sandbox_rig_show_bone(), "Rig tab: opening the Rig drawer did not show bones");
+    for (unsigned group = 0; group < 3; ++group)
+        require(!panel.sandbox_quick_group(group), "Rig tab: a Quick pose group opened expanded");
+    require(find("##drawer-scroll") == nullptr, "Rig tab: the calm Rig drawer scrolls");
+    for (const auto* label : quick_label)
+        require(!rf::FindReadout(label, nullptr), "Rig tab: collapsed quick sliders were drawn");
+    require(empty(panel.rail_drawer_rect(6)), "Rig tab: the Scene pill stayed out beside Rig");
+    {
+        char pitch[64];
+        std::snprintf(pitch, sizeof(pitch), "Pitch###rig-%u-b%08x-0", hero.uid,
+                      panel.sandbox_rig_bone_key());
+        require(panel.sandbox_rig_bone_key() != 0 && rf::FindReadout(pitch, nullptr),
+                "Rig tab: the Selected bone card has no Pitch slider");
+    }
+    capture("left_rig_drawer_calm");
+
+    // 5. Arms opens on its own; Head & spine and Legs stay shut.
+    ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
+    frame();
+    settle(30);
+    require(!panel.sandbox_quick_group(0) && panel.sandbox_quick_group(1) &&
+                !panel.sandbox_quick_group(2),
+            "Rig tab: Arms did not open alone");
+    require(!rf::FindReadout(quick_label[0], nullptr) && rf::FindReadout(quick_label[1], nullptr) &&
+                !rf::FindReadout(quick_label[2], nullptr),
+            "Rig tab: the open Arms group does not show only its sliders");
+    capture("left_rig_drawer_quickpose");
+
+    // 6. Pick hand_L by its dot, then drag its Yaw ring.
+    dolly::VisualizationView rig_view{};
+    rig_view.pose = snapshot.pose;
+    rig_view.horizontal_fov = snapshot.horizontal_fov;
+    rig_view.width = 1920;
+    rig_view.height = 1080;
+    rig_view.near_plane = 1;
+    auto dot = [&](std::size_t bone) {
+        dolly::VisualizationPoint point{};
+        const std::array<double, 3> world{info->world_origins[bone * 3],
+                                          info->world_origins[bone * 3 + 1],
+                                          info->world_origins[bone * 3 + 2]};
+        require(dolly::project_visualization_point(rig_view, world, point),
+                "Rig tab: bone dot off screen");
+        return ImVec2(point.x, point.y);
+    };
+    auto click = [&](ImVec2 at) {
+        io.AddMousePosEvent(at.x, at.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+    };
+    // Rings outrank bone dots, so a dot under the ring of the picked bone is
+    // clicked on its own side of the stroke.
+    auto pick_bone = [&](std::size_t bone) {
+        const ImVec2 centre = dot(bone);
+        for (int radius = 0; radius <= 6; radius += 2)
+            for (int turn = 0; turn < (radius ? 8 : 1); ++turn) {
+                const float angle = float(turn) * 0.785398f;
+                const ImVec2 at(centre.x + float(radius) * std::cos(angle),
+                                centre.y + float(radius) * std::sin(angle));
+                io.AddMousePosEvent(at.x, at.y);
+                settle(2);
+                if (panel.sandbox_ring_hover() == -1 &&
+                    panel.sandbox_rig_hover_bone() == int(bone)) {
+                    click(at);
+                    return;
+                }
+            }
+        require(false, "Rig tab: every point of the bone dot sits under a ring");
+    };
+    const std::uint32_t hand_key = dolly::rig::bone_key("hand_L");
+    pick_bone(11);
+    require(panel.sandbox_rig_bone_key() == hand_key && !panel.sandbox_gizmo_active(),
+            "Rig tab: clicking the hand dot did not pick it");
+    io.AddMousePosEvent(-100, -100);
+    settle(4);
+    // The same rings the overlay draws: the hand origin, the character frame
+    // (no live bone frames in the stub) and the published angles.
+    auto rings = [&](float yaw) {
+        dolly::rig::RingCamera camera{};
+        for (int axis = 0; axis < 6; ++axis)
+            camera.pose[axis] = snapshot.pose[std::size_t(axis)];
+        camera.horizontal_fov = snapshot.horizontal_fov;
+        camera.width = 1920;
+        camera.height = 1080;
+        ss::Transform transform{};
+        require(ss::build_transform(hero, transform), "Rig tab: hero transform failed");
+        const dolly::rig::Quat frame_quat{transform.quat[0], transform.quat[1], transform.quat[2],
+                                          transform.quat[3]};
+        const double centre[3]{info->world_origins[11 * 3], info->world_origins[11 * 3 + 1],
+                               info->world_origins[11 * 3 + 2]};
+        dolly::rig::RingShape shape{};
+        require(dolly::rig::build_rings(camera, centre, frame_quat, {0.0f, yaw, 0.0f},
+                                        dolly::rig::kRingRadiusPx * s, shape),
+                "Rig tab: the hand rings are off screen");
+        return shape;
+    };
+    auto grab_point = [&](const dolly::rig::RingShape& shape, int ring) {
+        // The visible stroke point the picker gives to `ring` alone, farthest
+        // from the other two rings.
+        ImVec2 best(-1, -1);
+        float best_clear = -1;
+        for (int k = 0; k < dolly::rig::kRingSegments; ++k) {
+            if (!shape.visible[ring][k])
+                continue;
+            const float x = shape.points[ring][k][0], y = shape.points[ring][k][1];
+            if (dolly::rig::pick_ring(shape, x, y, dolly::rig::kRingHitPx * s) != ring)
+                continue;
+            float clear = 1e9f;
+            for (int other = 0; other < 3; ++other)
+                for (int j = 0; other != ring && j < dolly::rig::kRingSegments; ++j)
+                    clear = std::min(clear, std::hypot(shape.points[other][j][0] - x,
+                                                       shape.points[other][j][1] - y));
+            if (clear > best_clear) {
+                best_clear = clear;
+                best = ImVec2(x, y);
+            }
+        }
+        require(best.x >= 0, "Rig tab: no clear grab point on the ring");
+        return best;
+    };
+    auto shape = rings(0.0f);
+    const ImVec2 grab = grab_point(shape, 1);
+    io.AddMousePosEvent(grab.x, grab.y);
+    settle(3);
+    require(panel.sandbox_ring_hover() == 1, "Rig tab: hovering the Yaw ring did not light it");
+    observed_actions.clear();
+    const auto sets_before = dolly::scene_sandbox_runtime::bone_override_sets;
+    const auto clears_before = dolly::scene_sandbox_runtime::bone_override_clears;
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    require(panel.sandbox_ring_active() && !panel.sandbox_gizmo_active() &&
+                panel.sandbox_ring_angles().w == 1.0f,
+            "Rig tab: pressing the Yaw ring did not start its drag");
+    require(dolly::scene_sandbox_runtime::bone_override_sets > sets_before && dolly::scene_sandbox_runtime::bone_override_uid == hero.uid &&
+                dolly::scene_sandbox_runtime::bone_override_key == hand_key,
+            "Rig tab: the ring drag did not take the runtime bone override");
+    // A twin of the overlay's drag math, fed the same pointer path.
+    dolly::rig::RingDrag twin{};
+    require(dolly::rig::ring_drag_begin(shape, 1, grab.x, grab.y, twin),
+            "Rig tab: twin ring drag failed");
+    double turned = dolly::rig::ring_drag_update(twin, grab.x, grab.y);
+    frame();
+    for (int step = 1; step <= 8; ++step) {
+        const float x = grab.x + twin.tangent[0] * 4.0f * float(step);
+        const float y = grab.y + twin.tangent[1] * 4.0f * float(step);
+        io.AddMousePosEvent(x, y);
+        frame();
+        turned = dolly::rig::ring_drag_update(twin, x, y);
+    }
+    const float expected = dolly::rig::ring_value(0.0f, turned, 1.0, false);
+    settle(16);
+    const ImVec4 live = panel.sandbox_ring_angles();
+    // The overlay projects its own rings, so allow 1 % against the twin.
+    require(std::abs(expected) > 5.0f &&
+                std::abs(live.y - expected) <= .01f * std::abs(expected) + 1e-3f &&
+                live.x == 0.0f && live.z == 0.0f,
+            "Rig tab: the Yaw ring drag did not turn yaw alone by the pointer path");
+    const float yaw = live.y;
+    require(std::abs(dolly::scene_sandbox_runtime::bone_override_angles[1] - yaw) < 1e-3f,
+            "Rig tab: the runtime override does not carry the live yaw");
+    require(observed_actions.empty(), "Rig tab: the ring drag sent actions before release");
+    require(panel.rail_chrome_alpha() < .2f, "Rig tab: the chrome did not fade during the drag");
+    capture("viewport_bone_rotate_gizmo");
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    require(observed_actions.size() == 1 &&
+                observed_actions[0].action == dolly::EditorAction::SceneSandboxRigBone &&
+                observed_actions[0].value == 1.0 &&
+                observed_actions[0].pose[0] == double(hand_key) &&
+                std::abs(observed_actions[0].pose[2] - double(yaw)) < 1e-6 &&
+                observed_actions[0].pose[1] == 0.0 && observed_actions[0].pose[3] == 0.0,
+            "Rig tab: the release did not commit one SceneSandboxRigBone");
+    require(!panel.sandbox_ring_active() && dolly::scene_sandbox_runtime::bone_override_clears == clears_before,
+            "Rig tab: the override was not held after the release");
+    // DLYRIG01 reflects the commit: the hold ends.
+    {
+        auto poses = std::make_shared<dolly::rig::PoseConfig>(*dolly::rig_pose_stub);
+        poses->sequence += 1;
+        poses->entries[0].pose.set_bone(hand_key, {0.0f, yaw, 0.0f});
+        dolly::rig_pose_stub = poses;
+    }
+    settle(2);
+    require(dolly::scene_sandbox_runtime::bone_override_clears == clears_before + 1,
+            "Rig tab: the held override did not end when the commit published");
+    settle(20);
+    require(panel.rail_chrome_alpha() > .9f, "Rig tab: the chrome did not come back");
+
+    // 7. Esc mid-drag restores the published yaw and sends nothing.
+    shape = rings(yaw);
+    const ImVec2 again = grab_point(shape, 1);
+    io.AddMousePosEvent(again.x, again.y);
+    settle(3);
+    observed_actions.clear();
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    require(panel.sandbox_ring_active(), "Rig tab: the second Yaw drag did not start");
+    for (int step = 1; step <= 6; ++step) {
+        io.AddMousePosEvent(again.x + 5.0f * float(step), again.y - 3.0f * float(step));
+        frame();
+    }
+    const auto clears_mid = dolly::scene_sandbox_runtime::bone_override_clears;
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    settle(3);
+    require(!panel.sandbox_ring_active() && observed_actions.empty() &&
+                dolly::scene_sandbox_runtime::bone_override_clears > clears_mid &&
+                std::abs(panel.sandbox_ring_angles().y - yaw) < 1e-3f,
+            "Rig tab: Esc did not cancel the ring drag back to the published yaw");
+    require(panel.rail_rig_drawer_open(), "Rig tab: Esc during a ring drag closed the drawer");
+
+    // 8. Rig drawer priority: no object gizmo, the ball dot at the feet wins.
+    pick_bone(19);
+    require(!panel.sandbox_gizmo_active() &&
+                panel.sandbox_rig_bone_key() == dolly::rig::bone_key("ball_L") &&
+                observed_actions.empty(),
+            "Rig tab: the object gizmo beat a bone dot in the Rig drawer");
+    pick_bone(11);
+    require(panel.sandbox_rig_bone_key() == hand_key, "Rig tab: re-picking the hand failed");
+
+    // 9. Middle-mouse orbit around the torso (pelvis-head midpoint).
+    double torso[3]{};
+    for (int axis = 0; axis < 3; ++axis)
+        torso[axis] = .5 * (double(info->world_origins[1 * 3 + axis]) +
+                            double(info->world_origins[7 * 3 + axis]));
+    const ImVec2 stage(1300.0f, 300.0f);
+    io.AddMousePosEvent(stage.x, stage.y);
+    settle(3);
+    dolly::orbit_steps.clear();
+    io.AddMouseButtonEvent(2, true);
+    frame();
+    require(panel.sandbox_orbit_active() && dolly::orbit_steps.empty(),
+            "Rig tab: the middle mouse did not start an orbit");
+    io.AddMousePosEvent(stage.x + 20.0f, stage.y);
+    frame();
+    require(dolly::orbit_steps.size() == 1, "Rig tab: the orbit drag sent no step");
+    {
+        const auto& step = dolly::orbit_steps.back();
+        require(step.has_pivot && std::abs(step.pivot[0] - torso[0]) < 1e-3 &&
+                    std::abs(step.pivot[1] - torso[1]) < 1e-3 &&
+                    std::abs(step.pivot[2] - torso[2]) < 1e-3,
+                "Rig tab: the orbit pivot is not the torso");
+        require(std::abs(step.yaw + 20.0 * dolly::kOrbitDegreesPerPixel / double(s)) < 1e-9 &&
+                    step.pitch == 0.0 && step.aim > 0.0 && step.zoom == 1.0 &&
+                    step.pan[0] == 0.0 && step.pan[1] == 0.0 && step.pan[2] == 0.0,
+                "Rig tab: the orbit step is not a -0.3 deg/px yaw turn");
+    }
+    // Shift pans: the pivot travels with the grab.
+    io.AddKeyEvent(ImGuiMod_Shift, true);
+    frame();
+    require(dolly::orbit_steps.size() == 1, "Rig tab: Shift alone moved the orbit");
+    io.AddMousePosEvent(stage.x + 20.0f, stage.y + 30.0f);
+    frame();
+    require(dolly::orbit_steps.size() == 2, "Rig tab: the Shift pan sent no step");
+    {
+        const auto& step = dolly::orbit_steps.back();
+        const ImVec4 pivot = panel.sandbox_orbit_pivot();
+        const double length = std::sqrt(step.pan[0] * step.pan[0] + step.pan[1] * step.pan[1] +
+                                         step.pan[2] * step.pan[2]);
+        require(step.yaw == 0.0 && step.pitch == 0.0 && length > 1.0 && pivot.w == 1.0f &&
+                    std::abs(pivot.x - float(torso[0] + step.pan[0])) < 1e-2f &&
+                    std::abs(pivot.z - float(torso[2] + step.pan[2])) < 1e-2f,
+                "Rig tab: Shift + middle mouse did not pan the pivot");
+    }
+    io.AddKeyEvent(ImGuiMod_Shift, false);
+    io.AddMouseButtonEvent(2, false);
+    settle(2);
+    require(!panel.sandbox_orbit_active(), "Rig tab: the orbit outlived the middle mouse");
+    // The wheel dollies over the stage, never over the drawer.
+    dolly::orbit_steps.clear();
+    io.AddMouseWheelEvent(0.0f, 1.0f);
+    frame();
+    require(dolly::orbit_steps.size() == 1 &&
+                std::abs(dolly::orbit_steps[0].zoom - dolly::orbit_zoom_factor(1.0, 1.0)) < 1e-12 &&
+                dolly::orbit_steps[0].zoom < 1.0 && dolly::orbit_steps[0].yaw == 0.0,
+            "Rig tab: the wheel did not dolly toward the pivot");
+    const ImVec4 open = panel.rail_drawer_rect(7);
+    io.AddMousePosEvent((open.x + open.z) * .5f, (open.y + open.w) * .5f);
+    settle(3);
+    dolly::orbit_steps.clear();
+    io.AddMouseWheelEvent(0.0f, 1.0f);
+    frame();
+    io.AddMouseButtonEvent(2, true);
+    frame();
+    io.AddMousePosEvent((open.x + open.z) * .5f + 20.0f, (open.y + open.w) * .5f);
+    frame();
+    io.AddMouseButtonEvent(2, false);
+    frame();
+    require(dolly::orbit_steps.empty() && !panel.sandbox_orbit_active(),
+            "Rig tab: the wheel or middle mouse over the drawer moved the camera");
+    io.AddMousePosEvent(-100, -100);
+    settle(4);
+
+    // 10. The last character leaves: the Rig drawer closes and its pill goes.
+    sb.count = 1;
+    sb.selected = ~0u;
+    sb.sequence = 20;
+    settle(40);
+    require(!panel.rail_left_drawer_open() && empty(panel.rail_drawer_rect(7)) &&
+                !empty(panel.rail_drawer_rect(6)),
+            "Rig tab: the Rig drawer outlived the last character");
+    {
+        const ImVec4 lone = panel.rail_drawer_rect(6);
+        require(std::abs((lone.y + lone.w) * .5f - centre_y) <= 1.0f,
+                "Rig tab: the lone Scene pill did not re-centre");
+    }
+
+    panel.cancel_sandbox_interaction();
+    dolly::scene_sandbox_runtime::rig_info_stub.reset();
+    dolly::rig_pose_stub.reset();
+    if (device) {
+        dolly::sandbox_catalog::textures::release_device_resources();
+        reinterpret_cast<ID3D11ShaderResourceView*>(background)->Release();
+        view->Release();
+        target->Release();
+        ImGui_ImplDX11_Shutdown();
+        context->ClearState();
+        context->Release();
+        device->Release();
+    }
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    dolly::scene_sandbox_stub = *saved_stub;
+    std::printf("Rig tab: dual centred pills, Open Rig, calm Rig drawer, Quick pose groups, "
+                "Yaw ring drag / commit / Esc, bone-dot priority and middle-mouse orbit, pan "
+                "and wheel passed.\n");
+}
+
 static void rail_regressions(const char* output, bool motion = false) {
     rail_motion_regressions();
     sandbox_regressions();
     rail_ui_fix_regressions(nullptr);
+    rig_tab_regressions(nullptr);
     SyntheticViewer viewer;
     SetEnvironmentVariableA("DOLLY_OVERLAY_UI", nullptr);
     auto* previous = ImGui::GetCurrentContext();

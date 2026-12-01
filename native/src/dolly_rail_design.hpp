@@ -99,6 +99,39 @@ struct SandboxUiState {
     // resolved drop reticle actually used, for its label.
     int drop_source = 0;
     double last_probe_serial = 0;
+    // Rig drawer: the Quick pose groups (Head & spine, Arms, Legs), collapsed
+    // by default so the drawer opens calm.
+    bool quick_open[3]{};
+    // Viewport rotate ring under the pointer (0 Pitch, 1 Yaw, 2 Roll, -1 none).
+    int ring_hover = -1;
+    // A rotate-ring drag on the picked bone. The engine follows `live` every
+    // frame through the runtime bone override; one SceneSandboxRigBone is sent
+    // on release (Esc restores `start` and sends nothing). Like the gizmo, the
+    // override is held after the release until the DLYRIG01 publication
+    // reflects the commit (or `override_until` passes).
+    struct RingGesture {
+        bool active = false;
+        int ring = -1;
+        std::uint32_t uid = 0;
+        std::uint32_t key = 0;
+        unsigned mods = 0;
+        float start[3]{};
+        float base[3]{};
+        float live[3]{};
+        bool sent = false;
+        float sent_angles[3]{};
+        rig::RingDrag math{};
+        bool override_active = false;
+        double override_until = -1;
+        std::uint32_t override_seq = 0;
+    } ring;
+    // F8 middle-mouse orbit (pan with Shift) around `pivot`.
+    struct Orbit {
+        bool active = false;
+        bool pan = false;
+        double pivot[3]{};
+        ImVec2 last{};
+    } orbit;
     // Last prop-tile favorite star rect and catalog id; the rail test clicks it
     // through the same hit test the user does.
     ImVec4 favorite_rect{};
@@ -107,13 +140,16 @@ struct SandboxUiState {
     bool placement_open = false;
     bool beam_open = false;
     bool transform_open = false;
-    // Pose / Rig disclosure of a placed character: region filter (rig::Region;
-    // Region::Count is "All", the main control bones), the chosen deep-tier
-    // bone key and the viewport bone dots (click one to pick it).
-    bool rig_open = false;
+    // Rig drawer of a placed character: region filter (rig::Region;
+    // Region::Count is "All", the main control bones), the picked bone key and
+    // the viewport bone dots (click one to pick it).
     int rig_region = int(rig::Region::Count);
     std::uint32_t rig_bone_key = 0;
-    bool rig_show_bone = true;
+    // Show bones: every opening of the Rig drawer turns it on; its toggle there
+    // then also decides whether the Scene page shows the dots and rings.
+    // `rig_drawer_seen` is the Rig drawer's open state on the last frame.
+    bool rig_show_bone = false;
+    bool rig_drawer_seen = false;
     // Bone dot under the pointer (skeleton index, -1 none) for the hover pill.
     int rig_hover_bone = -1;
     // Optimistic Idle / Bind base until the DLYRIG01 publication reflects it.
@@ -126,7 +162,7 @@ struct SandboxUiState {
     double color_commit_at = 0;
     bool color_dirty = false;
 
-    bool busy() const noexcept { return drag_active || gizmo.active; }
+    bool busy() const noexcept { return drag_active || gizmo.active || ring.active; }
 };
 struct RailDesignState {
     rail_kit::Context kit;
@@ -172,17 +208,21 @@ struct RailDesignState {
             phase = snap ? (forward ? 1.f : 0.f)
                          : std::clamp(phase + (forward ? dt : -dt) / duration, 0.f, 1.f);
         }
-    } open[7], hover[7];
-    // The left-edge Scene pill slides out of the way while a top rail drawer
-    // (or Campaths) is open, so the two never overlap; `gutter` widens the
-    // left drawer by its scrollbar lane while its page scrolls.
-    Motion recede, gutter;
-    float alpha[7]{};
-    bool measured[7]{};
+    } open[8], hover[8];
+    // The left-edge pills slide out of the way while a top rail drawer (or
+    // Campaths, or the other left drawer) is open, so they never overlap;
+    // `gutter` widens a left drawer by its scrollbar lane while it scrolls.
+    // [0] is Weather / Scene (tab 6), [1] Rig (tab 7). The Rig pill starts
+    // receded: it only slides in once the scene holds a character, and `pair`
+    // moves the Scene pill up so the two are centred together.
+    Motion recede[2]{{0.f, false}, {1.f, true}}, gutter[2];
+    Motion pair;
+    float alpha[8]{};
+    bool measured[8]{};
     struct Height {
         float from = 0, to = 0;
         double started = 0;
-    } heights[7];
+    } heights[8];
     bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) const {
         return !measuring && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) &&
                editor_enqueue(action, value, pose);

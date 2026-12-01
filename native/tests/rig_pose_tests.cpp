@@ -2,7 +2,8 @@
 // hero bone classifier on real bone lists, quick-pose directions, pose
 // clamping, the DLYRIG01 wire decode, the bundled idle presets against the
 // real Haze and Lash skeletons and clips, held accessories on Abrams' real
-// skeleton, posed-limb culling bounds and the viewport bone-dot hit tests. Pure functions, no engine.
+// skeleton, posed-limb culling bounds, the viewport bone-dot hit tests and the
+// rotate rings (axes checked against the solver). Pure functions, no engine.
 #include "dolly_rig_pose.hpp"
 #include <algorithm>
 #include <cmath>
@@ -1149,6 +1150,178 @@ void picking() {
             "Other handles are not capped with plain bones first");
     require(handle_bones(cloth, Region::Head).empty(), "helpers leaked into another region");
 }
+
+// The rotate rings: projection, gimbal axes that match the FK solver, the hit
+// test, the screen drag in both modes and the modifier value rules.
+void rings() {
+    // Projection matches the overlay (centre of screen straight ahead, right is -Y).
+    RingCamera camera{};
+    camera.pose[0] = -200;
+    float x = 0, y = 0;
+    const double ahead[3] = {0, 0, 0};
+    require(ring_project(camera, ahead, x, y) && near(x, 960) && near(y, 540),
+            "ring projection is not centred");
+    const double right[3] = {0, -200, 0};
+    require(ring_project(camera, right, x, y) && near(x, 1920, .01f),
+            "ring projection does not put -Y on the right edge at 90 degrees");
+    const double behind[3] = {-400, 0, 0};
+    require(!ring_project(camera, behind, x, y), "a point behind the camera projected");
+    RingCamera bad = camera;
+    bad.horizontal_fov = 0;
+    require(!ring_project(bad, ahead, x, y), "a bad camera projected");
+    require(near(float(ring_world_radius(camera, ahead, 38)), float(38.0 * 2 * 200 / 1920)),
+            "ring world radius does not hold 38 px");
+    require(ring_world_radius(camera, behind, 38) == 0.0, "a ring behind the camera has a radius");
+
+    // Gimbal axes agree with the solver: a turn of one angle is a world turn
+    // about that ring's axis, here under a posed parent and a turned root.
+    Skeleton chain;
+    chain.names = {"root", "upper", "lower"};
+    chain.parents = {-1, 0, 1};
+    chain.bind_local.resize(3);
+    chain.bind_local[1].position[2] = 10;
+    chain.bind_local[1].rotation = angles_quat({20, -35, 10});
+    chain.bind_local[2].position[0] = 12;
+    chain.bind_local[2].rotation = angles_quat({-15, 60, 25});
+    std::vector<Quat> deltas(3);
+    deltas[1] = angles_quat({30, 50, -20});
+    const Quat root = angles_quat({0, 70, 0});
+    std::vector<Quat> frames;
+    require(bone_frames(chain, deltas, {}, root, frames) && frames.size() == 3,
+            "bone frames did not solve");
+    require(near(frames[0].w, root.w) && near(frames[0].z, root.z),
+            "a root bone's frame is not the root rotation");
+    std::vector<Quat> rest_frames;
+    require(bone_frames(chain, {}, {}, root, rest_frames), "rest frames did not solve");
+    for (const Quat& frame : rest_frames)
+        require(std::abs(std::abs(frame.w * root.w + frame.x * root.x + frame.y * root.y +
+                                  frame.z * root.z) -
+                         1.0f) < 1e-4f,
+                "an unposed parent changed the override frame");
+    const BoneAngles angles{25, -40, 15};
+    float axes[3][3]{};
+    ring_axes(frames[2], angles, axes);
+    const auto world_rotation = [&](const BoneAngles& a) {
+        std::vector<Quat> d = deltas;
+        d[2] = angles_quat(a);
+        std::vector<BoneTransform> model;
+        require(solve_model(chain, d, model), "chain did not solve");
+        return quat_normalize(quat_multiply(root, model[2].rotation));
+    };
+    const Quat start = world_rotation(angles);
+    for (int ring = 0; ring < 3; ++ring) {
+        BoneAngles turned = angles;
+        (ring == 0 ? turned.pitch : ring == 1 ? turned.yaw : turned.roll) += 12.0f;
+        const Quat change = quat_multiply(world_rotation(turned), quat_conjugate(start));
+        const Quat expected = quat_axis_angle(axes[ring], 12.0f * 3.14159265f / 180.0f);
+        const float probe[3] = {0.3f, -0.8f, 0.5f};
+        float got[3]{}, want[3]{};
+        quat_rotate(change, probe, got);
+        quat_rotate(expected, probe, want);
+        for (int i = 0; i < 3; ++i)
+            require(near(got[i], want[i], 2e-3f), "a ring axis does not match its angle's turn");
+    }
+    // Accessories follow their carrier's frame.
+    std::vector<Attachment> carried{{2, 1, chain.bind_local[2]}};
+    require(bone_frames(chain, deltas, carried, root, frames), "carried frames did not solve");
+    require(!bone_frames(chain, std::vector<Quat>(2), {}, root, frames),
+            "mismatched deltas produced frames");
+
+    // Facing rings: from behind the bone (looking +X) Roll is a full circle,
+    // Pitch and Yaw are edge-on.
+    RingShape shape{};
+    require(build_rings(camera, ahead, Quat{}, BoneAngles{}, 38, shape), "rings did not build");
+    require(near(shape.facing[2], 1.0f) && shape.facing[0] < .01f && shape.facing[1] < .01f,
+            "ring facing is wrong");
+    for (int k = 0; k < kRingSegments; ++k) {
+        const float dx = shape.points[2][k][0] - 960, dy = shape.points[2][k][1] - 540;
+        require(std::abs(std::sqrt(dx * dx + dy * dy) - 38.0f) < .5f,
+                "a facing ring is not 38 px round");
+    }
+    // Hit test: the 45 degree point is only on the Roll ring; the centre is on none.
+    const float diag = 38.0f * 0.70710678f;
+    int segment = -1;
+    require(pick_ring(shape, 960 + diag + 3, 540 - diag, kRingHitPx, &segment) == 2 &&
+                segment >= 0,
+            "the Roll ring was not picked");
+    require(pick_ring(shape, 960 + 20, 540 - 20, 5) == -1, "a click inside the ring picked one");
+    require(pick_ring(shape, 1500, 200, kRingHitPx) == -1, "a far click picked a ring");
+    require(pick_ring(shape, std::numeric_limits<float>::quiet_NaN(), 0, 7) == -1,
+            "a NaN click picked a ring");
+    // Angular drag: +X points away from this camera, so a positive roll runs
+    // clockwise on screen (y down). A quarter turn clockwise is +90.
+    RingDrag drag{};
+    require(ring_drag_begin(shape, 2, 960 + diag, 540 - diag, drag) && drag.angular,
+            "the facing ring did not start an angular drag");
+    require(near(float(ring_drag_update(drag, 960 + diag, 540 + diag)), 90.0f, .05f),
+            "a clockwise quarter turn is not +90 on a ring facing away");
+    require(near(float(ring_drag_update(drag, 960 - diag, 540 + diag)), 180.0f, .05f) &&
+                near(float(ring_drag_update(drag, 960 - diag, 540 - diag)), 270.0f, .05f),
+            "the angular drag does not unwrap past 180");
+    // The camera on the far side reverses the screen direction.
+    RingCamera opposite{};
+    opposite.pose[0] = 200;
+    opposite.pose[4] = 180;
+    RingShape mirrored{};
+    require(build_rings(opposite, ahead, Quat{}, BoneAngles{}, 38, mirrored),
+            "mirrored rings did not build");
+    require(ring_drag_begin(mirrored, 2, 960 + diag, 540 - diag, drag) &&
+                near(float(ring_drag_update(drag, 960 + diag, 540 + diag)), -90.0f, .05f),
+            "a ring facing the camera does not turn the other way");
+    // Edge-on: the Yaw ring drags linearly along its tangent, one radius per radian.
+    require(ring_drag_begin(shape, 1, 960 + 37, 540, drag) && !drag.angular,
+            "an edge-on ring did not start a linear drag");
+    const double along =
+        ring_drag_update(drag, 960 + 37 + drag.tangent[0] * 38, 540 + drag.tangent[1] * 38);
+    require(near(float(along), 57.29578f, .05f), "the linear drag is not one radian per radius");
+    // A positive screen move along the ring always turns positively, from any view.
+    const double views[][6] = {{-150, 80, 120, 30, -25, 0},
+                               {90, -160, 40, 10, 120, 5},
+                               {0, 0, 300, 89, 0, 0},
+                               {60, 140, -50, -20, -110, 0}};
+    for (const auto& view : views) {
+        RingCamera moving{};
+        for (int i = 0; i < 6; ++i)
+            moving.pose[i] = view[i];
+        RingShape rings{};
+        require(build_rings(moving, ahead, angles_quat({10, 20, 30}), BoneAngles{5, 15, -10},
+                            38, rings),
+                "rings did not build from a moving camera");
+        for (int ring = 0; ring < 3; ++ring) {
+            int grab = -1;
+            for (int k = 0; k < kRingSegments && grab < 0; ++k)
+                if (rings.visible[ring][k] && rings.visible[ring][(k + 2) % kRingSegments])
+                    grab = k;
+            if (grab < 0)
+                continue;
+            const float* at = rings.points[ring][grab];
+            const float* to = rings.points[ring][(grab + 2) % kRingSegments];
+            require(ring_drag_begin(rings, ring, at[0], at[1], drag), "a ring drag did not start");
+            require(ring_drag_update(drag, to[0], to[1]) > 0.0,
+                    "following a ring forward did not turn it positively");
+        }
+    }
+    require(!ring_drag_begin(shape, 3, 0, 0, drag), "an invalid ring started a drag");
+
+    // Values: modifiers scale the delta, Alt snaps the angle, wrap keeps +/-180.
+    require(near(ring_value(10, 10, 1, false), 20) && near(ring_value(10, 10, kRingFine, false), 12) &&
+                near(ring_value(10, 10, kRingFast, false), 35),
+            "ring rates are wrong");
+    require(near(ring_value(170, 20, 1, false), -170), "ring value does not wrap");
+    require(near(ring_value(0, 23, 1, true), 30) && near(ring_value(0, 22, 1, true), 15) &&
+                near(ring_value(0, -8, 1, true), -15),
+            "ring snap is not 15 degrees");
+    require(near(ring_value(0, std::numeric_limits<double>::quiet_NaN(), 1, false), 0),
+            "a NaN drag moved the bone");
+    // Click priority: the gizmo (when shown) beats a ring, a ring beats a dot.
+    require(resolve_click(false, false, true, 1, 4, 1) == ViewportClick::Gizmo &&
+                resolve_click(false, false, false, 1, 4, 1) == ViewportClick::Ring &&
+                resolve_click(false, false, false, -1, 4, 1) == ViewportClick::Bone &&
+                resolve_click(true, false, false, 1, 4, 1) == ViewportClick::Chrome &&
+                resolve_click(false, true, false, 1, 4, 1) == ViewportClick::Drag &&
+                resolve_click(false, false, false, -1, -1, 2) == ViewportClick::Object,
+            "ring click priority is wrong");
+}
 }  // namespace
 
 int main() {
@@ -1165,6 +1338,7 @@ int main() {
         attachments();
         bounds();
         picking();
+        rings();
     } catch (const std::exception& error) {
         std::cerr << "rig_pose_tests failed: " << error.what() << "\n";
         return 1;

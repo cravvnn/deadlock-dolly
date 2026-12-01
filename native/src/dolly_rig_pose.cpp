@@ -1,6 +1,7 @@
 #include "dolly_rig_pose.hpp"
 
 #include "dolly_rig_presets_generated.hpp"
+#include "dolly_source_axes.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1039,6 +1040,328 @@ ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, 
     if (object_marker >= 0)
         return ViewportClick::Object;
     return ViewportClick::None;
+}
+
+ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, int ring,
+                            int bone_dot, int object_marker) noexcept {
+    if (over_chrome)
+        return ViewportClick::Chrome;
+    if (dragging)
+        return ViewportClick::Drag;
+    if (gizmo_handle)
+        return ViewportClick::Gizmo;
+    if (ring >= 0)
+        return ViewportClick::Ring;
+    if (bone_dot >= 0)
+        return ViewportClick::Bone;
+    if (object_marker >= 0)
+        return ViewportClick::Object;
+    return ViewportClick::None;
+}
+
+// ----- viewport bone rotate rings ---------------------------------------------------
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+struct RingBasis {
+    SourceAxes axes;
+    double tan_x = 0, tan_y = 0;
+};
+
+bool ring_basis(const RingCamera& camera, RingBasis& out) noexcept {
+    for (double value : camera.pose)
+        if (!std::isfinite(value))
+            return false;
+    if (!std::isfinite(camera.horizontal_fov) || camera.horizontal_fov <= 1.0 ||
+        camera.horizontal_fov >= 179.0 || !std::isfinite(camera.width) ||
+        !std::isfinite(camera.height) || camera.width < 1.0 || camera.height < 1.0 ||
+        camera.width > 65536.0 || camera.height > 65536.0)
+        return false;
+    out.axes = source_axes(camera.pose[3], camera.pose[4], camera.pose[5]);
+    out.tan_x = std::tan(camera.horizontal_fov * kPi / 360.0);
+    out.tan_y = out.tan_x / (camera.width / camera.height);
+    return std::isfinite(out.tan_x) && out.tan_x > 0.0 && out.tan_y > 0.0;
+}
+
+double dot3(const double a[3], const std::array<double, 3>& b) noexcept {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+void rotate_unit(const Quat& q, const float in[3], float out[3]) noexcept {
+    quat_rotate(q, in, out);
+    const float length = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+    if (length > 1e-6f && finite(length)) {
+        for (int i = 0; i < 3; ++i)
+            out[i] /= length;
+    } else {
+        for (int i = 0; i < 3; ++i)
+            out[i] = in[i];
+    }
+}
+
+float screen_angle(const float centre[2], float x, float y) noexcept {
+    return std::atan2(y - centre[1], x - centre[0]);
+}
+
+float segment_sq(float px, float py, const float a[2], const float b[2]) noexcept {
+    const float abx = b[0] - a[0], aby = b[1] - a[1];
+    const float length_sq = abx * abx + aby * aby;
+    float t = 0.0f;
+    if (length_sq > 1e-6f)
+        t = std::clamp(((px - a[0]) * abx + (py - a[1]) * aby) / length_sq, 0.0f, 1.0f);
+    const float dx = px - (a[0] + abx * t), dy = py - (a[1] + aby * t);
+    return dx * dx + dy * dy;
+}
+
+}  // namespace
+
+bool ring_project(const RingCamera& camera, const double world[3], float& x, float& y) noexcept {
+    RingBasis basis{};
+    if (!world || !ring_basis(camera, basis))
+        return false;
+    const double relative[3] = {world[0] - camera.pose[0], world[1] - camera.pose[1],
+                                world[2] - camera.pose[2]};
+    const double depth = dot3(relative, basis.axes.forward);
+    const double across = dot3(relative, basis.axes.right);
+    const double rise = dot3(relative, basis.axes.up);
+    if (!std::isfinite(depth) || !std::isfinite(across) || !std::isfinite(rise) || depth < 1.0)
+        return false;
+    const double sx = (0.5 + 0.5 * across / (depth * basis.tan_x)) * camera.width;
+    const double sy = (0.5 - 0.5 * rise / (depth * basis.tan_y)) * camera.height;
+    if (!std::isfinite(sx) || !std::isfinite(sy) || std::abs(sx) > 1e7 || std::abs(sy) > 1e7)
+        return false;
+    x = float(sx);
+    y = float(sy);
+    return true;
+}
+
+double ring_world_radius(const RingCamera& camera, const double centre[3],
+                         float radius_px) noexcept {
+    RingBasis basis{};
+    if (!centre || !ring_basis(camera, basis) || !(radius_px > 0.0f) || !finite(radius_px))
+        return 0.0;
+    const double relative[3] = {centre[0] - camera.pose[0], centre[1] - camera.pose[1],
+                                centre[2] - camera.pose[2]};
+    const double depth = dot3(relative, basis.axes.forward);
+    if (!std::isfinite(depth) || depth < 1.0)
+        return 0.0;
+    return double(radius_px) * 2.0 * depth * basis.tan_x / camera.width;
+}
+
+void ring_axes(const Quat& frame, const BoneAngles& angles, float axes[3][3]) noexcept {
+    static constexpr float kX[3] = {1, 0, 0}, kY[3] = {0, 1, 0}, kZ[3] = {0, 0, 1};
+    const Quat base = quat_normalize(frame);
+    const Quat yaw = quat_axis_angle(kZ, angles.yaw * kDegToRad);
+    const Quat pitch = quat_axis_angle(kY, angles.pitch * kDegToRad);
+    const Quat yawed = quat_normalize(quat_multiply(base, yaw));
+    const Quat pitched = quat_normalize(quat_multiply(yawed, pitch));
+    rotate_unit(yawed, kY, axes[0]);
+    rotate_unit(base, kZ, axes[1]);
+    rotate_unit(pitched, kX, axes[2]);
+}
+
+bool build_rings(const RingCamera& camera, const double centre[3], const Quat& frame,
+                 const BoneAngles& angles, float radius_px, RingShape& out) noexcept {
+    RingShape shape{};
+    shape.radius_px = radius_px;
+    if (!centre || !(radius_px > 0.0f) || !finite(radius_px))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(centre[i]))
+            return false;
+    if (!ring_project(camera, centre, shape.centre[0], shape.centre[1]))
+        return false;
+    shape.centre_visible = true;
+    const double radius = ring_world_radius(camera, centre, radius_px);
+    if (!(radius > 0.0) || !std::isfinite(radius))
+        return false;
+    ring_axes(frame, angles, shape.axes);
+    double view[3] = {centre[0] - camera.pose[0], centre[1] - camera.pose[1],
+                      centre[2] - camera.pose[2]};
+    const double view_length =
+        std::sqrt(view[0] * view[0] + view[1] * view[1] + view[2] * view[2]);
+    for (double& value : view)
+        value = view_length > 1e-9 ? value / view_length : 0.0;
+    for (int ring = 0; ring < 3; ++ring) {
+        const float* a = shape.axes[ring];
+        shape.facing[ring] = float(std::abs(a[0] * view[0] + a[1] * view[1] + a[2] * view[2]));
+        // u x v = a, so a growing parameter is a positive (right-hand) turn.
+        const bool upright = std::abs(a[2]) < 0.9f;
+        const double h[3] = {upright ? 0.0 : 1.0, 0.0, upright ? 1.0 : 0.0};
+        double u[3] = {a[1] * h[2] - a[2] * h[1], a[2] * h[0] - a[0] * h[2],
+                       a[0] * h[1] - a[1] * h[0]};
+        const double u_length = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        if (!(u_length > 1e-9))
+            return false;
+        for (double& value : u)
+            value /= u_length;
+        const double v[3] = {a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2],
+                             a[0] * u[1] - a[1] * u[0]};
+        for (int k = 0; k < kRingSegments; ++k) {
+            const double t = 2.0 * kPi * double(k) / double(kRingSegments);
+            const double c = std::cos(t) * radius, s = std::sin(t) * radius;
+            const double world[3] = {centre[0] + u[0] * c + v[0] * s,
+                                     centre[1] + u[1] * c + v[1] * s,
+                                     centre[2] + u[2] * c + v[2] * s};
+            shape.visible[ring][k] = ring_project(camera, world, shape.points[ring][k][0],
+                                                  shape.points[ring][k][1]);
+        }
+    }
+    out = shape;
+    return true;
+}
+
+int pick_ring(const RingShape& shape, float x, float y, float tolerance, int* segment) noexcept {
+    if (segment)
+        *segment = -1;
+    if (!shape.centre_visible || !finite(x) || !finite(y) || !(tolerance > 0.0f))
+        return -1;
+    int best = -1, best_segment = -1;
+    float best_sq = tolerance * tolerance;
+    for (int ring = 0; ring < 3; ++ring) {
+        for (int k = 0; k < kRingSegments; ++k) {
+            const int next = (k + 1) % kRingSegments;
+            if (!shape.visible[ring][k] || !shape.visible[ring][next])
+                continue;
+            const float sq = segment_sq(x, y, shape.points[ring][k], shape.points[ring][next]);
+            if (sq <= best_sq) {
+                best_sq = sq;
+                best = ring;
+                best_segment = k;
+            }
+        }
+    }
+    if (segment)
+        *segment = best_segment;
+    return best;
+}
+
+bool ring_drag_begin(const RingShape& shape, int ring, float x, float y, RingDrag& drag) noexcept {
+    if (ring < 0 || ring > 2 || !shape.centre_visible || !finite(x) || !finite(y))
+        return false;
+    // The ring point nearest the mouse is the grab.
+    int grab = -1;
+    float best = 0.0f;
+    for (int k = 0; k < kRingSegments; ++k) {
+        if (!shape.visible[ring][k])
+            continue;
+        const float dx = shape.points[ring][k][0] - x, dy = shape.points[ring][k][1] - y;
+        const float sq = dx * dx + dy * dy;
+        if (grab < 0 || sq < best) {
+            best = sq;
+            grab = k;
+        }
+    }
+    if (grab < 0)
+        return false;
+    const int before = (grab + kRingSegments - 1) % kRingSegments;
+    const int after = (grab + 1) % kRingSegments;
+    RingDrag next{};
+    next.ring = ring;
+    next.centre[0] = shape.centre[0];
+    next.centre[1] = shape.centre[1];
+    next.radius_px = shape.radius_px > 1.0f ? shape.radius_px : kRingRadiusPx;
+    next.anchor[0] = x;
+    next.anchor[1] = y;
+    // Screen tangent of a positive turn at the grab.
+    const float* from = shape.points[ring][shape.visible[ring][before] ? before : grab];
+    const float* to = shape.points[ring][shape.visible[ring][after] ? after : grab];
+    float tx = to[0] - from[0], ty = to[1] - from[1];
+    float length = std::sqrt(tx * tx + ty * ty);
+    if (!(length > 1e-3f)) {
+        tx = -(shape.points[ring][grab][1] - shape.centre[1]);
+        ty = shape.points[ring][grab][0] - shape.centre[0];
+        length = std::sqrt(tx * tx + ty * ty);
+    }
+    if (length > 1e-3f) {
+        next.tangent[0] = tx / length;
+        next.tangent[1] = ty / length;
+    } else {
+        next.tangent[0] = 1.0f;
+        next.tangent[1] = 0.0f;
+    }
+    // Which way the screen angle runs for a positive turn (screen y points down).
+    const float a0 = screen_angle(shape.centre, from[0], from[1]);
+    const float a1 = screen_angle(shape.centre, to[0], to[1]);
+    const float da = std::remainder(a1 - a0, 2.0f * float(kPi));
+    next.sign = da >= 0.0f ? 1.0f : -1.0f;
+    next.angular = shape.facing[ring] >= kRingEdgeOn && std::abs(da) > 1e-4f;
+    next.last_angle = screen_angle(next.centre, x, y);
+    next.turned = 0.0;
+    drag = next;
+    return true;
+}
+
+double ring_drag_update(RingDrag& drag, float x, float y) noexcept {
+    if (drag.ring < 0 || !finite(x) || !finite(y))
+        return drag.turned * 180.0 / kPi;
+    if (drag.angular) {
+        const float dx = x - drag.centre[0], dy = y - drag.centre[1];
+        // Right on the centre the angle is noise: hold until the pointer leaves it.
+        if (dx * dx + dy * dy >= 4.0f) {
+            const float angle = std::atan2(dy, dx);
+            const float step = std::remainder(angle - drag.last_angle, 2.0f * float(kPi));
+            drag.turned += double(step) * double(drag.sign);
+            drag.last_angle = angle;
+        }
+    } else {
+        const float along =
+            (x - drag.anchor[0]) * drag.tangent[0] + (y - drag.anchor[1]) * drag.tangent[1];
+        drag.turned = double(along) / double(drag.radius_px);
+    }
+    return drag.turned * 180.0 / kPi;
+}
+
+float ring_value(float base_deg, double delta_deg, double rate, bool snap) noexcept {
+    if (!finite(base_deg))
+        base_deg = 0.0f;
+    if (!std::isfinite(delta_deg) || !std::isfinite(rate))
+        return std::clamp(base_deg, -kBoneAngleLimit, kBoneAngleLimit);
+    double value = std::remainder(double(base_deg) + delta_deg * rate, 360.0);
+    if (snap)
+        value = std::remainder(std::round(value / double(kRingSnapDeg)) * double(kRingSnapDeg),
+                               360.0);
+    value = std::clamp(value, -double(kBoneAngleLimit), double(kBoneAngleLimit));
+    return value == 0.0 ? 0.0f : float(value);
+}
+
+bool bone_frames(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, const Quat& root,
+                 std::vector<Quat>& out) {
+    if (!valid_skeleton(skeleton))
+        return false;
+    const std::size_t count = skeleton.size();
+    if (!deltas.empty() && deltas.size() != count)
+        return false;
+    std::vector<int> parents;
+    if (attach.empty()) {
+        parents.assign(skeleton.parents.begin(), skeleton.parents.end());
+    } else {
+        parents = carried_parents(skeleton, attach);
+        if (parents.empty())
+            return false;
+    }
+    std::vector<BoneTransform> bind, posed;
+    if (!solve_model(skeleton, {}, attach, bind) || !solve_model(skeleton, deltas, attach, posed))
+        return false;
+    const Quat base = quat_normalize(root);
+    std::vector<Quat> frames(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const int parent = parents[i];
+        if (parent < 0) {
+            frames[i] = base;
+            continue;
+        }
+        // Posed-over-bind change of the FK parent: the delta turns about the
+        // bind model axes this carries (solve_model's conjugation).
+        const Quat change = quat_multiply(posed[std::size_t(parent)].rotation,
+                                          quat_conjugate(bind[std::size_t(parent)].rotation));
+        frames[i] = quat_normalize(quat_multiply(base, change));
+    }
+    out.swap(frames);
+    return true;
 }
 
 // ----- wire ---------------------------------------------------------------------------

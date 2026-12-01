@@ -16,6 +16,8 @@
 //   * The DLYRIG01 wire block (editor -> native sparse overrides).
 //   * Bundled hero / NPC idle poses (a base layer under the quick controls),
 //     the posed-limb culling bounds and the viewport bone-dot hit tests.
+//   * The viewport rotate rings: per-bone override frames, ring projection,
+//     hit test and the screen-space Pitch / Yaw / Roll drag.
 //
 // Rotation convention. Model space is Source: +X forward, +Y left, +Z up (the
 // hero bind poses face +X). A bone override (pitch, yaw, roll) in degrees is a
@@ -339,9 +341,94 @@ int pick_dot(const ScreenDot* dots, std::size_t count, float x, float y, float r
 // Strict viewport click priority. Chrome (rail, drawers, transport) and a live
 // gizmo drag swallow the click; a gizmo handle beats a bone dot; a bone dot
 // beats an object marker.
-enum class ViewportClick : std::uint8_t { None = 0, Chrome, Drag, Gizmo, Bone, Object };
+enum class ViewportClick : std::uint8_t { None = 0, Chrome, Drag, Gizmo, Bone, Object, Ring };
 ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, int bone_dot,
                             int object_marker) noexcept;
+
+// ----- Viewport bone rotate rings --------------------------------------------------
+// Three gimbal rings around the picked bone, one per override angle: Pitch
+// (0), Yaw (1) and Roll (2). Dragging a ring changes only that angle, so the
+// ring always agrees with its slider. Pure math: projection, hit test and the
+// screen-space drag, with no ImGui or engine state.
+inline constexpr float kRingRadiusPx = 38.0f;  // screen radius at layout scale 1
+inline constexpr float kRingHitPx = 7.0f;      // grab band either side of a stroke
+inline constexpr int kRingSegments = 48;
+inline constexpr float kRingSnapDeg = 15.0f;   // Alt
+inline constexpr double kRingFine = 0.2;       // Ctrl
+inline constexpr double kRingFast = 2.5;       // Shift
+// Below this |axis . view| a ring is nearly edge-on and drags linearly along
+// its screen tangent instead of by the angle around its centre.
+inline constexpr float kRingEdgeOn = 0.25f;
+
+// The viewport camera, as the overlay sees it (Source degrees, horizontal FOV).
+struct RingCamera {
+    double pose[6]{};  // x, y, z, pitch, yaw, roll
+    double horizontal_fov = 90.0;
+    double width = 1920.0, height = 1080.0;
+};
+// World point -> screen pixels. False behind the 1 u near plane, for a bad
+// camera or a non-finite point. No frustum clip: a ring may leave the screen.
+bool ring_project(const RingCamera& camera, const double world[3], float& x, float& y) noexcept;
+// World radius so a ring around `centre` spans `radius_px` on screen; 0 when
+// the centre is behind the camera.
+double ring_world_radius(const RingCamera& camera, const double centre[3],
+                         float radius_px) noexcept;
+// World axes of the three rings for a bone whose override frame is `frame`
+// (world rotation of the bind model axes it turns about) at `angles`: Yaw turns
+// about frame Z, Pitch about the yawed Y and Roll about the yawed, pitched X
+// (angles_quat applies roll, then pitch, then yaw). Unit vectors, [ring][xyz].
+void ring_axes(const Quat& frame, const BoneAngles& angles, float axes[3][3]) noexcept;
+
+struct RingShape {
+    float centre[2]{};
+    bool centre_visible = false;
+    float radius_px = kRingRadiusPx;
+    float axes[3][3]{};
+    // |axis . view direction|: 1 faces the camera as a full circle, 0 edge-on.
+    float facing[3]{};
+    float points[3][kRingSegments][2]{};
+    bool visible[3][kRingSegments]{};
+};
+// Project the three rings of radius `radius_px` around `centre`.
+bool build_rings(const RingCamera& camera, const double centre[3], const Quat& frame,
+                 const BoneAngles& angles, float radius_px, RingShape& out) noexcept;
+// The ring whose stroke passes within `tolerance` px of (x, y), nearest wins
+// (-1 none). `segment` receives the grabbed point index.
+int pick_ring(const RingShape& shape, float x, float y, float tolerance,
+              int* segment = nullptr) noexcept;
+
+struct RingDrag {
+    int ring = -1;
+    bool angular = true;  // angle around the centre, else linear along `tangent`
+    float sign = 1.0f;    // +1 when the screen angle grows with a positive turn
+    float centre[2]{};
+    float tangent[2]{};   // unit screen direction of a positive turn at the grab
+    float radius_px = kRingRadiusPx;
+    float anchor[2]{};    // mouse at the (re)anchor
+    float last_angle = 0.0f;
+    double turned = 0.0;  // radians since the anchor, unwrapped
+};
+// Start or re-anchor a drag of `ring` with the mouse at (x, y). False for a
+// ring that is not on screen.
+bool ring_drag_begin(const RingShape& shape, int ring, float x, float y, RingDrag& drag) noexcept;
+// Follow the mouse; returns the degrees turned since the anchor (positive is
+// a right-hand turn about the ring axis, i.e. the angle grows).
+double ring_drag_update(RingDrag& drag, float x, float y) noexcept;
+// The live angle: `base` plus `delta * rate`, wrapped to [-180, 180] and
+// snapped to 15 degrees with `snap`.
+float ring_value(float base_deg, double delta_deg, double rate, bool snap) noexcept;
+// Click priority with rings: chrome, a live drag, the object gizmo (only when
+// it is shown), a rotate ring, a bone dot, then an object marker.
+ViewportClick resolve_click(bool over_chrome, bool dragging, bool gizmo_handle, int ring,
+                            int bone_dot, int object_marker) noexcept;
+
+// World override frame of every bone (see ring_axes): the root rotation times
+// the posed-over-bind rotation of the bone's FK parent (its carrier when
+// attached). Same inputs as solve_model; false (and `out` untouched) when the
+// skeleton, deltas or attachments are invalid.
+bool bone_frames(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, const Quat& root,
+                 std::vector<Quat>& out);
 
 // ----- Math helpers (exposed for tests) ---------------------------------------
 

@@ -1431,6 +1431,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             // same frame that renders it. The attach-preview branch above stays
             // untouched so authored offset roll is preserved.
             editor_apply_level_view(manual_pose);
+            // F8 middle-mouse orbit / pan / dolly lands on the same live pose,
+            // so releasing it leaves the camera exactly where it was dropped.
+            editor_apply_orbit_view(manual_pose);
             editor_integrate_flight(manual_pose, real_delta);
         }
         if (!pose_valid(manual_pose)) {

@@ -73,6 +73,10 @@ struct RigInfo {
     std::vector<std::int16_t> parents;
     // Last written world-space bone origins (x, y, z per bone).
     std::vector<float> world_origins;
+    // World override frame of every bone (x, y, z, w per bone): the rotation
+    // the viewport rotate rings turn about (rig::bone_frames). Empty when the
+    // frames could not be solved; the rings then use the character's own axes.
+    std::vector<float> frames;
     // Which quick controls this skeleton can drive (bit per rig::Control).
     std::uint32_t control_mask = 0;
     // The model has a bundled idle preset that fits this skeleton, and the
@@ -118,6 +122,15 @@ void tick_on_game_thread() noexcept;
 void set_drag_override(std::uint32_t uid, const float position[3], const float angles[3],
                        float scale) noexcept;
 void clear_drag_override() noexcept;
+
+// Overlay thread: the live angles of one bone the user is turning with a
+// viewport rotate ring. tick_on_game_thread() re-solves that character with
+// these angles in place of its published override on every frame of the drag,
+// so the posed mesh, held weapons and its grounded drop shadow follow the ring
+// without a DLYRIG01 round trip. Clearing returns to the published pose. Both
+// calls are thread-safe and cheap; a uid that is not live does nothing.
+void set_bone_drag_override(std::uint32_t uid, std::uint32_t key, const float angles[3]) noexcept;
+void clear_bone_drag_override() noexcept;
 
 // Bridge worker / session release: delete every owned object through the scene
 // system, release cached model references, join the loader and remove the hook.

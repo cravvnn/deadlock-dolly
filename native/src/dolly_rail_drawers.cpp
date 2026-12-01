@@ -186,33 +186,84 @@ void scene_send_place(RailDesignState& d, const SandboxUiState& sandbox, const E
     d.send(kind ? EditorAction::SceneSandboxPlaceLight : EditorAction::SceneSandboxPlaceProp,
            double(id), &pose);
 }
-// Pose / Rig body: Quick pose sliders, then Bone Control (region, bone and
-// pitch / yaw / roll). Angles snap to 15 degrees with Alt and right-click
-// resets a slider to the rest pose. Without a live skeleton only the quick
-// controls are offered; they are kept in the project and apply on spawn.
-void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
-                       unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
-                       const rig::Pose* pose) {
-    auto angle_opts = [] {
-        f::SliderOpts opt = f::Resets(0);
-        opt.snapStep = 15;
-        return opt;
-    };
-    k::VGap(10);
-    k::Label("Quick pose");
-    k::VGap(4);
+// Rig drawer pieces. Angles snap to 15 degrees with Alt, Ctrl is fine and
+// Shift fast (the kit's unified scrub keys); right-click resets a slider to
+// the rest pose and a click on its value types one.
+f::SliderOpts rig_angle_opts() {
+    f::SliderOpts opt = f::Resets(0);
+    opt.snapStep = 15;
+    return opt;
+}
+// Region filter labels in the Rig drawer's order: All first. Index 0 maps to
+// rig::Region::Count ("All": the main control bones), 1..7 to the regions.
+constexpr const char* kRigRegionLabels[]{"All",   "Head",  "Torso", "L Arm",
+                                         "R Arm", "L Leg", "R Leg", "Other"};
+static_assert(std::size(kRigRegionLabels) == std::size_t(rig::Region::Count) + 1,
+              "One label per region plus All");
+// Quick pose groups: Head & spine, Arms, Legs (4 + 6 + 4 of the 14 controls).
+struct QuickGroup {
+    const char* label;
+    rig::Control controls[6];
+    int count;
+};
+constexpr QuickGroup kQuickGroups[]{
+    {"Head & spine##rig-quick-0",
+     {rig::Control::HeadPitch, rig::Control::HeadYaw, rig::Control::SpineBend,
+      rig::Control::SpineTwist},
+     4},
+    {"Arms##rig-quick-1",
+     {rig::Control::ArmRaiseL, rig::Control::ArmSwingL, rig::Control::ArmRaiseR,
+      rig::Control::ArmSwingR, rig::Control::ElbowL, rig::Control::ElbowR},
+     6},
+    {"Legs##rig-quick-2",
+     {rig::Control::LegStrideL, rig::Control::LegStrideR, rig::Control::KneeL,
+      rig::Control::KneeR},
+     4},
+};
+static_assert(4 + 6 + 4 == rig::kControlCount, "Every quick control sits in one group");
+
+// One collapsed-by-default Quick pose group with its dim "2 posed" summary.
+void rig_quick_group(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                     unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
+                     const rig::Pose* pose, int group) {
+    const QuickGroup& meta_group = kQuickGroups[group];
     const std::uint32_t mask = info ? info->control_mask : ~0u;
-    for (std::size_t index = 0; index < rig::kControlCount; ++index) {
+    int posed = 0, offered = 0;
+    for (int at = 0; at < meta_group.count; ++at) {
+        const auto index = std::size_t(meta_group.controls[at]);
         if (!(mask & (1u << index)))
             continue;
-        const auto control = rig::Control(index);
-        const auto& meta = rig::control_info(control);
+        ++offered;
+        if (pose && pose->controls[index] != 0.0f)
+            ++posed;
+    }
+    char summary[32];
+    if (!offered)
+        std::snprintf(summary, sizeof(summary), "Not on this rig");
+    else if (posed)
+        std::snprintf(summary, sizeof(summary), "%d posed", posed);
+    else
+        std::snprintf(summary, sizeof(summary), "Rest");
+    k::BeginRow(18, 6);
+    k::Disclosure(meta_group.label, &sandbox.quick_open[group]);
+    const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
+    k::Spring(width);
+    k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+    k::EndRow();
+    if (!sandbox.quick_open[group])
+        return;
+    k::VGap(8);
+    for (int at = 0; at < meta_group.count; ++at) {
+        const auto index = std::size_t(meta_group.controls[at]);
+        if (!(mask & (1u << index)))
+            continue;
+        const auto& meta = rig::control_info(rig::Control(index));
         char label[96];
         std::snprintf(label, sizeof(label), "%s###rig-%u-c%zu", meta.label, item.uid, index);
         auto& n = d.number(label, pose ? pose->controls[index] : 0.0);
         float value = float(n.value);
         auto e = f::SliderLine(label, &value, meta.min_deg, meta.max_deg, "%.0f\xC2\xB0", 76, 0,
-                               angle_opts());
+                               rig_angle_opts());
         n.value = value;
         n.active = e.active;
         if (e.released) {
@@ -224,72 +275,37 @@ void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::It
         }
         k::VGap(4);
     }
-    k::VGap(6);
-    k::BeginRow(30, 6);
-    // Base pose: the hero's bundled stand idle or the model's bind pose. The
-    // quick controls and bone overrides above compose on whichever is chosen;
-    // Reset pose clears them and keeps the base.
-    if (info && info->idle_available) {
-        const double now = ImGui::GetTime();
-        int preset = pose ? int(pose->preset) : 0;
-        if (sandbox.rig_preset_uid == item.uid && sandbox.rig_preset_pending >= 0) {
-            if (now < sandbox.rig_preset_until && preset != sandbox.rig_preset_pending)
-                preset = sandbox.rig_preset_pending;
-            else
-                sandbox.rig_preset_pending = -1;
-        }
-        const struct {
-            const char* label;
-            int id;
-        } bases[] = {{"Idle pose##sandbox-rig-idle", 1}, {"Bind pose##sandbox-rig-bind", 0}};
-        for (const auto& base : bases) {
-            if (k::Tab(base.label, preset == base.id) && preset != base.id) {
-                CameraPose p{};
-                p[0] = double(base.id);
-                if (d.send(EditorAction::SceneSandboxRigPreset, selected_index, &p)) {
-                    sandbox.rig_preset_pending = base.id;
-                    sandbox.rig_preset_uid = item.uid;
-                    sandbox.rig_preset_until = now + 1;
-                }
-            }
-        }
-        k::HGap(4);
-    }
-    if (k::Button("Reset pose##sandbox-rig-reset", k::HUG, k::Btn::Secondary,
-                  !pose || !pose->edited())) {
-        CameraPose p{};
-        d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
-    }
-    k::EndRow();
-    k::VGap(10);
-    k::Label("Bone control");
-    k::VGap(4);
+}
+
+// Selected bone card: Region, Bone and its Pitch / Yaw / Roll, plus Reset
+// bone. While a rotate ring turns this bone the sliders show its live angles
+// (and the committed ones until the publication catches up).
+void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                   unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
+                   const rig::Pose* pose) {
     if (!info) {
-        f::Wrapped("Bone control lists the skeleton once the character is live in the replay.",
-                   t::text_dim, k::Role::Small);
+        f::Wrapped("Bones list once the character is live in the replay.", t::text_dim,
+                   k::Role::Small);
         return;
     }
-    // "All" (last) lists the main control bones; the viewport shows the same
-    // set as clickable dots.
-    static const char* const region_labels[]{"Head",     "Torso",     "Left arm", "Right arm",
-                                             "Left leg", "Right leg", "Other",    "All"};
-    static_assert(std::size(region_labels) == std::size_t(rig::Region::Count) + 1,
-                  "One label per region plus All");
-    int region = std::clamp(sandbox.rig_region, 0, int(rig::Region::Count));
-    if (row_dropdown("Region", "##sandbox-rig-region", &region, region_labels,
-                     int(std::size(region_labels))))
+    int region = sandbox.rig_region >= int(rig::Region::Count) || sandbox.rig_region < 0
+                     ? 0
+                     : sandbox.rig_region + 1;
+    if (row_dropdown("Region", "##sandbox-rig-region", &region, kRigRegionLabels,
+                     int(std::size(kRigRegionLabels)), false, 0, 76))
         sandbox.rig_bone_key = 0;
-    sandbox.rig_region = region;
+    sandbox.rig_region = region == 0 ? int(rig::Region::Count) : region - 1;
     // Helpers (IK targets, attachments, cloth) only show under Other.
     std::vector<int> bones;
     std::vector<const char*> names;
     const std::size_t known = std::min(info->names.size(), info->classes.size());
     for (std::size_t bone = 0; bone < known; ++bone) {
         const auto& cls = info->classes[bone];
-        if (region == int(rig::Region::Count)) {
+        if (sandbox.rig_region == int(rig::Region::Count)) {
             if (cls.role == rig::Role::None || cls.helper)
                 continue;
-        } else if (int(cls.region) != region || (cls.helper && cls.region != rig::Region::Other)) {
+        } else if (int(cls.region) != sandbox.rig_region ||
+                   (cls.helper && cls.region != rig::Region::Other)) {
             continue;
         }
         bones.push_back(int(bone));
@@ -306,7 +322,7 @@ void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::It
         if (rig::bone_key(names[index]) == sandbox.rig_bone_key)
             current = int(index);
     k::BeginRow(30, 10);
-    k::Label("Bone", 84);
+    k::Label("Bone", 76);
     const int picked = f::Combo("##sandbox-rig-bone", current, names.data(), int(names.size()),
                                 names[current]);
     if (picked >= 0)
@@ -315,10 +331,16 @@ void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::It
     const std::uint32_t key = rig::bone_key(names[current]);
     sandbox.rig_bone_key = key;
     const rig::BoneAngles* published = pose ? pose->find(key) : nullptr;
-    const rig::BoneAngles rest{};
-    const rig::BoneAngles& angles = published ? *published : rest;
+    rig::BoneAngles shown = published ? *published : rig::BoneAngles{};
+    const auto& ring = sandbox.ring;
+    if (ring.uid == item.uid && ring.key == key) {
+        if (ring.active)
+            shown = {ring.live[0], ring.live[1], ring.live[2]};
+        else if (ring.override_active)
+            shown = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
+    }
     const char* axes[3]{"Pitch", "Yaw", "Roll"};
-    const float values[3]{angles.pitch, angles.yaw, angles.roll};
+    const float values[3]{shown.pitch, shown.yaw, shown.roll};
     double edited[3]{};
     bool commit = false;
     k::VGap(6);
@@ -329,7 +351,7 @@ void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::It
         auto& n = d.number(label, values[axis]);
         float value = float(n.value);
         auto e = f::SliderLine(label, &value, -rig::kBoneAngleLimit, rig::kBoneAngleLimit,
-                               "%.0f\xC2\xB0", 76, 0, angle_opts());
+                               "%.0f\xC2\xB0", 76, 0, rig_angle_opts());
         n.value = value;
         n.active = e.active;
         edited[axis] = n.value;
@@ -355,9 +377,6 @@ void draw_rig_controls(RailDesignState& d, SandboxUiState& sandbox, const ss::It
         d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
     }
     k::EndRow();
-    k::VGap(10);
-    k::Checkbox("Show bone in viewport##sandbox-rig", &sandbox.rig_show_bone);
-    k::ItemTooltip("Shows this region's bones as dots in the viewport; click a dot to pick it.");
 }
 }
 void OverlayPanel::draw_kara_footer(const EditorSnapshot& s, bool record_action) {
@@ -412,6 +431,179 @@ void OverlayPanel::sync_sandbox_selection(const SceneSandboxConfig& scene, unsig
     }
     if (sandbox.selected != ~0u && sandbox.selected >= scene_count)
         sandbox.selected = ~0u;
+}
+// The left Rig drawer: one calm column for posing a placed character. The
+// character header (a selector when the scene holds several) and its base
+// pose, the 3D workflow bar, the Selected bone card the viewport rings and
+// dots drive, then Quick pose split into three collapsed groups.
+void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring) {
+    auto& d = *rail_design_;
+    auto& sandbox = d.sandbox;
+    const double now = ImGui::GetTime();
+    const bool live = s.ready && !s.busy;
+    const auto scene_ptr = editor_scene_sandbox_snapshot();
+    static const SceneSandboxConfig kEmptyScene{};
+    const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
+    const bool published = scene_ptr != nullptr;
+    const unsigned scene_count =
+        std::min<unsigned>(published ? scene.count : 0u, unsigned(ss::kMaxItems));
+    if (!measuring)
+        sync_sandbox_selection(scene, scene_count, published, now);
+    std::vector<unsigned> characters;
+    for (unsigned index = 0; index < scene_count; ++index)
+        if (scene.items[index].rig())
+            characters.push_back(index);
+    f::Greyed dim(!live);
+    if (characters.empty()) {
+        k::SectionTitle("Rig");
+        k::VGap(10);
+        f::Wrapped("Place a hero or NPC from the Library to pose it here.", t::text_dim,
+                   k::Role::Small);
+        return;
+    }
+    // The drawer always poses a character: a prop or light selection hands
+    // over to the first one in the scene.
+    unsigned selected_index = sandbox.selected;
+    if (selected_index >= scene_count || !scene.items[selected_index].rig()) {
+        selected_index = characters.front();
+        if (!measuring && !sandbox.select_pending && d.send(EditorAction::SceneSandboxSelect,
+                                                            double(selected_index))) {
+            sandbox.selected = selected_index;
+            sandbox.select_pending = true;
+            sandbox.select_pending_seq = 0;
+            sandbox.select_pending_until = now + 1;
+            sandbox.mirror_uid = scene.items[selected_index].uid;
+        }
+    }
+    const ss::Item& item = scene.items[selected_index];
+    const auto rig_info = scene_sandbox_runtime::rig_info(item.uid);
+    const auto rig_poses = editor_scene_rig_snapshot();
+    const rig::Pose* pose = rig_poses ? rig_poses->find(item.uid) : nullptr;
+    const bool posed = pose && pose->edited();
+    const bool idle = pose && pose->preset == rig::Preset::Idle;
+
+    // 1. Character header: its name, or a selector across the scene's characters.
+    if (characters.size() > 1) {
+        std::vector<const char*> labels;
+        int current = 0;
+        for (std::size_t at = 0; at < characters.size(); ++at) {
+            const auto& row = scene.items[characters[at]];
+            labels.push_back(row.name[0] ? row.name : "Character");
+            if (characters[at] == selected_index)
+                current = int(at);
+        }
+        k::BeginRow(30, 10);
+        k::Label("Character", 76);
+        const int picked = f::Combo("##rig-character", current, labels.data(),
+                                    int(labels.size()), labels[std::size_t(current)]);
+        k::EndRow();
+        if (picked >= 0 && characters[std::size_t(picked)] != selected_index && !measuring) {
+            const unsigned index = characters[std::size_t(picked)];
+            if (d.send(EditorAction::SceneSandboxSelect, double(index))) {
+                sandbox.selected = index;
+                sandbox.select_pending = true;
+                sandbox.select_pending_seq = 0;
+                sandbox.select_pending_until = now + 1;
+                sandbox.mirror_uid = scene.items[index].uid;
+                sandbox.rig_bone_key = 0;
+            }
+        }
+    } else {
+        char detail[48];
+        if (rig_info)
+            std::snprintf(detail, sizeof(detail), "%zu bones", rig_info->names.size());
+        else
+            std::snprintf(detail, sizeof(detail), "Not live");
+        k::SectionTitle(item.name[0] ? item.name : "Character", nullptr, detail);
+    }
+    k::VGap(10);
+    // Base pose (the bundled stand idle or the bind pose) and Reset pose. The
+    // quick controls and bone overrides compose on whichever base is chosen.
+    k::BeginRow(30, 6);
+    {
+        int preset = pose ? int(pose->preset) : 0;
+        if (sandbox.rig_preset_uid == item.uid && sandbox.rig_preset_pending >= 0) {
+            if (now < sandbox.rig_preset_until && preset != sandbox.rig_preset_pending)
+                preset = sandbox.rig_preset_pending;
+            else
+                sandbox.rig_preset_pending = -1;
+        }
+        const bool idle_ok = !rig_info || rig_info->idle_available;
+        const struct {
+            const char* label;
+            int id;
+        } bases[] = {{"Idle##sandbox-rig-idle", 1}, {"Bind##sandbox-rig-bind", 0}};
+        for (const auto& base : bases) {
+            if (base.id == 1 && !idle_ok)
+                continue;
+            if (k::Tab(base.label, preset == base.id, 72) && preset != base.id) {
+                CameraPose p{};
+                p[0] = double(base.id);
+                if (d.send(EditorAction::SceneSandboxRigPreset, selected_index, &p)) {
+                    sandbox.rig_preset_pending = base.id;
+                    sandbox.rig_preset_uid = item.uid;
+                    sandbox.rig_preset_until = now + 1;
+                }
+            }
+        }
+        const char* state = posed ? "Posed" : idle ? "Idle" : "Bind";
+        const float reset_width = std::ceil(k::TextWidth("Reset")) + 26;
+        const float state_width = std::ceil(k::TextWidth(state, k::Role::Small));
+        k::Spring(state_width + 10 + reset_width);
+        k::Text(state, t::text_dim, k::Role::Small, 18, state_width);
+        if (k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary, !posed)) {
+            CameraPose p{};
+            d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
+        }
+    }
+    k::EndRow();
+    k::VGap(12);
+    // 2. 3D workflow bar.
+    {
+        k::BeginRow(18, 8);
+        k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
+        const char* hint = "Drag bone ring to rotate \xC2\xB7 MMB orbit";
+        const float hint_width = std::ceil(k::TextWidth(hint, k::Role::Small));
+        k::Spring(hint_width);
+        k::Text(hint, t::text_dim, k::Role::Small, 18, hint_width);
+        k::EndRow();
+        k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, "
+                       "Shift fast, Alt 15\xC2\xB0 steps, Esc cancels). Middle mouse orbits "
+                       "the camera, Shift pans, the wheel dollies.");
+    }
+    split();
+    // 3. Selected bone.
+    {
+        const char* bone_name = nullptr;
+        if (rig_info && sandbox.rig_bone_key)
+            for (const auto& name : rig_info->names)
+                if (rig::bone_key(name) == sandbox.rig_bone_key) {
+                    bone_name = name.c_str();
+                    break;
+                }
+        std::string detail = bone_name ? std::string(bone_name) : std::string();
+        if (detail.size() > 24)
+            detail = detail.substr(0, 23) + "\xE2\x80\xA6";
+        k::SectionTitle("Selected bone", nullptr, detail.empty() ? nullptr : detail.c_str());
+        k::VGap(10);
+        rig_bone_card(d, sandbox, item, selected_index, rig_info.get(), pose);
+    }
+    split();
+    // 4. Quick pose, three calm groups collapsed by default.
+    {
+        int posed_controls = 0;
+        if (pose)
+            for (float value : pose->controls)
+                posed_controls += value != 0.0f;
+        char detail[32];
+        std::snprintf(detail, sizeof(detail), "%d / %zu posed", posed_controls,
+                      rig::kControlCount);
+        k::SectionTitle("Quick pose", nullptr, detail);
+        for (int group = 0; group < 3; ++group) {
+            k::VGap(10);
+            rig_quick_group(d, sandbox, item, selected_index, rig_info.get(), pose, group);
+        }
+    }
 }
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
@@ -1950,34 +2142,29 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             "never the Players layer.");
                     }
                     if (item->rig()) {
-                        // Pose / Rig: quick body controls and per-bone FK
-                        // overrides. Python owns the pose; the drawer edits it
-                        // through the rig actions and reads it back from the
-                        // DLYRIG01 snapshot, the skeleton from the live runtime.
-                        const auto rig_info = scene_sandbox_runtime::rig_info(item->uid);
+                        // Pose: one calm summary row. Posing lives in the left
+                        // Rig drawer; Open Rig switches to it.
                         const auto rig_poses = editor_scene_rig_snapshot();
-                        const rig::Pose* rig_pose = rig_poses ? rig_poses->find(item->uid)
-                                                              : nullptr;
+                        const rig::Pose* rig_pose =
+                            rig_poses ? rig_poses->find(item->uid) : nullptr;
                         const bool posed = rig_pose && rig_pose->edited();
                         const bool idle = rig_pose && rig_pose->preset == rig::Preset::Idle;
-                        const char* state = posed ? "Posed" : idle ? "Idle" : "Rest";
-                        char rig_detail[64];
-                        if (rig_info)
-                            std::snprintf(rig_detail, sizeof(rig_detail),
-                                          "%zu bones \xC2\xB7 %s", rig_info->names.size(),
-                                          state);
-                        else
-                            std::snprintf(rig_detail, sizeof(rig_detail), "%s",
-                                          posed || idle ? (posed ? "Posed \xC2\xB7 Not live"
-                                                                 : "Idle \xC2\xB7 Not live")
-                                                        : "Not live");
+                        const char* state = posed  ? "Pose \xC2\xB7 Posed"
+                                            : idle ? "Pose \xC2\xB7 Idle"
+                                                   : "Pose \xC2\xB7 Bind";
+                        const float open_width = std::ceil(k::TextWidth("Open Rig")) + 26;
                         k::VGap(10);
-                        k::BeginRow(18, 6);
-                        disclosure_row("Pose / Rig##sandbox-rig", &sandbox.rig_open, rig_detail);
+                        k::BeginRow(30, 8);
+                        k::Text(state, t::text_muted, k::Role::Body, 18,
+                                std::ceil(k::TextWidth(state)));
+                        k::Spring(open_width);
+                        if (k::Button("Open Rig##sandbox-open-rig", open_width,
+                                      k::Btn::Secondary) &&
+                            !measuring)
+                            open_rail_rig_drawer();
                         k::EndRow();
-                        if (sandbox.rig_open)
-                            draw_rig_controls(d, sandbox, *item, selected_index, rig_info.get(),
-                                              rig_pose);
+                        k::ItemTooltip("Pose this character in the left Rig drawer: bones, "
+                                       "rotate rings and quick pose.");
                     }
                 }
             }
@@ -2209,6 +2396,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         split();
         draw_kara_footer(s);
+    } else if (tab == 7) {
+        draw_rig_drawer(s, measuring);
     } else if (tab == 4) {
         {
             // Optional so the RenderLock section can leave the busy dimming:

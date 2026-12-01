@@ -62,20 +62,35 @@ public:
     bool rail_enabled() const noexcept { return rail_enabled_; }
     bool rail_drawers_open() const noexcept { return rail_selected_ >= 0 || rail_paths_open_; }
     void close_rail_drawers() noexcept { rail_selected_ = -1; rail_paths_open_ = false; }
-    ImVec4 rail_tab_rect(unsigned tab) const noexcept { return tab < 7 ? rail_tab_rects_[tab] : ImVec4(); }
-    // Full visible rect of a drawer (the closed pill for a closed Scene drawer).
+    // Tabs 0..5 are the top rail and Campaths, 6 the left Weather / Scene
+    // drawer and 7 the left Rig drawer (shown while the scene holds a character).
+    static constexpr unsigned kRailTabs = 8;
+    ImVec4 rail_tab_rect(unsigned tab) const noexcept {
+        return tab < kRailTabs ? rail_tab_rects_[tab] : ImVec4();
+    }
+    // Full visible rect of a drawer (the closed pill for a closed left drawer).
     ImVec4 rail_drawer_rect(unsigned tab) const noexcept {
-        return tab < 7 ? rail_drawer_rects_[tab] : ImVec4();
+        return tab < kRailTabs ? rail_drawer_rects_[tab] : ImVec4();
     }
     bool rail_scene_drawer_open() const noexcept { return rail_selected_ == 6; }
+    bool rail_rig_drawer_open() const noexcept { return rail_selected_ == 7; }
+    // Either left-edge drawer (Weather / Scene or Rig).
+    bool rail_left_drawer_open() const noexcept {
+        return rail_selected_ == 6 || rail_selected_ == 7;
+    }
+    // Switch to the left Rig drawer (the Scene page's Open Rig button).
+    void open_rail_rig_drawer() noexcept {
+        rail_selected_ = 7;
+        rail_paths_open_ = false;
+    }
     // Last measured content height of a drawer in design pixels (the drawer's
     // open height is this plus its 2 * 28 px padding).
     float rail_body_height(unsigned tab) const noexcept {
-        return tab < 7 ? rail_body_height_[tab] : 0.f;
+        return tab < kRailTabs ? rail_body_height_[tab] : 0.f;
     }
     // True while a top rail drawer or Campaths owns the top edge.
     bool rail_other_drawer_open() const noexcept {
-        return (rail_selected_ >= 0 && rail_selected_ != 6) || rail_paths_open_;
+        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_paths_open_;
     }
     // Smoothed chrome opacity during a tile/gizmo gesture (test + capture probe).
     float rail_chrome_alpha() const noexcept { return rail_chrome_alpha_; }
@@ -122,7 +137,18 @@ public:
     int sandbox_rig_hover_bone() const noexcept;
     int sandbox_rig_region() const noexcept;
     void set_sandbox_rig_show_bone(bool show) noexcept;
+    bool sandbox_rig_show_bone() const noexcept;
     bool sandbox_gizmo_active() const noexcept;
+    // Rig drawer: the viewport rotate ring under the pointer (0 Pitch, 1 Yaw,
+    // 2 Roll, -1 none), whether a ring drag is live and its live angles, and
+    // the Quick pose group disclosures (0 Head & spine, 1 Arms, 2 Legs).
+    int sandbox_ring_hover() const noexcept;
+    bool sandbox_ring_active() const noexcept;
+    ImVec4 sandbox_ring_angles() const noexcept;
+    bool sandbox_quick_group(unsigned group) const noexcept;
+    // F8 middle-mouse orbit: a live orbit / pan gesture and its pivot.
+    bool sandbox_orbit_active() const noexcept;
+    ImVec4 sandbox_orbit_pivot() const noexcept;
     void reset_guides() noexcept { guide_geometry.line_count = guide_geometry.label_count = 0; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }
@@ -171,9 +197,9 @@ public:
 private:
     bool rail_enabled_ = true, rail_drawing_ = false, rail_paths_open_ = false, rail_picker_mode_ = false;
     int rail_selected_ = -1;
-    float rail_body_height_[7]{654,390,314,536,399,480,520};
-    ImVec4 rail_tab_rects_[7]{};
-    ImVec4 rail_drawer_rects_[7]{};
+    float rail_body_height_[kRailTabs]{654,390,314,536,399,480,520,560};
+    ImVec4 rail_tab_rects_[kRailTabs]{};
+    ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;
     bool sandbox_pointer_consumed_ = false;
     bool sandbox_color_popup_ = false;
@@ -190,6 +216,12 @@ private:
     float rail_font_dpi_=1;
     std::shared_ptr<RailDesignState> rail_design_;
     void draw_kara_drawer(const EditorSnapshot& state, unsigned tab, bool measuring = false);
+    // Left Rig drawer body (tab 7).
+    void draw_rig_drawer(const EditorSnapshot& state, bool measuring);
+    // F8 viewport orbit (middle mouse), pan (Shift + middle mouse) and wheel
+    // dolly around the selection. Runs before the sandbox overlay gate, so it
+    // also works with an empty scene.
+    void update_viewport_orbit(const EditorSnapshot& state, bool over_chrome);
     // Reconcile the drawer's optimistic selection with the published block.
     // Shared by the Scene page and the viewport overlay so a closed drawer
     // still tracks the engine's selection.
