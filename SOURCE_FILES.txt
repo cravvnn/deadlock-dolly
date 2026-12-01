@@ -1542,5 +1542,9 @@ native/tests/vnmclip_tests.cpp
 native/include/dolly_clip_service.hpp
 native/src/dolly_clip_service.cpp
 native/tests/clip_service_tests.cpp
+native/include/dolly_rig_constraints.hpp
+native/src/dolly_rig_constraints.cpp
+native/tests/rig_constraints_tests.cpp
+native/tests/rig_constraints_reference.inc
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

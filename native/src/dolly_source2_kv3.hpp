@@ -1185,7 +1185,8 @@ public:
         const size_t block_off_field = c.at;
         const uint32_t block_off = c.get<uint32_t>();
         const uint32_t block_count = c.get<uint32_t>();
-        if (block_count > 256)
+        // Models with many LODs and mesh parts carry several hundred blocks.
+        if (block_count > 4096)
             throw std::runtime_error("too many resource blocks");
         c.at = block_off_field + block_off;
         for (uint32_t k = 0; k < block_count; ++k) {

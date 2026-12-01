@@ -459,11 +459,32 @@ target_link_libraries(dolly_vnmclip PUBLIC dolly_scene_sandbox)
 if(MSVC)
     target_compile_options(dolly_vnmclip PRIVATE /W4 /EHsc /permissive-)
 endif()
-# The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding):
-# engine-free, so its CTest runs against the installed game when present.
+# Authored bone constraints (a model's BoneConstraintList): KV3 text reader,
+# binding by bone token, fallback twists and the five runtime constraint
+# classes. Engine-free; its CTest checks every installed character when the
+# game is present.
+add_library(dolly_rig_constraints STATIC src/dolly_rig_constraints.cpp)
+target_include_directories(dolly_rig_constraints PUBLIC include PRIVATE src)
+target_link_libraries(dolly_rig_constraints PUBLIC dolly_scene_sandbox)
+if(MSVC)
+    target_compile_options(dolly_rig_constraints PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(rig_constraints_tests tests/rig_constraints_tests.cpp)
+    target_include_directories(rig_constraints_tests PRIVATE src)
+    target_link_libraries(rig_constraints_tests PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(rig_constraints_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_constraints_tests COMMAND rig_constraints_tests)
+    set_tests_properties(native_rig_constraints_tests PROPERTIES TIMEOUT 120)
+endif()
+# The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding,
+# per-model constraint lists): engine-free, so its CTest runs against the
+# installed game when present.
 add_library(dolly_clip_service STATIC src/dolly_clip_service.cpp)
 target_include_directories(dolly_clip_service PUBLIC include PRIVATE src)
-target_link_libraries(dolly_clip_service PUBLIC dolly_vnmclip dolly_path)
+target_link_libraries(dolly_clip_service PUBLIC dolly_vnmclip dolly_rig_constraints dolly_path)
 if(MSVC)
     target_compile_options(dolly_clip_service PRIVATE /W4 /EHsc /permissive-)
 endif()

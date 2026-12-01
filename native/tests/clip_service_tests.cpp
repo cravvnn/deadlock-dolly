@@ -1,7 +1,8 @@
 // Scene sandbox clip worker: owner labels and kept accessories (synthetic),
 // then, when Deadlock is installed, the real catalogs, skeleton binding,
 // cross-hero retargeting, In-place root lock and the decode LRU through the
-// worker thread exactly as the runtime and the Rig drawer use them.
+// worker thread exactly as the runtime and the Rig drawer use them, plus the
+// model constraints the worker binds and a close-up check of Abrams' hands.
 #include "dolly_clip_service.hpp"
 
 #include <chrono>
@@ -81,6 +82,73 @@ int find(const rig::Skeleton& s, const char* name) {
     return -1;
 }
 
+double angle_deg(const rig::Quat& a, const rig::Quat& b) {
+    const double d = std::fabs(double(a.x) * b.x + double(a.y) * b.y + double(a.z) * b.z +
+                               double(a.w) * b.w);
+    return 2.0 * std::acos(std::min(1.0, d)) * 57.29577951308232;
+}
+
+// Abrams' hands close up: the idle preset is the stand idle's first frame on
+// every hand and finger bone the clip keys (finger_index_meta_R included: the
+// clip itself holds it at its bind angle, so the preset rightly omits it).
+// The forearm and upper-arm twist bones have no track in any clip; only the
+// model's constraints turn them with the hands, which is what keeps the
+// wrist from pinching.
+void hands(const std::shared_ptr<const cs::Shape>& shape,
+           const std::shared_ptr<const rig::ConstraintRig>& constraints,
+           const rig::PresetEntry& preset) {
+    const std::uint32_t stand =
+        vc::clip_id("models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c");
+    std::shared_ptr<const cs::Prepared> p;
+    cs::prepared(shape, stand, p);
+    cs::wait_idle(10000);
+    require(cs::prepared(shape, stand, p) == cs::State::Ready && p && p->clip,
+            "Abrams' stand idle");
+    const rig::Skeleton& bind = *shape->bind;
+    std::vector<rig::BoneTransform> frame(bind.size());
+    require(vc::sample_clip(*p->clip, p->binding, bind, 0.0, true, false, frame.data(),
+                            frame.size()),
+            "sample the stand idle");
+    rig::Skeleton idle;
+    require(rig::apply_preset(bind, rig::preset_bones(preset), preset.count, idle) != 0,
+            "the idle preset fits the full skeleton");
+    std::size_t keyed = 0, twists = 0;
+    double worst = 0.0;
+    for (std::size_t i = 0; i < bind.size(); ++i) {
+        const std::string& name = bind.names[i];
+        const bool hand = name.rfind("finger_", 0) == 0 || name.rfind("hand_", 0) == 0;
+        if (name.find("_TWIST") != std::string::npos && name.rfind("arm_", 0) == 0) {
+            require(p->binding.track[i] < 0 && constraints->constrained[i] != 0,
+                    name + " is left to its constraint");
+            ++twists;
+        } else if (hand && p->binding.track[i] >= 0) {
+            worst = std::max(worst, angle_deg(frame[i].rotation, idle.bind_local[i].rotation));
+            ++keyed;
+        }
+    }
+    std::printf("  abrams hands: %zu keyed hand and finger bones, %zu arm twists\n", keyed,
+                twists);
+    require(keyed >= 40 && twists == 8, "Abrams' hand bones and arm twists");
+    require(worst < 0.1, "the idle preset is the clip's first frame on every finger");
+
+    // The idle with and without the constraints: the wrist twist bones follow
+    // the turned hands, nothing outside the arms and neck moves.
+    std::vector<rig::BoneTransform> plain;
+    rig::ConstrainedSolve solved;
+    require(rig::solve_model(idle, {}, plain) &&
+                rig::solve_constrained(idle, {}, {}, constraints.get(), nullptr, solved),
+            "solve the idle");
+    for (const char* side : {"L", "R"}) {
+        const int twist = find(bind, (std::string("arm_lower_") + side + "_TWIST1").c_str());
+        require(twist >= 0, "forearm twist");
+        const double turned = angle_deg(solved.model[std::size_t(twist)].rotation,
+                                        plain[std::size_t(twist)].rotation);
+        std::printf("  abrams idle: arm_lower_%s_TWIST1 follows the hand by %.1f deg\n", side,
+                    turned);
+        require(turned > 5.0, "the wrist twist follows the hand");
+    }
+}
+
 void installed() {
     const auto pak = game_pak();
     if (!std::filesystem::is_regular_file(pak)) {
@@ -147,6 +215,38 @@ void installed() {
         rig::resolve_attachments(idle, rig::preset_attachments(*preset), preset->attach_count);
     require(!shape->attach.empty(), "Abrams carries his weapon in the idle");
     std::shared_ptr<const cs::Shape> fixed = shape;
+
+    // Bone constraints: read once on the worker, bound to the shape, cached.
+    // The runtime's shape carries the game model's full skeleton (twist and
+    // helper bones included), not the clips' animation skeleton.
+    std::vector<std::uint8_t> model_bytes;
+    rig::ModelResource resource;
+    require(library->read(abrams + "_c", model_bytes) &&
+                rig::load_model_resource(model_bytes.data(), model_bytes.size(), resource),
+            "Abrams model resource");
+    auto full = std::make_shared<cs::Shape>(*shape);
+    full->bind = std::make_shared<const rig::Skeleton>(resource.skeleton);
+    std::shared_ptr<const cs::Shape> modeled = full;
+    std::shared_ptr<const rig::ConstraintRig> constraints;
+    require(cs::constraints(modeled, constraints) == cs::State::Loading, "constraints queued");
+    cs::wait_idle(10000);
+    require(cs::constraints(modeled, constraints) == cs::State::Ready, "constraints ready");
+    require(constraints && constraints->fits(*full->bind) &&
+                constraints->items.size() == resource.constraints.defs.size() &&
+                constraints->disabled == 0 && constraints->synthesized == 0,
+            "every Abrams twist and neck constraint binds");
+    std::shared_ptr<const rig::ConstraintRig> again;
+    require(cs::constraints(modeled, again) == cs::State::Ready && again == constraints,
+            "the bound constraints are cached per character");
+    auto broken = std::make_shared<cs::Shape>(*full);
+    broken->model = "models/heroes_wip/abrams/no_such_model.vmdl";
+    std::shared_ptr<const cs::Shape> missing = broken;
+    require(cs::constraints(missing, again) == cs::State::Loading, "missing model queued");
+    cs::wait_idle(10000);
+    require(cs::constraints(missing, again) == cs::State::Failed, "a missing model fails");
+    std::printf("  abrams constraints: %zu bound, %zu descendants\n", constraints->items.size(),
+                constraints->descendants.size());
+    hands(modeled, constraints, *preset);
 
     // Unknown id: Failed after the worker looked.
     std::shared_ptr<const cs::Prepared> out;

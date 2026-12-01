@@ -112,6 +112,52 @@ Region named_region(const Tokens& tokens, Side side) noexcept {
     return Region::Count;
 }
 
+// The anatomical role a bare base name ("arm_upper", "spine") names.
+Role role_of(std::string_view base) noexcept {
+    if (any_of(base, {"pelvis", "hips", "hip"}))
+        return Role::Pelvis;
+    if (base == "spine" || base == "body")
+        return Role::Spine;
+    if (base == "neck")
+        return Role::Neck;
+    if (base == "head")
+        return Role::Head;
+    if (any_of(base, {"clavicle", "clav", "collar"}))
+        return Role::Clavicle;
+    if (any_of(base, {"arm_upper", "upperarm", "upper_arm"}))
+        return Role::ArmUpper;
+    if (any_of(base, {"arm_lower", "lowerarm", "lower_arm", "forearm"}))
+        return Role::ArmLower;
+    if (base == "hand")
+        return Role::Hand;
+    if (any_of(base, {"leg_upper", "thigh", "upperleg", "upper_leg"}))
+        return Role::LegUpper;
+    if (any_of(base, {"leg_lower", "calf", "shin", "lowerleg", "lower_leg"}))
+        return Role::LegLower;
+    if (any_of(base, {"ankle", "foot"}))
+        return Role::Ankle;
+    if (any_of(base, {"ball", "toe"}))
+        return Role::Ball;
+    return Role::None;
+}
+
+// Body prefixes in front of a role name. Baba rides a walking bench with her
+// whole upper body as "baba_*"; the Midboss carries three arm pairs, "up_*"
+// on its head (its main arms), "mid_*" and "lo_*" on its chest; the Walker's
+// torso is "up_body_0" over "front_*" and "back_*" leg pairs; Mo & Krill's
+// rider is "rider_*". A prefix naming the character's only or main chain of
+// that kind ranks 1, an extra limb set or second body 2. Baba's pigeon
+// ("pidge_*") is an accessory: Other, never a role. 0: not a body prefix.
+int prefix_rank(std::string_view prefix) noexcept {
+    if (any_of(prefix, {"baba", "up", "front"}))
+        return 1;
+    if (any_of(prefix, {"mid", "lo", "rider", "back"}))
+        return 2;
+    if (any_of(prefix, {"pidge", "pigeon"}))
+        return -1;
+    return 0;
+}
+
 }  // namespace
 
 // ----- math ------------------------------------------------------------------
@@ -267,38 +313,35 @@ BoneClass classify_name(std::string_view name) noexcept {
             base.push_back('_');
         base += token;
     }
+    // An accessory creature (Baba's pigeon) never takes a role or a limb
+    // region, whatever its bones are called.
+    if (prefix_rank(first) < 0) {
+        result.region = Region::Other;
+        return result;
+    }
     if (!extra && !result.helper) {
-        Role role = Role::None;
-        if (any_of(base, {"pelvis", "hips", "hip"}))
-            role = Role::Pelvis;
-        else if (base == "spine")
-            role = Role::Spine;
-        else if (base == "neck")
-            role = Role::Neck;
-        else if (base == "head")
-            role = Role::Head;
-        else if (any_of(base, {"clavicle", "clav", "collar"}))
-            role = Role::Clavicle;
-        else if (any_of(base, {"arm_upper", "upperarm", "upper_arm"}))
-            role = Role::ArmUpper;
-        else if (any_of(base, {"arm_lower", "lowerarm", "lower_arm", "forearm"}))
-            role = Role::ArmLower;
-        else if (base == "hand")
-            role = Role::Hand;
-        else if (any_of(base, {"leg_upper", "thigh", "upperleg", "upper_leg"}))
-            role = Role::LegUpper;
-        else if (any_of(base, {"leg_lower", "calf", "shin", "lowerleg", "lower_leg"}))
-            role = Role::LegLower;
-        else if (any_of(base, {"ankle", "foot"}))
-            role = Role::Ankle;
-        else if (any_of(base, {"ball", "toe"}))
-            role = Role::Ball;
+        Role role = role_of(base);
+        int rank = 0;
+        if (role == Role::None) {
+            // "<body>_<role>": a rider body or an extra limb set.
+            const auto cut = base.find('_');
+            if (cut != std::string::npos) {
+                const int prefixed = prefix_rank(std::string_view(base).substr(0, cut));
+                if (prefixed > 0) {
+                    role = role_of(std::string_view(base).substr(cut + 1));
+                    rank = role == Role::None ? 0 : prefixed;
+                }
+            }
+        }
+        result.rank = std::uint8_t(rank);
         const bool sided = role == Role::Clavicle || role == Role::ArmUpper ||
                            role == Role::ArmLower || role == Role::Hand ||
                            role == Role::LegUpper || role == Role::LegLower ||
                            role == Role::Ankle || role == Role::Ball;
-        if (sided && result.side == Side::Center)
+        if (sided && result.side == Side::Center) {
             role = Role::None;
+            result.rank = 0;
+        }
         result.role = role;
         result.chain = chain;
     }
@@ -375,67 +418,87 @@ bool RigMap::riggable() const noexcept {
     return body && limb;
 }
 
+namespace {
+
+// Steps from `bone` up to `ancestor` (1: its parent), or -1 when `ancestor`
+// is not above it.
+int steps_up(const Skeleton& skeleton, int bone, int ancestor) noexcept {
+    if (bone < 0 || ancestor < 0)
+        return -1;
+    int at = bone;
+    for (int steps = 0; steps <= int(kMaxBones); ++steps) {
+        if (at < 0 || std::size_t(at) >= skeleton.parents.size())
+            return -1;
+        if (at == ancestor && steps > 0)
+            return steps;
+        at = skeleton.parents[std::size_t(at)];
+    }
+    return -1;
+}
+
+}  // namespace
+
 RigMap build_rig_map(const Skeleton& skeleton, const std::vector<BoneClass>& classes) {
     RigMap map;
     const std::size_t count = std::min(skeleton.names.size(), classes.size());
-    std::vector<std::pair<int, int>> spine, neck;
-    auto pick = [](int (&slot)[2], Side side, int index) {
-        const int s = side == Side::Left ? 0 : side == Side::Right ? 1 : -1;
-        if (s >= 0 && slot[s] < 0)
-            slot[s] = index;
-    };
-    for (std::size_t i = 0; i < count; ++i) {
-        const BoneClass& c = classes[i];
-        const int index = int(i);
-        switch (c.role) {
-        case Role::Pelvis:
-            if (map.pelvis < 0)
-                map.pelvis = index;
-            break;
-        case Role::Spine:
-            spine.emplace_back(c.chain, index);
-            break;
-        case Role::Neck:
-            neck.emplace_back(c.chain, index);
-            break;
-        case Role::Head:
-            if (map.head < 0)
-                map.head = index;
-            break;
-        case Role::Clavicle:
-            pick(map.clavicle, c.side, index);
-            break;
-        case Role::ArmUpper:
-            pick(map.arm_upper, c.side, index);
-            break;
-        case Role::ArmLower:
-            pick(map.arm_lower, c.side, index);
-            break;
-        case Role::Hand:
-            pick(map.hand, c.side, index);
-            break;
-        case Role::LegUpper:
-            pick(map.leg_upper, c.side, index);
-            break;
-        case Role::LegLower:
-            pick(map.leg_lower, c.side, index);
-            break;
-        case Role::Ankle:
-            pick(map.ankle, c.side, index);
-            break;
-        case Role::Ball:
-            pick(map.ball, c.side, index);
-            break;
-        default:
-            break;
+    // The best bone of one role and side: the closest one below `below` (its
+    // chain parent) when there is one, else the lowest rank, then the first.
+    const auto best = [&](Role role, Side side, int below, int above) {
+        int pick = -1, pick_steps = 0, pick_rank = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const BoneClass& c = classes[i];
+            if (c.role != role || c.side != side)
+                continue;
+            int steps = below >= 0 ? steps_up(skeleton, int(i), below) : -1;
+            if (above >= 0 && steps < 0)
+                steps = steps_up(skeleton, above, int(i));
+            const bool linked = steps > 0;
+            const bool pick_linked = pick_steps > 0;
+            bool better = pick < 0;
+            if (!better && linked != pick_linked)
+                better = linked;
+            else if (!better && linked && steps != pick_steps)
+                better = steps < pick_steps;
+            else if (!better && c.rank != pick_rank)
+                better = c.rank < pick_rank;
+            if (better) {
+                pick = int(i);
+                pick_steps = linked ? steps : 0;
+                pick_rank = c.rank;
+            }
         }
+        return pick;
+    };
+    const auto center = [&](Role role) { return best(role, Side::Center, -1, -1); };
+    map.pelvis = center(Role::Pelvis);
+    map.head = center(Role::Head);
+    // Spine and neck chains: every bone of the best rank present.
+    const auto chain_of = [&](Role role, std::vector<int>& out) {
+        int rank = 256;
+        for (std::size_t i = 0; i < count; ++i)
+            if (classes[i].role == role)
+                rank = std::min(rank, int(classes[i].rank));
+        std::vector<std::pair<int, int>> bones;
+        for (std::size_t i = 0; i < count; ++i)
+            if (classes[i].role == role && classes[i].rank == rank)
+                bones.emplace_back(classes[i].chain, int(i));
+        std::sort(bones.begin(), bones.end());
+        for (const auto& entry : bones)
+            out.push_back(entry.second);
+    };
+    chain_of(Role::Spine, map.spine);
+    chain_of(Role::Neck, map.neck);
+    for (int s = 0; s < 2; ++s) {
+        const Side side = s == 0 ? Side::Left : Side::Right;
+        map.arm_upper[s] = best(Role::ArmUpper, side, -1, -1);
+        map.clavicle[s] = best(Role::Clavicle, side, -1, map.arm_upper[s]);
+        map.arm_lower[s] = best(Role::ArmLower, side, map.arm_upper[s], -1);
+        map.hand[s] = best(Role::Hand, side, map.arm_lower[s], -1);
+        map.leg_upper[s] = best(Role::LegUpper, side, -1, -1);
+        map.leg_lower[s] = best(Role::LegLower, side, map.leg_upper[s], -1);
+        map.ankle[s] = best(Role::Ankle, side, map.leg_lower[s], -1);
+        map.ball[s] = best(Role::Ball, side, map.ankle[s], -1);
     }
-    std::sort(spine.begin(), spine.end());
-    std::sort(neck.begin(), neck.end());
-    for (auto& entry : spine)
-        map.spine.push_back(entry.second);
-    for (auto& entry : neck)
-        map.neck.push_back(entry.second);
     return map;
 }
 
@@ -744,6 +807,15 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
 
 bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  const std::vector<Attachment>& attach, std::vector<BoneTransform>& out) {
+    ModelSolve solve;
+    if (!solve_model(skeleton, deltas, attach, solve))
+        return false;
+    out.swap(solve.posed);
+    return true;
+}
+
+bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, ModelSolve& out) {
     if (!valid_skeleton(skeleton))
         return false;
     const std::size_t count = skeleton.size();
@@ -791,7 +863,9 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
         for (auto it = chain.rbegin(); it != chain.rend(); ++it)
             solve(std::size_t(*it));
     }
-    out.swap(posed);
+    out.posed.swap(posed);
+    out.base.swap(bind);
+    out.parents.swap(parents);
     return true;
 }
 
@@ -991,7 +1065,8 @@ std::vector<int> handle_bones(const std::vector<BoneClass>& classes, Region regi
         const BoneClass& cls = classes[bone];
         const bool role = cls.role != Role::None && !cls.helper;
         if (all) {
-            if (role)
+            // "All": the main body only (an extra limb set stays in its region).
+            if (role && cls.rank <= 1)
                 picked.push_back(int(bone));
             continue;
         }

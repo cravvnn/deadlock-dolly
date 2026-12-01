@@ -266,6 +266,17 @@ struct RigState {
     bool animating = false;
     std::uint32_t solved_tick = ~0u;
     double info_at = -1.0;
+    // The model's bone constraints (twist and helper bones that follow their
+    // drivers), bound on the clip worker at spawn; null until they land (the
+    // plain FK pose shows meanwhile) and for a model without any. `twist`
+    // keeps each twist continuous while one clip plays forward; a still pose
+    // always solves fresh, so it looks the same every time it is loaded.
+    std::shared_ptr<const rig::ConstraintRig> constraints;
+    bool constraints_pending = false;
+    rig::TwistHistory twist;
+    std::uint32_t twist_clip = 0;
+    double twist_time = -1.0;
+    bool twist_idle = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
@@ -1478,6 +1489,10 @@ struct ClipFrame {
     const rig::Skeleton* base = nullptr;
     const std::vector<rig::Attachment>* attach = nullptr;
     ClipStatus status{};
+    // The clip and its unwrapped time (seconds; a loop keeps counting up), so
+    // the twist history can tell a continuing clip from a cut or a jump.
+    std::uint32_t id = 0;
+    double time = 0.0;
 };
 
 void publish_clip_status(const ClipStatus& status) noexcept {
@@ -1593,12 +1608,68 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.active = true;
     frame.base = &state.clip_pose;
     frame.attach = &prepared->attach;
+    frame.id = id;
+    frame.time = time;
+}
+
+// Game thread: picks up the character's bound constraints once the worker
+// has them. True on the tick they arrive (the pose re-solves with them).
+bool poll_constraints(RigState& state) noexcept {
+    if (!state.constraints_pending || !state.shape)
+        return false;
+    std::shared_ptr<const rig::ConstraintRig> bound;
+    switch (clip_service::constraints(state.shape, bound)) {
+    case clip_service::State::Loading:
+        return false;
+    case clip_service::State::Failed:
+        state.constraints_pending = false;
+        return false;
+    case clip_service::State::Ready:
+        break;
+    }
+    state.constraints_pending = false;
+    if (!bound || bound->empty() || !bound->fits(state.skeleton))
+        return false;
+    state.constraints = std::move(bound);
+    state.twist = rig::TwistHistory{};
+    return true;
+}
+
+// The twist history for this solve: kept while the same clip plays on from
+// the previous frame, reset on any cut (another clip, a backward or long
+// jump, a base change); none for a still pose.
+rig::TwistHistory* twist_history(RigState& state, const ClipFrame* clip, bool idle) noexcept {
+    if (!state.constraints || !clip || !clip->active || !clip->id) {
+        state.twist_clip = 0;
+        return nullptr;
+    }
+    constexpr double kLongestStep = 0.5;
+    const bool continues = state.twist_clip == clip->id && state.twist_idle == idle &&
+                           clip->time >= state.twist_time &&
+                           clip->time - state.twist_time <= kLongestStep;
+    if (!continues)
+        state.twist.reset();
+    state.twist_clip = clip->id;
+    state.twist_time = clip->time;
+    state.twist_idle = idle;
+    return &state.twist;
+}
+
+bool constraints_enabled() noexcept {
+    wchar_t value[8]{};
+    const DWORD length =
+        GetEnvironmentVariableW(L"DOLLY_RIG_CONSTRAINTS", value, DWORD(std::size(value)));
+    return !(length == 1 && value[0] == L'0');
 }
 
 // Freeze to pose for the character the overlay asked about: the frame it
 // shows, solved without carriers so every bone keeps its own parent, as at
 // most 64 overrides on its base preset. Carried accessories and their
-// children never take a row (the base re-carries them).
+// children never take a row (the base re-carries them). Constrained bones
+// (twist and helper bones) take no row from the frame either: their
+// constraints re-derive them from the frozen drivers, and a row would turn
+// them a second time. Only the user's own turn on one is kept, which layers
+// on top exactly as it does now.
 void solve_freeze(const RigState& state, const rig::Skeleton& shown,
                   const std::vector<rig::Quat>& deltas, bool idle, std::uint32_t uid) {
     std::vector<rig::BoneTransform> model;
@@ -1616,7 +1687,29 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
         if (parent >= 0 && skip[std::size_t(parent)])
             skip[i] = 1;
     }
-    auto bones = rig::freeze_overrides(base, state.classes, local, skip);
+    std::vector<rig::BoneOverride> own;
+    if (state.constraints && state.constraints->fits(base)) {
+        for (std::size_t i = 0; i < skip.size(); ++i) {
+            if (!state.constraints->constrained[i] || skip[i])
+                continue;
+            skip[i] = 1;  // its children keep their own rows
+            if (i >= deltas.size())
+                continue;
+            const float w = std::min(1.0f, std::fabs(rig::quat_normalize(deltas[i]).w));
+            if (2.0f * std::acos(w) * 57.29578f <= rig::kFreezeMinDeg)
+                continue;
+            rig::BoneAngles angles = rig::quat_angles(deltas[i]);
+            for (float* v : {&angles.pitch, &angles.yaw, &angles.roll})
+                *v = std::clamp(*v, -rig::kBoneAngleLimit, rig::kBoneAngleLimit);
+            if (!angles.zero() && own.size() < rig::kFreezeCap / 2)
+                own.push_back({rig::bone_key(base.names[i]), angles});
+        }
+    }
+    auto bones = rig::freeze_overrides(base, state.classes, local, skip,
+                                       rig::kFreezeCap - own.size());
+    bones.insert(bones.end(), own.begin(), own.end());
+    std::sort(bones.begin(), bones.end(),
+              [](const rig::BoneOverride& a, const rig::BoneOverride& b) { return a.key < b.key; });
     std::lock_guard<std::mutex> lock(gClipMutex);
     gFreezeBones = std::move(bones);
     gFreezeReadyUid = uid;
@@ -1657,8 +1750,14 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         static const std::vector<rig::Attachment> kNone;
         const std::vector<rig::Attachment>& attach =
             clipped ? *clip->attach : idle ? state.attach : kNone;
-        if (!rig::solve_world(base, deltas, attach, root, state.matrices.data(),
-                              state.matrices.size()))
+        // The model's constraints run on the FK pose (twist bones follow their
+        // hands, helpers their drivers), then the user's own turns on those
+        // bones layer on top. The rotate-ring frames come from the same solve.
+        std::vector<rig::Quat> frames;
+        rig::TwistHistory* history = twist_history(state, clipped ? clip : nullptr, idle);
+        if (!rig::solve_world_constrained(base, deltas, attach, state.constraints.get(), history,
+                                          root, state.matrices.data(), state.matrices.size(),
+                                          want_info ? &frames : nullptr))
             return {};
         solved = true;
         if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
@@ -1679,11 +1778,11 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         for (std::size_t bone = 0; bone < state.matrices.size(); ++bone)
             for (int axis = 0; axis < 3; ++axis)
                 info->world_origins[bone * 3 + axis] = state.matrices[bone].m[axis][3];
+        if (state.constraints)
+            info->constrained = state.constraints->constrained;
         // The frames the viewport rotate rings turn about (pure math, bounded
         // by the skeleton; an unsolvable set just leaves the rings on the root).
-        std::vector<rig::Quat> frames;
-        if (rig::bone_frames(base, deltas, attach, root.rotation, frames) &&
-            frames.size() == state.matrices.size()) {
+        if (frames.size() == state.matrices.size()) {
             info->frames.resize(frames.size() * 4);
             for (std::size_t bone = 0; bone < frames.size(); ++bone) {
                 info->frames[bone * 4] = frames[bone].x;
@@ -1772,15 +1871,17 @@ void animate_clips(const Config& config) noexcept {
         RigState& state = *owned.rig;
         const std::uint32_t uid = owned.state.uid;
         const rig::Pose* pose = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
+        // Constraints landing from the worker re-solve a still pose once.
+        const bool arrived = poll_constraints(state);
         const bool wants = (pose && pose->clip.active()) ||
                            (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
-                           state.animating || freeze == uid;
-        if (!wants || state.solved_tick == tick)
+                           state.animating || freeze == uid || arrived;
+        if (!wants || (state.solved_tick == tick && !arrived))
             continue;
         const Item* item = config.find(uid);
         if (!item)
             continue;
-        if (apply_rig_pose(owned, *item, freeze == uid))
+        if (apply_rig_pose(owned, *item, freeze == uid || arrived))
             sync_drop_shadow(owned, *item, true);
     }
 }
@@ -1851,6 +1952,13 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
         } catch (...) {
             rig_state->shape.reset();
             rig_state->clip_pose = rig::Skeleton{};
+        }
+        // Queue the model's bone constraints on the worker (one read per
+        // model); the first solves below run without them until they land.
+        // DOLLY_RIG_CONSTRAINTS=0 leaves them off (A/B comparisons).
+        if (rig_state->shape && constraints_enabled()) {
+            rig_state->constraints_pending = true;
+            poll_constraints(*rig_state);
         }
     }
     void* object = nullptr;

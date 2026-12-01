@@ -794,6 +794,15 @@ The Rig drawer:
   knee). Only one group is open at a time: opening one closes the others. Each
   slider acts on the right bones of every hero skeleton.
 
+Characters follow their model's own bone rules, as in the game: the forearm
+and upper-arm twist bones turn with the hand and arm, so a turned wrist keeps
+its shape, and the neck and other helper bones follow their drivers. This
+holds in Idle and Bind, under the quick pose and the bone rings, and while a
+clip plays. A bone driven this way says so under **Selected bone**; a turn
+you give it adds on top of what it follows. **All** lists one body's main
+bones; a two-part character (Baba and the pigeon, the Midboss's upper and
+lower body) keeps its other parts in their regions.
+
 ### Play animation clips
 
 The **Clips** page lists the character's own animations from your Deadlock
@@ -835,7 +844,9 @@ Under the list:
 - **Freeze to pose** turns the frame on screen into bone overrides (the 64
   that move most) on the Idle or Bind base and stops the clip, as one Undo
   step. You can then fine-tune it on the **Pose** page. Overrides are
-  rotations, so a clip's crouch or hip bob does not carry over.
+  rotations, so a clip's crouch or hip bob does not carry over. Twist and
+  helper bones take no override of their own; they follow the frozen pose
+  again.
 - **Clear** stops the clip.
 
 A character keeps its weapon and book in hand while it plays its own clips'

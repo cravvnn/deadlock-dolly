@@ -303,14 +303,16 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
                      int(std::size(kRigRegionLabels)), false, 0, 76))
         sandbox.rig_bone_key = 0;
     sandbox.rig_region = region == 0 ? int(rig::Region::Count) : region - 1;
-    // Helpers (IK targets, attachments, cloth) only show under Other.
+    // Helpers (IK targets, attachments, cloth) only show under Other; All
+    // lists one body's main chain (a rider's or a lower body's limbs stay in
+    // their regions).
     std::vector<int> bones;
     std::vector<const char*> names;
     const std::size_t known = std::min(info->names.size(), info->classes.size());
     for (std::size_t bone = 0; bone < known; ++bone) {
         const auto& cls = info->classes[bone];
         if (sandbox.rig_region == int(rig::Region::Count)) {
-            if (cls.role == rig::Role::None || cls.helper)
+            if (cls.role == rig::Role::None || cls.helper || cls.rank > 1)
                 continue;
         } else if (int(cls.region) != sandbox.rig_region ||
                    (cls.helper && cls.region != rig::Region::Other)) {
@@ -338,6 +340,12 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     k::EndRow();
     const std::uint32_t key = rig::bone_key(names[current]);
     sandbox.rig_bone_key = key;
+    const std::size_t picked_bone = std::size_t(bones[std::size_t(current)]);
+    if (picked_bone < info->constrained.size() && info->constrained[picked_bone]) {
+        k::VGap(4);
+        f::Wrapped("Follows its driver bone (model constraint); your turn adds on top.",
+                   t::text_dim, k::Role::Small);
+    }
     const rig::BoneAngles* published = pose ? pose->find(key) : nullptr;
     rig::BoneAngles shown = published ? *published : rig::BoneAngles{};
     const auto& ring = sandbox.ring;

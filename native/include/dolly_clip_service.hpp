@@ -8,6 +8,7 @@
 // only picks up a ready `Prepared` clip and samples it: no disk I/O and no
 // decoding ever runs in a frame. Requests run one at a time, so a whole
 // shared catalog never competes with a decode for memory.
+#include "dolly_rig_constraints.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_vnmclip.hpp"
@@ -69,6 +70,17 @@ std::shared_ptr<const scene_sandbox_runtime::ClipCatalog> catalog(const std::str
 // the decode once; Failed for an unknown id or a clip that cannot bind.
 State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
                std::shared_ptr<const Prepared>& out);
+// Game thread: the model's authored bone constraints bound to `shape`'s
+// skeleton (plus the fallback twist chain for a model that has twist bones
+// but no twist rules). The worker reads the compiled model once per path and
+// binds it once per shape. Ready fills `out` (an empty rig when the model has
+// no constraints); Loading queues the read once; Failed when the model cannot
+// be read.
+State constraints(const std::shared_ptr<const Shape>& shape,
+                  std::shared_ptr<const rig::ConstraintRig>& out);
+// A model's constraint list with its fallback twists, bound to `bind`.
+std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,
+                                                                 const rig::Skeleton& bind);
 // Blocks until the worker has drained its queue (tests only).
 bool wait_idle(int timeout_ms);
 // Joins the worker and drops the library, caches and results.

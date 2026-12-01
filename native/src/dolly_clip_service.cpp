@@ -61,6 +61,14 @@ struct PrepareSlot {
     std::shared_ptr<const Prepared> prepared;
     std::uint64_t used = 0;
 };
+struct ConstraintSlot {
+    State state = State::Loading;
+    std::shared_ptr<const Shape> shape;  // keeps the key's pointer alive
+    std::shared_ptr<const rig::ConstraintRig> rig;
+    std::uint64_t used = 0;
+};
+constexpr std::size_t kMaxConstraintSlots = 64;
+constexpr std::size_t kMaxConstraintModels = 32;
 struct CatalogRequest {
     std::string model;
     bool shared = false;
@@ -128,11 +136,43 @@ public:
         return State::Loading;
     }
 
+    State constraints(const std::shared_ptr<const Shape>& shape,
+                      std::shared_ptr<const rig::ConstraintRig>& out) {
+        if (!shape || !shape->bind)
+            return State::Failed;
+        std::unique_lock<std::mutex> lock(mutex_);
+        auto it = constraint_slots_.find(shape.get());
+        if (it != constraint_slots_.end()) {
+            it->second.used = ++clock_;
+            out = it->second.rig;
+            return it->second.state;
+        }
+        // Forget the least recently used finished slot past the cap.
+        while (constraint_slots_.size() >= kMaxConstraintSlots) {
+            auto oldest = constraint_slots_.end();
+            for (auto at = constraint_slots_.begin(); at != constraint_slots_.end(); ++at)
+                if (at->second.state != State::Loading &&
+                    (oldest == constraint_slots_.end() || at->second.used < oldest->second.used))
+                    oldest = at;
+            if (oldest == constraint_slots_.end())
+                break;
+            constraint_slots_.erase(oldest);
+        }
+        ConstraintSlot slot;
+        slot.shape = shape;
+        slot.used = ++clock_;
+        constraint_slots_.emplace(shape.get(), std::move(slot));
+        constraint_queue_.push_back(shape.get());
+        start_locked();
+        wake_.notify_all();
+        return State::Loading;
+    }
+
     bool wait_idle(int timeout_ms) {
         std::unique_lock<std::mutex> lock(mutex_);
         return idle_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
-            return !pending_catalog_ && prepare_queue_.empty() && !busy_catalog_ &&
-                   !busy_prepare_;
+            return !pending_catalog_ && prepare_queue_.empty() && constraint_queue_.empty() &&
+                   !busy_catalog_ && !busy_prepare_ && !busy_constraints_;
         });
     }
 
@@ -151,6 +191,9 @@ public:
         pending_catalog_.reset();
         prepare_queue_.clear();
         prepared_.clear();
+        constraint_queue_.clear();
+        constraint_slots_.clear();
+        constraint_lists_.clear();
         catalogs_.clear();
         cache_.reset();
         library_.reset();
@@ -187,6 +230,34 @@ private:
     void run() {
         std::unique_lock<std::mutex> lock(mutex_);
         while (!stopping_) {
+            // Constraint lists first: one small read per spawned character,
+            // and its rig waits on it.
+            if (!constraint_queue_.empty()) {
+                const Shape* key = constraint_queue_.front();
+                constraint_queue_.pop_front();
+                auto it = constraint_slots_.find(key);
+                if (it == constraint_slots_.end())
+                    continue;
+                const auto shape = it->second.shape;
+                busy_constraints_ = true;
+                lock.unlock();
+                std::shared_ptr<const rig::ConstraintRig> result;
+                bool ok = false;
+                try {
+                    ok = load_constraints(shape, result);
+                } catch (...) {
+                    ok = false;
+                }
+                lock.lock();
+                busy_constraints_ = false;
+                it = constraint_slots_.find(key);
+                if (it != constraint_slots_.end()) {
+                    it->second.rig = std::move(result);
+                    it->second.state = ok ? State::Ready : State::Failed;
+                }
+                idle_.notify_all();
+                continue;
+            }
             if (!prepare_queue_.empty()) {
                 const PrepareKey key = prepare_queue_.front();
                 prepare_queue_.pop_front();
@@ -381,6 +452,39 @@ private:
         return it == found.end() ? std::string() : it->second;
     }
 
+    // Worker thread: the model's constraint list (read once per model path,
+    // never on the game thread), bound to this shape's skeleton.
+    bool load_constraints(const std::shared_ptr<const Shape>& shape,
+                          std::shared_ptr<const rig::ConstraintRig>& out) {
+        if (!shape || !shape->bind || shape->model.empty())
+            return false;
+        std::shared_ptr<const rig::ConstraintList> list;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto it = constraint_lists_.find(shape->model);
+            if (it != constraint_lists_.end())
+                list = it->second;
+        }
+        if (!list) {
+            const auto lib = library(std::string(), nullptr);
+            if (!lib)
+                return false;
+            std::vector<std::uint8_t> bytes;
+            if (!lib->read(shape->model + "_c", bytes))
+                return false;
+            rig::ModelResource model;
+            if (!rig::load_model_resource(bytes.data(), bytes.size(), model))
+                return false;
+            list = std::make_shared<const rig::ConstraintList>(std::move(model.constraints));
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (constraint_lists_.size() >= kMaxConstraintModels)
+                constraint_lists_.clear();
+            constraint_lists_.emplace(shape->model, list);
+        }
+        out = bind_model_constraints(*list, *shape->bind);
+        return out != nullptr;
+    }
+
     std::shared_ptr<const Prepared> prepare(const std::shared_ptr<const Shape>& shape,
                                             std::uint32_t id) {
         if (!shape || !shape->bind)
@@ -433,7 +537,10 @@ private:
     std::unique_ptr<vc::ClipCache> cache_;
     std::optional<CatalogRequest> pending_catalog_;
     CatalogRequest running_catalog_;
-    bool busy_catalog_ = false, busy_prepare_ = false;
+    bool busy_catalog_ = false, busy_prepare_ = false, busy_constraints_ = false;
+    std::map<const Shape*, ConstraintSlot> constraint_slots_;
+    std::deque<const Shape*> constraint_queue_;
+    std::unordered_map<std::string, std::shared_ptr<const rig::ConstraintList>> constraint_lists_;
     std::vector<std::shared_ptr<const ClipCatalog>> catalogs_;
     std::map<PrepareKey, PrepareSlot> prepared_;
     std::deque<PrepareKey> prepare_queue_;
@@ -556,6 +663,18 @@ std::shared_ptr<const ClipCatalog> catalog(const std::string& model, bool shared
 State prepared(const std::shared_ptr<const Shape>& shape, std::uint32_t id,
                std::shared_ptr<const Prepared>& out) {
     return worker().prepared(shape, id, out);
+}
+
+State constraints(const std::shared_ptr<const Shape>& shape,
+                  std::shared_ptr<const rig::ConstraintRig>& out) {
+    return worker().constraints(shape, out);
+}
+
+std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,
+                                                                 const rig::Skeleton& bind) {
+    rig::ConstraintList copy = list;
+    rig::add_fallback_twists(bind, copy);
+    return std::make_shared<const rig::ConstraintRig>(rig::bind_constraints(copy, bind));
 }
 
 bool wait_idle(int timeout_ms) { return worker().wait_idle(timeout_ms); }

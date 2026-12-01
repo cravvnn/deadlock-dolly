@@ -77,6 +77,9 @@ struct RigInfo {
     // the viewport rotate rings turn about (rig::bone_frames). Empty when the
     // frames could not be solved; the rings then use the character's own axes.
     std::vector<float> frames;
+    // Per bone: 1 when a model constraint drives it (a twist or helper bone
+    // following its driver); empty until the constraints are loaded.
+    std::vector<char> constrained;
     // Which quick controls this skeleton can drive (bit per rig::Control).
     std::uint32_t control_mask = 0;
     // The model has a bundled idle preset that fits this skeleton, and the

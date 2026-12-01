@@ -118,6 +118,12 @@ struct BoneClass {
     // Engine helper bones (IK targets, offsets, attachments, fx, cloth): kept
     // out of the deep-tier list by default.
     bool helper = false;
+    // Which body a role bone belongs to. 0: the character's own chain
+    // ("arm_upper_L"); 1: a rider body prefix that is the character's only or
+    // main chain ("baba_arm_upper_L", the Midboss' "up_arm_upper_L"); 2: an
+    // extra limb set ("lo_arm_upper_L", "mid_hand_R"). The rig map prefers the
+    // lowest rank, and the "All" bone view shows ranks 0 and 1 only.
+    std::uint8_t rank = 0;
 };
 
 // Classify one bone from its own name only.
@@ -264,6 +270,16 @@ bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
 // follow it. Invalid attachments fail like an invalid skeleton.
 bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
                  const std::vector<Attachment>& attach, std::vector<BoneTransform>& out);
+// The same solve with everything it computes: `posed` as above, `base` the
+// skeleton's own pose with no deltas (the frame each delta turns about) and
+// `parents` every bone's FK parent (its carrier when attached).
+struct ModelSolve {
+    std::vector<BoneTransform> posed;
+    std::vector<BoneTransform> base;
+    std::vector<int> parents;
+};
+bool solve_model(const Skeleton& skeleton, const std::vector<Quat>& deltas,
+                 const std::vector<Attachment>& attach, ModelSolve& out);
 // World-space bone matrices: root * model[i], with the engine's uniform-scale
 // CTransform concatenation and matrix layout. `out` must hold size() entries.
 bool solve_world(const Skeleton& skeleton, const std::vector<Quat>& deltas,
