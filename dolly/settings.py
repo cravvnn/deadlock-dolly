@@ -152,6 +152,48 @@ def library_state_path() -> Path:
     return settings_path().parent / "library.json"
 
 
+# Home page session mode (Replay or Stage) and the Stage map, kept in library.json
+# beside the replay sort: settings.json must stay readable by older Dolly copies.
+SESSION_MODES = ("replay", "stage")
+DEFAULT_SESSION_MODE = "replay"
+# The live maps Stage mode opens (dolly.stage_mode.STAGE_MAPS).
+STAGE_MAP_IDS = ("dl_hideout", "dl_midtown")
+DEFAULT_STAGE_MAP = "dl_hideout"
+MAX_LIBRARY_STATE_BYTES = 4096
+
+
+def normalize_session_mode(value) -> str:
+    """``value`` when it is a known session mode, else Replay."""
+    return value if isinstance(value, str) and value in SESSION_MODES else DEFAULT_SESSION_MODE
+
+
+def normalize_stage_map(value) -> str:
+    """``value`` when it is a supported Stage map, else the Hideout."""
+    return value if isinstance(value, str) and value in STAGE_MAP_IDS else DEFAULT_STAGE_MAP
+
+
+def _read_library_state(target: Path) -> dict:
+    """library.json as a mapping; empty when missing, unreadable or not an object."""
+    try:
+        with target.open("rb") as handle:
+            raw = json.loads(handle.read(MAX_LIBRARY_STATE_BYTES + 1).decode("utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _library_values(raw: dict) -> dict:
+    """The valid preferences in ``raw``; anything invalid or unknown is dropped."""
+    values = {}
+    if raw.get("replay_sort") in REPLAY_SORT_IDS:
+        values["replay_sort"] = raw["replay_sort"]
+    if raw.get("session_mode") in SESSION_MODES:
+        values["session_mode"] = raw["session_mode"]
+    if raw.get("stage_map") in STAGE_MAP_IDS:
+        values["stage_map"] = raw["stage_map"]
+    return values
+
+
 def load_replay_sort(path: str | os.PathLike[str] | None = None) -> str:
     """Saved replay library sort; newest first when missing or unreadable.
 
@@ -159,22 +201,39 @@ def load_replay_sort(path: str | os.PathLike[str] | None = None) -> str:
     settings file with fields they do not know.
     """
     target = Path(path) if path is not None else library_state_path()
-    try:
-        with target.open("rb") as handle:
-            raw = json.loads(handle.read(4097).decode("utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return DEFAULT_REPLAY_SORT_ID
-    value = raw.get("replay_sort") if isinstance(raw, dict) else None
+    value = _read_library_state(target).get("replay_sort")
     return value if value in REPLAY_SORT_IDS else DEFAULT_REPLAY_SORT_ID
+
+
+def load_session_mode(path: str | os.PathLike[str] | None = None) -> tuple[str, str]:
+    """Saved (session mode, Stage map); Replay and the Hideout when missing or invalid."""
+    target = Path(path) if path is not None else library_state_path()
+    raw = _read_library_state(target)
+    return normalize_session_mode(raw.get("session_mode")), normalize_stage_map(raw.get("stage_map"))
 
 
 def save_replay_sort(sort_id: str, path: str | os.PathLike[str] | None = None) -> None:
     """Atomically save the replay library sort beside the settings file."""
     if sort_id not in REPLAY_SORT_IDS:
         raise ValueError("replay_sort must be a known replay library sort.")
+    _save_library_state({"replay_sort": sort_id}, path)
+
+
+def save_session_mode(mode: str, stage_map: str, path: str | os.PathLike[str] | None = None) -> None:
+    """Atomically save the home page session mode and Stage map beside the settings file."""
+    if mode not in SESSION_MODES:
+        raise ValueError("session_mode must be replay or stage.")
+    if stage_map not in STAGE_MAP_IDS:
+        raise ValueError("stage_map must be dl_hideout or dl_midtown.")
+    _save_library_state({"session_mode": mode, "stage_map": stage_map}, path)
+
+
+def _save_library_state(updates: dict, path: str | os.PathLike[str] | None) -> None:
+    """Merge ``updates`` into library.json's valid preferences and replace it atomically."""
     target = Path(path) if path is not None else library_state_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    data = (json.dumps({"version": 1, "replay_sort": sort_id}, indent=2) + "\n").encode("utf-8")
+    values = {**_library_values(_read_library_state(target)), **updates}
+    data = (json.dumps({"version": 1, **values}, indent=2) + "\n").encode("utf-8")
     temporary: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(mode="wb", dir=target.parent, prefix=target.name + ".",

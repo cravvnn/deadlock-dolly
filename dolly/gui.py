@@ -328,6 +328,11 @@ def _finite(value: str, label: str) -> float:
     return number
 
 
+# The controller's message before any launch, and its Stage mode counterpart.
+IDLE_REPLAY_HINT = "Launch the hideout, connect and initialize the unlocker before loading your replay."
+IDLE_STAGE_HINT = "Choose a map and press START to open a live stage in Deadlock."
+
+
 def _set_var(variable, value):
     """Assign a Tk variable only when it changes.
 
@@ -698,6 +703,12 @@ class DollyApp:
         self._saved_replay_sort = load_replay_sort()
         self.replay_sort = tk.StringVar(value=replay_sort_label(self._saved_replay_sort))
         self.replay_sort.trace_add("write", lambda *_: self._save_replay_sort())
+        from dolly.settings import load_session_mode
+        self._saved_session_mode = load_session_mode()
+        self.session_mode = tk.StringVar(value=self._saved_session_mode[0])
+        self.stage_map = tk.StringVar(value=self._saved_session_mode[1])
+        for variable in (self.session_mode, self.stage_map):
+            variable.trace_add("write", lambda *_: self._session_mode_changed())
         self.replay_summary = tk.StringVar(value="Choose your replay folder.")
         self.startup_progress = tk.StringVar(value="Ready when you are.")
         self.startup_cancel = None
@@ -1002,6 +1013,7 @@ class DollyApp:
         self.stage.set_secondary(self.stop_action)
         self.stage.register_page(str(self.setup_tab), title=replay_page.TITLE, subtitle=replay_page.SUBTITLE,
                                  primary=self.play_replay_button)
+        self._show_session_header()
         # START stays Replay's; the other pages take their header copy from their modules.
         for tab, page in ((self.camera_tab, camera_page), (self.cvar_tab, look_page),
                           (self.scene_tab, scene_page), (self.export_tab, export_page),
@@ -1524,6 +1536,29 @@ class DollyApp:
         except Exception as exc:
             # Sorting still works for this session; only remembering it failed.
             LOG.warning("Could not save the replay sort: %s", exc)
+
+    def _session_mode_changed(self):
+        """Remember Replay | Stage and the map; the header names what START opens."""
+        from dolly.settings import normalize_session_mode, normalize_stage_map, save_session_mode
+        chosen = (normalize_session_mode(self.session_mode.get()), normalize_stage_map(self.stage_map.get()))
+        self._show_session_header()
+        if chosen == self._saved_session_mode:
+            return
+        try:
+            save_session_mode(*chosen)
+            self._saved_session_mode = chosen
+        except Exception as exc:
+            # The mode still applies for this session; only remembering it failed.
+            LOG.warning("Could not save the session mode: %s", exc)
+
+    def _show_session_header(self):
+        stage = getattr(self, "stage", None)
+        if stage is None or not hasattr(stage, "register_page"):
+            return
+        subtitle = (replay_page.STAGE_SUBTITLE if self.session_mode.get() == "stage"
+                    else replay_page.SUBTITLE)
+        stage.register_page(str(self.setup_tab), title=replay_page.TITLE, subtitle=subtitle,
+                            primary=self.play_replay_button)
 
     def _save_discord_preference(self):
         # Sharing controls remain available during playback and exports.
@@ -2517,6 +2552,10 @@ class DollyApp:
                        getattr(self, "video_usd_camera_check", None)):
             if widget is not None:
                 _set_widget_state(widget, check_state)
+        if controller_status.get("stage_map") and controller_status.get("game_running") is not False:
+            # Reconstructed audio rebuilds a replay's voices: a live stage has none.
+            _set_var(self.video_reconstructed_audio, False)
+            _set_widget_state(self.video_reconstructed_audio_check, "disabled")
         _set_widget_state(self.reshade_configure_button,
                           "normal" if ready and not active and not self.busy and not self.playing
                           else "disabled")
@@ -3240,6 +3279,9 @@ class DollyApp:
         ttk.Button(body, text="Save options", style="Primary.TButton", command=save).grid(row=2, column=0, sticky="e", pady=self._px((24, 0)))
 
     def _start_editing_session(self):
+        mode = getattr(self, "session_mode", None)
+        if mode is not None and mode.get() == "stage":
+            return self._start_stage_session()
         def operation():
             if self.controller.status().get("startup_stage") == "waiting_game_screen":
                 return self._resume_startup()
@@ -3297,6 +3339,43 @@ class DollyApp:
                 self.startup_bar.start(15)
         self._guard("Start replay editor", operation)
 
+    def _start_stage_session(self):
+        """START in Stage mode: the same worker, cancel and progress as Replay, no replay."""
+        def operation():
+            if self.controller.status().get("game_running"):
+                raise ValueError("Close the existing Dolly game session before launching again.")
+            game = self.game_path.get().strip()
+            if not game:
+                raise ValueError("Choose your Deadlock executable first.")
+            if self.camera_driver.get() != "Native (experimental)":
+                raise ValueError("Stage mode needs the Native camera driver. Choose Native (experimental) "
+                                 "in Launch Setup, then start the stage again.")
+            from .stage_mode import validate_stage_map
+            stage_map = validate_stage_map(self.stage_map.get())
+            from .lite_mode import launch_options_for_mode
+            options = launch_options_for_mode(self.launch_options.get().strip(), False)
+            parse_launch_options(options)
+            from .graphics_profiles_ui import launch_options as graphics_launch_options
+            graphics_options = graphics_launch_options(self)
+            owned = dict(game_path=game, launch_options=self.launch_options.get().strip())
+            replace(self.app_settings, **owned)  # Validate before launching.
+            cancel = threading.Event()
+            protocol = "vconsole" if self.protocol.get() == "VConsole" else "netcon"
+            mod_options = self._mod_launch_options()
+            self._disable_external_input()
+            self.attach_fields = None
+
+            def start():
+                self._commit_settings(**owned)
+                return self.controller.start_stage(game, stage_map, protocol=protocol, native=True,
+                                                   launch_options=options, cancel_event=cancel,
+                                                   **mod_options, **graphics_options)
+            if self._submit("Starting stage editor", start, self._editing_started):
+                self.startup_cancel = cancel
+                self.startup_progress.set("Launching Deadlock and preparing the stage...")
+                self.startup_bar.start(15)
+        self._guard("Start stage editor", operation)
+
     def _resume_startup(self):
         cancel = threading.Event()
         demo = self.demo_path.get().strip()
@@ -3312,7 +3391,10 @@ class DollyApp:
         self.startup_bar.stop()
         # Keep the driver the user selected; the live indicator reports which
         # backend the running session actually uses.
-        self.startup_progress.set("Replay paused and ready. Return to Deadlock to frame your first camera.")
+        if isinstance(result, dict) and result.get("stage_map"):
+            self.startup_progress.set("Stage ready. Return to Deadlock to place characters and frame your first camera.")
+        else:
+            self.startup_progress.set("Replay paused and ready. Return to Deadlock to frame your first camera.")
         self.status_text.set("Use your editor shortcut to open the in-game panel. F7 opens the console.")
         graphics = self.controller._startup_evidence.get("graphics_profile", {})
         if graphics.get("warning"):
@@ -4399,8 +4481,10 @@ class DollyApp:
                 _set_var(self.startup_progress, str(status.get("message") or session_label))
             _set_widget_state(self.play_replay_button,
                               "normal" if not self.busy and not self.playing else "disabled")
+            view = getattr(self, "library_view", None)
             self.play_replay_button.configure(
-                text="Check startup again" if stage == "waiting_game_screen" else "Play replay")
+                text="Check startup again" if stage == "waiting_game_screen"
+                else view.start_title() if view is not None else "Open replay in Dolly")
             _set_widget_state(self.cancel_startup_button,
                               "normal" if self.startup_cancel is not None
                               and not self.startup_cancel.is_set() else "disabled")
@@ -4414,6 +4498,10 @@ class DollyApp:
             home_driver_combo = getattr(self, "home_camera_driver_combo", None)
             if home_driver_combo is not None:
                 _set_widget_state(home_driver_combo, driver_state)
+            if view is not None:
+                # Replay | Stage and the map follow the driver: fixed while a game runs.
+                view.set_mode_enabled(not running and not self.busy)
+            on_stage = running and bool(status.get("stage_map"))
             native = status.get("camera_backend") == "native" if running else self.camera_driver.get() == "Native (experimental)"
             self._set_driver_indicator(status.get("camera_backend"), running)
             _set_widget_state(self.smoothing_combo, "disabled" if native or self.playing else "readonly")
@@ -4439,7 +4527,8 @@ class DollyApp:
                 (self.launch_button, available),
                 (self.connect_button, available and not connected and stage not in ("not_launched", "game_closed")),
                 (self.initialize_button, available and connected and not unlocker_ready),
-                (self.load_replay_button, available and connected and unlocker_ready and stage != "loading_replay"),
+                (self.load_replay_button, available and connected and unlocker_ready and stage != "loading_replay"
+                 and not on_stage),
                 (self.probe_button, available and connected and unlocker_ready and stage in ("loading_replay", "replay_ready", "failed", "cancelled")),
                 (self.disconnect_button, not self.busy and connected),
             )
@@ -4448,6 +4537,10 @@ class DollyApp:
             capture_available = available and connected and stage in ("replay_ready", "editing_ready")
             for button in self.capture_buttons:
                 _set_widget_state(button, "normal" if capture_available else "disabled")
+            # A stage has no replay timeline: Seek replay stays off while one runs.
+            seek_button = getattr(self, "seek_button", None)
+            if seek_button is not None:
+                _set_widget_state(seek_button, "disabled" if on_stage else "normal")
             debug_combo = getattr(self, "debug_view_combo", None)
             if debug_combo is not None:
                 recording = self.video_export.status().get("state") if self.video_export is not None else None
@@ -4459,6 +4552,9 @@ class DollyApp:
                 if not self.busy:
                     self._sync_debug_view_from_status(status)
             message = str(status.get("message") or "")
+            mode = getattr(self, "session_mode", None)
+            if message == IDLE_REPLAY_HINT and mode is not None and mode.get() == "stage":
+                message = IDLE_STAGE_HINT   # nothing launched yet: name what START opens
             if message and message != self._last_controller_message:
                 self._last_controller_message = message
                 self.status_text.set(message)
@@ -5839,6 +5935,9 @@ class DollyApp:
 
     def _seek(self):
         def operation():
+            status = self.controller.status()
+            if status.get("stage_map") and status.get("game_running") is not False:
+                raise ValueError("A stage has no replay to seek. Play the shot or move the camera instead.")
             project, time = self._snapshot(), self._current_time()
             self._submit("Seeking replay", lambda: self.controller.seek(project, time))
         self._guard("Seek replay", operation)

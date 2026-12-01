@@ -16,6 +16,8 @@ def build_library(app):
         replay_search=app.replay_search,
         replay_sort=app.replay_sort,
         startup_progress=app.startup_progress,
+        session_mode=app.session_mode,
+        stage_map=app.stage_map,
     )
     commands = LibraryActions(
         browse_demo=app._browse_demo,
@@ -47,6 +49,8 @@ def build_library(app):
     app.selected_replay_text = view.selected_replay_text
     app.startup_bar = view.startup_bar
     app.capture_hotkey_checkboxes.append(view.library_capture_toggle)
+    app.capture_hotkey_checkboxes.append(view.stage_capture_toggle)
+    app.stage_map_combo = view.stage_map_combo
     app._build_advanced_startup()
 
 

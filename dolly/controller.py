@@ -300,6 +300,8 @@ PRELOAD_INTRO_STALL_SECONDS = 45.0
 # stops after this much silence, and never runs past the absolute ceiling.
 PRELOAD_STALL_SECONDS = 120.0
 PRELOAD_MAX_SECONDS = 900.0
+# Replay tick and relative seeks have no meaning on a live stage.
+STAGE_NO_REPLAY_SEEK = "A stage has no replay to seek. Play the shot or move the camera instead."
 # A replay's recorded match intro (client game state MatchIntro -> GameInProgress)
 # plays before the stock gameplay camera takes over, at normal 1x. That segment
 # is part of the demo timeline, so ordinary packet-ordered playback at a higher
@@ -1306,6 +1308,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         """
         monitor = PreloadMonitor(self._session)
         restore_hud = None
+        # Startup copy names what opens next: the stage or the selected replay.
+        subject = "stage" if self._stage_map else "replay"
         try:
             self._startup_evidence["preload_identity"] = monitor.identity
             self.toggle_console(False)
@@ -1357,10 +1361,12 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 if not trace["observed_started"] and not trace["observed_intro"]:
                     elapsed = time.monotonic() - observed_at
                     if elapsed >= PRELOAD_INTRO_STALL_SECONDS:
-                        message = ("Deadlock's hideout intro has not started. If a development or "
-                                   "welcome screen is showing in the game, dismiss it there. Then "
-                                   "choose Check startup again in Dolly to repeat the normal checks "
-                                   "and open the same selected replay. The game session stays open.")
+                        message = (("Deadlock's hideout intro has not started. Dolly continues "
+                                    "opening your stage without it.") if self._stage_map else
+                                   ("Deadlock's hideout intro has not started. If a development or "
+                                    "welcome screen is showing in the game, dismiss it there. Then "
+                                    "choose Check startup again in Dolly to repeat the normal checks "
+                                    "and open the same selected replay. The game session stays open."))
                         self._startup_evidence["preload_unavailable"] = {
                             "reason": "intro_never_started",
                             "waited_seconds": round(elapsed, 3),
@@ -1370,7 +1376,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 if not sample["started"]:
                     message = ("waiting_preload_intro", "Check Deadlock for a development or welcome "
                                "screen and dismiss it in the game. Dolly is waiting for the hideout "
-                               "intro and map preload before opening your replay.")
+                               f"intro and map preload before opening your {subject}.")
                     if sample.get("intro_phase") == 2 and "intro_action" not in self._startup_evidence:
                         if self._automatic_hideout_check(initial_frame):
                             self._check_startup_cancelled(cancel_event)
@@ -1379,7 +1385,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 else:
                     message = ("preloading", "shaders loading, please wait - "
                                f'{sample["completed"]} of {sample["total"]} in the current batch. '
-                               "Your replay will open automatically when ready.")
+                               f"Your {subject} will open automatically when ready.")
                 if message != last_message:
                     self._message(message[1], startup_stage=message[0])
                     last_message = message
@@ -1456,7 +1462,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                         f"{self._elapsed_text(elapsed)}"
                         + (f" (last batch {sample['completed']} of {sample['total']})"
                            if sample.get("total") is not None else "")
-                        + ". Dolly keeps verifying instead of giving up; your replay will open "
+                        + f". Dolly keeps verifying instead of giving up; your {subject} will open "
                           "automatically when it finishes.",
                         startup_stage="preloading")
         finally:
@@ -1467,7 +1473,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     self._startup_evidence["preload_hud"]["restored"] = True
             finally:
                 monitor.close()
-        self._message("Map and shader preload complete. Opening your selected replay…",
+        self._message("Map and shader preload complete. Opening your stage..." if self._stage_map
+                      else "Map and shader preload complete. Opening your selected replay…",
                       startup_stage="preload_ready")
 
     @staticmethod
@@ -1495,9 +1502,11 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             head = ("Timed out after " + stalled + " waiting for verified map and shader preload "
                     "completion: Deadlock's preload stopped reporting progress" + blob)
         message = (head + ". A game update rebuilds Deadlock's shader cache, which can take "
-                          "several minutes on a slower machine. The game session is still open: load "
-                          "the selected replay from Startup controls to continue without preload "
-                          "verification.")
+                          "several minutes on a slower machine. "
+                   + ("Dolly continues opening your stage without preload verification."
+                      if self._stage_map else
+                      "The game session is still open: load the selected replay from Startup "
+                      "controls to continue without preload verification."))
         self._startup_evidence["preload_unavailable"] = {
             "reason": "preload_stalled" if reason == "no_progress" else "preload_ceiling",
             "waited_seconds": round(elapsed, 3), "last_sample": deepcopy(sample)}
@@ -4880,8 +4889,14 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         # existing exact verification. Never invent a tick from a time estimate.
         return target if recorded is None else recorded
 
+    def _refuse_replay_seek(self):
+        """A live stage has no replay timeline to seek."""
+        if self._stage_map:
+            raise RuntimeError(STAGE_NO_REPLAY_SEEK)
+
     def seek_replay_tick(self, target):
         """Seek an absolute replay tick, retaining the live camera and panel."""
+        self._refuse_replay_seek()
         if isinstance(target, bool) or not isinstance(target, (int, float)) or not math.isfinite(target) or target != int(target) or not 0 <= target <= 2147483647:
             raise ValueError("Choose a valid replay tick.")
         with self._op_lock:
@@ -4912,6 +4927,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def seek_relative(self, seconds, tick_rate=None):
         """Seek from the observed demo tick, then retain the displayed camera."""
+        self._refuse_replay_seek()
         with self._op_lock:
             seconds = float(seconds)
             if not math.isfinite(seconds) or abs(seconds) > 3600:

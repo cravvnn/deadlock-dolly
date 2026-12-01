@@ -11,6 +11,11 @@ canvas-drawn kit buttons, like the card buttons of the other five pages.
 The page never scrolls (USER-ADDITIONS UPDATE 17.5): in a window shorter than the
 design the Replay Library table shows fewer of its rows (at least one) and scrolls
 inside itself, so the three cards always end Replay's gap above the footer links.
+
+A ``Replay | Stage`` switch sits at the right of the Launch Setup title. Replay shows
+the cards above; Stage keeps Launch Setup and swaps Selected Replay and Replay Library
+for one Stage Map card (a live map, no replay). The switch is placed over the card's
+title line, so it adds no height and neither mode moves Launch Setup.
 """
 from __future__ import annotations
 
@@ -36,6 +41,17 @@ SELECTED_INFO = ("Open in the paused in-game camera editor. "
                  "F8 panel - Frame cameras, edit the lens, and record inside Deadlock.")
 LIBRARY_INFO = "Replays found in your replay folder. Double-click one to use it."
 CAPTURE_INFO = "In-game camera capture follows this switch; set the shortcut in Controls."
+STAGE_SUBTITLE = "Choose a live map, open it in Dolly, then stage and frame your shots inside Deadlock."
+STAGE_INFO = ("Open a live map with no replay. Place characters and props, "
+              "author a camera path and record inside Deadlock.")
+STAGE_DRIVER_NOTE = "Stage mode needs the Native camera driver."
+# (id, switch label, START sticker title)
+MODES = (("replay", "Replay", "Open replay in Dolly"), ("stage", "Stage", "Open stage in Dolly"))
+# The live maps verified on the current game build: (id, label, description).
+STAGE_MAPS = (("dl_hideout", "Hideout", "Live Hideout - opens right after startup"),
+              ("dl_midtown", "Midtown", "Live Midtown street map - ~4 s load, NPCs off"))
+NATIVE_DRIVER = "Native (experimental)"
+MODE_BUTTON_WIDTH = 64   # design px per switch segment
 DRIVERS = ("Native (experimental)", "Console (legacy)")
 # The Replay Library table's rows: the design's three, never fewer than one when the
 # window is short (the page gives it whatever room is left; UPDATE 17.5).
@@ -55,6 +71,9 @@ class LibraryState:
     replay_search: tk.Variable
     replay_sort: tk.Variable
     startup_progress: tk.Variable
+    # "replay" or "stage", and the Stage map id; the page makes its own when absent.
+    session_mode: tk.Variable | None = None
+    stage_map: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +102,7 @@ class LibraryPage:
         page = StagePage(parent)
         page.pack(fill="both", expand=True)
         self.library_page = page
+        self.state = state
         s = page.scale
         gap = px(s, 10)
         button_width = _button_width(page, s)
@@ -104,6 +124,12 @@ class LibraryPage:
         self.home_camera_driver_combo = ttk.Combobox(row, textvariable=state.camera_driver, values=DRIVERS,
                                                      state="readonly", style="Stage.Card.TCombobox")
         self.home_camera_driver_combo.grid(row=0, column=1, sticky="ew", padx=(gap, 0))
+        # Stage mode with the Console driver: a quiet line under the driver row.
+        self.stage_driver_note = ttk.Label(launch.body, text=STAGE_DRIVER_NOTE, style="Stage.CardMuted.TLabel")
+        self._note_pady = (px(s, 10), 0)
+        self.session_mode = state.session_mode if state.session_mode is not None else tk.StringVar(page)
+        self.stage_map = state.stage_map if state.stage_map is not None else tk.StringVar(page)
+        self.mode_switch = ModeSwitch(launch, self.session_mode)
 
         selected = self.selected_card = page.add_card("Selected Replay", info=SELECTED_INFO)
         row, _ = form_row(selected.body, "Replay File")
@@ -116,15 +142,7 @@ class LibraryPage:
             self.selected_replay_text.set(Path(state.demo_path.get()).name if state.demo_path.get() else "Choose a replay")
         state.demo_path.trace_add("write", update_name)
         update_name()
-        # The switch sits on the kit's 18 px line, 15 px under the file row.
-        capture = ttk.Frame(selected.body, style="Card.TFrame")
-        capture.pack(fill="x", pady=(px(s, 15), 0))
-        capture.rowconfigure(0, minsize=px(s, 18))
-        self.library_capture_toggle = ttk.Checkbutton(
-            capture, textvariable=state.hotkey_label, variable=state.hotkey_enabled,
-            command=commands.toggle_capture_hotkey)
-        self.library_capture_toggle.grid(row=0, column=0)
-        InfoIcon(capture, CAPTURE_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
+        self.library_capture_toggle = _capture_row(page, selected.body, state, commands)
 
         # The table's last row keeps 10 px under its text, so the card closes 10 px
         # below the table (20 px below the text, as in the design).
@@ -169,10 +187,104 @@ class LibraryPage:
         self.replay_tree.bind("<<TreeviewSelect>>", commands.select_replay)
         self.replay_tree.bind("<Double-1>", lambda _e: commands.use_selected_replay())
         _hide_idle_scrollbar(table, self.replay_tree)
+
+        stage = self.stage_card = page.add_card("Stage Map", info=STAGE_INFO)
+        row, _ = form_row(stage.body, "Map")
+        self.stage_map_label = tk.StringVar(page)
+        self.stage_map_combo = ttk.Combobox(row, textvariable=self.stage_map_label,
+                                            values=tuple(label for _id, label, _text in STAGE_MAPS),
+                                            state="readonly", style="Stage.Card.TCombobox")
+        self.stage_map_combo.grid(row=0, column=1, sticky="ew", padx=(gap, 0))
+        self.stage_map_text = tk.StringVar(page)
+        ttk.Label(row, textvariable=self.stage_map_text, style="Stage.CardMuted.TLabel").grid(
+            row=1, column=1, sticky="w", padx=(gap, 0), pady=(px(s, 8), 0))
+        self.stage_capture_toggle = _capture_row(page, stage.body, state, commands)
+        self._syncing = False
+        self._traces = [(self.stage_map_label, self.stage_map_label.trace_add("write", self._map_chosen)),
+                        (self.stage_map, self.stage_map.trace_add("write", lambda *_: self._show_map())),
+                        (self.session_mode, self.session_mode.trace_add("write", lambda *_: self._show_mode())),
+                        (state.camera_driver, state.camera_driver.trace_add("write", lambda *_: self._show_note()))]
+        page.bind("<Destroy>", self._untrace, add="+")
+        self._show_map()
+        self._show_mode()
         page.watch_focus()
         # The page never scrolls: the table gives up rows when the window is short.
         self._table_resized = False
         page.fit(self._fit_table)
+
+    # -- Replay | Stage -------------------------------------------------------------------
+
+    @property
+    def mode(self) -> str:
+        """The mode shown: ``"replay"`` or ``"stage"``."""
+        return "stage" if self.session_mode.get() == "stage" else "replay"
+
+    def set_mode(self, mode: str) -> None:
+        self.session_mode.set("stage" if mode == "stage" else "replay")
+
+    def start_title(self) -> str:
+        """The START sticker's accessible title for the mode shown."""
+        return next(title for key, _label, title in MODES if key == self.mode)
+
+    def set_mode_enabled(self, enabled: bool) -> None:
+        """Lock the switch and the map while a session runs or starts."""
+        self.mode_switch.set_enabled(enabled)
+        state = "readonly" if enabled else "disabled"
+        if str(self.stage_map_combo.cget("state")) != state:
+            self.stage_map_combo.configure(state=state)
+
+    def _show_mode(self):
+        stage = self.mode == "stage"
+        self.mode_switch.show(self.mode)
+        # Hide before showing, so the page is never laid out taller than either mode.
+        for card in ((self.selected_card, self.library_card) if stage else (self.stage_card,)):
+            if card.visible:
+                card.set_visible(False)
+        for card in ((self.stage_card,) if stage else (self.selected_card, self.library_card)):
+            if not card.visible:
+                card.set_visible(True)
+        self.play_replay_button.configure(text=self.start_title())
+        self._show_note()
+
+    def _show_note(self):
+        wanted = self.mode == "stage" and self.state.camera_driver.get() != NATIVE_DRIVER
+        if wanted != bool(self.stage_driver_note.winfo_manager()):
+            if wanted:
+                self.stage_driver_note.pack(anchor="w", pady=self._note_pady)
+            else:
+                self.stage_driver_note.pack_forget()
+            self.library_page.layout()
+
+    def _show_map(self):
+        known = {key: (label, text) for key, label, text in STAGE_MAPS}
+        key = self.stage_map.get()
+        if key not in known:
+            key = STAGE_MAPS[0][0]
+        label, text = known[key]
+        self._syncing = True
+        try:
+            if self.stage_map_label.get() != label:
+                self.stage_map_label.set(label)
+        finally:
+            self._syncing = False
+        self.stage_map_text.set(text)
+
+    def _map_chosen(self, *_):
+        if self._syncing:
+            return
+        chosen = next((key for key, label, _text in STAGE_MAPS if label == self.stage_map_label.get()), None)
+        if chosen is not None and chosen != self.stage_map.get():
+            self.stage_map.set(chosen)
+
+    def _untrace(self, event):
+        if event.widget is not self.library_page:
+            return
+        traces, self._traces = self._traces, []
+        for variable, token in traces:
+            try:
+                variable.trace_remove("write", token)
+            except tk.TclError:
+                pass  # the interpreter is going away with the window
 
     def _fit_table(self, spare) -> bool:
         """The page's fit: as many of the design's rows as the cards have room for, at least one.
@@ -242,6 +354,70 @@ class LibraryPage:
         entry.bind("<Destroy>", untrace, add="+")
         sync()
         return entry, placeholder
+
+
+class ModeSwitch:
+    """``Replay | Stage``: two kit buttons over the right end of a card's title line.
+
+    The chosen segment is a secondary (plate) button, the other a quiet label; each
+    segment keeps both faces and shows one, so nothing moves when the mode changes.
+    It is placed in the card's plate, centred on the 18 px title line, so it takes
+    no height from the card. ``buttons[mode]`` is the visible face (tests, QA).
+    """
+
+    def __init__(self, card, variable):
+        page = card.page
+        s = page.scale
+        self.variable = variable
+        surface = ui_theme.TOKENS["panel"]
+        self.frame = tk.Frame(card.holder, background=surface, borderwidth=0, highlightthickness=0, takefocus=0)
+        self._faces = {}
+        for column, (key, label, _title) in enumerate(MODES):
+            def choose(value=key):
+                self.variable.set(value)
+            faces = (KitButton(self.frame, text=label, command=choose, width=MODE_BUTTON_WIDTH, surface=surface),
+                     KitButton(self.frame, text=label, command=choose, kind="quiet", width=MODE_BUTTON_WIDTH,
+                               surface=surface))
+            for face in faces:
+                face.grid(row=0, column=column, padx=(px(s, 4) if column else 0, 0))
+            faces[1].grid_remove()
+            self._faces[key] = faces
+        self.buttons = {key: faces[0] for key, faces in self._faces.items()}
+        self.enabled = True
+        # Centred on the title line, flush with the content's right edge.
+        self.frame.place(in_=card.frame, relx=1, x=0, y=px(s, 18) // 2, anchor="e")
+        self.frame.lift()
+
+    def show(self, mode):
+        for key, (chosen, other) in self._faces.items():
+            visible, hidden = (chosen, other) if key == mode else (other, chosen)
+            if not visible.winfo_manager():
+                visible.grid()
+            if hidden.winfo_manager():
+                hidden.grid_remove()
+            self.buttons[key] = visible
+
+    def set_enabled(self, enabled):
+        enabled = bool(enabled)
+        if enabled == self.enabled:
+            return
+        self.enabled = enabled
+        for faces in self._faces.values():
+            for face in faces:
+                face.configure(state="normal" if enabled else "disabled")
+
+
+def _capture_row(page, parent, state, commands):
+    """The in-game capture switch on the kit's 18 px line, 15 px under the row above."""
+    s = page.scale
+    capture = ttk.Frame(parent, style="Card.TFrame")
+    capture.pack(fill="x", pady=(px(s, 15), 0))
+    capture.rowconfigure(0, minsize=px(s, 18))
+    toggle = ttk.Checkbutton(capture, textvariable=state.hotkey_label, variable=state.hotkey_enabled,
+                             command=commands.toggle_capture_hotkey)
+    toggle.grid(row=0, column=0)
+    InfoIcon(capture, CAPTURE_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
+    return toggle
 
 
 def _button_width(widget, s) -> int:
