@@ -1,5 +1,15 @@
 # Bundled cvar unlocker modifications
 
+- `unlocker-build-6894.patch` (apply after 6891): adds the exact reviewed 6894
+  server paired with the unchanged 6866/6871/6872/6873/6875/6877/6880/6882/6883/6889/6890/6891 Tier0 binary and its relocated
+  Config001 table and methods (`0x2bc46c0`; slots `0x9bf4d4`/`0x9bf4e0`/`0x9c2e00`), proven by masked
+  whole-unwind-family comparison of all three bodies against the retained 6891 review. The Tier0 CCvar
+  table and the fourteen adapter slots (`cvar_slots_6864.inc`) are unchanged from 6866-6891.
+  Earlier accepted pairs, secure-mode rejection and owned-command shutdown
+  behavior remain intact. Three compiled ABI/lifecycle suites, 1351
+  actual-function pair checks, the 6891 predecessor rejection and the
+  static-CRT/export/Tier0 import audit pass.
+
 - `unlocker-build-6891.patch` (apply after 6890): adds the exact reviewed 6891
   server paired with the unchanged 6866/6871/6872/6873/6875/6877/6880/6882/6883/6889/6890 Tier0 binary and its relocated
   Config001 table and methods (`0x2bc41d8`; slots `0x9bf514`/`0x9bf584`/`0x9c2e90`), proven by masked

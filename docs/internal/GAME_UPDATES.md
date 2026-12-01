@@ -5,6 +5,44 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## December 1 build 6894 review
+
+Build 6894 changes `client.dll`, `server.dll` and the Steam depot manifests;
+`engine2.dll`, `tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `filesystem_stdio.dll` and the
+stock cfg, video and UI payloads Dolly checks are unchanged from build 6891.
+The reviewed 6891 `client.dll` was retained, so build 6894 (`SizeOfImage`
+`0x4435000`) was reviewed directly against it: all 126 reviewed owner regions,
+all 10 Follow anchor spans and 55 of 57 client contract spans relocated by
+exact masked comparison, named vtables by RTTI, data globals by agreeing
+relocated RIP consumers, and the pdata-less predicate leaves by their owning
+vtable slots. The two remaining spans are both `CHudMinimap` and differ only in
+relocation-class operands: the initializer's two image-relative indexed-table
+operands move with the function (`+0x360`, 34 jump-table entries shifted by the
+same delta) and the hooked update's two image-relative `.data` array operands
+move `+0xf80` with their independently proven neighbours. No instruction-level
+change was found in any reviewed function; the update's member read stays
+`[rax+0xe30]`, `m_eGameState` stays `+0x74` and the consumed icon `+0x80` range
+read and callers are unchanged. The confetti/particle `kBuilds` row was derived
+and verified against the installed client. The exact-server unlocker was rebuilt
+against the unchanged 6866–6891 Tier0 binary (`0x2bc46c0`, re-resolved from the
+retained 6891 image by unique whole-unwind-family matches of all three
+Config001 methods and a unique 24-entry `.rdata` table; slots
+`0x9bf4d4`/`0x9bf4e0`/`0x9c2e00`, adjustor spacing `0xc`), passing 3 compiled
+suites and 1351 actual-function pair/table checks; the 6891 predecessor refuses
+the new pair.
+
+One bounded local check passed on build 6894 for startup, Follow capabilities,
+four exact seeks with seek-relief restore, camera path playback, a 60-frame
+Color and paired Depth/EXR take, a 60-frame Players export with full decode,
+and Visibility grid activation, with normal exit, configuration and runtime
+restored and no new crash. On this machine during the run, concurrent GPU load
+pushed Visibility grid frame times to ~254 ms (~3.9 FPS), so the final 24-frame
+Visibility grid take hit the 250 ms final-frame drain window (23/24 written, 1
+dropped) and was discarded by the completeness guard as designed. Recorded game
+audio was not exercised live. This does not certify every replay, recording
+mode or driver.
+
 ## November 30 build 6891 review
 
 Build 6891 changes `client.dll`, `server.dll` and the Steam depot manifests;
