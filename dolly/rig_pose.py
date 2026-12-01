@@ -50,6 +50,22 @@ It is omitted while every value is at its default (drape on, not frozen),
 so older shots load unchanged, and costs one DLYRIG01 row (``CLOTH_KEY``)
 otherwise. Resetting the pose keeps it.
 
+Optional ``hands``, ``face`` and ``extras`` blocks hold the character's
+hand shapes, eyes and expression, and hero extras (Krill, wings, tail)::
+
+    "hands": {"preset_r": "fist", "curl_r": 100, "thumb_r": 90},
+    "face": {"look_at": true, "head_follow": 30, "smile": 40},
+    "extras": {"wing_fold": 60, "tail_curl": -25}
+
+Every control is a whole number in its range (``DETAILS``): percentages,
+or degrees for ``eye_yaw``, ``eye_pitch``, ``krill_yaw`` and
+``krill_pitch``. A hand preset (relax, fist, grip, point, open) sets the
+absolute finger shape that curl, spread and thumb then fine-tune;
+``look_at`` makes the eyes follow the viewport camera. Zero values are
+omitted and an all-zero block is dropped, so older shots load unchanged;
+each non-default block costs one DLYRIG01 row (``DETAIL_KEY``). Resetting
+the pose clears them; freezing a clip keeps them.
+
 Pure: no I/O, no engine access.
 """
 from __future__ import annotations
@@ -104,6 +120,35 @@ CLOTH_DEFAULTS = {"enabled": True, "freeze": False, "stiffness": 0.45, "damping"
 CLOTH_RANGES = {"stiffness": (0.0, 1.0), "damping": (0.0, 1.0), "gravity": (0.0, 2.0),
                 "wind": (0.0, 2.0)}
 CLOTH_FIELDS = tuple(CLOTH_DEFAULTS)
+# Hands / face / extras (native rig::Detail): the wire order is the tuple
+# order, eight per group; never reorder. (id, group, low, high).
+DETAIL_KEY = 0x103
+DETAIL_BIAS = 128
+DETAIL_GROUPS = ("hands", "face", "extras")
+DETAILS = (
+    ("preset_l", "hands", 0, 5), ("curl_l", "hands", -30, 100),
+    ("spread_l", "hands", -30, 100), ("thumb_l", "hands", -50, 100),
+    ("preset_r", "hands", 0, 5), ("curl_r", "hands", -30, 100),
+    ("spread_r", "hands", -30, 100), ("thumb_r", "hands", -50, 100),
+    ("look_at", "face", 0, 1), ("head_follow", "face", 0, 60),
+    ("eye_yaw", "face", -40, 40), ("eye_pitch", "face", -30, 30),
+    ("blink", "face", 0, 100), ("smile", "face", -100, 100),
+    ("brows", "face", -100, 100), ("jaw", "face", 0, 100),
+    ("krill_yaw", "extras", -60, 60), ("krill_pitch", "extras", -45, 45),
+    ("krill_arms", "extras", -100, 100), ("krill_bend", "extras", -100, 100),
+    ("wing_flap", "extras", -100, 100), ("wing_fold", "extras", 0, 100),
+    ("tail_curl", "extras", -100, 100), ("tail_sway", "extras", -100, 100),
+)
+DETAIL_IDS = tuple(row[0] for row in DETAILS)
+DETAIL_RANGES = {row[0]: (row[2], row[3]) for row in DETAILS}
+GROUP_DETAILS = {group: tuple(row[0] for row in DETAILS if row[1] == group)
+                 for group in DETAIL_GROUPS}
+# Hand presets by wire value (0 none: curl, spread and thumb nudge the bind
+# fingers) and the (curl, spread, thumb) each one sets.
+HAND_PRESETS = ("none", "relax", "fist", "grip", "point", "open")
+HAND_PRESET_SHAPES = {"relax": (35, 10, 20), "fist": (100, 0, 90), "grip": (70, 0, 60),
+                      "point": (100, 0, 85), "open": (-15, 70, -30)}
+_PRESET_DETAILS = ("preset_l", "preset_r")
 MAX_BONES_PER_OBJECT = 64
 # DLYRIG01 capacity shared by every placed object.
 MAX_WIRE_ROWS = 152
@@ -325,6 +370,95 @@ def decode_cloth_row(v0, v1, v2) -> dict:
             "gravity": gravity / 100, "wind": wind / 100}
 
 
+def _detail_value(name, value, label):
+    """One detail control as its wire integer (presets by name, look_at as a
+    flag); raises outside the control's range."""
+    if name in _PRESET_DETAILS:
+        if isinstance(value, str):
+            if value not in HAND_PRESETS:
+                raise ValueError(f"{label} must be one of {', '.join(HAND_PRESETS)}")
+            return HAND_PRESETS.index(value)
+    elif name == "look_at" and isinstance(value, bool):
+        return int(value)
+    amount = _finite(value, label)
+    low, high = DETAIL_RANGES[name]
+    if amount != int(amount) or not low <= amount <= high:
+        raise ValueError(f"{label} must be a whole number between {low} and {high}")
+    return int(amount)
+
+
+def _detail_json(name, value):
+    if name in _PRESET_DETAILS:
+        return HAND_PRESETS[value]
+    if name == "look_at":
+        return bool(value)
+    return value
+
+
+def validate_details(value, group: str, label: str = "Rig details") -> dict:
+    """A normalized copy of one ``hands`` / ``face`` / ``extras`` block: only
+    non-zero controls, in wire order (``{}`` when every control is at rest)."""
+    if group not in DETAIL_GROUPS:
+        raise ValueError("Unknown detail group")
+    if value is None:
+        return {}
+    names = GROUP_DETAILS[group]
+    if not isinstance(value, dict) or set(value) - set(names):
+        raise ValueError(f"{label} {group} must hold only {', '.join(names)}")
+    result = {}
+    for name in names:
+        if name in value:
+            number = _detail_value(name, value[name], f"{label} {name}")
+            if number:
+                result[name] = _detail_json(name, number)
+    return result
+
+
+def detail_values(pose: dict, group: str) -> list[int]:
+    """The eight wire integers of one group of a validated pose."""
+    block = (pose or {}).get(group, {})
+    return [_detail_value(name, block[name], name) if name in block else 0
+            for name in GROUP_DETAILS[group]]
+
+
+def encode_detail_row(group: str, values) -> tuple[float, float, float]:
+    """The exact-integer DLYRIG01 values of one detail group (rig::encode_detail_row)."""
+    if group not in DETAIL_GROUPS:
+        raise ValueError("Unknown detail group")
+    names = GROUP_DETAILS[group]
+    values = list(values)
+    if len(values) != len(names):
+        raise ValueError("A detail group holds eight controls")
+    biased = [_detail_value(name, v, name) + DETAIL_BIAS for name, v in zip(names, values)]
+    return (float(DETAIL_GROUPS.index(group) | biased[0] << 8 | biased[1] << 16),
+            float(biased[2] | biased[3] << 8 | biased[4] << 16),
+            float(biased[5] | biased[6] << 8 | biased[7] << 16))
+
+
+def decode_detail_row(v0, v1, v2) -> tuple[str, dict]:
+    """Inverse of ``encode_detail_row``: ``(group, block)``; raises for a row
+    native would reject (bad group, out-of-range control, all at rest)."""
+    for value in (v0, v1, v2):
+        if not math.isfinite(value) or value < 0 or value != int(value) or value >= 1 << 24:
+            raise ValueError("Rig detail row is out of range")
+    a, b, c = int(v0), int(v1), int(v2)
+    if a & 0xFF >= len(DETAIL_GROUPS):
+        raise ValueError("Rig detail row names an unknown group")
+    group = DETAIL_GROUPS[a & 0xFF]
+    biased = (a >> 8 & 0xFF, a >> 16, b & 0xFF, b >> 8 & 0xFF, b >> 16,
+              c & 0xFF, c >> 8 & 0xFF, c >> 16)
+    raw = {}
+    for name, byte in zip(GROUP_DETAILS[group], biased):
+        low, high = DETAIL_RANGES[name]
+        if not low <= byte - DETAIL_BIAS <= high:
+            raise ValueError("Rig detail row is out of range")
+        raw[name] = byte - DETAIL_BIAS
+    block = validate_details(raw, group)
+    if not block:
+        raise ValueError("Rig detail row is at rest")
+    return group, block
+
+
 def _finite(value, label):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise ValueError(f"{label} must be a finite number")
@@ -347,8 +481,9 @@ def validate(value, label: str = "Rig pose") -> dict:
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict) \
-            or set(value) - {"controls", "bones", "preset", "clip", "cloth"}:
-        raise ValueError(f"{label} must hold only a preset, a clip, cloth, controls and bones")
+            or set(value) - {"controls", "bones", "preset", "clip", "cloth", *DETAIL_GROUPS}:
+        raise ValueError(f"{label} must hold only a preset, a clip, cloth, hands, face, "
+                         "extras, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -388,6 +523,10 @@ def validate(value, label: str = "Rig pose") -> dict:
         cloth = validate_cloth(value["cloth"], f"{label} cloth")
         if cloth != CLOTH_DEFAULTS:
             result["cloth"] = cloth
+    for group in DETAIL_GROUPS:
+        block = validate_details(value.get(group), group, label)
+        if block:
+            result[group] = block
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -409,6 +548,9 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
         rows.append((CLIP_KEY, *encode_clip_row(pose["clip"])))
     if (pose or {}).get("cloth") and not cloth_is_default(pose["cloth"]):
         rows.append((CLOTH_KEY, *encode_cloth_row(pose["cloth"])))
+    for group in DETAIL_GROUPS:
+        if (pose or {}).get(group):
+            rows.append((DETAIL_KEY, *encode_detail_row(group, detail_values(pose, group))))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -421,7 +563,9 @@ def row_count(pose: dict) -> int:
     preset = 1 if pose.get("preset", "bind") != "bind" else 0
     clip = 1 if pose.get("clip") else 0
     cloth = 1 if pose.get("cloth") and not cloth_is_default(pose["cloth"]) else 0
-    return preset + clip + cloth + len(pose.get("controls", {})) + len(pose.get("bones", {}))
+    details = sum(1 for group in DETAIL_GROUPS if pose.get(group))
+    return preset + clip + cloth + details + len(pose.get("controls", {})) \
+        + len(pose.get("bones", {}))
 
 
 def model_key(model) -> str:
@@ -538,9 +682,37 @@ def with_cloth(pose: dict, cloth) -> dict:
     return validate(result)
 
 
+def details_of(pose: dict, group: str) -> dict:
+    """One validated ``hands`` / ``face`` / ``extras`` block (``{}`` at rest)."""
+    if group not in DETAIL_GROUPS:
+        raise ValueError("Unknown detail group")
+    return dict(validate(pose).get(group, {}))
+
+
+def with_details(pose: dict, group: str, values) -> dict:
+    """A new pose with one whole detail group replaced: ``values`` is a block
+    (``{"curl_r": 40}``; missing controls rest) or the eight wire integers;
+    ``None`` or all zero clears it. Everything else is kept."""
+    if group not in DETAIL_GROUPS:
+        raise ValueError("Unknown detail group")
+    result = validate(pose)
+    if isinstance(values, (list, tuple)):
+        names = GROUP_DETAILS[group]
+        if len(values) != len(names):
+            raise ValueError("A detail group holds eight controls")
+        values = {name: _detail_json(name, _detail_value(name, v, name))
+                  for name, v in zip(names, values)}
+    block = validate_details(values, group)
+    if block:
+        result[group] = block
+    else:
+        result.pop(group, None)
+    return validate(result)
+
+
 def reset_pose(pose: dict) -> dict:
-    """Reset pose: the quick controls, overrides and clip go; the base preset
-    and the cloth settings stay."""
+    """Reset pose: the quick controls, overrides, hands, face, extras and clip
+    go; the base preset and the cloth settings stay."""
     current = validate(pose)
     return with_cloth(with_preset({}, preset_of(current)), current.get("cloth"))
 
@@ -549,12 +721,17 @@ def frozen(pose: dict, bones) -> dict:
     """Freeze to pose: a new pose on the same base preset whose only edits are
     ``bones`` (``{"9a3c12ef": [pitch, yaw, roll]}`` or integer keys), the
     evaluated clip frame baked into editable overrides. The clip and the quick
-    controls go; at most ``MAX_BONES_PER_OBJECT`` bones."""
+    controls go; the hands, face and extras stay (they still layer on top); at
+    most ``MAX_BONES_PER_OBJECT`` bones."""
     if not isinstance(bones, dict):
         raise ValueError("Frozen bones must be an object")
     if len(bones) > MAX_BONES_PER_OBJECT:
         raise ValueError(f"A character can override at most {MAX_BONES_PER_OBJECT} bones")
-    result = with_cloth(with_preset({}, preset_of(pose)), validate(pose).get("cloth"))
+    current = validate(pose)
+    result = with_cloth(with_preset({}, preset_of(current)), current.get("cloth"))
+    for group in DETAIL_GROUPS:
+        if current.get(group):
+            result = with_details(result, group, current[group])
     for key, angles in bones.items():
         result = with_bone(result, int(key, 16) if isinstance(key, str) else key, angles)
     return result
@@ -571,4 +748,7 @@ __all__ = [
     "preset_of", "row_count", "validate", "validate_clip", "wire_rows", "with_bone",
     "with_clip", "with_control", "with_preset", "without_bone", "cloth_is_default", "cloth_of",
     "decode_cloth_row", "encode_cloth_row", "reset_pose", "validate_cloth", "with_cloth",
+    "DETAILS", "DETAIL_BIAS", "DETAIL_GROUPS", "DETAIL_IDS", "DETAIL_KEY", "DETAIL_RANGES",
+    "GROUP_DETAILS", "HAND_PRESETS", "HAND_PRESET_SHAPES", "decode_detail_row", "detail_values",
+    "details_of", "encode_detail_row", "validate_details", "with_details",
 ]

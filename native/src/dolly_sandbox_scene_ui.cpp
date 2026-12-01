@@ -564,6 +564,21 @@ int OverlayPanel::sandbox_rig_page() const noexcept {
 rig::ClothSettings OverlayPanel::sandbox_cloth_shown() const noexcept {
     return rail_design_ ? rail_design_->sandbox.cloth_edit.value : rig::ClothSettings{};
 }
+int OverlayPanel::sandbox_pose_section() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.pose_section : -1;
+}
+void OverlayPanel::set_sandbox_pose_section(int section) noexcept {
+    if (rail_design_)
+        rail_design_->sandbox.pose_section = section;
+}
+int OverlayPanel::sandbox_hand_side() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.hand_side : 0;
+}
+int OverlayPanel::sandbox_detail_shown(unsigned detail) const noexcept {
+    if (!rail_design_ || detail >= rig::kDetailCount)
+        return 0;
+    return rail_design_->sandbox.detail_edit.value[detail];
+}
 bool OverlayPanel::sandbox_clip_freezing() const noexcept {
     if (!rail_design_)
         return false;
@@ -1703,6 +1718,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             // the dot came from it ("All" lists every main joint).
             sandbox_pointer_consumed_ = true;
             sandbox.rig_bone_key = rig::bone_key(rig_live->names[std::size_t(bone_hit)]);
+            sandbox.pose_section = 4;  // Selected bone opens on its own
             const auto& cls = rig_live->classes[std::size_t(bone_hit)];
             const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
                                 cls.role != rig::Role::None && !cls.helper;

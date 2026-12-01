@@ -705,6 +705,41 @@ def _scene_rig_cloth(app, event, publish):
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
+def _scene_rig_detail(app, event, publish):
+    """One whole hands / face / extras group of a character. A preset, a
+    toggle or a section Reset is its own undo step; ``pose[3] == 1`` merges a
+    slider drag with the previous step of the same character and group."""
+    from . import object_picker as picks
+    from . import rig_pose
+    index = _scene_index(event)
+    group, low, high, merge, *rest = _scene_pose_values(event, 7)
+    packed = (low, high)
+    if group != int(group) or not 0 <= group < len(rig_pose.DETAIL_GROUPS) \
+            or merge not in (0, 1) or any(rest) \
+            or any(v != int(v) or not 0 <= v < 1 << 32 for v in packed):
+        raise ValueError("The hands, face or extras settings are invalid")
+    name = rig_pose.DETAIL_GROUPS[int(group)]
+    values = [(int(word) >> (8 * at) & 0xFF) - rig_pose.DETAIL_BIAS
+              for word in packed for at in range(4)]
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    previous = rig_pose.details_of(current[index].rig_pose, name)
+    pose = rig_pose.with_details(current[index].rig_pose, name, values)
+    updated = rig_pose.details_of(pose, name)
+    if updated == previous:
+        return
+    app.project = picks.set_rig_pose(app.project, index, pose)
+    label = current[index].name or "the character"
+    message = None
+    if not updated:
+        message = f"Reset the {name} of {label}."
+    elif bool(updated.get("look_at")) != bool(previous.get("look_at")):
+        message = f"{label} {'looks at' if updated.get('look_at') else 'stops looking at'} the camera."
+    merge_key = _scene_merge_key(app, index, f"rig:detail:{name}") if merge else None
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
 def _native_operation(app, label, function, bridge, *, complete=None):
     def run():
         try:
@@ -1133,6 +1168,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_freeze(app, event, publish)
     elif action == "scene_sandbox_rig_cloth":
         _scene_rig_cloth(app, event, publish)
+    elif action == "scene_sandbox_rig_detail":
+        _scene_rig_detail(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))

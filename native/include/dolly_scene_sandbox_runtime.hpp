@@ -100,6 +100,11 @@ struct RigInfo {
     std::uint32_t cloth_pieces[3]{};
     std::uint32_t cloth_nodes = 0;
     bool cloth_live = false;
+    // Hands, face and extras this skeleton offers (rig::kFeature* bits,
+    // dolly_rig_expressions.hpp): the Pose page shows only these sections.
+    std::uint32_t detail_features = 0;
+    // Look at camera found the viewport camera on the last solve.
+    bool looking = false;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
@@ -252,6 +257,10 @@ bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) no
 // recorded clip stays in step with the footage. When it is paused the stage
 // keeps time with the wall clock.
 void set_session_clock(double replay_time, bool moving) noexcept;
+// Game thread (the main view hook): the world position the main view
+// renders from this frame. Characters with Look at camera re-solve toward it
+// whenever it moves; a camera not published for a moment counts as unknown.
+void set_view_camera(const double position[3]) noexcept;
 
 // Bridge worker / session release: delete every owned object through the scene
 // system, release cached model references, join the loader and remove the hook.

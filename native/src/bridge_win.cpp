@@ -944,6 +944,19 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     scene_sandbox_runtime::tick_on_game_thread();
     gWeatherClockPublished = false;
     auto view = reinterpret_cast<std::uintptr_t>(self) + 0x10;
+    // Sandbox characters with Look at camera aim at the camera this view
+    // finally renders from (the game's, a held shot or a playing path), so
+    // hand it over on every way out; the next tick reads it.
+    struct PublishViewCamera {
+        std::uintptr_t view;
+        ~PublishViewCamera() {
+            float xyz[3]{};
+            if (read_memory(view + 0x4a0, xyz, sizeof(xyz))) {
+                const double position[3] = {xyz[0], xyz[1], xyz[2]};
+                scene_sandbox_runtime::set_view_camera(position);
+            }
+        }
+    } publish_view_camera{view};
     static std::uint32_t seen = 0;
     static double phase = 0, play_base = 0, anchor = 0, real_anchor = 0, last_game = 0,
                   last_real = 0, largest_interval = 0;

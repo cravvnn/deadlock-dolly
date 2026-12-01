@@ -1,0 +1,1158 @@
+#include "dolly_rig_expressions.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <utility>
+
+namespace dolly::rig {
+namespace {
+
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kDegToRad = kPi / 180.0f;
+constexpr float kRadToDeg = 180.0f / kPi;
+
+// ----- small vector helpers ------------------------------------------------------
+
+struct V3 {
+    float x = 0, y = 0, z = 0;
+};
+V3 v3(const float p[3]) noexcept { return {p[0], p[1], p[2]}; }
+V3 operator+(V3 a, V3 b) noexcept { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+V3 operator-(V3 a, V3 b) noexcept { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+V3 operator*(V3 a, float s) noexcept { return {a.x * s, a.y * s, a.z * s}; }
+float dot(V3 a, V3 b) noexcept { return a.x * b.x + a.y * b.y + a.z * b.z; }
+V3 cross(V3 a, V3 b) noexcept {
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+float length(V3 a) noexcept { return std::sqrt(dot(a, a)); }
+bool finite3(V3 a) noexcept { return std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z); }
+// Unit `a`, or false when it is too short to have a direction.
+bool unit(V3 a, V3& out, float min_length = 1e-4f) noexcept {
+    const float l = length(a);
+    if (!(l > min_length) || !std::isfinite(l))
+        return false;
+    out = a * (1.0f / l);
+    return true;
+}
+V3 rotate(const Quat& q, V3 v) noexcept {
+    const float in[3] = {v.x, v.y, v.z};
+    float out[3];
+    quat_rotate(q, in, out);
+    return {out[0], out[1], out[2]};
+}
+V3 position(const std::vector<BoneTransform>& model, int bone) noexcept {
+    return v3(model[std::size_t(bone)].position);
+}
+Quat axis_quat(V3 axis, float degrees) noexcept {
+    const float a[3] = {axis.x, axis.y, axis.z};
+    return quat_axis_angle(a, degrees * kDegToRad);
+}
+
+// Left-compose `q` onto one bone's delta (the order pose_deltas uses).
+void turn(std::vector<Quat>& deltas, int bone, const Quat& q) {
+    if (bone < 0 || std::size_t(bone) >= deltas.size())
+        return;
+    deltas[std::size_t(bone)] = quat_normalize(quat_multiply(q, deltas[std::size_t(bone)]));
+}
+void turn_axis(std::vector<Quat>& deltas, int bone, V3 axis, float degrees) {
+    if (degrees == 0.0f || !std::isfinite(degrees))
+        return;
+    turn(deltas, bone, axis_quat(axis, degrees));
+}
+
+// ----- names ------------------------------------------------------------------------
+
+char lower(char c) noexcept { return (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c; }
+
+struct Tokens {
+    static constexpr std::size_t kMax = 8;
+    std::string_view items[kMax];
+    std::string storage;
+    std::size_t count = 0;
+    bool has(std::string_view word) const noexcept {
+        for (std::size_t i = 0; i < count; ++i)
+            if (items[i] == word)
+                return true;
+        return false;
+    }
+};
+
+// Lowercase underscore tokens; false for an empty name or too many tokens.
+bool tokenize(std::string_view name, Tokens& out) {
+    out.storage.assign(name.begin(), name.end());
+    for (char& c : out.storage)
+        c = lower(c);
+    out.count = 0;
+    std::size_t start = 0;
+    const std::string_view text = out.storage;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i < text.size() && text[i] != '_' && text[i] != ' ' && text[i] != '.')
+            continue;
+        if (i > start) {
+            if (out.count == Tokens::kMax)
+                return false;
+            out.items[out.count++] = text.substr(start, i - start);
+        }
+        start = i + 1;
+    }
+    return out.count > 0;
+}
+
+bool number(std::string_view text, int& out) noexcept {
+    if (text.empty() || text.size() > 3)
+        return false;
+    int value = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9')
+            return false;
+        value = value * 10 + (c - '0');
+    }
+    out = value;
+    return true;
+}
+
+bool side_token(std::string_view token, Side& side) noexcept {
+    if (token == "l" || token == "left") {
+        side = Side::Left;
+        return true;
+    }
+    if (token == "r" || token == "right") {
+        side = Side::Right;
+        return true;
+    }
+    return false;
+}
+
+// Side from any token of the name (Center when none).
+Side name_side(const Tokens& t) noexcept {
+    Side side = Side::Center;
+    for (std::size_t i = 0; i < t.count; ++i)
+        side_token(t.items[i], side);
+    return side;
+}
+
+// Whether `bone` sits strictly below `ancestor`.
+bool below(const Skeleton& skeleton, int bone, int ancestor) noexcept {
+    if (bone < 0 || ancestor < 0)
+        return false;
+    int at = skeleton.parents[std::size_t(bone)];
+    for (std::size_t steps = 0; at >= 0 && steps <= skeleton.size(); ++steps) {
+        if (at == ancestor)
+            return true;
+        at = skeleton.parents[std::size_t(at)];
+    }
+    return false;
+}
+
+int first_child(const Skeleton& skeleton, int bone) noexcept {
+    for (std::size_t i = 0; i < skeleton.size(); ++i)
+        if (skeleton.parents[i] == bone)
+            return int(i);
+    return -1;
+}
+
+bool has_lid_below(const Skeleton& skeleton, int bone) {
+    for (std::size_t i = 0; i < skeleton.size(); ++i) {
+        if (!below(skeleton, int(i), bone))
+            continue;
+        Tokens t;
+        if (tokenize(skeleton.names[i], t) && t.has("lid"))
+            return true;
+    }
+    return false;
+}
+
+// Joint order inside one finger / wing chain.
+void sort_chain(std::vector<std::pair<int, int>>& joints) {
+    std::sort(joints.begin(), joints.end());
+}
+
+}  // namespace
+
+bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side) noexcept {
+    Tokens t;
+    try {
+        if (!tokenize(name, t))
+            return false;
+    } catch (...) {
+        return false;
+    }
+    std::size_t at = 0;
+    if (t.items[0] == "finger")
+        at = 1;
+    // finger name, joint number, side (in that order), nothing else.
+    if (t.count != at + 3)
+        return false;
+    static constexpr std::string_view kNames[kFingerCount] = {"thumb", "index", "middle", "ring",
+                                                              "pinky"};
+    int which = -1;
+    for (std::size_t i = 0; i < kFingerCount; ++i)
+        if (t.items[at] == kNames[i] || (i == 4 && t.items[at] == "little"))
+            which = int(i);
+    int n = 0;
+    Side s = Side::Center;
+    if (which < 0 || !number(t.items[at + 1], n) || !side_token(t.items[at + 2], s))
+        return false;
+    finger = Finger(which);
+    joint = n;
+    side = s;
+    return true;
+}
+
+bool eye_name(std::string_view name, Side& side) noexcept {
+    Tokens t;
+    try {
+        if (!tokenize(name, t))
+            return false;
+    } catch (...) {
+        return false;
+    }
+    if (t.items[0] != "eye" && t.items[0] != "eyeball")
+        return false;
+    int n = 0;
+    Side s = Side::Center;
+    if (t.count == 2 && side_token(t.items[1], s)) {
+        side = s;
+        return true;
+    }
+    if (t.count == 3 && number(t.items[1], n) && side_token(t.items[2], s)) {
+        side = s;
+        return true;
+    }
+    return false;
+}
+
+bool HandRig::usable() const noexcept {
+    if (hand < 0 || fingers[std::size_t(Finger::Index)].count < 2)
+        return false;
+    int others = 0;
+    for (Finger f : {Finger::Thumb, Finger::Middle, Finger::Ring, Finger::Pinky})
+        if (fingers[std::size_t(f)].count >= 2)
+            ++others;
+    return others >= 2;
+}
+
+ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
+                                   const RigMap& map) {
+    ExpressionRig rig;
+    if (!valid_skeleton(bind) || classes.size() != bind.size())
+        return rig;
+    rig.bone_count = bind.size();
+    const std::size_t count = bind.size();
+    try {
+        // Hands: the finger chains under each side's mapped hand.
+        for (int s = 0; s < 2; ++s) {
+            HandRig& hand = rig.hands[s];
+            hand.hand = map.hand[s];
+            if (hand.hand < 0)
+                continue;
+            const Side want = s == 0 ? Side::Left : Side::Right;
+            std::vector<std::pair<int, int>> joints[kFingerCount];
+            for (std::size_t i = 0; i < count; ++i) {
+                Finger finger{};
+                int joint = 0;
+                Side side{};
+                if (!finger_name(bind.names[i], finger, joint, side) || side != want ||
+                    !below(bind, int(i), hand.hand))
+                    continue;
+                joints[std::size_t(finger)].emplace_back(joint, int(i));
+            }
+            for (std::size_t f = 0; f < kFingerCount; ++f) {
+                sort_chain(joints[f]);
+                FingerChain& chain = hand.fingers[f];
+                for (const auto& j : joints[f]) {
+                    if (chain.count == int(kMaxFingerJoints))
+                        break;
+                    // Each joint must hang under the previous one.
+                    if (chain.count && !below(bind, j.second, chain.bones[chain.count - 1]))
+                        break;
+                    chain.bones[chain.count++] = j.second;
+                }
+            }
+            if (hand.usable())
+                rig.features |= s == 0 ? kFeatureHandL : kFeatureHandR;
+        }
+
+        // Face: everything under the mapped head.
+        FaceRig& face = rig.face;
+        face.head = map.head;
+        if (face.head >= 0) {
+            std::vector<int> eyes[2];
+            for (std::size_t i = 0; i < count; ++i) {
+                const int bone = int(i);
+                if (!below(bind, bone, face.head))
+                    continue;
+                Side side{};
+                if (eye_name(bind.names[i], side)) {
+                    eyes[side == Side::Left ? 0 : 1].push_back(bone);
+                    continue;
+                }
+                Tokens t;
+                if (!tokenize(bind.names[i], t))
+                    continue;
+                const Side named = name_side(t);
+                int n = 0;
+                if ((t.count == 1 && (t.items[0] == "jaw" || t.items[0] == "jawbone")) ||
+                    (t.count == 2 && t.items[0] == "jaw" && number(t.items[1], n))) {
+                    if (face.jaw < 0)
+                        face.jaw = bone;
+                    continue;
+                }
+                if (t.has("lid") && named != Side::Center && !t.has("corner") &&
+                    !t.has("main") && (t.has("upper") || t.has("lower"))) {
+                    FaceBone fb;
+                    fb.bone = bone;
+                    fb.part = t.has("upper") ? FacePart::LidUpper : FacePart::LidLower;
+                    face.bones.push_back(fb);
+                    continue;
+                }
+                if (t.has("brow") || t.has("brows") || t.has("eyebrow")) {
+                    FaceBone fb;
+                    fb.bone = bone;
+                    fb.part = t.has("inner")   ? FacePart::BrowInner
+                              : t.has("outer") ? FacePart::BrowOuter
+                                               : FacePart::BrowMid;
+                    face.bones.push_back(fb);
+                    continue;
+                }
+                if (named != Side::Center &&
+                    (((t.has("lip") || t.has("mouth")) && t.has("corner")) || t.has("smile"))) {
+                    FaceBone fb;
+                    fb.bone = bone;
+                    fb.part = t.has("lower") ? FacePart::CornerLower : FacePart::CornerUpper;
+                    face.bones.push_back(fb);
+                    continue;
+                }
+                if (named != Side::Center && t.has("cheek") && !t.has("lower")) {
+                    FaceBone fb;
+                    fb.bone = bone;
+                    fb.part = FacePart::Cheek;
+                    face.bones.push_back(fb);
+                }
+            }
+            // The eyeball: the candidate without eyelids under it (Abrams'
+            // "eye_0_L" carries his lids; "eye_L" is the ball).
+            for (int s = 0; s < 2; ++s) {
+                int pick = -1;
+                for (int bone : eyes[s])
+                    if (pick < 0 || (has_lid_below(bind, pick) && !has_lid_below(bind, bone)))
+                        pick = bone;
+                face.eyes[s] = pick;
+            }
+            // Eyelids: the pivots when a side has them (the lid bone then
+            // marks the edge), else the lid bones themselves.
+            std::vector<FaceBone> kept;
+            for (const FaceBone& fb : face.bones) {
+                if (fb.part != FacePart::LidUpper && fb.part != FacePart::LidLower) {
+                    kept.push_back(fb);
+                    continue;
+                }
+                Tokens t;
+                tokenize(bind.names[std::size_t(fb.bone)], t);
+                const Side side = name_side(t);
+                bool pivots = false;
+                for (const FaceBone& other : face.bones) {
+                    Tokens o;
+                    tokenize(bind.names[std::size_t(other.bone)], o);
+                    if ((other.part == FacePart::LidUpper || other.part == FacePart::LidLower) &&
+                        name_side(o) == side && o.has("pivot"))
+                        pivots = true;
+                }
+                if (pivots && !t.has("pivot"))
+                    continue;
+                FaceBone lid = fb;
+                lid.tip = first_child(bind, fb.bone);
+                kept.push_back(lid);
+            }
+            face.bones.swap(kept);
+            bool lid = false, corners[2]{}, brow = false;
+            for (const FaceBone& fb : face.bones) {
+                Tokens t;
+                tokenize(bind.names[std::size_t(fb.bone)], t);
+                const Side side = name_side(t);
+                if (fb.part == FacePart::LidUpper)
+                    lid = true;
+                if (fb.part == FacePart::CornerUpper || fb.part == FacePart::CornerLower)
+                    corners[side == Side::Right ? 1 : 0] = true;
+                if (fb.part == FacePart::BrowInner || fb.part == FacePart::BrowMid ||
+                    fb.part == FacePart::BrowOuter)
+                    brow = true;
+            }
+            if (face.eyes[0] >= 0 && face.eyes[1] >= 0)
+                rig.features |= kFeatureEyes;
+            if (lid)
+                rig.features |= kFeatureBlink;
+            if (corners[0] && corners[1])
+                rig.features |= kFeatureSmile;
+            if (brow)
+                rig.features |= kFeatureBrows;
+            if (face.jaw >= 0)
+                rig.features |= kFeatureJaw;
+        }
+
+        // Krill: Mo & Krill's rider body ("rider_head", "rider_neck_0", ...).
+        {
+            KrillRig& krill = rig.krill;
+            std::vector<std::pair<int, int>> neck, spine;
+            for (std::size_t i = 0; i < count; ++i) {
+                const std::string& name = bind.names[i];
+                if (name.size() < 6)
+                    continue;
+                std::string prefix = name.substr(0, 6);
+                for (char& c : prefix)
+                    c = lower(c);
+                if (prefix != "rider_" || classes[i].helper)
+                    continue;
+                const BoneClass& c = classes[i];
+                if (c.role == Role::Head && krill.head < 0)
+                    krill.head = int(i);
+                else if (c.role == Role::Neck)
+                    neck.emplace_back(c.chain, int(i));
+                else if (c.role == Role::Spine)
+                    spine.emplace_back(c.chain, int(i));
+                else if (c.role == Role::ArmUpper && c.side != Side::Center)
+                    krill.arm_upper[c.side == Side::Left ? 0 : 1] = int(i);
+            }
+            sort_chain(neck);
+            sort_chain(spine);
+            for (const auto& n : neck)
+                krill.neck.push_back(n.second);
+            for (const auto& n : spine)
+                krill.spine.push_back(n.second);
+            if (krill.head >= 0)
+                rig.features |= kFeatureKrill;
+        }
+
+        // Wings: "wing_<n>_<L|R>" chains (Ivy).
+        {
+            std::vector<std::pair<int, int>> joints[2];
+            for (std::size_t i = 0; i < count; ++i) {
+                Tokens t;
+                if (!tokenize(bind.names[i], t) || t.count != 3 || t.items[0] != "wing")
+                    continue;
+                int n = 0;
+                Side side{};
+                if (!number(t.items[1], n) || !side_token(t.items[2], side))
+                    continue;
+                joints[side == Side::Left ? 0 : 1].emplace_back(n, int(i));
+            }
+            for (int s = 0; s < 2; ++s) {
+                sort_chain(joints[s]);
+                for (const auto& j : joints[s]) {
+                    if (rig.wings.count[s] == int(kMaxWingJoints))
+                        break;
+                    if (rig.wings.count[s] &&
+                        !below(bind, j.second, rig.wings.bones[s][rig.wings.count[s] - 1]))
+                        break;
+                    rig.wings.bones[s][rig.wings.count[s]++] = j.second;
+                }
+            }
+            if (rig.wings.count[0] && rig.wings.count[1])
+                rig.features |= kFeatureWings;
+        }
+
+        // Tail: "tail_0..N" in parent order (Calico's cat form: "cat_tail_N";
+        // a pet's, a cloak's or a minion's prefixed tail is not the hero's).
+        for (std::string_view prefix : {std::string_view(), std::string_view("cat")}) {
+            std::vector<std::pair<int, int>> joints;
+            for (std::size_t i = 0; i < count; ++i) {
+                Tokens t;
+                if (!tokenize(bind.names[i], t))
+                    continue;
+                const std::size_t at = prefix.empty() ? 0 : 1;
+                if (t.count != at + 2 || (at && t.items[0] != prefix) || t.items[at] != "tail")
+                    continue;
+                int n = 0;
+                if (number(t.items[at + 1], n))
+                    joints.emplace_back(n, int(i));
+            }
+            sort_chain(joints);
+            std::vector<int> chain;
+            for (std::size_t j = 0; j < joints.size() && chain.size() < kMaxTailJoints; ++j) {
+                if (joints[j].first != int(j))
+                    break;
+                if (!chain.empty() && bind.parents[std::size_t(joints[j].second)] != chain.back())
+                    break;
+                chain.push_back(joints[j].second);
+            }
+            if (chain.size() >= 2) {
+                rig.tail = std::move(chain);
+                rig.features |= kFeatureTail;
+                break;
+            }
+        }
+    } catch (...) {
+        ExpressionRig empty;
+        empty.bone_count = bind.size();
+        return empty;
+    }
+    return rig;
+}
+
+std::uint32_t detail_mask(std::uint32_t features) noexcept {
+    std::uint32_t mask = 0;
+    const auto set = [&mask](Detail d) { mask |= 1u << std::uint32_t(d); };
+    for (int s = 0; s < 2; ++s)
+        if (features & (s == 0 ? kFeatureHandL : kFeatureHandR))
+            for (int which = 0; which < 4; ++which)
+                set(hand_detail(s, which));
+    if (features & kFeatureEyes)
+        for (Detail d : {Detail::LookAt, Detail::HeadFollow, Detail::EyeYaw, Detail::EyePitch})
+            set(d);
+    if (features & kFeatureBlink)
+        set(Detail::Blink);
+    if (features & kFeatureSmile)
+        set(Detail::Smile);
+    if (features & kFeatureBrows)
+        set(Detail::Brows);
+    if (features & kFeatureJaw)
+        set(Detail::Jaw);
+    if (features & kFeatureKrill)
+        for (Detail d : {Detail::KrillYaw, Detail::KrillPitch, Detail::KrillArms, Detail::KrillBend})
+            set(d);
+    if (features & kFeatureWings)
+        for (Detail d : {Detail::WingFlap, Detail::WingFold})
+            set(d);
+    if (features & kFeatureTail)
+        for (Detail d : {Detail::TailCurl, Detail::TailSway})
+            set(d);
+    return mask;
+}
+
+// ----- kernels ----------------------------------------------------------------------
+
+bool look_target(const BoneTransform& root, const double world[3], LookTarget& out) noexcept {
+    if (!world || !std::isfinite(world[0]) || !std::isfinite(world[1]) || !std::isfinite(world[2]))
+        return false;
+    const Quat r = quat_normalize(root.rotation);
+    if (!(root.scale > 1e-4f) || !std::isfinite(root.scale) || !std::isfinite(r.w))
+        return false;
+    const V3 d{float(world[0] - double(root.position[0])), float(world[1] - double(root.position[1])),
+               float(world[2] - double(root.position[2]))};
+    const V3 local = rotate(quat_conjugate(r), d) * (1.0f / root.scale);
+    if (!finite3(local))
+        return false;
+    out.valid = true;
+    out.position[0] = local.x;
+    out.position[1] = local.y;
+    out.position[2] = local.z;
+    return true;
+}
+
+bool palm_normal(const std::vector<BoneTransform>& model, const HandRig& hand, int side,
+                 float out[3]) noexcept {
+    const int index = hand.fingers[std::size_t(Finger::Index)].bones[0];
+    // The outermost knuckle: pinky, else ring, else middle (Vyper and Ivy
+    // carry three fingers).
+    int outer = -1;
+    for (Finger f : {Finger::Pinky, Finger::Ring, Finger::Middle})
+        if (outer < 0)
+            outer = hand.fingers[std::size_t(f)].bones[0];
+    const auto in = [&](int bone) { return bone >= 0 && std::size_t(bone) < model.size(); };
+    if (!in(hand.hand) || !in(index) || !in(outer) || outer == index)
+        return false;
+    for (const FingerChain& chain : hand.fingers)
+        for (int j = 0; j < chain.count; ++j)
+            if (!in(chain.bones[j]))
+                return false;
+    const V3 h = position(model, hand.hand);
+    const V3 n = cross(position(model, index) - h, position(model, outer) - h);
+    // The palm of a right hand faces index x pinky; a left hand mirrors it.
+    V3 palm;
+    if (!unit(side == 0 ? n * -1.0f : n, palm, 1e-6f))
+        return false;
+    // Every hero's bind hand rests a little flexed toward its palm. When the
+    // fingers clearly bend the other way (a mirrored or claw rig), trust them.
+    float vote = 0.0f;
+    int voters = 0;
+    for (Finger f : {Finger::Index, Finger::Middle, Finger::Ring, Finger::Pinky}) {
+        const FingerChain& chain = hand.fingers[std::size_t(f)];
+        if (chain.count < 3)
+            continue;
+        V3 a, b;
+        if (!unit(position(model, chain.bones[1]) - position(model, chain.bones[0]), a, 1e-4f) ||
+            !unit(position(model, chain.bones[2]) - position(model, chain.bones[1]), b, 1e-4f))
+            continue;
+        vote += dot(b - a * dot(b, a), palm);
+        ++voters;
+    }
+    if (voters >= 2 && vote / float(voters) < -0.05f)
+        palm = palm * -1.0f;
+    out[0] = palm.x;
+    out[1] = palm.y;
+    out[2] = palm.z;
+    return true;
+}
+
+bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleton,
+                const FaceRig& face, float forward[3], float up[3]) noexcept {
+    if (face.head < 0 || std::size_t(face.head) >= model.size() ||
+        model.size() != skeleton.size())
+        return false;
+    const V3 head = position(model, face.head);
+    V3 u{0, 0, 1};
+    const int parent = skeleton.parents[std::size_t(face.head)];
+    if (parent >= 0) {
+        V3 candidate;
+        if (unit(head - position(model, parent), candidate, 1e-3f))
+            u = candidate;
+    }
+    V3 f{1, 0, 0};
+    if (face.eyes[0] >= 0 && face.eyes[1] >= 0) {
+        const V3 mid = (position(model, face.eyes[0]) + position(model, face.eyes[1])) * 0.5f;
+        f = mid - head;
+    }
+    f = f - u * dot(f, u);
+    V3 fu;
+    if (!unit(f, fu, 1e-4f)) {
+        // Eyes straight above the head pivot: model forward, flattened.
+        V3 x{1, 0, 0};
+        x = x - u * dot(x, u);
+        if (!unit(x, fu, 1e-4f))
+            return false;
+    }
+    forward[0] = fu.x;
+    forward[1] = fu.y;
+    forward[2] = fu.z;
+    up[0] = u.x;
+    up[1] = u.y;
+    up[2] = u.z;
+    return true;
+}
+
+EyeAim aim_angles(const float direction[3], const float forward[3], const float up[3],
+                  float max_yaw, float max_pitch) noexcept {
+    EyeAim aim;
+    const V3 v = v3(direction), f = v3(forward), u = v3(up);
+    const V3 l = cross(u, f);
+    const float x = dot(v, f), y = dot(v, l), z = dot(v, u);
+    const float horizontal = std::sqrt(x * x + y * y);
+    if (!finite3(v) || !(horizontal + std::abs(z) > 1e-6f)) {
+        aim.weight = 0.0f;
+        return aim;
+    }
+    const float yaw = std::atan2(y, x) * kRadToDeg;
+    const float pitch = std::atan2(z, horizontal) * kRadToDeg;
+    // Behind the head the eyes ease back to rest instead of rolling back.
+    const float off = std::abs(yaw);
+    float t = std::clamp((off - kLookFadeStart) / (kLookFadeEnd - kLookFadeStart), 0.0f, 1.0f);
+    t = t * t * (3.0f - 2.0f * t);
+    aim.weight = 1.0f - t;
+    aim.yaw = std::clamp(yaw, -max_yaw, max_yaw);
+    aim.pitch = std::clamp(pitch, -max_pitch, max_pitch);
+    return aim;
+}
+
+Quat aim_quat(const float forward[3], const float up[3], float yaw, float pitch) noexcept {
+    const V3 f = v3(forward), u = v3(up);
+    V3 l;
+    if (!unit(cross(u, f), l, 1e-6f))
+        return Quat{};
+    // Turning about l by +a moves forward toward -up: looking up is -pitch.
+    return quat_normalize(quat_multiply(axis_quat(u, yaw), axis_quat(l, -pitch)));
+}
+
+namespace {
+
+// ----- the detail layers --------------------------------------------------------------
+
+// Per preset and finger (index, middle, ring, pinky): how much of Curl each
+// finger takes. Point keeps the index straight; Relax cascades.
+float finger_share(HandPreset preset, Finger finger) noexcept {
+    const int f = int(finger) - 1;
+    if (f < 0 || f > 3)
+        return 1.0f;
+    switch (preset) {
+    case HandPreset::Relax: {
+        static constexpr float k[4] = {0.70f, 0.85f, 1.0f, 1.1f};
+        return k[f];
+    }
+    case HandPreset::Grip: {
+        static constexpr float k[4] = {0.9f, 1.0f, 1.0f, 1.0f};
+        return k[f];
+    }
+    case HandPreset::Point:
+        return finger == Finger::Index ? 0.0f : 1.0f;
+    default:
+        return 1.0f;
+    }
+}
+
+// Degrees at 100 %: curl per joint, spread per finger, thumb per joint.
+constexpr float kCurlDeg[kMaxFingerJoints] = {65.0f, 90.0f, 70.0f, 60.0f};
+constexpr float kSpreadDeg[kFingerCount] = {0.0f, 14.0f, 0.0f, 9.0f, 20.0f};
+constexpr float kThumbDeg[kMaxFingerJoints] = {30.0f, 35.0f, 45.0f, 40.0f};
+
+// Direction of joint `j` of a chain: toward the next joint, else toward its
+// first child, else the previous joint's direction.
+bool joint_direction(const std::vector<BoneTransform>& rest, const Skeleton& skeleton,
+                     const int* bones, int count, int j, V3& out) noexcept {
+    const V3 at = position(rest, bones[j]);
+    if (j + 1 < count && unit(position(rest, bones[j + 1]) - at, out, 1e-4f))
+        return true;
+    const int child = first_child(skeleton, bones[j]);
+    if (child >= 0 && unit(position(rest, child) - at, out, 1e-4f))
+        return true;
+    if (j > 0)
+        return unit(at - position(rest, bones[j - 1]), out, 1e-4f);
+    return false;
+}
+
+void apply_hands(const Skeleton& base, const std::vector<BoneTransform>& rest,
+                 const ExpressionRig& rig, const Pose& pose, std::vector<Quat>& deltas) {
+    for (int s = 0; s < 2; ++s) {
+        if (!(rig.features & (s == 0 ? kFeatureHandL : kFeatureHandR)))
+            continue;
+        const auto preset = HandPreset(std::clamp(pose.detail(hand_detail(s, 0)), 0,
+                                                  int(HandPreset::Count) - 1));
+        const float curl = float(pose.detail(hand_detail(s, 1))) / 100.0f;
+        const float spread = float(pose.detail(hand_detail(s, 2))) / 100.0f;
+        const float thumb = float(pose.detail(hand_detail(s, 3))) / 100.0f;
+        if (curl == 0.0f && spread == 0.0f && thumb == 0.0f)
+            continue;
+        const HandRig& hand = rig.hands[s];
+        float palm_raw[3];
+        if (!palm_normal(rest, hand, s, palm_raw))
+            continue;
+        const V3 palm = v3(palm_raw);
+        const FingerChain& middle = hand.fingers[std::size_t(Finger::Middle)];
+        const FingerChain& index = hand.fingers[std::size_t(Finger::Index)];
+        const int centre_knuckle = middle.count ? middle.bones[0] : index.bones[0];
+        for (Finger finger : {Finger::Index, Finger::Middle, Finger::Ring, Finger::Pinky}) {
+            const FingerChain& chain = hand.fingers[std::size_t(finger)];
+            if (chain.count < 1)
+                continue;
+            V3 d;
+            if (!joint_direction(rest, base, chain.bones, chain.count, 0, d))
+                continue;
+            // Spread first: fan the knuckle away from the middle finger.
+            if (spread != 0.0f && kSpreadDeg[std::size_t(finger)] != 0.0f && centre_knuckle >= 0 &&
+                chain.bones[0] != centre_knuckle) {
+                V3 lateral = position(rest, chain.bones[0]) - position(rest, centre_knuckle);
+                lateral = lateral - d * dot(lateral, d);
+                V3 l, axis;
+                if (unit(lateral, l, 1e-4f) && unit(cross(d, l), axis, 1e-6f))
+                    turn_axis(deltas, chain.bones[0], axis,
+                              spread * kSpreadDeg[std::size_t(finger)]);
+            }
+            const float share = finger_share(preset, finger) * curl;
+            if (share == 0.0f && preset == HandPreset::None)
+                continue;
+            // One hinge per finger: rotating the finger about d x palm
+            // carries it toward the palm. Nudging a bent base finger hinges
+            // in its own plane when that plane agrees.
+            V3 axis;
+            if (!unit(cross(d, palm), axis, 1e-4f))
+                continue;
+            if (chain.count >= 3 && preset == HandPreset::None) {
+                const V3 a = position(rest, chain.bones[1]) - position(rest, chain.bones[0]);
+                const V3 b = position(rest, chain.bones[2]) - position(rest, chain.bones[1]);
+                V3 plane;
+                if (unit(cross(a, b), plane, 0.15f * length(a) * length(b)) &&
+                    dot(plane, axis) > 0.7f)
+                    axis = plane;
+            }
+            // A preset is absolute: the knuckle ends `share` of its full
+            // flexion below the palm plane and every later joint that much
+            // past the segment before it, whatever the bind hand already
+            // bends. Without one, Curl nudges the base pose.
+            V3 previous{};
+            bool known = preset != HandPreset::None;
+            for (int j = 0; j < chain.count; ++j) {
+                float degrees = share * kCurlDeg[std::size_t(j)];
+                V3 segment;
+                const bool has = joint_direction(rest, base, chain.bones, chain.count, j, segment);
+                known = known && has;
+                if (known) {
+                    const float flex =
+                        j == 0 ? std::asin(std::clamp(dot(segment, palm), -1.0f, 1.0f)) * kRadToDeg
+                               : std::atan2(dot(cross(previous, segment), axis),
+                                            dot(previous, segment)) *
+                                     kRadToDeg;
+                    degrees = std::clamp(degrees - flex, -150.0f, 150.0f);
+                    previous = segment;
+                }
+                turn_axis(deltas, chain.bones[j], axis, degrees);
+            }
+        }
+        // Thumb: folds toward the palm and the middle knuckle.
+        const FingerChain& t = hand.fingers[std::size_t(Finger::Thumb)];
+        if (thumb != 0.0f && t.count >= 1 && centre_knuckle >= 0) {
+            V3 toward;
+            if (unit(position(rest, centre_knuckle) - position(rest, t.bones[0]), toward, 1e-4f)) {
+                V3 target;
+                if (unit(palm + toward, target, 1e-4f)) {
+                    for (int j = 0; j < t.count; ++j) {
+                        V3 d, axis;
+                        if (!joint_direction(rest, base, t.bones, t.count, j, d) ||
+                            !unit(cross(d, target), axis, 1e-4f))
+                            continue;
+                        turn_axis(deltas, t.bones[j], axis, thumb * kThumbDeg[std::size_t(j)]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct FaceFrame {
+    V3 forward, up, left;
+    float scale = 4.0f;  // eye spacing (Source units)
+    bool valid = false;
+};
+
+FaceFrame face_frame(const std::vector<BoneTransform>& rest, const Skeleton& base,
+                     const FaceRig& face) noexcept {
+    FaceFrame frame;
+    float f[3], u[3];
+    if (!head_frame(rest, base, face, f, u))
+        return frame;
+    frame.forward = v3(f);
+    frame.up = v3(u);
+    frame.left = cross(frame.up, frame.forward);
+    if (face.eyes[0] >= 0 && face.eyes[1] >= 0)
+        frame.scale = length(position(rest, face.eyes[0]) - position(rest, face.eyes[1]));
+    else if (face.jaw >= 0)
+        frame.scale = 0.6f * length(position(rest, face.jaw) - position(rest, face.head));
+    if (!(frame.scale > 0.2f) || !std::isfinite(frame.scale))
+        frame.scale = 4.0f;
+    frame.scale = std::min(frame.scale, 40.0f);
+    frame.valid = true;
+    return frame;
+}
+
+constexpr float kJawDeg = 25.0f;
+
+void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
+                const ExpressionRig& rig, const Pose& pose, std::vector<Quat>& deltas) {
+    const float blink = float(pose.detail(Detail::Blink)) / 100.0f;
+    const float jaw = float(pose.detail(Detail::Jaw)) / 100.0f;
+    if (blink == 0.0f && jaw == 0.0f)
+        return;
+    const FaceRig& face = rig.face;
+    const FaceFrame frame = face_frame(rest, base, face);
+    if (!frame.valid)
+        return;
+    if (jaw != 0.0f && (rig.features & kFeatureJaw))
+        turn_axis(deltas, face.jaw, frame.left, jaw * kJawDeg);
+    if (blink == 0.0f || !(rig.features & kFeatureBlink))
+        return;
+    // Lid elevations (degrees above the eye's horizontal) per side: the
+    // upper lid closes most of the gap, the lower lid rises to meet it.
+    float sum[2][2]{}, n[2][2]{};
+    const auto elevation = [&](const FaceBone& fb, float& out) {
+        if (fb.tip < 0)
+            return false;
+        V3 r;
+        if (!unit(position(rest, fb.tip) - position(rest, fb.bone), r, 1e-3f))
+            return false;
+        out = std::asin(std::clamp(dot(r, frame.up), -1.0f, 1.0f)) * kRadToDeg;
+        return true;
+    };
+    const auto side_of = [&](const FaceBone& fb) {
+        return dot(position(rest, fb.bone) - position(rest, face.head), frame.left) >= 0.0f ? 0
+                                                                                           : 1;
+    };
+    for (const FaceBone& fb : face.bones) {
+        if (fb.part != FacePart::LidUpper && fb.part != FacePart::LidLower)
+            continue;
+        float e = 0.0f;
+        if (!elevation(fb, e))
+            continue;
+        const int part = fb.part == FacePart::LidUpper ? 0 : 1;
+        sum[side_of(fb)][part] += e;
+        n[side_of(fb)][part] += 1.0f;
+    }
+    for (const FaceBone& fb : face.bones) {
+        if (fb.part != FacePart::LidUpper && fb.part != FacePart::LidLower)
+            continue;
+        const int s = side_of(fb);
+        float upper = 35.0f, lower = 8.0f;
+        if (n[s][0] > 0 && n[s][1] > 0) {
+            const float up = sum[s][0] / n[s][0], low = sum[s][1] / n[s][1];
+            const float meet = low + 0.25f * (up - low);
+            upper = up - meet;
+            lower = meet - low;
+        } else if (n[s][0] > 0) {
+            upper = sum[s][0] / n[s][0] + 20.0f;
+        }
+        upper = std::clamp(upper, 5.0f, 80.0f);
+        lower = std::clamp(lower, 0.0f, 30.0f);
+        if (fb.part == FacePart::LidUpper)
+            turn_axis(deltas, fb.bone, frame.left, blink * upper);
+        else
+            turn_axis(deltas, fb.bone, frame.left, -blink * lower);
+    }
+}
+
+void apply_extras(const Skeleton& base, const std::vector<BoneTransform>& rest,
+                  const ExpressionRig& rig, const Pose& pose, std::vector<Quat>& deltas) {
+    static const V3 kX{1, 0, 0}, kNegX{-1, 0, 0}, kY{0, 1, 0}, kZ{0, 0, 1};
+    if (rig.features & kFeatureKrill) {
+        const KrillRig& k = rig.krill;
+        const float yaw = float(pose.detail(Detail::KrillYaw));
+        const float pitch = float(pose.detail(Detail::KrillPitch));
+        // Head 60 %, the neck chain 40 % (the quick-pose split).
+        const auto split = [&](V3 axis, float degrees) {
+            if (degrees == 0.0f)
+                return;
+            const float head = k.neck.empty() ? 1.0f : 0.6f;
+            turn_axis(deltas, k.head, axis, degrees * head);
+            for (int bone : k.neck)
+                turn_axis(deltas, bone, axis, degrees * (1.0f - head) / float(k.neck.size()));
+        };
+        split(kZ, yaw);
+        split(kY, pitch);
+        const float arms = float(pose.detail(Detail::KrillArms)) / 100.0f;
+        turn_axis(deltas, k.arm_upper[0], kX, arms * 70.0f);
+        turn_axis(deltas, k.arm_upper[1], kNegX, arms * 70.0f);
+        const float bend = float(pose.detail(Detail::KrillBend)) / 100.0f;
+        if (!k.spine.empty())
+            for (int bone : k.spine)
+                turn_axis(deltas, bone, kY, bend * 40.0f / float(k.spine.size()));
+    }
+    if (rig.features & kFeatureWings) {
+        const float flap = float(pose.detail(Detail::WingFlap)) / 100.0f;
+        const float fold = float(pose.detail(Detail::WingFold)) / 100.0f;
+        static constexpr float kFlap[kMaxWingJoints] = {45.0f, 20.0f, 10.0f, 5.0f};
+        static constexpr float kFold[kMaxWingJoints] = {55.0f, 45.0f, 30.0f, 20.0f};
+        for (int s = 0; s < 2 && (flap != 0.0f || fold != 0.0f); ++s) {
+            const int count = rig.wings.count[s];
+            for (int j = 0; j < count; ++j) {
+                V3 d, axis;
+                if (!joint_direction(rest, base, rig.wings.bones[s], count, j, d))
+                    continue;
+                // Fold sweeps each segment back, then flap lifts it.
+                if (fold != 0.0f && unit(cross(d, kNegX), axis, 1e-3f))
+                    turn_axis(deltas, rig.wings.bones[s][j], axis, fold * kFold[std::size_t(j)]);
+                if (flap != 0.0f && unit(cross(d, kZ), axis, 1e-3f))
+                    turn_axis(deltas, rig.wings.bones[s][j], axis, flap * kFlap[std::size_t(j)]);
+            }
+        }
+    }
+    if ((rig.features & kFeatureTail) && !rig.tail.empty()) {
+        const float n = float(rig.tail.size());
+        const float curl = float(pose.detail(Detail::TailCurl)) / 100.0f;
+        const float sway = float(pose.detail(Detail::TailSway)) / 100.0f;
+        for (int bone : rig.tail) {
+            turn_axis(deltas, bone, kY, curl * 110.0f / n);
+            turn_axis(deltas, bone, kZ, sway * 80.0f / n);
+        }
+    }
+}
+
+// The rotation that carries the base model axes at `bone`'s parent onto the
+// posed ones (identity at a root).
+Quat carry(const Skeleton& skeleton, const std::vector<BoneTransform>& rest,
+           const std::vector<BoneTransform>& posed, int bone) noexcept {
+    const int parent = skeleton.parents[std::size_t(bone)];
+    if (parent < 0)
+        return Quat{};
+    return quat_normalize(quat_multiply(posed[std::size_t(parent)].rotation,
+                                        quat_conjugate(rest[std::size_t(parent)].rotation)));
+}
+
+// Right-compose `q` onto a bone's delta: it turns inside whatever that
+// bone already does (its quick pose, an override).
+void turn_inside(std::vector<Quat>& deltas, int bone, const Quat& q) {
+    if (bone < 0 || std::size_t(bone) >= deltas.size())
+        return;
+    deltas[std::size_t(bone)] = quat_normalize(quat_multiply(deltas[std::size_t(bone)], q));
+}
+
+void apply_eyes(const Skeleton& base, const std::vector<BoneTransform>& rest,
+                const ExpressionRig& rig, const Pose& pose, const LookTarget* look,
+                std::vector<Quat>& deltas) {
+    if (!(rig.features & kFeatureEyes))
+        return;
+    const FaceRig& face = rig.face;
+    const bool looking = pose.looking() && look && look->valid;
+    const float manual_yaw = float(pose.detail(Detail::EyeYaw));
+    const float manual_pitch = float(pose.detail(Detail::EyePitch));
+    if (!looking && manual_yaw == 0.0f && manual_pitch == 0.0f)
+        return;
+    float f[3], u[3];
+    if (!head_frame(rest, base, face, f, u))
+        return;
+    const V3 target = looking ? v3(look->position) : V3{};
+    std::vector<BoneTransform> posed;
+    // Head follow: the head (and a little of the neck) turn part of the way.
+    const float follow = looking ? float(pose.detail(Detail::HeadFollow)) / 100.0f : 0.0f;
+    if (follow > 0.0f && face.head >= 0 && solve_model(base, deltas, posed)) {
+        const int head = face.head;
+        const Quat head_frame_now =
+            quat_multiply(carry(base, rest, posed, head), quat_normalize(deltas[std::size_t(head)]));
+        const V3 v = rotate(quat_conjugate(head_frame_now), target - position(posed, head));
+        const float dir[3] = {v.x, v.y, v.z};
+        const EyeAim aim = aim_angles(dir, f, u, kHeadFollowMaxYaw, kHeadFollowMaxPitch);
+        const float yaw = aim.yaw * aim.weight * follow;
+        const float pitch = aim.pitch * aim.weight * follow;
+        const int parent = base.parents[std::size_t(head)];
+        Tokens t;
+        const bool neck = parent >= 0 && tokenize(base.names[std::size_t(parent)], t) &&
+                          t.has("neck");
+        const float head_part = neck ? 0.7f : 1.0f;
+        turn_inside(deltas, head, aim_quat(f, u, yaw * head_part, pitch * head_part));
+        if (neck)
+            turn_inside(deltas, parent,
+                        aim_quat(f, u, yaw * (1.0f - head_part), pitch * (1.0f - head_part)));
+    }
+    if (looking && !solve_model(base, deltas, posed))
+        return;
+    for (int s = 0; s < 2; ++s) {
+        const int eye = face.eyes[s];
+        if (eye < 0)
+            continue;
+        float yaw = 0.0f, pitch = 0.0f;
+        if (looking) {
+            const Quat frame =
+                quat_multiply(carry(base, rest, posed, eye), quat_normalize(deltas[std::size_t(eye)]));
+            const V3 v = rotate(quat_conjugate(frame), target - position(posed, eye));
+            const float dir[3] = {v.x, v.y, v.z};
+            const EyeAim aim = aim_angles(dir, f, u, kEyeMaxYaw, kEyeMaxPitch);
+            yaw = aim.yaw * aim.weight;
+            pitch = aim.pitch * aim.weight;
+        }
+        yaw = std::clamp(yaw + manual_yaw, -kEyeTotalYaw, kEyeTotalYaw);
+        pitch = std::clamp(pitch + manual_pitch, -kEyeTotalPitch, kEyeTotalPitch);
+        turn_inside(deltas, eye, aim_quat(f, u, yaw, pitch));
+    }
+}
+
+}  // namespace
+
+bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const ExpressionRig& rig,
+                    const Pose& pose, Skeleton& out) {
+    if (!rig.fits(base) || bind.size() != base.size() || pose.details_default())
+        return false;
+    bool hands = false;
+    for (int s = 0; s < 2; ++s)
+        hands |= (rig.features & (s == 0 ? kFeatureHandL : kFeatureHandR)) &&
+                 pose.detail(hand_detail(s, 0)) != 0;
+    const float smile = (rig.features & kFeatureSmile) ? float(pose.detail(Detail::Smile)) / 100.0f
+                                                       : 0.0f;
+    const float brows = (rig.features & kFeatureBrows) ? float(pose.detail(Detail::Brows)) / 100.0f
+                                                       : 0.0f;
+    if (!hands && smile == 0.0f && brows == 0.0f)
+        return false;
+    try {
+        Skeleton shaped;
+        shaped.names = base.names;
+        shaped.parents = base.parents;
+        shaped.bind_local = base.bind_local;
+        // A preset hand starts from the bind hand (straight fingers).
+        for (int s = 0; s < 2; ++s) {
+            if (!(rig.features & (s == 0 ? kFeatureHandL : kFeatureHandR)) ||
+                pose.detail(hand_detail(s, 0)) == 0)
+                continue;
+            for (const FingerChain& chain : rig.hands[s].fingers)
+                for (int j = 0; j < chain.count; ++j) {
+                    const auto b = std::size_t(chain.bones[j]);
+                    shaped.bind_local[b].rotation = bind.bind_local[b].rotation;
+                    for (int axis = 0; axis < 3; ++axis)
+                        shaped.bind_local[b].position[axis] = bind.bind_local[b].position[axis];
+                }
+        }
+        if (smile != 0.0f || brows != 0.0f) {
+            std::vector<BoneTransform> rest;
+            if (!solve_model(shaped, {}, rest))
+                return false;
+            const FaceFrame frame = face_frame(rest, shaped, rig.face);
+            if (frame.valid) {
+                const V3 u = frame.up, f = frame.forward, l = frame.left;
+                const float k = frame.scale;
+                const V3 head = position(rest, rig.face.head);
+                for (const FaceBone& fb : rig.face.bones) {
+                    const float side = dot(position(rest, fb.bone) - head, l);
+                    const V3 out_dir = std::abs(side) < 0.05f * k ? V3{} : l * (side > 0 ? 1.0f : -1.0f);
+                    V3 offset{};
+                    switch (fb.part) {
+                    case FacePart::CornerUpper:
+                    case FacePart::CornerLower: {
+                        const float share = fb.part == FacePart::CornerLower ? 0.7f : 1.0f;
+                        if (smile > 0)
+                            offset = (u * 0.20f - f * 0.10f + out_dir * 0.07f) * (k * smile * share);
+                        else if (smile < 0)
+                            offset = (u * -0.16f + out_dir * 0.02f) * (k * -smile * share);
+                        break;
+                    }
+                    case FacePart::Cheek:
+                        if (smile > 0)
+                            offset = (u * 0.08f - f * 0.02f) * (k * smile);
+                        break;
+                    case FacePart::BrowInner:
+                        if (brows > 0)
+                            offset = (u * 0.14f + f * 0.01f) * (k * brows);
+                        else if (brows < 0)
+                            offset = (u * -0.12f - out_dir * 0.07f + f * 0.03f) * (k * -brows);
+                        break;
+                    case FacePart::BrowMid:
+                        if (brows > 0)
+                            offset = (u * 0.14f + f * 0.01f) * (k * brows);
+                        else if (brows < 0)
+                            offset = (u * -0.09f - out_dir * 0.03f) * (k * -brows);
+                        break;
+                    case FacePart::BrowOuter:
+                        if (brows > 0)
+                            offset = (u * 0.11f) * (k * brows);
+                        else if (brows < 0)
+                            offset = (u * -0.05f) * (k * -brows);
+                        break;
+                    default:
+                        break;
+                    }
+                    if (length(offset) == 0.0f)
+                        continue;
+                    // Model-space shift -> the bone's parent-local position.
+                    const int parent = shaped.parents[std::size_t(fb.bone)];
+                    V3 local = offset;
+                    if (parent >= 0) {
+                        const BoneTransform& p = rest[std::size_t(parent)];
+                        local = rotate(quat_conjugate(quat_normalize(p.rotation)), offset) *
+                                (1.0f / p.scale);
+                    }
+                    if (!finite3(local))
+                        continue;
+                    BoneTransform& t = shaped.bind_local[std::size_t(fb.bone)];
+                    t.position[0] += local.x;
+                    t.position[1] += local.y;
+                    t.position[2] += local.z;
+                }
+            }
+        }
+        if (!valid_skeleton(shaped))
+            return false;
+        out = std::move(shaped);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
+                                   const ExpressionRig* rig, const Pose& pose,
+                                   const LookTarget* look) {
+    if (!rig || !rig->fits(base) || pose.details_default())
+        return pose_deltas(base, map, pose);
+    std::vector<Quat> deltas = quick_deltas(base, map, pose);
+    if (deltas.size() != base.size())
+        return deltas;
+    std::vector<BoneTransform> rest;
+    if (!solve_model(base, {}, rest)) {
+        apply_overrides(base, pose, deltas);
+        return deltas;
+    }
+    try {
+        apply_hands(base, rest, *rig, pose, deltas);
+        apply_face(base, rest, *rig, pose, deltas);
+        apply_extras(base, rest, *rig, pose, deltas);
+        apply_overrides(base, pose, deltas);
+        apply_eyes(base, rest, *rig, pose, look, deltas);
+    } catch (...) {
+        return pose_deltas(base, map, pose);
+    }
+    return deltas;
+}
+
+}  // namespace dolly::rig

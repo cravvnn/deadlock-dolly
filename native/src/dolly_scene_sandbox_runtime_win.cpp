@@ -19,6 +19,7 @@
 #include "MinHook.h"
 #include "dolly_clip_service.hpp"
 #include "dolly_rig_cloth.hpp"
+#include "dolly_rig_expressions.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_weather_runtime.hpp"
@@ -290,6 +291,14 @@ struct RigState {
     double cloth_time = -1.0;
     bool cloth_idle = false;
     bool cloth_live = false;  // the last solve applied the pass
+    // Hands, face and extras: the bones this skeleton offers for each
+    // control (mapped once at spawn), the scratch skeleton a preset hand or
+    // a Smile / Brows shift poses on, and the camera Look at camera last aimed
+    // at (re-solved when the camera moves).
+    rig::ExpressionRig expressions;
+    rig::Skeleton shaped;
+    double look_camera[3]{};
+    bool look_live = false;
     bool has_idle() const noexcept { return idle.size() == skeleton.size() && idle.size(); }
 };
 // `object` is the prop, the CreateLightObject light, or the first frustum of a
@@ -434,6 +443,15 @@ std::uint32_t gFreezeReadyUid = 0;
 std::vector<rig::BoneOverride> gFreezeBones;
 // Cloth Reset from the drawer: the uid whose drape snaps to rest next tick.
 std::atomic<std::uint32_t> gClothResetUid{0};
+// The main view's camera (set_view_camera), for Look at camera. A torn read
+// across the three values is one frame of a moving camera; it is never used
+// once it is older than kViewCameraTicks.
+std::atomic<double> gViewCamera[3]{};
+std::atomic<std::uint32_t> gViewCameraStamp{0};
+std::atomic<bool> gViewCameraSet{false};
+constexpr std::uint32_t kViewCameraTicks = 30;
+// How far the camera moves before a looking character re-solves (units).
+constexpr double kLookResolve = 0.05;
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
@@ -1408,6 +1426,7 @@ std::shared_ptr<RigState> load_rig(const void* model) noexcept {
         state->map = rig::build_rig_map(skeleton, state->classes);
         if (!state->map.riggable())
             return {};
+        state->expressions = rig::build_expression_rig(skeleton, state->classes, state->map);
         state->matrices.resize(count);
         return state;
     } catch (...) {
@@ -1808,6 +1827,32 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
         rig::apply_cloth(*state.cloth, settings, cloth_wind(), step, root, model, state.cloth_state);
 }
 
+bool view_camera(double out[3]) noexcept {
+    if (!gViewCameraSet.load(std::memory_order_acquire))
+        return false;
+    const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+    if (tick - gViewCameraStamp.load(std::memory_order_acquire) > kViewCameraTicks)
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        out[axis] = gViewCamera[axis].load(std::memory_order_relaxed);
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
+// Whether a character with Look at camera on should re-solve: the camera
+// moved since its last solve, or it appeared or went away.
+bool look_moved(const RigState& state, const rig::Pose* pose) noexcept {
+    if (!pose || !pose->looking() || !(state.expressions.features & rig::kFeatureEyes))
+        return state.look_live;
+    double camera[3];
+    if (!view_camera(camera))
+        return state.look_live;
+    if (!state.look_live)
+        return true;
+    const double dx = camera[0] - state.look_camera[0], dy = camera[1] - state.look_camera[1],
+                 dz = camera[2] - state.look_camera[2];
+    return dx * dx + dy * dy + dz * dz > kLookResolve * kLookResolve;
+}
+
 std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const ClipFrame* clip,
                                    bool want_info, bool& solved) noexcept {
     solved = false;
@@ -1838,8 +1883,30 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
         const bool clipped = clip && clip->active && clip->base && clip->attach;
         const rig::Skeleton& base = clipped ? *clip->base : idle ? state.idle : state.skeleton;
-        const auto deltas = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
-                                                   : std::vector<rig::Quat>{};
+        // Hands, face and extras: a preset hand starts from the bind fingers
+        // and Smile / Brows shift the face bones, on a scratch copy of the
+        // base; Look at camera aims at the main view's camera.
+        const bool details = pose && !pose->details_default() && state.expressions.fits(base);
+        const rig::Skeleton& shown =
+            details && rig::shape_skeleton(base, state.skeleton, state.expressions, *pose,
+                                           state.shaped)
+                ? state.shaped
+                : base;
+        rig::LookTarget look;
+        state.look_live = false;
+        if (details && pose->looking() && (state.expressions.features & rig::kFeatureEyes)) {
+            double camera[3];
+            if (view_camera(camera) && rig::look_target(root, camera, look)) {
+                for (int axis = 0; axis < 3; ++axis)
+                    state.look_camera[axis] = camera[axis];
+                state.look_live = true;
+            }
+        }
+        const auto deltas =
+            pose && pose->edited()
+                ? rig::character_deltas(shown, state.map, details ? &state.expressions : nullptr,
+                                        *pose, look.valid ? &look : nullptr)
+                : std::vector<rig::Quat>{};
         static const std::vector<rig::Attachment> kNone;
         const std::vector<rig::Attachment>& attach =
             clipped ? *clip->attach : idle ? state.attach : kNone;
@@ -1848,7 +1915,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         // bones layer on top. The rotate-ring frames come from the same solve.
         rig::TwistHistory* history = twist_history(state, clipped ? clip : nullptr, idle);
         rig::ConstrainedSolve constrained;
-        if (!rig::solve_constrained(base, deltas, attach, state.constraints.get(), history,
+        if (!rig::solve_constrained(shown, deltas, attach, state.constraints.get(), history,
                                     constrained, want_info) ||
             constrained.model.size() != state.matrices.size())
             return {};
@@ -1870,7 +1937,11 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         }
         solved = true;
         if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
-            solve_freeze(state, base, deltas, idle, item.uid);
+            // The frozen rows hold the clip frame, quick pose and overrides;
+            // hands, face and extras stay live controls on top of them.
+            const auto plain = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
+                                                      : std::vector<rig::Quat>{};
+            solve_freeze(state, base, plain, idle, item.uid);
             gFreezeUid.store(0, std::memory_order_release);
         }
         if (!want_info)
@@ -1896,6 +1967,8 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             info->cloth_nodes = std::uint32_t(state.cloth->nodes.size());
         }
         info->cloth_live = state.cloth_live;
+        info->detail_features = state.expressions.features;
+        info->looking = state.look_live;
         // The frames the viewport rotate rings turn about (pure math, bounded
         // by the skeleton; an unsolvable set just leaves the rings on the root).
         if (frames.size() == state.matrices.size()) {
@@ -1926,7 +1999,8 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     evaluate_clip(state, item, pose, clip);
     const bool restore = !clip.active && state.animating;
     const bool draping = cloth_ticking(state, pose) ||
-                         gClothResetUid.load(std::memory_order_acquire) == item.uid;
+                         gClothResetUid.load(std::memory_order_acquire) == item.uid ||
+                         look_moved(state, pose);
     if (!force && clip.active && !clip.changed && !restore && !draping &&
         gFreezeUid.load(std::memory_order_acquire) != item.uid) {
         publish_clip_status(clip.status);
@@ -1996,7 +2070,8 @@ void animate_clips(const Config& config) noexcept {
                            (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
                            state.animating || freeze == uid || arrived ||
                            cloth_ticking(state, pose) ||
-                           gClothResetUid.load(std::memory_order_acquire) == uid;
+                           gClothResetUid.load(std::memory_order_acquire) == uid ||
+                           look_moved(state, pose);
         if (!wants || (state.solved_tick == tick && !arrived))
             continue;
         const Item* item = config.find(uid);
@@ -2673,6 +2748,16 @@ bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) no
     gFreezeReadyUid = 0;
     gFreezeBones.clear();
     return true;
+}
+
+void set_view_camera(const double position[3]) noexcept {
+    if (!position || !std::isfinite(position[0]) || !std::isfinite(position[1]) ||
+        !std::isfinite(position[2]))
+        return;
+    for (int axis = 0; axis < 3; ++axis)
+        gViewCamera[axis].store(position[axis], std::memory_order_relaxed);
+    gViewCameraStamp.store(gTicks.load(std::memory_order_relaxed), std::memory_order_release);
+    gViewCameraSet.store(true, std::memory_order_release);
 }
 
 void set_session_clock(double replay_time, bool moving) noexcept {

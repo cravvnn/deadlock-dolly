@@ -431,8 +431,10 @@ endif()
 # the same engine-free library.
 # The Browse clips popup's badges, faceted filter and stick-figure projection
 # are pure math over the same types, so they live here too.
+# Hands, face and hero extras (the per-character auto-mapping and its pose
+# layer) are pure math over the same types too.
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
-    src/dolly_clip_browse.cpp)
+    src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -502,6 +504,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_cloth_tests COMMAND rig_cloth_tests)
     set_tests_properties(native_rig_cloth_tests PROPERTIES TIMEOUT 120)
+endif()
+# Hands, face and hero extras: finger, face, wing, tail and rider mapping,
+# palm-side curl on both hands, Look at camera and the DLYRIG01 detail rows.
+# Its CTest maps every installed character when the game is present.
+if(BUILD_TESTING)
+    add_executable(rig_controls_tests tests/rig_controls_tests.cpp)
+    target_include_directories(rig_controls_tests PRIVATE src)
+    target_link_libraries(rig_controls_tests PRIVATE dolly_rig_constraints dolly_vnmclip)
+    if(MSVC)
+        target_compile_options(rig_controls_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_controls_tests COMMAND rig_controls_tests)
+    set_tests_properties(native_rig_controls_tests PROPERTIES TIMEOUT 120)
 endif()
 # The Scene sandbox clip worker (catalogs, decode LRU, skeleton binding,
 # per-model constraint lists): engine-free, so its CTest runs against the

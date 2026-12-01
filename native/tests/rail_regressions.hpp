@@ -1,3 +1,4 @@
+#include "dolly_rig_expressions.hpp"
 #include "dolly_weather_runtime.hpp"
 #include <cstring>
 #include <vector>
@@ -1585,6 +1586,10 @@ static void rail_ui_fix_regressions(const char* output) {
             const auto haze = install_haze_rig(hero);
             haze->cloth_pieces[2] = 2;
             haze->cloth_nodes = 6;
+            // Every hands / face / extras section, so the Pose page has its
+            // tallest section (Face) to scroll.
+            haze->detail_features = dolly::rig::kFeatureHands | dolly::rig::kFeatureFace |
+                                    dolly::rig::kFeatureExtras;
         }
 
         ImTextureID background = 0;
@@ -1763,9 +1768,29 @@ static void rail_ui_fix_regressions(const char* output) {
             frame();
             settle(6);
         }
+        // The Pose page opens on Selected bone; Quick pose is its own
+        // section (opening it closes Selected bone).
+        require(panel.sandbox_pose_section() == 4,
+                "Rail UI fixes: the Pose page did not open on Selected bone");
+        ctx->NavNextActivateId = drawer()->GetID("Quick pose##rig-section-quick");
+        frame();
+        settle(6);
+        require(panel.sandbox_pose_section() == 0, "Rail UI fixes: Quick pose did not open");
         ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
         frame();
         settle(40);
+        require(panel.sandbox_quick_group(1), "Rail UI fixes: Arms did not open");
+        // Face closes Quick pose; the tallest section, Extras with Krill,
+        // wings and a tail, scrolls the page.
+        ctx->NavNextActivateId = drawer()->GetID("Face##rig-section-face");
+        frame();
+        settle(20);
+        require(panel.sandbox_pose_section() == 2, "Rail UI fixes: Face did not open alone");
+        capture("rig_face_open");
+        ctx->NavNextActivateId = drawer()->GetID("Extras##rig-section-extras");
+        frame();
+        settle(40);
+        require(panel.sandbox_pose_section() == 3, "Rail UI fixes: Extras did not open");
         auto* scroll = find("##drawer-scroll");
         require(scroll != nullptr && scroll->ScrollbarY,
                 "Rail UI fixes: the open Rig drawer does not scroll");
@@ -1794,7 +1819,13 @@ static void rail_ui_fix_regressions(const char* output) {
                 "The left drawer handle strip is no longer 44 px");
         capture("left_scrollbar");
 
-        // 3. Typing "-25" over the Selected bone Pitch value.
+        // 3. Typing "-25" over the Selected bone Pitch value (its section
+        //    open again, which folds Quick pose away).
+        ctx->NavNextActivateId = drawer()->GetID("Selected bone##rig-section-bone");
+        frame();
+        settle(40);
+        require(panel.sandbox_pose_section() == 4,
+                "Rail UI fixes: Selected bone did not reopen");
         char label[64];
         std::snprintf(label, sizeof(label), "Pitch###rig-%u-b%08x-0", hero.uid,
                       panel.sandbox_rig_bone_key());
@@ -2084,6 +2115,10 @@ static void rig_tab_regressions(const char* output) {
     sb.count = 2;
     sb.sequence = 9;
     const auto info = install_haze_rig(hero);
+    // The stub offers every hands / face / extras section (an Abrams-like
+    // face, Ivy's wings, a tail and Krill) so each one is exercised.
+    info->detail_features =
+        dolly::rig::kFeatureHands | dolly::rig::kFeatureFace | dolly::rig::kFeatureExtras;
     settle(40);
     {
         const ImVec4 top = panel.rail_drawer_rect(6), low = panel.rail_drawer_rect(7);
@@ -2163,7 +2198,12 @@ static void rig_tab_regressions(const char* output) {
     }
     capture("left_rig_drawer_calm");
 
-    // 5. Arms opens on its own; Head & spine and Legs stay shut.
+    // 5. Quick pose opens as its own section (closing Selected bone); Arms
+    //    opens on its own; Head & spine and Legs stay shut.
+    ctx->NavNextActivateId = drawer()->GetID("Quick pose##rig-section-quick");
+    frame();
+    settle(10);
+    require(panel.sandbox_pose_section() == 0, "Rig tab: Quick pose did not open");
     ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
     frame();
     settle(30);
@@ -2190,17 +2230,22 @@ static void rig_tab_regressions(const char* output) {
                 !panel.sandbox_quick_group(2),
             "Rig tab: opening Arms did not close Head & spine");
 
-    // 5c. Over the taller Curves bar the Arms page scrolls under the sticky
-    //     header: the header keeps its place above the scroll child, and the
-    //     hairline under it shows only once the body scrolls.
+    // 5c. Over the taller Curves bar the tallest section (Extras with Krill,
+    //     wings and a tail) scrolls under the sticky header: the header keeps
+    //     its place above the scroll child, and the hairline under it shows
+    //     only once the body scrolls.
     {
+        ctx->NavNextActivateId = drawer()->GetID("Extras##rig-section-extras");
+        frame();
+        settle(20);
+        require(panel.sandbox_pose_section() == 3, "Rig tab: Extras did not open");
         ctx->NavNextActivateId = find("##lite-timeline")->GetID("Curves");
         frame();
         settle(40);
         require(panel.timeline_mode() == 2, "Rig tab: Curves did not open");
         auto* body = find("##drawer-scroll");
         require(body != nullptr && body->ScrollbarY,
-                "Rig tab: the Arms page does not scroll over the Curves bar");
+                "Rig tab: the Extras section does not scroll over the Curves bar");
         const ImVec4 open = panel.rail_drawer_rect(7);
         require(std::abs(open.w - (find("##lite-timeline")->Pos.y - 22.0f * s)) <= 1.0f,
                 "Rig tab: the drawer does not stop 22 px above the docked Curves bar");
@@ -2228,6 +2273,12 @@ static void rig_tab_regressions(const char* output) {
         frame();
         settle(40);
         require(panel.timeline_mode() == 0, "Rig tab: Curves did not return to Replay");
+        // Back to Quick pose: Arms is still the open group.
+        ctx->NavNextActivateId = drawer()->GetID("Quick pose##rig-section-quick");
+        frame();
+        settle(30);
+        require(panel.sandbox_pose_section() == 0 && panel.sandbox_quick_group(1),
+                "Rig tab: Quick pose did not reopen on Arms");
     }
 
     // 5d. Dragging the transport up off its dock never crushes the drawer.
@@ -2325,6 +2376,8 @@ static void rig_tab_regressions(const char* output) {
     pick_bone(11);
     require(panel.sandbox_rig_bone_key() == hand_key && !panel.sandbox_gizmo_active(),
             "Rig tab: clicking the hand dot did not pick it");
+    require(panel.sandbox_pose_section() == 4,
+            "Rig tab: a viewport bone pick did not open Selected bone");
     io.AddMousePosEvent(-100, -100);
     settle(4);
     // The same rings the overlay draws: the hand origin, the character frame
@@ -3388,6 +3441,137 @@ static void rig_tab_regressions(const char* output) {
         ctx->NavNextActivateId = host()->GetID("Pose##sandbox-rig-page-pose");
         frame();
         settle(3);
+        observed_actions.clear();
+    }
+
+    // 9e. Hands / Face / Extras: one section open at a time; a preset, the
+    //     Look at camera toggle and each section Reset send one unmerged
+    //     action 176 with the whole group packed; a typed slider merges.
+    {
+        auto packed = [](const std::int8_t* v) {
+            std::uint32_t bits = 0;
+            for (unsigned at = 0; at < 4; ++at)
+                bits |= std::uint32_t(int(v[at]) + dolly::rig::kDetailBias) << (8 * at);
+            return double(bits);
+        };
+        auto group_sent = [&](int group, std::array<std::int8_t, 8> values, double merge) {
+            for (const auto& a : observed_actions)
+                if (a.action == dolly::EditorAction::SceneSandboxRigDetail &&
+                    a.pose[0] == double(group) && a.pose[1] == packed(values.data()) &&
+                    a.pose[2] == packed(values.data() + 4) && a.pose[3] == merge &&
+                    a.pose[4] == 0 && a.pose[5] == 0 && a.pose[6] == 0)
+                    return true;
+            return false;
+        };
+        auto open_section = [&](const char* id, int section) {
+            ctx->NavNextActivateId = drawer()->GetID(id);
+            frame();
+            settle(10);
+            require(panel.sandbox_pose_section() == section, "Rig details: a section did not open");
+            const ImVec4 header = panel.rail_rig_header_rect();
+            for (int at = 0; at < 5; ++at) {
+                const ImVec4 r = panel.sandbox_rig_rect(6 + unsigned(at));
+                require(empty(r) || r.z <= header.z + .5f,
+                        "Rig details: a section header spills past the drawer");
+            }
+        };
+        io.AddMousePosEvent(-100, -100);
+        open_section("Hands##rig-section-hands", 1);
+        require(panel.sandbox_hand_side() == 1, "Hands: the page did not start on the right hand");
+        {
+            const ImVec4 header = panel.rail_rig_header_rect();
+            const ImVec4 last = panel.sandbox_rig_rect(13), slider = panel.sandbox_rig_rect(11);
+            require(!empty(last) && last.z <= header.z + .5f && !empty(slider) &&
+                        slider.z <= header.z + .5f,
+                    "Hands: the presets or sliders spill past the drawer");
+        }
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Fist##rig-hand-preset-2");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    group_sent(0, {0, 0, 0, 0, 2, 100, 0, 90}, 0.0),
+                "Hands: Fist did not send one unmerged action 176 for the right hand");
+        require(panel.sandbox_detail_shown(unsigned(dolly::rig::Detail::HandCurlR)) == 100,
+                "Hands: Fist did not show at once");
+        ctx->NavNextActivateId = drawer()->GetID("Left##rig-hand-left");
+        frame();
+        settle(4);
+        require(panel.sandbox_hand_side() == 0, "Hands: Left did not switch sides");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Point##rig-hand-preset-4");
+        frame();
+        settle(4);
+        require(observed_actions.size() == 1 &&
+                    group_sent(0, {4, 100, 0, 85, 2, 100, 0, 90}, 0.0),
+                "Hands: Point on the left did not keep the right fist");
+        capture("rig_hands_open");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Reset##rig-hands-reset");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 && group_sent(0, {}, 0.0),
+                "Hands: Reset did not clear both hands in one step");
+
+        open_section("Face##rig-section-face", 2);
+        {
+            const ImVec4 header = panel.rail_rig_header_rect(), about = panel.sandbox_rig_rect(12);
+            require(!empty(about) && about.z <= header.z + .5f &&
+                        std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
+                    "Face: the (i) is missing or spills");
+        }
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Look at camera##rig-face-look");
+        frame();
+        settle(4);
+        require(observed_actions.size() == 1 && group_sent(1, {1, 0, 0, 0, 0, 0, 0, 0}, 0.0),
+                "Face: Look at camera did not send one unmerged action 176");
+        capture("rig_face_look");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Reset##rig-face-reset");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 1 && group_sent(1, {}, 0.0),
+                "Face: Reset did not clear the face");
+
+        open_section("Extras##rig-section-extras", 3);
+        {
+            char label[64];
+            std::snprintf(label, sizeof(label), "Wing flap###rig-%u-d%zu", hero.uid,
+                          std::size_t(dolly::rig::Detail::WingFlap));
+            rf::ReadoutRects flap{};
+            require(rf::FindReadout(label, &flap), "Extras: the Wing flap readout is missing");
+            const ImVec2 at = flap.value.GetCenter();
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+            require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
+                    "Extras: clicking the Wing flap value did not open typing");
+            observed_actions.clear();
+            io.AddInputCharactersUTF8("40");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            settle(3);
+            require(group_sent(2, {0, 0, 0, 0, 40, 0, 0, 0}, 1.0),
+                    "Extras: a typed Wing flap did not send a merged action 176");
+            io.AddMousePosEvent(-100, -100);
+            settle(2);
+        }
+        // A hero without hands, face or extras shows none of those sections.
+        const std::uint32_t features = info->detail_features;
+        info->detail_features = 0;
+        settle(4);
+        require(empty(panel.sandbox_rig_rect(7)) && empty(panel.sandbox_rig_rect(8)) &&
+                    empty(panel.sandbox_rig_rect(9)) && !empty(panel.sandbox_rig_rect(6)),
+                "Rig details: sections the hero lacks are still offered");
+        info->detail_features = features;
+        panel.set_sandbox_pose_section(0);
+        settle(4);
         observed_actions.clear();
     }
 

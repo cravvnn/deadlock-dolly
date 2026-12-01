@@ -259,17 +259,91 @@ struct ClothSettings {
 // Clamp every amount to its range and its 0.01 step; false for a non-finite one.
 bool normalize_cloth(ClothSettings& settings) noexcept;
 
+// ----- Hands, face and hero extras -------------------------------------------------
+// Twenty-four small integer controls in three groups of eight (dolly_rig_
+// expressions.hpp maps them onto each skeleton). Every default is 0, so a
+// character that never touched them carries nothing on the wire or in JSON.
+//   Hands  (group 0): per side a preset id (HandPreset), Curl, Spread, Thumb (%).
+//   Face   (group 1): Look at camera (0/1), Head follow (%), Eye yaw / pitch
+//                     (degrees), Blink, Smile, Brows, Jaw (%).
+//   Extras (group 2): Krill head yaw / pitch (degrees), Krill arms, Krill bend,
+//                     Wing flap, Wing fold, Tail curl, Tail sway (%).
+enum class Detail : std::uint8_t {
+    HandPresetL = 0,
+    HandCurlL,
+    HandSpreadL,
+    HandThumbL,
+    HandPresetR,
+    HandCurlR,
+    HandSpreadR,
+    HandThumbR,
+    LookAt,
+    HeadFollow,
+    EyeYaw,
+    EyePitch,
+    Blink,
+    Smile,
+    Brows,
+    Jaw,
+    KrillYaw,
+    KrillPitch,
+    KrillArms,
+    KrillBend,
+    WingFlap,
+    WingFold,
+    TailCurl,
+    TailSway,
+    Count
+};
+inline constexpr std::size_t kDetailCount = std::size_t(Detail::Count);
+inline constexpr std::size_t kDetailGroupSize = 8;
+inline constexpr std::size_t kDetailGroups = kDetailCount / kDetailGroupSize;
+static_assert(kDetailGroups * kDetailGroupSize == kDetailCount, "Three groups of eight");
+enum class DetailGroup : std::uint8_t { Hands = 0, Face, Extras };
+
+// One-click hand shapes. A preset starts the fingers from the bind (open)
+// hand, so it reads the same on Idle, Bind or a clip; with None the sliders
+// nudge whatever the base pose holds. Point keeps the index finger straight.
+enum class HandPreset : std::uint8_t { None = 0, Relax, Fist, Grip, Point, Open, Count };
+inline constexpr const char* kHandPresetLabels[] = {"", "Relax", "Fist", "Grip", "Point", "Open"};
+struct HandShape {
+    std::int8_t curl, spread, thumb;
+};
+// The slider values a preset click sets (None: all zero).
+HandShape hand_preset_shape(HandPreset preset) noexcept;
+
+struct DetailInfo {
+    const char* id;     // JSON / wire name, stable
+    const char* label;  // drawer label
+    int min;
+    int max;
+    bool degrees;  // else percent (LookAt and the presets are ids)
+};
+const DetailInfo& detail_info(Detail detail) noexcept;
+int clamp_detail(Detail detail, float value) noexcept;
+// The detail of one side's hand control (0 preset, 1 curl, 2 spread, 3 thumb).
+constexpr Detail hand_detail(int side, int which) noexcept {
+    return Detail(std::uint8_t(side * 4 + which));
+}
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
     Preset preset = Preset::Bind;
     ClipRef clip{};
     ClothSettings cloth{};
+    // Hands, face and extras: integers in their detail_info ranges.
+    std::array<std::int8_t, kDetailCount> details{};
 
-    // No controls, no overrides, no clip, default cloth and the bind base.
+    // No controls, no overrides, no details, no clip, default cloth and the bind base.
     bool empty() const noexcept;
-    // Any quick control or bone override (the base preset is not an edit).
+    // Any quick control, detail or bone override (the base preset is not an edit).
     bool edited() const noexcept;
+    bool details_default() const noexcept;
+    bool group_default(DetailGroup group) const noexcept;
+    int detail(Detail d) const noexcept { return details[std::size_t(d)]; }
+    bool set_detail(Detail d, float value) noexcept;
+    bool looking() const noexcept { return details[std::size_t(Detail::LookAt)] != 0; }
     const BoneAngles* find(std::uint32_t key) const noexcept;
     // Insert, replace or (all-zero) erase one override; angles are clamped to
     // +/-kBoneAngleLimit and non-finite values are rejected.
@@ -280,6 +354,10 @@ struct Pose {
 // Every bone's model-space rotation delta for `pose`: the quick controls
 // distributed over the rig map, then the deep per-bone overrides.
 std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose);
+// The two layers of pose_deltas on their own, so other layers (hands, face,
+// extras) can sit between them: the quick controls, then the overrides.
+std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose);
+void apply_overrides(const Skeleton& skeleton, const Pose& pose, std::vector<Quat>& deltas);
 
 // An accessory re-parented onto its carrier for FK: `offset` is its rest
 // transform in the carrier's frame, taken from the idle pose itself
@@ -565,6 +643,16 @@ inline constexpr std::uint32_t kClipKey = 0x101;
 inline constexpr std::uint32_t kClipFlagLoop = 1, kClipFlagInPlace = 2, kClipFlagPaused = 4;
 inline constexpr std::uint32_t kClothKey = 0x102;
 inline constexpr std::uint32_t kClothFlagEnabled = 1, kClothFlagFreeze = 2;
+// key == kDetailKey: one group of eight hands / face / extras controls, one
+// row per non-default group. Exact integers, each control biased by 128:
+//   value[0] = group | (d0 + 128) << 8 | (d1 + 128) << 16
+//   value[1] = (d2 + 128) | (d3 + 128) << 8 | (d4 + 128) << 16
+//   value[2] = (d5 + 128) | (d6 + 128) << 8 | (d7 + 128) << 16
+// Keys 0x104 (limb IK) and 0x105 (bodygroups) are reserved.
+inline constexpr std::uint32_t kDetailKey = 0x103;
+inline constexpr std::uint32_t kReservedLimbKey = 0x104;
+inline constexpr std::uint32_t kReservedBodygroupKey = 0x105;
+inline constexpr int kDetailBias = 128;
 // The three row values of an active clip; false (and `out` untouched) for no
 // clip or a value outside the ranges above.
 bool encode_clip_row(const ClipRef& clip, float out[3]) noexcept;
@@ -573,6 +661,11 @@ bool decode_clip_row(const float value[3], ClipRef& out) noexcept;
 // non-finite amount. decode rejects anything encode would never write.
 bool encode_cloth_row(const ClothSettings& cloth, float out[3]) noexcept;
 bool decode_cloth_row(const float value[3], ClothSettings& out) noexcept;
+// The three row values of one detail group of `pose`; false for a group at
+// its defaults. decode writes the group's eight controls into `out` (only
+// when every one is inside its range) and returns the group.
+bool encode_detail_row(const Pose& pose, DetailGroup group, float out[3]) noexcept;
+bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group = nullptr) noexcept;
 
 #pragma pack(push, 1)
 struct RigWireHeader {

@@ -1015,7 +1015,7 @@ class ClothTests(unittest.TestCase):
     def test_native_cloth_action_and_row_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigCloth) == 175", header)
-        self.assertIn("kEditorActionLast) == 175", header)
+        self.assertIn("kEditorActionLast) == 176", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
@@ -1023,6 +1023,193 @@ class ClothTests(unittest.TestCase):
         self.assertIn("kClothKey = 0x102", pose_header)
         self.assertEqual(rig_pose.CLOTH_KEY, 0x102)
         self.assertEqual(editor_wire.SANDBOX_CLOTH_ACTIONS, ("scene_sandbox_rig_cloth",))
+
+
+def packed(values):
+    """Action 176 pose[1] / pose[2]: four controls as bytes biased by 128."""
+    words = []
+    for half in (values[:4], values[4:]):
+        bits = 0
+        for at, value in enumerate(half):
+            bits |= (value + rig_pose.DETAIL_BIAS) << (8 * at)
+        words.append(float(bits))
+    return words
+
+
+class DetailTests(unittest.TestCase):
+    """Hands, face and extras: the JSON blocks, their DLYRIG01 rows (0x103),
+    the drawer action 176 with merged slider drags, Reset pose clearing them
+    and Freeze to pose keeping them."""
+
+    def make_app(self):
+        return RigDispatchTests.make_app(self)
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_tables_match_native(self):
+        source = (ROOT / "native" / "src" / "dolly_rig_pose.cpp").read_text(encoding="utf-8")
+        native = re.findall(r'\{"([a-z_]+)", "[^"]+", (-?\d+), '
+                            r'(-?\d+|int\(HandPreset::Count\) - 1), (?:true|false)\}', source)
+        self.assertEqual(len(native), len(rig_pose.DETAILS))
+        for (name, _group, low, high), (n_name, n_low, n_high) in zip(rig_pose.DETAILS, native):
+            with self.subTest(detail=name):
+                self.assertEqual(name, n_name)
+                if n_high.startswith("int("):
+                    self.assertEqual((low, high), (int(n_low), len(rig_pose.HAND_PRESETS) - 1))
+                else:
+                    self.assertEqual((low, high), (int(n_low), int(n_high)))
+        self.assertEqual(len(rig_pose.HAND_PRESETS), 6)
+        for name, (curl, spread, thumb) in rig_pose.HAND_PRESET_SHAPES.items():
+            with self.subTest(preset=name):
+                self.assertIn(f"return {{{curl}, {spread}, {thumb}}};", source)
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn("kDetailKey = 0x103", header)
+        self.assertIn("kDetailBias = 128", header)
+        self.assertIn("kReservedLimbKey = 0x104", header)
+        self.assertIn("kReservedBodygroupKey = 0x105", header)
+
+    def test_blocks_normalize_and_defaults_are_omitted(self):
+        self.assertEqual(rig_pose.validate({"preset": "idle", "hands": {}, "face": {"smile": 0},
+                                            "extras": None}), {"preset": "idle"})
+        pose = rig_pose.validate({"face": {"smile": 40, "look_at": True, "jaw": 0},
+                                  "hands": {"thumb_r": 90, "preset_r": "fist", "curl_r": 100}})
+        self.assertEqual(pose, {"hands": {"preset_r": "fist", "curl_r": 100, "thumb_r": 90},
+                                "face": {"look_at": True, "smile": 40}})
+        self.assertEqual(list(pose["hands"]), ["preset_r", "curl_r", "thumb_r"])
+        self.assertEqual(rig_pose.validate({"hands": {"preset_l": 2}}),
+                         {"hands": {"preset_l": "fist"}})
+        self.assertEqual(rig_pose.validate({"face": {"look_at": 1}}), {"face": {"look_at": True}})
+        for bad in ({"hands": {"curl_r": 101}}, {"hands": {"curl_r": 2.5}},
+                    {"hands": {"preset_r": "wave"}}, {"hands": {"smile": 10}},
+                    {"face": {"eye_yaw": 41}}, {"face": {"look_at": 2}},
+                    {"extras": {"wing_fold": -1}}, {"extras": {"tail_curl": float("nan")}},
+                    {"extras": [1, 2]}, {"face": {"blink": True}}, {"body": {}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate(bad)
+
+    def test_each_group_costs_one_row_and_round_trips(self):
+        pose = rig_pose.validate({
+            "preset": "idle", "controls": {"head_yaw": 10.0},
+            "hands": {"preset_l": "point", "curl_l": 100, "thumb_l": 85, "spread_r": -30},
+            "face": {"look_at": True, "head_follow": 60, "eye_yaw": -40, "eye_pitch": 30,
+                     "blink": 100, "smile": -100, "brows": 100, "jaw": 100},
+            "extras": {"krill_yaw": -60, "krill_pitch": 45, "wing_fold": 100, "tail_sway": -100}})
+        self.assertEqual(rig_pose.row_count(pose), 5)
+        rows = [row for row in rig_pose.wire_rows(pose) if row[0] == rig_pose.DETAIL_KEY]
+        self.assertEqual(len(rows), 3)
+        hands = rows[0][1:]
+        self.assertEqual(hands, (float(0 | 132 << 8 | 228 << 16), float(128 | 213 << 8 | 128 << 16),
+                                 float(128 | 98 << 8 | 128 << 16)))
+        for row in rows:
+            for value in row[1:]:
+                self.assertEqual(value, int(value))
+                self.assertLess(value, 1 << 24)
+        decoded = dict(rig_pose.decode_detail_row(*row[1:]) for row in rows)
+        self.assertEqual(decoded, {group: pose[group] for group in rig_pose.DETAIL_GROUPS})
+        project = picks.set_rig_pose(hero_project(), 0, pose)
+        unpacked = object_wire.unpack_rig(object_wire.pack_rig(6, project.objects))
+        for group in rig_pose.DETAIL_GROUPS:
+            self.assertEqual(unpacked["poses"][project.objects[0].uid][group], pose[group])
+        self.assertEqual(Project.from_dict(project.to_dict()).objects[0].rig_pose, pose)
+        self.assertEqual(project.to_dict()["objects"][0]["rig_pose"]["hands"]["preset_l"], "point")
+        # Rows native rejects: a bad group, a control out of range, all at rest,
+        # a fraction, a negative or an oversized value.
+        rest = float(128 << 8 | 128 << 16)
+        rest_word = float(128 | 128 << 8 | 128 << 16)
+        for bad in ((3.0 + rest, rest_word, rest_word),
+                    (rest, rest_word, rest_word),
+                    (float(1 | 130 << 8 | 128 << 16), rest_word, rest_word),
+                    (rest + 0.5, rest_word, rest_word), (-1.0, rest_word, rest_word),
+                    (float(1 << 24), rest_word, rest_word),
+                    (float(2 | 128 << 8 | 128 << 16), rest_word, float(127 | 128 << 8 | 128 << 16))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.decode_detail_row(*bad)
+        # A second row for the same group of one character is malformed.
+        data = bytearray(object_wire.pack_rig(6, project.objects))
+        count = struct.unpack_from("<I", data, 20)[0]
+        struct.pack_into("<2I3f", data, 24 + count * 20, project.objects[0].uid,
+                         rig_pose.DETAIL_KEY, *rows[1][1:])
+        struct.pack_into("<I", data, 20, count + 1)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(bytes(data))
+
+    def test_presets_toggles_merged_drags_reset_and_freeze_with_undo(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        base = app.project.objects[0].rig_pose
+        before = len(app.history_keys)
+        # Fist on the right hand: one unmerged step.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [0, *packed([0, 0, 0, 0, 2, 100, 0, 90]), 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose["hands"],
+                         {"preset_r": "fist", "curl_r": 100, "thumb_r": 90})
+        self.assertEqual(len(app.history_keys), before + 1)
+        self.assertIsNone(app.history_keys[-1])
+        # The same group again records nothing.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [0, *packed([0, 0, 0, 0, 2, 100, 0, 90]), 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), before + 1)
+        # Look at camera: its own step and a status line.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [1, *packed([1, 0, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose["face"], {"look_at": True})
+        self.assertIn("looks at the camera", app.status)
+        toggled = len(app.history_keys)
+        # A Smile drag streams merged updates: one undo step.
+        for smile in (10, 25, 40, 55):
+            self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                          [1, *packed([1, 0, 0, 0, 0, smile, 0, 0]), 1, 0, 0, 0])
+        self.assertEqual(len(set(app.history_keys[toggled:])), 1)
+        self.assertIsNotNone(app.history_keys[-1])
+        self.assertEqual(app.project.objects[0].rig_pose["face"]["smile"], 55)
+        # A drag in another group never merges into the face drag.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [2, *packed([0, 0, 0, 0, 30, 0, 0, 0]), 1, 0, 0, 0])
+        self.assertNotEqual(app.history_keys[-1], app.history_keys[-2])
+        state = app.shot_history.move()
+        self.assertNotIn("extras", state.project.objects[0].rig_pose)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["face"], {"look_at": True})
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[0].rig_pose["face"]["smile"], 55)
+        app.project = state.project
+        # A section Reset clears just that group.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [1, *packed([0] * 8), 0, 0, 0, 0])
+        self.assertNotIn("face", app.project.objects[0].rig_pose)
+        self.assertIn("hands", app.project.objects[0].rig_pose)
+        self.assertIn("Reset the face", app.status)
+        # Freeze to pose keeps hands; the sticky Reset pose clears everything.
+        key = rig_pose.bone_key("head")
+        self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_freeze", 0, [42, 0, 1, key, 1.0, 2.0, 3.0])
+        self.assertEqual(app.project.objects[0].rig_pose["hands"]["preset_r"], "fist")
+        self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose, base)
+        rest = packed([0] * 8)
+        for bad in ([3, *rest, 0, 0, 0, 0], [0.5, *rest, 0, 0, 0, 0], [0, *rest, 2, 0, 0, 0],
+                    [0, *rest, 0, 1, 0, 0], [0, 1.5, rest[1], 0, 0, 0, 0],
+                    [0, *packed([6, 0, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0],
+                    [1, *packed([0, 61, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0],
+                    [0, float(1 << 32), rest[1], 0, 0, 0, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_detail", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_rig_detail", 5, [0, *rest, 0, 0, 0, 0])
+
+    def test_native_detail_action_is_declared_and_validated(self):
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxRigDetail) == 176", header)
+        self.assertIn("kEditorActionLast) == 176", header)
+        source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("action == EditorAction::SceneSandboxRigDetail", source)
+        self.assertEqual(editor_wire.SANDBOX_DETAIL_ACTIONS, ("scene_sandbox_rig_detail",))
+        drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        for label in ("Hands##rig-section-hands", "Face##rig-section-face",
+                      "Extras##rig-section-extras", "Look at camera##rig-face-look"):
+            self.assertIn(label, drawer)
 
 
 if __name__ == "__main__":

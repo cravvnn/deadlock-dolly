@@ -806,9 +806,10 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
     return changed;
 }
 
-bool Disclosure(const char* label, bool* open) {
+namespace {
+bool DisclosureRow(const char* label, bool* open, Role role) {
     const char* end = ImGui::FindRenderedTextEnd(label);
-    float tw = WidthRange(label, end, Role::Body);
+    float tw = WidthRange(label, end, role);
     ImRect r = Place(std::ceil(14.0f + tw), 18.0f);
     ImGuiID id = ImGui::GetID(label);
     if (!ImGui::ItemAdd(r, id))
@@ -831,9 +832,16 @@ bool Disclosure(const char* label, bool* open) {
     else
         Stroke(dl, ImVec2(box.x + 3.0f * s, box.y + 1.5f * s),
                {ImVec2(0, 0), ImVec2(2.5f, 2.5f), ImVec2(0, 5)}, 1.4f, chev);
-    DrawRange(dl, Role::Body, label, end, ImVec2(r.Min.x + 14.0f * s, r.Min.y), 18.0f,
+    DrawRange(dl, role, label, end, ImVec2(r.Min.x + 14.0f * s, r.Min.y), 18.0f,
               C(*open ? theme::text_primary : theme::text_muted));
     return toggled;
+}
+} // namespace
+
+bool Disclosure(const char* label, bool* open) { return DisclosureRow(label, open, Role::Body); }
+
+bool SectionDisclosure(const char* label, bool* open) {
+    return DisclosureRow(label, open, Role::Title);
 }
 
 bool Tab(const char* label, bool selected, float w) {

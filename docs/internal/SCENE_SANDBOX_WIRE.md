@@ -137,6 +137,44 @@ character costs no row. A duplicate cloth row, a non-integer, an out-of-range
 field or a row equal to the defaults rejects the row. Reset pose and Freeze to
 pose keep the cloth settings.
 
+Key `0x103` is one group of eight hands / face / extras controls, at most one
+row per group per uid and only while some control in the group is non-zero
+(`rig_pose.DETAIL_KEY`, `rig::kDetailKey`). Each control is a whole number
+biased by 128 into a byte; every value is an exact integer below 2^24:
+
+| value | contents |
+| --- | --- |
+| `value[0]` | `group \| (d0 + 128) << 8 \| (d1 + 128) << 16` |
+| `value[1]` | `(d2 + 128) \| (d3 + 128) << 8 \| (d4 + 128) << 16` |
+| `value[2]` | `(d5 + 128) \| (d6 + 128) << 8 \| (d7 + 128) << 16` |
+
+| group | d0..d7 (range) |
+| --- | --- |
+| 0 hands | preset_l (0..5), curl_l (-30..100), spread_l (-30..100), thumb_l (-50..100), then the same four for the right hand |
+| 1 face | look_at (0..1), head_follow (0..60), eye_yaw (+/-40 deg), eye_pitch (+/-30 deg), blink (0..100), smile (+/-100), brows (+/-100), jaw (0..100) |
+| 2 extras | krill_yaw (+/-60 deg), krill_pitch (+/-45 deg), krill_arms, krill_bend, wing_flap (each +/-100), wing_fold (0..100), tail_curl, tail_sway (each +/-100) |
+
+Hand presets are 0 none, 1 relax, 2 fist, 3 grip, 4 point, 5 open; a preset
+sets the absolute finger shape and curl / spread / thumb fine-tune it (the
+drawer writes the preset's own values, `rig::hand_preset_shape`). The JSON
+`rig_pose["hands"]`, `["face"]` and `["extras"]` blocks hold only the non-zero
+controls by name (a preset by name, `look_at` as a boolean) and are omitted at
+rest, so older projects load unchanged. A bad group, an out-of-range control,
+a non-integer, a group at rest or a second row for the same group rejects the
+row. Reset pose clears them; Freeze to pose keeps them. Keys `0x104` (limb IK)
+and `0x105` (bodygroups) are reserved.
+
+The runtime (`dolly_rig_expressions.cpp`) maps each character once at load:
+finger chains per hand with a palm normal (index x outer finger, mirrored for
+the left hand and voted against the bind curvature), eyes, lids, jaw, brows,
+lip corners, Krill (`rider_` bones), wings and tails. Per solve it composes
+base, quick controls, hands, face and extras, then bone overrides, the bone
+constraints, cloth and the palette. Look at camera reads the main view's
+camera (published by the view hook, `set_view_camera`, fresh for 30 ticks),
+re-solves when it moves more than 0.05 u, clamps the eyes to 35 / 25 degrees
+and fades to rest between 90 and 135 degrees behind the head; Head follow puts
+70% of its share on the head and 30% on the neck.
+
 The runtime (`dolly_rig_cloth.cpp`) runs after FK and the bone constraints and
 before the skinning palette. At spawn it detects the chains from bone names
 (hair, coat, cape, skirt, scarf, ribbon, strap, chain, tie, tail and similar;
@@ -243,7 +281,7 @@ editor's fallback proxy shape. Legacy ids never move.
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 175` (174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 176` (175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -275,6 +313,7 @@ preset action, 168 before the stage 3 rig actions).
 | 173 | `scene_sandbox_rig_clip` | placed index | clip id (`0` clears), time, speed, flags, merge in `pose[0..4]` |
 | 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
 | 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
+| 176 | `scene_sandbox_rig_detail` | placed index | group (0..2), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets
@@ -333,6 +372,14 @@ drags stream with `merge` = 1 (about 20 Hz, and on release) and merge into the
 previous step of the same character under `sandbox:rig:cloth:<uid>`. Settings
 equal to the stored ones record nothing. Reset also asks the runtime to snap
 the drape to rest (`scene_sandbox_runtime::reset_cloth`).
+
+Action 176 replaces one whole hands / face / extras group of a character from
+the Rig drawer's Pose page. A hand preset, Look at camera and a section Reset
+are each one Undo step; slider drags stream with `merge` = 1 (about 20 Hz, and
+on release) and merge into the previous step of the same character and group
+under `sandbox:rig:detail:<group>:<uid>`. A group equal to the stored one
+records nothing. Native rejects a bad group, a byte outside its control's
+range, a merge other than 0 / 1 or a non-zero `pose[4..6]`.
 
 ## Cache files
 

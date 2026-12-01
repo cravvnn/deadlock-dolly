@@ -1554,5 +1554,8 @@ native/tests/rig_constraints_reference.inc
 native/include/dolly_rig_cloth.hpp
 native/src/dolly_rig_cloth.cpp
 native/tests/rig_cloth_tests.cpp
+native/include/dolly_rig_expressions.hpp
+native/src/dolly_rig_expressions.cpp
+native/tests/rig_controls_tests.cpp
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

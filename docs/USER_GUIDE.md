@@ -772,8 +772,8 @@ The Rig drawer:
 - **Idle** and **Bind** pick the base the edits start from. Most heroes and NPCs
   have an idle pose: the first frame of their own stand-idle animation, so the
   arms hang naturally instead of the T-like bind pose. A character whose model
-  has no bundled idle pose shows only **Bind**. **Reset** clears the quick pose
-  and every bone override but keeps the base.
+  has no bundled idle pose shows only **Bind**. **Reset** clears the quick pose,
+  the hands, face and extras and every bone override but keeps the base.
 - **Pose** and **Clips** switch the page below. The header (character, base
   pose, Reset and these two tabs) stays at the top while a long page scrolls
   under it; a thin line under the header shows once the page has scrolled.
@@ -784,6 +784,12 @@ The Rig drawer:
   it is on, the Scene page also shows the dots. Hover a dot to see the bone's
   name and click it to pick that bone. Its tooltip lists the viewport gestures
   (drag a bone ring to rotate, middle mouse to orbit).
+- Under **Show bones** the Pose page has up to five sections: **Quick pose**,
+  **Hands**, **Face**, **Extras** and **Selected bone**. Only one is open at a
+  time (opening one closes the others), and each closed section shows a short
+  dim summary such as **3 posed**, **L Point, R Fist** or **Looking**. A
+  section the character has no bones for is not shown. The page opens on
+  **Selected bone**, and picking a bone in the viewport opens it again.
 - **Selected bone** picks a region (All, Head, Torso, L Arm, R Arm, L Leg, R
   Leg, Other) and a bone, then sets its **Pitch**, **Yaw** and **Roll**. A bone
   override applies on top of the quick pose. **Reset bone** removes one bone's
@@ -793,6 +799,7 @@ The Rig drawer:
   swing each arm, bend each elbow) and **Legs** (stride each leg, bend each
   knee). Only one group is open at a time: opening one closes the others. Each
   slider acts on the right bones of every hero skeleton.
+- **Hands**, **Face** and **Extras** are described below.
 
 Characters follow their model's own bone rules, as in the game: the forearm
 and upper-arm twist bones turn with the hand and arm, so a turned wrist keeps
@@ -802,6 +809,40 @@ clip plays. A bone driven this way says so under **Selected bone**; a turn
 you give it adds on top of what it follows. **All** lists one body's main
 bones; a two-part character (Baba and the pigeon, the Midboss's upper and
 lower body) keeps its other parts in their regions.
+
+### Hands, face and extras
+
+Dolly finds each character's fingers, eyes, eyelids, jaw, brows, lip corners
+and hero extras by bone name, so the same controls work on every hero that
+has those bones. Each section has its own **Reset**; the header's **Reset**
+clears them all. Every slider keeps the Rig drawer's usual keys: right-click
+resets it, a click on the value types one, and Ctrl / Shift / Alt drag fine,
+fast or in steps. A slider drag is one Undo step, and so is a preset, a
+toggle or a Reset.
+
+- **Hands**: **Left** / **Right** choose the hand. **Relax**, **Fist**,
+  **Grip**, **Point** and **Open** set the whole hand's shape (Point keeps the
+  index finger straight); the fingers always curl toward the palm on either
+  hand. **Curl** (-30..100%), **Spread** (-30..100%) and **Thumb** (-50..100%)
+  then fine-tune it; negative values bend the fingers back or close the
+  spread.
+- **Face**: **Look at camera** makes the eyes follow the viewport camera as it
+  moves, within natural limits (35 degrees to the side, 25 up or down), and
+  eases them back to rest when the camera goes behind the head. **Head
+  follow** (0..60%, with Look at camera on) turns the head and neck part of
+  the way too. **Eye yaw** (+/-40 degrees) and **Eye pitch** (+/-30 degrees)
+  aim the eyes by hand, or offset the look. **Blink** closes the eyelids,
+  **Smile** lifts (or, negative, lowers) the mouth corners, **Brows** raise or
+  furrow the brows and **Jaw** opens the mouth. A hero shows only the
+  controls its face has bones for.
+- **Extras** shows what the hero has: **Krill** on Mo & Krill (head yaw and
+  pitch, arms, body bend), **Wings** on Ivy (flap, fold) and **Tail** on the
+  heroes with a tail (curl, sway). With more than one kind, a dim caption
+  names each group.
+
+Hands, face and extras layer on the Idle or Bind base, a quick pose and a
+playing clip; bone overrides, the model's bone rules and the cloth apply
+after them. **Freeze to pose** keeps them.
 
 ### Play animation clips
 

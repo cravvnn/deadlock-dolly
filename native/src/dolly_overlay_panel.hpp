@@ -173,6 +173,13 @@ public:
     ImVec4 sandbox_rig_rect(unsigned which) const noexcept;
     int sandbox_rig_page() const noexcept;
     rig::ClothSettings sandbox_cloth_shown() const noexcept;
+    // Pose page (tests): the open section (0 Quick pose, 1 Hands, 2 Face,
+    // 3 Extras, 4 Selected bone, -1 none), the Hands side and the hands /
+    // face / extras value shown for one rig::Detail.
+    int sandbox_pose_section() const noexcept;
+    void set_sandbox_pose_section(int section) noexcept;
+    int sandbox_hand_side() const noexcept;
+    int sandbox_detail_shown(unsigned detail) const noexcept;
     unsigned sandbox_clip_visible() const noexcept;
     bool sandbox_clip_favorite(std::uint32_t id) const noexcept;
     int sandbox_clip_cursor() const noexcept;

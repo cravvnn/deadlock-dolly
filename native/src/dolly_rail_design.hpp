@@ -109,8 +109,28 @@ struct SandboxUiState {
     // Rig drawer page under the sticky header: 0 Pose, 1 Clips, 2 Cloth.
     int rig_page = 0;
     // Rig drawer rects last drawn (tests): 0..2 the Pose / Clips / Cloth
-    // tabs, 3 the header (i), 4 the Cloth page (i), 5 its last slider.
-    ImVec4 rig_rects[6]{};
+    // tabs, 3 the header (i), 4 the Cloth page (i), 5 its last slider, 6..10
+    // the Pose page section headers (Quick pose, Hands, Face, Extras,
+    // Selected bone; empty when not offered), 11 the last hands / face /
+    // extras slider, 12 the Face (i), 13 the last hand preset button.
+    ImVec4 rig_rects[14]{};
+    // Pose page: the one open section (0 Quick pose, 1 Hands, 2 Face,
+    // 3 Extras, 4 Selected bone, -1 none). Opening one closes the others; a
+    // bone picked in the viewport opens Selected bone. It opens on Selected
+    // bone, so the drawer starts as calm as before.
+    int pose_section = 4;
+    // Hands: the side the presets and sliders edit (0 Left, 1 Right).
+    int hand_side = 1;
+    // Hands, face and extras shown while an edit travels to the editor (a
+    // slider drag, a preset, a toggle), held until the DLYRIG01 publication
+    // agrees or `until` passes; `sent_at` throttles live drags.
+    struct DetailEdit {
+        std::uint32_t uid = 0;
+        std::array<std::int8_t, rig::kDetailCount> value{};
+        bool dragging = false;
+        double until = -1;
+        double sent_at = -1;
+    } detail_edit;
     // Cloth page: the settings shown while an edit travels to the editor
     // (a slider drag, a toggle), held until the DLYRIG01 publication agrees
     // or `until` passes. `sent_at` throttles the live drag updates.

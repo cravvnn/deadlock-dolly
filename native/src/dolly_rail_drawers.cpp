@@ -5,6 +5,7 @@
 #include "dolly_object_picker.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_sandbox_catalog.hpp"
+#include "dolly_rig_expressions.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_reshade.hpp"
@@ -17,6 +18,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -1452,8 +1454,292 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
     edit.dragging = any_active;
 }
 
+// ----- Pose page: hands, face and extras ------------------------------------------
+// Exclusive sections of the Pose page (SandboxUiState::pose_section).
+enum PoseSection : int {
+    kSectionQuick = 0,
+    kSectionHands,
+    kSectionFace,
+    kSectionExtras,
+    kSectionBone,
+    kSectionCount
+};
+constexpr const char* kSectionLabels[kSectionCount] = {
+    "Quick pose##rig-section-quick", "Hands##rig-section-hands", "Face##rig-section-face",
+    "Extras##rig-section-extras", "Selected bone##rig-section-bone"};
+
+// One collapsible section header with its dim summary on the right; opening
+// it closes whichever section was open. Returns whether it is open.
+bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, int section,
+                         const char* summary) {
+    bool open = sandbox.pose_section == section;
+    k::BeginRow(18, 6);
+    if (k::SectionDisclosure(kSectionLabels[section], &open) && !d.measuring)
+        sandbox.pose_section = open ? section : -1;
+    sandbox.rig_rects[6 + section] = last_item_rect();
+    if (summary && summary[0]) {
+        const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
+        k::Spring(width);
+        k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+    }
+    k::EndRow();
+    return sandbox.pose_section == section;
+}
+
+// One whole detail group (eight controls) as action 176: biased bytes, four
+// per value, low byte first.
+bool detail_send(RailDesignState& d, unsigned selected_index,
+                 const std::array<std::int8_t, rig::kDetailCount>& value, rig::DetailGroup group,
+                 bool merge) {
+    const std::size_t first = std::size_t(group) * rig::kDetailGroupSize;
+    CameraPose p{};
+    p[0] = double(int(group));
+    for (unsigned half = 0; half < 2; ++half) {
+        std::uint32_t bits = 0;
+        for (unsigned at = 0; at < 4; ++at) {
+            const auto detail = rig::Detail(first + half * 4 + at);
+            const int v = rig::clamp_detail(detail, float(value[std::size_t(detail)]));
+            bits |= std::uint32_t(v + rig::kDetailBias) << (8 * at);
+        }
+        p[1 + half] = double(bits);
+    }
+    p[3] = merge ? 1.0 : 0.0;
+    return d.send(EditorAction::SceneSandboxRigDetail, selected_index, &p);
+}
+
+// The hands / face / extras values the page shows: the published pose, or
+// an edit still travelling to the editor.
+std::array<std::int8_t, rig::kDetailCount>& detail_shown(SandboxUiState& sandbox,
+                                                        const ss::Item& item,
+                                                        const rig::Pose* pose) {
+    const double now = ImGui::GetTime();
+    auto& edit = sandbox.detail_edit;
+    const std::array<std::int8_t, rig::kDetailCount> published =
+        pose ? pose->details : std::array<std::int8_t, rig::kDetailCount>{};
+    if (edit.uid != item.uid) {
+        edit = {};
+        edit.uid = item.uid;
+        edit.value = published;
+    } else if (!edit.dragging && (now >= edit.until || edit.value == published)) {
+        edit.value = published;
+        edit.until = -1;
+    }
+    return edit.value;
+}
+
+// A whole-group step (a preset, a toggle, Reset): shown at once, one undo step.
+void detail_commit(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_index,
+                   rig::DetailGroup group) {
+    auto& edit = sandbox.detail_edit;
+    const double now = ImGui::GetTime();
+    edit.until = now + 1.0;
+    if (detail_send(d, selected_index, edit.value, group, false))
+        edit.sent_at = now;
+}
+
+// One hands / face / extras slider: live while dragging (about 20 Hz), merged
+// into one undo step per character; right-click resets, a click on the
+// value types one, Ctrl / Shift / Alt scrub like every Rig slider.
+bool detail_slider(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                   unsigned selected_index, rig::Detail detail, const char* label_override,
+                   bool disabled, bool& any_active) {
+    const rig::DetailInfo& info = rig::detail_info(detail);
+    auto& edit = sandbox.detail_edit;
+    char label[96];
+    std::snprintf(label, sizeof(label), "%s###rig-%u-d%zu", label_override ? label_override : info.label,
+                  item.uid, std::size_t(detail));
+    float value = float(edit.value[std::size_t(detail)]);
+    f::SliderOpts opts = f::Resets(0.0f, disabled);
+    opts.snapStep = info.degrees ? 15.0f : 10.0f;
+    opts.typeFmt = "%.0f";
+    const auto e = f::SliderLine(label, &value, float(info.min), float(info.max),
+                                 info.degrees ? "%.0f\xC2\xB0" : "%.0f%%", 76, 0, opts);
+    any_active |= e.active;
+    sandbox.rig_rects[11] = last_item_rect();
+    const bool changed = (e.changed || e.released) && !d.measuring && !disabled;
+    if (changed) {
+        const auto next = std::int8_t(rig::clamp_detail(detail, value));
+        const double now = ImGui::GetTime();
+        const bool moved = next != edit.value[std::size_t(detail)];
+        edit.value[std::size_t(detail)] = next;
+        edit.until = now + 1.0;
+        const auto group = rig::DetailGroup(std::size_t(detail) / rig::kDetailGroupSize);
+        if ((moved || e.released) && (e.released || now - edit.sent_at >= 0.05)) {
+            if (detail_send(d, selected_index, edit.value, group, true))
+                edit.sent_at = now;
+        }
+    }
+    k::VGap(4);
+    return changed;
+}
+
+// Reset (just this section) at the right of the current row.
+bool section_reset(const char* id, bool enabled) {
+    const float width = std::ceil(k::TextWidth("Reset")) + 26;
+    k::Spring(width);
+    return k::Button(id, width, k::Btn::Secondary, !enabled);
+}
+
+bool group_edited(const std::array<std::int8_t, rig::kDetailCount>& v, rig::DetailGroup group) {
+    const std::size_t first = std::size_t(group) * rig::kDetailGroupSize;
+    for (std::size_t i = first; i < first + rig::kDetailGroupSize; ++i)
+        if (v[i] != 0)
+            return true;
+    return false;
+}
+
+void hands_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                   unsigned selected_index, std::uint32_t features) {
+    auto& value = sandbox.detail_edit.value;
+    const bool sides[2] = {(features & rig::kFeatureHandL) != 0,
+                           (features & rig::kFeatureHandR) != 0};
+    if (!sides[sandbox.hand_side & 1])
+        sandbox.hand_side = sides[0] ? 0 : 1;
+    const int side = sandbox.hand_side & 1;
+    // Left | Right, then this section's Reset.
+    k::BeginRow(30, 6);
+    if (sides[0] && k::Tab("Left##rig-hand-left", side == 0, 72) && !d.measuring)
+        sandbox.hand_side = 0;
+    if (sides[1] && k::Tab("Right##rig-hand-right", side == 1, 72) && !d.measuring)
+        sandbox.hand_side = 1;
+    if (section_reset("Reset##rig-hands-reset", group_edited(value, rig::DetailGroup::Hands)) &&
+        !d.measuring) {
+        for (std::size_t i = 0; i < rig::kDetailGroupSize; ++i)
+            value[i] = 0;
+        detail_commit(d, sandbox, selected_index, rig::DetailGroup::Hands);
+    }
+    k::ItemTooltip("Both hands back to the base pose.");
+    k::EndRow();
+    k::VGap(8);
+    // Relax | Fist | Grip | Point | Open: one click sets the shape and its
+    // sliders; the sliders then fine-tune it.
+    const int preset = value[std::size_t(rig::hand_detail(side, 0))];
+    const auto current = rig::HandShape{value[std::size_t(rig::hand_detail(side, 1))],
+                                        value[std::size_t(rig::hand_detail(side, 2))],
+                                        value[std::size_t(rig::hand_detail(side, 3))]};
+    k::BeginRow(30, 4);
+    const float button = std::floor((k::Avail() - 4.0f * 4.0f) / 5.0f);
+    for (int id = 1; id < int(rig::HandPreset::Count); ++id) {
+        const rig::HandShape shape = rig::hand_preset_shape(rig::HandPreset(id));
+        const bool exact = preset == id && shape.curl == current.curl &&
+                           shape.spread == current.spread && shape.thumb == current.thumb;
+        char label[48];
+        std::snprintf(label, sizeof(label), "%s##rig-hand-preset-%d", rig::kHandPresetLabels[id], id);
+        if (k::Tab(label, exact, button) && !d.measuring) {
+            value[std::size_t(rig::hand_detail(side, 0))] = std::int8_t(id);
+            value[std::size_t(rig::hand_detail(side, 1))] = shape.curl;
+            value[std::size_t(rig::hand_detail(side, 2))] = shape.spread;
+            value[std::size_t(rig::hand_detail(side, 3))] = shape.thumb;
+            detail_commit(d, sandbox, selected_index, rig::DetailGroup::Hands);
+        }
+        sandbox.rig_rects[13] = last_item_rect();
+    }
+    k::EndRow();
+    k::VGap(10);
+    bool active = false;
+    for (int which = 1; which < 4; ++which)
+        detail_slider(d, sandbox, item, selected_index, rig::hand_detail(side, which), nullptr, false,
+                      active);
+    sandbox.detail_edit.dragging = active;
+}
+
+void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                  unsigned selected_index, std::uint32_t features, bool looking_live) {
+    auto& value = sandbox.detail_edit.value;
+    const bool eyes = (features & rig::kFeatureEyes) != 0;
+    k::BeginRow(30, 8);
+    if (eyes) {
+        bool look = value[std::size_t(rig::Detail::LookAt)] != 0;
+        if (k::Checkbox("Look at camera##rig-face-look", &look) && !d.measuring) {
+            value[std::size_t(rig::Detail::LookAt)] = look ? 1 : 0;
+            detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face);
+        }
+        k::InfoButton("##rig-face-info",
+                      "The eyes follow the viewport camera as it moves, within natural limits, "
+                      "and ease back to rest when the camera goes behind the head. Head follow "
+                      "turns the head part of the way too.");
+        sandbox.rig_rects[12] = last_item_rect();
+        (void)looking_live;
+    }
+    if (section_reset("Reset##rig-face-reset", group_edited(value, rig::DetailGroup::Face)) &&
+        !d.measuring) {
+        for (std::size_t i = rig::kDetailGroupSize; i < 2 * rig::kDetailGroupSize; ++i)
+            value[i] = 0;
+        detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face);
+    }
+    k::ItemTooltip("Eyes, look and expression back to rest.");
+    k::EndRow();
+    k::VGap(8);
+    bool active = false;
+    const bool look_on = value[std::size_t(rig::Detail::LookAt)] != 0;
+    if (eyes) {
+        detail_slider(d, sandbox, item, selected_index, rig::Detail::HeadFollow, nullptr, !look_on,
+                      active);
+        detail_slider(d, sandbox, item, selected_index, rig::Detail::EyeYaw, nullptr, false, active);
+        detail_slider(d, sandbox, item, selected_index, rig::Detail::EyePitch, nullptr, false, active);
+    }
+    const struct {
+        rig::Detail detail;
+        std::uint32_t feature;
+    } expressions[] = {{rig::Detail::Blink, rig::kFeatureBlink},
+                       {rig::Detail::Smile, rig::kFeatureSmile},
+                       {rig::Detail::Brows, rig::kFeatureBrows},
+                       {rig::Detail::Jaw, rig::kFeatureJaw}};
+    for (const auto& e : expressions)
+        if (features & e.feature)
+            detail_slider(d, sandbox, item, selected_index, e.detail, nullptr, false, active);
+    sandbox.detail_edit.dragging = active;
+}
+
+void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                    unsigned selected_index, std::uint32_t features) {
+    auto& value = sandbox.detail_edit.value;
+    const int kinds = int((features & rig::kFeatureKrill) != 0) +
+                      int((features & rig::kFeatureWings) != 0) +
+                      int((features & rig::kFeatureTail) != 0);
+    bool active = false;
+    bool first = true;
+    const auto caption = [&](const char* text) {
+        // A dim caption names each kind only when the hero has several.
+        k::BeginRow(18, 6);
+        if (kinds > 1)
+            k::Text(text, t::text_dim, k::Role::Small, 18);
+        if (first) {
+            if (section_reset("Reset##rig-extras-reset",
+                              group_edited(value, rig::DetailGroup::Extras)) &&
+                !d.measuring) {
+                for (std::size_t i = 2 * rig::kDetailGroupSize; i < rig::kDetailCount; ++i)
+                    value[i] = 0;
+                detail_commit(d, sandbox, selected_index, rig::DetailGroup::Extras);
+            }
+            k::ItemTooltip("Every extra back to the base pose.");
+        }
+        k::EndRow();
+        k::VGap(first ? 10 : 6);
+        first = false;
+    };
+    if (features & rig::kFeatureKrill) {
+        caption("Krill");
+        for (rig::Detail detail : {rig::Detail::KrillYaw, rig::Detail::KrillPitch,
+                                   rig::Detail::KrillArms, rig::Detail::KrillBend})
+            detail_slider(d, sandbox, item, selected_index, detail, nullptr, false, active);
+    }
+    if (features & rig::kFeatureWings) {
+        caption("Wings");
+        for (rig::Detail detail : {rig::Detail::WingFlap, rig::Detail::WingFold})
+            detail_slider(d, sandbox, item, selected_index, detail, nullptr, false, active);
+    }
+    if (features & rig::kFeatureTail) {
+        caption("Tail");
+        for (rig::Detail detail : {rig::Detail::TailCurl, rig::Detail::TailSway})
+            detail_slider(d, sandbox, item, selected_index, detail, nullptr, false, active);
+    }
+    sandbox.detail_edit.dragging = active;
+}
+
 // The Rig drawer body under the sticky header: the Pose page (3D workflow
-// bar, Selected bone, Quick pose) or the Clips page.
+// bar, then the exclusive Quick pose, Hands, Face, Extras and Selected bone
+// sections) or the Clips / Cloth pages.
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
               unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
               const rig::Pose* pose) {
@@ -1471,8 +1757,82 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     k::EndRow();
     k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, Shift "
                    "fast, Alt 15\xC2\xB0 steps, Esc cancels).");
+    for (int section = 0; section < kSectionCount; ++section)
+        sandbox.rig_rects[6 + section] = ImVec4();
+    sandbox.rig_rects[11] = sandbox.rig_rects[12] = sandbox.rig_rects[13] = ImVec4();
+    const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
+    auto& shown = detail_shown(sandbox, item, pose);
+    // A section the hero cannot use never stays open.
+    const bool offered[kSectionCount] = {true, (features & rig::kFeatureHands) != 0,
+                                         (features & rig::kFeatureFace) != 0,
+                                         (features & rig::kFeatureExtras) != 0, true};
+    if (sandbox.pose_section >= 0 && sandbox.pose_section < kSectionCount &&
+        !offered[sandbox.pose_section] && !d.measuring)
+        sandbox.pose_section = kSectionBone;
+    // 1. Quick pose: three calm groups, at most one open.
     split();
-    // 3. Selected bone.
+    {
+        int posed = 0;
+        const std::uint32_t mask = rig_info ? rig_info->control_mask : ~0u;
+        for (std::size_t control = 0; control < rig::kControlCount; ++control)
+            if ((mask & (1u << control)) && pose && pose->controls[control] != 0.0f)
+                ++posed;
+        char summary[32]{};
+        if (posed)
+            std::snprintf(summary, sizeof(summary), "%d posed", posed);
+        if (pose_section_header(d, sandbox, kSectionQuick, summary))
+            for (int group = 0; group < 3; ++group) {
+                k::VGap(10);
+                rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
+            }
+    }
+    // 2. Hands (only with finger chains).
+    if (offered[kSectionHands]) {
+        split();
+        char summary[48]{};
+        int parts = 0;
+        for (int side = 0; side < 2; ++side) {
+            const int preset = shown[std::size_t(rig::hand_detail(side, 0))];
+            bool edited = false;
+            for (int which = 0; which < 4; ++which)
+                edited |= shown[std::size_t(rig::hand_detail(side, which))] != 0;
+            if (!edited)
+                continue;
+            const char* name = preset > 0 && preset < int(rig::HandPreset::Count)
+                                   ? rig::kHandPresetLabels[preset]
+                                   : "Posed";
+            const std::size_t used = std::strlen(summary);
+            std::snprintf(summary + used, sizeof(summary) - used, "%s%s %s", parts ? ", " : "",
+                          side == 0 ? "L" : "R", name);
+            ++parts;
+        }
+        if (pose_section_header(d, sandbox, kSectionHands, summary)) {
+            k::VGap(10);
+            hands_section(d, sandbox, item, selected_index, features);
+        }
+    }
+    // 3. Face (only with eyes, eyelids, lips, brows or a jaw).
+    if (offered[kSectionFace]) {
+        split();
+        const bool looking = shown[std::size_t(rig::Detail::LookAt)] != 0;
+        const char* summary = looking ? "Looking" : group_edited(shown, rig::DetailGroup::Face) ? "Posed" : "";
+        if (pose_section_header(d, sandbox, kSectionFace, summary)) {
+            k::VGap(10);
+            face_section(d, sandbox, item, selected_index, features,
+                         rig_info && rig_info->looking);
+        }
+    }
+    // 4. Extras (Krill, wings, a tail).
+    if (offered[kSectionExtras]) {
+        split();
+        const char* summary = group_edited(shown, rig::DetailGroup::Extras) ? "Posed" : "";
+        if (pose_section_header(d, sandbox, kSectionExtras, summary)) {
+            k::VGap(10);
+            extras_section(d, sandbox, item, selected_index, features);
+        }
+    }
+    // 5. Selected bone: opens by itself when a bone is picked in the viewport.
+    split();
     {
         const char* bone_name = nullptr;
         if (rig_info && sandbox.rig_bone_key)
@@ -1484,17 +1844,9 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         std::string detail = bone_name ? std::string(bone_name) : std::string();
         if (detail.size() > 24)
             detail = detail.substr(0, 21) + "...";
-        k::SectionTitle("Selected bone", nullptr, detail.empty() ? nullptr : detail.c_str());
-        k::VGap(10);
-        rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
-    }
-    split();
-    // 4. Quick pose, three calm groups collapsed by default.
-    {
-        k::SectionTitle("Quick pose");
-        for (int group = 0; group < 3; ++group) {
+        if (pose_section_header(d, sandbox, kSectionBone, detail.c_str())) {
             k::VGap(10);
-            rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
+            rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
         }
     }
 }

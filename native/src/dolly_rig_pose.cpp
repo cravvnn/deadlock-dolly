@@ -571,11 +571,91 @@ bool Pose::edited() const noexcept {
     for (float value : controls)
         if (value != 0.0f)
             return true;
-    return !bones.empty();
+    return !bones.empty() || !details_default();
 }
 
 bool Pose::empty() const noexcept {
     return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default();
+}
+
+bool Pose::details_default() const noexcept {
+    for (std::int8_t value : details)
+        if (value != 0)
+            return false;
+    return true;
+}
+
+bool Pose::group_default(DetailGroup group) const noexcept {
+    const std::size_t first = std::size_t(group) * kDetailGroupSize;
+    if (first >= kDetailCount)
+        return true;
+    for (std::size_t i = first; i < first + kDetailGroupSize; ++i)
+        if (details[i] != 0)
+            return false;
+    return true;
+}
+
+bool Pose::set_detail(Detail d, float value) noexcept {
+    if (std::size_t(d) >= kDetailCount || !finite(value))
+        return false;
+    details[std::size_t(d)] = std::int8_t(clamp_detail(d, value));
+    return true;
+}
+
+const DetailInfo& detail_info(Detail detail) noexcept {
+    static constexpr DetailInfo kInfo[kDetailCount] = {
+        {"preset_l", "Preset", 0, int(HandPreset::Count) - 1, false},
+        {"curl_l", "Curl", -30, 100, false},
+        {"spread_l", "Spread", -30, 100, false},
+        {"thumb_l", "Thumb", -50, 100, false},
+        {"preset_r", "Preset", 0, int(HandPreset::Count) - 1, false},
+        {"curl_r", "Curl", -30, 100, false},
+        {"spread_r", "Spread", -30, 100, false},
+        {"thumb_r", "Thumb", -50, 100, false},
+        {"look_at", "Look at camera", 0, 1, false},
+        {"head_follow", "Head follow", 0, 60, false},
+        {"eye_yaw", "Eye yaw", -40, 40, true},
+        {"eye_pitch", "Eye pitch", -30, 30, true},
+        {"blink", "Blink", 0, 100, false},
+        {"smile", "Smile", -100, 100, false},
+        {"brows", "Brows", -100, 100, false},
+        {"jaw", "Jaw", 0, 100, false},
+        {"krill_yaw", "Krill head yaw", -60, 60, true},
+        {"krill_pitch", "Krill head pitch", -45, 45, true},
+        {"krill_arms", "Krill arms", -100, 100, false},
+        {"krill_bend", "Krill bend", -100, 100, false},
+        {"wing_flap", "Wing flap", -100, 100, false},
+        {"wing_fold", "Wing fold", 0, 100, false},
+        {"tail_curl", "Tail curl", -100, 100, false},
+        {"tail_sway", "Tail sway", -100, 100, false},
+    };
+    const std::size_t index = std::size_t(detail);
+    return kInfo[index < kDetailCount ? index : 0];
+}
+
+int clamp_detail(Detail detail, float value) noexcept {
+    const DetailInfo& info = detail_info(detail);
+    if (!finite(value))
+        return 0;
+    const float clamped = std::clamp(value, float(info.min), float(info.max));
+    return int(std::lround(clamped));
+}
+
+HandShape hand_preset_shape(HandPreset preset) noexcept {
+    switch (preset) {
+    case HandPreset::Relax:
+        return {35, 10, 20};
+    case HandPreset::Fist:
+        return {100, 0, 90};
+    case HandPreset::Grip:
+        return {70, 0, 60};
+    case HandPreset::Point:
+        return {100, 0, 85};
+    case HandPreset::Open:
+        return {-15, 70, -30};
+    default:
+        return {0, 0, 0};
+    }
 }
 
 const BoneAngles* Pose::find(std::uint32_t key) const noexcept {
@@ -665,6 +745,12 @@ int child_of(const Skeleton& skeleton, int bone, int preferred) {
 }  // namespace
 
 std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose) {
+    std::vector<Quat> deltas = quick_deltas(skeleton, map, pose);
+    apply_overrides(skeleton, pose, deltas);
+    return deltas;
+}
+
+std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose) {
     std::vector<Quat> deltas(skeleton.size());
     if (!valid_skeleton(skeleton))
         return deltas;
@@ -730,15 +816,18 @@ std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const
         }
     }
 
-    // Deep tier last: a bone override composes on top of the quick pose.
-    if (!pose.bones.empty()) {
-        for (std::size_t i = 0; i < skeleton.size(); ++i) {
-            const BoneAngles* angles = pose.find(bone_key(skeleton.names[i]));
-            if (angles && !angles->zero())
-                apply(deltas, int(i), angles_quat(*angles));
-        }
-    }
     return deltas;
+}
+
+void apply_overrides(const Skeleton& skeleton, const Pose& pose, std::vector<Quat>& deltas) {
+    // Deep tier last: a bone override composes on top of every other layer.
+    if (pose.bones.empty() || deltas.size() != skeleton.size())
+        return;
+    for (std::size_t i = 0; i < skeleton.size(); ++i) {
+        const BoneAngles* angles = pose.find(bone_key(skeleton.names[i]));
+        if (angles && !angles->zero())
+            apply(deltas, int(i), angles_quat(*angles));
+    }
 }
 
 namespace {
@@ -1557,6 +1646,53 @@ bool decode_cloth_row(const float value[3], ClothSettings& out) noexcept {
     return true;
 }
 
+bool encode_detail_row(const Pose& pose, DetailGroup group, float out[3]) noexcept {
+    const std::size_t first = std::size_t(group) * kDetailGroupSize;
+    if (!out || first >= kDetailCount || pose.group_default(group))
+        return false;
+    std::uint32_t biased[kDetailGroupSize]{};
+    for (std::size_t i = 0; i < kDetailGroupSize; ++i) {
+        const int value = clamp_detail(Detail(first + i), float(pose.details[first + i]));
+        biased[i] = std::uint32_t(value + kDetailBias);
+    }
+    out[0] = float(std::uint32_t(group) | biased[0] << 8 | biased[1] << 16);
+    out[1] = float(biased[2] | biased[3] << 8 | biased[4] << 16);
+    out[2] = float(biased[5] | biased[6] << 8 | biased[7] << 16);
+    return true;
+}
+
+bool decode_detail_row(const float value[3], Pose& out, DetailGroup* group) noexcept {
+    if (!value)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!finite(value[i]) || value[i] < 0.0f || value[i] != std::floor(value[i]) ||
+            value[i] >= float(1u << 24))
+            return false;
+    const auto a = std::uint32_t(value[0]), b = std::uint32_t(value[1]),
+               c = std::uint32_t(value[2]);
+    const std::uint32_t g = a & 0xFFu;
+    if (g >= kDetailGroups)
+        return false;
+    const std::uint32_t biased[kDetailGroupSize] = {(a >> 8) & 0xFFu, a >> 16,
+                                                    b & 0xFFu,        (b >> 8) & 0xFFu,
+                                                    b >> 16,          c & 0xFFu,
+                                                    (c >> 8) & 0xFFu, c >> 16};
+    std::int8_t decoded[kDetailGroupSize]{};
+    const std::size_t first = std::size_t(g) * kDetailGroupSize;
+    for (std::size_t i = 0; i < kDetailGroupSize; ++i) {
+        const int v = int(biased[i]) - kDetailBias;
+        const DetailInfo& info = detail_info(Detail(first + i));
+        if (v < info.min || v > info.max)
+            return false;
+        decoded[i] = std::int8_t(v);
+    }
+    for (std::size_t i = 0; i < kDetailGroupSize; ++i)
+        out.details[first + i] = decoded[i];
+    if (group)
+        *group = DetailGroup(g);
+    return true;
+}
+
 // ----- freeze to pose -------------------------------------------------------------
 
 BoneAngles quat_angles(const Quat& input) noexcept {
@@ -1715,6 +1851,18 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 continue;
             }
             entry->pose.cloth = cloth;
+        } else if (row.key == kDetailKey) {
+            // One row per non-default group; a repeated group is rejected.
+            Pose decoded;
+            DetailGroup group{};
+            if (!decode_detail_row(row.value, decoded, &group) || decoded.group_default(group) ||
+                !entry->pose.group_default(group)) {
+                ++result.rejected;
+                continue;
+            }
+            const std::size_t first = std::size_t(group) * kDetailGroupSize;
+            for (std::size_t d = first; d < first + kDetailGroupSize; ++d)
+                entry->pose.details[d] = decoded.details[d];
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);

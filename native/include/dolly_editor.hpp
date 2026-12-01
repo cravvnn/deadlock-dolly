@@ -234,7 +234,11 @@ enum class EditorAction : std::uint32_t {
     SceneSandboxRigFreeze,
     // Secondary motion settings (Rig drawer Cloth page), appended strictly
     // after 174: enabled / freeze flags and the four amounts.
-    SceneSandboxRigCloth
+    SceneSandboxRigCloth,
+    // Hands, face and extras (Rig drawer Pose page), appended strictly after
+    // 175: one whole group of eight controls (rig::DetailGroup), packed four
+    // biased bytes per value, plus a merge flag for slider drags.
+    SceneSandboxRigDetail
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -303,8 +307,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigClip) == 1
               "Stable Scene sandbox clip action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigCloth) == 175,
               "Stable Scene sandbox cloth action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigCloth;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 175, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRigDetail) == 176,
+              "Stable Scene sandbox hands / face / extras action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigDetail;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 176, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&

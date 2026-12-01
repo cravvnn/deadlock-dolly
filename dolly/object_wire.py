@@ -236,6 +236,11 @@ def unpack_rig(data):
             if "cloth" in pose:
                 raise ValueError("Rig pose block holds two cloth rows for one character")
             pose["cloth"] = rig_pose.decode_cloth_row(v0, v1, v2)
+        elif key == rig_pose.DETAIL_KEY:
+            group, block = rig_pose.decode_detail_row(v0, v1, v2)
+            if group in pose:
+                raise ValueError(f"Rig pose block holds two {group} rows for one character")
+            pose[group] = block
         elif key < len(rig_pose.CONTROL_IDS):
             pose.setdefault("controls", {})[rig_pose.CONTROL_IDS[key]] = v0
         else:

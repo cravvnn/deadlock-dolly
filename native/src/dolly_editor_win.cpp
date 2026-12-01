@@ -1243,7 +1243,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigPreset ||
         action == EditorAction::SceneSandboxRigClip ||
         action == EditorAction::SceneSandboxRigFreeze ||
-        action == EditorAction::SceneSandboxRigCloth;
+        action == EditorAction::SceneSandboxRigCloth ||
+        action == EditorAction::SceneSandboxRigDetail;
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -1299,6 +1300,27 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 p[2] < 0 || p[2] > 1 || p[3] < 0 || p[3] > double(rig::kClothStrengthMax) ||
                 p[4] < 0 || p[4] > double(rig::kClothStrengthMax) || (p[5] != 0 && p[5] != 1))
                 return false;
+        } else if (action == EditorAction::SceneSandboxRigDetail) {
+            // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
+            // controls 4..7 of the group as biased bytes (value + 128, low
+            // byte first), [3] 1 merges a slider drag, [4..6] zero.
+            const auto& p = *pose_override;
+            if (p[0] < 0 || p[0] >= double(rig::kDetailGroups) || p[0] != std::floor(p[0]) ||
+                (p[3] != 0 && p[3] != 1) || p[4] != 0 || p[5] != 0 || p[6] != 0)
+                return false;
+            const std::size_t first = std::size_t(p[0]) * rig::kDetailGroupSize;
+            for (unsigned half = 0; half < 2; ++half) {
+                const double packed = p[1 + half];
+                if (packed < 0 || packed > 4294967295.0 || packed != std::floor(packed))
+                    return false;
+                const auto bits = std::uint32_t(packed);
+                for (unsigned at = 0; at < 4; ++at) {
+                    const int value = int((bits >> (8 * at)) & 0xFFu) - rig::kDetailBias;
+                    const auto& info = rig::detail_info(rig::Detail(first + half * 4 + at));
+                    if (value < info.min || value > info.max)
+                        return false;
+                }
+            }
         } else if (action == EditorAction::SceneSandboxRigFreeze) {
             // pose[0] token, [1] slot, [2] total (0..64), [3] bone key (0 only
             // for an empty freeze), [4..6] pitch, yaw, roll degrees.

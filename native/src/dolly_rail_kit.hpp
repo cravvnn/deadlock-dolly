@@ -122,6 +122,8 @@ bool SliderRow(const char* label, float* v, float vmin, float vmax, const char* 
 bool Checkbox(const char* label, bool* v, bool disabled = false); // 18 tall
 // Disclosure row (18 tall): 8 px chevron + 6 px gap + label. Closed: ">" and muted label; open: "v" and white label.
 bool Disclosure(const char* label, bool* open);
+// The same chevron row at section weight (Title text, 18 tall): a collapsible section header.
+bool SectionDisclosure(const char* label, bool* open);
 bool Tab(const char* label, bool selected, float w = HUG); // Dolly / Tab 30 tall
 void ShortcutChip(const char* keys, float w = HUG);        // Overlay / Shortcut 20 tall
 bool Keycap(const char* id, const char* keys, float w = 140.0f,

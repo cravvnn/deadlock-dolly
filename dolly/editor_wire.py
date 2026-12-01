@@ -156,8 +156,16 @@ SANDBOX_CLIP_ACTIONS = ("scene_sandbox_rig_clip", "scene_sandbox_rig_freeze")
 #              same character
 # Exact id: 175 rig_cloth.
 SANDBOX_CLOTH_ACTIONS = ("scene_sandbox_rig_cloth",)
+# Hands, face and extras (Rig drawer Pose page), appended strictly after 175:
+#   rig_detail: value = placed index, pose[0] = group (0 hands, 1 face,
+#               2 extras), pose[1] / pose[2] = controls 0..3 / 4..7 of the
+#               group as bytes biased by 128, low byte first (exact
+#               integers), pose[3] = 1 merges a slider drag into the previous
+#               step of the same character and group, pose[4..6] = 0
+# Exact id: 176 rig_detail.
+SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
-                  + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS)
+                  + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
