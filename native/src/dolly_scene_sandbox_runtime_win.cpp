@@ -356,6 +356,8 @@ struct Owned {
     std::uint32_t barn_count = 0;
     // The prop's CShadowDecalSceneObject (Citadel drop shadow), or null.
     void* drop_shadow = nullptr;
+    // Last applied effective visibility for an attached prop (-1 = uninitialized).
+    std::int8_t attached_visible = -1;
 };
 
 enum class LoadState : std::uint32_t { Empty = 0, Pending = 1, Ready = 2, Failed = 3 };
@@ -789,6 +791,9 @@ void __fastcall destroy_hook(void* world) {
             }
             gLiveCount = 0;
             clear_rig_infos();
+            clear_drag_override();
+            clear_bone_drag_override();
+            clear_ik_drag_override();
             clear_clip_preview();
             {
                 std::lock_guard<std::mutex> lock(gClipMutex);
@@ -797,6 +802,7 @@ void __fastcall destroy_hook(void* world) {
             gFreezeUid.store(0, std::memory_order_release);
             gClothResetUid.store(0, std::memory_order_release);
             gRiggedCount.store(0, std::memory_order_relaxed);
+            gAttachedProps.store(0, std::memory_order_relaxed);
             gDropShadows.store(0, std::memory_order_relaxed);
             gSpawnedProps.store(0, std::memory_order_relaxed);
             gSpawnedLights.store(0, std::memory_order_relaxed);
@@ -975,6 +981,7 @@ void drop_all(bool objects_invalid) noexcept {
         gClipStatus.fill(ClipStatus{});
     }
     gRiggedCount.store(0, std::memory_order_relaxed);
+    gAttachedProps.store(0, std::memory_order_relaxed);
     gDropShadows.store(0, std::memory_order_relaxed);
     gSpawnedProps.store(0, std::memory_order_relaxed);
     gSpawnedLights.store(0, std::memory_order_relaxed);
@@ -2449,12 +2456,25 @@ void follow_attached(const Config& config) noexcept {
         rig::BoneTransform frame{};
         frame.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
         const Owned* parent = find_owned(attach.parent);
+        const Item* parent_item = config.find(attach.parent);
+        const bool parent_visible = !parent_item || parent_item->visible();
+        const bool eff_visible = item->visible() && parent_visible;
+        Item effective = *item;
+        if (eff_visible)
+            effective.flags |= scene_sandbox::kRowVisible;
+        else
+            effective.flags &= ~scene_sandbox::kRowVisible;
+        const std::int8_t vis_byte = eff_visible ? 1 : 0;
+        if (owned.attached_visible != vis_byte) {
+            sync_flags(owned.object, effective);
+            owned.attached_visible = vis_byte;
+        }
         const std::uint32_t bit = 1u << std::uint32_t(attach.point);
         if (parent && parent->rig && (parent->rig->attach_valid & bit)) {
             frame = parent->rig->attach_frames[std::size_t(attach.point)];
-        } else if (const Item* root = config.find(attach.parent)) {
+        } else if (parent_item) {
             scene_sandbox::Transform transform{};
-            if (scene_sandbox::build_transform(*root, transform)) {
+            if (scene_sandbox::build_transform(*parent_item, transform)) {
                 for (int axis = 0; axis < 3; ++axis)
                     frame.position[axis] = transform.position[axis];
                 frame.scale = transform.scale;
@@ -2467,7 +2487,7 @@ void follow_attached(const Config& config) noexcept {
             continue;
         ++attached;
         if (write_object_matrix(owned.object, rig::to_matrix(world)))
-            sync_drop_shadow(owned, *item);
+            sync_drop_shadow(owned, effective);
     }
     gAttachedProps.store(attached, std::memory_order_relaxed);
 }
@@ -3362,6 +3382,7 @@ void tick_on_game_thread() noexcept {
             if (!gLive[index].rig || !gLive[index].object)
                 continue;
             if (const Item* item = effective->find(gLive[index].state.uid)) {
+                sync_mesh_mask(gLive[index]);
                 apply_rig_pose(gLive[index], *item);
                 sync_drop_shadow(gLive[index], *item, true);
             }

@@ -510,6 +510,20 @@ void orbit_pivot(const EditorSnapshot& state, const SandboxUiState& sandbox,
     if (sandbox.selected >= scene_count)
         return;
     const ss::Item& item = scene.items[sandbox.selected];
+    const auto held_poses = editor_scene_rig_snapshot();
+    rig::BoneTransform frame{};
+    if (held_frame(scene, scene_count, held_poses.get(), item.uid, frame)) {
+        const double local[7] = {double(item.position[0]), double(item.position[1]),
+                                 double(item.position[2]), double(item.angles[0]),
+                                 double(item.angles[1]),   double(item.angles[2]),
+                                 double(item.scale)};
+        double world[7]{};
+        if (held_to_world(frame, local, world)) {
+            for (int axis = 0; axis < 3; ++axis)
+                out[axis] = world[axis];
+            return;
+        }
+    }
     for (int axis = 0; axis < 3; ++axis)
         out[axis] = double(item.position[axis]);
     if (!item.rig())

@@ -271,6 +271,8 @@ def aim_from_camera(project, index, position, angles):
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    if current[index].attach_uid:
+        raise ValueError("Held props follow their character's bone and cannot aim from camera")
     if not isinstance(position, (list, tuple)) or len(position) != 3 \
             or any(isinstance(value, bool) or not isinstance(value, (int, float))
                    or not math.isfinite(value) for value in position):
@@ -402,8 +404,8 @@ def set_model(project, index, model, *, name=None):
         pose = rig_pose.default_pose(model) if posable else {}
         others = sum(_rig_rows(obj) for i, obj in enumerate(candidate.objects) if i != index)
         item.rig_pose = pose if others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS else {}
-        if not posable and item.uid:
-            # Not a character any more: the props it held go with its pose.
+        if item.uid:
+            # A different model starts over without the previous model's held props.
             candidate.objects = [obj for obj in candidate.objects
                                  if obj.attach_uid != item.uid]
     item.model = model

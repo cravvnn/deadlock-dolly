@@ -5,7 +5,7 @@ Each entry names a hero's model folder, the drawer label, the stock prop model
 (``rig_pose.ATTACH_POINTS``) and its offset in that bone's frame. The id is
 the tuple index and travels on the wire (action 179), so the table only ever
 grows at the end. It mirrors ``kHeroProps`` in
-``native/src/dolly_rig_appearance.cpp`` exactly (``tests/test_hero_props.py``
+``native/src/dolly_rig_appearance.cpp`` exactly (``tests/test_rig_appearance.py``
 compares them).
 
 Pure: no I/O, no engine access.

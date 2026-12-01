@@ -836,8 +836,11 @@ def _scene_rig_prop(app, event, publish):
     project, added = picks.toggle_hero_prop(app.project, index, identity)
     app.project = project
     # The hero stays selected so the drawer keeps its Appearance section.
-    app._scene_selected = next((i for i, obj in enumerate(picks.objects(project))
-                                if obj.uid == character.uid), -1)
+    updated = picks.objects(project)
+    wanted_uid = character.uid or (index + 1)
+    app._scene_selected = next((i for i, obj in enumerate(updated)
+                                if obj.uid == wanted_uid),
+                               index if 0 <= index < len(updated) else -1)
     label = character.name or "the character"
     prop = hero_props.HERO_PROPS[identity].label
     _scene_changed(app, publish,

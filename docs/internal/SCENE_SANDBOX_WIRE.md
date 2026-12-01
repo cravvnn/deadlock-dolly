@@ -126,8 +126,7 @@ clip id can become a NaN on the wire:
 `4` paused. A duplicate clip row, an out-of-range field or a non-integer
 rejects the row. The JSON `rig_pose["clip"]` record (`path` or `clip_id`,
 `time`, `speed`, `loop`, `in_place`, `paused`) is omitted when no clip is set,
-so older projects load unchanged. The mapping size does not change: the clip
-row shares the 152-row budget.
+so older projects load unchanged. The clip row shares the 512-row budget.
 
 Key `0x102` is the character's secondary-motion (cloth) settings, at most one
 row per uid and only while they differ from the defaults (`rig_pose.CLOTH_KEY`,

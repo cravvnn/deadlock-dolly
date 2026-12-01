@@ -1817,7 +1817,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "68e3cc564a7ba2a7f72dda151690dd64f245b285df76accaca48345108a9fe68",
+      "sha256": "b101fa954cae3ec177e41df534c9099e08a88d09a9d95cdba3ceff734221a3cd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3848,7 +3848,7 @@
     },
     {
       "path": "dolly/object_picker.py",
-      "sha256": "f2ca76b73b3d0372afaa1fa448e9bfebd7476816c4d2c0dc9038a676f1722e0a",
+      "sha256": "39ddc89d6ab7d144d778834d02486517fe89054a1f85d0a548bc0dbd898175c3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -10771,7 +10771,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "d38d458d25a31071cf65805539bb5434aaff3f10128a8b08e3b4f89f1d659940",
+      "sha256": "e0ff27a4b116687201f42ca6ae054f1ec7a1053a918d1c7e13f9e2b4bc2a8bf5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11387,7 +11387,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "aa40ffad957639c8a1479a972a8421bf87543338a6d1c6ac93c74eaad8b71b0f",
+      "sha256": "4486af7b49d164626476219c9ec3f3bb701b317ac1adb5328e08bff9825677fc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11456,7 +11456,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "9011f5f908fe50179318f5579e47eaf5bc3d1a8c000a26f322eac0606422b05b",
+      "sha256": "773320ca38dab52951d5f88948dc3feecc2e0ddae7297ff5d1018d7bd9af6f05",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13657,7 +13657,7 @@
     },
     {
       "path": "dolly/hero_props.py",
-      "sha256": "b2f35560c53aa255242cd77184b38e5586ff0fc425a6c2f803a7704fe8571ffc",
+      "sha256": "27466cdb8767333112ee757eec830e276bd91458db8ebd58249d8a6aaffe4429",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",

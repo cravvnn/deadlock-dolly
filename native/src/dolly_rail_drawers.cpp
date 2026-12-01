@@ -2436,7 +2436,7 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     const auto rig_info = scene_sandbox_runtime::rig_info(item.uid);
     const auto rig_poses = editor_scene_rig_snapshot();
     const rig::Pose* pose = rig_poses ? rig_poses->find(item.uid) : nullptr;
-    const bool posed = pose && pose->edited();
+    const bool posed = pose && (pose->edited() || pose->ik.active());
     const bool idle = pose && pose->preset == rig::Preset::Idle;
     if (!header) {
         rig_page(d, sandbox, item, selected_index, rig_info.get(), pose);
@@ -2534,7 +2534,10 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         if (k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary,
                       !(posed || clip_id != 0))) {
             CameraPose p{};
-            d.send(EditorAction::SceneSandboxRigReset, selected_index, &p);
+            if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p)) {
+                sandbox.ik_edit.until = -1;
+                sandbox.ik_limb = -1;
+            }
         }
     }
     k::EndRow();
@@ -3690,18 +3693,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 k::BeginRow(30, 10);
                 {
+                    const auto aim_poses = editor_scene_rig_snapshot();
+                    const rig::Pose* aim_pose =
+                        aim_poses ? aim_poses->find(item->uid) : nullptr;
+                    const bool aim_held = aim_pose && aim_pose->attach.active();
                     const float action_width = (k::Avail() - 2 * 10) / 3;
-                    if (k::Button("Aim from camera##sandbox-aim", action_width)) {
+                    if (k::Button("Aim from camera##sandbox-aim", action_width, k::Btn::Primary,
+                                  aim_held)) {
                         if (d.send(EditorAction::SceneSandboxAimFromCamera, selected_index,
                                    &s.pose))
                             clear_sandbox_override();
                     }
-                    k::ItemTooltip(item->is_light
-                                       ? "Moves the light to the camera and points it along the "
-                                         "current view, so a spot, barn or directional light shines "
-                                         "where you are looking."
-                                       : "Moves the prop to the camera and keeps the current view "
-                                         "angles, so it frames exactly what you see.");
+                    k::ItemTooltip(aim_held
+                                       ? "Held props follow their character's bone; adjust their "
+                                         "bone-local offset with the sliders or 3D gizmo."
+                                       : item->is_light
+                                             ? "Moves the light to the camera and points it along "
+                                               "the current view, so a spot, barn or directional "
+                                               "light shines where you are looking."
+                                             : "Moves the prop to the camera and keeps the current "
+                                               "view angles, so it frames exactly what you see.");
                     if (k::Button("Duplicate##sandbox-duplicate", action_width, k::Btn::Secondary,
                                   selected_index >= scene_count))
                         d.send(EditorAction::SceneSandboxDuplicate, selected_index);
@@ -4099,7 +4110,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         const auto rig_poses = editor_scene_rig_snapshot();
                         const rig::Pose* rig_pose =
                             rig_poses ? rig_poses->find(item->uid) : nullptr;
-                        const bool posed = rig_pose && rig_pose->edited();
+                        const bool posed =
+                            rig_pose && (rig_pose->edited() || rig_pose->ik.active());
                         const bool idle = rig_pose && rig_pose->preset == rig::Preset::Idle;
                         const char* state = posed  ? "Pose \xC2\xB7 Posed"
                                             : idle ? "Pose \xC2\xB7 Idle"
