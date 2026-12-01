@@ -343,7 +343,7 @@ class StageModeMixin:
         missing = [name for name in needed if not capabilities.get(name)]
         if missing:
             raise RuntimeError("Required controls were not confirmed: " + ", ".join(missing) + ". Export diagnostics.")
-        self._message("Stage camera controls found.", startup_stage="replay_ready")
+        self._message("Stage camera controls found.", startup_stage="stage_ready")
         return self._probe_result
 
     # -- recording preparation ------------------------------------------------

@@ -751,9 +751,8 @@ bool read_bounds(void* object, rig::Bounds& out) noexcept;
 
 // Owner origin height and the ground argument for its decal (the base of a
 // model whose origin is not at its feet, else the client's prop FLT_MAX).
-float drop_shadow_ground(void* object) noexcept {
-    rig::Bounds bounds{};
-    if (!read_bounds(object, bounds) || !bounds.valid())
+float drop_shadow_ground(void* object, const rig::Bounds* bounds) noexcept {
+    if (!bounds || !bounds->valid())
         return scene_sandbox::kDropShadowEngineGround;
     float origin_z = 0.0f;
     __try {
@@ -762,7 +761,7 @@ float drop_shadow_ground(void* object) noexcept {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return scene_sandbox::kDropShadowEngineGround;
     }
-    return scene_sandbox::drop_shadow_ground(origin_z, bounds.mins[2]);
+    return scene_sandbox::drop_shadow_ground(origin_z, bounds->mins[2]);
 }
 
 void call_drop_update(Owned& owned, bool character, float ground, const rig::Bounds* posed,
@@ -815,9 +814,9 @@ void sync_drop_shadow(Owned& owned, const Item& item, bool reshaped = false) noe
     if (action != scene_sandbox::DropShadowAction::Update)
         return;
     rig::Bounds bounds{};
-    const bool has_bounds = read_bounds(owned.object, bounds) && bounds.valid();
-    call_drop_update(owned, owned.rig != nullptr, drop_shadow_ground(owned.object),
-                     has_bounds ? &bounds : nullptr, reshaped);
+    const rig::Bounds* posed = read_bounds(owned.object, bounds) && bounds.valid() ? &bounds : nullptr;
+    call_drop_update(owned, owned.rig != nullptr, drop_shadow_ground(owned.object, posed), posed,
+                     reshaped);
 }
 
 void count_drop_shadows() noexcept {

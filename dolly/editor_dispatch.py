@@ -1657,7 +1657,7 @@ def _dispatch(app, event, bridge, *, publish):
         if app.controller.status().get("playing") or getattr(app, "playing", False):
             raise ValueError("Pause shot playback before seeking an in-between view.")
         app._set_time(value)
-        app._seek()
+        app._seek(allow_stage=True)
     elif action == "destroy_ragdolls":
         _native_operation(app, "Clearing ragdolls", app.controller.destroy_ragdolls, bridge)
     elif action == "toggle_citadel_glow":

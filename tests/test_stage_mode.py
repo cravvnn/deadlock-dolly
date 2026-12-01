@@ -39,8 +39,25 @@ class FakeBridge:
 
     def status(self):
         return {"state": self.state, "demo_name": self.name, "frame_count": 10, "phase": 1.0,
-                "tick": 0, "paused": False, "message": "",
+                "tick": 0, "paused": False, "message": "", "applied_fov": 90.0, "original_fov": 90.0,
                 "applied_pose": [1, 2, 3, 4, 5, 6, 1.0], "original_pose": [1, 2, 3, 4, 5, 6, 1.0]}
+
+    def editor_status(self):
+        return {"ready": True, "stage": True, "paused": True, "owner": "panel", "input_mode": "panel"}
+
+    def prepare(self, project, shot_time, speed, hold, session_name):
+        self.calls.append(("prepare", float(shot_time), bool(hold), session_name))
+        self.state = "armed"
+        return self.status()
+
+    def start_flight(self, session_name, owner=None):
+        self.calls.append(("start_flight", session_name, owner))
+        self.state = "armed"
+        return self.status()
+
+    def configure_editor(self, **kwargs):
+        self.calls.append(("configure_editor", kwargs))
+        return self.editor_status()
 
     def hold(self):
         self.calls.append("hold")
@@ -263,6 +280,63 @@ class StageControllerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ClipAudioCapture(Path("take.mp4"), game_audio=True, reconstructed=True, bridge=None,
                              game=Path("a/b/c/d/deadlock.exe"), game_pid=1, controller=controller)
+
+    def test_stage_capture_seek_select_and_dof_preview_work_without_demo_pause(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller(bridge=bridge)
+        controller._probe()
+        controller._native_active = True
+        controller._native_manual = True
+        bridge.calls.clear()
+        console.requests.clear()
+        # Desktop capture + in-game snapshot capture (pause=True and pause=False).
+        sampled = controller._sample_paused_native_view()
+        self.assertEqual((sampled["tick"], sampled["paused"]), (0, True))
+        for pause in (True, False):
+            key, tick = controller.capture_native_snapshot(sampled, time=1.5, pause=pause)
+            self.assertEqual((key.time, tick), (1.5, 0))
+        # Path seek (Play cinematic, SeekCamera, Seek here), saved camera select, and live DOF preview.
+        project = Project(name="Stage", keyframes=[
+            Keyframe(time=0.0, x=1, y=2, z=3, pitch=4, yaw=5, roll=6, aspect_ratio=1.0),
+            Keyframe(time=2.0, x=10, y=20, z=30, pitch=4, yaw=5, roll=6, aspect_ratio=1.0),
+        ])
+        controller.seek(project, 1.0)
+        controller.select_paused_camera(project, 0.5)
+        controller.preview_native_effects(project, 0.5)
+        self.assertFalse(any("demo_pause" in sent or "demo_gototick" in sent for sent in console.requests))
+        prepare_sessions = [c[3] for c in bridge.calls if isinstance(c, tuple) and c[0] == "prepare"]
+        self.assertEqual(prepare_sessions, ["stage:dl_midtown"] * 3)
+
+    def test_stage_guards_refuse_replay_only_controller_actions(self):
+        bridge = FakeBridge()
+        controller, _ = stage_controller(bridge=bridge)
+        controller._native_active = True
+        with self.assertRaises(RuntimeError):
+            controller.load_replay()
+        self.assertEqual(bridge.calls, [])  # Did not stop/release the live stage camera.
+        with self.assertRaises(RuntimeError):
+            controller.toggle_replay()
+        with self.assertRaises(RuntimeError):
+            controller.step_replay_ticks(5)
+        with self.assertRaises(RuntimeError):
+            controller.prepare_pov_recording(Project(name="POV", keyframes=[
+                Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+                Keyframe(time=1.0, x=1, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+            ]))
+
+    def test_stage_disconnect_restores_export_timing_and_probe_emits_stage_ready(self):
+        bridge = FakeBridge()
+        bridge.state = "probe"
+        controller, console = stage_controller(bridge=bridge)
+        controller._probe()
+        self.assertEqual(controller.status().get("startup_stage"), "stage_ready")
+        controller.set_export_timing(60, 0.5)
+        self.assertEqual(console.values["snd_mute_losefocus"], 0)
+        self.assertEqual(console.values["host_framerate"], 120)
+        controller.disconnect()
+        self.assertEqual(console.values["snd_mute_losefocus"], 1)
+        self.assertEqual(console.values["host_framerate"], 0)
+        self.assertFalse(any("demo_timescale" in sent for sent in console.requests))
 
 
 class StageSandboxTests(unittest.TestCase):

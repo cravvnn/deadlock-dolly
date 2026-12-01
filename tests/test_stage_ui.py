@@ -337,6 +337,34 @@ class StageSessionGuardTests(AppCase):
             app._seek()
         submit.assert_not_called()
         self.assertIn("no replay to seek", errors[0])
+        from dolly.path import Keyframe, Project
+        app.project = Project(name="Stage", keyframes=[
+            Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+        ])
+        app.time_text.set("0.0")
+        def fail_error(title, exc):
+            raise RuntimeError(f"{title}: {exc}") from exc
+        # In-game Seek here (`allow_stage=True`) still positions the stage camera.
+        with patch.object(app.controller, "status", return_value=self.stage_status()), \
+                patch.object(app, "_error", side_effect=fail_error), \
+                patch.object(app, "_submit") as submit:
+            app._seek(allow_stage=True)
+        submit.assert_called_once()
+        # Capture on a stage ignores "Replay timing" so keyframe 2 spaces out
+        # instead of colliding at t=0.0.
+        app.capture_mode.set("Replay timing")
+        app.segment_seconds.set("2.5")
+        captured_times = []
+        def fake_capture(t):
+            captured_times.append(t)
+            return Keyframe(time=t, x=1, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0)
+        with patch.object(app.controller, "status", return_value={**self.stage_status(), "tick": 0}), \
+                patch.object(app, "_error", side_effect=fail_error), \
+                patch.object(app.controller, "capture", side_effect=fake_capture), \
+                patch.object(app, "_submit", side_effect=lambda _title, fn, done: done(fn())):
+            app._capture_view("append")
+        self.assertEqual(captured_times, [2.5])
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
 
     def test_replay_session_keeps_reconstructed_audio(self):
         app = self.app

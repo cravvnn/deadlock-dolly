@@ -1885,6 +1885,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def load_replay(self):
         with self._op_lock:
+            if self._stage_map:
+                raise RuntimeError("A live stage session cannot load a replay. Close this stage and open Replay mode instead.")
             self._require_unlocker()
             self._recording_replay = None
             self._recording_warmup = None
@@ -2680,6 +2682,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
     def prepare_pov_recording(self, project):
         """Prepare a segment clock; never calibrate or write a spectator pose."""
         with self._op_lock:
+            if self._stage_map:
+                raise RuntimeError("Player POV recording requires a replay session.")
             self._recording_warmup = None
             project.validate()
             if project.tracks or project.setup_values or any(k.source != "free" for k in project.keyframes):
@@ -3073,6 +3077,11 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         bridge = self._native_bridge()
         before = bridge.status()
         self._require_native_demo(before, allow_idle=True)
+        if self._stage_map:
+            current = before
+            field = "applied_pose" if self._native_active else "original_pose"
+            return {"pose": list(current[field]), "tick": 0, "paused": True,
+                    "horizontal_fov": current.get("applied_fov" if self._native_active else "original_fov")}
         self._request("demo_pause")
         current = self._wait_paused_native_view(bridge, before["frame_count"])
         field = "applied_pose" if self._native_active else "original_pose"
@@ -3111,27 +3120,30 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._require_demo()
             current = bridge.status()
             self._require_native_demo(current, allow_idle=True)
-            if snapshot["paused"] and int(current["tick"]) != tick:
-                raise RuntimeError("The replay moved after this camera capture. Capture the current view again.")
-            if not snapshot["paused"] and int(current["tick"]) < tick:
-                raise RuntimeError("The replay rewound after this camera capture. Capture the current view again.")
+            stage_active = bool(self._stage_map)
+            if not stage_active:
+                if snapshot["paused"] and int(current["tick"]) != tick:
+                    raise RuntimeError("The replay moved after this camera capture. Capture the current view again.")
+                if not snapshot["paused"] and int(current["tick"]) < tick:
+                    raise RuntimeError("The replay rewound after this camera capture. Capture the current view again.")
             # Taking a key must not turn off native flight. The pose belongs
             # to the input event; later render updates cannot mutate this key.
             # An authored path still stops before becoming an editing capture.
             if not self._native_manual and pause:
                 self._halt(native_action="native_hold", preserve_follow=(
                     self._follow_active and self._participant_follow_current() is not None))
-            if pause:
-                self._request("demo_pause")
-                current = self._wait_paused_native_view(bridge, current["frame_count"])
-            if (pause or snapshot["paused"]) and not current.get("paused"):
-                raise RuntimeError("The replay resumed during Capture. Capture the current view again.")
-            if (snapshot["paused"] and int(current["tick"]) != tick) or int(current["tick"]) < tick:
-                raise RuntimeError("The replay moved after this camera capture. Capture the current view again.")
+            if not stage_active:
+                if pause:
+                    self._request("demo_pause")
+                    current = self._wait_paused_native_view(bridge, current["frame_count"])
+                if (pause or snapshot["paused"]) and not current.get("paused"):
+                    raise RuntimeError("The replay resumed during Capture. Capture the current view again.")
+                if (snapshot["paused"] and int(current["tick"]) != tick) or int(current["tick"]) < tick:
+                    raise RuntimeError("The replay moved after this camera capture. Capture the current view again.")
             frame = Keyframe(time=shot_time, **pose)
             if horizontal_fov is not None:
                 frame.lens_scale = math.tan(math.radians(horizontal_fov / 2)) / frame.aspect_ratio
-            if self._native_manual and current.get("paused"):
+            if self._native_manual and (current.get("paused") or stage_active):
                 if not self.status().get("paused_flight"):
                     # A hold/Stop path released manual movement; a capture
                     # pauses the replay too, so re-arm native movement without
@@ -3147,7 +3159,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     self._detach_spectator_view()
                     bridge.configure_editor(owner=owner)
                     self._require_native_demo(armed)
-                    if not armed.get("paused") or int(armed["tick"]) != int(current["tick"]):
+                    if not stage_active and (not armed.get("paused") or int(armed["tick"]) != int(current["tick"])):
                         self._release_native_camera()
                         raise RuntimeError("The replay moved while returning to paused camera movement. Capture again.")
                     paused_pose = self._native_pose(armed)
@@ -3162,10 +3174,14 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     paused_pose = self._native_pose(current)
                     paused_pose.update(time=float(current.get("phase", 0)), cvars={})
                     self._set_paused_pose(paused_pose, int(current["tick"]))
-            self._message("Captured the rendered camera view. " +
-                          ("Replay remains paused." if current.get("paused") else "Replay keeps playing."),
-                          tick=int(current["tick"]), captured_tick=tick, replay_paused=bool(current.get("paused")))
-            return frame, tick
+            if stage_active:
+                self._message("Captured the rendered camera view on the live stage.",
+                              tick=0, captured_tick=0, replay_paused=False)
+            else:
+                self._message("Captured the rendered camera view. " +
+                              ("Replay remains paused." if current.get("paused") else "Replay keeps playing."),
+                              tick=int(current["tick"]), captured_tick=tick, replay_paused=bool(current.get("paused")))
+            return frame, (0 if stage_active else tick)
 
     def current_tick(self):
         with self._op_lock:
@@ -3709,7 +3725,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 self._require_probe()
                 self._require_demo()
                 self._require_native_dof_support(project)
-                self._request("demo_pause")
+                if not self._stage_map:
+                    self._request("demo_pause")
                 self._snapshot(project)
                 bridge = self._native_bridge()
                 bridge.prepare(project, shot_time, 1.0, True, self._session_name())
@@ -3721,8 +3738,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 frame = self._native_pose(status)
                 frame.update(time=shot_time, cvars=dict(project.evaluate(shot_time)["cvars"]))
                 self._set_paused_pose(frame, int(status["tick"]))
-                self._message("Saved camera applied at the current paused replay moment.", time=shot_time,
-                              paused_flight=False)
+                message = ("Saved camera applied on the live stage." if self._stage_map
+                           else "Saved camera applied at the current paused replay moment.")
+                self._message(message, time=shot_time, paused_flight=False)
                 return deepcopy(frame)
         with self._op_lock, self._paused_preparation(cancelled):
             tick = self._prepare_paused_camera()
@@ -3979,7 +3997,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._require_native_dof_support(project)
             current = bridge.status()
             editor = bridge.editor_status()
-            if not current.get("paused") or not editor.get("ready") or editor.get("input_mode") != "panel":
+            stage_active = bool(self._stage_map)
+            if (not stage_active and not current.get("paused")) or not editor.get("ready") or editor.get("input_mode") != "panel":
                 raise RuntimeError("Open the in-game Editor on a paused replay before editing DOF.")
             if current.get("state") in ("stopped", "probe") and not self._game_ui_visible:
                 # Stop and failed preparation release the camera while the
@@ -4002,7 +4021,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 result = bridge.start_flight(self._session_name(), owner="panel")
                 self._detach_spectator_view()
                 self._require_native_demo(result)
-                if not result.get("paused") or int(result["tick"]) != int(current["tick"]):
+                if not stage_active and (not result.get("paused") or int(result["tick"]) != int(current["tick"])):
                     raise RuntimeError("The replay moved while applying DOF. Pause it and retry.")
             except Exception as exc:
                 try:
@@ -4737,6 +4756,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         each rendered view even though the replay is not paused.
         """
         with self._op_lock:
+            if self._stage_map:
+                raise RuntimeError("A live stage has no replay clock to pause or resume.")
             replay = self._require_demo()
             bridge = self._native_bridge()
             if bridge is None:
@@ -4825,6 +4846,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         if isinstance(ticks, bool) or not isinstance(ticks, (int, float)) or ticks not in (-25, -10, -5, -2, -1, 1, 2, 5, 10, 25):
             raise ValueError("Choose a tick step of 1, 2, 5, 10 or 25 in either direction.")
         with self._op_lock:
+            self._refuse_replay_seek()
             if self.status().get("playing"):
                 raise RuntimeError("Pause shot playback before stepping the replay.")
             bridge = self._native_bridge()
@@ -5322,6 +5344,19 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._snapshot(project)
             shot_time = self._shot_time(project, shot_time)
             bridge = self._native_bridge() if self._supports_native_flight() else None
+            if self._stage_map:
+                if bridge is None:
+                    raise RuntimeError("Stage mode requires the native camera bridge.")
+                bridge.prepare(project, shot_time, 1.0, True, self._session_name())
+                self._native_active = self._native_manual = True
+                status = bridge.status()
+                self._require_native_demo(status)
+                frame = self._native_pose(status)
+                frame.update(time=shot_time, cvars=dict(project.evaluate(shot_time)["cvars"]))
+                self._set_paused_pose(frame, int(status["tick"]))
+                bridge.configure_editor(owner="panel")
+                self._message("Stage camera positioned at the requested path time.", time=shot_time)
+                return
             before_frame = int(bridge.status().get("frame_count", 0)) if bridge else 0
             positioned_demo = self._seek(project, shot_time, paused=True)
             shot_time = self._seek_shot_time(project, shot_time, positioned_demo, paused=True)
@@ -6336,7 +6371,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         ui_error = self._restore_game_ui_settings()
         look_error = self._restore_look_values() if self._look_restore else None
         restoration_error = " ".join(part for part in (hud_error, restoration_error, ui_error, look_error) if part) or None
-        restore_speed = not preserve_speed and (
+        restore_speed = not self._stage_map and not preserve_speed and (
             self._demo_speed_changed or (reset_speed and getattr(self, "_speed_owned", False)))
         speed_target = 1.0 if reset_speed else self._chosen_replay_speed()
         if (self._restore or restore_speed) and console_connected(self._console) and self._alive():
@@ -6428,10 +6463,15 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             LOG.warning("Stop/restore during disconnect remains pending: %s", exc)
         export_error = None
         try:
+            self.clear_export_timing()
+        except Exception as exc:  # noqa: BLE001 - the console must still close
+            LOG.warning("Export timing restoration remains pending: %s", exc)
+            export_error = str(exc)
+        try:
             self.clear_export_resolution()
         except Exception as exc:  # noqa: BLE001 - the console must still close
             LOG.warning("Export render scale restoration remains pending: %s", exc)
-            export_error = str(exc)
+            export_error = " ".join(part for part in (export_error, str(exc)) if part)
         dof_error = " ".join(part for part in (export_error, self._restore_dof_shader_settings(),
                                                self._restore_stage_settings()) if part)
         if self._console:

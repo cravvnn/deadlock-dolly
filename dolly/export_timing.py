@@ -130,7 +130,7 @@ class ExportTimingMixin:
             commands.append("demo_timescale " + numeric(chosen))
         self._request("; ".join(commands))
         # Final session cleanup still owns returning a non-1x speed to 1x.
-        self._speed_owned = chosen != 1.0
+        self._speed_owned = (not _stage_session(self)) and chosen != 1.0
         for name, expected in restore.items():
             actual = read_cvar_value(name, self._request(name))
             if not math.isclose(actual, expected, rel_tol=1e-6):

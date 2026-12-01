@@ -4466,15 +4466,17 @@ class DollyApp:
                 "connected": "Connected — initialize in hideout",
                 "unlocker_ready": "Unlocker ready — load replay",
                 "loading_replay": "Replay requested — wait for loading",
+                "loading_stage": "Loading stage map",
                 "recovering_replay": "Preparing replay",
                 "cancelled": "Replay preparation cancelled",
                 "replay_ready": "Replay ready",
+                "stage_ready": "Stage ready",
                 "failed": "Session needs attention",
                 "game_closed": "Game closed",
             }
             session_label = stage_labels.get(stage, "Game connected" if connected else "Game not connected")
-            if not connected and stage in ("connected", "unlocker_ready", "loading_replay", "replay_ready",
-                                           "editing_ready"):
+            if not connected and stage in ("connected", "unlocker_ready", "loading_replay", "loading_stage",
+                                           "replay_ready", "stage_ready", "editing_ready"):
                 session_label = "Disconnected — reconnect to continue"
             _set_var(self.session_text, "Playing camera path" if self.playing else session_label)
             if self.startup_cancel is not None and not self.startup_cancel.is_set():
@@ -5807,7 +5809,8 @@ class DollyApp:
             self._sync_options()
             original = self.project
             candidate = copy.deepcopy(original)
-            replay_timing = self.capture_mode.get() == "Replay timing"
+            stage_active = bool(self.controller.status().get("stage_map"))
+            replay_timing = (not stage_active) and self.capture_mode.get() == "Replay timing"
             selected = self._selection_index(self.camera_tree) if action == "replace" else None
             if action == "replace" and selected is None:
                 raise ValueError("Select the view you want to replace, then frame its new position in the game.")
@@ -5933,14 +5936,16 @@ class DollyApp:
             self._submit("Previewing frame", lambda: self.controller.apply(project, time))
         self._guard("Preview frame", operation)
 
-    def _seek(self):
+    def _seek(self, *, allow_stage=False):
         def operation():
             status = self.controller.status()
-            if status.get("stage_map") and status.get("game_running") is not False:
+            stage_active = bool(status.get("stage_map") and status.get("game_running") is not False)
+            if stage_active and not allow_stage:
                 raise ValueError("A stage has no replay to seek. Play the shot or move the camera instead.")
             project, time = self._snapshot(), self._current_time()
-            self._submit("Seeking replay", lambda: self.controller.seek(project, time))
-        self._guard("Seek replay", operation)
+            label = "Positioning stage camera" if stage_active else "Seeking replay"
+            self._submit(label, lambda: self.controller.seek(project, time))
+        self._guard("Seek stage" if allow_stage else "Seek replay", operation)
 
     def _set_seek_relief(self):
         """Toggle the native render relief that prevents seek-time overload."""

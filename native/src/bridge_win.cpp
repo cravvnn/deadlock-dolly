@@ -1062,19 +1062,6 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     if (stage_command && stage::session_admitted(demo_ok, demo.playing))
         std::snprintf(status.demo_name, sizeof(status.demo_name), "%s",
                       command->wire.demo_name);
-    // Stage: the local controller's own pawn (the Hideout hero) stays hidden
-    // while Dolly owns the camera. The slot is persistent: per-frame attach
-    // hiding never clears it, and releasing the camera or a replay does.
-    {
-        std::uint32_t wanted = 0;
-        if (stage_command && command->wire.mode != std::uint32_t(Mode::Release) &&
-            stage::session_admitted(demo_ok, demo.playing))
-            wanted = stage_local_pawn_handle();
-        if (wanted != stage_hidden) {
-            stage_hidden = wanted;
-            player_capture::set_stage_hidden_handle(wanted);
-        }
-    }
     status.ack_command = seen;
     status.phase = phase;
     auto finish = [&](State state, unsigned error, const char* message) {
@@ -1106,6 +1093,22 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         // until the shot is stopped, faulted or released.
         if (state == State::Fault || state == State::Stopped || state == State::Unsupported)
             player_capture::set_hidden_handle(0, 100 + unsigned(state));
+        // Stage: keep the local Hideout hero hidden only while an active,
+        // non-faulted stage lease holds the camera; clear immediately on Fault,
+        // Stopped, Unsupported, Probe, Release, or heartbeat expiry.
+        {
+            std::uint32_t wanted = 0;
+            if (stage_command && !error &&
+                (state == State::Armed || state == State::Playing ||
+                 state == State::Completed) &&
+                command && command->wire.mode != std::uint32_t(Mode::Release) &&
+                stage::session_admitted(demo_ok, demo.playing))
+                wanted = stage_local_pawn_handle();
+            if (wanted != stage_hidden) {
+                stage_hidden = wanted;
+                player_capture::set_stage_hidden_handle(wanted);
+            }
+        }
         char effect_restore_message[192]{};
         if ((state == State::Fault || state == State::Stopped) && !gEffects.restore()) {
             state = State::Fault;
@@ -1944,6 +1947,7 @@ static unsigned admit_control(const ControlHeader& control,
 // Both worker exits hand everything back: relief cvars, editor input and
 // cursor, the viewer and media mappings, and any running recording.
 static void release_worker_session() noexcept {
+    player_capture::set_stage_hidden_handle(0);
     seek_relief_release();
     editor_worker_tick(gMemory, false);
     visualization_worker_tick(nullptr, false);

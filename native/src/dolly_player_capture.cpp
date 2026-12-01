@@ -553,6 +553,9 @@ bool owner_is_player(std::uint32_t handle, std::uintptr_t scene) noexcept {
     // it never resolves or poisons a real pawn's cached classification.
     if (handle == scene_sandbox::kSandboxPlayersOwner)
         return true;
+    const std::uint32_t stage = stageHidden.load(std::memory_order_relaxed);
+    if (stage && handle == stage)
+        return false;
     if (!playersOnly) {
         for (unsigned n = 0; n < allowedCount; ++n)
             if (handle == allowedHandles[n])
@@ -765,9 +768,13 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
     // producer is forwarded exactly once without consuming the event buffer.
     if (captureActive.load(std::memory_order_acquire)) {
         const auto owner = value<std::uint32_t>(obj + sceneLayout.owner);
+        const bool stage_hiding = stageHidden.load(std::memory_order_relaxed) != 0;
         if (!owner_is_player(owner, obj)) {
             const int result = forward_producer(original, originalSeptember, a, object, mesh,
                                                 opaque, params, mode, flag, outA, outB, outC);
+            if (stage_hiding && result >= 0 && static_cast<unsigned>(result) < HideSlots)
+                hideOwners[result].store((std::uint64_t(frame()) << 32) | owner,
+                                         std::memory_order_relaxed);
             // Instance indices are recycled, including within one frame. A
             // non-selected owner must replace any old selected-owner entry.
             // Otherwise equal GPU record words can validate a stale identity.
@@ -784,9 +791,16 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         // Shot-aligned captures only ever record during the authored take;
         // preparation frames would otherwise fill the bounded event buffer
         // before the first frame can be sealed.
-        if (sequenceV3 && authoredReplayTime.load(std::memory_order_acquire) < 0.0)
-            return forward_producer(original, originalSeptember, a, object, mesh, opaque, params,
-                                    mode, flag, outA, outB, outC);
+        if (sequenceV3 && authoredReplayTime.load(std::memory_order_acquire) < 0.0) {
+            const int preResult = forward_producer(original, originalSeptember, a, object, mesh,
+                                                   opaque, params, mode, flag, outA, outB, outC);
+            if (stageHidden.load(std::memory_order_relaxed) != 0 && preResult >= 0 &&
+                static_cast<unsigned>(preResult) < HideSlots)
+                hideOwners[preResult].store(
+                    (std::uint64_t(frame()) << 32) | value<std::uint32_t>(obj + sceneLayout.owner),
+                    std::memory_order_relaxed);
+            return preResult;
+        }
         ++producerKnownCalls;
     }
     if (sequenceV2) {
@@ -797,6 +811,10 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         const int sequenceResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                     opaque, params, mode, flag, outA, outB, outC);
         const auto ownerHandle = value<std::uint32_t>(obj + sceneLayout.owner);
+        if (stageHidden.load(std::memory_order_relaxed) != 0 && sequenceResult >= 0 &&
+            static_cast<unsigned>(sequenceResult) < HideSlots)
+            hideOwners[sequenceResult].store((std::uint64_t(engineFrame) << 32) | ownerHandle,
+                                             std::memory_order_relaxed);
         const auto stack = value<std::uintptr_t>(sceneBase + sceneLayout.stack);
         const auto base = value<std::uintptr_t>(stack + 0x18);
         const auto end = value<std::uintptr_t>(stack + 8);
@@ -1775,8 +1793,9 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
     if (!target && !stage)
         return true;
     hiddenProbeCalls.fetch_add(1, std::memory_order_relaxed);
-    if (!hidingActive.load(std::memory_order_acquire) ||
-        captureActive.load(std::memory_order_acquire) || !c || instances != 1)
+    const bool capturing = captureActive.load(std::memory_order_acquire);
+    if (!hidingActive.load(std::memory_order_acquire) || (capturing && !stage) || !c ||
+        instances != 1)
         return true;
     hiddenDrawsSeen.fetch_add(1, std::memory_order_relaxed);
     ID3D11InputLayout* layout = nullptr;
@@ -1845,8 +1864,10 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
         return true;
     const std::uint64_t entry = hideOwners[index].load(std::memory_order_relaxed);
     const std::uint64_t now = frame();
-    if (hide_owner_matches(entry, target, now) || hide_owner_matches(entry, other, now) ||
-        hide_owner_matches(entry, stage, now)) {
+    const bool attachHit =
+        !capturing &&
+        (hide_owner_matches(entry, target, now) || hide_owner_matches(entry, other, now));
+    if (attachHit || hide_owner_matches(entry, stage, now)) {
         hiddenDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
         return false;
     }
