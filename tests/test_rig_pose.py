@@ -965,8 +965,8 @@ class ClothTests(unittest.TestCase):
                 rig_pose.validate_cloth(bad)
 
     def test_cloth_costs_one_row_and_round_trips(self):
-        cloth = {"enabled": True, "freeze": True, "stiffness": 0.8, "damping": 0.1,
-                 "gravity": 1.75, "wind": 2.0}
+        cloth = {"enabled": True, "freeze": True, "tails": False, "stiffness": 0.8,
+                 "damping": 0.1, "gravity": 1.75, "wind": 2.0}
         pose = rig_pose.with_cloth({"preset": "idle", "controls": {"head_yaw": 10.0}}, cloth)
         self.assertEqual(rig_pose.row_count(pose), 3)
         rows = rig_pose.wire_rows(pose)
@@ -978,7 +978,10 @@ class ClothTests(unittest.TestCase):
         unpacked = object_wire.unpack_rig(object_wire.pack_rig(6, project.objects))
         self.assertEqual(unpacked["poses"][project.objects[0].uid]["cloth"], cloth)
         self.assertEqual(Project.from_dict(project.to_dict()).objects[0].rig_pose, pose)
-        for bad in ((4.0, 0.0, 0.0), (1.0, float(101), 0.0), (1.0, 0.0, float(201 << 8)),
+        tailed = dict(cloth, tails=True)
+        self.assertEqual(rig_pose.encode_cloth_row(tailed)[0], 7.0)
+        self.assertEqual(rig_pose.decode_cloth_row(*rig_pose.encode_cloth_row(tailed)), tailed)
+        for bad in ((8.0, 0.0, 0.0), (1.0, float(101), 0.0), (1.0, 0.0, float(201 << 8)),
                     (1.5, 0.0, 0.0), (1.0, float(1 << 16), 0.0), (-1.0, 0.0, 0.0)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 rig_pose.decode_cloth_row(*bad)
@@ -1027,7 +1030,10 @@ class ClothTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_rig_clip", 0, [77, 0.5, 1, 7, 0, 0, 0])
         self.dispatch(app, "scene_sandbox_rig_freeze", 0, [42, 0, 1, key, 1.0, 2.0, 3.0])
         self.assertEqual(app.project.objects[0].rig_pose["cloth"], cloth)
-        for bad in ([4, 0.5, 0.5, 0.5, 0.5, 0], [1.5, 0.5, 0.5, 0.5, 0.5, 0],
+        self.dispatch(app, "scene_sandbox_rig_cloth", 0, [7, 0.45, 0.65, 0.55, 1.8, 0])
+        self.assertTrue(app.project.objects[0].rig_pose["cloth"]["tails"])
+        self.assertIn("Tail physics on", app.status)
+        for bad in ([8, 0.5, 0.5, 0.5, 0.5, 0], [1.5, 0.5, 0.5, 0.5, 0.5, 0],
                     [1, 1.5, 0.5, 0.5, 0.5, 0], [1, 0.5, -0.1, 0.5, 0.5, 0],
                     [1, 0.5, 0.5, 2.5, 0.5, 0], [1, 0.5, 0.5, 0.5, 0.5, 2]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

@@ -1579,3 +1579,5 @@ tests/test_stage_mode.py
 tests/test_stage_ui.py
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch
+native/src/dolly_anim_keys.hpp
+tests/test_anim_left_panel.py

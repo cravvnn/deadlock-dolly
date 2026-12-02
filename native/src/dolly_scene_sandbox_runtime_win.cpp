@@ -1710,7 +1710,8 @@ double wall_seconds() noexcept {
 // The pose a character shows: its published DLYRIG01 pose, with the
 // timeline's interpolated pose keys in place of its pose layers (quick
 // controls, bone overrides, hands / face / extras, limb IK) when it has any.
-// The base preset, cloth, bodygroups and attachment stay the published ones.
+// Keyed cloth settings (pose keys with a cloth row) replace the published
+// cloth. The base preset, bodygroups and attachment stay the published ones.
 const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed) noexcept {
     const rig::Pose* published = gAppliedPose ? gAppliedPose->find(uid) : nullptr;
     if (!gAnim || !gAnim->has_poses(uid))
@@ -1724,6 +1725,9 @@ const rig::Pose* shown_pose(std::uint32_t uid, rig::Pose& keyed) noexcept {
         keyed.bones = std::move(sampled.bones);
         keyed.details = sampled.details;
         keyed.ik = sampled.ik;
+        rig::ClothSettings cloth;
+        if (anim::evaluate_cloth(*gAnim, uid, gAnimTime, cloth))
+            keyed.cloth = cloth;
         return &keyed;
     } catch (...) {
         return published;
@@ -2717,7 +2721,8 @@ void reset_anim_transport() noexcept {
 }
 
 // Apply every move key at gAnimTime onto `config` (position, angles, scale,
-// and a light's intensity and color). True when any row changed.
+// visibility, and a light's intensity, color, radius and cones). True when
+// any row changed.
 bool apply_anim_moves(Config& config) noexcept {
     if (!gAnim || gAnim->moves.empty())
         return false;
@@ -2732,10 +2737,19 @@ bool apply_anim_moves(Config& config) noexcept {
         if (!scene_sandbox::apply_drag_override(config, item.uid, sample.position, sample.angles,
                                                 sample.scale))
             continue;
+        if (sample.visible)
+            item.flags |= scene_sandbox::kRowVisible;
+        else
+            item.flags &= ~scene_sandbox::kRowVisible;
         if (item.is_light && sample.light) {
             item.intensity = std::clamp(sample.intensity, 0.0f, 100.0f);
             for (int axis = 0; axis < 3; ++axis)
                 item.color[axis] = std::clamp(sample.color[axis], 0.0f, 1.0f);
+            item.radius = std::clamp(sample.radius, anim::kRadiusMin, anim::kRadiusMax);
+            item.outer_cone =
+                std::clamp(sample.outer_cone, anim::kOuterConeMin, anim::kOuterConeMax);
+            item.inner_cone = std::clamp(sample.inner_cone, 0.0f,
+                                         std::min(anim::kInnerConeMax, item.outer_cone));
         }
         any = true;
     }

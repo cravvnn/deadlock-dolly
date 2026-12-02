@@ -326,8 +326,9 @@ static void anim_dock_regressions(const char* output) {
 
         // 2. The toolbar: one row, no overlaps, inside the dock.
         const ImVec4 area = panel.anim_rect(0);
-        constexpr unsigned kToolbar[]{1, 2, 3, 4, 5, 6, 7, 11, 8};
-        for (unsigned at = 0; at < 9; ++at) {
+        constexpr unsigned kToolbar[]{1, 2, 13, 3, 4, 5, 6, 7, 11, 8};
+        constexpr unsigned kTools = unsigned(std::size(kToolbar));
+        for (unsigned at = 0; at < kTools; ++at) {
             const ImVec4 r = panel.anim_rect(kToolbar[at]);
             require(!empty(r), "Anim dock: a toolbar control is missing");
             require(r.x >= area.x && r.z <= area.z && r.y >= area.y && r.w <= area.w,
@@ -335,7 +336,7 @@ static void anim_dock_regressions(const char* output) {
             for (unsigned pill = 0; pill < 4; ++pill)
                 require(!overlap(r, panel.dock_mode_rect(pill)),
                         "Anim dock: a toolbar control overlaps a mode pill");
-            for (unsigned next = at + 1; next < 9; ++next)
+            for (unsigned next = at + 1; next < kTools; ++next)
                 require(!overlap(r, panel.anim_rect(kToolbar[next])),
                         "Anim dock: two toolbar controls overlap");
             if (at)
@@ -470,6 +471,55 @@ static void anim_dock_regressions(const char* output) {
                     observed_actions.back().value == 1 && observed_actions.back().pose[0] == 2,
                 "Anim dock: Delete did not remove the selected strip");
         require(panel.anim_selection_kind() == 0, "Anim dock: Delete kept the selection");
+
+        // 6a. Auto-Key: a click sends SceneAnimTimeline op 3 and shows on at
+        //     once; the publication then agrees (the header flag).
+        require(!panel.anim_autokey_shown(), "Anim dock: Auto-Key starts on");
+        observed_actions.clear();
+        activate("   Auto###anim-autokey");
+        require(!observed_actions.empty() &&
+                    observed_actions.back().action == dolly::EditorAction::SceneAnimTimeline &&
+                    observed_actions.back().value == 0 && observed_actions.back().pose[0] == 3 &&
+                    observed_actions.back().pose[1] == 1,
+                "Anim dock: Auto-Key did not send op 3 on");
+        require(panel.anim_autokey_shown(), "Anim dock: Auto-Key does not show on while sent");
+        {
+            auto on = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+            on->autokey = true;
+            dolly::anim_timeline_stub = on;
+        }
+        settle(2);
+        require(panel.anim_autokey_shown(), "Anim dock: the published Auto-Key is not shown");
+        observed_actions.clear();
+        activate("   Auto###anim-autokey");
+        require(!observed_actions.empty() && observed_actions.back().pose[0] == 3 &&
+                    observed_actions.back().pose[1] == 0,
+                "Anim dock: Auto-Key did not send op 3 off");
+        {
+            auto off = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+            off->autokey = false;
+            dolly::anim_timeline_stub = off;
+        }
+        settle(2);
+        require(!panel.anim_autokey_shown(), "Anim dock: Auto-Key did not turn off");
+        // The left panel reads the same clock: Abrams' pose key at 1.4 s.
+        {
+            const auto clock = sr::anim_clock_stub;
+            sr::anim_clock_stub.time = 1.41;
+            const auto near_key = dolly::pose_key_state(2, false);
+            require(near_key.mark == dolly::KeyMark::Keyed && near_key.index == 0,
+                    "Anim dock: the left panel does not see the pose key at the clock");
+            require(dolly::pose_key_state(2, true).mark == dolly::KeyMark::None,
+                    "Anim dock: a pose key without cloth counts as a cloth key");
+            sr::anim_clock_stub.time = 3.0;
+            require(dolly::pose_key_state(2, false).mark == dolly::KeyMark::Animated,
+                    "Anim dock: a pose key elsewhere is not blue");
+            dolly::rig::Pose keyed;
+            const dolly::rig::Pose* shown = dolly::anim_shown_pose(2, nullptr, keyed);
+            require(shown == &keyed && keyed.details[std::size_t(dolly::rig::Detail::LookAt)] == 1,
+                    "Anim dock: the left panel does not show the evaluated pose");
+            sr::anim_clock_stub = clock;
+        }
 
         // 6b. Right-click a strip: Duplicate after chains a copy (op 4).
         observed_actions.clear();

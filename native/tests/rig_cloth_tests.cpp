@@ -180,6 +180,147 @@ void test_names() {
     require(cloth_excluded_name("arm_lower_R_TWIST1") && cloth_excluded_name("muzzle_fx") &&
                 cloth_excluded_name("chestHier_OFFSET") && !cloth_excluded_name("hair_0"),
             "excluded names");
+    // A body's own tail is a Tail; a garment's tail stays a Coat; a ponytail
+    // is Hair.
+    for (const char* tail : {"tail_0", "tail_13", "cat_tail_3", "owl_tail_0_L", "minion0_tail_0",
+                             "pidge_tail_1", "darm_tail_2"})
+        require(cloth_kind(tail) == ClothKind::Tail, std::string("a body's tail: ") + tail);
+    for (const char* coat : {"coattail_0_L", "coattail_end", "jacket_tail_0_l", "cloak_tail_a_1",
+                             "scarfTailA_0", "skirtA_3_L", "$cloth_m0p12"})
+        require(cloth_kind(coat) == ClothKind::Coat, std::string("a garment: ") + coat);
+    for (const char* hair : {"ponytail_0", "ponytail_chain_2", "hair_a_3_R"})
+        require(cloth_kind(hair) == ClothKind::Hair, std::string("hair: ") + hair);
+    require(cloth_kind("chain_0") == ClothKind::Chain && cloth_kind("forearm_tie_0_L") == ClothKind::Chain,
+            "chains");
+}
+
+// ----- tails, calm air and the gust ----------------------------------------------------
+
+// The fixture with a four-link anatomical tail off the back of the pelvis.
+Skeleton tailed() {
+    Skeleton s = character();
+    const int pelvis = find(s, "pelvis");
+    int previous = pelvis;
+    for (const char* name : {"tail_0", "tail_1", "tail_2", "tail_3", "tail_end"}) {
+        s.names.emplace_back(name);
+        s.parents.push_back(std::int16_t(previous));
+        s.bind_local.push_back(previous == pelvis ? at(-4, 0, -2) : at(-5, 0, -1));
+        previous = int(s.names.size() - 1);
+    }
+    return s;
+}
+
+void test_tails_and_calm() {
+    const Skeleton skeleton = tailed();
+    const auto classes = classify(skeleton);
+    const ClothRig rig = build_cloth_rig(skeleton, classes);
+    std::vector<BoneTransform> model;
+    require(solve_model(skeleton, {}, model), "tailed solve");
+    const int tail0 = find(skeleton, "tail_0"), tail_end = find(skeleton, "tail_end");
+    require(rig.node_of[std::size_t(tail0)] >= 0 && rig.node_of[std::size_t(tail_end)] >= 0,
+            "the tail is in the rig");
+    require(rig.nodes[std::size_t(rig.node_of[std::size_t(tail_end)])].kind == ClothKind::Tail &&
+                rig.trees[std::size_t(ClothKind::Tail)] == 1 &&
+                rig.trees[std::size_t(ClothKind::Coat)] == 1,
+            "a Tail piece beside the coat sheet");
+    const ClothEnvironment gale = wind_toward(0, 1, 600);
+    auto run = [&](const ClothSettings& settings, int frames, std::vector<BoneTransform>& out) {
+        ClothState state;
+        BoneTransform root{};
+        for (int k = 0; k < frames; ++k) {
+            out = model;
+            ClothStep st;
+            st.dt = 1.0f / 60.0f;
+            root.position[0] = float(k) * 3.0f;  // running at 180 u/s
+            require(apply_cloth(rig, settings, gale, st, root, out, state), "tailed applies");
+            require(finite_pose(out), "tailed finite");
+        }
+    };
+    // Tail physics off (the default): every tail bone keeps its pose bit for
+    // bit while the coat and hair blow.
+    std::vector<BoneTransform> off, on;
+    ClothSettings settings;
+    settings.wind = 2.0f;
+    require(!settings.tails, "tail physics is off by default");
+    run(settings, 120, off);
+    for (int b = tail0; b <= tail_end; ++b)
+        require(std::memcmp(&off[std::size_t(b)], &model[std::size_t(b)], sizeof(BoneTransform)) == 0,
+                "a tail keeps its pose with tail physics off");
+    const int hair_end = find(skeleton, "hair_end");
+    require(distance(off[std::size_t(hair_end)], model[std::size_t(hair_end)]) > 0.5f,
+            "the hair still blows");
+    // On: the tail moves, muscle-stiff (within its tight swing), never
+    // stretching, and much less than a cloth chain of the same shape would.
+    settings.tails = true;
+    run(settings, 120, on);
+    float swing = 0.0f, stretch = 0.0f;
+    for (int b = tail0 + 1; b <= tail_end; ++b) {
+        const auto p = std::size_t(skeleton.parents[std::size_t(b)]);
+        float rest[3], now[3];
+        for (int i = 0; i < 3; ++i) {
+            rest[i] = model[std::size_t(b)].position[i] - model[p].position[i];
+            now[i] = on[std::size_t(b)].position[i] - on[p].position[i];
+        }
+        const float lr = std::sqrt(rest[0] * rest[0] + rest[1] * rest[1] + rest[2] * rest[2]);
+        const float ln = std::sqrt(now[0] * now[0] + now[1] * now[1] + now[2] * now[2]);
+        stretch = std::max(stretch, std::abs(ln - lr));
+        const float c = (rest[0] * now[0] + rest[1] * now[1] + rest[2] * now[2]) / (lr * ln);
+        swing = std::max(swing, std::acos(std::clamp(c, -1.0f, 1.0f)) / kDeg);
+    }
+    const float tip = distance(on[std::size_t(tail_end)], model[std::size_t(tail_end)]);
+    std::printf("tails: off keeps the pose exactly; on the tip moves %.2f u, worst segment "
+                "swing %.1f deg, stretch %.1e u\n",
+                double(tip), double(swing), double(stretch));
+    require(tip > 0.05f, "tail physics on moves the tail");
+    require(stretch < 1e-2f, "a tail never stretches");
+    // Each segment within the tail's swing from its carried rest, which
+    // compounds at most down the chain: well inside the cloth limit.
+    require(swing < 2.0f * kClothTailMaxSwingDeg, "a tail swings tightly");
+
+    // Calm air (weather on, no wind): once settled, nothing moves at all:
+    // no ripple, no shimmer.
+    {
+        Fixture f;
+        ClothState state;
+        const ClothEnvironment still = cloth_environment(true, 0.0f, 0.0f, 2.0f);
+        std::vector<BoneTransform> a, b;
+        for (int k = 0; k < 240; ++k)
+            a = step(f, state, ClothSettings{}, still, BoneTransform{}, 1.0f / 60.0f);
+        b = step(f, state, ClothSettings{}, still, BoneTransform{}, 1.0f / 60.0f);
+        float moved = 0.0f;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            moved = std::max(moved, distance(a[i], b[i]));
+        std::printf("calm: settled %d, last frame moves %.2e u\n", int(state.settled),
+                    double(moved));
+        require(state.settled && moved < 1e-3f, "calm air: the drape holds perfectly still");
+    }
+    // The gust is one field over the garment: under a steady breeze every
+    // hair node leans the same way at every instant (a travelling ripple
+    // would swing neighbours opposite ways).
+    {
+        Fixture f;
+        ClothState state;
+        const ClothEnvironment breeze = cloth_environment(false, 0, 0, 1);
+        int disagree = 0;
+        std::vector<BoneTransform> previous;
+        for (int k = 0; k < 600; ++k) {
+            auto now = step(f, state, ClothSettings{}, breeze, BoneTransform{}, 1.0f / 60.0f);
+            if (k > 120) {
+                // Sideways velocity of each hair node along the breeze's normal.
+                int plus = 0, minus = 0;
+                for (const char* name : {"hair_1", "hair_2", "hair_3", "hair_end"}) {
+                    const auto b = std::size_t(find(f.skeleton, name));
+                    const float v = now[b].position[1] - previous[b].position[1];
+                    plus += v > 1e-4f ? 1 : 0;
+                    minus += v < -1e-4f ? 1 : 0;
+                }
+                disagree += plus && minus ? 1 : 0;
+            }
+            previous = now;
+        }
+        std::printf("gust: %d of 479 frames with hair nodes moving opposite ways\n", disagree);
+        require(disagree < 48, "the gust sways a lock of hair as one piece");
+    }
 }
 
 // ----- detection ----------------------------------------------------------------------
@@ -715,6 +856,15 @@ void test_wire() {
             "cloth row packing");
     ClothSettings back;
     require(decode_cloth_row(row, back) && back.same(c), "cloth row round trip");
+    // Tail physics: flag bit 2, off by default (an older row never sets it).
+    ClothSettings tails;
+    tails.tails = true;
+    require(!tails.is_default() && !tails.same(ClothSettings{}), "tails is a setting");
+    require(encode_cloth_row(tails, row) && row[0] == 5.0f && decode_cloth_row(row, back) &&
+                back.tails && back.enabled && back.same(tails),
+            "tails round trip");
+    row[0] = 1.0f;
+    require(decode_cloth_row(row, back) && !back.tails, "an older row keeps tails off");
     ClothSettings defaults;
     require(encode_cloth_row(defaults, row) && decode_cloth_row(row, back) && back.is_default(),
             "default settings round trip");
@@ -725,7 +875,7 @@ void test_wire() {
             "normalize rounds and clamps");
     messy.gravity = std::numeric_limits<float>::infinity();
     require(!normalize_cloth(messy), "non-finite amount rejected");
-    for (const auto& bad : std::vector<std::array<float, 3>>{{4, 0, 0},
+    for (const auto& bad : std::vector<std::array<float, 3>>{{8, 0, 0},
                                                              {0, float(101), 0},
                                                              {0, float(101 << 8), 0},
                                                              {0, 0, float(201)},
@@ -825,7 +975,8 @@ Clearance clearance(const ClothRig& rig, const Skeleton& bind, const std::vector
                                   (ga[2] - gb[2]) * (ga[2] - gb[2]));
         if (g < 1e-3f)
             continue;
-        out.stretch = std::max(out.stretch, l / (std::max(g, link.rest_length) * link.max_scale));
+        const float ratio = l / (std::max(g, link.rest_length) * link.max_scale);
+        out.stretch = std::max(out.stretch, ratio);
         out.squash = std::min(out.squash, l / (std::min(g, link.rest_length) * link.min_scale));
     }
     return out;
@@ -895,6 +1046,150 @@ struct FeAudit {
     }
 };
 
+// How a coat lies on a character that lies down (model space, floor at z 0):
+// the highest sheet node over the body top (pelvis, spine and legs), the
+// lowest sheet node, how many nodes rise more than `spike` u over the body
+// and the worst link ratio.
+struct Lying {
+    float over = -1e9f;      // highest sheet node above the body top
+    float lowest = 1e9f;     // lowest sheet node z
+    float body_top = -1e9f;  // highest pelvis / spine / leg bone z
+    int spikes = 0;
+    float stretch = 1.0f, squash = 1.0f;
+    bool finite = true;
+};
+
+Lying lying_measure(const ClothRig& rig, const Skeleton& bind, const std::vector<BoneTransform>& pose,
+                    const std::vector<float>& goals, float spike) {
+    Lying out;
+    for (std::size_t b = 0; b < bind.size(); ++b) {
+        const std::string& n = bind.names[b];
+        if (n == "pelvis" || n.rfind("spine_", 0) == 0 || n.rfind("leg_upper", 0) == 0 ||
+            n.rfind("leg_lower", 0) == 0 || n.rfind("ankle", 0) == 0)
+            out.body_top = std::max(out.body_top, pose[b].position[2]);
+    }
+    for (const auto& node : rig.nodes) {
+        if (!node.sheet)
+            continue;
+        const float z = pose[std::size_t(node.bone)].position[2];
+        out.finite = out.finite && std::isfinite(z);
+        out.over = std::max(out.over, z - out.body_top);
+        out.lowest = std::min(out.lowest, z);
+        out.spikes += z > out.body_top + spike ? 1 : 0;
+    }
+    const Clearance c = clearance(rig, bind, pose, goals);
+    out.stretch = c.stretch;
+    out.squash = c.squash;
+    return out;
+}
+
+void lying_report(const char* tag, const Lying& off, const Lying& on) {
+    std::printf("  %s: body top %.1f u; cloth off: top node %+.1f u over it, lowest %.1f u, %d "
+                "spikes; cloth: %+.1f u, lowest %.1f u, %d spikes, links %.2f..%.2f\n",
+                tag, double(off.body_top), double(off.over), double(off.lowest), off.spikes,
+                double(on.over), double(on.lowest), on.spikes, double(on.squash), double(on.stretch));
+}
+
+// Abrams on his back: a real knockdown clip and a 90 degree pelvis pitch on
+// the idle (the coat's sheet roots stay where the idle hangs them, so only
+// the FE goals and the solver carry the coat down with him). The coat must
+// drape onto the body and the floor: no node standing up over the body, none
+// under the floor, nothing stretched.
+void test_abrams_lying(const dolly::vnmclip::ClipLibrary& library, const Skeleton& skeleton,
+                       const Skeleton& base, const ConstraintRig& constraints, const ClothRig& rig) {
+    namespace vc = dolly::vnmclip;
+    std::string error;
+    const ClothEnvironment calm = cloth_environment(false, 0, 0, 1);
+    const ClothSettings defaults;
+    std::vector<float> goals;
+    const float kSpike = 14.0f;  // a thigh is ~14 u thick: anything higher stands up
+    // 1. The knockdown: lying on the floor.
+    const std::string path = "models/heroes_wip/abrams/clips/knockdown_large_loop.vnmclip_c";
+    const auto clip = vc::load_clip(library, path, &error);
+    require(clip != nullptr, "decode knockdown_large_loop: " + error);
+    vc::ClipBinding binding;
+    require(vc::make_binding(*clip, skeleton, binding), "bind knockdown_large_loop");
+    auto knocked = [&](double t) {
+        Skeleton frame = skeleton;
+        require(vc::sample_clip(*clip, binding, skeleton, t, true, true, frame.bind_local.data(),
+                                frame.size()),
+                "sample knockdown_large_loop");
+        std::vector<BoneTransform> out;
+        require(solve_model(frame, {}, out) && apply_constraints(constraints, out),
+                "solve knockdown_large_loop");
+        return out;
+    };
+    const auto down = knocked(0.5);
+    require(cloth_goals(rig, down, goals), "knockdown goals");
+    const auto down_on = play(rig, defaults, calm, 30, knocked, "Abrams knockdown");
+    const Lying k_off = lying_measure(rig, skeleton, down, goals, kSpike);
+    const Lying k_on = lying_measure(rig, skeleton, down_on, goals, kSpike);
+    lying_report("abrams knockdown_large_loop", k_off, k_on);
+
+    // 2. A 90 degree pelvis pitch back on the idle, the pelvis lowered so the
+    //    back rests on the floor.
+    Skeleton tipped = base;
+    const int pelvis = find(skeleton, "pelvis");
+    require(pelvis >= 0, "Abrams pelvis");
+    std::vector<Quat> deltas(skeleton.size(), Quat{});
+    const float axis[3] = {0.0f, 1.0f, 0.0f};
+    deltas[std::size_t(pelvis)] = quat_axis_angle(axis, -90.0f * kDeg);
+    tipped.bind_local[std::size_t(pelvis)].position[2] = 12.0f;
+    std::vector<BoneTransform> pitched;
+    require(solve_model(tipped, deltas, pitched) && apply_constraints(constraints, pitched),
+            "Abrams pitched pose");
+    require(cloth_goals(rig, pitched, goals), "pitched goals");
+    const auto pitched_on = play(rig, defaults, calm, 90, [&](double) { return pitched; },
+                                 "Abrams pitched");
+    const Lying p_off = lying_measure(rig, skeleton, pitched, goals, kSpike);
+    const Lying p_on = lying_measure(rig, skeleton, pitched_on, goals, kSpike);
+    lying_report("abrams pelvis pitched 90 deg", p_off, p_on);
+    // The floor the solver keeps: the root or the lowest body bone below it.
+    auto floor_of = [&](const std::vector<BoneTransform>& pose) {
+        float floor = 0.0f;
+        for (std::size_t b = 0; b < skeleton.size(); ++b)
+            if (rig.node_of[b] < 0 && rig.carry[b] < 0)
+                floor = std::min(floor, pose[b].position[2]);
+        return floor;
+    };
+    // Cloth off the FK sheet stands up off the body like a board; on, the
+    // coat lies over the body and on the floor, nothing under the floor and
+    // every link smooth.
+    require(k_off.spikes > 50 && p_off.spikes > 50, "Cloth off: the coat stands up off the body");
+    for (const auto& [tag, on, floor] :
+         {std::make_tuple("knockdown", k_on, floor_of(down)),
+          std::make_tuple("pitched", p_on, floor_of(pitched))}) {
+        require(on.finite, std::string("Abrams lying (") + tag + "): finite");
+        require(on.spikes == 0 && on.over < kSpike,
+                std::string("Abrams lying (") + tag + "): no coat node stands up over the body");
+        require(on.lowest >= floor + kClothFloorClearance - 1e-3f,
+                std::string("Abrams lying (") + tag + "): the coat rests on the floor, never under it");
+        require(on.stretch < 1.6f && on.squash > 0.1f,
+                std::string("Abrams lying (") + tag + "): coat links stay smooth");
+    }
+    // Each sheet node turns with the body (about 90 degrees of pitch), so the
+    // coat's skinned triangles lie down with it instead of standing upright.
+    {
+        const Quat body = quat_axis_angle(axis, -90.0f * kDeg);
+        std::vector<float> off_body;
+        for (const auto& node : rig.nodes) {
+            if (!node.sheet)
+                continue;
+            const auto b = std::size_t(node.bone);
+            const Quat d = quat_multiply(pitched_on[b].rotation, quat_conjugate(pitched[b].rotation));
+            const Quat rel = quat_multiply(quat_conjugate(body), d);
+            off_body.push_back(2.0f * std::acos(std::min(1.0f, std::abs(rel.w))) / kDeg);
+        }
+        std::sort(off_body.begin(), off_body.end());
+        const float median = off_body[off_body.size() / 2];
+        const float p90 = off_body[off_body.size() * 9 / 10];
+        std::printf("  abrams pitched: sheet node turns differ from the body's 90 deg pitch by "
+                    "%.1f deg (median), %.1f deg (90th percentile)\n",
+                    double(median), double(p90));
+        require(median < 30.0f && p90 < 50.0f, "Abrams lying: sheet nodes turn with the body");
+    }
+}
+
 void test_installed() {
     const auto pak = pak_path();
     std::error_code ec;
@@ -910,6 +1205,8 @@ void test_installed() {
     require(preset_count == 56, "56 bundled characters");
     std::size_t with_cloth = 0, total_nodes = 0, total_pieces = 0;
     float worst_rest_move = 0.0f, worst_rest_turn = 0.0f, worst_sheet_move = 0.0f;
+    float worst_sheet_turn = 0.0f;
+    std::string tail_heroes;
     std::map<std::string, ClothRig> rigs;
     FeAudit audit;
     const ClothResourceReader reader = [&](const std::string& path, std::vector<std::uint8_t>& out) {
@@ -999,25 +1296,60 @@ void test_installed() {
                 st.dt = 1.0f / 60.0f;
                 apply_cloth(rig, ClothSettings{}, still, st, BoneTransform{}, settled, calm);
             }
-            float rest_move = 0.0f, rest_turn = 0.0f, sheet_move = 0.0f;
+            // The floor the solver keeps the drape over: the root (z 0)
+            // or a lower body bone.
+            float floor = 0.0f;
+            for (std::size_t b = 0; b < animated.size(); ++b)
+                if (rig.node_of.empty() || (rig.node_of[b] < 0 && rig.carry[b] < 0))
+                    floor = std::min(floor, animated[b].position[2]);
+            // Each sheet node's turn (shown against FK), to check the turns of
+            // linked neighbours agree: the coat's triangles never fold.
+            std::vector<Quat> turns(rig.nodes.size());
+            // A chain the idle hangs into the floor (Seven's leg chain) lies
+            // on it instead: that node and the chain above it are exempt.
+            std::vector<char> grounded(rig.nodes.size(), 0);
+            std::size_t on_floor = 0;
+            for (std::size_t n = rig.nodes.size(); n-- > 0;) {
+                const float lift =
+                    floor + std::clamp(rig.nodes[n].radius, kClothFloorClearance, 2.0f) + 0.25f;
+                if (!rig.nodes[n].sheet && goals[n * 3 + 2] < lift)
+                    grounded[n] = 1;
+                if (grounded[n] && rig.nodes[n].parent >= 0)
+                    grounded[std::size_t(rig.nodes[n].parent)] = 1;
+                on_floor += grounded[n] ? 1 : 0;
+            }
+            float rest_move = 0.0f, rest_turn = 0.0f, sheet_move = 0.0f, sheet_turn = 0.0f;
             for (std::size_t n = 0; n < rig.nodes.size(); ++n) {
                 const ClothNode& node = rig.nodes[n];
                 const auto b = std::size_t(node.bone);
-                const BoneTransform goal = at(goals[n * 3], goals[n * 3 + 1], goals[n * 3 + 2]);
+                // A hem the goal puts under the floor rests on it.
+                const float lift = floor + std::clamp(node.radius, kClothFloorClearance, 2.0f);
+                const BoneTransform goal =
+                    at(goals[n * 3], goals[n * 3 + 1], std::max(goals[n * 3 + 2], lift));
                 const float move = distance(settled[b], goal);
-                const Quat d = quat_multiply(quat_conjugate(animated[b].rotation), settled[b].rotation);
+                const Quat d = quat_multiply(settled[b].rotation, quat_conjugate(animated[b].rotation));
+                turns[n] = d;
                 const float turn = 2.0f * std::acos(std::min(1.0f, std::abs(d.w))) * 57.29578f;
                 if (node.sheet) {
                     sheet_move = std::max(sheet_move, move);
-                    require(turn < 0.1f, slug + ": a sheet node turned at rest");
-                } else {
+                } else if (!grounded[n]) {
                     rest_move = std::max(rest_move, move);
                     rest_turn = std::max(rest_turn, turn);
                 }
             }
-            if (rest_move >= 4.0f || rest_turn >= 35.0f || sheet_move >= 3.0f)
-                std::printf("  %s at rest: chains move %.2f u turn %.1f deg, sheet moves %.2f u\n",
-                            entry.slug, double(rest_move), double(rest_turn), double(sheet_move));
+            for (const ClothLink& link : rig.links) {
+                if (!rig.nodes[link.a].sheet || !rig.nodes[link.b].sheet)
+                    continue;
+                const Quat d = quat_multiply(quat_conjugate(turns[link.a]), turns[link.b]);
+                const float apart = 2.0f * std::acos(std::min(1.0f, std::abs(d.w))) * 57.29578f;
+                sheet_turn = std::max(sheet_turn, apart);
+            }
+            if (rest_move >= 4.0f || rest_turn >= 35.0f || sheet_move >= 3.0f || sheet_turn >= 30.0f)
+                std::printf("  %s at rest: chains move %.2f u turn %.1f deg, sheet moves %.2f u, "
+                            "neighbours turn %.1f deg apart\n",
+                            entry.slug, double(rest_move), double(rest_turn), double(sheet_move),
+                            double(sheet_turn));
+            worst_sheet_turn = std::max(worst_sheet_turn, sheet_turn);
             worst_rest_move = std::max(worst_rest_move, rest_move);
             worst_rest_turn = std::max(worst_rest_turn, rest_turn);
             worst_sheet_move = std::max(worst_sheet_move, sheet_move);
@@ -1090,6 +1422,7 @@ void test_installed() {
             }
             const auto stride_pose = posed(double(stride) / 60.0, true);
             require(cloth_goals(rig, stride_pose, goals), "Abrams stride goals");
+            test_abrams_lying(*library, model.skeleton, base, constraints, rig);
             const ClothSettings defaults;
             const ClothEnvironment calm = cloth_environment(false, 0, 0, 1);
             const auto ran_on = play(rig, defaults, calm, stride,
@@ -1104,8 +1437,9 @@ void test_installed() {
                     "Cloth v2: the coat clears both legs mid-stride");
             // The kicked-back calf passes through a back-hem quad (about 9 u
             // across, the calf about 13 u thick), so the quad's links wrap
-            // the calf: about twice their length, never a tear.
-            require(run_on.stretch < 2.25f && run_on.squash > 0.6f,
+            // the calf: two to three times their length (one back-hem node
+            // carried over the calf), never a tear.
+            require(run_on.stretch < 2.75f && run_on.squash > 0.6f,
                     "Cloth v2: coat links stay near their range (no tearing)");
 
             // Crouched: Pin feet with the pelvis 16 u down, on the idle.
@@ -1205,6 +1539,8 @@ void test_installed() {
                     entry.slug, model.skeleton.size(), rig.nodes.size(), rig.sheet_nodes,
                     rig.trees[0], rig.trees[1], rig.trees[2], rig.dropped, double(worst));
         rigs.emplace(slug, rig);
+        if (rig.trees[std::size_t(ClothKind::Tail)])
+            tail_heroes += (tail_heroes.empty() ? "" : " ") + slug;
         if (slug == "abrams" || slug == "haze") {
             auto has = [&](const char* name) {
                 for (std::size_t b = 0; b < model.skeleton.size(); ++b)
@@ -1219,9 +1555,10 @@ void test_installed() {
                 for (const char* name : {"coat_main", "hand_L", "cuff_attach", "book_0", "pelvis"})
                     require(!has(name), std::string("Abrams keeps ") + name + " on FK");
                 require(rig.sheet_nodes >= 150, "Abrams' coat sheet is simulated");
-                require(rig.trees[std::size_t(ClothKind::Coat)] >= 2 &&
+                require(rig.trees[std::size_t(ClothKind::Coat)] >= 1 &&
+                            rig.trees[std::size_t(ClothKind::Tail)] == 1 &&
                             rig.trees[std::size_t(ClothKind::Chain)] >= 2,
-                        "Abrams: coat and chains");
+                        "Abrams: coat, his tail and chains");
             } else {
                 for (const char* name : {"forearm_tie_0_L", "forearm_tie_1_L", "forearm_tie_0_R",
                                          "forearm_tie_1_R"})
@@ -1235,9 +1572,21 @@ void test_installed() {
     require(with_cloth >= 40, "most characters carry secondary chains");
     require(worst_rest_move < 4.0f && worst_rest_turn < 35.0f && worst_sheet_move < 3.0f,
             "every drape keeps its authored hang at rest");
-    std::printf("at rest: chains move <= %.2f u and turn <= %.1f deg, sheets move <= %.2f u\n",
-                double(worst_rest_move), double(worst_rest_turn), double(worst_sheet_move));
+    std::printf("at rest: chains move <= %.2f u and turn <= %.1f deg, sheets move <= %.2f u "
+                "and turn <= %.1f deg\n",
+                double(worst_rest_move), double(worst_rest_turn), double(worst_sheet_move),
+                double(worst_sheet_turn));
     require(rigs.count("abrams") && rigs.count("haze"), "Abrams and Haze checked");
+    require(worst_sheet_turn < 35.0f, "linked sheet nodes turn together at rest (no fold)");
+    // Anatomical tails, apart from the coats' tails.
+    std::printf("anatomical tails (Tail physics): %s\n", tail_heroes.c_str());
+    for (const char* slug : {"abrams", "ivy", "vyper", "infernus", "calico", "apollo", "silver",
+                             "silver_wolf", "rem"})
+        require(rigs.count(slug) && rigs.at(slug).trees[std::size_t(ClothKind::Tail)] >= 1,
+                std::string("a Tail piece: ") + slug);
+    for (const char* slug : {"solomon", "sinclair", "hidden_king", "wraith", "nurse_harrow", "haze"})
+        require(rigs.count(slug) && rigs.at(slug).trees[std::size_t(ClothKind::Tail)] == 0,
+                std::string("a coat's tail is no Tail: ") + slug);
     std::printf("installed: %zu characters, %zu with secondary motion, %zu nodes, %zu pieces\n",
                 preset_count, with_cloth, total_nodes, total_pieces);
     audit.print(preset_count);
@@ -1251,6 +1600,7 @@ void test_installed() {
 int main() {
     try {
         test_names();
+        test_tails_and_calm();
         test_detection();
         test_kernels();
         test_stability();

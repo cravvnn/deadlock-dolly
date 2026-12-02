@@ -307,8 +307,10 @@ def _scene_pose_values(event, count):
 def _scene_set(app, event, publish, *, kind, **changes):
     from . import object_picker as picks
     index = _scene_index(event)
+    # Every keyable property (a light's look, visibility) auto-keys; the
+    # transform-free switches re-key the same values harmlessly.
     _commit_edit(app, picks.set_properties(app.project, index, **changes), index,
-                 move=kind in ("color", "intensity"))
+                 move=kind in ("color", "intensity", "radius", "cone", "flags"))
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, kind))
 
 
@@ -508,7 +510,8 @@ def _scene_rig_control(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    pose = rig_pose.with_control(current[index].rig_pose, name, degrees)
+    shown = _shown_rig_pose(app, current[index])
+    pose = rig_pose.with_control(shown, name, degrees)
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{name}"))
 
@@ -522,7 +525,8 @@ def _scene_rig_bone(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    pose = rig_pose.with_bone(current[index].rig_pose, key, (pitch, yaw, roll))
+    shown = _shown_rig_pose(app, current[index])
+    pose = rig_pose.with_bone(shown, key, (pitch, yaw, roll))
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{key:08x}"))
 
@@ -535,14 +539,15 @@ def _scene_rig_reset(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    shown = _shown_rig_pose(app, current[index])
     label = current[index].name or "the character"
     if key:
-        pose = rig_pose.without_bone(current[index].rig_pose, key)
+        pose = rig_pose.without_bone(shown, key)
         message = f"Reset one bone of {label}."
     else:
         # The quick controls and overrides go; the chosen base (idle) and
         # the cloth settings stay.
-        pose = rig_pose.reset_pose(current[index].rig_pose)
+        pose = rig_pose.reset_pose(shown)
         message = f"Reset the pose of {label}."
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, message)
@@ -682,7 +687,7 @@ def _scene_rig_cloth(app, event, publish):
     from . import rig_pose
     index = _scene_index(event)
     flags, stiffness, damping, gravity, wind, merge = _scene_pose_values(event, 6)
-    if flags != int(flags) or not 0 <= flags <= 3 or merge not in (0, 1):
+    if flags != int(flags) or not 0 <= flags <= 7 or merge not in (0, 1):
         raise ValueError("The cloth settings are invalid")
     for name, value in (("stiffness", stiffness), ("damping", damping), ("gravity", gravity),
                         ("wind", wind)):
@@ -692,15 +697,18 @@ def _scene_rig_cloth(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
+    shown = _shown_rig_pose(app, current[index])
     flags = int(flags)
     cloth = {"enabled": bool(flags & rig_pose.CLOTH_FLAG_ENABLED),
              "freeze": bool(flags & rig_pose.CLOTH_FLAG_FREEZE),
+             "tails": bool(flags & rig_pose.CLOTH_FLAG_TAILS),
              "stiffness": stiffness, "damping": damping, "gravity": gravity, "wind": wind}
-    previous = rig_pose.cloth_of(current[index].rig_pose)
-    pose = rig_pose.with_cloth(current[index].rig_pose, cloth)
+    previous = rig_pose.cloth_of(shown)
+    pose = rig_pose.with_cloth(shown, cloth)
     if rig_pose.cloth_of(pose) == previous:
         return
-    app.project = picks.set_rig_pose(app.project, index, pose)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True,
+                 cloth=True)
     label = current[index].name or "the character"
     updated = rig_pose.cloth_of(pose)
     message = None
@@ -708,6 +716,8 @@ def _scene_rig_cloth(app, event, publish):
         message = f"Cloth simulation {'on' if updated['enabled'] else 'off'} for {label}."
     elif updated["freeze"] != previous["freeze"]:
         message = f"{'Froze' if updated['freeze'] else 'Released'} the drape of {label}."
+    elif updated["tails"] != previous["tails"]:
+        message = f"Tail physics {'on' if updated['tails'] else 'off'} for {label}."
     merge_key = _scene_merge_key(app, index, "rig:cloth") if merge else None
     _scene_changed(app, publish, message, merge_key=merge_key)
 
@@ -731,8 +741,9 @@ def _scene_rig_detail(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    previous = rig_pose.details_of(current[index].rig_pose, name)
-    pose = rig_pose.with_details(current[index].rig_pose, name, values)
+    shown = _shown_rig_pose(app, current[index])
+    previous = rig_pose.details_of(shown, name)
+    pose = rig_pose.with_details(shown, name, values)
     updated = rig_pose.details_of(pose, name)
     if updated == previous:
         return
@@ -762,7 +773,7 @@ def _scene_rig_ik(app, event, publish):
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    pose = current[index].rig_pose
+    pose = shown = _shown_rig_pose(app, current[index])
     label = current[index].name or "the character"
     message = None
     if op < len(rig_pose.IK_LIMBS):
@@ -787,7 +798,7 @@ def _scene_rig_ik(app, event, publish):
         if e:
             raise ValueError("The baked bone is invalid")
         pose = rig_pose.with_bone(pose, _scene_rig_key(a), (b, c, d))
-    if rig_pose.validate(pose) == rig_pose.validate(current[index].rig_pose):
+    if rig_pose.validate(pose) == rig_pose.validate(shown):
         return
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     merge_key = _scene_merge_key(app, index, "rig:ik") if merge else None
@@ -881,34 +892,70 @@ def _anim_prune(app):
         _anim_set(app, pruned)
 
 
-def _autokeyed(app, project, index, *, move=False, pose=False):
+def _anim_autokey_on(app) -> bool:
+    """The Anim dock's Auto-Key toggle (session state, off by default)."""
+    return bool(getattr(app, "_anim_autokey_enabled", False))
+
+
+def _shown_rig_pose(app, obj, time_s=None):
+    """The rig pose the viewport shows for ``obj`` at the Anim playhead: its
+    stored pose with the timeline's interpolated pose layers (and keyed cloth)
+    in place when it has pose keys. Rig edits start from it, so an edit while
+    scrubbed changes what is on screen instead of snapping to the stored base."""
+    from . import anim_timeline, rig_pose
+    stored = getattr(obj, "rig_pose", None) or {}
+    timeline = _anim_of(app)
+    uid = int(getattr(obj, "uid", 0) or 0)
+    if not timeline or not uid or not getattr(obj, "is_character", False):
+        return stored
+    playhead = _anim_playhead(app) if time_s is None else time_s
+    layers = anim_timeline.evaluate_pose(timeline, uid, playhead)
+    cloth = anim_timeline.evaluate_cloth(timeline, uid, playhead)
+    if layers is None and cloth is None:
+        return stored
+    shown = {name: value for name, value in rig_pose.validate(stored).items()
+             if layers is None or name not in anim_timeline.POSE_LAYERS}
+    if layers is not None:
+        shown.update(layers)
+    if cloth is not None:
+        shown = rig_pose.with_cloth(shown, cloth)
+    return rig_pose.validate(shown)
+
+
+def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
     """``project`` with the auto-key of object ``index`` applied: an edit of an
     object that already has keys of that kind re-keys it at the playhead, so
-    the timeline shows the edit. Raises ValueError (a full timeline) without
-    touching anything."""
+    the timeline shows the edit; with Auto-Key on, an edit keys the object even
+    without a track yet (a cloth edit starts the cloth track). Raises
+    ValueError (a full timeline) without touching anything."""
     from . import anim_timeline
-    timeline = getattr(project, "anim_timeline", None)
-    if not timeline:
+    timeline = getattr(project, "anim_timeline", None) or {}
+    enabled = _anim_autokey_on(app)
+    if not timeline and not enabled:
         return project
     try:
         obj = project.objects[index]
     except (AttributeError, IndexError, TypeError):
         return project
     uid = int(getattr(obj, "uid", 0) or 0)
+    if not uid:
+        return project
     playhead = _anim_playhead(app)
-    if move and anim_timeline.has_track(timeline, "moves", uid):
+    if move and (enabled or anim_timeline.has_track(timeline, "moves", uid)):
         timeline, _key = anim_timeline.capture_move(timeline, uid, playhead, obj)
-    if pose and anim_timeline.has_track(timeline, "poses", uid):
-        timeline, _key = anim_timeline.capture_pose(timeline, uid, playhead, obj.rig_pose)
-    if timeline == project.anim_timeline:
+    if pose and getattr(obj, "is_character", False) \
+            and (enabled or anim_timeline.has_track(timeline, "poses", uid)):
+        timeline, _key = anim_timeline.capture_pose(
+            timeline, uid, playhead, obj.rig_pose, cloth=True if cloth and enabled else None)
+    if timeline == (getattr(project, "anim_timeline", None) or {}):
         return project
     return replace(project, anim_timeline=timeline)
 
 
-def _commit_edit(app, project, index, *, move=False, pose=False):
+def _commit_edit(app, project, index, *, move=False, pose=False, cloth=False):
     """Commit an object edit together with its auto-key (same Undo step), or
     neither: a full timeline refuses the edit and leaves the project as it was."""
-    app.project = _autokeyed(app, project, index, move=move, pose=pose)
+    app.project = _autokeyed(app, project, index, move=move, pose=pose, cloth=cloth)
 
 
 def _anim_autokey(app, index, *, move=False, pose=False):
@@ -932,13 +979,24 @@ def _anim_label(app, uid):
 
 
 def _scene_anim_timeline(app, event, publish):
-    """Duration, playhead and loop of the timeline. The playhead is session
-    state: it is published but never recorded in the shot history."""
+    """Duration, playhead, loop and Auto-Key of the timeline. The playhead and
+    Auto-Key are session state: published but never recorded in the shot
+    history."""
     from . import anim_timeline
     op, value, *rest = _scene_pose_values(event, 7)
-    if op not in (0, 1, 2) or any(rest) or event.get("value") not in (0, 0.0):
+    if op not in (0, 1, 2, 3) or any(rest) or event.get("value") not in (0, 0.0):
         raise ValueError("The timeline settings are invalid")
     timeline = _anim_of(app)
+    if op == 3:
+        if value not in (0, 1):
+            raise ValueError("Auto-Key must be on or off")
+        if bool(value) == _anim_autokey_on(app):
+            return
+        app._anim_autokey_enabled = bool(value)
+        app.status_text.set("Auto-Key on: edits key the object at the playhead."
+                            if value else "Auto-Key off.")
+        publish()
+        return
     if op == 1:
         duration, _loop = anim_timeline.settings(timeline)
         if not 0.0 <= value <= duration:
@@ -1098,7 +1156,10 @@ def _scene_anim_key(app, event, publish, name):
     from . import anim_timeline
     op, a, *rest = _scene_pose_values(event, 7)
     merge = rest[-1]
-    if op not in (0, 1, 2, 3) or any(rest[:-1]) or merge not in (0, 1) \
+    # A pose capture's pose[2] == 1 also keys the cloth settings (the Cloth
+    # tab's diamond).
+    with_cloth = name == "poses" and op == 0 and rest[0] == 1
+    if op not in (0, 1, 2, 3) or any(rest[1 if with_cloth else 0:-1]) or merge not in (0, 1) \
             or (merge and op != 1):
         raise ValueError("The keyframe edit is invalid")
     timeline = _anim_of(app)
@@ -1112,9 +1173,9 @@ def _scene_anim_key(app, event, publish, name):
         if name == "poses":
             if not obj.is_character:
                 raise ValueError("Pose keys go on a character")
-            shown = anim_timeline.evaluate_pose(timeline, obj.uid, a)
             timeline, _key = anim_timeline.capture_pose(
-                timeline, obj.uid, a, shown if shown is not None else obj.rig_pose)
+                timeline, obj.uid, a, _shown_rig_pose(app, obj, a),
+                cloth=True if with_cloth else None)
         else:
             shown = anim_timeline.evaluate_move(timeline, obj.uid, a)
             source = obj
@@ -1123,8 +1184,9 @@ def _scene_anim_key(app, event, publish, name):
                           **anim_timeline.move_values(obj), **shown}
             timeline, _key = anim_timeline.capture_move(timeline, obj.uid, a, source)
         _anim_set(app, timeline)
+        what = "cloth" if with_cloth else noun
         _scene_changed(app, publish,
-                       f"Keyed the {noun} of {obj.name or 'the object'} at {a:.2f} s.")
+                       f"Keyed the {what} of {obj.name or 'the object'} at {a:.2f} s.")
         return
     index = _anim_index(event, len(timeline.get(name, [])))
     uid = timeline[name][index]["uid"]

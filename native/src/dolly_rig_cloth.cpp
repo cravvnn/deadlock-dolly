@@ -19,9 +19,18 @@ constexpr float kGravity = 700.0f;      // units / s^2 at gravity 1 (0.55 is abo
 constexpr float kWindGain = 1.6f;       // acceleration per unit of wind speed at wind 1
 constexpr float kSpringMin = 25.0f;     // 1 / s^2 at stiffness 0
 constexpr float kSpringMax = 900.0f;    // at stiffness 1
-constexpr float kDampingMin = 0.5f;     // 1 / s at damping 0
-constexpr float kDampingMax = 14.0f;    // at damping 1
+constexpr float kDampingMin = 1.5f;     // 1 / s at damping 0 (wool and leather, not silk)
+constexpr float kDampingMax = 16.0f;    // at damping 1
 constexpr float kSettledSpeed = 0.05f;  // units / s
+// A heavy coat sheet catches less of the wind than a ribbon or a lock of
+// hair; a tail barely any.
+constexpr float kSheetWindCatch = 0.6f;
+constexpr float kTailWindCatch = 0.2f;
+// One gust for the whole character: two slow incommensurate waves (rad / s)
+// and a long wavelength along the wind (units), so a garment sways as one
+// piece instead of rippling node by node.
+constexpr float kGustSlow = 0.41f, kGustFast = 0.97f;
+constexpr float kGustWavelength = 900.0f;
 
 bool finite3(const float v[3]) noexcept {
     return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
@@ -115,16 +124,22 @@ ClothKind kind_of(std::string_view name) noexcept {
             if (starts(w, hair) || contains(w, "ponytail"))
                 return ClothKind::Hair;
     }
+    // A garment's tail ("coattail_0_L", "jacket_tail_0_l", "cloak_tail_0",
+    // "scarfTailA_0") is cloth.
     for (std::size_t i = 0; i < t.count; ++i) {
         const std::string& w = t.words[i];
         for (std::string_view coat :
              {"coat", "cape", "cloak", "skirt", "apron", "scarf", "shawl", "sleeve", "flap",
-              "dishcloth"})
+              "dishcloth", "jacket"})
             if (starts(w, coat))
                 return ClothKind::Coat;
-        if (w == "tail" && t.count == 1)
-            return ClothKind::Coat;  // a bare tail_N under the pelvis is a coat tail
     }
+    // A bare "tail" word is a body's own tail: the hero's ("tail_N" under the
+    // pelvis: Abrams, Ivy, Vyper, Infernus, Apollo, Rem, Silver), a form's
+    // ("cat_tail_N") or a creature's ("owl_tail_0", "minion0_tail_0").
+    for (std::size_t i = 0; i < t.count; ++i)
+        if (t.words[i] == "tail")
+            return ClothKind::Tail;
     return ClothKind::Chain;
 }
 
@@ -175,6 +190,10 @@ std::uint32_t ClothRig::pieces() const noexcept {
 
 bool cloth_sheet_name(std::string_view name) noexcept {
     return name.size() > 6 && name.substr(0, 6) == "$cloth";
+}
+
+ClothKind cloth_kind(std::string_view name) noexcept {
+    return cloth_sheet_name(name) ? ClothKind::Coat : kind_of(name);
 }
 
 bool cloth_excluded_name(std::string_view name) noexcept {
@@ -786,12 +805,20 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
                 chain_root = false;
             }
         }
-        for (std::size_t n = tree_begin; n < rig.nodes.size(); ++n)
-            rig.nodes[n].weight =
-                max_depth ? float(depth[std::size_t(rig.nodes[n].bone)]) / float(max_depth) : 0.0f;
+        const ClothKind tree_kind = sheet[root] ? ClothKind::Coat : kind_of(bind.names[root]);
+        for (std::size_t n = tree_begin; n < rig.nodes.size(); ++n) {
+            ClothNode& node = rig.nodes[n];
+            node.weight =
+                max_depth ? float(depth[std::size_t(node.bone)]) / float(max_depth) : 0.0f;
+            node.kind = tree_kind;
+            if (node.parent >= 0)
+                sub3(model[std::size_t(node.bone)].position,
+                     model[std::size_t(rig.nodes[std::size_t(node.parent)].bone)].position,
+                     node.rest_dir);
+        }
         // The sheet counts as one cloth piece however many columns it has.
         if (!sheet[root])
-            ++rig.trees[std::size_t(kind_of(bind.names[root]))];
+            ++rig.trees[std::size_t(tree_kind)];
     }
     for (const auto& node : rig.nodes)
         rig.sheet_nodes += node.sheet ? 1u : 0u;
@@ -933,6 +960,7 @@ struct Solve {
     const ClothRig& rig;
     ClothState& s;
     float scale = 1.0f;
+    Quat root_rotation{};  // the character's root (model -> world) rotation
 
     float* p(std::size_t n) const { return &s.position[n * 3]; }
     float* v(std::size_t n) const { return &s.velocity[n * 3]; }
@@ -1130,21 +1158,20 @@ void place_shapes(Solve& solve) {
         world_shape(colliders[c], solve.s.world, &solve.s.shapes[c * 12]);
 }
 
-// The sheet as shown: each simulated node moved by its goal's deformation (a
-// driven node's FE goal less the carried target the simulation follows),
-// pushed out of the body, then a few link sweeps so the neighbours of a pushed
-// panel glide along with it (no spike, no tear), ending with a push-out. Reads
-// only the replayed positions and the current pose, so a still frame, a
-// frozen drape and a live step all show the same, and the simulation never
-// sees the correction.
+// The sheet as shown: each simulated node (a driven node simulates around
+// its FE goal) pushed out of the body, then a few link sweeps so the
+// neighbours of a pushed panel glide along with it (no spike, no tear),
+// ending with a push-out and the floor. Reads only the replayed positions and
+// the current pose, so a still frame, a frozen drape and a live step all show
+// the same, and the simulation never sees the correction.
 void drape(Solve& solve) {
     const ClothRig& rig = solve.rig;
     ClothState& s = solve.s;
     const std::size_t count = rig.nodes.size();
     s.drape.resize(count * 3);
     for (std::size_t k = 0; k < count * 3; ++k)
-        s.drape[k] = s.position[k] + (s.goal[k] - s.target[k]);
-    if (!rig.sheet_nodes || (rig.colliders.empty() && rig.links.empty()))
+        s.drape[k] = s.position[k];
+    if (!rig.sheet_nodes)
         return;
     // Every sheet node the user has not posed, the pinned top row included:
     // only the shown drape moves, never the simulation.
@@ -1190,7 +1217,8 @@ void drape(Solve& solve) {
             if (movable(n))
                 push_out(solve, n, q(n));
     };
-    for (int round = 0; round < kClothDrapePasses; ++round) {
+    const bool shaped = !rig.colliders.empty() || !rig.links.empty();
+    for (int round = 0; shaped && round < kClothDrapePasses; ++round) {
         collide();
         for (int sweep = 0; sweep < kClothLinkPasses; ++sweep) {
             for (const ClothLink& link : rig.links) {
@@ -1226,14 +1254,137 @@ void drape(Solve& solve) {
     // Never more than kClothMaxPush from the drape before the pass.
     const float limit = kClothMaxPush * solve.scale;
     for (std::size_t n = 0; n < count; ++n) {
-        float before[3], d[3];
-        for (int i = 0; i < 3; ++i)
-            before[i] = solve.p(n)[i] + (s.goal[n * 3 + i] - s.target[n * 3 + i]);
+        const float* before = solve.p(n);
+        float d[3];
         sub3(q(n), before, d);
         const float l = length3(d);
         if (l > limit)
             for (int i = 0; i < 3; ++i)
                 q(n)[i] = before[i] + d[i] * (limit / l);
+    }
+    // Nothing of the sheet under the floor (the top seam of a coat lying on
+    // its back included).
+    for (std::size_t n = 0; n < count; ++n) {
+        if (!movable(n))
+            continue;
+        const float floor =
+            s.floor + std::clamp(rig.nodes[n].radius, kClothFloorClearance, 2.0f) * solve.scale;
+        q(n)[2] = std::max(q(n)[2], floor);
+    }
+}
+
+// The rotation part of `a` (3x3, row-major: a[r * 3 + c]) from a start
+// guess `q` (Mueller et al. 2016, "A Robust Method to Extract the Rotational
+// Part of Deformations"). A rank-2 matrix (a flat neighbourhood) still fixes
+// it; a zero one keeps the guess.
+Quat fit_rotation(const float a[9], Quat q, int iterations) noexcept {
+    for (int it = 0; it < iterations; ++it) {
+        float omega[3] = {0.0f, 0.0f, 0.0f};
+        float denominator = 0.0f;
+        for (int c = 0; c < 3; ++c) {
+            float e[3] = {0.0f, 0.0f, 0.0f}, r[3];
+            e[c] = 1.0f;
+            quat_rotate(q, e, r);  // column c of R
+            const float col[3] = {a[0 * 3 + c], a[1 * 3 + c], a[2 * 3 + c]};
+            omega[0] += r[1] * col[2] - r[2] * col[1];
+            omega[1] += r[2] * col[0] - r[0] * col[2];
+            omega[2] += r[0] * col[1] - r[1] * col[0];
+            denominator += dot3(r, col);
+        }
+        const float scale = 1.0f / (std::abs(denominator) + 1e-9f);
+        for (float& w : omega)
+            w *= scale;
+        const float angle = length3(omega);
+        if (!(angle > 1e-7f) || !std::isfinite(angle))
+            break;
+        const float axis[3] = {omega[0] / angle, omega[1] / angle, omega[2] / angle};
+        q = quat_normalize(quat_multiply(quat_axis_angle(axis, angle), q));
+    }
+    return q;
+}
+
+// Each sheet node's turn as shown: the rotation that best carries its FK
+// neighbourhood (its links and tree segment, at the animated pose) onto the
+// draped one, so a coat lying down turns its skinned triangles with the
+// cloth instead of holding them upright (no folds: neighbours share links).
+void sheet_turns(Solve& solve) {
+    const ClothRig& rig = solve.rig;
+    ClothState& s = solve.s;
+    const std::size_t count = rig.nodes.size();
+    s.rot_fit.assign(count * 9, 0.0f);
+    auto fk = [&](std::size_t n) { return s.world[std::size_t(rig.nodes[n].bone)].position; };
+    auto add = [&](std::size_t a, std::size_t b) {
+        float r[3], d[3];
+        sub3(fk(b), fk(a), r);
+        sub3(&s.drape[b * 3], &s.drape[a * 3], d);
+        for (std::size_t n : {a, b}) {
+            float* m = &s.rot_fit[n * 9];
+            for (int i = 0; i < 3; ++i)
+                for (int k = 0; k < 3; ++k)
+                    m[i * 3 + k] += d[i] * r[k];
+        }
+    };
+    for (const ClothLink& link : rig.links)
+        if (rig.nodes[link.a].sheet && rig.nodes[link.b].sheet)
+            add(link.a, link.b);
+    for (std::size_t n = 0; n < count; ++n)
+        if (rig.nodes[n].sheet && rig.nodes[n].parent >= 0 &&
+            rig.nodes[std::size_t(rig.nodes[n].parent)].sheet)
+            add(std::size_t(rig.nodes[n].parent), n);
+    for (std::size_t n = 0; n < count; ++n) {
+        const ClothNode& node = rig.nodes[n];
+        if (!node.sheet)
+            continue;
+        if (s.kinematic[n]) {
+            s.turn[n] = Quat{};
+            continue;
+        }
+        // Start from the turn of its own segment.
+        Quat guess{};
+        if (node.parent >= 0) {
+            const auto j = std::size_t(node.parent);
+            float r[3], d[3];
+            sub3(fk(n), fk(j), r);
+            sub3(&s.drape[n * 3], &s.drape[j * 3], d);
+            guess = rotation_between(r, d);
+        }
+        s.turn[n] = fit_rotation(&s.rot_fit[n * 9], guess, 24);
+    }
+    // Two smoothing sweeps over the links: a node's turn moves toward its
+    // neighbours' (sign-aligned quaternion average), so a non-rigid patch
+    // of the drape turns its triangles gradually, never one node apart.
+    std::vector<float>& sum = s.rot_fit;  // reused: 4 per node
+    for (int sweep = 0; sweep < 2; ++sweep) {
+        sum.assign(count * 4, 0.0f);
+        auto gather = [&](std::size_t to, std::size_t from) {
+            const Quat& a = s.turn[to];
+            const Quat& b = s.turn[from];
+            const float sign = (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w) < 0.0f ? -1.0f : 1.0f;
+            float* acc = &sum[to * 4];
+            acc[0] += sign * b.x;
+            acc[1] += sign * b.y;
+            acc[2] += sign * b.z;
+            acc[3] += sign * b.w;
+        };
+        for (std::size_t n = 0; n < count; ++n)
+            if (rig.nodes[n].sheet && !s.kinematic[n])
+                gather(n, n);
+        for (const ClothLink& link : rig.links) {
+            if (!rig.nodes[link.a].sheet || !rig.nodes[link.b].sheet)
+                continue;
+            if (!s.kinematic[link.a])
+                gather(link.a, link.b);
+            if (!s.kinematic[link.b])
+                gather(link.b, link.a);
+        }
+        for (std::size_t n = 0; n < count; ++n) {
+            if (!rig.nodes[n].sheet || s.kinematic[n])
+                continue;
+            const float* acc = &sum[n * 4];
+            const Quat q = quat_normalize(Quat{acc[0], acc[1], acc[2], acc[3]});
+            if (std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) && std::isfinite(q.w))
+                s.turn[n] = q;
+        }
     }
 }
 
@@ -1251,7 +1402,27 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
     const float gravity = kGravity * std::clamp(settings.gravity, 0.0f, kClothStrengthMax) * scale;
     const float wind_amount = kWindGain * std::clamp(settings.wind, 0.0f, kClothStrengthMax);
     const float max_swing = kClothMaxSwingDeg * kPi / 180.0f;
+    // An anatomical tail (settings.tails on): muscle-stiff, well damped and a
+    // tight swing, whatever the coat's amounts.
+    const float tail_spring =
+        kSpringMin + (kSpringMax - kSpringMin) *
+                         std::pow(0.75f + 0.25f * std::clamp(settings.stiffness, 0.0f, 1.0f), 1.4f);
+    const float tail_decay =
+        std::exp(-(kDampingMin + (kDampingMax - kDampingMin) *
+                                     (0.8f + 0.2f * std::clamp(settings.damping, 0.0f, 1.0f))) *
+                 h);
+    const float tail_swing = kClothTailMaxSwingDeg * kPi / 180.0f;
     const double clock = s.clock;
+    // The gust: one smooth field over the whole character. Calm air (no
+    // wind) gives no force at all.
+    const float wind_speed = length3(env.wind);
+    float along[3] = {0.0f, 0.0f, 0.0f};
+    if (wind_speed > 1e-3f)
+        for (int i = 0; i < 3; ++i)
+            along[i] = env.wind[i] / wind_speed;
+    const float gust_amount = 0.25f * std::clamp(env.gust, 0.0f, 2.5f);
+    // A node's root rotation for its bind direction (a yaw in practice).
+    const Quat root_turn = solve.root_rotation;
     float max_speed = 0.0f;
     for (std::size_t n = 0; n < rig.nodes.size(); ++n) {
         const ClothNode& node = rig.nodes[n];
@@ -1272,28 +1443,47 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
             }
             continue;
         }
+        const bool tail = node.kind == ClothKind::Tail;
         const auto j = std::size_t(node.parent);
         float animated[3];
         sub3(solve.t(n), solve.t(j), animated);
         float previous[3] = {p[0], p[1], p[2]};
-        // Forces: gravity, gusting wind (tips catch more), the spring to the
-        // node's own animated position (not the carried rest: a sag must not
-        // compound down a long chain, so a coat tail keeps its authored hang),
-        // then damping.
-        const float phase = float(n) * 0.73f;
-        const float gust = 0.75f + 0.25f * std::sin(float(clock) * 1.3f + phase) +
-                           0.15f * env.gust * std::sin(float(clock) * 3.1f + 2.3f * phase);
-        const float catch_wind = wind_amount * gust * (0.4f + 0.6f * node.weight) * scale;
+        // Forces: gravity, the gust (tips catch more), the spring to the
+        // node's own animated position (a driven sheet node's FE goal; not
+        // the carried rest: a sag must not compound down a long chain, so a
+        // coat keeps its authored hang), then damping.
+        const float* at = solve.t(n);
+        const float wave = float(clock) + dot3(at, along) / kGustWavelength * 2.0f * kPi / kGustSlow;
+        const float gust = 0.75f * (1.0f + gust_amount * (0.6f * std::sin(kGustSlow * wave) +
+                                                         0.4f * std::sin(kGustFast * wave + 1.3f)));
+        const float catch_wind = wind_amount * gust * (0.4f + 0.6f * node.weight) * scale *
+                                 (tail ? kTailWindCatch : node.sheet ? kSheetWindCatch : 1.0f);
         // Angular stiffness: a short segment (a bowtie, a 2 u bang) gets a
         // stronger spring so the same sag never turns it further than a long
         // one would turn.
-        const float spring = spring_base * (1.0f - 0.45f * node.weight) *
-                             std::max(1.0f, kAngularLength * scale / length);
+        float spring = (tail ? tail_spring : spring_base) * (1.0f - 0.45f * node.weight) *
+                       std::max(1.0f, kAngularLength * scale / length);
+        // A driven sheet segment the body has lifted toward the horizontal
+        // (or above it) from its bind hang, as lying down or a high kick
+        // does, holds its goal loosely so gravity drapes it down over the
+        // body and onto the floor; standing, walking and running it keeps
+        // the authored hang.
+        if (node.sheet && node.drive_count) {
+            float bind_dir[3];
+            quat_rotate(root_turn, node.rest_dir, bind_dir);
+            const float lb = length3(bind_dir), la = length3(animated);
+            if (lb > 1e-4f && la > 1e-4f) {
+                const float lift = animated[2] / la - bind_dir[2] / lb;  // + : raised
+                const float u = std::clamp((0.8f - lift) / 0.45f, 0.0f, 1.0f);
+                spring *= kClothDrapeSpring + (1.0f - kClothDrapeSpring) * u * u * (3.0f - 2.0f * u);
+            }
+        }
+        const float node_decay = tail ? tail_decay : decay;
         for (int i = 0; i < 3; ++i) {
-            float a = env.wind[i] * catch_wind + spring * (solve.t(n)[i] - p[i]);
+            float a = env.wind[i] * catch_wind + spring * (at[i] - p[i]);
             if (i == 2)
                 a -= gravity;
-            v[i] = v[i] * decay + a * h;
+            v[i] = v[i] * node_decay + a * h;
             p[i] += v[i] * h;
         }
         // Swing clamp around the carried rest direction and the rigid length,
@@ -1308,17 +1498,26 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
                     dir[i] = offset[i];
             // Relative to the parent's turn (no kinks) and to the animated
             // direction itself (a chain never wraps around its anchor).
-            clamp_swing(offset, dir, max_swing);
-            clamp_swing(animated, dir, max_swing);
+            const float swing = tail ? tail_swing : max_swing;
+            clamp_swing(offset, dir, swing);
+            clamp_swing(animated, dir, swing);
             const float l = length3(dir);
             for (int i = 0; i < 3; ++i)
                 p[i] = solve.p(j)[i] + dir[i] / l * length;
         };
         project();
-        // A driven sheet node shows at its goal-shifted position: the drape
-        // pass collides that, never this carried one.
         for (int pass = 0; pass < 4 && !node.drive_count && push_out(solve, n, p); ++pass)
             project();
+        // The floor: a coat lying down rests on it instead of sinking through.
+        // A chain ends on its segment (never stretched); a sheet node may
+        // finish on the floor and its links settle it in the drape pass.
+        const float floor = s.floor + std::clamp(node.radius, kClothFloorClearance, 2.0f) * scale;
+        for (int pass = 0; pass < 3 && p[2] < floor; ++pass) {
+            p[2] = floor;
+            project();
+        }
+        if (node.sheet && p[2] < floor)
+            p[2] = floor;
         float speed2 = 0.0f;
         for (int i = 0; i < 3; ++i) {
             v[i] = (p[i] - previous[i]) / h;
@@ -1405,8 +1604,11 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
             s.rest_rot[n] = animated.rotation;
             s.rest_scale[n] = animated.scale;
             // A bone the user turned by hand, and everything below it, keeps
-            // its FK result: manual posing always wins.
+            // its FK result: manual posing always wins. So does a tail while
+            // tail physics is off.
             bool kinematic = node.parent >= 0 && s.kinematic[std::size_t(node.parent)];
+            if (!kinematic && node.kind == ClothKind::Tail && !settings.tails)
+                kinematic = true;
             if (!kinematic && step.pose)
                 kinematic = step.pose->find(node.key) != nullptr;
             s.kinematic[n] = kinematic ? 1 : 0;
@@ -1417,12 +1619,27 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         }
         // What each node shows at rest: a driven sheet node's FE goal (the
         // coat follows the thighs, pelvis and spine it hangs from; exact in
-        // the bind pose), else its target. The simulation follows the target.
+        // the bind pose), else its FK position. The simulation follows it, so
+        // gravity, the body and the floor drape a coat around the body as it
+        // is posed (lying down, the coat falls off the thighs to the floor)
+        // rather than around the sheet's own unposed FK.
         s.goal.assign(s.target.begin(), s.target.end());
         for (std::size_t n = 0; rig.driven_nodes && n < count; ++n)
-            if (rig.nodes[n].drive_count && !s.kinematic[n])
+            if (rig.nodes[n].drive_count && !s.kinematic[n]) {
                 drive_goal(rig, n, s.world, &s.goal[n * 3]);
-        Solve solve{rig, s, std::clamp(base.scale, 0.05f, 20.0f)};
+                for (int i = 0; i < 3; ++i)
+                    s.target[n * 3 + i] = s.goal[n * 3 + i];
+            }
+        // The floor: the character's ground (its root), or its lowest body
+        // bone when a pose sinks below it.
+        {
+            float lowest = base.position[2];
+            for (std::size_t i = 0; i < model.size(); ++i)
+                if (rig.node_of[i] < 0 && rig.carry[i] < 0)
+                    lowest = std::min(lowest, s.world[i].position[2]);
+            s.floor = lowest;
+        }
+        Solve solve{rig, s, std::clamp(base.scale, 0.05f, 20.0f), base.rotation};
         place_shapes(solve);
         s.exits.clear();
 
@@ -1454,15 +1671,31 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         } else if (!settings.freeze) {
             const float dt = std::clamp(step.dt, 0.0f, kClothMaxStep);
             if (dt > 0.0f) {
+                // A driven sheet node rides its goal's move since the last
+                // solve (the limbs and spine it hangs from carry it, as
+                // skinning would) less the root's travel, which stays
+                // inertia: gravity, wind and the character's own travel
+                // drape it, a striding thigh never tears it.
+                if (s.last_target.size() == count * 3)
+                    for (std::size_t n = 0; n < count; ++n) {
+                        if (!rig.nodes[n].drive_count || s.kinematic[n])
+                            continue;
+                        for (int i = 0; i < 3; ++i)
+                            s.position[n * 3 + i] +=
+                                s.target[n * 3 + i] - s.last_target[n * 3 + i] - jump[i];
+                    }
                 const int steps = std::max(1, int(std::ceil(dt / kClothSubstep - 1e-4f)));
                 for (int k = 0; k < steps; ++k)
                     integrate(solve, settings, environment, dt / float(steps));
             }
         }
+        s.last_target.assign(s.target.begin(), s.target.end());
         // The output always comes from the held swings, so a still frame, a
         // frozen drape and a fresh step all write the same way.
         replay(solve);
         drape(solve);
+        if (rig.sheet_nodes)
+            sheet_turns(solve);
         if (settings.freeze)
             s.settled = true;
 
@@ -1473,7 +1706,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         std::vector<BoneTransform>& world = s.world;
         for (std::size_t i = 0; i < model.size(); ++i) {
             const int carried = rig.carry[i];
-            if (carried < 0)
+            if (carried < 0 || s.kinematic[std::size_t(carried)])
                 continue;
             const auto n = std::size_t(carried);
             const float* animated = world[std::size_t(rig.nodes[n].bone)].position;
@@ -1488,17 +1721,23 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
             BoneTransform& out = world[std::size_t(rig.nodes[n].bone)];
             for (int i = 0; i < 3; ++i)
                 out.position[i] = s.drape[n * 3 + i];
-            // A sheet node only moves: its skinned triangles are shared with
-            // its neighbours, so a per-node swing would fold the coat. Chains
-            // (hair, ties) turn with their swing.
-            out.rotation = rig.nodes[n].sheet
-                               ? s.rest_rot[n]
-                               : quat_normalize(quat_multiply(s.turn[n], s.rest_rot[n]));
+            // Chains (hair, ties) turn with their swing; a sheet node with
+            // the fit of its neighbourhood (sheet_turns), which neighbours
+            // share, so the coat's skinned triangles turn with the drape and
+            // never fold.
+            out.rotation = quat_normalize(quat_multiply(s.turn[n], s.rest_rot[n]));
             out.scale = s.rest_scale[n];
         }
+        // What the pass writes: every simulated node and carried bone, never
+        // a kinematic one (posed by hand, or a tail with tail physics off),
+        // which keeps its FK transform bit for bit.
+        auto writes = [&](std::size_t i) {
+            const int n = rig.node_of[i] >= 0 ? rig.node_of[i] : rig.carry[i];
+            return n >= 0 && !s.kinematic[std::size_t(n)];
+        };
         const BoneTransform inverse_root = inverse_transform(base);
         for (std::size_t i = 0; i < model.size(); ++i) {
-            if (rig.carry[i] < 0 && rig.node_of[i] < 0)
+            if (!writes(i))
                 continue;
             world[i] = concat(inverse_root, world[i]);
             if (!finite_transform(world[i])) {
@@ -1507,7 +1746,7 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
             }
         }
         for (std::size_t i = 0; i < model.size(); ++i)
-            if (rig.carry[i] >= 0 || rig.node_of[i] >= 0)
+            if (writes(i))
                 model[i] = world[i];
         return true;
     } catch (...) {

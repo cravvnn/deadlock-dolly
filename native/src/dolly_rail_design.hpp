@@ -1,4 +1,5 @@
 #pragma once
+#include "dolly_anim_keys.hpp"
 #include "dolly_clip_browse.hpp"
 #include "dolly_rail_fields.hpp"
 #include "dolly_rig_appearance.hpp"
@@ -119,8 +120,15 @@ struct SandboxUiState {
     // (i), 19 the selected limb's Elbow / Knee roll slider, 20 the Limb IK
     // section Reset, 21 the Appearance header (empty when not offered), 22
     // the first bodygroup control, 23 the bodygroups Reset, 24 the first
-    // hero prop button, 25 the bodygroups (i).
-    ImVec4 rig_rects[26]{};
+    // hero prop button, 25 the bodygroups (i), 26 the Cloth page Tail physics
+    // toggle (empty without a tail), 27 the Cloth page key diamond, 28..33 the
+    // Pose page section key diamonds (Quick pose, Hands, Face, Extras, Selected
+    // bone, Limb IK; empty when not drawn).
+    ImVec4 rig_rects[34]{};
+    // Scene inspector key diamonds last drawn (tests): 0 Transform & layers,
+    // 1 the light's Beam & shadows header, 2 the Visible row (empty when not
+    // drawn).
+    ImVec4 key_rects[3]{};
     // Pose page: the one open section (0 Quick pose, 1 Hands, 2 Face,
     // 3 Extras, 4 Selected bone, 5 Limb IK, 6 Appearance, -1 none). Opening one closes the
     // others; a bone picked in the viewport opens Selected bone. It opens on
@@ -516,8 +524,10 @@ struct RailDesignState {
         double started = 0;
     } heights[8];
     bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) const {
-        return !measuring && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) &&
-               editor_enqueue(action, value, pose);
+        if (measuring || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
+            return false;
+        anim_sync_playhead(action);
+        return editor_enqueue(action, value, pose);
     }
     Number& number(const char* id, double published) {
         auto& n = numbers[ImGui::GetID(id)];

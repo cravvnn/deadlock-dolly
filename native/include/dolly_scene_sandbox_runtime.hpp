@@ -101,9 +101,9 @@ struct RigInfo {
     // figure samples through it (sample_clip_pose).
     std::shared_ptr<const clip_service::Shape> clip_shape;
     // Secondary motion (dolly_rig_cloth.hpp): detected pieces per kind (coat,
-    // hair, chain), simulated nodes (0: nothing to drape) and whether the
+    // hair, chain, anatomical tail), simulated nodes (0: nothing to drape) and whether the
     // last solve applied the pass.
-    std::uint32_t cloth_pieces[3]{};
+    std::uint32_t cloth_pieces[4]{};
     std::uint32_t cloth_nodes = 0;
     bool cloth_live = false;
     // Hands, face and extras this skeleton offers (rig::kFeature* bits,

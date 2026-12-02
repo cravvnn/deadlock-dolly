@@ -3931,7 +3931,8 @@ class DollyApp:
                 prewarmed=self._vpk_thumbs_warmed,
                 anim=getattr(self.project, "anim_timeline", None) or {},
                 anim_playhead=float(getattr(self, "_anim_playhead", 0.0) or 0.0),
-                anim_playhead_epoch=int(getattr(self, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF)
+                anim_playhead_epoch=int(getattr(self, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF,
+                anim_autokey=bool(getattr(self, "_anim_autokey_enabled", False)))
         except Exception:  # a closed or old bridge must not block the desktop edit
             LOG.debug("Scene sandbox publication skipped", exc_info=True)
 

@@ -73,6 +73,16 @@ void add_move(anim::WireBlock& block, std::uint32_t uid, float time, Easing easi
     }
     key.scale = scale;
     key.intensity = intensity;
+    // A light key's shape: the stock radius and cones.
+    key.radius = light ? 640.0f : 0.0f;
+    key.inner_cone = light ? 22.0f : 0.0f;
+    key.outer_cone = light ? 42.0f : 0.0f;
+}
+
+anim::WirePoseRow cloth_row(const rig::ClothSettings& cloth) {
+    anim::WirePoseRow row{rig::kClothKey, {}};
+    rig::encode_cloth_row(cloth, row.value);
+    return row;
 }
 
 anim::WirePoseRow control_row(rig::Control control, float degrees) {
@@ -87,12 +97,16 @@ anim::WirePoseRow bone_row(std::uint32_t bone_key, float pitch, float yaw, float
 // ----- wire --------------------------------------------------------------------------
 
 void test_layout() {
-    require(sizeof(anim::WireBlock) == 52528, "DLYANM01 is 52,528 bytes");
+    require(sizeof(anim::WireBlock) == 55600, "DLYANM01 is 55,600 bytes");
+    require(sizeof(anim::WireMoveKey) == 72, "a move key is 72 bytes");
+    require(offsetof(anim::WireMoveKey, radius) == 60 &&
+                offsetof(anim::WireMoveKey, outer_cone) == 68,
+            "radius and cones close the move key");
     require(offsetof(anim::WireBlock, strips) == 48, "strips after the 48-byte header");
     require(offsetof(anim::WireBlock, poses) == 48 + 64 * 28, "pose keys after 64 strips");
     require(offsetof(anim::WireBlock, moves) == 48 + 64 * 28 + 128 * 20,
             "move keys after 128 pose keys");
-    require(offsetof(anim::WireBlock, rows) == 48 + 64 * 28 + 128 * 20 + 256 * 60,
+    require(offsetof(anim::WireBlock, rows) == 48 + 64 * 28 + 128 * 20 + 256 * 72,
             "pose rows after 256 move keys");
 }
 
@@ -143,8 +157,8 @@ void test_rejection() {
     }
     {
         auto block = empty_block();
-        block->header.abi = 2;
-        require(!anim::decode(*block, out), "unknown ABI rejects");
+        block->header.abi = 1;
+        require(!anim::decode(*block, out), "the 60-byte ABI 1 block rejects");
     }
     for (float duration : {0.5f, 300.5f, nan, inf}) {
         auto block = empty_block(duration);
@@ -163,8 +177,11 @@ void test_rejection() {
         block->header.row_count = anim::kMaxPoseRows + 1;
         require(!anim::decode(*block, out), "row overflow rejects");
         block->header.row_count = 0;
-        block->header.flags = 2;
+        block->header.flags = 4;
         require(!anim::decode(*block, out), "stray header flags reject");
+        block->header.flags = anim::kFlagLoop | anim::kFlagAutoKey;
+        require(anim::decode(*block, out) && out.autokey && out.loop,
+                "the Auto-Key flag decodes");
     }
     {
         auto block = empty_block();
@@ -192,10 +209,20 @@ void test_rejection() {
         const float hot[3]{2, 0, 0};
         add_move(*block, 2, 1.0f, Easing::Smooth, zero, zero, 1.0f, true, 1.0f, hot);
         add_move(*block, 2, 1.0f, Easing::Smooth, zero, zero);
+        // A light key with no radius, an inner cone past 89 deg, stray flags.
+        add_move(*block, 2, 1.5f, Easing::Smooth, zero, zero, 1.0f, true);
+        block->moves[block->header.move_count - 1].radius = 0.0f;
+        add_move(*block, 2, 1.5f, Easing::Smooth, zero, zero, 1.0f, true);
+        block->moves[block->header.move_count - 1].inner_cone = 89.5f;
+        add_move(*block, 2, 1.5f, Easing::Smooth, zero, zero);
+        block->moves[block->header.move_count - 1].flags = 4;
+        // A pose key with two cloth rows is malformed (DLYRIG01 rejects it).
+        add_pose(*block, 1, 4.0f, Easing::Smooth,
+                 {cloth_row(rig::ClothSettings{}), cloth_row(rig::ClothSettings{})});
         require(anim::decode(*block, out), "bad rows are skipped, not fatal");
         require(out.strips.size() == 1 && out.poses.size() == 1 && out.moves.size() == 1,
                 "only the good rows survive");
-        require(out.rejected == 7 + 5 + 4, "every bad row is counted");
+        require(out.rejected == 7 + 6 + 7, "every bad row is counted");
     }
 }
 
@@ -220,6 +247,19 @@ void test_actions() {
     require(anim::valid_action(0, 0, p), "loop on");
     set({2, 0.5});
     require(!anim::valid_action(0, 0, p), "loop must be 0 / 1");
+    set({3, 1});
+    require(anim::valid_action(0, 0, p), "Auto-Key on");
+    set({3, 0});
+    require(anim::valid_action(0, 0, p), "Auto-Key off");
+    set({3, 2});
+    require(!anim::valid_action(0, 0, p), "Auto-Key must be 0 / 1");
+    set({3, 1, 1});
+    require(!anim::valid_action(0, 0, p), "Auto-Key carries one value");
+    set({0, 2.0, 1});
+    require(anim::valid_action(2, 5, p), "capture a pose key with its cloth");
+    require(!anim::valid_action(3, 5, p), "a move key has no cloth");
+    set({0, 2.0, 2});
+    require(!anim::valid_action(2, 5, p), "the cloth flag is 0 / 1");
     set({9});
     require(!anim::valid_action(0, 0, p), "unknown op");
     set({0, 123456, 1.0, 2.0, 1.0, 3});
@@ -643,6 +683,98 @@ void test_moves() {
             "no timeline keeps the row");
 }
 
+// Move keys carry visibility (steps at the middle) and a light's radius and
+// cones (lerp); old-style light keys keep working.
+void test_visibility_and_light_shape() {
+    auto block = empty_block();
+    const float zero[3]{};
+    const float c[3]{1, 1, 1};
+    add_move(*block, 4, 0.0f, Easing::Linear, zero, zero, 1.0f, true, 2.0f, c);
+    add_move(*block, 4, 2.0f, Easing::Linear, zero, zero, 1.0f, true, 2.0f, c);
+    auto& later = block->moves[1];
+    later.flags |= anim::kMoveHidden;
+    later.radius = 1640.0f;
+    later.inner_cone = 10.0f;
+    later.outer_cone = 80.0f;
+    const float p1[3]{5, 0, 0};
+    add_move(*block, 6, 1.0f, Easing::Smooth, p1, zero);
+    block->moves[2].flags = anim::kMoveHidden;
+    anim::Timeline timeline;
+    require(anim::decode(*block, timeline) && timeline.rejected == 0, "shape block decodes");
+    require(timeline.moves[0].visible && !timeline.moves[1].visible &&
+                timeline.moves[1].radius == 1640.0f && timeline.moves[1].outer_cone == 80.0f,
+            "visibility and shape decode");
+    anim::MoveSample sample;
+    require(anim::evaluate_move(timeline, 4, 0.5, sample) && sample.visible &&
+                near(sample.radius, 890.0) && near(sample.inner_cone, 19.0) &&
+                near(sample.outer_cone, 51.5),
+            "radius and cones lerp; still visible before the middle");
+    require(anim::evaluate_move(timeline, 4, 0.999, sample) && sample.visible,
+            "visible up to the middle");
+    require(anim::evaluate_move(timeline, 4, 1.0, sample) && !sample.visible,
+            "hidden from the middle on");
+    require(anim::evaluate_move(timeline, 4, 9.0, sample) && !sample.visible &&
+                near(sample.radius, 1640.0),
+            "held after the last key");
+    anim::MoveSample other = sample;
+    other.visible = true;
+    require(!sample.same(other), "a visibility change is a change");
+    other = sample;
+    other.outer_cone += 1.0f;
+    require(!sample.same(other), "a cone change is a change");
+    require(anim::evaluate_move(timeline, 6, 0.0, sample) && !sample.visible && !sample.light &&
+                sample.radius == 0.0f,
+            "a hidden prop key; props carry no shape");
+}
+
+// Pose keys may carry the cloth settings; the keys that do form the cloth
+// track, sliders lerp and the switches step at the middle.
+void test_cloth_keys() {
+    auto block = empty_block();
+    rig::ClothSettings calm;
+    calm.wind = 0.0f;
+    calm.gravity = 1.0f;
+    rig::ClothSettings stormy;
+    stormy.wind = 2.0f;
+    stormy.gravity = 0.5f;
+    stormy.stiffness = 0.25f;
+    stormy.tails = true;
+    stormy.freeze = true;
+    add_pose(*block, 3, 0.0f, Easing::Linear,
+             {control_row(rig::Control::HeadYaw, 0), cloth_row(calm)});
+    // A pose key in between without cloth: the cloth track skips it.
+    add_pose(*block, 3, 1.0f, Easing::Linear, {control_row(rig::Control::HeadYaw, 20)});
+    add_pose(*block, 3, 4.0f, Easing::Linear,
+             {control_row(rig::Control::HeadYaw, 40), cloth_row(stormy)});
+    add_pose(*block, 5, 2.0f, Easing::Linear, {control_row(rig::Control::HeadYaw, 40)});
+    anim::Timeline timeline;
+    require(anim::decode(*block, timeline) && timeline.rejected == 0, "cloth pose keys decode");
+    require(timeline.poses[0].cloth && !timeline.poses[1].cloth && timeline.poses[2].cloth,
+            "which keys carry cloth");
+    require(timeline.poses[2].pose.cloth.same(stormy), "the keyed cloth round trips");
+    rig::ClothSettings cloth;
+    require(anim::evaluate_cloth(timeline, 3, 1.0, cloth), "a cloth track");
+    require(near(cloth.wind, 0.5) && near(cloth.gravity, 0.875) &&
+                near(cloth.stiffness, rig::kClothStiffness + (0.25 - rig::kClothStiffness) * 0.25),
+            "sliders lerp across the cloth keys only");
+    require(!cloth.tails && !cloth.freeze, "switches hold before the middle");
+    require(anim::evaluate_cloth(timeline, 3, 2.0, cloth) && cloth.tails && cloth.freeze,
+            "switches step at the middle");
+    require(anim::evaluate_cloth(timeline, 3, 9.0, cloth) && cloth.same(stormy),
+            "held after the last cloth key");
+    require(!anim::evaluate_cloth(timeline, 5, 2.0, cloth), "no cloth track without cloth keys");
+    require(!anim::evaluate_cloth(timeline, 9, 2.0, cloth), "no keys at all");
+    // blend_cloth at the ends is exact.
+    require(anim::blend_cloth(calm, stormy, 0.0f).same(calm) &&
+                anim::blend_cloth(calm, stormy, 1.0f).same(stormy),
+            "blend_cloth ends");
+    // The pose layers still interpolate across every key.
+    rig::Pose pose;
+    require(anim::evaluate_pose(timeline, 3, 2.5, pose) &&
+                near(pose.controls[std::size_t(rig::Control::HeadYaw)], 30.0, 1e-3),
+            "pose layers use every key");
+}
+
 // A publication sets the clock when it is first, its playhead moved, or its
 // playhead_epoch bumped (an explicit seek back to 0.0 / prior time, or a
 // project switch). An unrelated edit keeps both and leaves the moving clock.
@@ -869,6 +1001,8 @@ int main() {
         test_root_chain();
         test_pose_slerp();
         test_moves();
+        test_visibility_and_light_shape();
+        test_cloth_keys();
         test_playhead_adoption();
         test_installed_crossfade();
     } catch (const std::exception& e) {

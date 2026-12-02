@@ -1094,7 +1094,7 @@ class NativeBridge(MediaTransport):
 
     def configure_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                 prewarmed=False, anim=None, anim_playhead=0.0,
-                                anim_playhead_epoch=0):
+                                anim_playhead_epoch=0, anim_autokey=False):
         """Optional Scene sandbox v2 block: stable-uid rows plus the thumbnail cache.
 
         The block lives in its own appended 32 KiB page
@@ -1119,7 +1119,8 @@ class NativeBridge(MediaTransport):
                 wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
                 lambda odd: anim_timeline.pack(odd, anim or {}, objects,
                                                playhead=float(anim_playhead or 0.0),
-                                               playhead_epoch=epoch))
+                                               playhead_epoch=epoch,
+                                               autokey=bool(anim_autokey)))
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""

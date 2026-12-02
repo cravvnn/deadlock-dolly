@@ -171,6 +171,9 @@ public:
     // Rig drawer (tests): SandboxUiState::rig_rects[which], the page shown
     // (0 Pose, 1 Clips, 2 Cloth) and the Cloth page's shown settings.
     ImVec4 sandbox_rig_rect(unsigned which) const noexcept;
+    // Scene inspector key diamonds (tests): 0 Transform & layers, 1 a light's
+    // Beam & shadows, 2 the Visible row.
+    ImVec4 sandbox_key_rect(unsigned which) const noexcept;
     int sandbox_rig_page() const noexcept;
     rig::ClothSettings sandbox_cloth_shown() const noexcept;
     // Pose page (tests): the open section (0 Quick pose, 1 Hands, 2 Face,
@@ -237,10 +240,12 @@ public:
     void sync_stage(const EditorSnapshot& state) noexcept;
     // Anim dock diagnostics (screen px): 0 dock, 1 Play, 2 Loop, 3 time, 4 + Key Pose,
     // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes, 11 Blend,
-    // 12 the first crossfade band; and what the last frame painted.
+    // 12 the first crossfade band, 13 Auto-Key; and what the last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
-        return index < 12 ? anim_.rects[index] : index == 12 ? anim_.overlap_rect : ImVec4();
+        return index == 12 ? anim_.overlap_rect : index < 14 ? anim_.rects[index] : ImVec4();
     }
+    // The Auto-Key toggle as shown (the publication, or a click on its way).
+    bool anim_autokey_shown() const noexcept { return anim_.autokey_shown; }
     int anim_trims_drawn() const noexcept { return anim_.trims_drawn; }
     int anim_crossfades_drawn() const noexcept { return anim_.crossfades_drawn; }
     ImVec4 dock_mode_rect(unsigned index) const noexcept { return index < 4 ? dock_mode_rects_[index] : ImVec4(); }
@@ -507,8 +512,12 @@ private:
         double view_start = 0, view_end = 10;
         float scroll = 0;
         float playhead_x = 0;
-        ImVec4 rects[12]{};
+        ImVec4 rects[14]{};
         ImVec4 overlap_rect{};
+        // Auto-Key: a click held until the publication agrees (or 1 s).
+        int autokey_pending = -1;
+        double autokey_until = -1;
+        bool autokey_shown = false;
         int trims_drawn = 0, crossfades_drawn = 0;
     } anim_;
     unsigned layout_card_index_ = 0;

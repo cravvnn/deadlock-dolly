@@ -36,7 +36,7 @@ constexpr float kLanesY = 79;
 constexpr float kClipLane = 24, kKeyLane = 22, kCameraLane = 18, kLaneGap = 2;
 constexpr float kEdgeGrab = 6;      // clip edge trim band
 constexpr float kDiamond = 5.5f;    // diamond half size
-constexpr float kBlendX = 951;      // the Blend field
+constexpr float kBlendX = 991;      // the Blend field
 constexpr const char* kAnimInfo =
     "Drag playhead to scrub. Drag clip bars to move or trim edges; overlap two clips to "
     "crossfade. + Chain in Browse clips appends a clip with the Blend crossfade. Drag "
@@ -256,9 +256,40 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         anim_.rects[2] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        // Auto-Key: while on, a left-panel edit keys the object at the
+        // playhead even before it has a track. Session state, held until the
+        // publication agrees.
+        {
+            const bool published = timeline && timeline->autokey;
+            if (anim_.autokey_pending >= 0 &&
+                (ImGui::GetTime() >= anim_.autokey_until ||
+                 published == (anim_.autokey_pending == 1)))
+                anim_.autokey_pending = -1;
+            const bool on = anim_.autokey_pending >= 0 ? anim_.autokey_pending == 1 : published;
+            anim_.autokey_shown = on;
+            k::At(449, 17);
+            if (k::Tab("   Auto###anim-autokey", on, 58) && timeline) {
+                CameraPose p{};
+                p[0] = 3;
+                p[1] = on ? 0 : 1;
+                if (d.send(EditorAction::SceneAnimTimeline, 0, &p)) {
+                    anim_.autokey_pending = on ? 0 : 1;
+                    anim_.autokey_until = ImGui::GetTime() + 1.0;
+                }
+            }
+            const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+            anim_.rects[13] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+            // The record dot: red while on.
+            dl->AddCircleFilled(ImVec2(lo.x + 13 * s, (lo.y + hi.y) * .5f), 3.5f * s,
+                                on ? t::U32(t::Rgb(0xE5534B)) : t::U32(t::text_dim), 12);
+            k::ItemTooltip(on ? "Auto-Key on: every edit in the Scene and Rig drawers keys the "
+                                "object at the playhead."
+                              : "Auto-Key: key every edit in the Scene and Rig drawers at the "
+                                "playhead, even for objects with no keys yet.");
+        }
         // Click-to-type time: "t" moves the playhead, "t / d" also sets the
         // timeline's duration.
-        k::At(449, 17);
+        k::At(515, 17);
         if (anim_.time_editing) {
             if (!anim_.time_focus) {
                 ImGui::SetKeyboardFocusHere();
@@ -308,8 +339,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         anim_.rects[3] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::At(575, 17);
-        if (k::Button("+ Key Pose###anim-key-pose", 92, k::Btn::Secondary,
+        k::At(641, 17);
+        if (k::Button("+ Key Pose###anim-key-pose", 88, k::Btn::Secondary,
                       !editable || !chosen_character)) {
             CameraPose p{};
             p[0] = 0;
@@ -320,8 +351,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ItemTooltip("Select a character in the Scene or Rig drawer first.");
         anim_.rects[4] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::At(671, 17);
-        if (k::Button("+ Key Move###anim-key-move", 92, k::Btn::Secondary,
+        k::At(733, 17);
+        if (k::Button("+ Key Move###anim-key-move", 88, k::Btn::Secondary,
                       !editable || !chosen)) {
             CameraPose p{};
             p[0] = 0;
@@ -332,8 +363,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ItemTooltip("Select a placed object in the Scene drawer first.");
         anim_.rects[5] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::At(767, 17);
-        if (k::Button("+ Add Clip###anim-add-clip", 92, k::Btn::Secondary,
+        k::At(825, 17);
+        if (k::Button("+ Add Clip###anim-add-clip", 88, k::Btn::Secondary,
                       !editable || !chosen_character)) {
             const auto poses = editor_scene_rig_snapshot();
             const rig::Pose* pose = poses ? poses->find(chosen->uid) : nullptr;
@@ -368,9 +399,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                         : "Select a character in the Scene or Rig drawer first.");
         anim_.rects[6] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::At(867, 17);
+        k::At(921, 17);
         const bool can_delete = editable && anim_.sel_kind != 0 && anim_.sel_index >= 0;
-        if (k::Button("Delete###anim-delete", 72, k::Btn::Secondary, !can_delete) ||
+        if (k::Button("Delete###anim-delete", 62, k::Btn::Secondary, !can_delete) ||
             (can_delete && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
              !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false))) {
             CameraPose p{};
@@ -390,10 +421,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         // Blend: + Chain's default crossfade (0..1 s), presentation state the
         // Browse clips popup and the Clips page share.
         k::PaintText(dl, k::Role::Small, "Blend", screen(kBlendX, 25), 14, t::U32(t::text_muted));
-        k::At(kBlendX + 38, 17);
+        k::At(kBlendX + 36, 17);
         {
             double blend = d.sandbox.chain_blend;
-            const auto e = f::DragField("##anim-blend", &blend, 0.01, anim::kChainBlendDefault, 68,
+            const auto e = f::DragField("##anim-blend", &blend, 0.01, anim::kChainBlendDefault, 58,
                                         false, 0.05);
             if (e.changed || e.released)
                 d.sandbox.chain_blend = float(
@@ -1125,5 +1156,219 @@ bool chain(RailDesignState& d, unsigned selected_index, std::uint32_t uid, std::
     return d.send(EditorAction::SceneAnimClip, double(selected_index), &p);
 }
 }  // namespace clip_ui
+
+// ----- Anim keys in the left panel ---------------------------------------------
+
+double anim_panel_time() noexcept {
+    const auto timeline = editor_scene_anim_snapshot();
+    if (!timeline)
+        return 0.0;
+    if (!timeline->active())
+        return double(timeline->playhead);
+    const double time = sr::anim_clock().time;
+    return std::isfinite(time) ? std::clamp(time, 0.0, double(timeline->duration)) : 0.0;
+}
+
+namespace {
+template <class Key>
+KeyState key_state(const std::vector<Key>& keys, std::uint32_t uid, double time,
+                   bool (*counts)(const Key&)) noexcept {
+    KeyState state;
+    state.time = time;
+    double nearest = kKeyNear + 1e-9;
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        const Key& key = keys[i];
+        if (key.uid != uid || (counts && !counts(key)))
+            continue;
+        if (state.mark == KeyMark::None)
+            state.mark = KeyMark::Animated;
+        const double gap = std::abs(double(key.time) - time);
+        if (gap <= nearest) {
+            nearest = gap;
+            state.mark = KeyMark::Keyed;
+            state.index = int(i);
+        }
+    }
+    return state;
+}
+bool carries_cloth(const anim::PoseKey& key) { return key.cloth; }
+}  // namespace
+
+KeyState pose_key_state(std::uint32_t uid, bool cloth_only) noexcept {
+    const auto timeline = editor_scene_anim_snapshot();
+    const double time = anim_panel_time();
+    if (!timeline || !uid) {
+        KeyState none;
+        none.time = time;
+        return none;
+    }
+    return key_state<anim::PoseKey>(timeline->poses, uid, time,
+                                    cloth_only ? &carries_cloth : nullptr);
+}
+
+KeyState move_key_state(std::uint32_t uid) noexcept {
+    const auto timeline = editor_scene_anim_snapshot();
+    const double time = anim_panel_time();
+    if (!timeline || !uid) {
+        KeyState none;
+        none.time = time;
+        return none;
+    }
+    return key_state<anim::MoveKey>(timeline->moves, uid, time, nullptr);
+}
+
+bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, EditorAction action,
+                 unsigned selected_index, ImVec4& rect, float height, bool cloth) {
+    const float s = k::Scale();
+    const ImRect cell = k::Place(14, height);
+    ImGui::SetCursorScreenPos(cell.Min);
+    const ImGuiID gid = ImGui::GetID(id);
+    ImGui::ItemAdd(cell, gid);
+    bool hovered = false, held = false;
+    const bool disabled = (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled) != 0;
+    const bool pressed =
+        !d.measuring && !disabled && ImGui::ButtonBehavior(cell, gid, &hovered, &held);
+    rect = ImVec4(cell.Min.x, cell.Min.y, cell.Max.x, cell.Max.y);
+    // A 12 px diamond (13 px under the pointer), centred in its 14 px cell.
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImVec2 c((cell.Min.x + cell.Max.x) * .5f, (cell.Min.y + cell.Max.y) * .5f);
+    const float r = (hovered ? 6.5f : 6.0f) * s;
+    const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r),
+                        ImVec2(c.x - r, c.y)};
+    constexpr ImVec4 kGold = t::Rgb(0xE8B44A);
+    const float alpha = disabled ? .45f : 1.0f;
+    auto faded = [&](ImVec4 colour) {
+        colour.w *= alpha;
+        return t::U32(colour);
+    };
+    if (key.mark == KeyMark::Keyed) {
+        dl->AddConvexPolyFilled(pts, 4, faded(kGold));
+    } else if (key.mark == KeyMark::Animated) {
+        dl->AddConvexPolyFilled(pts, 4, faded(t::accent_default));
+    } else {
+        const ImVec2 inner[4]{ImVec2(c.x, c.y - r + s), ImVec2(c.x + r - s, c.y),
+                              ImVec2(c.x, c.y + r - s), ImVec2(c.x - r + s, c.y)};
+        dl->AddPolyline(inner, 4, faded(hovered ? t::text_muted : t::text_dim),
+                        ImDrawFlags_Closed, 1.2f * s);
+    }
+    if (hovered) {
+        char tip[96];
+        if (key.mark == KeyMark::Keyed)
+            std::snprintf(tip, sizeof(tip), "Keyed at %.2f s \xE2\x80\x94 click to remove",
+                          key.time);
+        else if (key.mark == KeyMark::Animated)
+            std::snprintf(tip, sizeof(tip), "Animated \xE2\x80\x94 click to key at %.2f s",
+                          key.time);
+        else
+            std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", key.time);
+        k::ShowTooltip(tip);
+    }
+    if (!pressed)
+        return false;
+    CameraPose p{};
+    if (key.mark == KeyMark::Keyed && key.index >= 0) {
+        p[0] = 3;
+        return d.send(action, double(key.index), &p);
+    }
+    p[0] = 0;
+    p[1] = std::clamp(key.time, 0.0, double(anim::kDurationMax));
+    p[2] = cloth && action == EditorAction::SceneAnimPoseKey ? 1.0 : 0.0;
+    return d.send(action, double(selected_index), &p);
+}
+
+const rig::Pose* anim_shown_pose(std::uint32_t uid, const rig::Pose* published,
+                                 rig::Pose& keyed) noexcept {
+    const auto timeline = editor_scene_anim_snapshot();
+    if (!timeline || !uid || !timeline->has_poses(uid))
+        return published;
+    try {
+        const double time = anim_panel_time();
+        rig::Pose sampled;
+        if (!anim::evaluate_pose(*timeline, uid, time, sampled))
+            return published;
+        keyed = published ? *published : rig::Pose{};
+        keyed.controls = sampled.controls;
+        keyed.bones = std::move(sampled.bones);
+        keyed.details = sampled.details;
+        keyed.ik = sampled.ik;
+        rig::ClothSettings cloth;
+        if (anim::evaluate_cloth(*timeline, uid, time, cloth))
+            keyed.cloth = cloth;
+        return &keyed;
+    } catch (...) {
+        return published;
+    }
+}
+
+const scene_sandbox::Item* anim_shown_item(const scene_sandbox::Item* item,
+                                           scene_sandbox::Item& shown) noexcept {
+    const auto timeline = editor_scene_anim_snapshot();
+    anim::MoveSample sample;
+    if (!item || !timeline || !item->uid ||
+        !anim::evaluate_move(*timeline, item->uid, anim_panel_time(), sample))
+        return item;
+    shown = *item;
+    for (int axis = 0; axis < 3; ++axis) {
+        shown.position[axis] = sample.position[axis];
+        shown.angles[axis] = sample.angles[axis];
+    }
+    shown.scale = sample.scale;
+    if (sample.visible)
+        shown.flags |= scene_sandbox::kRowVisible;
+    else
+        shown.flags &= ~scene_sandbox::kRowVisible;
+    if (shown.is_light && sample.light) {
+        shown.intensity = sample.intensity;
+        for (int axis = 0; axis < 3; ++axis)
+            shown.color[axis] = sample.color[axis];
+        shown.radius = sample.radius;
+        shown.inner_cone = sample.inner_cone;
+        shown.outer_cone = sample.outer_cone;
+    }
+    return &shown;
+}
+
+void anim_sync_playhead(EditorAction action) noexcept {
+    switch (action) {
+    case EditorAction::SceneSandboxTransform:
+    case EditorAction::SceneSandboxSetColor:
+    case EditorAction::SceneSandboxSetIntensity:
+    case EditorAction::SceneSandboxSetRadius:
+    case EditorAction::SceneSandboxSetCone:
+    case EditorAction::SceneSandboxSetFlags:
+    case EditorAction::SceneSandboxAimFromCamera:
+    case EditorAction::SceneSandboxRigControl:
+    case EditorAction::SceneSandboxRigBone:
+    case EditorAction::SceneSandboxRigReset:
+    case EditorAction::SceneSandboxRigFreeze:
+    case EditorAction::SceneSandboxRigCloth:
+    case EditorAction::SceneSandboxRigDetail:
+    case EditorAction::SceneSandboxRigIk:
+        break;
+    default:
+        return;
+    }
+    const auto timeline = editor_scene_anim_snapshot();
+    if (!timeline || !timeline->active())
+        return;
+    const auto clock = sr::anim_clock();
+    if (clock.playing || clock.scrubbing || !std::isfinite(clock.time))
+        return;
+    const double time = std::clamp(clock.time, 0.0, double(timeline->duration));
+    // One commit per clock position and publication: a slider drag streams
+    // many edits before the editor's next publication.
+    static double sent_time = -1.0;
+    static std::uint32_t sent_sequence = 0;
+    if (std::abs(time - double(timeline->playhead)) <= 5e-4 ||
+        (time == sent_time && timeline->sequence == sent_sequence))
+        return;
+    CameraPose p{};
+    p[0] = 1;
+    p[1] = time;
+    if (editor_enqueue(EditorAction::SceneAnimTimeline, 0, &p)) {
+        sent_time = time;
+        sent_sequence = timeline->sequence;
+    }
+}
 
 }  // namespace dolly

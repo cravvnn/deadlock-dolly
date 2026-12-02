@@ -1321,7 +1321,7 @@ bool cloth_send(RailDesignState& d, unsigned selected_index, const rig::ClothSet
                 bool merge) {
     CameraPose p{};
     p[0] = double((c.enabled ? rig::kClothFlagEnabled : 0u) |
-                  (c.freeze ? rig::kClothFlagFreeze : 0u));
+                  (c.freeze ? rig::kClothFlagFreeze : 0u) | (c.tails ? rig::kClothFlagTails : 0u));
     p[1] = double(std::clamp(c.stiffness, 0.0f, 1.0f));
     p[2] = double(std::clamp(c.damping, 0.0f, 1.0f));
     p[3] = double(std::clamp(c.gravity, 0.0f, rig::kClothStrengthMax));
@@ -1346,7 +1346,8 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
         edit.until = -1;
     }
     rig::ClothSettings shown = edit.value;
-    sandbox.rig_rects[4] = sandbox.rig_rects[5] = ImVec4();
+    for (int slot : {4, 5, 26, 27, 28, 29, 30, 31, 32, 33})
+        sandbox.rig_rects[slot] = ImVec4();
     if (info && info->cloth_nodes == 0) {
         k::SectionTitle("Cloth");
         k::VGap(10);
@@ -1366,10 +1367,11 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
         const std::uint32_t coat = info ? info->cloth_pieces[0] : 0u;
         const std::uint32_t hair = info ? info->cloth_pieces[1] : 0u;
         const std::uint32_t chain = info ? info->cloth_pieces[2] : 0u;
+        const std::uint32_t tails = info ? info->cloth_pieces[3] : 0u;
         // Only the kinds this character has: "1 coat and 2 chains".
         char pieces[96] = "its coat, hair and chains";
         if (info) {
-            char part[3][32]{};
+            char part[4][32]{};
             int parts = 0;
             if (coat)
                 std::snprintf(part[parts++], sizeof(part[0]), "%u coat%s", coat, coat == 1 ? "" : "s");
@@ -1379,12 +1381,17 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
             if (chain)
                 std::snprintf(part[parts++], sizeof(part[0]), "%u chain%s", chain,
                               chain == 1 ? "" : "s");
+            if (tails && shown.tails)
+                std::snprintf(part[parts++], sizeof(part[0]), "its tail");
             if (parts == 1)
                 std::snprintf(pieces, sizeof(pieces), "%s", part[0]);
             else if (parts == 2)
                 std::snprintf(pieces, sizeof(pieces), "%s and %s", part[0], part[1]);
             else if (parts == 3)
                 std::snprintf(pieces, sizeof(pieces), "%s, %s and %s", part[0], part[1], part[2]);
+            else if (parts == 4)
+                std::snprintf(pieces, sizeof(pieces), "%s, %s, %s and %s", part[0], part[1],
+                              part[2], part[3]);
         }
         std::snprintf(about, sizeof(about),
                       "Simulates %s (%u bones) after the pose and clip: gravity, the shot's "
@@ -1401,7 +1408,12 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
             next.enabled = on;
             commit(next, false);
         }
-        k::Spring(k::kInfoButtonSize);
+        // The cloth key diamond: keys these settings into a pose key at the
+        // Anim clock (sliders lerp between keys, the switches step).
+        k::Spring(14 + 8 + k::kInfoButtonSize);
+        key_diamond(d, "##sandbox-cloth-key", pose_key_state(item.uid, true),
+                    EditorAction::SceneAnimPoseKey, selected_index, sandbox.rig_rects[27], 30,
+                    true);
         k::InfoButton("##sandbox-cloth-info", about);
         sandbox.rig_rects[4] = last_item_rect();
     }
@@ -1432,6 +1444,24 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
         k::ItemTooltip("Default settings, and the drape settles from rest.");
     }
     k::EndRow();
+    // Anatomical tails (Abrams, Ivy, Calico's cat form...): off by default so
+    // a posed (Extras -> Tail) or animated tail stays crisp.
+    if (info && info->cloth_pieces[3] > 0) {
+        k::VGap(6);
+        k::BeginRow(30, 8);
+        bool tail_on = shown.tails;
+        if (k::Checkbox("Tail physics##sandbox-cloth-tails", &tail_on, !shown.enabled) &&
+            !d.measuring) {
+            rig::ClothSettings next = shown;
+            next.tails = tail_on;
+            commit(next, false);
+        }
+        k::ItemTooltip("Lets the character's own tail sway with its motion: muscle-stiff and "
+                       "well damped. Off keeps the tail exactly as posed (Extras -> Tail) or "
+                       "animated.");
+        sandbox.rig_rects[26] = last_item_rect();
+        k::EndRow();
+    }
     split();
     k::SectionTitle("Motion");
     k::VGap(10);
@@ -1496,19 +1526,34 @@ constexpr int section_rect(int section) {
     return section == kSectionIk ? 14 : section == kSectionAppearance ? 21 : 6 + section;
 }
 
-// One collapsible section header with its dim summary on the right; opening
-// it closes whichever section was open. Returns whether it is open.
-bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, int section,
-                         const char* summary) {
+// SandboxUiState::rig_rects slot of each section's key diamond (-1 none).
+constexpr int section_key_rect(int section) {
+    return section == kSectionAppearance ? -1 : section == kSectionIk ? 33 : 28 + section;
+}
+
+// One collapsible section header with its dim summary and, but for
+// Appearance, the pose key diamond on the right; opening it closes whichever
+// section was open. Returns whether it is open.
+bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
+                         unsigned selected_index, int section, const char* summary) {
     bool open = sandbox.pose_section == section;
+    const int key_slot = section_key_rect(section);
     k::BeginRow(18, 6);
     if (k::SectionDisclosure(kSectionLabels[section], &open) && !d.measuring)
         sandbox.pose_section = open ? section : -1;
     sandbox.rig_rects[section_rect(section)] = last_item_rect();
-    if (summary && summary[0]) {
-        const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
-        k::Spring(width);
+    const bool has_summary = summary && summary[0];
+    const float width = has_summary ? std::ceil(k::TextWidth(summary, k::Role::Small)) : 0.0f;
+    const float key_width = key_slot >= 0 ? 14.0f + (has_summary ? 6.0f : 0.0f) : 0.0f;
+    if (has_summary || key_slot >= 0)
+        k::Spring(width + key_width);
+    if (has_summary)
         k::Text(summary, t::text_dim, k::Role::Small, 18, width);
+    if (key_slot >= 0) {
+        char id[48];
+        std::snprintf(id, sizeof(id), "##rig-key-%d", section);
+        key_diamond(d, id, pose_key_state(item.uid, false), EditorAction::SceneAnimPoseKey,
+                    selected_index, sandbox.rig_rects[key_slot]);
     }
     k::EndRow();
     return sandbox.pose_section == section;
@@ -2279,7 +2324,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         char summary[32]{};
         if (posed)
             std::snprintf(summary, sizeof(summary), "%d posed", posed);
-        if (pose_section_header(d, sandbox, kSectionQuick, summary))
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionQuick, summary))
             for (int group = 0; group < 3; ++group) {
                 k::VGap(10);
                 rig_quick_group(d, sandbox, item, selected_index, rig_info, pose, group);
@@ -2301,7 +2346,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             std::snprintf(summary, sizeof(summary), "%d limbs", on);
         else if (ik.pelvis_z != 0.0f)
             std::snprintf(summary, sizeof(summary), "Pelvis %+.0f", double(ik.pelvis_z));
-        if (pose_section_header(d, sandbox, kSectionIk, summary)) {
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionIk, summary)) {
             k::VGap(10);
             ik_section(d, sandbox, selected_index, rig_info, ik_mask);
         }
@@ -2326,7 +2371,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                           side == 0 ? "L" : "R", name);
             ++parts;
         }
-        if (pose_section_header(d, sandbox, kSectionHands, summary)) {
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionHands, summary)) {
             k::VGap(10);
             hands_section(d, sandbox, item, selected_index, features);
         }
@@ -2336,7 +2381,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         split();
         const bool looking = shown[std::size_t(rig::Detail::LookAt)] != 0;
         const char* summary = looking ? "Looking" : group_edited(shown, rig::DetailGroup::Face) ? "Posed" : "";
-        if (pose_section_header(d, sandbox, kSectionFace, summary)) {
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionFace, summary)) {
             k::VGap(10);
             face_section(d, sandbox, item, selected_index, features,
                          rig_info && rig_info->looking);
@@ -2346,7 +2391,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     if (offered[kSectionExtras]) {
         split();
         const char* summary = group_edited(shown, rig::DetailGroup::Extras) ? "Posed" : "";
-        if (pose_section_header(d, sandbox, kSectionExtras, summary)) {
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionExtras, summary)) {
             k::VGap(10);
             extras_section(d, sandbox, item, selected_index, features);
         }
@@ -2369,7 +2414,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
             std::snprintf(summary, sizeof(summary), "Custom");
         else if (held)
             std::snprintf(summary, sizeof(summary), "%d prop%s", held, held > 1 ? "s" : "");
-        if (pose_section_header(d, sandbox, kSectionAppearance, summary)) {
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionAppearance, summary)) {
             k::VGap(10);
             appearance_section(d, sandbox, item, selected_index, rig_info, pose);
         }
@@ -2387,7 +2432,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         std::string detail = bone_name ? std::string(bone_name) : std::string();
         if (detail.size() > 24)
             detail = detail.substr(0, 21) + "...";
-        if (pose_section_header(d, sandbox, kSectionBone, detail.c_str())) {
+        if (pose_section_header(d, sandbox, item, selected_index, kSectionBone, detail.c_str())) {
             k::VGap(10);
             rig_bone_card(d, sandbox, item, selected_index, rig_info, pose);
         }
@@ -2448,7 +2493,11 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     const ss::Item& item = scene.items[selected_index];
     const auto rig_info = scene_sandbox_runtime::rig_info(item.uid);
     const auto rig_poses = editor_scene_rig_snapshot();
-    const rig::Pose* pose = rig_poses ? rig_poses->find(item.uid) : nullptr;
+    // With pose keys the drawer shows (and edits from) the pose the timeline
+    // puts the character in at the Anim clock, not the stored base.
+    rig::Pose keyed_pose;
+    const rig::Pose* pose =
+        anim_shown_pose(item.uid, rig_poses ? rig_poses->find(item.uid) : nullptr, keyed_pose);
     const bool posed = pose && (pose->edited() || pose->ik.active());
     const bool idle = pose && pose->preset == rig::Preset::Idle;
     if (!header) {
@@ -3194,10 +3243,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         }
         split();
         // A disclosure with Kara's dim right-hand summary, 18 px tall.
-        auto disclosure_row = [&](const char* label, bool* open, const char* summary) {
+        // `keyed`: a key diamond follows the summary in the same row.
+        auto disclosure_row = [&](const char* label, bool* open, const char* summary,
+                                  bool keyed = false) {
             const bool changed = k::Disclosure(label, open);
             const float width = std::ceil(k::TextWidth(summary, k::Role::Small));
-            k::Spring(width);
+            k::Spring(width + (keyed ? 6 + 14 : 0));
             k::Text(summary, t::text_dim, k::Role::Small, 18, width);
             return changed;
         };
@@ -3454,8 +3505,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
         } else if (sandbox.page == 2) {
             const float scale = k::Scale();
             const unsigned selected_index = sandbox.selected;
-            const SceneSandboxItem* item =
-                selected_index < scene_count ? &scene.items[selected_index] : nullptr;
+            // With move keys the inspector shows (and edits from) where the
+            // timeline puts the object at the Anim clock.
+            SceneSandboxItem keyed_item;
+            const SceneSandboxItem* item = anim_shown_item(
+                selected_index < scene_count ? &scene.items[selected_index] : nullptr,
+                keyed_item);
+            for (auto& rect : sandbox.key_rects)
+                rect = ImVec4();
             char count_detail[32];
             std::snprintf(count_detail, sizeof(count_detail), "%u / %u", scene_count,
                           unsigned(ss::kMaxItems));
@@ -3974,7 +4031,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       "Parallel \xC2\xB7 Shadows %s",
                                       item->cast_shadows() ? "on" : "off");
                     k::BeginRow(18, 6);
-                    disclosure_row("Beam & shadows", &sandbox.beam_open, beam_detail);
+                    disclosure_row("Beam & shadows", &sandbox.beam_open, beam_detail, true);
+                    key_diamond(d, "##sandbox-key-light", move_key_state(item->uid),
+                                EditorAction::SceneAnimMoveKey, selected_index,
+                                sandbox.key_rects[1]);
                     k::EndRow();
                     if (sandbox.beam_open) {
                         k::VGap(10);
@@ -4030,7 +4090,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     k::BeginRow(18, 6);
                     disclosure_row("Transform & layers", &sandbox.transform_open,
-                                   layers_detail);
+                                   layers_detail, true);
+                    key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
+                                EditorAction::SceneAnimMoveKey, selected_index,
+                                sandbox.key_rects[0]);
                     k::EndRow();
                     if (sandbox.transform_open) {
                         k::VGap(10);
@@ -4046,8 +4109,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         bool visible = item->visible();
                         bool shadows = item->cast_shadows();
                         bool players = item->include_in_players();
+                        k::BeginRow(30, 6);
                         if (k::Checkbox("Visible##sandbox-flag", &visible))
                             send_flags(visible, shadows, players);
+                        k::Spring(14);
+                        key_diamond(d, "##sandbox-key-visible", move_key_state(item->uid),
+                                    EditorAction::SceneAnimMoveKey, selected_index,
+                                    sandbox.key_rects[2], 30);
+                        k::EndRow();
                         k::VGap(10);
                         if (k::Checkbox("Include in Players##sandbox-flag", &players))
                             send_flags(visible, shadows, players);
@@ -4080,7 +4149,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::VGap(10);
                     k::BeginRow(18, 6);
                     disclosure_row("Transform & layers", &sandbox.transform_open,
-                                   layers_detail);
+                                   layers_detail, true);
+                    key_diamond(d, "##sandbox-key-transform", move_key_state(item->uid),
+                                EditorAction::SceneAnimMoveKey, selected_index,
+                                sandbox.key_rects[0]);
                     k::EndRow();
                     if (sandbox.transform_open) {
                         k::VGap(10);
@@ -4103,8 +4175,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                   "%.0f\xC2\xB0", 5);
                         k::VGap(10);
                         bool shadows = item->cast_shadows();
+                        k::BeginRow(30, 6);
                         if (k::Checkbox("Visible##sandbox-prop", &visible))
                             send_flags(visible, shadows, players);
+                        k::Spring(14);
+                        key_diamond(d, "##sandbox-key-visible", move_key_state(item->uid),
+                                    EditorAction::SceneAnimMoveKey, selected_index,
+                                    sandbox.key_rects[2], 30);
+                        k::EndRow();
                         k::VGap(10);
                         if (k::Checkbox("Cast shadows##sandbox-prop", &shadows))
                             send_flags(visible, shadows, players);

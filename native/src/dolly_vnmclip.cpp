@@ -5,6 +5,7 @@
 #include "dolly_source2_kv3.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -689,10 +690,238 @@ BoneTransform apply_additive(const BoneTransform& base, const BoneTransform& del
     return out;
 }
 
+// A root the clip does not drive (a model's cloth sheet roots) follows the
+// first driven root rigidly, so with In place off it travels with the body
+// instead of staying at the origin.
+template <class TrackOf>
+void carry_undriven_roots(const DecodedClip& clip, const rig::Skeleton& base, BoneTransform* out,
+                          TrackOf&& track_of) noexcept {
+    std::size_t driven = base.size();
+    for (std::size_t i = 0; i < base.size() && driven == base.size(); ++i)
+        if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) >= 0)
+            driven = i;
+    if (driven >= base.size())
+        return;
+    // Carried by the clip's motion away from that root's rest in the clip's
+    // own skeleton when the root is a clip root too: a model skeleton may
+    // store root_motion turned (Deadlock's keep it a third of a turn about
+    // (1, 1, 1) while the clip's is identity), and that turn must not swing
+    // the cloth roots off the body.
+    BoneTransform rest = base.bind_local[driven];
+    const int tr = track_of(driven);
+    if (!clip.additive && clip.skeleton && tr >= 0 &&
+        std::size_t(tr) < clip.skeleton->bind_local.size() &&
+        clip.track_parents[std::size_t(tr)] < 0)
+        rest = clip.skeleton->bind_local[std::size_t(tr)];
+    const BoneTransform carry = rig::concat(out[driven], inverse(rest));
+    for (std::size_t i = 0; i < base.size(); ++i)
+        if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) < 0) {
+            const BoneTransform s = rig::concat(carry, base.bind_local[i]);
+            out[i] = finite(s) ? s : base.bind_local[i];
+        }
+}
+
+// Per-thread scratch for cross-character sampling: model-space transforms
+// of the clip's skeleton (bind, this frame, its first frame) and of the
+// target (bind, this frame). Static storage, so sampling never allocates.
+struct RetargetScratch {
+    std::array<BoneTransform, rig::kMaxBones> source_bind, source_anim, source_first;
+    std::array<BoneTransform, rig::kMaxBones> target_bind, target_anim;
+};
+RetargetScratch& retarget_scratch() noexcept {
+    thread_local RetargetScratch scratch;
+    return scratch;
+}
+
+// Model-space transforms of `skeleton`'s bind pose; false unless every
+// parent precedes its child.
+bool bind_model(const rig::Skeleton& skeleton, BoneTransform* out) noexcept {
+    if (skeleton.size() > rig::kMaxBones || skeleton.parents.size() != skeleton.size() ||
+        skeleton.bind_local.size() != skeleton.size())
+        return false;
+    for (std::size_t i = 0; i < skeleton.size(); ++i) {
+        const int parent = skeleton.parents[i];
+        if (parent >= int(i))
+            return false;
+        out[i] = parent < 0 ? skeleton.bind_local[i]
+                            : rig::concat(out[std::size_t(parent)], skeleton.bind_local[i]);
+    }
+    return true;
+}
+
+// The pelvis height ratio target / clip skeleton (bind, model space), kept
+// within [0.4, 2.5]; 1 when either has no pelvis.
+template <class TrackOf>
+float pelvis_ratio(const DecodedClip& clip, const rig::Skeleton& base,
+                   const BoneTransform* source_bind, const BoneTransform* target_bind,
+                   TrackOf&& track_of) noexcept {
+    const std::uint32_t key = rig::bone_key("pelvis");
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        if (rig::bone_key(base.names[i]) != key)
+            continue;
+        const int tr = track_of(i);
+        if (tr < 0)
+            return 1.0f;
+        const float a = target_bind[i].position[2];
+        const float b = source_bind[std::size_t(tr)].position[2];
+        if (!(a > 1.0f) || !(b > 1.0f))
+            return 1.0f;
+        return std::clamp(a / b, 0.4f, 2.5f);
+    }
+    (void)clip;
+    return 1.0f;
+}
+
+// A clip on another character: model-space bind-delta retargeting. Each
+// matched bone takes the clip's model-space turn away from the clip
+// skeleton's bind (D = anim * inverse(bind)) on top of the target's own
+// model-space bind rotation, so two skeletons whose bones point or roll
+// differently (another bind pose, extra spine or collar bones between)
+// still aim every limb the way the clip does. Unmatched bones keep the
+// base and carry their parents' turn to matched descendants. Translations:
+// a root and a root's child (the pelvis) take the clip's model-space
+// displacement from its bind, scaled by the pelvis height ratio; every other
+// bone keeps the target's own offset, so no joint is stretched. An additive
+// clip turns its local deltas into the target's bind frames. False (caller
+// falls back) when a skeleton's parents do not precede their children.
+template <class TrackOf>
+bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
+                     const BoneTransform* target_bind_in, double time_s, bool loop, bool in_place,
+                     BoneTransform* out, TrackOf&& track_of) noexcept {
+    const rig::Skeleton& source = *clip.skeleton;
+    const std::size_t tracks = clip.tracks.size();
+    if (tracks > rig::kMaxBones || base.size() > rig::kMaxBones || source.size() != tracks ||
+        clip.track_parents.size() != tracks || base.parents.size() != base.size() ||
+        base.names.size() != base.size())
+        return false;
+    RetargetScratch& scratch = retarget_scratch();
+    BoneTransform* source_bind = scratch.source_bind.data();
+    BoneTransform* source_anim = scratch.source_anim.data();
+    BoneTransform* source_first = scratch.source_first.data();
+    BoneTransform* target_anim = scratch.target_anim.data();
+    if (!bind_model(source, source_bind))
+        return false;
+    const BoneTransform* target_bind = target_bind_in;
+    if (!target_bind) {
+        if (!bind_model(base, scratch.target_bind.data()))
+            return false;
+        target_bind = scratch.target_bind.data();
+    }
+    for (std::size_t i = 0; i < base.size(); ++i)
+        if (base.parents[i] >= int(i))
+            return false;
+    const double t = clip_time(clip, time_s, loop);
+    std::uint32_t f0, f1;
+    float alpha;
+    frame_pair(clip, t, f0, f1, alpha);
+    const BoneTransform motion = root_motion(clip, time_s, loop, in_place);
+    // The clip skeleton's pose this frame (and its first frame, for In place).
+    auto pose_at = [&](std::uint32_t a, std::uint32_t b, float mix, BoneTransform* model) {
+        for (std::size_t tr = 0; tr < tracks; ++tr) {
+            BoneTransform local = blend(clip.frame_track(a, std::uint32_t(tr)),
+                                        clip.frame_track(b, std::uint32_t(tr)), mix);
+            if (clip.additive)
+                local = apply_additive(source.bind_local[tr], local);
+            const int parent = clip.track_parents[tr];
+            if (parent >= int(tr))
+                return false;
+            model[tr] = parent < 0 ? local : rig::concat(model[std::size_t(parent)], local);
+        }
+        return true;
+    };
+    if (!pose_at(f0, f1, alpha, source_anim))
+        return false;
+    if (in_place && !pose_at(0, 0, 0.0f, source_first))
+        return false;
+    const float ratio = pelvis_ratio(clip, base, source_bind, target_bind, track_of);
+    auto carries = [&](std::size_t i, std::uint32_t tr) {
+        const int parent = clip.track_parents[tr];
+        return base.parents[i] < 0 || parent < 0 || clip.track_parents[std::size_t(parent)] < 0;
+    };
+    for (std::size_t i = 0; i < base.size(); ++i) {
+        const BoneTransform& b = base.bind_local[i];
+        const int parent = base.parents[i];
+        const BoneTransform parent_anim = parent >= 0 ? target_anim[parent] : BoneTransform{};
+        const int track = track_of(i);
+        if (track < 0) {
+            out[i] = b;
+            target_anim[i] = parent >= 0 ? rig::concat(parent_anim, b) : b;
+            continue;
+        }
+        const auto tr = std::uint32_t(track);
+        const Quat source_rest = normalized(source_bind[tr].rotation);
+        const Quat target_rest = normalized(target_bind[i].rotation);
+        if (clip.additive) {
+            // The local delta, carried from the clip bone's bind frame into
+            // the target bone's: conj(T) * S * delta * conj(S) * T.
+            const BoneTransform delta = blend(clip.frame_track(f0, tr), clip.frame_track(f1, tr), alpha);
+            const Quat bridge = normalized(rig::quat_multiply(rig::quat_conjugate(target_rest), source_rest));
+            const Quat turned = normalized(rig::quat_multiply(
+                bridge, rig::quat_multiply(delta.rotation, rig::quat_conjugate(bridge))));
+            BoneTransform s = b;
+            s.rotation = normalized(rig::quat_multiply(b.rotation, turned));
+            if (carries(i, tr)) {
+                float moved[3];
+                rig::quat_rotate(bridge, delta.position, moved);
+                for (int k = 0; k < 3; ++k)
+                    s.position[k] = b.position[k] + moved[k] * ratio;
+            }
+            out[i] = finite(s) ? s : b;
+            target_anim[i] = parent >= 0 ? rig::concat(parent_anim, out[i]) : out[i];
+            continue;
+        }
+        // Model-space target: the clip's turn from its bind on the target's bind.
+        BoneTransform model;
+        const Quat turn = rig::quat_multiply(normalized(source_anim[tr].rotation),
+                                             rig::quat_conjugate(source_rest));
+        model.rotation = normalized(rig::quat_multiply(turn, target_rest));
+        model.scale = (parent >= 0 ? parent_anim.scale : 1.0f) * b.scale;
+        if (carries(i, tr)) {
+            for (int k = 0; k < 3; ++k)
+                model.position[k] =
+                    target_bind[i].position[k] +
+                    (source_anim[tr].position[k] - source_bind[tr].position[k]) * ratio;
+        } else {
+            const BoneTransform placed = parent >= 0 ? rig::concat(parent_anim, b) : b;
+            for (int k = 0; k < 3; ++k)
+                model.position[k] = placed.position[k];
+        }
+        target_anim[i] = model;
+        BoneTransform s;
+        if (parent < 0) {
+            s = model;
+            s.scale = b.scale;
+            if (in_place && clip.track_parents[tr] < 0) {
+                // A travelling clip root holds its first ground position
+                // (height and turn stay); the pelvis keeps its own sway.
+                for (int k = 0; k < 2; ++k)
+                    s.position[k] =
+                        target_bind[i].position[k] +
+                        (source_first[tr].position[k] - source_bind[tr].position[k]) * ratio;
+            }
+            s = rig::concat(motion, s);
+        } else {
+            s = rig::concat(inverse(parent_anim), model);
+            s.scale = b.scale;
+            if (!carries(i, tr))
+                for (int k = 0; k < 3; ++k)
+                    s.position[k] = b.position[k];  // exactly the target's offset
+        }
+        out[i] = finite(s) ? s : b;
+    }
+    carry_undriven_roots(clip, base, out, track_of);
+    return true;
+}
+
 template <class TrackOf, class ScaleOf>
 bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time_s, bool loop,
                  bool in_place, BoneTransform* out, std::size_t out_count, TrackOf&& track_of,
-                 ScaleOf&& scale_of) noexcept {
+                 ScaleOf&& scale_of, bool retarget = false,
+                 const BoneTransform* target_bind = nullptr) noexcept {
+    if (retarget && clip.valid() && out && out_count >= base.size() &&
+        base.bind_local.size() == base.size() && std::isfinite(time_s) && clip.skeleton &&
+        sample_retarget(clip, base, target_bind, time_s, loop, in_place, out, track_of))
+        return true;
     if (!clip.valid() || !out || out_count < base.size() ||
         base.bind_local.size() != base.size() || !std::isfinite(time_s))
         return false;
@@ -756,32 +985,7 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
         }
         out[i] = finite(s) ? s : b;
     }
-    // A root the clip does not drive (a model's cloth sheet roots) follows the
-    // first driven root rigidly, so with In place off it travels with the body
-    // instead of staying at the origin.
-    std::size_t driven = base.size();
-    for (std::size_t i = 0; i < base.size() && driven == base.size(); ++i)
-        if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) >= 0)
-            driven = i;
-    if (driven < base.size()) {
-        // Carried by the clip's motion away from that root's rest in the
-        // clip's own skeleton when the root is a clip root too: a model
-        // skeleton may store root_motion turned (Deadlock's keep it a third
-        // of a turn about (1, 1, 1) while the clip's is identity), and that
-        // turn must not swing the cloth roots off the body.
-        BoneTransform rest = base.bind_local[driven];
-        const int tr = track_of(driven);
-        if (!clip.additive && clip.skeleton && tr >= 0 &&
-            std::size_t(tr) < clip.skeleton->bind_local.size() &&
-            clip.track_parents[std::size_t(tr)] < 0)
-            rest = clip.skeleton->bind_local[std::size_t(tr)];
-        const BoneTransform carry = rig::concat(out[driven], inverse(rest));
-        for (std::size_t i = 0; i < base.size(); ++i)
-            if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) < 0) {
-                const BoneTransform s = rig::concat(carry, base.bind_local[i]);
-                out[i] = finite(s) ? s : base.bind_local[i];
-            }
-    }
+    carry_undriven_roots(clip, base, out, track_of);
     return true;
 }
 
@@ -818,11 +1022,19 @@ bool make_binding(const DecodedClip& clip, const rig::Skeleton& target, ClipBind
     }
     out.same_skeleton =
         same_proportions(clip, target, [&](std::size_t i) { return out.track[i]; });
-    if (!out.same_skeleton)
+    out.target_bind.clear();
+    if (!out.same_skeleton) {
         for (std::size_t i = 0; i < target.size(); ++i)
             if (out.track[i] >= 0)
                 out.offset_scale[i] =
                     offset_scale(clip, std::size_t(out.track[i]), target.bind_local[i]);
+        // The target's model-space bind for model-space retargeting.
+        if (clip.skeleton && target.size() <= rig::kMaxBones) {
+            out.target_bind.resize(target.size());
+            if (!bind_model(target, out.target_bind.data()))
+                out.target_bind.clear();
+        }
+    }
     return out.matched > 0;
 }
 
@@ -834,10 +1046,15 @@ bool sample_clip(const DecodedClip& clip, const ClipBinding& binding, const rig:
     for (const std::int32_t track : binding.track)
         if (track >= std::int32_t(clip.tracks.size()))
             return false;
+    // A retargeted binding carries its target's bind; a base of another size
+    // than that bind (never in practice) measures its own.
+    const bool retarget = !binding.same_skeleton && clip.skeleton != nullptr;
+    const BoneTransform* target_bind =
+        binding.target_bind.size() == base.size() ? binding.target_bind.data() : nullptr;
     return sample_impl(
         clip, base, time_s, loop, in_place, out, out_count,
         [&](std::size_t i) { return int(binding.track[i]); },
-        [&](std::size_t i) { return binding.offset_scale[i]; });
+        [&](std::size_t i) { return binding.offset_scale[i]; }, retarget, target_bind);
 }
 
 bool sample_clip(const DecodedClip& clip, const rig::Skeleton& base, double time_s, bool loop,
@@ -849,12 +1066,14 @@ bool sample_clip(const DecodedClip& clip, const rig::Skeleton& base, double time
     };
     const bool same = same_proportions(clip, base, track_of);
     return sample_impl(
-        clip, base, time_s, loop, in_place, out, out_count, track_of, [&](std::size_t i) {
+        clip, base, time_s, loop, in_place, out, out_count, track_of,
+        [&](std::size_t i) {
             if (same)
                 return 1.0f;
             const int track = track_of(i);
             return track < 0 ? 1.0f : offset_scale(clip, std::size_t(track), base.bind_local[i]);
-        });
+        },
+        !same && clip.skeleton != nullptr);
 }
 
 bool sample_clip(const DecodedClip& clip, const rig::Skeleton& base, double time_s, bool loop,

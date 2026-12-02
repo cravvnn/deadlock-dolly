@@ -43,13 +43,17 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(anim.HEADER.size, 48)
         self.assertEqual(anim.STRIP.size, 28)
         self.assertEqual(anim.POSE_KEY.size, 20)
-        self.assertEqual(anim.MOVE_KEY.size, 60)
+        self.assertEqual(anim.MOVE_KEY.size, 72)
         self.assertEqual(anim.POSE_ROW.size, 16)
-        self.assertEqual(anim.BLOCK_BYTES, 52528)
-        self.assertEqual(anim.ROWS_OFFSET, 48 + 64 * 28 + 128 * 20 + 256 * 60)
+        self.assertEqual(anim.BLOCK_BYTES, 55600)
+        self.assertEqual(anim.ROWS_OFFSET, 48 + 64 * 28 + 128 * 20 + 256 * 72)
         header = (ROOT / "native" / "include" / "dolly_anim_timeline.hpp").read_text(
             encoding="utf-8")
-        self.assertIn('sizeof(WireBlock) == 52528', header)
+        self.assertIn('sizeof(WireBlock) == 55600', header)
+        self.assertIn('sizeof(WireMoveKey) == 72', header)
+        self.assertIn('kWireAbi = 2', header)
+        self.assertIn('kFlagAutoKey = 2', header)
+        self.assertIn('kMoveHidden = 2', header)
         self.assertIn("kMaxStrips = 64", header)
         self.assertIn("kMaxPoseKeys = 128", header)
         self.assertIn("kMaxMoveKeys = 256", header)
@@ -213,9 +217,15 @@ class WireTests(unittest.TestCase):
         self.assertEqual(parsed["sequence"], 6)
         self.assertEqual(parsed["playhead"], 3.25)
         self.assertEqual(parsed["timeline"]["clips"], value["clips"])
-        self.assertEqual(parsed["timeline"]["moves"], value["moves"])
+        # Unpacking spells out what the key left to the defaults.
+        self.assertEqual(parsed["timeline"]["moves"],
+                         [dict(value["moves"][0], visible=True, radius=640.0, inner_cone=22.0,
+                               outer_cone=42.0)])
         self.assertEqual(parsed["timeline"]["poses"][0]["pose"]["controls"], {"head_yaw": 30.0})
+        self.assertNotIn("cloth", parsed["timeline"]["poses"][0])
         self.assertFalse(parsed["timeline"]["loop"])
+        self.assertFalse(parsed["autokey"])
+        self.assertTrue(anim.unpack(anim.pack(6, value, autokey=True))["autokey"])
 
     def test_playhead_is_clamped_and_empty_publishes_a_valid_block(self):
         data = anim.pack(2, self.full(), playhead=99.0)
@@ -236,7 +246,7 @@ class WireTests(unittest.TestCase):
 
     def test_bad_headers_reject(self):
         good = bytearray(anim.pack(2, self.full()))
-        for offset, value in ((8, struct.pack("<I", 3)), (12, struct.pack("<I", 2)),
+        for offset, value in ((8, struct.pack("<I", 3)), (12, struct.pack("<I", 1)),
                               (16, struct.pack("<I", 4)), (20, struct.pack("<I", 65)),
                               (40, struct.pack("<f", 0.5)), (44, struct.pack("<f", NAN))):
             data = bytearray(good)

@@ -42,8 +42,12 @@ unchanged. It costs one DLYRIG01 row (``CLIP_KEY``), packed NaN-proof: the
 An optional ``cloth`` record tunes the character's secondary motion (coat,
 hair and chain drape, native ``dolly_rig_cloth.cpp``)::
 
-    "cloth": {"enabled": true, "freeze": false, "stiffness": 0.45,
+    "cloth": {"enabled": true, "freeze": false, "tails": false, "stiffness": 0.45,
               "damping": 0.65, "gravity": 0.55, "wind": 0.5}
+
+``tails`` (default off, may be omitted) lets anatomical tails (``tail_N``,
+Calico's ``cat_tail_N``) join the simulation, muscle-stiff and damped; off
+they keep exactly the pose (Extras -> Tail) and the clip.
 
 Stiffness and damping are 0..1, gravity and wind 0..2, all in 0.01 steps.
 It is omitted while every value is at its default (drape on, not frozen),
@@ -138,8 +142,10 @@ _CLIP_PATH_RE = re.compile(r"^[a-z0-9_./+\-]+\.vnmclip_c$")
 CLOTH_KEY = 0x102
 CLOTH_FLAG_ENABLED = 1
 CLOTH_FLAG_FREEZE = 2
-CLOTH_DEFAULTS = {"enabled": True, "freeze": False, "stiffness": 0.45, "damping": 0.65,
-                  "gravity": 0.55, "wind": 0.5}
+CLOTH_FLAG_TAILS = 4
+CLOTH_FLAGS = ("enabled", "freeze", "tails")
+CLOTH_DEFAULTS = {"enabled": True, "freeze": False, "tails": False, "stiffness": 0.45,
+                  "damping": 0.65, "gravity": 0.55, "wind": 0.5}
 CLOTH_RANGES = {"stiffness": (0.0, 1.0), "damping": (0.0, 1.0), "gravity": (0.0, 2.0),
                 "wind": (0.0, 2.0)}
 CLOTH_FIELDS = tuple(CLOTH_DEFAULTS)
@@ -377,7 +383,8 @@ def validate_cloth(value, label: str = "Rig cloth") -> dict:
     if not isinstance(value, dict) or set(value) - set(CLOTH_FIELDS):
         raise ValueError(f"{label} must hold only {', '.join(CLOTH_FIELDS)}")
     result = {"enabled": _flag(value.get("enabled"), True, f"{label} enabled"),
-              "freeze": _flag(value.get("freeze"), False, f"{label} freeze")}
+              "freeze": _flag(value.get("freeze"), False, f"{label} freeze"),
+              "tails": _flag(value.get("tails"), False, f"{label} tails")}
     for name, (low, high) in CLOTH_RANGES.items():
         amount = _finite(value.get(name, CLOTH_DEFAULTS[name]), f"{label} {name}")
         result[name] = math.floor(min(high, max(low, amount)) * 100 + 0.5) / 100
@@ -392,7 +399,8 @@ def encode_cloth_row(cloth) -> tuple[float, float, float]:
     """The exact-integer DLYRIG01 values of a cloth record (rig::encode_cloth_row)."""
     cloth = validate_cloth(cloth)
     flags = (CLOTH_FLAG_ENABLED if cloth["enabled"] else 0) \
-        | (CLOTH_FLAG_FREEZE if cloth["freeze"] else 0)
+        | (CLOTH_FLAG_FREEZE if cloth["freeze"] else 0) \
+        | (CLOTH_FLAG_TAILS if cloth["tails"] else 0)
     centi = {name: int(math.floor(cloth[name] * 100 + 0.5)) for name in CLOTH_RANGES}
     return (float(flags), float(centi["stiffness"] | centi["damping"] << 8),
             float(centi["gravity"] | centi["wind"] << 8))
@@ -406,9 +414,10 @@ def decode_cloth_row(v0, v1, v2) -> dict:
     flags, first, second = int(v0), int(v1), int(v2)
     stiffness, damping = first & 0xFF, first >> 8
     gravity, wind = second & 0xFF, second >> 8
-    if flags > 3 or stiffness > 100 or damping > 100 or gravity > 200 or wind > 200:
+    if flags > 7 or stiffness > 100 or damping > 100 or gravity > 200 or wind > 200:
         raise ValueError("Rig cloth row is out of range")
     return {"enabled": bool(flags & CLOTH_FLAG_ENABLED), "freeze": bool(flags & CLOTH_FLAG_FREEZE),
+            "tails": bool(flags & CLOTH_FLAG_TAILS),
             "stiffness": stiffness / 100, "damping": damping / 100,
             "gravity": gravity / 100, "wind": wind / 100}
 
@@ -1003,7 +1012,7 @@ def frozen(pose: dict, bones) -> dict:
 
 __all__ = [
     "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CLOTH_DEFAULTS", "CLOTH_FIELDS", "CLOTH_FLAG_ENABLED",
-    "CLOTH_FLAG_FREEZE", "CLOTH_KEY", "CLOTH_RANGES", "CLIP_FIELDS", "CLIP_FLAG_IN_PLACE", "CLIP_FLAG_LOOP",
+    "CLOTH_FLAG_FREEZE", "CLOTH_FLAG_TAILS", "CLOTH_FLAGS", "CLOTH_KEY", "CLOTH_RANGES", "CLIP_FIELDS", "CLIP_FLAG_IN_PLACE", "CLIP_FLAG_LOOP",
     "CLIP_FLAG_PAUSED", "CLIP_KEY", "CLIP_MAX_TIME", "CLIP_SPEED_RANGE", "CONTROLS",
     "CONTROL_IDS", "CONTROL_INDEX", "CONTROL_RANGES", "IDLE_PRESET_MODELS",
     "MAX_BONES_PER_OBJECT", "MAX_WIRE_ROWS", "PRESETS", "PRESET_KEY", "bone_key",

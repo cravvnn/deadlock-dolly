@@ -34,7 +34,8 @@ float lerp(float a, float b, float u) noexcept {
 // The pose payload of one key, decoded with the DLYRIG01 rules (one scratch
 // block, so a payload DLYRIG01 would reject is rejected here too).
 bool decode_payload(const WirePoseRow* rows, std::uint32_t count, rig::RigWireBlock& scratch,
-                    rig::Pose& out) {
+                    rig::Pose& out, bool& cloth) {
+    cloth = false;
     if (count > kMaxRowsPerKey)
         return false;
     std::memset(&scratch.header, 0, sizeof(scratch.header));
@@ -44,11 +45,12 @@ bool decode_payload(const WirePoseRow* rows, std::uint32_t count, rig::RigWireBl
     scratch.header.count = count;
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint32_t key = rows[i].key;
-        // A pose key holds only the pose layers: no preset, clip, cloth,
+        // A pose key holds only the pose layers and cloth: no preset, clip,
         // bodygroups or attachment.
-        if (key == rig::kPresetKey || key == rig::kClipKey || key == rig::kClothKey ||
-            key == rig::kMeshGroupKey || rig::is_attach_key(key))
+        if (key == rig::kPresetKey || key == rig::kClipKey || key == rig::kMeshGroupKey ||
+            rig::is_attach_key(key))
             return false;
+        cloth = cloth || key == rig::kClothKey;
         scratch.rows[i].uid = 1;
         scratch.rows[i].key = key;
         std::memcpy(scratch.rows[i].value, rows[i].value, sizeof(scratch.rows[i].value));
@@ -114,6 +116,7 @@ bool decode(const WireBlock& block, Timeline& out) {
     result.duration = header.duration;
     result.playhead = header.playhead;
     result.loop = (header.flags & kFlagLoop) != 0;
+    result.autokey = (header.flags & kFlagAutoKey) != 0;
     for (std::uint32_t i = 0; i < header.strip_count; ++i) {
         const WireStrip& row = block.strips[i];
         if (!row.uid || !row.clip_id || (row.flags & ~kStripFlags) ||
@@ -142,7 +145,7 @@ bool decode(const WireBlock& block, Timeline& out) {
         if (!row.uid || row.easing >= std::uint32_t(Easing::Count) ||
             !time_ok(row.time, kDurationMax) || row.first > header.row_count ||
             row.count > header.row_count - row.first ||
-            !decode_payload(block.rows + row.first, row.count, *scratch, key.pose)) {
+            !decode_payload(block.rows + row.first, row.count, *scratch, key.pose, key.cloth)) {
             ++result.rejected;
             continue;
         }
@@ -154,7 +157,7 @@ bool decode(const WireBlock& block, Timeline& out) {
     for (std::uint32_t i = 0; i < header.move_count; ++i) {
         const WireMoveKey& row = block.moves[i];
         bool ok = row.uid && row.easing < std::uint32_t(Easing::Count) &&
-                  !(row.flags & ~kMoveLight) && time_ok(row.time, kDurationMax) &&
+                  !(row.flags & ~kMoveFlags) && time_ok(row.time, kDurationMax) &&
                   finite(row.scale) && row.scale >= 0.05f && row.scale <= 20.0f;
         for (int axis = 0; axis < 3 && ok; ++axis)
             ok = finite(row.position[axis]) && std::abs(row.position[axis]) <= 1.0e6f &&
@@ -163,6 +166,10 @@ bool decode(const WireBlock& block, Timeline& out) {
             ok = finite(row.intensity) && row.intensity >= 0.0f && row.intensity <= 100.0f;
             for (int axis = 0; axis < 3 && ok; ++axis)
                 ok = finite(row.color[axis]) && row.color[axis] >= 0.0f && row.color[axis] <= 1.0f;
+            ok = ok && finite(row.radius) && row.radius >= kRadiusMin && row.radius <= kRadiusMax &&
+                 finite(row.inner_cone) && row.inner_cone >= 0.0f &&
+                 row.inner_cone <= kInnerConeMax && finite(row.outer_cone) &&
+                 row.outer_cone >= kOuterConeMin && row.outer_cone <= kOuterConeMax;
         }
         if (!ok) {
             ++result.rejected;
@@ -173,6 +180,7 @@ bool decode(const WireBlock& block, Timeline& out) {
         key.time = row.time;
         key.easing = Easing(row.easing);
         key.light = (row.flags & kMoveLight) != 0;
+        key.visible = !(row.flags & kMoveHidden);
         for (int axis = 0; axis < 3; ++axis) {
             key.position[axis] = row.position[axis];
             key.angles[axis] = row.angles[axis];
@@ -180,6 +188,9 @@ bool decode(const WireBlock& block, Timeline& out) {
         }
         key.scale = row.scale;
         key.intensity = key.light ? row.intensity : 1.0f;
+        key.radius = key.light ? row.radius : 0.0f;
+        key.inner_cone = key.light ? row.inner_cone : 0.0f;
+        key.outer_cone = key.light ? row.outer_cone : 0.0f;
         result.moves.push_back(key);
     }
     out = std::move(result);
@@ -440,6 +451,20 @@ bool chain_offset(const Timeline& timeline, std::size_t index, RootMotion motion
     return true;
 }
 
+rig::ClothSettings blend_cloth(const rig::ClothSettings& a, const rig::ClothSettings& b,
+                               float u) noexcept {
+    if (!(u > 0.0f))
+        return a;
+    if (u >= 1.0f)
+        return b;
+    rig::ClothSettings result = u < 0.5f ? a : b;
+    result.stiffness = lerp(a.stiffness, b.stiffness, u);
+    result.damping = lerp(a.damping, b.damping, u);
+    result.gravity = lerp(a.gravity, b.gravity, u);
+    result.wind = lerp(a.wind, b.wind, u);
+    return result;
+}
+
 rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
     if (!(u > 0.0f))
         return a;
@@ -518,12 +543,40 @@ bool evaluate_pose(const Timeline& timeline, std::uint32_t uid, double t, rig::P
     return true;
 }
 
+bool evaluate_cloth(const Timeline& timeline, std::uint32_t uid, double t,
+                    rig::ClothSettings& out) noexcept {
+    const PoseKey* before = nullptr;
+    const PoseKey* after = nullptr;
+    for (const PoseKey& key : timeline.poses) {
+        if (key.uid != uid || !key.cloth)
+            continue;
+        if (key.time <= t) {
+            if (!before || key.time >= before->time)
+                before = &key;
+        } else if (!after || key.time < after->time) {
+            after = &key;
+        }
+    }
+    if (!before && !after)
+        return false;
+    if (!before || !after) {
+        out = (before ? before : after)->pose.cloth;
+        return true;
+    }
+    const double span = double(after->time) - double(before->time);
+    const float u = span > 0.0 ? ease(before->easing, float((t - before->time) / span)) : 1.0f;
+    out = blend_cloth(before->pose.cloth, after->pose.cloth, u);
+    return true;
+}
+
 bool MoveSample::same(const MoveSample& other) const noexcept {
     for (int axis = 0; axis < 3; ++axis)
         if (position[axis] != other.position[axis] || angles[axis] != other.angles[axis] ||
             color[axis] != other.color[axis])
             return false;
-    return scale == other.scale && light == other.light && intensity == other.intensity;
+    return scale == other.scale && visible == other.visible && light == other.light &&
+           intensity == other.intensity && radius == other.radius &&
+           inner_cone == other.inner_cone && outer_cone == other.outer_cone;
 }
 
 bool move_row(const Timeline* timeline, std::uint32_t uid, double t, double row[7]) noexcept {
@@ -560,8 +613,12 @@ bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t,
         out.color[axis] = lerp(a.color[axis], b.color[axis], u);
     }
     out.scale = lerp(a.scale, b.scale, u);
+    out.visible = u < 0.5f ? a.visible : b.visible;
     out.light = a.light || b.light;
     out.intensity = lerp(a.intensity, b.intensity, u);
+    out.radius = lerp(a.radius, b.radius, u);
+    out.inner_cone = lerp(a.inner_cone, b.inner_cone, u);
+    out.outer_cone = lerp(a.outer_cone, b.outer_cone, u);
     return true;
 }
 
@@ -594,7 +651,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     };
     auto blend_ok = [](double v) { return v >= 0.0 && v <= double(kChainBlendMax); };
     switch (kind) {
-    case 0:  // duration, playhead, loop
+    case 0:  // duration, playhead, loop, auto-key
         if (value != 0)
             return false;
         if (op == 0)
@@ -602,7 +659,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
                    zero(2, 6);
         if (op == 1)
             return in_time(pose[1]) && zero(2, 6);
-        if (op == 2)
+        if (op == 2 || op == 3)
             return (pose[1] == 0.0 || pose[1] == 1.0) && zero(2, 6);
         return false;
     case 1:  // clip strips
@@ -623,10 +680,12 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         if (op == 4)
             return blend_ok(pose[1]) && zero(2, 6);
         return false;
-    case 2:  // pose keys
+    case 2:  // pose keys (op 0: pose[2] 1 also keys the cloth)
     case 3:  // move keys
         if (op == 0)
-            return in_time(pose[1]) && zero(2, 6);
+            return in_time(pose[1]) && (kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0
+                                                  : pose[2] == 0.0) &&
+                   zero(3, 6);
         if (op == 1)
             return in_time(pose[1]) && zero(2, 5) && merge_ok(pose[6]);
         if (op == 2)

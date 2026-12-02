@@ -248,17 +248,21 @@ inline constexpr float kClothStrengthMax = 2.0f;  // gravity and wind
 struct ClothSettings {
     bool enabled = true;
     bool freeze = false;
+    // Anatomical tails (rig::ClothKind::Tail) join the simulation, muscle-
+    // stiff and damped; off keeps them exactly on the pose (Extras -> Tail,
+    // the clip).
+    bool tails = false;
     float stiffness = kClothStiffness;  // [0, 1]
     float damping = kClothDamping;      // [0, 1]
     float gravity = kClothGravity;      // [0, kClothStrengthMax]
     float wind = kClothWind;            // [0, kClothStrengthMax]
 
     bool is_default() const noexcept {
-        return enabled && !freeze && stiffness == kClothStiffness && damping == kClothDamping &&
-               gravity == kClothGravity && wind == kClothWind;
+        return enabled && !freeze && !tails && stiffness == kClothStiffness &&
+               damping == kClothDamping && gravity == kClothGravity && wind == kClothWind;
     }
     bool same(const ClothSettings& other) const noexcept {
-        return enabled == other.enabled && freeze == other.freeze &&
+        return enabled == other.enabled && freeze == other.freeze && tails == other.tails &&
                stiffness == other.stiffness && damping == other.damping &&
                gravity == other.gravity && wind == other.wind;
     }
@@ -731,7 +735,7 @@ Matrix3x4 to_matrix(const BoneTransform& transform) noexcept;
 // land on a NaN or infinity pattern that a finite check would drop.
 // key == kClothKey: the character's secondary-motion settings, one row, only
 // when they differ from the defaults. Exact integers again:
-//   value[0] = flags (bit 0 enabled, bit 1 freeze)          [0, 3]
+//   value[0] = flags (bit 0 enabled, bit 1 freeze, bit 2 tails)  [0, 7]
 //   value[1] = stiffness_centi | damping_centi << 8          each [0, 100]
 //   value[2] = gravity_centi | wind_centi << 8               each [0, 200]
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'R', 'I', 'G', '0', '1'};
@@ -742,7 +746,7 @@ inline constexpr std::uint32_t kPresetKey = 0x100;
 inline constexpr std::uint32_t kClipKey = 0x101;
 inline constexpr std::uint32_t kClipFlagLoop = 1, kClipFlagInPlace = 2, kClipFlagPaused = 4;
 inline constexpr std::uint32_t kClothKey = 0x102;
-inline constexpr std::uint32_t kClothFlagEnabled = 1, kClothFlagFreeze = 2;
+inline constexpr std::uint32_t kClothFlagEnabled = 1, kClothFlagFreeze = 2, kClothFlagTails = 4;
 // key == kDetailKey: one group of eight hands / face / extras controls, one
 // row per non-default group. Exact integers, each control biased by 128:
 //   value[0] = group | (d0 + 128) << 8 | (d1 + 128) << 16

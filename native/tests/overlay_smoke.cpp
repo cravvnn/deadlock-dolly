@@ -17,6 +17,7 @@
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "../src/dolly_overlay_panel.hpp"
+#include "../src/dolly_anim_keys.hpp"
 #include "../src/dolly_retry_backoff.hpp"
 #include "../src/dolly_ui_storage.hpp"
 #include <d3d11.h>

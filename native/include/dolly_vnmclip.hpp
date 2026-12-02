@@ -146,11 +146,18 @@ struct ClipBinding {
     std::vector<float> offset_scale;  // per target bone, root-child translation scale
     std::size_t matched = 0;
     bool same_skeleton = false;  // every target bone maps to the identical clip bone
+    // Retargeted: the target's bind pose in model space (one per target bone).
+    std::vector<rig::BoneTransform> target_bind;
 };
 // Matches bones by rig::bone_key (lowercased name). A different skeleton is
-// retargeted: rotations come from the clip, bone offsets from the target base,
-// and children of a root bone (the pelvis) keep the clip's offset scaled by
-// the two skeletons' proportions.
+// retargeted in model space: each matched bone turns from the target's own
+// model-space bind by the clip bone's model-space turn from the clip
+// skeleton's bind, so bones whose bind axes or rolls differ (or with extra
+// spine / collar bones between) still point where the clip points them;
+// bone offsets come from the target base, and a root and a root's child (the
+// pelvis) take the clip's displacement from its bind scaled by the pelvis
+// height ratio (target / clip, within [0.4, 2.5]). Additive clips turn
+// their deltas into the target's bind frames.
 bool make_binding(const DecodedClip& clip, const rig::Skeleton& target, ClipBinding& out);
 
 // Samples the clip at `time_s` into bone-local transforms for `base` (the

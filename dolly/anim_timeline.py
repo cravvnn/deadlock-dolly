@@ -9,17 +9,23 @@ track, so older projects load (and save) exactly as before::
      "clips": [{"uid": 3, "clip_id": 123, "path": "models/.../x.vnmclip_c",
                 "start_s": 0.0, "duration_s": 1.2, "trim_in_s": 0.0,
                 "speed": 1.0, "loop": true, "in_place": true}],
-     "poses": [{"uid": 3, "time_s": 1.4, "easing": "smooth", "pose": {...}}],
+     "poses": [{"uid": 3, "time_s": 1.4, "easing": "smooth", "pose": {...},
+                "cloth": {...}}],
      "moves": [{"uid": 5, "time_s": 0.0, "easing": "linear",
                 "position": [x, y, z], "angles": [p, y, r], "scale": 1.0,
-                "intensity": 4.0, "color": [1, 0.8, 0.6]}]}
+                "visible": true, "intensity": 4.0, "color": [1, 0.8, 0.6],
+                "radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0}]}
 
 * ``clips`` are clip strips on a character (``uid``). Two strips that
   overlap on one character crossfade across the overlap.
 * ``poses`` are whole-pose keys: a ``rig_pose`` holding only the pose layers
-  (quick controls, bone overrides, hands / face / extras, limb IK).
-* ``moves`` key any placed item's transform; a light's key also carries its
-  intensity and color.
+  (quick controls, bone overrides, hands / face / extras, limb IK). A key may
+  also carry the character's complete ``cloth`` settings; the keys that do
+  form the cloth track (sliders lerp, switches step at the middle).
+* ``moves`` key any placed item's transform and visibility (``visible``,
+  stepping at the middle); a light's key also carries its intensity and color
+  and, optionally, radius and cone angles. Older keys without ``visible`` or a
+  radius take the object's current values when published.
 
 ``pack`` writes the seqlocked DLYANM01 block of the 64 KiB Anim page
 (``object_wire.SCENE_ANIM_OFFSET``); ``unpack`` reads it back for tests and
@@ -36,7 +42,7 @@ import struct
 from . import rig_pose
 
 MAGIC = b"DLYANM01"
-ABI = 1
+ABI = 2
 PAGE_BYTES = 65536
 MAX_STRIPS = 64
 MAX_POSE_KEYS = 128
@@ -62,6 +68,7 @@ EASING_LABELS = ("Linear", "Smooth", "Step")
 DEFAULT_EASING = "smooth"
 
 FLAG_LOOP = 1
+FLAG_AUTOKEY = 2
 CHAIN_BLEND_DEFAULT = 0.15
 CHAIN_BLEND_MAX = 1.0
 CHAIN_BLEND_SHARE = 0.4
@@ -69,6 +76,7 @@ HOLD_LEAD = 1e-4
 STRIP_LOOP = 1
 STRIP_IN_PLACE = 2
 MOVE_LIGHT = 1
+MOVE_HIDDEN = 2
 
 # The pose layers a pose key keeps from a character's rig_pose.
 POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS)
@@ -76,7 +84,7 @@ POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS)
 HEADER = struct.Struct("<8s8I2f")
 STRIP = struct.Struct("<3I4f")
 POSE_KEY = struct.Struct("<4If")
-MOVE_KEY = struct.Struct("<3I12f")
+MOVE_KEY = struct.Struct("<3I15f")
 POSE_ROW = struct.Struct("<I3f")
 STRIPS_OFFSET = HEADER.size
 POSES_OFFSET = STRIPS_OFFSET + MAX_STRIPS * STRIP.size
@@ -84,13 +92,19 @@ MOVES_OFFSET = POSES_OFFSET + MAX_POSE_KEYS * POSE_KEY.size
 ROWS_OFFSET = MOVES_OFFSET + MAX_MOVE_KEYS * MOVE_KEY.size
 BLOCK_BYTES = ROWS_OFFSET + MAX_POSE_ROWS * POSE_ROW.size
 assert HEADER.size == 48 and STRIP.size == 28 and POSE_KEY.size == 20
-assert MOVE_KEY.size == 60 and POSE_ROW.size == 16
-assert BLOCK_BYTES == 52528 and BLOCK_BYTES <= PAGE_BYTES
+assert MOVE_KEY.size == 72 and POSE_ROW.size == 16
+assert BLOCK_BYTES == 55600 and BLOCK_BYTES <= PAGE_BYTES
 
 _CLIP_FIELDS = ("uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed",
                 "loop", "in_place")
-_POSE_FIELDS = ("uid", "time_s", "easing", "pose")
-_MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "intensity", "color")
+_POSE_FIELDS = ("uid", "time_s", "easing", "pose", "cloth")
+_MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "visible", "intensity",
+                "color", "radius", "inner_cone", "outer_cone")
+_SHAPE_FIELDS = ("radius", "inner_cone", "outer_cone")
+RADIUS_RANGE = (16.0, 16384.0)
+INNER_CONE_RANGE = (0.0, 89.0)
+OUTER_CONE_RANGE = (1.0, 89.5)
+SHAPE_DEFAULTS = {"radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0}
 
 
 # -- validation -----------------------------------------------------------------
@@ -187,11 +201,14 @@ def _pose_key(value, label):
     pose = rig_pose.validate(value.get("pose") or {}, f"{label} pose")
     if set(pose) - set(POSE_LAYERS):
         raise ValueError(f"{label} pose holds only controls, bones, hands, face, extras and ik")
-    if rig_pose.row_count(pose) > MAX_ROWS_PER_KEY:
+    if rig_pose.row_count(pose) + (value.get("cloth") is not None) > MAX_ROWS_PER_KEY:
         raise ValueError(f"{label} pose holds too many bones")
-    return {"uid": _uid(value.get("uid"), f"{label} uid"),
-            "time_s": _time(value.get("time_s"), f"{label} time"),
-            "easing": _easing(value.get("easing"), label), "pose": pose}
+    result = {"uid": _uid(value.get("uid"), f"{label} uid"),
+              "time_s": _time(value.get("time_s"), f"{label} time"),
+              "easing": _easing(value.get("easing"), label), "pose": pose}
+    if value.get("cloth") is not None:
+        result["cloth"] = rig_pose.validate_cloth(value["cloth"], f"{label} cloth")
+    return result
 
 
 def _move_key(value, label):
@@ -204,6 +221,8 @@ def _move_key(value, label):
               "angles": _vector(value.get("angles"), ANGLE_LIMIT, f"{label} angles"),
               "scale": round(_ranged(value.get("scale", 1.0), *SCALE_RANGE,
                                      f"{label} scale"), 4) + 0.0}
+    if value.get("visible") is not None:
+        result["visible"] = _flag(value["visible"], True, f"{label} visible")
     has_intensity = value.get("intensity") is not None
     has_color = value.get("color") is not None
     if has_intensity != has_color:
@@ -216,6 +235,13 @@ def _move_key(value, label):
             raise ValueError(f"{label} color must be red, green and blue")
         result["color"] = [round(_ranged(c, 0.0, 1.0, f"{label} color"), 4) + 0.0
                            for c in color]
+    shape = [value.get(name) is not None for name in _SHAPE_FIELDS]
+    if any(shape):
+        if not all(shape) or not has_intensity:
+            raise ValueError(f"{label} light keys carry radius and both cones together")
+        for name, (low, high) in zip(_SHAPE_FIELDS, (RADIUS_RANGE, INNER_CONE_RANGE,
+                                                     OUTER_CONE_RANGE)):
+            result[name] = round(_ranged(value[name], low, high, f"{label} {name}"), 4) + 0.0
     return result
 
 
@@ -250,7 +276,8 @@ def validate(value, label: str = "Anim timeline") -> dict:
                        for index, item in enumerate(items)]
     _no_twins(lists["poses"], label)
     _no_twins(lists["moves"], label)
-    if sum(rig_pose.row_count(key["pose"]) for key in lists["poses"]) > MAX_POSE_ROWS:
+    if sum(rig_pose.row_count(key["pose"]) + ("cloth" in key)
+           for key in lists["poses"]) > MAX_POSE_ROWS:
         raise ValueError(f"{label} pose keys hold too many bones")
     if not any(lists.values()):
         return {}
@@ -438,11 +465,25 @@ def _capture(result, name, key, limit):
     return len(keys) - 1
 
 
-def capture_pose(timeline, uid, time_s, pose, easing=DEFAULT_EASING) -> tuple[dict, int]:
-    """Key a character's pose layers at ``time_s`` (replacing a key already there)."""
+def has_cloth_track(timeline, uid) -> bool:
+    """Whether any pose key of ``uid`` carries cloth settings."""
+    return any(key["uid"] == uid and "cloth" in key for key in (timeline or {}).get("poses", []))
+
+
+def capture_pose(timeline, uid, time_s, pose, easing=DEFAULT_EASING, *,
+                 cloth=None) -> tuple[dict, int]:
+    """Key a character's pose layers at ``time_s`` (replacing a key already there).
+    ``cloth`` True also keys the pose's cloth settings; None does so when the
+    character already has a cloth track (or the key there carried cloth)."""
     result = _base(timeline)
-    key = {"uid": uid, "time_s": _time(time_s, "Pose key time"), "easing": easing,
-           "pose": pose_layers(pose)}
+    time_s = _time(time_s, "Pose key time")
+    if cloth is None:
+        existing = key_at(result, "poses", uid, time_s)
+        cloth = has_cloth_track(result, uid) or (
+            existing is not None and "cloth" in result["poses"][existing])
+    key = {"uid": uid, "time_s": time_s, "easing": easing, "pose": pose_layers(pose)}
+    if cloth:
+        key["cloth"] = rig_pose.cloth_of(pose or {})
     index = _capture(result, "poses", key, MAX_POSE_KEYS)
     return _finish(result), index
 
@@ -459,15 +500,19 @@ def _is_light(obj) -> bool:
 
 
 def move_values(obj) -> dict:
-    """The move-key fields of one placed object (a light adds intensity and color)."""
+    """The move-key fields of one placed object (a light adds intensity, color,
+    radius and cones)."""
     get = (lambda name, default=None: getattr(obj, name, default)) if not isinstance(obj, dict) \
         else (lambda name, default=None: obj.get(name, default))
     values = {"position": list(get("position", (0.0, 0.0, 0.0))),
               "angles": list(get("angles", (0.0, 0.0, 0.0))),
-              "scale": float(get("scale", 1.0))}
+              "scale": float(get("scale", 1.0)),
+              "visible": bool(get("visible", True))}
     if _is_light(obj):
         values["intensity"] = float(get("intensity", 1.0))
         values["color"] = list(get("color", (1.0, 1.0, 1.0)))
+        for name in _SHAPE_FIELDS:
+            values[name] = float(get(name, SHAPE_DEFAULTS[name]))
     return values
 
 
@@ -553,7 +598,8 @@ def _f32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0) -> bytes:
+def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
+         autokey=False) -> bytes:
     """The DLYANM01 block (``BLOCK_BYTES``) for one validated timeline.
 
     Rows of objects that are no longer placed are dropped (``objects`` None
@@ -571,12 +617,14 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0) ->
     playhead = min(duration, max(0.0, _finite(playhead, "Playhead")))
     lights = None
     uids = None
+    current = {}
     if objects is not None:
         uids = set()
         lights = set()
         for obj in objects:
             uid = getattr(obj, "uid", 0) if not isinstance(obj, dict) else obj.get("uid", 0)
             uids.add(uid)
+            current[uid] = move_values(obj)
             if _is_light(obj):
                 lights.add(uid)
 
@@ -594,7 +642,9 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0) ->
                         flags, clip["start_s"], clip["duration_s"], clip["trim_in_s"],
                         clip["speed"])
     for index, key in enumerate(poses):
-        payload = rig_pose.wire_rows(key["pose"])
+        payload = list(rig_pose.wire_rows(key["pose"]))
+        if "cloth" in key:
+            payload.append((rig_pose.CLOTH_KEY, *rig_pose.encode_cloth_row(key["cloth"])))
         POSE_KEY.pack_into(data, POSES_OFFSET + index * POSE_KEY.size, key["uid"],
                            EASINGS.index(key["easing"]), len(rows), len(payload), key["time_s"])
         rows.extend(payload)
@@ -604,18 +654,26 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0) ->
         POSE_ROW.pack_into(data, ROWS_OFFSET + index * POSE_ROW.size, *row)
     for index, key in enumerate(moves):
         light = "intensity" in key and (lights is None or key["uid"] in lights)
+        now = current.get(key["uid"], {})
+        visible = key.get("visible", now.get("visible", True))
+        shape = [key.get(name, now.get(name, SHAPE_DEFAULTS[name])) if light else 0.0
+                 for name in _SHAPE_FIELDS]
         MOVE_KEY.pack_into(data, MOVES_OFFSET + index * MOVE_KEY.size, key["uid"],
-                           EASINGS.index(key["easing"]), MOVE_LIGHT if light else 0,
+                           EASINGS.index(key["easing"]),
+                           (MOVE_LIGHT if light else 0) | (0 if visible else MOVE_HIDDEN),
                            key["time_s"], *key["position"], *key["angles"], key["scale"],
                            key.get("intensity", 1.0) if light else 1.0,
-                           *(key.get("color", (1.0, 1.0, 1.0)) if light else (1.0, 1.0, 1.0)))
-    HEADER.pack_into(data, 0, MAGIC, sequence, ABI, FLAG_LOOP if loop else 0, len(clips),
+                           *(key.get("color", (1.0, 1.0, 1.0)) if light else (1.0, 1.0, 1.0)),
+                           *shape)
+    flags = (FLAG_LOOP if loop else 0) | (FLAG_AUTOKEY if autokey else 0)
+    HEADER.pack_into(data, 0, MAGIC, sequence, ABI, flags, len(clips),
                      len(poses), len(moves), len(rows), playhead_epoch, duration, playhead)
     return bytes(data)
 
 
 def unpack(data) -> dict | None:
-    """Parse a DLYANM01 block back into ``{"timeline", "playhead", "playhead_epoch", "sequence"}``."""
+    """Parse a DLYANM01 block back into ``{"timeline", "playhead", "playhead_epoch",
+    "sequence", "autokey"}``."""
     from . import object_wire
     if len(data) != BLOCK_BYTES:
         raise ValueError("Anim timeline block returned the wrong size")
@@ -623,7 +681,7 @@ def unpack(data) -> dict | None:
         return None
     (magic, sequence, abi, flags, strip_count, pose_count, move_count, row_count, playhead_epoch,
      duration, playhead) = HEADER.unpack_from(data)
-    if magic != MAGIC or abi != ABI or sequence & 1 or flags & ~FLAG_LOOP \
+    if magic != MAGIC or abi != ABI or sequence & 1 or flags & ~(FLAG_LOOP | FLAG_AUTOKEY) \
             or strip_count > MAX_STRIPS or pose_count > MAX_POSE_KEYS \
             or move_count > MAX_MOVE_KEYS or row_count > MAX_POSE_ROWS \
             or not math.isfinite(duration) or not DURATION_MIN <= duration <= DURATION_MAX \
@@ -644,35 +702,46 @@ def unpack(data) -> dict | None:
             data, POSES_OFFSET + index * POSE_KEY.size)
         if easing >= len(EASINGS) or first + count > row_count or count > MAX_ROWS_PER_KEY:
             raise ValueError("Anim timeline pose key is out of range")
+        payload = [POSE_ROW.unpack_from(data, ROWS_OFFSET + (first + row) * POSE_ROW.size)
+                   for row in range(count)]
+        cloth = [row for row in payload if row[0] == rig_pose.CLOTH_KEY]
+        payload = [row for row in payload if row[0] != rig_pose.CLOTH_KEY]
+        if len(cloth) > 1:
+            raise ValueError("Anim timeline pose key holds two cloth rows")
         rig = bytearray(object_wire.SCENE_RIG.size)
         object_wire.SCENE_RIG_HEADER.pack_into(rig, 0, object_wire.SCENE_RIG_MAGIC, 2,
-                                               object_wire.SCENE_RIG_ABI, count, 0)
-        for row in range(count):
-            key, v0, v1, v2 = POSE_ROW.unpack_from(data, ROWS_OFFSET + (first + row) * POSE_ROW.size)
+                                               object_wire.SCENE_RIG_ABI, len(payload), 0)
+        for row, (key, v0, v1, v2) in enumerate(payload):
             object_wire.SCENE_RIG_ROW.pack_into(
                 rig, object_wire.SCENE_RIG_HEADER.size + row * object_wire.SCENE_RIG_ROW.size,
                 1, key, v0, v1, v2)
-        decoded = (object_wire.unpack_rig(bytes(rig)) or {}).get("poses", {}) if count else {}
-        poses.append({"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
-                      "pose": rig_pose.validate(decoded.get(1, {}))})
+        decoded = (object_wire.unpack_rig(bytes(rig)) or {}).get("poses", {}) if payload else {}
+        item = {"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
+                "pose": rig_pose.validate(decoded.get(1, {}))}
+        if cloth:
+            item["cloth"] = rig_pose.decode_cloth_row(*cloth[0][1:])
+        poses.append(item)
     moves = []
     for index in range(move_count):
         values = MOVE_KEY.unpack_from(data, MOVES_OFFSET + index * MOVE_KEY.size)
         uid, easing, mflags, time_s = values[:4]
-        if easing >= len(EASINGS):
+        if easing >= len(EASINGS) or mflags & ~(MOVE_LIGHT | MOVE_HIDDEN):
             raise ValueError("Anim timeline move key is out of range")
         key = {"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
                "position": [round(v, 4) for v in values[4:7]],
-               "angles": [round(v, 4) for v in values[7:10]], "scale": round(values[10], 4)}
+               "angles": [round(v, 4) for v in values[7:10]], "scale": round(values[10], 4),
+               "visible": not mflags & MOVE_HIDDEN}
         if mflags & MOVE_LIGHT:
             key["intensity"] = round(values[11], 4)
             key["color"] = [round(v, 4) for v in values[12:15]]
+            for name, value in zip(_SHAPE_FIELDS, values[15:18]):
+                key[name] = round(value, 4)
         moves.append(key)
     for name, items in (("clips", clips), ("poses", poses), ("moves", moves)):
         if items:
             timeline[name] = items
     return {"sequence": sequence, "playhead": playhead, "playhead_epoch": playhead_epoch,
-            "timeline": validate(timeline)}
+            "autokey": bool(flags & FLAG_AUTOKEY), "timeline": validate(timeline)}
 
 
 # -- evaluation (mirrors dolly_anim_timeline.cpp) ------------------------------------
@@ -825,12 +894,43 @@ def evaluate_move(timeline, uid, t):
     result = {"position": [x + (y - x) * u for x, y in zip(a["position"], b["position"])],
               "angles": [lerp_angle(x, y, u) for x, y in zip(a["angles"], b["angles"])],
               "scale": a["scale"] + (b["scale"] - a["scale"]) * u}
+    if "visible" in a or "visible" in b:
+        result["visible"] = (a if u < 0.5 else b).get("visible", True)
     if "intensity" in a or "intensity" in b:
         ia, ib = a.get("intensity", 1.0), b.get("intensity", 1.0)
         ca, cb = a.get("color", [1.0] * 3), b.get("color", [1.0] * 3)
         result["intensity"] = ia + (ib - ia) * u
         result["color"] = [x + (y - x) * u for x, y in zip(ca, cb)]
+    if any(name in a or name in b for name in _SHAPE_FIELDS):
+        for name in _SHAPE_FIELDS:
+            va = a.get(name, b.get(name, SHAPE_DEFAULTS[name]))
+            vb = b.get(name, va)
+            result[name] = va + (vb - va) * u
     return result
+
+
+def blend_cloth(a, b, u) -> dict:
+    """Cloth settings ``a`` -> ``b``: sliders lerp, switches step at the middle
+    (mirrors ``anim::blend_cloth``)."""
+    if not u > 0:
+        return dict(a)
+    if u >= 1:
+        return dict(b)
+    result = dict(a if u < 0.5 else b)
+    for name in rig_pose.CLOTH_RANGES:
+        result[name] = a[name] + (b[name] - a[name]) * u
+    return result
+
+
+def evaluate_cloth(timeline, uid, t):
+    """The keyed cloth settings of ``uid`` at ``t`` (``None`` without a cloth track)."""
+    keys = [key for key in (timeline or {}).get("poses", []) if "cloth" in key]
+    before, after = _bracket(keys, uid, t)
+    if before is None and after is None:
+        return None
+    if before is None or after is None:
+        return dict((before or after)["cloth"])
+    return blend_cloth(before["cloth"], after["cloth"], _segment(before, after, t))
 
 
 def _angles_quat(angles):

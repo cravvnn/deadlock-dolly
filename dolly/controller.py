@@ -4068,14 +4068,14 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def set_native_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                  prewarmed=False, anim=None, anim_playhead=0.0,
-                                 anim_playhead_epoch=0):
+                                 anim_playhead_epoch=0, anim_autokey=False):
         """Update the Scene sandbox placed list (and its animation timeline)
         without moving the camera."""
         setter = getattr(self._native_bridge(), "configure_scene_sandbox", None)
         if callable(setter):
             setter(objects, active=active, selected=selected, cache_dir=cache_dir,
                    prewarmed=prewarmed, anim=anim, anim_playhead=anim_playhead,
-                   anim_playhead_epoch=anim_playhead_epoch)
+                   anim_playhead_epoch=anim_playhead_epoch, anim_autokey=anim_autokey)
             return True
         return False
 

@@ -628,6 +628,95 @@ static void sandbox_regressions() {
     ctx->NavNextActivateId = drawer()->GetID("Transform & layers");
     frame();
     require(panel.sandbox_disclosure(2), "Transform & layers did not open");
+    settle();
+    {
+        // Key diamonds: Transform & layers, Beam & shadows and Visible each
+        // carry a 14 px diamond inside the drawer, clear of one another.
+        const ImRect inner = drawer()->InnerRect;
+        ImVec4 keys[3];
+        for (unsigned at = 0; at < 3; ++at) {
+            keys[at] = panel.sandbox_key_rect(at);
+            require(keys[at].z > keys[at].x && keys[at].w > keys[at].y,
+                    "Scene inspector: a key diamond did not draw");
+            require(keys[at].x >= inner.Min.x - .5f && keys[at].z <= inner.Max.x + .5f,
+                    "Scene inspector: a key diamond leaves the drawer");
+            require(std::abs((keys[at].z - keys[at].x) - 14.0f * dolly::rail_layout_scale(
+                                                                    io.DisplaySize)) <= 1.0f,
+                    "Scene inspector: a key diamond is not 14 px wide");
+        }
+        for (unsigned a = 0; a < 3; ++a)
+            for (unsigned b = a + 1; b < 3; ++b)
+                require(!(std::min(keys[a].z, keys[b].z) > std::max(keys[a].x, keys[b].x) &&
+                          std::min(keys[a].w, keys[b].w) > std::max(keys[a].y, keys[b].y)),
+                        "Scene inspector: two key diamonds overlap");
+        // No keys: a click keys the light at the clock (0 s, no timeline).
+        observed_actions.clear();
+        io.AddMousePosEvent((keys[0].x + keys[0].z) * .5f, (keys[0].y + keys[0].w) * .5f);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneAnimMoveKey &&
+                    observed_actions[0].value == 1 && observed_actions[0].pose[0] == 0 &&
+                    observed_actions[0].pose[1] == 0.0,
+                "Scene inspector: the Transform diamond did not key the light");
+        // A key at the clock: gold, and a click removes it (op 3, its index).
+        auto keyed = std::make_shared<dolly::anim::Timeline>();
+        keyed->sequence = 4;
+        keyed->duration = 10.0f;
+        dolly::anim::MoveKey other;
+        other.uid = 999;
+        dolly::anim::MoveKey here;
+        here.uid = stub.items[1].uid;
+        here.time = 2.5f;
+        here.position[0] = 321.0f;
+        here.light = true;
+        here.radius = 900.0f;
+        here.inner_cone = 10.0f;
+        here.outer_cone = 30.0f;
+        here.visible = false;
+        keyed->moves = {other, here};
+        const auto saved_anim = dolly::anim_timeline_stub;
+        const auto saved_clock = dolly::scene_sandbox_runtime::anim_clock_stub;
+        dolly::anim_timeline_stub = keyed;
+        dolly::scene_sandbox_runtime::anim_clock_stub.active = true;
+        dolly::scene_sandbox_runtime::anim_clock_stub.time = 2.51;
+        const auto state = dolly::move_key_state(stub.items[1].uid);
+        require(state.mark == dolly::KeyMark::Keyed && state.index == 1 &&
+                    std::abs(state.time - 2.51) < 1e-9,
+                "Scene inspector: a key within 0.02 s is not gold");
+        dolly::scene_sandbox_runtime::anim_clock_stub.time = 4.0;
+        require(dolly::move_key_state(stub.items[1].uid).mark == dolly::KeyMark::Animated,
+                "Scene inspector: a key elsewhere is not blue");
+        require(dolly::move_key_state(77).mark == dolly::KeyMark::None,
+                "Scene inspector: an unkeyed object is not muted");
+        // The inspector shows the evaluated move (held after the only key).
+        dolly::scene_sandbox::Item held;
+        const auto* shown = dolly::anim_shown_item(&stub.items[1], held);
+        require(shown == &held && held.position[0] == 321.0f && held.radius == 900.0f &&
+                    held.outer_cone == 30.0f && !held.visible(),
+                "Scene inspector: the evaluated move is not what it shows");
+        dolly::scene_sandbox_runtime::anim_clock_stub.time = 2.5;
+        settle();
+        observed_actions.clear();
+        io.AddMousePosEvent((keys[0].x + keys[0].z) * .5f, (keys[0].y + keys[0].w) * .5f);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool removed = false;
+        for (const auto& event : observed_actions)
+            removed |= event.action == dolly::EditorAction::SceneAnimMoveKey &&
+                       event.value == 1 && event.pose[0] == 3;
+        require(removed, "Scene inspector: a gold diamond click did not remove its key");
+        dolly::anim_timeline_stub = saved_anim;
+        dolly::scene_sandbox_runtime::anim_clock_stub = saved_clock;
+        io.AddMousePosEvent(-100, -100);
+        settle();
+    }
     // Both disclosures close again so the capture sees the calm default.
     ctx->NavNextActivateId = drawer()->GetID("Beam & shadows");
     frame();
@@ -1765,6 +1854,11 @@ static void rail_ui_fix_regressions(const char* output) {
             const ImVec4 cloth_info = panel.sandbox_rig_rect(4), last = panel.sandbox_rig_rect(5);
             require(inside(cloth_info) && inside(last),
                     "Rail UI fixes: the Cloth page spills out of 378 px");
+            const ImVec4 cloth_key = panel.sandbox_rig_rect(27);
+            require(inside(cloth_key) && !overlap(cloth_key, cloth_info) &&
+                        cloth_key.z <= cloth_info.x &&
+                        std::abs((cloth_key.z - cloth_key.x) - 14.0f * s) <= 1.0f,
+                    "Rail UI fixes: the Cloth key diamond is missing, spills or overlaps the (i)");
             capture("cloth_page");
             ctx->NavNextActivateId = drawer()->GetID("Pose##sandbox-rig-page-pose");
             frame();
@@ -1809,6 +1903,27 @@ static void rail_ui_fix_regressions(const char* output) {
         frame();
         settle(6);
         require(panel.sandbox_pose_section() == 0, "Rail UI fixes: Quick pose did not open");
+        {
+            // Section key diamonds: inside the 378 px column, 14 px, right of
+            // their header's label and clear of one another.
+            const ImVec4 header = panel.rail_rig_header_rect();
+            const unsigned headers[6]{6, 7, 8, 9, 10, 14};
+            for (unsigned at = 0; at < 6; ++at) {
+                const ImVec4 key = panel.sandbox_rig_rect(28 + at);
+                const ImVec4 label = panel.sandbox_rig_rect(headers[at]);
+                if (empty(label))
+                    continue;
+                require(!empty(key) && key.x >= header.x - .5f && key.z <= header.z + .5f,
+                        "Rail UI fixes: a section key diamond is missing or spills");
+                require(std::abs((key.z - key.x) - 14.0f * s) <= 1.0f,
+                        "Rail UI fixes: a section key diamond is not 14 px");
+                require(key.y >= label.y - .5f && key.w <= label.w + 6.0f * s,
+                        "Rail UI fixes: a section key diamond leaves its header row");
+                for (unsigned other = at + 1; other < 6; ++other)
+                    require(!overlap(key, panel.sandbox_rig_rect(28 + other)),
+                            "Rail UI fixes: two section key diamonds overlap");
+            }
+        }
         ctx->NavNextActivateId = drawer()->GetID("Arms##rig-quick-1");
         frame();
         settle(40);

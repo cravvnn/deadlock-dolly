@@ -5,7 +5,7 @@
 // run time and a pure FK pose leaves stiff:
 //
 //   * Named chains: ordered parent -> child bones such as Abrams' book chain
-//     (`chain_0..7`), his coat tail (`tail_0..13`), hair, ponytails, braids,
+//     (`chain_0..7`), his tail (`tail_0..13`, a ClothKind::Tail), hair, ponytails, braids,
 //     scarves, capes, skirts, ribbons, tassels, belts, straps, ties, earrings
 //     and sleeves. They hang off an ordinary body bone.
 //   * Source 2 cloth nodes (`$cloth_*`): the particles of a model's cloth
@@ -68,9 +68,18 @@ inline constexpr std::size_t kMaxNodeDrives = 16;      // goal terms per node
 inline constexpr int kClothDrapePasses = 4;          // push-out + link rounds per solve
 inline constexpr int kClothLinkPasses = 6;           // link sweeps per round
 inline constexpr float kClothMaxPush = 32.0f;        // units a drape may move a node
+inline constexpr float kClothTailMaxSwingDeg = 30.0f;  // an anatomical tail: muscle, not cloth
+inline constexpr float kClothFloorClearance = 0.75f;   // units a node keeps over the floor
+// A driven sheet segment the body has tilted away from its bind direction
+// keeps this share of its goal spring, so gravity drapes it (a coat falls
+// off the thighs of a character lying down instead of standing up rigidly).
+inline constexpr float kClothDrapeSpring = 0.12f;
 
-// What a piece of secondary motion is, for the drawer's summary.
-enum class ClothKind : std::uint8_t { Coat = 0, Hair, Chain, Count };
+// What a piece of secondary motion is, for the drawer's summary. A Tail is an
+// anatomical one (`tail_N`, Calico's `cat_tail_N`, a pet's `owl_tail_N`):
+// muscle, not cloth, simulated only with ClothSettings::tails on. A coat's
+// tail (`coattail_N`, `jacket_tail_N`, `cloak_tail_N`) stays a Coat.
+enum class ClothKind : std::uint8_t { Coat = 0, Hair, Chain, Tail, Count };
 
 enum class ClothMode : std::uint8_t {
     Pinned = 0,  // rigid: its carried rest position (a chain root, a branch)
@@ -89,6 +98,10 @@ struct ClothNode {
     bool sheet = false;
     int anchor = -1;
     float weight = 0.0f;  // 0 at a tree root .. 1 at its deepest node
+    ClothKind kind = ClothKind::Chain;  // its tree's kind (a sheet node: Coat)
+    // Bind direction parent -> this node, model space at scale 1 (zero at a
+    // root): how far the body has tilted a driven sheet segment.
+    float rest_dir[3]{};
     std::uint32_t key = 0;  // bone_key of the bone (user overrides)
     std::uint16_t mask = 0xFFFF;  // FE tree collision mask
     float radius = 0.5f;          // collision radius, model units at scale 1
@@ -178,6 +191,8 @@ bool cloth_sheet_name(std::string_view name) noexcept;
 // Never simulated whatever its parent: a core role bone, a finger, a face,
 // twist, IK, offset, attachment, helper, weapon or effect bone.
 bool cloth_excluded_name(std::string_view name) noexcept;
+// The kind a piece rooted at `name` counts as (Hair, Coat, Tail, else Chain).
+ClothKind cloth_kind(std::string_view name) noexcept;
 
 // ----- Source 2 cloth description ----------------------------------------------------
 
@@ -282,6 +297,9 @@ struct ClothState {
     std::vector<float> shapes;  // 12 per collider: end a, radius a, end b, radius b, frame
     std::vector<float> drape;   // 3 per node: the output after push-out and links
     std::vector<float> exits;   // 3 per collider: the side a buried panel leaves by
+    std::vector<float> rot_fit;  // 9 per node: sheet neighbourhood covariance (rotation fit)
+    float floor = 0.0f;          // world height nothing simulated sinks below
+    std::vector<float> last_target;  // 3 per node: the targets of the last solve
 
     void reset() noexcept {
         valid = false;
@@ -334,7 +352,12 @@ inline float cloth_step_seconds(bool shot_live, double shot, bool replay_moving,
 // Run the secondary pass on `model` (one model-space transform per bone, the
 // FK + constraint result) for a character at `root`. With settings.enabled
 // false (or an empty rig) nothing changes and the state resets. With freeze
-// on the held drape is replayed on the current pose. Returns false, leaving
+// on the held drape is replayed on the current pose. A driven sheet
+// simulates around its FE goal (the body-relative coat), so gravity, the
+// body shapes and the floor (the root's height, or the lowest body bone when
+// that sits lower) drape it; each sheet node turns with its neighbourhood.
+// Anatomical tails (ClothKind::Tail) keep their FK pose exactly unless
+// settings.tails is on. Returns false, leaving
 // `model` untouched and the state reset, for a rig that does not fit, a
 // non-finite input or a non-finite result.
 bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,

@@ -323,6 +323,7 @@ def configure(app):
         anim = getattr(app.project, "anim_timeline", None) or {}
         anim_playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
         anim_playhead_epoch = int(getattr(app, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF
+        anim_autokey = bool(getattr(app, "_anim_autokey_enabled", False))
         signature = (tuple((obj.uid, obj.library_id, obj.model, tuple(obj.position),
                             tuple(obj.angles), obj.scale, obj.name, obj.light_type,
                             tuple(obj.color), obj.intensity, obj.radius, obj.inner_cone,
@@ -332,14 +333,15 @@ def configure(app):
                            for obj in objects),
                      sandbox_active, selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),
-                     repr(anim), anim_playhead, anim_playhead_epoch)
+                     repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey)
         if (getattr(app, "_native_sandbox_bridge", None) is not bridge
                 or getattr(app, "_native_sandbox_cache", None) != signature):
             publish_sandbox(objects, active=sandbox_active, selected=selected,
                             cache_dir=cache,
                             prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)),
                             anim=anim, anim_playhead=anim_playhead,
-                            anim_playhead_epoch=anim_playhead_epoch)
+                            anim_playhead_epoch=anim_playhead_epoch,
+                            anim_autokey=anim_autokey)
             app._native_sandbox_bridge, app._native_sandbox_cache = bridge, signature
     publish_follow = getattr(bridge, "configure_editor_follow", None)
     if callable(publish_follow):

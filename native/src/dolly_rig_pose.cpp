@@ -1877,7 +1877,8 @@ bool encode_cloth_row(const ClothSettings& cloth, float out[3]) noexcept {
         return false;
     const auto centi = [](float v) { return std::uint32_t(std::lround(double(v) * 100.0)); };
     const std::uint32_t flags =
-        (c.enabled ? kClothFlagEnabled : 0u) | (c.freeze ? kClothFlagFreeze : 0u);
+        (c.enabled ? kClothFlagEnabled : 0u) | (c.freeze ? kClothFlagFreeze : 0u) |
+        (c.tails ? kClothFlagTails : 0u);
     out[0] = float(flags);
     out[1] = float(centi(c.stiffness) | (centi(c.damping) << 8));
     out[2] = float(centi(c.gravity) | (centi(c.wind) << 8));
@@ -1896,12 +1897,13 @@ bool decode_cloth_row(const float value[3], ClothSettings& out) noexcept {
     const auto b = std::uint32_t(value[2]);
     const std::uint32_t stiffness = a & 0xFFu, damping = a >> 8;
     const std::uint32_t gravity = b & 0xFFu, wind = b >> 8;
-    if (flags > (kClothFlagEnabled | kClothFlagFreeze) || stiffness > 100 || damping > 100 ||
+    if (flags > (kClothFlagEnabled | kClothFlagFreeze | kClothFlagTails) || stiffness > 100 || damping > 100 ||
         gravity > 200 || wind > 200)
         return false;
     ClothSettings cloth;
     cloth.enabled = (flags & kClothFlagEnabled) != 0;
     cloth.freeze = (flags & kClothFlagFreeze) != 0;
+    cloth.tails = (flags & kClothFlagTails) != 0;
     cloth.stiffness = float(stiffness) / 100.0f;
     cloth.damping = float(damping) / 100.0f;
     cloth.gravity = float(gravity) / 100.0f;

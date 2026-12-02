@@ -693,6 +693,11 @@ ImVec4 OverlayPanel::sandbox_rig_rect(unsigned which) const noexcept {
         return {};
     return rail_design_->sandbox.rig_rects[which];
 }
+ImVec4 OverlayPanel::sandbox_key_rect(unsigned which) const noexcept {
+    if (!rail_design_ || which >= std::size(rail_design_->sandbox.key_rects))
+        return {};
+    return rail_design_->sandbox.key_rects[which];
+}
 int OverlayPanel::sandbox_rig_page() const noexcept {
     return rail_design_ ? rail_design_->sandbox.rig_page : 0;
 }

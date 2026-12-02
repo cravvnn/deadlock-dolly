@@ -9,8 +9,11 @@
 //     character crossfade across the overlap (rotations slerp, positions lerp);
 //   * whole-pose keys per character: quick controls, hands / face / extras,
 //     limb IK and bone overrides, interpolated between the surrounding keys;
+//   * whole-pose keys also carry the character's cloth settings (stiffness,
+//     damping, gravity and wind lerp; on / freeze / tails step at the middle);
 //   * move keys per placed item (characters, props, lights): position, angles
-//     (shortest way round), scale and, for lights, intensity and color.
+//     (shortest way round), scale, visibility (steps at the middle) and, for
+//     lights, intensity, color, radius and cone angles.
 // Everything here is engine-free and allocation-light; the Windows runtime
 // samples clips and writes palettes, this file only says what to show.
 #include <array>
@@ -22,7 +25,7 @@
 namespace dolly::anim {
 
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'A', 'N', 'M', '0', '1'};
-inline constexpr std::uint32_t kWireAbi = 1;
+inline constexpr std::uint32_t kWireAbi = 2;
 inline constexpr std::size_t kPageBytes = 65536;
 inline constexpr std::size_t kMaxStrips = 64;
 inline constexpr std::size_t kMaxPoseKeys = 128;
@@ -37,14 +40,20 @@ inline constexpr float kDurationDefault = 10.0f;
 inline constexpr float kStripMinLength = 0.05f;
 inline constexpr float kTrimMax = rig::kClipMaxTime;
 
-// Header flags.
-inline constexpr std::uint32_t kFlagLoop = 1;
-inline constexpr std::uint32_t kHeaderFlags = kFlagLoop;
+// Header flags. kFlagAutoKey mirrors the dock's Auto-Key toggle (the left
+// panel's edits key the object at the playhead); the evaluator ignores it.
+inline constexpr std::uint32_t kFlagLoop = 1, kFlagAutoKey = 2;
+inline constexpr std::uint32_t kHeaderFlags = kFlagLoop | kFlagAutoKey;
 // Strip flags.
 inline constexpr std::uint32_t kStripLoop = 1, kStripInPlace = 2;
 inline constexpr std::uint32_t kStripFlags = kStripLoop | kStripInPlace;
-// Move key flags: the key carries a light's intensity and color.
-inline constexpr std::uint32_t kMoveLight = 1;
+// Move key flags: the key carries a light's intensity, color, radius and
+// cones; the object is hidden at this key.
+inline constexpr std::uint32_t kMoveLight = 1, kMoveHidden = 2;
+inline constexpr std::uint32_t kMoveFlags = kMoveLight | kMoveHidden;
+// A light key's radius and cone ranges (object_model.RADIUS_MIN ...).
+inline constexpr float kRadiusMin = 16.0f, kRadiusMax = 16384.0f;
+inline constexpr float kInnerConeMax = 89.0f, kOuterConeMin = 1.0f, kOuterConeMax = 89.5f;
 
 enum class Easing : std::uint8_t { Linear = 0, Smooth = 1, Step = 2, Count };
 inline constexpr const char* kEasingLabels[] = {"Linear", "Smooth", "Step"};
@@ -89,6 +98,9 @@ struct WireMoveKey {
     float scale;
     float intensity;
     float color[3];
+    float radius;      // light range (model units)
+    float inner_cone;  // spot inner / outer cone (degrees, 0 = point light)
+    float outer_cone;
 };
 // A pose payload row: a DLYRIG01 row without its uid.
 struct WirePoseRow {
@@ -106,9 +118,9 @@ struct WireBlock {
 static_assert(sizeof(WireHeader) == 48, "DLYANM01 header is 48 bytes");
 static_assert(sizeof(WireStrip) == 28, "DLYANM01 strip is 28 bytes");
 static_assert(sizeof(WirePoseKey) == 20, "DLYANM01 pose key is 20 bytes");
-static_assert(sizeof(WireMoveKey) == 60, "DLYANM01 move key is 60 bytes");
+static_assert(sizeof(WireMoveKey) == 72, "DLYANM01 move key is 72 bytes");
 static_assert(sizeof(WirePoseRow) == 16, "DLYANM01 pose row is 16 bytes");
-static_assert(sizeof(WireBlock) == 52528, "DLYANM01 block is 52,528 bytes");
+static_assert(sizeof(WireBlock) == 55600, "DLYANM01 block is 55,600 bytes");
 static_assert(sizeof(WireBlock) <= kPageBytes, "DLYANM01 fits its 64 KiB page");
 
 struct Strip {
@@ -127,6 +139,7 @@ struct PoseKey {
     float time = 0.0f;
     Easing easing = Easing::Smooth;
     rig::Pose pose;
+    bool cloth = false;  // the payload holds a cloth row (pose.cloth is keyed)
 };
 struct MoveKey {
     std::uint32_t uid = 0;
@@ -135,9 +148,13 @@ struct MoveKey {
     float position[3]{};
     float angles[3]{};
     float scale = 1.0f;
+    bool visible = true;
     bool light = false;
     float intensity = 1.0f;
     float color[3]{1.0f, 1.0f, 1.0f};
+    float radius = 0.0f;
+    float inner_cone = 0.0f;
+    float outer_cone = 0.0f;
 };
 
 // The decoded timeline. Strips keep the editor's order (the dock's strip
@@ -150,6 +167,7 @@ struct Timeline {
     float duration = kDurationDefault;
     float playhead = 0.0f;
     bool loop = true;
+    bool autokey = false;
     std::vector<Strip> strips;
     std::vector<PoseKey> poses;
     std::vector<MoveKey> moves;
@@ -275,20 +293,34 @@ bool chain_offset(const Timeline& timeline, std::size_t index, RootMotion motion
 // face / extras lerp and round (hand presets and Look at camera step at the
 // middle), bone overrides slerp as quaternions (a bone only one side has turns
 // from rest), the pelvis lerps. A limb on in one key only steps at the middle.
-// Preset, clip, cloth, bodygroups and attachment come from `a`.
+// Cloth's stiffness / damping / gravity / wind lerp, its switches step at the
+// middle. Preset, clip, bodygroups and attachment come from `a`.
 rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u);
 // The pose keys of `uid` at `t`: the first key before it, the last after it,
 // eased between the two around it (the earlier key's easing). False when the
 // uid has no pose key.
 bool evaluate_pose(const Timeline& timeline, std::uint32_t uid, double t, rig::Pose& out);
+// Cloth settings: stiffness, damping, gravity and wind lerp; on, freeze and
+// tails step at the middle.
+rig::ClothSettings blend_cloth(const rig::ClothSettings& a, const rig::ClothSettings& b,
+                               float u) noexcept;
+// The cloth track of `uid` at `t`: only the pose keys that carry a cloth row,
+// bracketed and eased like evaluate_pose. False when none does (the
+// character keeps its published cloth).
+bool evaluate_cloth(const Timeline& timeline, std::uint32_t uid, double t,
+                    rig::ClothSettings& out) noexcept;
 
 struct MoveSample {
     float position[3]{};
     float angles[3]{};
     float scale = 1.0f;
+    bool visible = true;
     bool light = false;
     float intensity = 1.0f;
     float color[3]{1.0f, 1.0f, 1.0f};
+    float radius = 0.0f;
+    float inner_cone = 0.0f;
+    float outer_cone = 0.0f;
     bool same(const MoveSample& other) const noexcept;
 };
 // The move keys of `uid` at `t` (held before the first and after the last);
@@ -301,7 +333,8 @@ bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t, MoveSa
 bool move_row(const Timeline* timeline, std::uint32_t uid, double t, double row[7]) noexcept;
 
 // Editor action payloads (editor_wire.SANDBOX_ANIM_ACTIONS). `kind` 0 is
-// SceneAnimTimeline, 1 SceneAnimClip, 2 SceneAnimPoseKey, 3 SceneAnimMoveKey;
+// SceneAnimTimeline (op 0 duration, 1 playhead, 2 loop, 3 auto-key 0 / 1),
+// 1 SceneAnimClip, 2 SceneAnimPoseKey, 3 SceneAnimMoveKey;
 // `value` the target index and `pose` the seven values, pose[0] the op.
 // SceneAnimClip op 3 chains clip pose[1] onto the character at `value`
 // (pose[2] its length, pose[3] the default blend 0..1 s, pose[4] speed,

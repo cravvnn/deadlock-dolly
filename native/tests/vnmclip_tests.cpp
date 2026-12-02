@@ -879,6 +879,207 @@ Accuracy first_frame(const vc::DecodedClip& clip, const rig::PresetEntry& preset
     return acc;
 }
 
+// Model-space FK of local transforms in parent-first order.
+std::vector<BoneTransform> model_of(const rig::Skeleton& s, const BoneTransform* local) {
+    std::vector<BoneTransform> out(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i)
+        out[i] = s.parents[i] < 0 ? local[i]
+                                  : rig::concat(out[std::size_t(s.parents[i])], local[i]);
+    return out;
+}
+
+int bone_of(const rig::Skeleton& s, const char* name) {
+    const std::uint32_t key = rig::bone_key(name);
+    for (std::size_t i = 0; i < s.size(); ++i)
+        if (rig::bone_key(s.names[i]) == key)
+            return int(i);
+    return -1;
+}
+
+// Unit direction a -> b of two model-space bones.
+bool direction(const std::vector<BoneTransform>& m, int a, int b, float out[3]) {
+    if (a < 0 || b < 0)
+        return false;
+    float l = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        out[k] = m[std::size_t(b)].position[k] - m[std::size_t(a)].position[k];
+        l += out[k] * out[k];
+    }
+    l = std::sqrt(l);
+    if (!(l > 1e-3f))
+        return false;
+    for (int k = 0; k < 3; ++k)
+        out[k] /= l;
+    return true;
+}
+
+double between(const float a[3], const float b[3]) {
+    const double c = std::clamp(double(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]), -1.0, 1.0);
+    return std::acos(c) * 180.0 / 3.14159265358979;
+}
+
+// Other heroes' clips on Abrams (model-space bind-delta retargeting): a clip
+// holding its own bind pose lands exactly on Abrams' bind; real clips keep
+// every Abrams bone length, put the pelvis at Abrams' height and aim each
+// limb segment as the source does (up to the two binds' own difference).
+void model_space_retargeting(const vc::ClipLibrary& library) {
+    std::string error;
+    const auto abrams = library.skeleton("models/heroes_wip/abrams/abrams.vnmskel", &error);
+    require(abrams != nullptr, "Abrams skeleton: " + error);
+    const std::vector<BoneTransform> abrams_bind = model_of(*abrams, abrams->bind_local.data());
+    struct Source {
+        const char* slug;
+        const char* model;
+    } sources[]{
+        {"haze", "models/heroes_staging/haze/haze.vmdl_c"},
+        {"ivy", "models/heroes_wip/ivy/ivy.vmdl_c"},
+        {"lash", "models/heroes_wip/lash/lash.vmdl_c"},
+        {"viscous", "models/heroes_staging/viscous/viscous.vmdl_c"},
+        {"yamato", "models/heroes_staging/yamato_v2/yamato.vmdl_c"},
+        {"lady_geist", "models/heroes_wip/geist/geist.vmdl_c"},
+    };
+    const char* segments[][2]{{"arm_upper_L", "arm_lower_L"}, {"arm_lower_L", "hand_L"},
+                              {"arm_upper_R", "arm_lower_R"}, {"arm_lower_R", "hand_R"},
+                              {"leg_upper_L", "leg_lower_L"}, {"leg_lower_L", "ankle_L"},
+                              {"leg_upper_R", "leg_lower_R"}, {"leg_lower_R", "ankle_R"},
+                              {"pelvis", "neck_0"}};
+    std::size_t checked = 0;
+    for (const Source& source : sources) {
+        const auto dirs = vc::hero_clip_dirs(library, source.model);
+        std::vector<std::string> clips;
+        for (const auto& dir : dirs)
+            if (const auto* files = library.clips_in(dir))
+                for (const auto& f : *files)
+                    if (f.name.find("+non_additive") == std::string::npos)
+                        clips.push_back(dir + "/" + f.name);
+        if (clips.empty()) {
+            std::printf("  %s: no clips in this build; skipped\n", source.slug);
+            continue;
+        }
+        std::sort(clips.begin(), clips.end());
+        // A run, a melee, an ability and an emote when the hero has them.
+        std::vector<std::string> picked;
+        for (const char* want : {"run_n", "melee_quick", "ability", "emote", "idle"}) {
+            for (const auto& path : clips)
+                if (path.find(want) != std::string::npos) {
+                    picked.push_back(path);
+                    break;
+                }
+        }
+        if (picked.empty())
+            picked.push_back(clips.front());
+        double worst_bind = 0.0, worst_bind_pos = 0.0, worst_aim = 0.0, worst_length = 0.0;
+        double worst_bind_gap = 0.0, worst_pelvis = 0.0, worst_spine = 0.0;
+        bool bind_checked = false;
+        for (const auto& path : picked) {
+            const auto clip = vc::load_clip(library, path, &error);
+            if (!clip || clip->additive)
+                continue;
+            vc::ClipBinding binding;
+            if (!vc::make_binding(*clip, *abrams, binding) || binding.same_skeleton)
+                continue;
+            require(binding.target_bind.size() == abrams->size(), "retarget keeps Abrams' bind");
+            const rig::Skeleton& src = *clip->skeleton;
+            const std::vector<BoneTransform> src_bind = model_of(src, src.bind_local.data());
+            if (!bind_checked) {
+                // The clip holding its own bind pose, without root motion.
+                vc::DecodedClip still = *clip;
+                for (std::size_t t = 0; t < still.tracks.size(); ++t) {
+                    vc::TrackSettings& track = still.tracks[t];
+                    track.rotation_static = track.translation_static = track.scale_static = true;
+                    track.constant_rotation = src.bind_local[t].rotation;
+                    for (int k = 0; k < 3; ++k)
+                        track.translation[k] = {src.bind_local[t].position[k], 0.0f};
+                    track.scale = {src.bind_local[t].scale, 0.0f};
+                }
+                still.root_motion.assign(1, BoneTransform{});
+                still.root_total = BoneTransform{};
+                std::vector<BoneTransform> local(abrams->size());
+                require(vc::sample_clip(still, binding, *abrams, 0.0, true, false, local.data(),
+                                        local.size()),
+                        "sample a bind clip");
+                const auto model = model_of(*abrams, local.data());
+                for (std::size_t i = 0; i < abrams->size(); ++i) {
+                    worst_bind = std::max(worst_bind,
+                                          angle(model[i].rotation, abrams_bind[i].rotation) * 57.29578);
+                    worst_bind_pos = std::max(worst_bind_pos,
+                                              distance(model[i].position, abrams_bind[i].position));
+                }
+                bind_checked = true;
+            }
+            for (double share : {0.2, 0.5, 0.8}) {
+                const double t = double(clip->duration) * share;
+                std::vector<BoneTransform> local(abrams->size()), own(src.size());
+                require(vc::sample_clip(*clip, binding, *abrams, t, true, true, local.data(),
+                                        local.size()),
+                        "sample a retargeted clip");
+                require(vc::sample_clip(*clip, src, t, true, true, own.data(), own.size()),
+                        "sample the clip on its own skeleton");
+                const auto target = model_of(*abrams, local.data());
+                const auto source_pose = model_of(src, own.data());
+                for (std::size_t i = 0; i < abrams->size(); ++i) {
+                    require(std::isfinite(local[i].position[0]) && std::isfinite(local[i].rotation.w),
+                            "finite retargeted pose");
+                    if (abrams->parents[i] < 0 || binding.track[i] < 0)
+                        continue;
+                    // A deeper bone keeps Abrams' own offset: no joint stretches.
+                    const int tr = binding.track[i];
+                    const int tp = clip->track_parents[std::size_t(tr)];
+                    if (tp >= 0 && clip->track_parents[std::size_t(tp)] >= 0)
+                        worst_length = std::max(
+                            worst_length, distance(local[i].position, abrams->bind_local[i].position));
+                }
+                for (const auto& seg : segments) {
+                    const int ta = bone_of(*abrams, seg[0]), tb = bone_of(*abrams, seg[1]);
+                    const int sa = bone_of(src, seg[0]), sb = bone_of(src, seg[1]);
+                    float at[3], as[3], bt[3], bs[3];
+                    if (!direction(target, ta, tb, at) || !direction(source_pose, sa, sb, as) ||
+                        !direction(abrams_bind, ta, tb, bt) || !direction(src_bind, sa, sb, bs))
+                        continue;
+                    // The two binds' own difference bounds the aim error.
+                    const double gap = between(bt, bs);
+                    const double aim = between(at, as) - gap;
+                    if (std::string(seg[0]) == "pelvis") {
+                        // The spine spans several bones (their counts and
+                        // offsets differ by hero): looser.
+                        worst_spine = std::max(worst_spine, aim);
+                        continue;
+                    }
+                    worst_bind_gap = std::max(worst_bind_gap, gap);
+                    worst_aim = std::max(worst_aim, aim);
+                }
+                const int tp = bone_of(*abrams, "pelvis"), sp = bone_of(src, "pelvis");
+                if (tp >= 0 && sp >= 0 && src_bind[std::size_t(sp)].position[2] > 1.0f) {
+                    const double ratio = std::clamp(double(abrams_bind[std::size_t(tp)].position[2]) /
+                                                        src_bind[std::size_t(sp)].position[2],
+                                                    0.4, 2.5);
+                    worst_pelvis = std::max(
+                        worst_pelvis,
+                        std::fabs(target[std::size_t(tp)].position[2] -
+                                  source_pose[std::size_t(sp)].position[2] * ratio));
+                }
+            }
+            ++checked;
+        }
+        std::printf("  %s -> abrams (%zu clips): bind pose %.4f deg / %.4f u off Abrams' bind; "
+                    "limb aim within %.2f deg of the source beyond the binds' %.1f deg, spine "
+                    "%.2f deg; joints moved %.1e u; pelvis height off %.2f u\n",
+                    source.slug, picked.size(), worst_bind, worst_bind_pos, worst_aim,
+                    worst_bind_gap, worst_spine, worst_length, worst_pelvis);
+        if (bind_checked) {
+            require(worst_bind < 0.01 && worst_bind_pos < 1e-2,
+                    std::string("a bind pose retargets onto Abrams' bind exactly: ") + source.slug);
+        }
+        require(worst_length < 1e-5, std::string("retargeting never stretches a joint: ") + source.slug);
+        // A source that also moves a joint (an arm extended by its clip) aims
+        // that segment a few degrees off; Abrams keeps his own bone lengths.
+        require(worst_aim < 6.0, std::string("limbs aim with the source: ") + source.slug);
+        require(worst_spine < 15.0, std::string("the spine leans with the source: ") + source.slug);
+        require(worst_pelvis < 0.5, std::string("pelvis at Abrams' height: ") + source.slug);
+    }
+    require(checked >= 8, "retargeted clips checked");
+}
+
 void installed_game() {
     const auto pak = game_pak();
     if (!std::filesystem::is_regular_file(pak)) {
@@ -1071,6 +1272,8 @@ void installed_game() {
                     "pelvis height scaled to Abrams");
         }
     }
+
+    model_space_retargeting(*library);
 
     // The LRU decode cache over the real library.
     {
