@@ -1592,6 +1592,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     }
                     sandbox.place_distance = start;
                     sandbox.drag_distance_override = true;
+                    weather_runtime::clear_surface_snapshot();
                 }
                 const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
                 if (mods.snap)
@@ -2389,7 +2390,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             (over_transport || (anim_.sel_kind != 0 && anim_.sel_index >= 0));
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteAlways))
             d.send(EditorAction::SceneSandboxDuplicate, selected);
-        else if (ImGui::IsKeyPressed(ImGuiKey_Delete) && !io.KeyCtrl && !io.KeyAlt &&
+        else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.KeyCtrl && !io.KeyAlt &&
                  !io.KeyShift && !anim_owns_delete) {
             if (d.send(EditorAction::SceneSandboxDelete, selected)) {
                 clear_sandbox_override();

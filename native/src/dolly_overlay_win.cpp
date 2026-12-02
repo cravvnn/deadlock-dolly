@@ -803,6 +803,7 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.cancel_position_graph();
         clear_pending_input();
         editor_text_input_active(false);
+        anim_dock_open.store(false, std::memory_order_release);
         return;
     }
     const bool draw_loading = panel_ui.shader_notice_visible(state);

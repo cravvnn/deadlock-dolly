@@ -581,10 +581,9 @@ void dispatch_key_press(unsigned vk) noexcept {
             // Stop / restore button are unchanged.
             if (i == static_cast<unsigned>(EditorAction::Stop) && vk == VK_BACK &&
                 owner == EditorOwner::Panel) {
-                if (overlay_anim_dock_open())
-                    return;
                 const auto state = editor_snapshot();
-                if (state.stage && !state.playing && !state.attach_preview)
+                if (!state.playing && !state.attach_preview &&
+                    (overlay_anim_dock_open() || state.stage))
                     return;
             }
             gMouseX = 0;

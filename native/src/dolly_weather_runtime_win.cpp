@@ -1454,6 +1454,7 @@ struct SurfaceSnapshot {
 std::mutex gSnapshotMutex;
 SurfaceSnapshot gSnapshot;
 std::atomic<bool> gSnapshotPending{false};
+std::atomic<bool> gSnapshotActive{false};
 
 bool same_pose(const std::array<double, 7>& a, const double* b) noexcept {
     for (std::size_t index = 0; index < a.size(); ++index)
@@ -1620,6 +1621,7 @@ void install_surface_snapshot(const double camera_pose[7], std::uint32_t width,
     gSnapshot.height = height;
     gSnapshot.projection = projection;
     gSnapshot.state = SnapshotState::Ready;
+    gSnapshotActive.store(true, std::memory_order_release);
     gSnapshotPending.store(false, std::memory_order_release);
 }
 
@@ -1648,6 +1650,7 @@ void begin_surface_snapshot(const double camera_pose[7]) noexcept {
     gSnapshot.settle = recapture ? kSnapshotRecaptureSettle : 0;
     gSnapshot.misses = 0;
     gSnapshot.state = SnapshotState::Pending;
+    gSnapshotActive.store(true, std::memory_order_release);
     gSnapshotPending.store(true, std::memory_order_release);
 }
 
@@ -1685,12 +1688,15 @@ bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float
 }
 
 void clear_surface_snapshot() noexcept {
+    if (!gSnapshotActive.load(std::memory_order_acquire))
+        return;
     std::lock_guard<std::mutex> lock(gSnapshotMutex);
     gSnapshot.release_gpu();
     gSnapshot.release_cpu();
     gSnapshot.state = SnapshotState::Idle;
     gSnapshot.settle = gSnapshot.misses = 0;
     gSnapshotPending.store(false, std::memory_order_release);
+    gSnapshotActive.store(false, std::memory_order_release);
 }
 
 void surface_snapshot_present(ID3D11Device* device, ID3D11DeviceContext* context,

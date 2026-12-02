@@ -530,10 +530,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool key_ready = can_delete && !typing && !sandbox_interaction_active() &&
                                    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
                                    !io.KeyCtrl && !io.KeyAlt && !io.KeyShift;
-            if (key_ready)
-                key_delete =
-                    ImGui::IsKeyPressed(ImGuiKey_Delete, ImGuiInputFlags_None, delete_owner) ||
+            if (key_ready) {
+                const bool del =
+                    ImGui::IsKeyPressed(ImGuiKey_Delete, ImGuiInputFlags_None, delete_owner);
+                const bool back =
                     ImGui::IsKeyPressed(ImGuiKey_Backspace, ImGuiInputFlags_None, delete_owner);
+                key_delete = del || back;
+                if (del)
+                    ImGui::SetKeyOwner(ImGuiKey_Delete, delete_owner,
+                                       ImGuiInputFlags_LockUntilRelease);
+                if (back)
+                    ImGui::SetKeyOwner(ImGuiKey_Backspace, delete_owner,
+                                       ImGuiInputFlags_LockUntilRelease);
+            }
             if (!typing && (can_delete || ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))) {
                 ImGui::SetKeyOwner(ImGuiKey_Delete, delete_owner);
                 ImGui::SetKeyOwner(ImGuiKey_Backspace, delete_owner);
@@ -722,11 +731,6 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float mouse_y = (mouse.y - o.y) / s;
     const float mouse_x = (mouse.x - o.x) / s;
     const bool in_ruler = mouse_y >= kRulerY && mouse_y < kRulerY + kRulerH + 2;
-    const Lane* lane_hit = nullptr;
-    if (mouse_y >= kLanesY && mouse_y < lanes_bottom)
-        for (const Lane& lane : lanes)
-            if (mouse_y >= lane_top(lane) && mouse_y < lane_top(lane) + lane.h)
-                lane_hit = &lane;
 
     // The wheel, as in an NLE sequencer: over the ruler or the bottom zoom
     // bar, or with Ctrl / Alt anywhere, it zooms around the time under the
@@ -801,6 +805,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.scroll = std::clamp(anim_.pan_scroll - dy, 0.0f, scroll_max);
         }
     }
+
+    // Resolve the lane under the pointer after wheel / pan scroll so hit
+    // testing agrees vertically with the same frame's painted lanes.
+    const Lane* lane_hit = nullptr;
+    if (mouse_y >= kLanesY && mouse_y < lanes_bottom)
+        for (const Lane& lane : lanes)
+            if (mouse_y >= lane_top(lane) && mouse_y < lane_top(lane) + lane.h)
+                lane_hit = &lane;
 
     // What lies under the pointer: a key diamond, a clip edge or body.
     int hit_kind = 0, hit_index = -1;  // 1 strip, 2 pose key, 3 move key
@@ -1510,7 +1522,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     }
     // The dock's top edge resizes it (180 .. 560 px).
     {
-        const ImVec2 grip_min(o.x + 60 * s, o.y), grip_max(o.x + 1060 * s, o.y + 5 * s);
+        const ImVec2 grip_min(o.x + 60 * s, o.y), grip_max(o.x + 1060 * s, o.y + 8 * s);
         ImGui::SetCursorScreenPos(grip_min);
         ImGui::InvisibleButton("##anim-resize", ImVec2(grip_max.x - grip_min.x, grip_max.y - grip_min.y));
         const bool grip_hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
