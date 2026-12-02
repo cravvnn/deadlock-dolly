@@ -569,7 +569,8 @@ void orbit_pivot(const EditorSnapshot& state, const SandboxUiState& sandbox,
 } // namespace
 
 bool OverlayPanel::sandbox_interaction_active() const noexcept {
-    return rail_design_ && rail_design_->sandbox.busy();
+    return (rail_design_ && rail_design_->sandbox.busy()) || anim_.drag != 0 ||
+           anim_.pan_button >= 0 || anim_.bar_drag != 0;
 }
 bool OverlayPanel::sandbox_drag_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.drag_active;
@@ -1057,6 +1058,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     };
     if (cancel_requested) {
         abandon();
+        cancel_anim_interaction();
         // A cancel also drops a drawer slider drag (the drawers draw after
         // this; a drawn slider still held re-marks itself this frame).
         clear_drawer_drags(sandbox);

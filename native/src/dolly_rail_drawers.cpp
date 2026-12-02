@@ -3350,7 +3350,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     // idle pose), unturned until R / Shift+R.
                     const std::size_t length =
                         std::min(model.size(), sizeof(sandbox.drag_model) - 1);
-                    std::memcpy(sandbox.drag_model, model.data(), length);
+                    if (length)
+                        std::memcpy(sandbox.drag_model, model.data(), length);
                     sandbox.drag_model[length] = 0;
                     sandbox.drag_is_character = kind == 0 && sc::character_model(model);
                     sandbox.drag_yaw = 0.0f;

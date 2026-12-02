@@ -513,12 +513,13 @@ void dispatch_key_press(unsigned vk) noexcept {
         toggle_reshade();
         return;
     }
+    const bool sandbox_busy = owner == EditorOwner::Panel && overlay_sandbox_interaction_active();
     // The framing guide is a panel/flight toggle; its binding lives in the
     // optional block so the stable action table is untouched.
     if (auto grid = std::atomic_load(&gFramingGridConfig)) {
         const auto grid_binding = packed_binding(grid->reserved);
         if (grid_binding.vk && binding_down(grid_binding) && !gTextInput.load() &&
-            (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
+            !sandbox_busy && (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
             editor_enqueue(EditorAction::FramingGrid);
             return;
         }
@@ -530,7 +531,7 @@ void dispatch_key_press(unsigned vk) noexcept {
     if (auto objects = std::atomic_load(&gObjectConfig)) {
         const auto object_binding = packed_binding(objects->reserved);
         if (object_binding.vk && binding_down(object_binding) && !gTextInput.load() &&
-            (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
+            !sandbox_busy && (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
             const bool open = (objects->flags & 1u) != 0;
             editor_enqueue(open ? EditorAction::ObjectPickerCancel : EditorAction::ObjectPickerOpen);
             return;
@@ -538,11 +539,12 @@ void dispatch_key_press(unsigned vk) noexcept {
     }
     // Level view is a live-only reset of the paused camera; it never enqueues a
     // project action, so the key simply arms the next manual frame. A plain
-    // letter must not fire while a Dolly text field is collecting typing.
+    // letter must not fire while a Dolly text field is collecting typing or
+    // while a scene tile/gizmo gesture owns letter keys (e.g. R/Q/E to turn).
     if (auto level = std::atomic_load(&gLevelViewConfig)) {
         const auto level_binding = packed_binding(level->reserved);
         if (level_binding.vk && binding_down(level_binding) && !gTextInput.load() &&
-            (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
+            !sandbox_busy && (owner == EditorOwner::Panel || owner == EditorOwner::Flight)) {
             editor_request_level_view();
             return;
         }
@@ -552,7 +554,7 @@ void dispatch_key_press(unsigned vk) noexcept {
             continue;
         if (owner == EditorOwner::Console && (i != 9 || !function_key(vk)))
             continue;
-        if (owner == EditorOwner::Panel && gTextInput.load() &&
+        if (owner == EditorOwner::Panel && (gTextInput.load() || sandbox_busy) &&
             ((i != 9 && i != 10) || !function_key(vk)))
             continue;
         // Game UI passes ordinary controls (Escape included) through; only the

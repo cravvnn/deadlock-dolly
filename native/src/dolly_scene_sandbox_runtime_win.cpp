@@ -556,6 +556,7 @@ struct DragPreviewLive {
     bool posed = false;   // an animatable showing the idle pose
     bool holding = false;
     double hold_until = 0.0;
+    std::uint32_t hold_baseline_uid = 0;
     float position[3]{};
     float angles[3]{};
     float scale = 1.0f;
@@ -952,6 +953,7 @@ void __fastcall destroy_hook(void* world) {
             clear_bone_drag_override();
             clear_ik_drag_override();
             clear_clip_preview();
+            clear_drag_preview();
             reset_anim_transport();
             {
                 std::lock_guard<std::mutex> lock(gClipMutex);
@@ -2724,7 +2726,8 @@ void advance_anim_clock(const StageStep& step) noexcept {
         scrubbing = gAnimScrubbing;
         scrub = gAnimScrubTime;
         restart = gAnimRestart;
-        gAnimRestart = false;
+        if (!playing)
+            gAnimRestart = false;
     }
     if (!gAnim || !gAnim->active()) {
         gAnimTime = 0.0;
@@ -2759,9 +2762,15 @@ void advance_anim_clock(const StageStep& step) noexcept {
     } else if (step.moving) {
         gAnimTime += step.replay;
     } else if (playing) {
-        // Play at the end of a timeline that does not loop replays it.
-        if (restart && !gAnim->loop && gAnimTime >= duration - 1e-3)
-            gAnimTime = 0.0;
+        if (restart) {
+            {
+                std::lock_guard<std::mutex> lock(gAnimMutex);
+                gAnimRestart = false;
+            }
+            // Play at the end of a timeline that does not loop replays it.
+            if (!gAnim->loop && gAnimTime >= duration - 1e-3)
+                gAnimTime = 0.0;
+        }
         gAnimTime += step.wall;
         if (!gAnim->loop && gAnimTime >= duration) {
             gAnimTime = duration;
@@ -3606,12 +3615,35 @@ void spawn_drag_preview(const DragPreviewRequest& request, void* world) noexcept
     gPreviewPosed.store(preview.posed ? 1u : 0u, std::memory_order_relaxed);
 }
 
-// A placed row of the preview's model now stands where it was dropped.
+// Highest uid among existing placed rows of the preview's model near the drop,
+// recorded once when entering hold so dropping a second copy within 48 u does
+// not retire immediately on the already-placed copy.
+std::uint32_t drag_preview_max_existing_uid() noexcept {
+    const DragPreviewLive& preview = gDragPreview;
+    std::uint32_t highest = 0;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        const Owned& owned = gLive[index];
+        if (!owned.object || owned.state.is_light ||
+            std::strncmp(owned.state.model, preview.model, sizeof(preview.model)) != 0)
+            continue;
+        float distance = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float delta = owned.state.position[axis] - preview.position[axis];
+            distance += delta * delta;
+        }
+        if (distance <= kPreviewHandoffReach * kPreviewHandoffReach)
+            highest = std::max(highest, owned.state.uid);
+    }
+    return highest;
+}
+
+// A newly placed row of the preview's model now stands where it was dropped.
 bool drag_preview_handed_off() noexcept {
     const DragPreviewLive& preview = gDragPreview;
     for (std::size_t index = 0; index < gLiveCount; ++index) {
         const Owned& owned = gLive[index];
         if (!owned.object || owned.state.is_light ||
+            owned.state.uid <= preview.hold_baseline_uid ||
             std::strncmp(owned.state.model, preview.model, sizeof(preview.model)) != 0)
             continue;
         float distance = 0.0f;
@@ -3688,6 +3720,7 @@ void tick_drag_preview(void* world) noexcept {
             follow_drag_preview(request);
             preview.holding = true;
             preview.hold_until = now + kPreviewHoldSeconds;
+            preview.hold_baseline_uid = drag_preview_max_existing_uid();
         }
         if (!preview.object || drag_preview_handed_off() || now >= preview.hold_until)
             retire();
@@ -4121,6 +4154,7 @@ void tick_on_game_thread() noexcept {
             clear_bone_drag_override();
             clear_ik_drag_override();
             clear_clip_preview();
+            clear_drag_preview();
             reset_anim_transport();
             gFreezeUid.store(0, std::memory_order_release);
             gClothResetUid.store(0, std::memory_order_release);
@@ -4140,6 +4174,7 @@ void tick_on_game_thread() noexcept {
         clear_bone_drag_override();
         clear_ik_drag_override();
         clear_clip_preview();
+        clear_drag_preview();
         reset_anim_transport();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
