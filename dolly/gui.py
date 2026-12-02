@@ -3392,7 +3392,8 @@ class DollyApp:
         # Keep the driver the user selected; the live indicator reports which
         # backend the running session actually uses.
         if isinstance(result, dict) and result.get("stage_map"):
-            self.startup_progress.set("Stage ready. Return to Deadlock to place characters and frame your first camera.")
+            from .stage_mode import STAGE_READY_MESSAGE
+            self.startup_progress.set(STAGE_READY_MESSAGE)
         else:
             self.startup_progress.set("Replay paused and ready. Return to Deadlock to frame your first camera.")
         self.status_text.set("Use your editor shortcut to open the in-game panel. F7 opens the console.")

@@ -40,6 +40,22 @@ inline bool session_admitted(bool demo_ok, bool demo_playing) noexcept {
     return demo_ok && !demo_playing;
 }
 
+// Whether the local hero stays hidden from this stage frame. A stage session
+// that is admitted and not faulted hides it while its camera lease holds the
+// view, and also while a recording or capture pass is armed, so the frames
+// between a take's preparation and its first armed camera never show the
+// hero. Without either (Stop, release, Play hero with no take) it reappears.
+inline bool hides_local_hero(bool stage_session, bool faulted, bool admitted, bool lease_active,
+                             bool capture_active) noexcept {
+    return stage_session && !faulted && admitted && (lease_active || capture_active);
+}
+
+// The in-game label of the Game UI action: a Stage session hands control to
+// the playable hero, a Replay session to the game's replay UI.
+inline const char* game_ui_label(bool stage) noexcept {
+    return stage ? "Play hero" : "Heroes / game UI";
+}
+
 // The stage shot clock. Real time: the phase follows the QPC wall clock from
 // the Play anchor. Fixed-step export: each admitted main view advances the
 // phase by exactly speed / fps, so video, depth, the Players matte, camera

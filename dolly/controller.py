@@ -6360,7 +6360,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     # A verified editor needs controls after release. Startup
                     # also calls Stop before loading/probing: keep its panel
                     # closed while retaining console and recovery-key access.
+                    # A Stage hero being played keeps the game's input.
                     owner = ("console" if editor.get("console_open") else
+                             "game_ui" if self._stage_map and self._game_ui_visible else
                              "panel" if self._probe_result else "disabled")
                     bridge.configure_editor(owner=owner)
             except (RuntimeError, ValueError, OSError):

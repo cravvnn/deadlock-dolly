@@ -1,5 +1,6 @@
 // ImGui layout and actions, independent of DX11 hooks and resource ownership.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_stage.hpp"
 #include "dolly_overlay_assets.hpp"
 #include <cstdlib>
 #include "imgui_internal.h"
@@ -1217,7 +1218,7 @@ void OverlayPanel::draw_controls(const EditorSnapshot& state) {
                 2;
             action_button("Fly camera", EditorAction::Flight, half);
             ImGui::SameLine();
-            action_button("Heroes / game UI", EditorAction::GameUI, half, 1);
+            action_button(stage::game_ui_label(state.stage), EditorAction::GameUI, half, 1);
             if (gameui_hint > 0) {
                 ImGui::SameLine();
                 ImGui::AlignTextToFramePadding();

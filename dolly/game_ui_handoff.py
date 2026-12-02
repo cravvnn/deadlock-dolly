@@ -42,6 +42,10 @@ class GameUiHandoffMixin:
                 self.toggle_console(enabled=False)
                 if callable(configure):
                     configure(owner="game_ui")
+            if enabled and self._stage_map:
+                # Stage: Play hero. No replay spectator, saved hero or own
+                # health panel to settle; the playable HUD returns instead.
+                return self._stage_play_hero()
             if enabled:
                 if _preserve_participant:
                     self._halt(native_action="release", _preserve_participant=True)

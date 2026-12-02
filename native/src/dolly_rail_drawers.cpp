@@ -1,6 +1,7 @@
 // Kara's production component/layout port. All values come from editor publications;
 // all changes use the existing bounded editor action queue, never preview simulation.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_stage.hpp"
 #include "dolly_clip_ui.hpp"
 #include "dolly_object_picker.hpp"
 #include "dolly_rail_design.hpp"
@@ -2678,7 +2679,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(10);
             k::BeginRow(30, 8);
             button("Fly camera", EditorAction::Flight, 178.5);
-            button("Heroes / game UI", EditorAction::GameUI, 178.5, 1);
+            button(stage::game_ui_label(s.stage), EditorAction::GameUI, 178.5, 1);
             k::ShortcutChip(binding(EditorAction::GameUI, "F9").c_str(), 30);
             k::EndRow();
             k::VGap(10);

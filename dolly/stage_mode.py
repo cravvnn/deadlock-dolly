@@ -1,12 +1,15 @@
 """Stage mode: stage, animate and record on a live map without a replay.
 
 A Stage session launches the same isolated editing game as Replay mode, stays
-in the Hideout or loads Midtown, and drives the native camera under the
-``stage:<map>`` identity instead of a ``.dem`` name. The native bridge admits
-that identity only while no replay plays (fault 12 otherwise), runs its shot
-clock from QPC (or speed / fps per view during a fixed-step take) and hides the
-local Hideout hero from the frame. Nothing here touches Replay mode: every
-controller hook dispatches on ``_stage_map`` and leaves the replay path as is.
+in the Hideout or loads Midtown, and starts the user on a playable hero with
+the normal HUD. Entering the Native Camera (F8 / F9 / F10 or the Dolly panel)
+hides the HUD and drives the native camera under the ``stage:<map>`` identity
+instead of a ``.dem`` name; Play hero returns to the walking hero. The native
+bridge admits that identity only while no replay plays (fault 12 otherwise),
+runs its shot clock from QPC (or speed / fps per view during a fixed-step take)
+and hides whichever local hero is spawned from the camera's frame. Nothing here
+touches Replay mode: every controller hook dispatches on ``_stage_map`` and
+leaves the replay path as is.
 """
 from __future__ import annotations
 
@@ -36,11 +39,19 @@ _MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 NPC_OFF_CVARS = {"citadel_trooper_spawn_enabled": 0, "citadel_npc_spawn_enabled": 0,
                  "citadel_neutral_spawn_enabled": 0, "citadel_spawn_practice_bots": 0}
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs"
-# The whole session hides the game HUD, its free cursor and the view model.
+# The Native Camera hides the game HUD, its free cursor and the view model.
 STAGE_HUD_VALUES = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1,
                     "hud_free_cursor": 0, "r_drawviewmodel": 0}
-# A clear Midtown overlook (x, y, z, pitch, yaw) as the stage's first view.
-MIDTOWN_OVERLOOK = (-7930.13, -1329.42, 437.66, 24.54, 52.16)
+# Playing the hero shows the normal playable HUD and view model with mouse
+# look. The free cursor stays off: it would turn walking into a menu cursor.
+STAGE_PLAY_HUD_VALUES = {"citadel_hud_visible": 1, "hud_free_cursor": 0, "r_drawviewmodel": 1}
+# Midtown starts on a playable hero; the testing controller adds Deadlock's own
+# Esc -> SWAP HERO entry, which opens the native Select Hero screen.
+STAGE_HERO = "hero_atlas"
+STAGE_SELECT_HERO_COMMAND = "selecthero " + STAGE_HERO
+STAGE_SWAP_HERO_COMMAND = "spawn_hero_testing_controller"
+STAGE_READY_MESSAGE = ("Stage ready. Walk around or press Esc to swap hero; use your Dolly panel "
+                       "or free camera bind to enter Native Camera.")
 
 
 def validate_stage_map(name) -> str:
@@ -125,7 +136,7 @@ class StageModeMixin:
     def start_stage(self, game_path, stage_map, protocol="netcon", native=True,
                     launch_options="", cancel_event=None, graphics_profile="",
                     allow_mod_overrides=False, nvidia_dlss=False):
-        """Launch, initialize in the Hideout, enter the stage map and open flight."""
+        """Launch, initialize in the Hideout, enter the stage map on a playable hero."""
         stage_map = validate_stage_map(stage_map)
         if not native:
             raise ValueError("Stage mode needs the Native camera driver.")
@@ -177,15 +188,18 @@ class StageModeMixin:
                     self._startup_evidence["stage_preload"] = str(exc)
                 self._check_startup_cancelled(cancel_event)
                 self._enter_stage_map(bridge, cancel_event)
-                self._apply_stage_hud()
-                bridge.configure_editor(stage=True)
+                # The stage opens on the playable hero with its normal HUD. The
+                # game keeps input; only the configured Panel, Game UI and
+                # Flight shortcuts reach Dolly until the Native Camera opens.
+                self._native_active = self._native_manual = False
+                self._game_ui_visible = True
+                bridge.configure_editor(enabled=True, stage=True, owner="game_ui")
                 self.probe()
                 self._check_startup_cancelled(cancel_event)
-                self._message("Opening the stage camera editor...", startup_stage="entering_editor")
+                self._message("Opening the playable stage...", startup_stage="entering_editor")
                 self.toggle_console(False)
-                self.enter_native_flight(cancelled=cancel_event.is_set if cancel_event is not None else None)
-                self._message("Stage ready. Place characters and props, author a camera path and record. "
-                              "F7 opens the console.", startup_stage="editing_ready")
+                bridge.configure_editor(enabled=True, stage=True, owner="game_ui")
+                self._message(STAGE_READY_MESSAGE, startup_stage="editing_ready")
                 self._record_native_renderer()
                 return self.status()
             except Exception as exc:
@@ -196,8 +210,9 @@ class StageModeMixin:
 
     def _enter_stage_map(self, bridge, cancel_event):
         if self._stage_map == HIDEOUT_MAP:
-            # The Hideout is already a live local map. The native camera hides
-            # the local hero once the stage camera owns the view.
+            # The Hideout is already a live local map with a playable hero. The
+            # native camera hides that hero only while the stage camera owns
+            # the view.
             self._startup_evidence["stage"] = {"map": HIDEOUT_MAP, "loaded": False}
             return
         before = bridge.scene_sandbox_status() or {}
@@ -233,9 +248,11 @@ class StageModeMixin:
 
         self._startup_wait(answering, "waiting for the Midtown console", cancel_event, timeout=60)
         self._stage_npc_preamble()
-        self._request("citadel_spectator_mode 1")
-        self._request("spec_goto " + " ".join(numeric(value) for value in MIDTOWN_OVERLOOK))
-        evidence.update(map=self._stage_map, loaded=True, overlook=list(MIDTOWN_OVERLOOK))
+        # Spawn straight into a playable hero (no Choose Hero popup and no
+        # spectator mode), then add Esc -> SWAP HERO for the native picker.
+        self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
+        self._request(STAGE_SWAP_HERO_COMMAND, allow_error=True)
+        evidence.update(map=self._stage_map, loaded=True, hero=STAGE_HERO)
         self._startup_evidence["stage"] = evidence
 
     def _stage_journal(self):
@@ -254,12 +271,51 @@ class StageModeMixin:
 
     def _apply_stage_hud(self):
         """Hide the HUD, free cursor and view model; originals return on disconnect."""
+        self._journal_stage_hud()
+        self._request("; ".join(name + " " + numeric(value) for name, value in STAGE_HUD_VALUES.items()))
+        self._verify_game_ui_values(dict(STAGE_HUD_VALUES))
+
+    def _journal_stage_hud(self):
+        """Save the first originals of every HUD control either view writes."""
         journal = self._stage_journal()
         output = self._request("; ".join(STAGE_HUD_VALUES))
         for name in STAGE_HUD_VALUES:
             journal.setdefault(name, read_cvar_value(name, output))
-        self._request("; ".join(name + " " + numeric(value) for name, value in STAGE_HUD_VALUES.items()))
-        self._verify_game_ui_values(dict(STAGE_HUD_VALUES))
+        return journal
+
+    def _apply_stage_play_hud(self):
+        """The normal playable HUD, view model and mouse look; NPCs stay off."""
+        journal = self._journal_stage_hud()
+        values = dict(STAGE_PLAY_HUD_VALUES)
+        original = journal.get("citadel_hide_replay_hud")
+        values["citadel_hide_replay_hud"] = original if original is not None else 1
+        self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
+        self._verify_game_ui_values(values)
+
+    def _stage_play_hero(self):
+        """Play hero: release the stage camera and hand the walking hero back.
+
+        Called by toggle_game_ui(True) once the game owns input. The native
+        bridge clears the stage hide as the lease releases, so whichever hero
+        the user spawned or swapped to reappears. Placed sandbox objects,
+        lights, rigs and Anim timelines are left untouched.
+        """
+        self._halt(native_action="release")
+        self._invalidate_paused_camera()
+        restoration_error = self._restore_playback_settings()
+        if restoration_error:
+            raise RuntimeError(restoration_error)
+        self._apply_stage_play_hud()
+        self._game_ui_visible = True
+        self._message("Playing the hero. Press Esc to swap hero; use your Dolly panel or free "
+                      "camera bind to return to Native Camera.", playing=False, paused_flight=False)
+        return self.status()
+
+    def _stage_enter_camera_view(self):
+        """A shot started while walking hides the playable HUD first."""
+        if self._game_ui_visible:
+            self._apply_stage_hud()
+            self._game_ui_visible = False
 
     def _restore_stage_settings(self):
         journal = getattr(self, "_stage_restore", None)
@@ -406,6 +462,7 @@ class StageModeMixin:
             self._stop_event.clear()
             self._require_probe()
             self._require_stage()
+            self._stage_enter_camera_view()
             self._require_native_dof_support(project)
             project = Project.from_dict(project.to_dict())
             speed, rate = float(speed), float(rate)

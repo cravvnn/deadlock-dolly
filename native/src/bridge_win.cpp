@@ -1093,16 +1093,28 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         // until the shot is stopped, faulted or released.
         if (state == State::Fault || state == State::Stopped || state == State::Unsupported)
             player_capture::set_hidden_handle(0, 100 + unsigned(state));
-        // Stage: keep the local Hideout hero hidden only while an active,
-        // non-faulted stage lease holds the camera; clear immediately on Fault,
-        // Stopped, Unsupported, Probe, Release, or heartbeat expiry.
+        // Stage: keep the local hero hidden while an active, non-faulted stage
+        // lease holds the camera, or while a recording/capture pass is armed
+        // (a take's pre-roll may briefly stop the lease before re-arming it).
+        // Otherwise clear it at once on Fault, Stopped, Unsupported, Probe,
+        // Release or heartbeat expiry so the playable hero reappears.
         {
             std::uint32_t wanted = 0;
-            if (stage_command && !error &&
+            const bool faulted = error || state == State::Fault || state == State::Unsupported;
+            const bool admitted = stage::session_admitted(demo_ok, demo.playing);
+            const bool lease_active =
+                stage_command &&
                 (state == State::Armed || state == State::Playing ||
                  state == State::Completed) &&
-                command && command->wire.mode != std::uint32_t(Mode::Release) &&
-                stage::session_admitted(demo_ok, demo.playing))
+                command && command->wire.mode != std::uint32_t(Mode::Release);
+            bool capture_active = false;
+            if (stage_session && !faulted && admitted && !lease_active) {
+                const auto recorder = video::status().state;
+                capture_active =
+                    recorder == video::State::starting || recorder == video::State::recording;
+            }
+            if (stage::hides_local_hero(stage_session, faulted, admitted, lease_active,
+                                        capture_active))
                 wanted = stage_local_pawn_handle();
             if (wanted != stage_hidden) {
                 stage_hidden = wanted;

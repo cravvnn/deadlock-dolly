@@ -50,8 +50,8 @@ class FakeBridge:
         self.state = "armed"
         return self.status()
 
-    def start_flight(self, session_name, owner=None):
-        self.calls.append(("start_flight", session_name, owner))
+    def start_flight(self, session_name, owner=None, pose=None, **kwargs):
+        self.calls.append(("start_flight", session_name, owner) + ((pose,) if pose is not None else ()))
         self.state = "armed"
         return self.status()
 
@@ -337,6 +337,211 @@ class StageControllerTests(unittest.TestCase):
         self.assertEqual(console.values["snd_mute_losefocus"], 1)
         self.assertEqual(console.values["host_framerate"], 0)
         self.assertFalse(any("demo_timescale" in sent for sent in console.requests))
+
+
+class MidtownBridge(FakeBridge):
+    """A bridge whose world reloads after ``map``; frames keep advancing."""
+
+    def __init__(self, name="stage:dl_midtown"):
+        super().__init__(name)
+        self.state = "probe"
+        self.generation = 1
+        self.frames = 10
+
+    def status(self):
+        self.frames += 100
+        return dict(super().status(), frame_count=self.frames)
+
+    def scene_sandbox_status(self):
+        return {"world_generation": self.generation, "world_ready": True}
+
+
+class StageConsoleWithMap(StageConsole):
+    def __init__(self, bridge):
+        super().__init__()
+        self.bridge = bridge
+
+    def request(self, command, *args, **kwargs):
+        if command.startswith("map ") and self.bridge is not None:
+            self.bridge.generation += 1
+        return super().request(command, *args, **kwargs)
+
+
+def startup_controller(stage):
+    bridge = MidtownBridge("stage:" + stage)
+    controller, _ = stage_controller(stage=stage, bridge=bridge)
+    console = StageConsoleWithMap(bridge)
+    controller._console = console
+    controller._stage_map = None  # start_stage chooses the map.
+
+    def startup_wait(check, label, cancel_event, timeout=120):
+        for _ in range(20):
+            result = check()
+            if result is not None:
+                return result
+        raise AssertionError("Startup wait never settled: " + label)
+
+    def launch(*args, stage=None, **kwargs):
+        controller._stage_map = stage
+
+    patches = [patch.object(controller, name, value) for name, value in (
+        ("_refuse_second_launch", lambda: None), ("launch", launch),
+        ("connect", lambda: {"connected": True}), ("_startup_wait", startup_wait),
+        ("_automatic_hideout_check", lambda frame: {"ready": True}),
+        ("initialize_unlocker", lambda: None), ("_wait_dashboard_preload", lambda *a: None),
+        ("_record_native_renderer", lambda: None))]
+    for active in patches:
+        active.start()
+    return controller, console, bridge, patches
+
+
+class StagePlayableHeroTests(unittest.TestCase):
+    """Stage starts on a playable hero; F8 / F9 / F10 enter the Native Camera
+    and Play hero returns to walking, with the NPC journal kept throughout."""
+
+    def start(self, stage):
+        controller, console, bridge, patches = startup_controller(stage)
+        self.addCleanup(lambda: [active.stop() for active in patches])
+        controller.start_stage("game", stage)
+        return controller, console, bridge
+
+    def owners(self, bridge):
+        return [c[1]["owner"] for c in bridge.calls
+                if isinstance(c, tuple) and c[0] == "configure_editor" and "owner" in c[1]]
+
+    def assert_playable(self, controller, console, bridge):
+        self.assertTrue(controller._game_ui_visible)
+        self.assertFalse(controller._native_active or controller._native_manual)
+        self.assertEqual(self.owners(bridge)[-1], "game_ui")
+        self.assertFalse(any(c[0] == "start_flight" for c in bridge.calls if isinstance(c, tuple)))
+        self.assertFalse(any(sent.startswith(("citadel_spectator_mode 1", "spec_goto "))
+                             for sent in console.requests))
+        # The normal HUD stays: Stage HUD hiding is never applied at startup.
+        self.assertEqual(console.values["citadel_hud_visible"], 1)
+        self.assertEqual(console.values["r_drawviewmodel"], 1)
+        self.assertNotIn("hud_free_cursor 1", " ; ".join(console.requests))
+        for name, value in stage_mode.NPC_OFF_CVARS.items():
+            self.assertEqual(console.values[name], value, name)
+
+    def test_midtown_starts_on_a_playable_hero_with_swap_hero(self):
+        controller, console, bridge = self.start("dl_midtown")
+        self.assert_playable(controller, console, bridge)
+        select = console.requests.index(stage_mode.STAGE_SELECT_HERO_COMMAND)
+        self.assertEqual(stage_mode.STAGE_SELECT_HERO_COMMAND, "selecthero hero_atlas")
+        self.assertLess(console.requests.index("map dl_midtown"), select)
+        self.assertLess(console.requests.index(stage_mode.NPC_CLEAR_COMMAND), select)
+        self.assertGreater(console.requests.index("spawn_hero_testing_controller"), select)
+        self.assertEqual(controller._startup_evidence["stage"]["hero"], "hero_atlas")
+        configured = [c[1] for c in bridge.calls if isinstance(c, tuple) and c[0] == "configure_editor"]
+        self.assertIn({"enabled": True, "stage": True, "owner": "game_ui"}, configured)
+        self.assertEqual(controller.status()["message"], stage_mode.STAGE_READY_MESSAGE)
+        self.assertEqual(controller.status()["startup_stage"], "editing_ready")
+
+    def test_hideout_starts_on_its_playable_hero(self):
+        controller, console, bridge = self.start("dl_hideout")
+        # The Hideout is not reloaded and already has its own hero.
+        self.assertFalse(any(sent.startswith(("map ", "selecthero")) for sent in console.requests))
+        self.assertTrue(controller._game_ui_visible)
+        self.assertFalse(controller._native_active or controller._native_manual)
+        self.assertEqual(self.owners(bridge)[-1], "game_ui")
+        self.assertEqual(console.values["citadel_hud_visible"], 1)
+        self.assertEqual(console.values["r_drawviewmodel"], 1)
+        self.assertFalse(any(c[0] == "start_flight" for c in bridge.calls if isinstance(c, tuple)))
+
+    def test_f9_and_f10_enter_native_camera_and_play_hero_returns(self):
+        controller, console, bridge = self.start("dl_midtown")
+        bridge.state = "armed"
+        for enter in (lambda: controller.toggle_game_ui(False),        # F8 / F9 from walking
+                      lambda: controller.enter_native_flight()):       # F10 from walking
+            bridge.calls.clear()
+            enter()
+            flights = [c for c in bridge.calls if isinstance(c, tuple) and c[0] == "start_flight"]
+            # Seeded from the rendered view (no pose) under the stage identity.
+            self.assertEqual(flights, [("start_flight", "stage:dl_midtown", None)])
+            self.assertTrue(controller._native_active and controller._native_manual)
+            self.assertFalse(controller._game_ui_visible)
+            for name, value in stage_mode.STAGE_HUD_VALUES.items():
+                self.assertEqual(console.values[name], value, name)
+            # Play hero (F9 from the camera, or a failed arm's recovery).
+            console.requests.clear()
+            bridge.calls.clear()
+            controller.toggle_game_ui(True)
+            self.assertIn("release", bridge.calls)
+            self.assertEqual(self.owners(bridge)[0], "game_ui")
+            self.assertFalse(controller._native_active or controller._native_manual)
+            self.assertTrue(controller._game_ui_visible)
+            self.assertEqual((console.values["citadel_hud_visible"], console.values["hud_free_cursor"],
+                              console.values["r_drawviewmodel"]), (1, 0, 1))
+            self.assertEqual(console.values["citadel_hide_replay_hud"], 0)  # Its original.
+            for name, value in stage_mode.NPC_OFF_CVARS.items():
+                self.assertEqual(console.values[name], value, name)
+            self.assertFalse(any("spec_target" in sent or "citadel_spectator_mode" in sent
+                                 for sent in console.requests))
+            bridge.state = "armed"
+        # Toggling back and forth keeps the first originals for disconnect.
+        controller.disconnect()
+        self.assertEqual(controller._stage_restore, {})
+        for name in stage_mode.NPC_OFF_CVARS:
+            self.assertEqual(console.values[name], 1, name)
+        self.assertEqual((console.values["citadel_hud_visible"], console.values["r_drawviewmodel"],
+                          console.values["citadel_hide_replay_hud"]), (1, 1, 0))
+
+    def test_play_hero_skips_replay_spectator_and_health_checks(self):
+        bridge = FakeBridge()
+        bridge.editor_status = lambda: {"enabled": True, "stage": True, "owner": "game_ui"}
+        controller, console = stage_controller(bridge=bridge)
+        controller._probe()
+        controller._native_active = controller._native_manual = True
+        controller._stage_npc_preamble()
+        controller._apply_stage_hud()
+        for name in ("_restore_spectator_view", "_restore_spectator_hero",
+                     "_safe_health_hud_values", "_require_own_health_hud"):
+            setattr(controller, name, lambda *a, **k: self.fail("Replay-only handoff ran in Stage"))
+        controller.toggle_game_ui(True)
+        self.assertEqual((console.values["citadel_hud_visible"], console.values["hud_free_cursor"],
+                          console.values["r_drawviewmodel"]), (1, 0, 1))
+        for name, value in stage_mode.NPC_OFF_CVARS.items():
+            self.assertEqual(console.values[name], value, name)
+        # Stop while walking keeps the game's input.
+        controller.stop()
+        self.assertEqual(controller._native_bridge().calls[-1], ("configure_editor", {"owner": "game_ui"}))
+        # With no Native Camera ever entered, disconnect still restores NPCs.
+        fresh, fresh_console = stage_controller()
+        fresh._stage_npc_preamble()
+        self.assertIsNone(fresh._restore_stage_settings())
+        self.assertEqual(fresh_console.values["citadel_trooper_spawn_enabled"], 1)
+
+    def test_shot_started_while_walking_hides_the_playable_hud(self):
+        controller, console = stage_controller()
+        controller._game_ui_visible = True
+        controller._stage_enter_camera_view()
+        self.assertFalse(controller._game_ui_visible)
+        for name, value in stage_mode.STAGE_HUD_VALUES.items():
+            self.assertEqual(console.values[name], value, name)
+        console.requests.clear()
+        controller._stage_enter_camera_view()  # Already in the camera view: no writes.
+        self.assertEqual(console.requests, [])
+
+    def test_replay_game_ui_return_is_unchanged(self):
+        source = Path(stage_mode.__file__).with_name("game_ui_handoff.py").read_text(encoding="utf-8")
+        self.assertIn('values = {"citadel_hud_visible": 1, "citadel_hide_replay_hud": 0, "hud_free_cursor": 1}',
+                      source)
+        self.assertIn("if enabled and self._stage_map:", source)
+
+    def test_native_play_hero_label_and_in_game_shortcuts(self):
+        native = Path(stage_mode.__file__).resolve().parents[1] / "native"
+        rail = (native / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        panel = (native / "src" / "dolly_overlay_panel.cpp").read_text(encoding="utf-8")
+        header = (native / "include" / "dolly_stage.hpp").read_text(encoding="utf-8")
+        editor = (native / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn('return stage ? "Play hero" : "Heroes / game UI";', header)
+        # The label follows the session; the shortcut chip stays the user's binding.
+        self.assertIn('button(stage::game_ui_label(s.stage), EditorAction::GameUI', rail)
+        self.assertIn('k::ShortcutChip(binding(EditorAction::GameUI, "F9").c_str(), 30);', rail)
+        self.assertIn('action_button(stage::game_ui_label(state.stage), EditorAction::GameUI', panel)
+        self.assertIn("owner == EditorOwner::GameUI && !in_game_shortcut(i)", editor)
+        self.assertIn("owner == EditorOwner::Disabled && !in_game_shortcut(i)", editor)
+        self.assertIn("(state.paused || state.stage) && !state.manual_active", editor)
 
 
 class StageSandboxTests(unittest.TestCase):

@@ -325,7 +325,10 @@ void dispatch(EditorAction action) noexcept {
             // running, when F8 should remain only a visibility control.
             if (state.busy || (!state.ready && !state.playing))
                 return;
-            if (state.ready && state.paused && !state.manual_active && !state.playing) {
+            // A Stage view is always editable once its shot stops: the live
+            // map never pauses, so Stage closes the panel through flight too.
+            if (state.ready && (state.paused || state.stage) && !state.manual_active &&
+                !state.playing) {
                 editor_enqueue(EditorAction::Flight);
                 return;
             }
@@ -357,7 +360,7 @@ void dispatch(EditorAction action) noexcept {
 // matching the enabled state of the other live framing controls.
 void editor_request_level_view() noexcept {
     const auto state = editor_snapshot();
-    if (!state.enabled || !state.ready || !state.paused || !state.manual_active ||
+    if (!state.enabled || !state.ready || !(state.paused || state.stage) || !state.manual_active ||
         state.playing || state.busy || state.attach_preview ||
         editor_recording_locks_cameras(editor_recording_status().state))
         return;
@@ -421,6 +424,12 @@ void leave_game_menu() noexcept {
     editor_reset_motion();
     ++gCursorRefresh;
     cursor_mode(gOwner.load());
+}
+// The editor shortcuts that stay live while the game owns input: Panel (F8),
+// Game UI (F9) and Flight (F10), each at its configured binding.
+constexpr bool in_game_shortcut(unsigned action) noexcept {
+    return action == unsigned(EditorAction::Panel) || action == unsigned(EditorAction::GameUI) ||
+           action == unsigned(EditorAction::Flight);
 }
 void dispatch_key_press(unsigned vk) noexcept {
     // Raw-input and window-message callers check foreground ownership before
@@ -537,14 +546,17 @@ void dispatch_key_press(unsigned vk) noexcept {
         if (owner == EditorOwner::Panel && gTextInput.load() &&
             ((i != 9 && i != 10) || !function_key(vk)))
             continue;
-        // Game UI passes ordinary controls through; only its explicit return key
-        // and panel toggle are editor shortcuts in that mode.
-        if (owner == EditorOwner::GameUI && i != 9 && i != 10)
+        // Game UI passes ordinary controls (Escape included) through; only the
+        // configured Panel, Game UI and Flight bindings are editor shortcuts
+        // in that mode. Flight only queues a request: input stays with the
+        // game until the controller has armed the camera and set the owner.
+        if (owner == EditorOwner::GameUI && !in_game_shortcut(i))
             continue;
         // Before the first camera exists the editor is enabled in Disabled
-        // owner mode: F8/F9 work so the replay can be scrubbed and a hero
-        // selected, while every other control passes to the game.
-        if (owner == EditorOwner::Disabled && i != 9 && i != 10)
+        // owner mode: the same three shortcuts work so the replay can be
+        // scrubbed, a hero selected or the camera opened, while every other
+        // control passes to the game.
+        if (owner == EditorOwner::Disabled && !in_game_shortcut(i))
             continue;
         // Capture and replay pause must remain usable with flight's Shift/Ctrl movement modifiers.
         const bool while_moving = owner == EditorOwner::Flight && (i == 0 || i == 2) &&

@@ -1304,6 +1304,21 @@ void stage_identity() {
              1e-12);
     clock.start(0, 5);
     close_to(clock.advance(0, 4, 1, 0), 0, "A backwards QPC sample moved the stage clock", 0);
+    // The local hero hides while the lease holds the camera or a take is armed
+    // (so a take's pre-roll never flashes it), and reappears otherwise.
+    require(stage::hides_local_hero(true, false, true, true, false) &&
+                stage::hides_local_hero(true, false, true, false, true) &&
+                stage::hides_local_hero(true, false, true, true, true),
+            "An active stage lease or armed take did not hide the local hero");
+    require(!stage::hides_local_hero(true, false, true, false, false),
+            "Stop / Play hero with no take kept the local hero hidden");
+    require(!stage::hides_local_hero(false, false, true, true, true) &&
+                !stage::hides_local_hero(true, true, true, true, true) &&
+                !stage::hides_local_hero(true, false, false, true, true),
+            "A replay, faulted or unadmitted stage hid the local hero");
+    require(std::strcmp(stage::game_ui_label(true), "Play hero") == 0 &&
+                std::strcmp(stage::game_ui_label(false), "Heroes / game UI") == 0,
+            "The Game UI action label did not follow the session kind");
 }
 
 void stage_session_checks(Fixture& f) {
@@ -1406,6 +1421,33 @@ void stage_session_checks(Fixture& f) {
             "Stage release did not hand the view back");
     f.unchanged();
     require(editor_snapshot().paused, "A released stage was not editable again");
+    // F8 closing the panel after Stop returns through the acknowledged flight
+    // handoff on a stage even when its live view reports no replay pause.
+    {
+        auto saved = std::atomic_load(&dolly::gConfig);
+        auto keyed = std::make_shared<EditorConfig>(*saved);
+        keyed->bindings[9] = {VK_F8, 0};
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(keyed));
+        const auto view = editor_snapshot();
+        dolly::gKeys[VK_F8] = false;
+        dolly::gBlocked[VK_F8] = false;
+        dolly::gAcknowledged = dolly::gLastEvent;
+        editor_update_view(true, false, false, view.pose);
+        editor_set_owner(EditorOwner::Panel);
+        const auto before = dolly::gLastEvent;
+        dolly::key_event(VK_F8, true);
+        dolly::key_event(VK_F8, false);
+        const auto& event = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
+        require(dolly::gLastEvent == before + 1 &&
+                    event.action == std::uint32_t(EditorAction::Flight) &&
+                    dolly::gOwner == EditorOwner::Panel,
+                "Closing the Stage panel after Stop did not request acknowledged flight");
+        dolly::gAcknowledged = dolly::gLastEvent;
+        std::atomic_store(&dolly::gConfig, saved);
+        editor_update_view(view.ready, view.paused, view.manual_active, view.pose, view.phase,
+                           view.tick, view.horizontal_fov, view.view_width, view.view_height);
+        editor_set_owner(EditorOwner::Flight);
+    }
     // Back to Replay for the remaining checks.
     set_stage(false);
     require(!editor_stage_mode() && !editor_snapshot().stage, "The Stage bit did not clear");
@@ -2117,6 +2159,61 @@ void editor_input_checks() {
         require(!dolly::escape_for_game(VK_ESCAPE) && dolly::gOwner == EditorOwner::Flight,
                 "The editor's Escape leaked to the game");
         dolly::key_event(VK_ESCAPE, false);
+    }
+
+    // While the game owns input (Game UI, or Disabled before a camera exists)
+    // only the configured Panel, Game UI and Flight bindings reach Dolly.
+    // Flight only queues a request: input stays with the game until the
+    // controller arms the camera. Escape always belongs to the game there.
+    {
+        auto shortcuts = std::make_shared<EditorConfig>(*std::atomic_load(&dolly::gConfig));
+        shortcuts->bindings[9] = {VK_F8, 0};
+        shortcuts->bindings[10] = {VK_F9, 0};
+        shortcuts->bindings[11] = {VK_F10, 0};
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(shortcuts));
+        for (auto owner : {EditorOwner::GameUI, EditorOwner::Disabled}) {
+            editor_set_owner(owner);
+            dolly::gAcknowledged = dolly::gLastEvent;
+            for (unsigned vk : {unsigned(VK_F10), unsigned('K'), unsigned(VK_ESCAPE)}) {
+                dolly::gKeys[vk] = false;
+                dolly::gBlocked[vk] = false;
+            }
+            const auto before = event_count();
+            dolly::key_event(VK_F10, true);
+            dolly::key_event(VK_F10, false);
+            const auto& event = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
+            require(event_count() == before + 1 &&
+                        event.action == std::uint32_t(EditorAction::Flight) &&
+                        dolly::gOwner == owner,
+                    "The Flight binding did not queue flight while the game owned input");
+            dolly::key_event('K', true);
+            dolly::key_event('K', false);
+            require(event_count() == before + 1, "A non-shortcut binding left the game's input");
+            dolly::key_event(VK_ESCAPE, true);
+            require(event_count() == before + 1 && dolly::gOwner == owner &&
+                        !dolly::gGameMenu.load() && !dolly::escape_for_game(VK_ESCAPE),
+                    "Escape was intercepted while the game owned input");
+            dolly::key_event(VK_ESCAPE, false);
+        }
+        // A rebound Flight shortcut moves; the old key passes to the game.
+        shortcuts = std::make_shared<EditorConfig>(*shortcuts);
+        shortcuts->bindings[11] = {'J', 0};
+        std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(shortcuts));
+        editor_set_owner(EditorOwner::GameUI);
+        dolly::gAcknowledged = dolly::gLastEvent;
+        dolly::gKeys['J'] = false;
+        dolly::gBlocked['J'] = false;
+        const auto before = event_count();
+        dolly::key_event(VK_F10, true);
+        dolly::key_event(VK_F10, false);
+        require(event_count() == before, "An unbound default Flight key stayed a shortcut");
+        dolly::key_event('J', true);
+        dolly::key_event('J', false);
+        const auto& rebound = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
+        require(event_count() == before + 1 &&
+                    rebound.action == std::uint32_t(EditorAction::Flight),
+                "The configured Flight binding did not reach Dolly from the game UI");
+        dolly::gAcknowledged = dolly::gLastEvent;
     }
 
     editor_set_owner(EditorOwner::Flight);
