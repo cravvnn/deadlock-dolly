@@ -695,7 +695,7 @@ BoneTransform apply_additive(const BoneTransform& base, const BoneTransform& del
 // instead of staying at the origin.
 template <class TrackOf>
 void carry_undriven_roots(const DecodedClip& clip, const rig::Skeleton& base, BoneTransform* out,
-                          TrackOf&& track_of) noexcept {
+                          TrackOf&& track_of, bool use_target_rest = false) noexcept {
     std::size_t driven = base.size();
     for (std::size_t i = 0; i < base.size() && driven == base.size(); ++i)
         if ((i >= base.parents.size() || base.parents[i] < 0) && track_of(i) >= 0)
@@ -706,10 +706,12 @@ void carry_undriven_roots(const DecodedClip& clip, const rig::Skeleton& base, Bo
     // own skeleton when the root is a clip root too: a model skeleton may
     // store root_motion turned (Deadlock's keep it a third of a turn about
     // (1, 1, 1) while the clip's is identity), and that turn must not swing
-    // the cloth roots off the body.
+    // the cloth roots off the body. Retargeted sampling already outputs
+    // `out[driven]` in the target model skeleton's bind frame, so it always
+    // uses `base.bind_local[driven]` (`use_target_rest == true`).
     BoneTransform rest = base.bind_local[driven];
     const int tr = track_of(driven);
-    if (!clip.additive && clip.skeleton && tr >= 0 &&
+    if (!use_target_rest && !clip.additive && clip.skeleton && tr >= 0 &&
         std::size_t(tr) < clip.skeleton->bind_local.size() &&
         clip.track_parents[std::size_t(tr)] < 0)
         rest = clip.skeleton->bind_local[std::size_t(tr)];
@@ -854,6 +856,8 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
         if (clip.additive) {
             // The local delta, carried from the clip bone's bind frame into
             // the target bone's: conj(T) * S * delta * conj(S) * T.
+            // `delta.position` lives in the parent bone's bind space, not the
+            // child bone's own space.
             const BoneTransform delta = blend(clip.frame_track(f0, tr), clip.frame_track(f1, tr), alpha);
             const Quat bridge = normalized(rig::quat_multiply(rig::quat_conjugate(target_rest), source_rest));
             const Quat turned = normalized(rig::quat_multiply(
@@ -861,10 +865,25 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
             BoneTransform s = b;
             s.rotation = normalized(rig::quat_multiply(b.rotation, turned));
             if (carries(i, tr)) {
+                const int src_parent = clip.track_parents[tr];
+                const Quat src_parent_rest =
+                    src_parent >= 0 ? normalized(source_bind[std::size_t(src_parent)].rotation) : Quat{};
+                const Quat tgt_parent_rest =
+                    parent >= 0 ? normalized(target_bind[std::size_t(parent)].rotation) : Quat{};
+                const Quat pos_bridge =
+                    normalized(rig::quat_multiply(rig::quat_conjugate(tgt_parent_rest), src_parent_rest));
                 float moved[3];
-                rig::quat_rotate(bridge, delta.position, moved);
+                rig::quat_rotate(pos_bridge, delta.position, moved);
                 for (int k = 0; k < 3; ++k)
                     s.position[k] = b.position[k] + moved[k] * ratio;
+            }
+            if (parent < 0) {
+                if (in_place && clip.track_parents[tr] < 0) {
+                    const BoneTransform first_delta = clip.frame_track(0, tr);
+                    for (int k = 0; k < 2; ++k)
+                        s.position[k] = b.position[k] + first_delta.position[k] * ratio;
+                }
+                s = rig::concat(motion, s);
             }
             out[i] = finite(s) ? s : b;
             target_anim[i] = parent >= 0 ? rig::concat(parent_anim, out[i]) : out[i];
@@ -909,7 +928,7 @@ bool sample_retarget(const DecodedClip& clip, const rig::Skeleton& base,
         }
         out[i] = finite(s) ? s : b;
     }
-    carry_undriven_roots(clip, base, out, track_of);
+    carry_undriven_roots(clip, base, out, track_of, /*use_target_rest=*/true);
     return true;
 }
 
@@ -985,7 +1004,7 @@ bool sample_impl(const DecodedClip& clip, const rig::Skeleton& base, double time
         }
         out[i] = finite(s) ? s : b;
     }
-    carry_undriven_roots(clip, base, out, track_of);
+    carry_undriven_roots(clip, base, out, track_of, /*use_target_rest=*/false);
     return true;
 }
 

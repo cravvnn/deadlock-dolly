@@ -567,6 +567,37 @@ void retargeting() {
     require(vc::sample_clip(*clip, none, 0.1, true, true, out) &&
                 distance(out[0].position, none.bind_local[0].position) < 1e-6,
             "nothing matched keeps the base");
+
+    // Deadlock model skeletons store `root_motion` rotated 120 deg about (1,1,1)
+    // ({0.5, 0.5, 0.5, 0.5}) while `.vnmskel` stores identity. Retargeting onto
+    // a model skeleton with undriven `$cloth` roots must NOT swing those
+    // `$cloth` roots 120 deg off the body.
+    {
+        Synth rest_synth = test_synth();
+        const auto src = test_skeleton();
+        for (std::size_t t = 0; t < rest_synth.tracks.size(); ++t)
+            for (auto& v : rest_synth.tracks[t])
+                v = src->bind_local[t];
+        for (auto& m : rest_synth.root_motion)
+            m = make(0, 0, 0);
+        const auto rest_clip = decode(rest_synth);
+
+        rig::Skeleton model_tgt;
+        model_tgt.names = {"root_motion", "pelvis", "spine_0", "$cloth_coat_0"};
+        model_tgt.parents = {-1, 0, 1, -1};
+        const Quat turn120{0.5f, 0.5f, 0.5f, 0.5f};
+        model_tgt.bind_local = {make(0, 0, 0, turn120), make(0, 0, 50), make(15, 0, 0),
+                                make(10, -5, 30)};
+        vc::ClipBinding mb;
+        require(vc::make_binding(*rest_clip, model_tgt, mb) && !mb.same_skeleton,
+                "model target retarget binding");
+        std::vector<BoneTransform> mout(model_tgt.size());
+        require(vc::sample_clip(*rest_clip, mb, model_tgt, 0.0, true, true, mout.data(), mout.size()),
+                "retarget sample on model skeleton with turned root_motion");
+        require(distance(mout[3].position, model_tgt.bind_local[3].position) < 1e-4 &&
+                    angle(mout[3].rotation, model_tgt.bind_local[3].rotation) < 1e-4,
+                "undriven $cloth root stays on body when root_motion has 120 deg model bind");
+    }
 }
 
 void corrupt() {

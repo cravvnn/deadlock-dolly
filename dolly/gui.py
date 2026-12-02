@@ -4083,14 +4083,15 @@ class DollyApp:
 
     def _scene_aim_from_camera(self):
         from . import object_picker as picks
-        from .editor_dispatch import _commit_edit
+        from .editor_dispatch import _commit_edit, _shown_move_project
         def operation():
             if self._scene_selected < 0:
                 raise ValueError("Choose a placed object first")
             index = self._scene_selected
             label = self.project.objects[index].name or "the placed object"
             pose = self._scene_camera_pose()
-            candidate = picks.aim_from_camera(self.project, index, pose[:3], pose[3:6])
+            base = _shown_move_project(self, self.project, index)
+            candidate = picks.aim_from_camera(base, index, pose[:3], pose[3:6])
             _commit_edit(self, candidate, index, move=True)
             self._scene_after_change(f"Aimed {label} from the camera.")
         self._guard("Aiming object from camera", operation)
@@ -4139,12 +4140,17 @@ class DollyApp:
 
     def _scene_object_changed(self, field):
         from . import object_picker as picks
+        from .editor_dispatch import _commit_edit, _shown_move_project
         def operation():
             if self._scene_selected < 0:
                 raise ValueError("Choose a placed object first")
             index = self._scene_selected
             item = self.project.objects[index]
-            candidate = self.project
+            key_fields = ("transform", "color", "intensity", "radius", "inner_cone", "outer_cone")
+            base = _shown_move_project(self, self.project, index) if (
+                field in key_fields or field == "flags") else self.project
+            candidate = base
+            visible_changed = False
             if field == "transform":
                 candidate = picks.set_transform(
                     candidate, index,
@@ -4165,9 +4171,11 @@ class DollyApp:
                     raise ValueError("Choose a light type from the library")
                 candidate = picks.set_properties(candidate, index, light_type=light_type)
             elif field == "flags":
+                visible = bool(self.scene_object_vars["visible"].get())
+                visible_changed = visible != bool(base.objects[index].visible)
                 candidate = picks.set_properties(
-                    candidate, index,
-                    visible=bool(self.scene_object_vars["visible"].get()),
+                    candidate if visible_changed else self.project, index,
+                    visible=visible,
                     cast_shadows=bool(self.scene_object_vars["cast_shadows"].get()),
                     include_in_players=bool(self.scene_object_vars["include_in_players"].get()))
             elif field == "color":
@@ -4189,15 +4197,15 @@ class DollyApp:
                     outer_cone=self._scene_number("outer_cone", "Outer cone", 1.0, 89.5))
             else:
                 raise ValueError(f"Unsupported object edit: {field}")
-            if candidate is self.project:
+            if candidate is base and candidate is self.project:
                 return
-            if candidate.objects[index] == self.project.objects[index]:
+            if candidate.objects[index] == self.project.objects[index] and not (
+                    field in key_fields or visible_changed):
                 return
             # One undo step per object/control gesture: a slider release or a
             # typed value after another commit of the same control coalesces.
             kind = {"inner_cone": "cone", "outer_cone": "cone"}.get(field, field)
-            if field in ("transform", "color", "intensity"):
-                from .editor_dispatch import _commit_edit
+            if field in key_fields or visible_changed:
                 _commit_edit(self, candidate, index, move=True)
             else:
                 self.project = candidate

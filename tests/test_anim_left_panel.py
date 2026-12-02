@@ -268,6 +268,66 @@ class EditorTests(unittest.TestCase):
         self.assertIn("op == 2 || op == 3", source)
         self.assertIn("kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0", source)
 
+    def test_editing_light_property_between_move_keys_preserves_other_properties(self):
+        """Editing radius or visible while scrubbed between move keys keeps
+        the interpolated position/intensity instead of teleporting back to
+        stored base values; cast_shadows does not key."""
+        app = self.make_app()
+        light = self.place_light(app)
+        self.dispatch(app, "scene_sandbox_transform", light, [0, 0, 100, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_set_intensity", light, [1.0])
+        self.dispatch(app, "scene_sandbox_set_radius", light, [500.0])
+        self.dispatch(app, "scene_anim_move_key", light, [0, 0.0, 0, 0, 0, 0, 0])
+        self.seek(app, 2.0)
+        self.dispatch(app, "scene_sandbox_transform", light, [200, 0, 100, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_set_intensity", light, [9.0])
+        self.dispatch(app, "scene_sandbox_set_radius", light, [1300.0])
+        for key in app.project.anim_timeline["moves"]:
+            key["easing"] = "linear"
+        # Scrub to t = 1.0 (shown: pos=[100,0,100], intensity=5.0, radius=900.0)
+        self.seek(app, 1.0)
+        # Toggling cast_shadows alone must NOT add a move key at 1.0 s.
+        self.dispatch(app, "scene_sandbox_set_flags", light, [1 | 0])  # visible=True, shadows=False
+        self.assertEqual([m["time_s"] for m in app.project.anim_timeline["moves"]], [0.0, 2.0])
+        # Editing radius at t = 1.0 must preserve interpolated pos=[100,0,100] & intensity=5.0.
+        self.dispatch(app, "scene_sandbox_set_radius", light, [777.0])
+        moves = sorted(app.project.anim_timeline["moves"], key=lambda m: m["time_s"])
+        self.assertEqual([m["time_s"] for m in moves], [0.0, 1.0, 2.0])
+        self.assertAlmostEqual(moves[1]["position"][0], 100.0, places=3)
+        self.assertAlmostEqual(moves[1]["intensity"], 5.0, places=3)
+        self.assertAlmostEqual(moves[1]["radius"], 777.0, places=3)
+
+    def test_cloth_edit_off_autokey_and_cloth_only_gold_diamond_removal(self):
+        """A cloth edit with Auto-Key off does not pollute a non-cloth pose
+        track; clicking a gold cloth diamond removes only cloth."""
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_control", hero, [1, 30, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 0.0, 0, 0, 0, 0, 0])
+        self.seek(app, 2.0)
+        # Auto-Key is off and no cloth track exists -> editing cloth must not add a pose key at 2.0.
+        self.dispatch(app, "scene_sandbox_rig_cloth", hero, [1, 0.6, 0.7, 0.55, 1.2, 0])
+        self.assertEqual([p["time_s"] for p in app.project.anim_timeline["poses"]], [0.0])
+        # Key cloth at 0.0 s (same key as head_yaw=30), then remove cloth only (op 3, pose[2]=1).
+        self.seek(app, 0.0)
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 0.0, 1, 0, 0, 0, 0])
+        self.assertIn("cloth", app.project.anim_timeline["poses"][0])
+        self.dispatch(app, "scene_anim_pose_key", hero, [3, 0.0, 1, 0, 0, 0, 0])
+        poses = app.project.anim_timeline["poses"]
+        self.assertEqual(len(poses), 1)
+        self.assertNotIn("cloth", poses[0])
+        self.assertEqual(poses[0]["pose"]["controls"]["head_yaw"], 30.0)
+
+    def test_float32_playhead_rounding_at_timeline_end(self):
+        """Float32 duration rounding (e.g. 1.1f) is accepted by playhead sync."""
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 0.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_timeline", 0, [0, 1.1, 0, 0, 0, 0, 0])
+        # float(1.1f) == 1.100000023841858 > 1.1
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 1.100000023841858, 0, 0, 0, 0, 0])
+        self.assertEqual(app._anim_playhead, 1.1)
+
 
 if __name__ == "__main__":
     unittest.main()

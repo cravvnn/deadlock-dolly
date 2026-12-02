@@ -680,7 +680,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         if (op == 4)
             return blend_ok(pose[1]) && zero(2, 6);
         return false;
-    case 2:  // pose keys (op 0: pose[2] 1 also keys the cloth)
+    case 2:  // pose keys (op 0: pose[2] 1 also keys cloth; op 3: pose[2] 1 clears cloth only)
     case 3:  // move keys
         if (op == 0)
             return in_time(pose[1]) && (kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0
@@ -692,7 +692,9 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
             return pose[1] >= 0 && pose[1] < double(Easing::Count) &&
                    pose[1] == std::floor(pose[1]) && zero(2, 6);
         if (op == 3)
-            return zero(1, 6);
+            return pose[1] == 0.0 && (kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0
+                                                : pose[2] == 0.0) &&
+                   zero(3, 6);
         return false;
     default:
         return false;

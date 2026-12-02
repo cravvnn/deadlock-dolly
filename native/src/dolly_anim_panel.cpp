@@ -208,7 +208,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool loop = timeline ? timeline->loop : true;
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
                           !state.attach_preview;
-    double now = has_tracks ? clock.time : 0.0;
+    double now = has_tracks ? clock.time : (timeline ? double(timeline->playhead) : 0.0);
     if (anim_.drag == DragScrub)
         now = anim_.scrub_time;
     auto screen = [&](float x, float y) { return ImVec2(o.x + x * s, o.y + y * s); };
@@ -1187,6 +1187,7 @@ KeyState key_state(const std::vector<Key>& keys, std::uint32_t uid, double time,
             nearest = gap;
             state.mark = KeyMark::Keyed;
             state.index = int(i);
+            state.key_time = double(key.time);
         }
     }
     return state;
@@ -1255,7 +1256,7 @@ bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, Editor
         char tip[96];
         if (key.mark == KeyMark::Keyed)
             std::snprintf(tip, sizeof(tip), "Keyed at %.2f s \xE2\x80\x94 click to remove",
-                          key.time);
+                          key.key_time);
         else if (key.mark == KeyMark::Animated)
             std::snprintf(tip, sizeof(tip), "Animated \xE2\x80\x94 click to key at %.2f s",
                           key.time);
@@ -1268,6 +1269,7 @@ bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, Editor
     CameraPose p{};
     if (key.mark == KeyMark::Keyed && key.index >= 0) {
         p[0] = 3;
+        p[2] = cloth && action == EditorAction::SceneAnimPoseKey ? 1.0 : 0.0;
         return d.send(action, double(key.index), &p);
     }
     p[0] = 0;
@@ -1352,7 +1354,7 @@ void anim_sync_playhead(EditorAction action) noexcept {
     if (!timeline || !timeline->active())
         return;
     const auto clock = sr::anim_clock();
-    if (clock.playing || clock.scrubbing || !std::isfinite(clock.time))
+    if (clock.scrubbing || !std::isfinite(clock.time))
         return;
     const double time = std::clamp(clock.time, 0.0, double(timeline->duration));
     // One commit per clock position and publication: a slider drag streams

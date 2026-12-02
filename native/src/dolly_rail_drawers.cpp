@@ -1294,6 +1294,8 @@ void clip_browser_frame(RailDesignState& d, bool cancel) noexcept {
                 p[5] = double(bone.angles.yaw);
                 p[6] = double(bone.angles.roll);
             }
+            if (freeze.next == 0)
+                anim_sync_playhead(EditorAction::SceneSandboxRigFreeze);
             if (!editor_enqueue(EditorAction::SceneSandboxRigFreeze, double(freeze.index), &p))
                 break;
             if (++freeze.next >= std::max<std::size_t>(total, 1)) {
@@ -1392,6 +1394,8 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
             else if (parts == 4)
                 std::snprintf(pieces, sizeof(pieces), "%s, %s, %s and %s", part[0], part[1],
                               part[2], part[3]);
+            else if (parts == 0 && tails)
+                std::snprintf(pieces, sizeof(pieces), "its tail (Tail physics off)");
         }
         std::snprintf(about, sizeof(about),
                       "Simulates %s (%u bones) after the pose and clip: gravity, the shot's "
@@ -3595,9 +3599,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     const float eye_dy = ImGui::GetIO().MousePos.y - eye_centre.y;
                     const bool eye_hover = hovered && eye_dx * eye_dx + eye_dy * eye_dy <=
                                                         (12 * scale) * (12 * scale);
+                    ss::Item shown_placed_buf{};
+                    const ss::Item& shown_placed = *anim_shown_item(&placed, shown_placed_buf);
                     if (pressed) {
                         if (eye_hover) {
-                            const bool make_visible = !placed.visible();
+                            const bool make_visible = !shown_placed.visible();
                             CameraPose p{};
                             p[0] = double((make_visible ? ss::kRowVisible : 0u) |
                                           (placed.cast_shadows() ? ss::kRowShadows : 0u) |
@@ -3621,7 +3627,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     dl->AddRectFilled(row.Min, row.Max, t::U32(fill), 4 * scale);
                     // Flat dot toggle: filled when visible, an outline with a
                     // slash when hidden; the eye itself never takes the row's fill.
-                    const bool visible_now = placed.visible();
+                    const bool visible_now = shown_placed.visible();
                     dl->AddCircle(eye_centre, 6 * scale,
                                   t::U32(eye_hover ? t::text_primary : t::text_dim), 16,
                                   (eye_hover ? 1.3f : 1.0f) * scale);

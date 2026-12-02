@@ -134,12 +134,23 @@ ClothKind kind_of(std::string_view name) noexcept {
             if (starts(w, coat))
                 return ClothKind::Coat;
     }
-    // A bare "tail" word is a body's own tail: the hero's ("tail_N" under the
-    // pelvis: Abrams, Ivy, Vyper, Infernus, Apollo, Rem, Silver), a form's
-    // ("cat_tail_N") or a creature's ("owl_tail_0", "minion0_tail_0").
-    for (std::size_t i = 0; i < t.count; ++i)
-        if (t.words[i] == "tail")
+    // Accessory chains ("belt_tail_0", "ribbon_tail_0", "tie_tail_0") stay Chain.
+    for (std::size_t i = 0; i < t.count; ++i) {
+        const std::string& w = t.words[i];
+        for (std::string_view acc :
+             {"belt", "ribbon", "tie", "strap", "tassel", "tassle", "chain", "rope", "earring",
+              "earing"})
+            if (starts(w, acc))
+                return ClothKind::Chain;
+    }
+    // A bare "tail" word (or camelCase "tailA_0") is a body's own tail: the
+    // hero's ("tail_N" under the pelvis: Abrams, Ivy, Vyper, Infernus, Apollo,
+    // Rem, Silver), a form's ("cat_tail_N") or a creature's ("owl_tail_0").
+    for (std::size_t i = 0; i < t.count; ++i) {
+        const std::string& w = t.words[i];
+        if (w == "tail" || (w.size() == 5 && starts(w, "tail")))
             return ClothKind::Tail;
+    }
     return ClothKind::Chain;
 }
 
@@ -1297,8 +1308,9 @@ Quat fit_rotation(const float a[9], Quat q, int iterations) noexcept {
         const float angle = length3(omega);
         if (!(angle > 1e-7f) || !std::isfinite(angle))
             break;
+        const float step = std::min(angle, kPi * 0.5f);
         const float axis[3] = {omega[0] / angle, omega[1] / angle, omega[2] / angle};
-        q = quat_normalize(quat_multiply(quat_axis_angle(axis, angle), q));
+        q = quat_normalize(quat_multiply(quat_axis_angle(axis, step), q));
     }
     return q;
 }
@@ -1339,7 +1351,7 @@ void sheet_turns(Solve& solve) {
             s.turn[n] = Quat{};
             continue;
         }
-        // Start from the turn of its own segment.
+        // Start from the turn of its own segment (or first child link for a root).
         Quat guess{};
         if (node.parent >= 0) {
             const auto j = std::size_t(node.parent);
@@ -1347,6 +1359,17 @@ void sheet_turns(Solve& solve) {
             sub3(fk(n), fk(j), r);
             sub3(&s.drape[n * 3], &s.drape[j * 3], d);
             guess = rotation_between(r, d);
+        } else {
+            for (const ClothLink& link : rig.links) {
+                if (link.a == n || link.b == n) {
+                    const std::size_t other = link.a == n ? link.b : link.a;
+                    float r[3], d[3];
+                    sub3(fk(other), fk(n), r);
+                    sub3(&s.drape[other * 3], &s.drape[n * 3], d);
+                    guess = rotation_between(r, d);
+                    break;
+                }
+            }
         }
         s.turn[n] = fit_rotation(&s.rot_fit[n * 9], guess, 24);
     }
@@ -1421,8 +1444,6 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
         for (int i = 0; i < 3; ++i)
             along[i] = env.wind[i] / wind_speed;
     const float gust_amount = 0.25f * std::clamp(env.gust, 0.0f, 2.5f);
-    // A node's root rotation for its bind direction (a yaw in practice).
-    const Quat root_turn = solve.root_rotation;
     float max_speed = 0.0f;
     for (std::size_t n = 0; n < rig.nodes.size(); ++n) {
         const ClothNode& node = rig.nodes[n];
@@ -1469,11 +1490,12 @@ void integrate(Solve& solve, const ClothSettings& settings, const ClothEnvironme
         // body and onto the floor; standing, walking and running it keeps
         // the authored hang.
         if (node.sheet && node.drive_count) {
-            float bind_dir[3];
-            quat_rotate(root_turn, node.rest_dir, bind_dir);
-            const float lb = length3(bind_dir), la = length3(animated);
+            // Compare world vertical direction against the upright bind hang
+            // (`node.rest_dir[2]` unrotated, so pitching the root object also
+            // loosens the coat to drape onto the floor).
+            const float lb = length3(node.rest_dir), la = length3(animated);
             if (lb > 1e-4f && la > 1e-4f) {
-                const float lift = animated[2] / la - bind_dir[2] / lb;  // + : raised
+                const float lift = animated[2] / la - node.rest_dir[2] / lb;  // + : raised
                 const float u = std::clamp((0.8f - lift) / 0.45f, 0.0f, 1.0f);
                 spring *= kClothDrapeSpring + (1.0f - kClothDrapeSpring) * u * u * (3.0f - 2.0f * u);
             }

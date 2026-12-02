@@ -20,8 +20,9 @@ enum class KeyMark : int { None = 0, Animated, Keyed };
 inline constexpr double kKeyNear = 0.02;
 struct KeyState {
     KeyMark mark = KeyMark::None;
-    int index = -1;     // the gold key's index in the timeline's poses / moves
-    double time = 0.0;  // the Anim clock the panel shows
+    int index = -1;         // the gold key's index in the timeline's poses / moves
+    double time = 0.0;      // the Anim clock the panel shows
+    double key_time = 0.0;  // the matched gold key's own timestamp
 };
 // The Anim clock the left panel evaluates at: the clock while the timeline
 // has tracks, else its published playhead (0 with no timeline).

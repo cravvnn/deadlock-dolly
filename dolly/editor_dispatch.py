@@ -277,6 +277,42 @@ def _scene_delete(app, event, publish):
     _scene_changed(app, publish, "Removed the placed object.")
 
 
+def _shown_move_project(app, project, index):
+    """``project`` with object ``index`` holding the move values the timeline
+    shows at the playhead (position, angles, scale, visible, and light look).
+    Editing one property while scrubbed between move keys then preserves all
+    other evaluated move properties instead of overwriting them with stale
+    stored base fields."""
+    from . import anim_timeline
+    timeline = getattr(project, "anim_timeline", None) or {}
+    if not timeline:
+        return project
+    objects = list(getattr(project, "objects", None) or ())
+    if not 0 <= index < len(objects):
+        return project
+    obj = objects[index]
+    uid = int(getattr(obj, "uid", 0) or 0)
+    if not uid or not anim_timeline.has_track(timeline, "moves", uid):
+        return project
+    shown = anim_timeline.evaluate_move(timeline, uid, _anim_playhead(app))
+    if shown is None:
+        return project
+    updates = {
+        "position": list(shown["position"]),
+        "angles": list(shown["angles"]),
+        "scale": float(shown["scale"]),
+        "visible": bool(shown.get("visible", obj.visible)),
+    }
+    if getattr(obj, "is_light", False):
+        for field in ("intensity", "radius", "inner_cone", "outer_cone"):
+            if field in shown:
+                updates[field] = float(shown[field])
+        if "color" in shown:
+            updates["color"] = list(shown["color"])
+    objects[index] = replace(obj, **updates)
+    return replace(project, objects=objects)
+
+
 def _scene_transform(app, event, publish):
     from . import object_picker as picks
     index = _scene_index(event)
@@ -284,8 +320,9 @@ def _scene_transform(app, event, publish):
     if len(pose) < 7 or any(isinstance(pose[i], bool) or not isinstance(pose[i], (int, float))
                             or not math.isfinite(pose[i]) for i in range(7)):
         raise ValueError("Scene sandbox transform is invalid")
+    base = _shown_move_project(app, app.project, index)
     _commit_edit(app, picks.set_transform(
-        app.project, index, position=[pose[0], pose[1], pose[2]],
+        base, index, position=[pose[0], pose[1], pose[2]],
         angles=[pose[3], pose[4], pose[5]], scale=pose[6]), index, move=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "transform"))
 
@@ -304,13 +341,12 @@ def _scene_pose_values(event, count):
     return values
 
 
-def _scene_set(app, event, publish, *, kind, **changes):
+def _scene_set(app, event, publish, *, kind, move=None, **changes):
     from . import object_picker as picks
     index = _scene_index(event)
-    # Every keyable property (a light's look, visibility) auto-keys; the
-    # transform-free switches re-key the same values harmlessly.
-    _commit_edit(app, picks.set_properties(app.project, index, **changes), index,
-                 move=kind in ("color", "intensity", "radius", "cone", "flags"))
+    key_move = kind in ("color", "intensity", "radius", "cone") if move is None else bool(move)
+    base = _shown_move_project(app, app.project, index) if key_move else app.project
+    _commit_edit(app, picks.set_properties(base, index, **changes), index, move=key_move)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, kind))
 
 
@@ -350,8 +386,14 @@ def _scene_set_flags(app, event, publish):
     if raw != int(raw) or int(raw) < 0 or (int(raw) & ~0b1111):
         raise ValueError("Unknown scene sandbox flags")
     flags = int(raw)
-    _scene_set(app, event, publish, kind="flags",
-               visible=bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE),
+    visible = bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE)
+    index = _scene_index(event)
+    shown_proj = _shown_move_project(app, app.project, index)
+    shown_objs = list(getattr(shown_proj, "objects", None) or ())
+    visible_changed = (0 <= index < len(shown_objs)
+                       and bool(shown_objs[index].visible) != visible)
+    _scene_set(app, event, publish, kind="flags", move=visible_changed,
+               visible=visible,
                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
                include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS))
 
@@ -481,7 +523,8 @@ def _scene_aim_from_camera(app, event, publish):
     from . import object_picker as picks
     index = _scene_index(event)
     position = _scene_pose_values(event, 6)
-    _commit_edit(app, picks.aim_from_camera(app.project, index, position[:3], position[3:6]),
+    base = _shown_move_project(app, app.project, index)
+    _commit_edit(app, picks.aim_from_camera(base, index, position[:3], position[3:6]),
                  index, move=True)
     label = app.project.objects[index].name or "the placed object"
     _scene_changed(app, publish, f"Aimed {label} from the camera.")
@@ -671,7 +714,7 @@ def _scene_rig_freeze(app, event, publish):
         app._scene_rig_freeze_pending = pending
         return
     app._scene_rig_freeze_pending = None
-    pose = rig_pose.frozen(current[index].rig_pose, pending["bones"])
+    pose = rig_pose.frozen(_shown_rig_pose(app, current[index]), pending["bones"])
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     label = current[index].name or "the character"
     count = len(pending["bones"])
@@ -943,10 +986,14 @@ def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
     playhead = _anim_playhead(app)
     if move and (enabled or anim_timeline.has_track(timeline, "moves", uid)):
         timeline, _key = anim_timeline.capture_move(timeline, uid, playhead, obj)
-    if pose and getattr(obj, "is_character", False) \
-            and (enabled or anim_timeline.has_track(timeline, "poses", uid)):
-        timeline, _key = anim_timeline.capture_pose(
-            timeline, uid, playhead, obj.rig_pose, cloth=True if cloth and enabled else None)
+    if pose and getattr(obj, "is_character", False):
+        if cloth:
+            if enabled or anim_timeline.has_cloth_track(timeline, uid):
+                timeline, _key = anim_timeline.capture_pose(
+                    timeline, uid, playhead, obj.rig_pose, cloth=True)
+        elif enabled or anim_timeline.has_track(timeline, "poses", uid):
+            timeline, _key = anim_timeline.capture_pose(
+                timeline, uid, playhead, obj.rig_pose, cloth=None)
     if timeline == (getattr(project, "anim_timeline", None) or {}):
         return project
     return replace(project, anim_timeline=timeline)
@@ -999,9 +1046,11 @@ def _scene_anim_timeline(app, event, publish):
         return
     if op == 1:
         duration, _loop = anim_timeline.settings(timeline)
-        if not 0.0 <= value <= duration:
+        # Allow float32 rounding at the end of the timeline (e.g. 1.1f).
+        if not -1e-4 <= value <= duration + 1e-4:
             raise ValueError("The playhead must stay inside the timeline")
-        app._anim_playhead = round(value, 4) + 0.0
+        clamped = min(duration, max(0.0, value))
+        app._anim_playhead = round(clamped, 4) + 0.0
         app._anim_playhead_epoch = (int(getattr(app, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
         publish()
         return
@@ -1156,9 +1205,9 @@ def _scene_anim_key(app, event, publish, name):
     from . import anim_timeline
     op, a, *rest = _scene_pose_values(event, 7)
     merge = rest[-1]
-    # A pose capture's pose[2] == 1 also keys the cloth settings (the Cloth
-    # tab's diamond).
-    with_cloth = name == "poses" and op == 0 and rest[0] == 1
+    # A pose capture's pose[2] == 1 also keys the cloth settings; on op 3
+    # (delete) pose[2] == 1 strips only cloth from that pose key.
+    with_cloth = name == "poses" and op in (0, 3) and rest[0] == 1
     if op not in (0, 1, 2, 3) or any(rest[1 if with_cloth else 0:-1]) or merge not in (0, 1) \
             or (merge and op != 1):
         raise ValueError("The keyframe edit is invalid")
@@ -1209,8 +1258,12 @@ def _scene_anim_key(app, event, publish, name):
     else:
         if a:
             raise ValueError("The keyframe edit is invalid")
-        _anim_set(app, anim_timeline.delete_key(timeline, name, index))
-        _scene_changed(app, publish, f"Removed a {noun} key of {_anim_label(app, uid)}.")
+        if with_cloth:
+            _anim_set(app, anim_timeline.clear_cloth_key(timeline, index))
+            _scene_changed(app, publish, f"Removed a cloth key of {_anim_label(app, uid)}.")
+        else:
+            _anim_set(app, anim_timeline.delete_key(timeline, name, index))
+            _scene_changed(app, publish, f"Removed a {noun} key of {_anim_label(app, uid)}.")
 
 
 def _native_operation(app, label, function, bridge, *, complete=None):

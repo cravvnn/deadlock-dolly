@@ -99,7 +99,7 @@ struct WireMoveKey {
     float intensity;
     float color[3];
     float radius;      // light range (model units)
-    float inner_cone;  // spot inner / outer cone (degrees, 0 = point light)
+    float inner_cone;  // spot inner / outer cone (degrees; outer_cone 1..89.5 on light keys)
     float outer_cone;
 };
 // A pose payload row: a DLYRIG01 row without its uid.

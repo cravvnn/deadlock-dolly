@@ -559,6 +559,19 @@ def delete_key(timeline, name, index) -> dict:
     return _finish(result)
 
 
+def clear_cloth_key(timeline, index) -> dict:
+    """Remove only the cloth layer from pose key ``index``, preserving its
+    other pose layers (deletes the key only if cloth was its sole content)."""
+    result = _base(timeline)
+    keys = _key_list(result, "poses", index)
+    if "cloth" not in keys[index]:
+        return _finish(result)
+    keys[index].pop("cloth", None)
+    if not keys[index].get("pose"):
+        del keys[index]
+    return _finish(result)
+
+
 def key_at(timeline, name, uid, time_s):
     """Index of ``uid``'s key at ``time_s`` in ``"poses"`` / ``"moves"`` (or None)."""
     for index, key in enumerate((timeline or {}).get(name, [])):
