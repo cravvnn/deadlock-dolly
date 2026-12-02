@@ -401,6 +401,30 @@ struct EditorConfig {
 // switches, preset, intensity). Bit 28 marks a Stage session: a live local map
 // with no replay. Older DLLs mask the particle fields and ignore it.
 constexpr std::uint32_t kEditorConfigStage = 1u << 28;
+// Bits 29..31: the Stage fixed-step FPS while an export runs without the native
+// video recorder (a standalone Players pass). 0 off, 1 30, 2 60, 3 120, 4 300,
+// 5 600; 6 and 7 decode as off. The ABI and mapping size are unchanged.
+constexpr unsigned kEditorConfigStageStepShift = 29;
+constexpr std::uint32_t kEditorConfigStageStepMask = 7u << kEditorConfigStageStepShift;
+constexpr std::uint32_t editor_stage_step_fps(std::uint32_t reserved) noexcept {
+    switch ((reserved & kEditorConfigStageStepMask) >> kEditorConfigStageStepShift) {
+    case 1: return 30;
+    case 2: return 60;
+    case 3: return 120;
+    case 4: return 300;
+    case 5: return 600;
+    default: return 0;
+    }
+}
+constexpr std::uint32_t editor_stage_step_bits(std::uint32_t fps) noexcept {
+    const std::uint32_t code = fps == 30    ? 1
+                               : fps == 60  ? 2
+                               : fps == 120 ? 3
+                               : fps == 300 ? 4
+                               : fps == 600 ? 5
+                                            : 0;
+    return code << kEditorConfigStageStepShift;
+}
 // EditorStatus.flags bit 7: the native editor runs a Stage session.
 constexpr std::uint32_t kEditorStatusStage = 128u;
 struct EditorEvent {
@@ -869,6 +893,9 @@ struct EditorSnapshot {
 EditorSnapshot editor_snapshot() noexcept;
 // Cheap read of the published Stage bit for the view callback (no snapshot copy).
 bool editor_stage_mode() noexcept;
+// The Stage fixed-step FPS Dolly published (EditorConfig.reserved bits 29..31)
+// for a Stage session, 0 when off or after the editor disconnects or closes.
+std::uint32_t editor_stage_fixed_step_fps() noexcept;
 // Native recorder state is separate from replay playback. Pausing a replay
 // leaves its recorder open until Finish recording has drained it.
 video::Status editor_recording_status() noexcept;

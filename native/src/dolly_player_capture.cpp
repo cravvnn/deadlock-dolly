@@ -71,6 +71,11 @@ std::atomic<std::uint64_t> hiddenLastSetFrame{0}, hiddenLastClearFrame{0};
 std::atomic<unsigned> hiddenLastSetSite{0}, hiddenLastClearSite{0};
 std::atomic<unsigned> hiddenSiteCounts[16]{};
 std::array<std::atomic<std::uint64_t>, HideSlots> hideOwners{};
+// Stage hiding also remembers which instance record the hero's producer wrote
+// in each slot (hide_record_fingerprint, 0 = unread), so allow_draw can tell a
+// recycled slot from the hero's own draw.
+std::array<std::atomic<std::uint64_t>, HideSlots> hideRecords{};
+std::atomic<unsigned> stageHideVerified{0}, stageHideRecycled{0}, stageHideUnverified{0};
 std::atomic<unsigned> hideAuditRemaining{0}, hideAuditDraws{0}, hideAuditOtherSlot{0};
 std::atomic<unsigned> hideAuditWindow{0};
 std::atomic<unsigned> hideAuditSlots[32]{};
@@ -684,6 +689,34 @@ std::uintptr_t buffer(std::uintptr_t global) noexcept {
                                              sceneLayout.gpu_buffer)
                      : 0;
 }
+// The CPU instance record at `index` in the scene's record stack this frame.
+bool scene_instance_record(unsigned index, std::uint32_t (&record)[8]) noexcept {
+    if (!sceneBase)
+        return false;
+    const auto stack = value<std::uintptr_t>(sceneBase + sceneLayout.stack);
+    const auto base = value<std::uintptr_t>(stack + 0x18);
+    const auto end = value<std::uintptr_t>(stack + 8);
+    if (!stack || !base || end < base)
+        return false;
+    const auto address = base + static_cast<std::uint64_t>(index) * 32;
+    return address >= base && address <= end && end - address >= sizeof(record) &&
+           read(address, record);
+}
+// Remember the owner of one produced instance for the draw hook. Stage hiding
+// also fingerprints the record the producer just wrote in that slot.
+void remember_hide_owner(int result, std::uint32_t owner, std::uint32_t engineFrame) noexcept {
+    if (result < 0 || static_cast<unsigned>(result) >= HideSlots)
+        return;
+    std::uint64_t fingerprint = 0;
+    if (stageHidden.load(std::memory_order_relaxed)) {
+        std::uint32_t record[8]{};
+        if (scene_instance_record(static_cast<unsigned>(result), record))
+            fingerprint = hide_record_fingerprint(record);
+    }
+    hideRecords[result].store(fingerprint, std::memory_order_relaxed);
+    hideOwners[result].store((std::uint64_t(engineFrame) << 32) | owner,
+                             std::memory_order_relaxed);
+}
 // Diagnostics keep a chronological log. Shot exports recycle only unreferenced
 // slots; GPU evidence stays pinned until verification and redirect both finish.
 struct Write {
@@ -753,10 +786,7 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
                               captureActive.load(std::memory_order_acquire))) {
         const int result = forward_producer(original, originalSeptember, a, object, mesh, opaque,
                                             params, mode, flag, outA, outB, outC);
-        if (result >= 0 && static_cast<unsigned>(result) < HideSlots)
-            hideOwners[result].store((std::uint64_t(frame()) << 32) |
-                                         value<std::uint32_t>(obj + sceneLayout.owner),
-                                     std::memory_order_relaxed);
+        remember_hide_owner(result, value<std::uint32_t>(obj + sceneLayout.owner), frame());
         return result;
     }
     // Without a capture request, forward once and skip the shared table.
@@ -772,9 +802,8 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         if (!owner_is_player(owner, obj)) {
             const int result = forward_producer(original, originalSeptember, a, object, mesh,
                                                 opaque, params, mode, flag, outA, outB, outC);
-            if (stage_hiding && result >= 0 && static_cast<unsigned>(result) < HideSlots)
-                hideOwners[result].store((std::uint64_t(frame()) << 32) | owner,
-                                         std::memory_order_relaxed);
+            if (stage_hiding)
+                remember_hide_owner(result, owner, frame());
             // Instance indices are recycled, including within one frame. A
             // non-selected owner must replace any old selected-owner entry.
             // Otherwise equal GPU record words can validate a stale identity.
@@ -794,11 +823,9 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         if (sequenceV3 && authoredReplayTime.load(std::memory_order_acquire) < 0.0) {
             const int preResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                    opaque, params, mode, flag, outA, outB, outC);
-            if (stageHidden.load(std::memory_order_relaxed) != 0 && preResult >= 0 &&
-                static_cast<unsigned>(preResult) < HideSlots)
-                hideOwners[preResult].store(
-                    (std::uint64_t(frame()) << 32) | value<std::uint32_t>(obj + sceneLayout.owner),
-                    std::memory_order_relaxed);
+            if (stageHidden.load(std::memory_order_relaxed) != 0)
+                remember_hide_owner(preResult, value<std::uint32_t>(obj + sceneLayout.owner),
+                                    frame());
             return preResult;
         }
         ++producerKnownCalls;
@@ -811,10 +838,8 @@ int hook_common(std::uintptr_t a, void* object, void* mesh, void* opaque, void* 
         const int sequenceResult = forward_producer(original, originalSeptember, a, object, mesh,
                                                     opaque, params, mode, flag, outA, outB, outC);
         const auto ownerHandle = value<std::uint32_t>(obj + sceneLayout.owner);
-        if (stageHidden.load(std::memory_order_relaxed) != 0 && sequenceResult >= 0 &&
-            static_cast<unsigned>(sequenceResult) < HideSlots)
-            hideOwners[sequenceResult].store((std::uint64_t(engineFrame) << 32) | ownerHandle,
-                                             std::memory_order_relaxed);
+        if (stageHidden.load(std::memory_order_relaxed) != 0)
+            remember_hide_owner(sequenceResult, ownerHandle, engineFrame);
         const auto stack = value<std::uintptr_t>(sceneBase + sceneLayout.stack);
         const auto base = value<std::uintptr_t>(stack + 0x18);
         const auto end = value<std::uintptr_t>(stack + 8);
@@ -1700,6 +1725,10 @@ void hide_report() noexcept {
           << hiddenLastClearSite.load(std::memory_order_relaxed) << " hooks "
           << drawHooks.load(std::memory_order_relaxed) << " producer "
           << (producerInstalled ? 1 : 0) << " frame " << frame() << "\n";
+        f << "stage " << stageHidden.load(std::memory_order_relaxed) << " verified "
+          << stageHideVerified.load(std::memory_order_relaxed) << " recycled "
+          << stageHideRecycled.load(std::memory_order_relaxed) << " unverified "
+          << stageHideUnverified.load(std::memory_order_relaxed) << "\n";
         f << "sites";
         for (unsigned i = 0; i < 16; ++i)
             if (auto count = hiddenSiteCounts[i].load(std::memory_order_relaxed))
@@ -1772,6 +1801,9 @@ void set_stage_hidden_handle(std::uint32_t handle) noexcept {
         return;
     stageHidden.store(handle, std::memory_order_release);
     if (handle) {
+        stageHideVerified.store(0, std::memory_order_relaxed);
+        stageHideRecycled.store(0, std::memory_order_relaxed);
+        stageHideUnverified.store(0, std::memory_order_relaxed);
         hidingActive.store(true, std::memory_order_release);
         // Same hook requests as attach hiding; the overlay installs them.
         wantDrawHooks.store(true, std::memory_order_release);
@@ -1781,6 +1813,7 @@ void set_stage_hidden_handle(std::uint32_t handle) noexcept {
     } else {
         hidingActive.store(hiddenHandle.load(std::memory_order_acquire) != 0,
                            std::memory_order_release);
+        hide_report();
     }
 }
 std::uint32_t stage_hidden_handle() noexcept {
@@ -1870,7 +1903,21 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
     const bool attachHit =
         !capturing &&
         (hide_owner_matches(entry, target, now) || hide_owner_matches(entry, other, now));
-    if (attachHit || hide_owner_matches(entry, stage, now)) {
+    if (attachHit) {
+        hiddenDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (stage && hide_owner_matches(entry, stage, now)) {
+        const std::uint64_t stored = hideRecords[index].load(std::memory_order_relaxed);
+        std::uint32_t record[8]{};
+        const bool readable = stored && scene_instance_record(index, record);
+        const std::uint64_t live = readable ? hide_record_fingerprint(record) : 0;
+        if (!stage_hide_matches(entry, stage, now, stored, readable, live)) {
+            stageHideRecycled.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        (stored && readable ? stageHideVerified : stageHideUnverified)
+            .fetch_add(1, std::memory_order_relaxed);
         hiddenDrawsSkipped.fetch_add(1, std::memory_order_relaxed);
         return false;
     }

@@ -590,6 +590,23 @@ def _uint(value, name):
 # echoes it while the game is connected.
 STAGE_CONFIG_SHIFT = 28
 STAGE_STATUS_FLAG = 128
+# Bits 29..31 carry the Stage fixed-step FPS for an export that runs without the
+# native video recorder (a standalone Players pass): 0 off, 1..5 these rates.
+STAGE_STEP_SHIFT = 29
+STAGE_STEP_FPS = (0, 30, 60, 120, 300, 600)
+
+
+def stage_step_bits(fps) -> int:
+    """EditorConfig.reserved bits 29..31 for a Stage fixed-step FPS (0 = off)."""
+    if isinstance(fps, bool) or not isinstance(fps, int) or fps not in STAGE_STEP_FPS:
+        raise ValueError("Stage fixed-step FPS must be 0, 30, 60, 120, 300, or 600")
+    return STAGE_STEP_FPS.index(fps) << STAGE_STEP_SHIFT
+
+
+def stage_step_fps(reserved) -> int:
+    """The Stage fixed-step FPS in EditorConfig.reserved (codes 6 and 7 are off)."""
+    code = (int(reserved) >> STAGE_STEP_SHIFT) & 7
+    return STAGE_STEP_FPS[code] if code < len(STAGE_STEP_FPS) else 0
 
 
 def pack_config(sequence, owner_sequence, ack_event, values):
@@ -674,11 +691,13 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     stage = values.get("stage", False)
     if type(stage) is not bool:
         raise ValueError("The Stage switch must be a boolean")
+    step = stage_step_bits(values.get("stage_fixed_step_fps", 0))
     # Bits 0..15 spawn height, 16 enabled, 17 despawn, 18..21 preset, 22..27
-    # intensity x 20, 28 Stage session (no replay; Replay-only controls hidden).
+    # intensity x 20, 28 Stage session (no replay; Replay-only controls hidden),
+    # 29..31 Stage fixed-step FPS code (only meaningful with bit 28).
     confetti = (confetti_height | int(confetti_enabled) << 16 |
                 int(confetti_despawn) << 17 | preset << 18 | min(intensity, 63) << 22
-                | int(stage) << STAGE_CONFIG_SHIFT)
+                | int(stage) << STAGE_CONFIG_SHIFT | (step if stage else 0))
     return CONFIG.pack(
         CONFIG_MAGIC, _uint(sequence, "sequence"), EDITOR_ABI, int(enabled), OWNERS.index(owner),
         _uint(owner_sequence, "owner sequence"), selected, count, _uint(ack_event, "event acknowledgement"),

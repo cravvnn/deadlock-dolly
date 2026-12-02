@@ -32,6 +32,9 @@ namespace dolly {
 namespace {
 std::atomic<HWND> gWindow{nullptr};
 std::atomic<bool> gConnected{false}, gOverlay{false}, gInput{false}, gFocused{false};
+// Stage fixed-step FPS decoded from EditorConfig.reserved bits 29..31; 0 while
+// disconnected, outside a Stage session or once the editor closes.
+std::atomic<std::uint32_t> gStageStepFps{0};
 std::atomic<EditorOwner> gOwner{EditorOwner::Disabled};
 // Unfocused is never an assigned owner and marks an inactive menu handoff.
 std::atomic<EditorOwner> gReShadePriorOwner{EditorOwner::Unfocused};
@@ -742,6 +745,9 @@ BOOL WINAPI clip_cursor_hook(const RECT* rect) {
 bool editor_stage_mode() noexcept {
     auto c = std::atomic_load(&gConfig);
     return c && gConnected.load() && (c->reserved & kEditorConfigStage) != 0;
+}
+std::uint32_t editor_stage_fixed_step_fps() noexcept {
+    return gConnected.load() ? gStageStepFps.load(std::memory_order_acquire) : 0;
 }
 EditorSnapshot editor_snapshot() noexcept {
     EditorSnapshot result{};
@@ -2343,6 +2349,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     return;
                 }
                 std::atomic_store(&gConfig, next);
+                gStageStepFps.store((c.reserved & kEditorConfigStage) && c.enabled
+                                        ? editor_stage_step_fps(c.reserved)
+                                        : 0,
+                                    std::memory_order_release);
                 accepted = std::uint32_t(after);
                 if (c.speed != configured_speed) {
                     gSpeed = c.speed;
@@ -2373,6 +2383,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         cursor_mode(current_focus ? gOwner.load() : EditorOwner::Unfocused);
     }
     if (!connected) {
+        gStageStepFps.store(0, std::memory_order_release);
         std::atomic_store(&gDofConfig, std::shared_ptr<const EditorDofConfig>{});
         std::atomic_store(&gCitadelDofConfig, std::shared_ptr<const EditorCitadelDofConfig>{});
         std::atomic_store(&gFollowConfig, std::shared_ptr<const EditorFollowConfig>{});

@@ -1599,8 +1599,12 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     } else if (!completed) {
         if (stage_command) {
             // No replay clock: QPC in real time, speed / fps per admitted view
-            // while a fixed-step export records. Never gated on a demo tick.
-            phase = stage_clock.advance(phase, now, c.speed, video::fixed_step_fps());
+            // while a fixed-step export records. Never gated on a demo tick. A
+            // standalone Players pass runs without the native recorder, so the
+            // rate Dolly published for the Stage export holds the clock instead.
+            phase = stage_clock.advance(
+                phase, now, c.speed,
+                stage::step_fps(video::fixed_step_fps(), editor_stage_fixed_step_fps()));
         } else if (c.flags & kFrozen) {
             if (!demo.paused || demo.tick != last_tick) {
                 fault = 14;

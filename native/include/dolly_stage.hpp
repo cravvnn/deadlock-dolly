@@ -56,6 +56,13 @@ inline const char* game_ui_label(bool stage) noexcept {
     return stage ? "Play hero" : "Heroes / game UI";
 }
 
+// The fixed-step rate the stage clock follows: the native recorder's while it
+// records, else the Stage export rate Dolly published (a standalone Players
+// pass), else 0 for real time.
+inline std::uint32_t step_fps(std::uint32_t recorder_fps, std::uint32_t editor_fps) noexcept {
+    return recorder_fps ? recorder_fps : editor_fps;
+}
+
 // The stage shot clock. Real time: the phase follows the QPC wall clock from
 // the Play anchor. Fixed-step export: each admitted main view advances the
 // phase by exactly speed / fps, so video, depth, the Players matte, camera

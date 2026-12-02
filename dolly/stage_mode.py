@@ -34,22 +34,35 @@ MIDTOWN_MAP = "dl_midtown"
 STAGE_MAPS = (HIDEOUT_MAP, MIDTOWN_MAP)
 _MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 
-# Midtown is a live match. Stop lane troopers, neutrals and practice bots, and
-# remove the ones already walking, before the stage is handed to the user.
+# Midtown is a live match. Stop lane troopers, neutrals and practice bots
+# before the map loads (so no wave ever spawns), and remove any live ones once
+# it has. The ~190 ``npc_trooper`` entities Midtown keeps afterwards are its
+# dormant pool (EF_NODRAW, LIFE_DEAD, Inert, no nav area), not walking units.
 NPC_OFF_CVARS = {"citadel_trooper_spawn_enabled": 0, "citadel_npc_spawn_enabled": 0,
                  "citadel_neutral_spawn_enabled": 0, "citadel_spawn_practice_bots": 0}
-NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs"
-# The Native Camera hides the game HUD, its free cursor and the view model.
+NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
+# The Native Camera hides the game HUD, its free cursor and the view model, and
+# the playable hero's own world-space health bar, which citadel_hud_visible 0
+# leaves floating where the hidden Midtown hero stands.
 STAGE_HUD_VALUES = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1,
-                    "hud_free_cursor": 0, "r_drawviewmodel": 0}
+                    "hud_free_cursor": 0, "r_drawviewmodel": 0,
+                    "citadel_hud_hide_own_health": 1}
+# Play hero returns these to the user's journaled originals.
+STAGE_PLAY_RESTORED = ("citadel_hide_replay_hud", "citadel_hud_hide_own_health")
 # Playing the hero shows the normal playable HUD and view model with mouse
 # look. The free cursor stays off: it would turn walking into a menu cursor.
 STAGE_PLAY_HUD_VALUES = {"citadel_hud_visible": 1, "hud_free_cursor": 0, "r_drawviewmodel": 1}
-# Midtown starts on a playable hero; the testing controller adds Deadlock's own
-# Esc -> SWAP HERO entry, which opens the native Select Hero screen.
+# A fresh Midtown player has no team and sits on the Choose Hero popup, where
+# ``selecthero`` does nothing. Joining The Hidden King first (``changeteam 2``)
+# lets ``selecthero`` spawn the playable hero; the testing controller then
+# enables Deadlock's sandbox controls behind Esc -> SWAP HERO.
+STAGE_TEAM = 2
+STAGE_TEAM_COMMAND = "changeteam %d" % STAGE_TEAM
 STAGE_HERO = "hero_atlas"
 STAGE_SELECT_HERO_COMMAND = "selecthero " + STAGE_HERO
 STAGE_SWAP_HERO_COMMAND = "spawn_hero_testing_controller"
+STAGE_PLAYER_QUERY = "ent_find player"
+_PLAYER_ENTITY = re.compile(r"'player'\s*:\s*'([a-z0-9_]*)'")
 STAGE_READY_MESSAGE = ("Stage ready. Walk around or press Esc to swap hero; use your Dolly panel "
                        "or free camera bind to enter Native Camera.")
 
@@ -215,6 +228,9 @@ class StageModeMixin:
             # the view.
             self._startup_evidence["stage"] = {"map": HIDEOUT_MAP, "loaded": False}
             return
+        # NPC spawning is off before the match world exists, so no lane
+        # trooper wave or practice bot is ever created.
+        self._stage_npc_preamble(clear=False)
         before = bridge.scene_sandbox_status() or {}
         generation = before.get("world_generation")
         frames = int(bridge.status().get("frame_count", 0))
@@ -247,13 +263,50 @@ class StageModeMixin:
             return True
 
         self._startup_wait(answering, "waiting for the Midtown console", cancel_event, timeout=60)
-        self._stage_npc_preamble()
-        # Spawn straight into a playable hero (no Choose Hero popup and no
-        # spectator mode), then add Esc -> SWAP HERO for the native picker.
-        self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
+        # The map's own config may reset the spawn switches; set them again
+        # and remove any live NPC while the player has no team yet, so the
+        # clear awards no souls, boons or kill-feed entries to the hero.
+        self._stage_npc_preamble(clear=True)
+        hero = self._stage_spawn_playable_hero(cancel_event)
         self._request(STAGE_SWAP_HERO_COMMAND, allow_error=True)
-        evidence.update(map=self._stage_map, loaded=True, hero=STAGE_HERO)
+        evidence.update(map=self._stage_map, loaded=True, hero=STAGE_HERO, team=STAGE_TEAM,
+                        hero_spawned=hero == STAGE_HERO)
         self._startup_evidence["stage"] = evidence
+
+    def _stage_player_hero(self):
+        """The local player's hero name ('' while unspawned), or None without a player."""
+        try:
+            output = str(self._request(STAGE_PLAYER_QUERY, timeout=4, allow_error=True))
+        except ConsoleError:
+            return None
+        match = _PLAYER_ENTITY.search(output)
+        return match.group(1) if match else None
+
+    def _stage_spawn_playable_hero(self, cancel_event, timeout=10.0):
+        """Join a team, then pick the stage hero; returns the hero that spawned."""
+        self._message("Spawning the playable stage hero...", startup_stage="loading_stage")
+        self._request(STAGE_TEAM_COMMAND, allow_error=True)
+        hero = None
+        deadline = time.monotonic() + timeout
+        selected = None
+        while time.monotonic() < deadline:
+            self._check_startup_cancelled(cancel_event)
+            hero = self._stage_player_hero()
+            if hero == STAGE_HERO:
+                return hero
+            # The team's player entity exists before selecthero can apply;
+            # repeat it while the hero has not spawned.
+            now = time.monotonic()
+            if hero is not None and (selected is None or now - selected >= 2):
+                self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
+                selected = now
+            time.sleep(.25)
+        if selected is None:
+            self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
+            hero = self._stage_player_hero()
+        if hero != STAGE_HERO:
+            LOG.warning("Midtown stage hero did not spawn (player hero %r)", hero)
+        return hero
 
     def _stage_journal(self):
         journal = getattr(self, "_stage_restore", None)
@@ -261,13 +314,17 @@ class StageModeMixin:
             journal = self._stage_restore = {}
         return journal
 
-    def _stage_npc_preamble(self):
+    def _stage_npc_preamble(self, clear=True):
+        """Journal the NPC spawn switches once, turn them off, optionally clear."""
         journal = self._stage_journal()
-        output = self._request("; ".join(NPC_OFF_CVARS))
-        for name in NPC_OFF_CVARS:
-            journal.setdefault(name, read_cvar_value(name, output))
+        missing = [name for name in NPC_OFF_CVARS if name not in journal]
+        if missing:
+            output = self._request("; ".join(missing))
+            for name in missing:
+                journal[name] = read_cvar_value(name, output)
         self._request("; ".join(name + " " + numeric(value) for name, value in NPC_OFF_CVARS.items()))
-        self._request(NPC_CLEAR_COMMAND, allow_error=True)
+        if clear:
+            self._request(NPC_CLEAR_COMMAND, allow_error=True)
 
     def _apply_stage_hud(self):
         """Hide the HUD, free cursor and view model; originals return on disconnect."""
@@ -287,8 +344,9 @@ class StageModeMixin:
         """The normal playable HUD, view model and mouse look; NPCs stay off."""
         journal = self._journal_stage_hud()
         values = dict(STAGE_PLAY_HUD_VALUES)
-        original = journal.get("citadel_hide_replay_hud")
-        values["citadel_hide_replay_hud"] = original if original is not None else 1
+        for name in STAGE_PLAY_RESTORED:
+            original = journal.get(name)
+            values[name] = original if original is not None else STAGE_HUD_VALUES[name]
         self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
         self._verify_game_ui_values(values)
 

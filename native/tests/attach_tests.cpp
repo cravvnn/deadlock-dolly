@@ -1436,6 +1436,30 @@ int main() {
                     !dolly::hide_owner_matches(owner, 123, 22) &&
                     !dolly::hide_owner_matches(owner, 123, 19),
                 "Wrong owner and stale or future generations remain visible");
+        // Stage hiding: the hero's producer recorded slot 7 on frame 20. On
+        // frame 21 a decal / translucent whose producer is not hooked (the
+        // Hideout ring glow) lands in the same recycled slot. The owner entry
+        // still names the hero inside the one-frame window, but the record in
+        // the slot is the decal's, so the decal must draw.
+        const std::uint32_t hero_record[8] = {7, 0x40, 3, 0, 0x1234, 0, 9, 1};
+        const std::uint32_t decal_record[8] = {7, 0x80, 11, 2, 0x9999, 0, 4, 0};
+        const auto hero_print = dolly::hide_record_fingerprint(hero_record);
+        const auto decal_print = dolly::hide_record_fingerprint(decal_record);
+        require(hero_print && decal_print && hero_print != decal_print &&
+                    hero_print == dolly::hide_record_fingerprint(hero_record),
+                "Instance record fingerprints must be stable, non-zero and distinct");
+        require(!dolly::stage_hide_matches(owner, 123, 21, hero_print, true, decal_print),
+                "A recycled instance slot from a non-player decal was hidden");
+        require(dolly::stage_hide_matches(owner, 123, 20, hero_print, true, hero_print) &&
+                    dolly::stage_hide_matches(owner, 123, 21, hero_print, true, hero_print),
+                "The stage hero's own verified draw was not hidden");
+        require(dolly::stage_hide_matches(owner, 123, 21, 0, true, decal_print) &&
+                    dolly::stage_hide_matches(owner, 123, 21, hero_print, false, 0),
+                "An unreadable record must fall back to the owner match");
+        require(!dolly::stage_hide_matches(owner, 124, 20, hero_print, true, hero_print) &&
+                    !dolly::stage_hide_matches(owner, 123, 22, hero_print, true, hero_print) &&
+                    !dolly::stage_hide_matches(owner, 0, 20, hero_print, true, hero_print),
+                "Stage hiding accepted a wrong owner, a stale generation or no hero");
         rendered_pose_history();
         view_offset_validation();
         source_blending();

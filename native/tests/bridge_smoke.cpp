@@ -1304,6 +1304,29 @@ void stage_identity() {
              1e-12);
     clock.start(0, 5);
     close_to(clock.advance(0, 4, 1, 0), 0, "A backwards QPC sample moved the stage clock", 0);
+    // A standalone Players pass: the native recorder is idle (fps 0), so the
+    // Stage rate Dolly published in EditorConfig.reserved bits 29..31 holds the
+    // clock to one 1 / fps step per admitted view instead of QPC.
+    for (const std::uint32_t fps : {0u, 30u, 60u, 120u, 300u, 600u}) {
+        const std::uint32_t reserved =
+            250u | (1u << 16) | (63u << 22) | kEditorConfigStage | editor_stage_step_bits(fps);
+        require(editor_stage_step_fps(reserved) == fps &&
+                    (reserved & ~kEditorConfigStageStepMask) ==
+                        (250u | (1u << 16) | (63u << 22) | kEditorConfigStage),
+                "The Stage fixed-step FPS did not round-trip through reserved bits 29..31");
+    }
+    require(editor_stage_step_bits(45) == 0 && editor_stage_step_fps(6u << 29) == 0 &&
+                editor_stage_step_fps(7u << 29) == 0 && kEditorConfigStageStepMask == 0xe0000000u,
+            "An unknown Stage fixed-step code decoded as a rate");
+    require(stage::step_fps(0, 60) == 60 && stage::step_fps(120, 60) == 120 &&
+                stage::step_fps(0, 0) == 0,
+            "The stage clock did not prefer the recorder rate, then the published Stage rate");
+    clock.start(0, 100);
+    phase = clock.advance(0, 100, 1, stage::step_fps(0, editor_stage_step_fps(2u << 29)));
+    for (int view = 0; view < 90; ++view)
+        phase = clock.advance(phase, 100 + view * .25, 1, stage::step_fps(0, 60));
+    close_to(phase, 1.5,
+             "A throttled standalone Players pass must reach 1.5 s after exactly 90 views", 1e-12);
     // The local hero hides while the lease holds the camera or a take is armed
     // (so a take's pre-roll never flashes it), and reappears otherwise.
     require(stage::hides_local_hero(true, false, true, true, false) &&
@@ -1332,7 +1355,7 @@ void stage_session_checks(Fixture& f) {
         std::snprintf(value->wire.demo_name, sizeof(value->wire.demo_name), "stage:dl_midtown");
         std::atomic_store(&gCommand, std::shared_ptr<const Command>(value));
     };
-    const auto set_stage = [&](bool stage) {
+    const auto set_stage = [&](bool stage, std::uint32_t step_fps = 0) {
         auto config = std::make_shared<EditorConfig>(*std::atomic_load(&dolly::gConfig));
         config->sequence += 2;
         config->enabled = 1;
@@ -1340,6 +1363,8 @@ void stage_session_checks(Fixture& f) {
         config->playback_flags = 0;
         config->reserved = stage ? (config->reserved | kEditorConfigStage)
                                  : (config->reserved & ~kEditorConfigStage);
+        config->reserved =
+            (config->reserved & ~kEditorConfigStageStepMask) | editor_stage_step_bits(step_fps);
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
         editor_worker_tick(f.mapping.data(), true);
     };
@@ -1415,6 +1440,31 @@ void stage_session_checks(Fixture& f) {
     double replay_time = -1;
     require(video::path_replay_time(replay_time) && std::abs(replay_time - status.phase) < 1e-9,
             "Stage Play did not publish the path replay time");
+    // A standalone Players pass: no native recorder (video::fixed_step_fps() is
+    // 0), Dolly publishes 60 in reserved bits 29..31, so each admitted view
+    // advances the stage clock by exactly 1 / 60 however slowly it renders.
+    require(video::fixed_step_fps() == 0, "The smoke fixture unexpectedly recorded video");
+    set_stage(true, 60);
+    require(editor_stage_mode() && editor_stage_fixed_step_fps() == 60,
+            "The editor did not decode the published Stage fixed-step FPS");
+    const double fixed_speed = std::atomic_load(&gCommand)->wire.speed;
+    status = f.frame();
+    const double fixed_base = status.phase;
+    for (int view = 1; view <= 6; ++view) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(view == 3 ? 60 : 1));
+        status = f.frame();
+        require(status.state == unsigned(State::Playing) && !status.error,
+                "Stage fixed-step Play stopped");
+        close_to(status.phase, fixed_base + view * fixed_speed / 60.0,
+                 "The Stage fixed-step clock did not advance exactly speed / 60 per view", 1e-9);
+    }
+    editor_worker_tick(f.mapping.data(), false);
+    require(editor_stage_fixed_step_fps() == 0,
+            "An editor disconnect did not clear the Stage fixed-step FPS");
+    editor_worker_tick(f.mapping.data(), true);
+    set_stage(true, 0);
+    require(editor_stage_fixed_step_fps() == 0, "Clearing the Stage fixed-step FPS did not stick");
+    f.applied(status.phase);
     stage_command(Mode::Release);
     status = f.frame();
     require(status.state == unsigned(State::Stopped) && !status.error,

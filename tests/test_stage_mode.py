@@ -28,7 +28,7 @@ class StageConsole(FakeConsole):
         self.values.update(r_drawviewmodel=1.0, snd_mute_losefocus=1.0, host_framerate=0.0,
                            r_wait_on_present=0.0, citadel_trooper_spawn_enabled=1.0,
                            citadel_npc_spawn_enabled=1.0, citadel_neutral_spawn_enabled=1.0,
-                           citadel_spawn_practice_bots=1.0)
+                           citadel_spawn_practice_bots=1.0, citadel_hud_hide_own_health=0.0)
 
 
 class FakeBridge:
@@ -119,6 +119,29 @@ class StageWireTests(unittest.TestCase):
                          [b for i, b in enumerate(before) if i != 10])
         with self.assertRaises(ValueError):
             editor_wire.pack_config(2, 0, 0, {"stage": 1})
+
+    def test_stage_fixed_step_fps_rides_in_reserved_bits_29_to_31(self):
+        base = {"confetti_enabled": True, "confetti_intensity": 3.0, "stage": True}
+        plain = editor_wire.CONFIG.unpack(editor_wire.pack_config(2, 0, 0, base))
+        for code, fps in enumerate((0, 30, 60, 120, 300, 600)):
+            packed = editor_wire.pack_config(2, 0, 0, dict(base, stage_fixed_step_fps=fps))
+            values = editor_wire.CONFIG.unpack(packed)
+            self.assertEqual(len(packed), editor_wire.CONFIG.size)
+            self.assertEqual(values[10] >> 29, code)
+            self.assertEqual(editor_wire.stage_step_fps(values[10]), fps)
+            # Particles and the Stage bit are untouched; nothing else moves.
+            self.assertEqual(values[10] & ((1 << 29) - 1), plain[10] & ((1 << 29) - 1))
+            self.assertEqual([a for i, a in enumerate(values) if i != 10],
+                             [b for i, b in enumerate(plain) if i != 10])
+        self.assertEqual(editor_wire.stage_step_fps(6 << 29), 0)
+        self.assertEqual(editor_wire.stage_step_fps(7 << 29), 0)
+        # Replay sessions never carry a Stage rate.
+        replay = editor_wire.CONFIG.unpack(editor_wire.pack_config(
+            2, 0, 0, {"stage": False, "stage_fixed_step_fps": 60}))
+        self.assertEqual(replay[10] >> 28, 0)
+        for bad in (45, -1, True, 60.0, "60"):
+            with self.assertRaises(ValueError):
+                editor_wire.pack_config(2, 0, 0, dict(base, stage_fixed_step_fps=bad))
 
     def status_bytes(self, flags):
         data = bytearray(editor_wire.STATUS_BYTES)
@@ -218,6 +241,38 @@ class StageControllerTests(unittest.TestCase):
                           console.values["snd_mute_losefocus"]), (0, 0, 1))
         self.assertFalse(any("demo_timescale" in sent for sent in console.requests))
         self.assertEqual(console.values["demo_timescale"], 0.5)
+
+    def test_fixed_step_timing_publishes_the_stage_clock_rate(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller(bridge=bridge)
+
+        def published():
+            return [c[1]["stage_fixed_step_fps"] for c in bridge.calls
+                    if isinstance(c, tuple) and c[0] == "configure_editor"
+                    and "stage_fixed_step_fps" in c[1]]
+
+        controller.set_export_timing(60, 1.0)
+        self.assertEqual(published(), [60])
+        controller.suspend_export_timing()
+        self.assertEqual(published(), [60, 0])
+        controller.resume_export_timing()
+        self.assertEqual(published(), [60, 0, 60])
+        controller.clear_export_timing()
+        self.assertEqual(published(), [60, 0, 60, 0])
+        # Disconnect with export timing active clears it too.
+        controller.set_export_timing(120, 1.0)
+        controller.disconnect()
+        self.assertEqual(published(), [60, 0, 60, 0, 120, 0])
+
+    def test_replay_fixed_step_timing_does_not_publish_a_stage_rate(self):
+        bridge = FakeBridge("example.dem")
+        controller, console = stage_controller(stage=None, bridge=bridge)
+        controller._demo = Path("/chosen/example.dem")
+        console.demo_output = None
+        controller.set_export_timing(60, 1.0)
+        controller.clear_export_timing()
+        self.assertFalse(any(isinstance(c, tuple) and c[0] == "configure_editor"
+                             and "stage_fixed_step_fps" in c[1] for c in bridge.calls))
 
     def test_replay_fixed_step_timing_is_unchanged(self):
         controller, console = stage_controller(stage=None)
@@ -357,14 +412,38 @@ class MidtownBridge(FakeBridge):
 
 
 class StageConsoleWithMap(StageConsole):
+    """Midtown as the game behaves: a fresh map has no team and no hero, and
+    ``selecthero`` only spawns a hero once ``changeteam`` joined a team."""
+
     def __init__(self, bridge):
         super().__init__()
         self.bridge = bridge
+        self.team = 0
+        self.hero = None  # No player entity until a team is joined.
+        self.npc_values_at_map = None
 
     def request(self, command, *args, **kwargs):
         if command.startswith("map ") and self.bridge is not None:
             self.bridge.generation += 1
+            self.team, self.hero = 0, None
+            self.npc_values_at_map = {name: self.values.get(name) for name in stage_mode.NPC_OFF_CVARS}
         return super().request(command, *args, **kwargs)
+
+    def _request_item(self, command):
+        if command.startswith("changeteam "):
+            self.team = int(command.split()[1])
+            self.hero = self.hero or ""
+            return ""
+        if command.startswith("selecthero "):
+            if self.team:
+                self.hero = command.split()[1]
+            return ""
+        if command == "ent_find player":
+            rows = ([f"   'player' : '{self.hero}' (entindex 2252) "] if self.hero is not None else [])
+            rows.append("   'citadel_player_controller' : '' (entindex 1) ")
+            return ("Searching for entities with class/target name containing substrings: \"player\"\n"
+                    + "\n".join(rows) + f"\nFound {len(rows)} matches.")
+        return super()._request_item(command)
 
 
 def startup_controller(stage):
@@ -426,16 +505,67 @@ class StagePlayableHeroTests(unittest.TestCase):
     def test_midtown_starts_on_a_playable_hero_with_swap_hero(self):
         controller, console, bridge = self.start("dl_midtown")
         self.assert_playable(controller, console, bridge)
-        select = console.requests.index(stage_mode.STAGE_SELECT_HERO_COMMAND)
+        self.assertEqual(stage_mode.STAGE_TEAM_COMMAND, "changeteam 2")
         self.assertEqual(stage_mode.STAGE_SELECT_HERO_COMMAND, "selecthero hero_atlas")
-        self.assertLess(console.requests.index("map dl_midtown"), select)
-        self.assertLess(console.requests.index(stage_mode.NPC_CLEAR_COMMAND), select)
-        self.assertGreater(console.requests.index("spawn_hero_testing_controller"), select)
-        self.assertEqual(controller._startup_evidence["stage"]["hero"], "hero_atlas")
+        self.assertEqual(stage_mode.NPC_CLEAR_COMMAND,
+                         "citadel_destroy_all_npcs; citadel_force_kill troopers")
+        loaded = console.requests.index("map dl_midtown")
+        team = console.requests.index("changeteam 2")
+        select = console.requests.index(stage_mode.STAGE_SELECT_HERO_COMMAND)
+        swap = console.requests.index("spawn_hero_testing_controller")
+        clear = console.requests.index(stage_mode.NPC_CLEAR_COMMAND)
+        # Spawning is off before the match world exists ...
+        self.assertEqual(console.npc_values_at_map, dict(stage_mode.NPC_OFF_CVARS))
+        # ... then the live-NPC clear while no team can earn its rewards, then
+        # team, hero and Esc -> SWAP HERO, in order.
+        self.assertLess(loaded, clear)
+        self.assertLess(clear, team)
+        self.assertLess(team, select)
+        self.assertLess(select, swap)
+        self.assertEqual((console.team, console.hero), (2, "hero_atlas"))
+        evidence = controller._startup_evidence["stage"]
+        self.assertEqual((evidence["hero"], evidence["team"], evidence["hero_spawned"]),
+                         ("hero_atlas", 2, True))
         configured = [c[1] for c in bridge.calls if isinstance(c, tuple) and c[0] == "configure_editor"]
         self.assertIn({"enabled": True, "stage": True, "owner": "game_ui"}, configured)
         self.assertEqual(controller.status()["message"], stage_mode.STAGE_READY_MESSAGE)
         self.assertEqual(controller.status()["startup_stage"], "editing_ready")
+        # Spawn switches keep the user's originals for disconnect, journaled once.
+        self.assertEqual({name: controller._stage_restore[name] for name in stage_mode.NPC_OFF_CVARS},
+                         dict.fromkeys(stage_mode.NPC_OFF_CVARS, 1.0))
+        self.assertIsNone(controller._restore_stage_settings())
+        for name in stage_mode.NPC_OFF_CVARS:
+            self.assertEqual(console.values[name], 1, name)
+
+    def test_selecthero_without_a_team_spawns_no_hero(self):
+        # The Stage 27 failure: selecthero on a fresh Midtown is a no-op.
+        console = StageConsoleWithMap(None)
+        console.request("selecthero hero_atlas")
+        self.assertIsNone(console.hero)
+        console.request("changeteam 2")
+        console.request("selecthero hero_atlas")
+        self.assertEqual(console.hero, "hero_atlas")
+
+    def test_midtown_hero_that_never_spawns_is_reported_not_fatal(self):
+        controller, console, bridge, patches = startup_controller("dl_midtown")
+        self.addCleanup(lambda: [active.stop() for active in patches])
+        original = console._request_item
+
+        def no_team(command):
+            if command.startswith("changeteam "):
+                return ""
+            return original(command)
+
+        console._request_item = no_team
+        clock = iter(range(0, 10_000, 5))
+        with patch.object(stage_mode.time, "sleep", lambda seconds: None), \
+                patch.object(stage_mode.time, "monotonic", lambda: float(next(clock))), \
+                self.assertLogs("dolly", "WARNING") as logged:
+            controller.start_stage("game", "dl_midtown")
+        self.assertIn("did not spawn", "\n".join(logged.output))
+        self.assertFalse(controller._startup_evidence["stage"]["hero_spawned"])
+        self.assertIn(stage_mode.STAGE_SELECT_HERO_COMMAND, console.requests)
+        self.assertIn(stage_mode.NPC_CLEAR_COMMAND, console.requests)
 
     def test_hideout_starts_on_its_playable_hero(self):
         controller, console, bridge = self.start("dl_hideout")
@@ -473,6 +603,8 @@ class StagePlayableHeroTests(unittest.TestCase):
             self.assertEqual((console.values["citadel_hud_visible"], console.values["hud_free_cursor"],
                               console.values["r_drawviewmodel"]), (1, 0, 1))
             self.assertEqual(console.values["citadel_hide_replay_hud"], 0)  # Its original.
+            # The own health bar shows again for walking (its original).
+            self.assertEqual(console.values["citadel_hud_hide_own_health"], 0)
             for name, value in stage_mode.NPC_OFF_CVARS.items():
                 self.assertEqual(console.values[name], value, name)
             self.assertFalse(any("spec_target" in sent or "citadel_spectator_mode" in sent
@@ -485,6 +617,7 @@ class StagePlayableHeroTests(unittest.TestCase):
             self.assertEqual(console.values[name], 1, name)
         self.assertEqual((console.values["citadel_hud_visible"], console.values["r_drawviewmodel"],
                           console.values["citadel_hide_replay_hud"]), (1, 1, 0))
+        self.assertEqual(console.values["citadel_hud_hide_own_health"], 0)
 
     def test_play_hero_skips_replay_spectator_and_health_checks(self):
         bridge = FakeBridge()

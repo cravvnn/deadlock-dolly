@@ -6,10 +6,13 @@ instance. No behavior change.
 """
 from __future__ import annotations
 
+import logging
 import math
 
 from .camera_commands import numeric
 from .convar_response import read_cvar_value
+
+LOG = logging.getLogger("dolly")
 
 
 def console_connected(console) -> bool:
@@ -27,6 +30,28 @@ def _stage_session(controller) -> bool:
 
 
 class ExportTimingMixin:
+    def _publish_stage_fixed_step(self, fps, *, required=True):
+        """Tell the native stage clock the active fixed-step rate (0 = real time).
+
+        A standalone Players pass records without the native video recorder,
+        so the bridge cannot read the rate from it; without this the stage shot
+        runs on wall-clock time and a throttled game seals only part of it.
+        Replay sessions keep their replay clock and publish nothing.
+        """
+        if not _stage_session(self):
+            return
+        getter = getattr(self, "_native_bridge", None)
+        bridge = getter() if callable(getter) else None
+        if bridge is None:
+            return  # No native stage camera exists to drive.
+        try:
+            bridge.configure_editor(stage_fixed_step_fps=int(fps))
+        except Exception as exc:  # noqa: BLE001 - clearing must not block restoration
+            if required and fps:
+                raise RuntimeError("The native stage camera did not accept the fixed-step "
+                                   "export rate. " + str(exc)) from exc
+            LOG.info("Stage fixed-step rate was not cleared on the native bridge: %s", exc)
+
     def set_export_resolution(self):
         """Use a verified full-target depth pass, independent of render scaling.
 
@@ -101,6 +126,7 @@ class ExportTimingMixin:
             synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
             if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:
                 raise RuntimeError("The game did not accept fixed-step export timing. Choose a lower video FPS or a higher export speed.")
+            self._publish_stage_fixed_step(fps)
         except Exception:
             self.clear_export_timing()
             raise
@@ -114,6 +140,7 @@ class ExportTimingMixin:
         if not self._alive():
             self._export_timing = None
             return
+        self._publish_stage_fixed_step(0, required=False)
         state["restore_pending"] = True
         if not console_connected(self._console):
             raise RuntimeError("Reconnect and finish the recording to restore export timing.")
@@ -153,6 +180,7 @@ class ExportTimingMixin:
             raise RuntimeError("Restore the previous export timing before continuing playback.")
         if not console_connected(self._console) or not self._alive():
             return
+        self._publish_stage_fixed_step(0, required=False)
         restore = state.get("restore") or {}
         host = restore.get("host_framerate")
         wait = restore.get("r_wait_on_present")
@@ -184,4 +212,5 @@ class ExportTimingMixin:
         synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
         if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:
             raise RuntimeError("The game did not resume export timing. Finish the recording to restore it.")
+        self._publish_stage_fixed_step(state["fps"])
         state["suspended"] = False

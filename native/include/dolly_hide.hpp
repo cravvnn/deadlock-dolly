@@ -23,4 +23,32 @@ inline bool hide_owner_matches(std::uint64_t entry, std::uint32_t target,
     return target && std::uint32_t(entry) == target &&
            (tag == now || std::uint32_t(tag + 1) == now);
 }
+// A fingerprint of the 32-byte CPU instance record a producer wrote for one
+// instance slot. Never 0, so 0 can mean "not recorded".
+inline std::uint64_t hide_record_fingerprint(const std::uint32_t* record) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    for (unsigned i = 0; i < 8; ++i) {
+        hash ^= record[i];
+        hash *= 1099511628211ull;
+    }
+    return hash | 1u;
+}
+
+// Stage hiding (the local hero behind the stage camera) persists for the whole
+// session, so a skip needs more than an owner and a frame tag. Source 2 recycles
+// instance slots between passes and frames, and decals, translucents and other
+// draws whose producers Dolly does not hook never overwrite the owner table. A
+// slot the hero held on this or the previous frame can then carry a world
+// draw such as the Hideout ring glow. The record now in the slot must still be
+// the one the hero's producer wrote; a different record is a recycled slot and
+// is drawn. When either side could not be read the owner match decides alone.
+inline bool stage_hide_matches(std::uint64_t entry, std::uint32_t stage, std::uint64_t frame,
+                               std::uint64_t stored_record, bool live_readable,
+                               std::uint64_t live_record) noexcept {
+    if (!hide_owner_matches(entry, stage, frame))
+        return false;
+    if (!stored_record || !live_readable)
+        return true;
+    return stored_record == live_record;
+}
 } // namespace dolly
