@@ -230,8 +230,18 @@ void test_names() {
             "case-insensitive thumb");
     require(finger_name("pinky_2_L", finger, joint, side) && finger == Finger::Pinky && joint == 2,
             "bare finger variant");
-    for (const char* bad : {"finger_index_meta_L", "finger_index_end_L", "finger_index_0",
-                            "rider_finger_index_0_L", "finger_extra_0_L", "finger_index_0_L_twist"})
+    bool extra = true;
+    require(finger_name("baba_finger_ring_2_R", finger, joint, side, &extra) &&
+                finger == Finger::Ring && joint == 2 && side == Side::Right && !extra,
+            "a body-prefixed finger (Baba)");
+    require(finger_name("finger_extra_1_L", finger, joint, side, &extra) &&
+                finger == Finger::Pinky && joint == 1 && extra,
+            "Ivy's and Vyper's third finger reads as the outer one");
+    require(finger_name("finger_index_meta_L", finger, joint, side) && finger == Finger::Index &&
+                joint == -1,
+            "a finger's meta bone is joint -1");
+    for (const char* bad : {"finger_index_end_L", "finger_index_0", "finger_index_0_L_twist",
+                            "a_b_finger_index_0_L", "finger_toe_0_L", "finger_extra_end_R"})
         require(!finger_name(bad, finger, joint, side), std::string("not a finger: ") + bad);
     require(eye_name("eye_L", side) && side == Side::Left, "eye_L");
     require(eye_name("eye_0_R", side) && side == Side::Right, "eye_0_R");
@@ -817,6 +827,190 @@ std::filesystem::path pak_path() {
 
 std::string name_of(const Skeleton& s, int bone) { return bone >= 0 ? s.names[std::size_t(bone)] : "-"; }
 
+// `s` with every root turned by `q` about the model origin: the same pose
+// pitched / rolled as a whole, as a diving or rolling clip carries it.
+Skeleton turned(const Skeleton& s, const Quat& q) {
+    Skeleton out = s;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s.parents[i] >= 0)
+            continue;
+        BoneTransform& t = out.bind_local[i];
+        float p[3] = {t.position[0], t.position[1], t.position[2]}, r[3];
+        quat_rotate(q, p, r);
+        for (int axis = 0; axis < 3; ++axis)
+            t.position[axis] = r[axis];
+        t.rotation = quat_normalize(quat_multiply(q, t.rotation));
+    }
+    return out;
+}
+
+// The model pose of `pose` on `base` the way solve_rig shapes it.
+std::vector<BoneTransform> posed_on(const Skeleton& base, const Skeleton& bind, const RigMap& map,
+                                    const ExpressionRig& rig, const Pose& pose,
+                                    const Skeleton* reference) {
+    Skeleton shaped;
+    const Skeleton& shown = shape_skeleton(base, bind, rig, pose, shaped) ? shaped : base;
+    std::vector<BoneTransform> model;
+    require(solve_model(shown, character_deltas(shown, map, &rig, pose, nullptr, reference), model),
+            "posed solve");
+    return model;
+}
+
+// Every quick control and every hand / face / extras detail (no Look at) at
+// a mid value, so one pose exercises every axis a hero offers.
+Pose every_control(int sign) {
+    Pose pose;
+    for (std::size_t c = 0; c < kControlCount; ++c) {
+        const ControlInfo& info = control_info(Control(c));
+        pose.set_control(Control(c), sign > 0 ? info.max_deg * 0.4f : info.min_deg * 0.4f);
+    }
+    for (std::size_t d = 0; d < kDetailCount; ++d) {
+        const Detail detail = Detail(d);
+        if (detail == Detail::LookAt || detail == Detail::HeadFollow)
+            continue;
+        const DetailInfo& info = detail_info(detail);
+        pose.set_detail(detail, float(sign > 0 ? info.max : info.min) * 0.6f);
+    }
+    pose.set_detail(Detail::HandPresetL, float(int(HandPreset::Grip)));
+    pose.set_detail(Detail::HandPresetR, float(int(HandPreset::Fist)));
+    return pose;
+}
+
+// Ivy on Bind, Idle and her flying ultimate: Arm raise lifts toward her posed
+// head, Wing flap strokes the tips up with the membrane ribs, Wing fold sweeps
+// them back along her back, and Fist curls finger_extra toward the palm.
+void test_ivy_installed(const dolly::vnmclip::ClipLibrary& library, const Skeleton& bind,
+                        const ExpressionRig& rig) {
+    const auto classes = classify(bind);
+    const RigMap map = build_rig_map(bind, classes);
+    for (const char* name : {"wing_0_L", "wing_2_R", "segment_a_0_L", "segment_b_0_R", "tail_0"})
+        require(classes[std::size_t(find(bind, name))].region == Region::Extras,
+                std::string("Ivy: ") + name + " lists under Extras");
+    for (const char* name : {"wing_0_L", "wing_0_R", "tail_0"})
+        require(all_bone(classes, bind.parents, std::size_t(find(bind, name))),
+                std::string("Ivy: All shows the appendage root ") + name);
+    require(!all_bone(classes, bind.parents, std::size_t(find(bind, "wing_1_L"))),
+            "Ivy: All shows only an appendage's root");
+    for (int s = 0; s < 2; ++s) {
+        const WingRig& w = rig.wings;
+        require(w.rib_count[s] == 2 && w.tip[s] == find(bind, s ? "wing_end_R" : "wing_end_L"),
+                "Ivy: two membrane ribs and the tip per wing");
+        for (int r = 0; r < w.rib_count[s]; ++r)
+            require(name_of(bind, w.ribs[s][r]).rfind("segment_", 0) == 0 && w.rib_joint[s][r] == 2 &&
+                        w.rib_share[s][r] > 0.2f && w.rib_share[s][r] <= 1.0f,
+                    "Ivy: the ribs fan with wing_2");
+    }
+    const PresetEntry* preset = find_idle_preset("models/heroes_wip/ivy/ivy.vmdl");
+    require(preset != nullptr, "Ivy idle preset");
+    Skeleton idle;
+    require(apply_preset(bind, preset_bones(*preset), preset->count, idle) > 0, "Ivy idle");
+    std::vector<BoneTransform> bind_model;
+    require(solve_model(bind, {}, bind_model), "Ivy bind solve");
+    struct Base {
+        std::string label;
+        Skeleton skeleton;
+        const Skeleton* reference;
+    };
+    std::vector<Base> bases{{"bind", bind, nullptr}, {"idle", idle, nullptr}};
+    std::string error;
+    int clips = 0;
+    for (const char* stem : {"falling_grace_flying_loop", "falling_grace_flying_dive"}) {
+        const std::string path = std::string("models/heroes_staging/tengu/tengu_v2/clips/") + stem +
+                                 ".vnmclip_c";
+        const auto clip = dolly::vnmclip::load_clip(library, path, &error);
+        if (!clip) {
+            std::printf("  ivy: %s not in this build\n", stem);
+            continue;
+        }
+        for (double t : {0.1, 0.5, 0.9}) {
+            Base base{std::string(stem) + "@" + std::to_string(t).substr(0, 3), idle, &bind};
+            std::vector<BoneTransform> frame;
+            require(dolly::vnmclip::sample_clip(*clip, idle, t * clip->duration, true, true, frame),
+                    "Ivy: sample " + path);
+            base.skeleton.bind_local = frame;
+            bases.push_back(std::move(base));
+        }
+        ++clips;
+    }
+    require(clips == 2, "Ivy: both flying ultimate clips decode");
+    // The wings ride the chest bone they hang from.
+    const int chest = bind.parents[std::size_t(find(bind, "wing_0_L"))];
+    const auto bone = [&](const char* name) { return std::size_t(find(bind, name)); };
+    for (const Base& base : bases) {
+        std::vector<BoneTransform> rest;
+        require(solve_model(base.skeleton, {}, rest), "Ivy base solve");
+        // The posed chest frame (upright bases: the model axes).
+        const Quat carry = base.reference
+                               ? quat_normalize(quat_multiply(rest[std::size_t(chest)].rotation,
+                                                              quat_conjugate(bind_model[std::size_t(chest)].rotation)))
+                               : Quat{};
+        const Vec up = rotated(carry, {0, 0, 1}), forward = rotated(carry, {1, 0, 0}),
+                  left = rotated(carry, {0, 1, 0});
+        const auto moved = [&](const Pose& pose, const char* name) {
+            const auto model = posed_on(base.skeleton, bind, map, rig, pose, base.reference);
+            require(finite_pose(model), "Ivy: finite on " + base.label);
+            return sub(model[bone(name)].position, rest[bone(name)].position);
+        };
+        const std::string at = "Ivy on " + base.label + ": ";
+        Pose raise;
+        raise.set_control(Control::ArmRaiseL, 45);
+        if (base.reference)
+            require(dot(moved(raise, "arm_lower_L"), up) > 4.0f,
+                    at + "Arm raise lifts the elbow toward the posed head");
+        Pose flap;
+        flap.set_detail(Detail::WingFlap, 100);
+        Pose down;
+        down.set_detail(Detail::WingFlap, -100);
+        Pose fold;
+        fold.set_detail(Detail::WingFold, 100);
+        for (int s = 0; s < 2; ++s) {
+            const char* tip = s ? "wing_end_R" : "wing_end_L";
+            const char* elbow = s ? "wing_2_R" : "wing_2_L";
+            const char* rib = s ? "segment_b_end_R" : "segment_b_end_L";
+            const Vec side = s ? Vec{-left.x, -left.y, -left.z} : left;
+            const Vec lifted = moved(flap, tip);
+            require(dot(lifted, up) > 25.0f, at + "Wing flap lifts the tip");
+            // Down as far as the wing can still fall (a hanging idle wing
+            // stops short of straight down).
+            require(dot(moved(down, tip), up) < -5.0f,
+                    at + "Wing flap -100 strokes it down (" +
+                        std::to_string(dot(moved(down, tip), up)) + ")");
+            // On Bind the wing's arm stands upright, so the stroke lives in
+            // the spread hand and the elbow stays (no inward pull).
+            if (base.label == "bind")
+                require(len(moved(flap, elbow)) < 4.0f, at + "Wing flap keeps the wing's elbow in place");
+            require(dot(moved(flap, rib), up) > 15.0f, at + "the membrane rib follows the stroke");
+            const Vec folded = moved(fold, tip);
+            require(std::abs(dot(folded, up)) < 4.0f, at + "Wing fold never tilts the wing up or down");
+            // (A wing already swept back only tucks in across the spine.)
+            require(dot(folded, side) < 0.5f && dot(folded, forward) < 5.0f,
+                    at + "Wing fold sweeps the tip back and in (side " + std::to_string(dot(folded, side)) + " fwd " + std::to_string(dot(folded, forward)) + " up " + std::to_string(dot(folded, up)) + ")");
+            if (base.label == "bind")
+                require(dot(folded, forward) < -20.0f && dot(folded, side) < -30.0f &&
+                            dot(moved(fold, rib), side) < -15.0f,
+                        at + "Wing fold folds the spread wing and its membrane");
+        }
+        // Fist: Ivy's three fingers, the extra one included, flex toward
+        // the palm on the posed hand.
+        for (int s = 0; s < 2; ++s) {
+            Pose fist;
+            fist.set_detail(hand_detail(s, 0), float(int(HandPreset::Fist)));
+            fist.set_detail(hand_detail(s, 1), 100);
+            const auto model = posed_on(base.skeleton, bind, map, rig, fist, base.reference);
+            float palm_raw[3];
+            require(palm_normal(model, rig.hands[s], s, palm_raw), at + "posed palm");
+            const Vec palm{palm_raw[0], palm_raw[1], palm_raw[2]};
+            const FingerChain& extra = rig.hands[s].fingers[std::size_t(Finger::Pinky)];
+            const Vec knuckle = unit(sub(model[std::size_t(extra.bones[1])].position,
+                                         model[std::size_t(extra.bones[0])].position));
+            require(std::asin(std::clamp(dot(knuckle, palm), -1.0f, 1.0f)) * kRad > 40.0f,
+                    at + "Fist curls finger_extra toward the palm");
+        }
+    }
+    std::printf("  ivy: %zu bases (bind, idle, flying clips) pass raise / flap / fold / fist\n",
+                bases.size());
+}
+
 void test_installed() {
     const auto pak = pak_path();
     std::error_code ec;
@@ -831,7 +1025,8 @@ void test_installed() {
     const PresetEntry* presets = idle_presets(preset_count);
     require(preset_count == 56, "56 bundled characters");
     std::size_t hands = 0, faces = 0, eyes = 0, tails = 0, curl_agree = 0, curl_checked = 0;
-    std::size_t fists = 0;
+    std::size_t fists = 0, extras_bones = 0;
+    float worst_carry = 0.0f;
     std::map<std::string, ExpressionRig> rigs;
     std::map<std::string, Skeleton> skeletons;
     for (std::size_t p = 0; p < preset_count; ++p) {
@@ -957,6 +1152,74 @@ void test_installed() {
                 }
             }
         }
+        // Posed frame: the same pose pitched and rolled as a whole (a dive,
+        // a barrel roll) with the upright pose as reference moves every bone
+        // exactly as the upright result turned by that rotation, for every
+        // quick control and every hand, face and extras detail. Upright
+        // (no reference, or the base itself) stays bitwise the model axes.
+        {
+            static const float kTilt[3] = {0.31f, -0.83f, 0.46f};
+            const Quat tilt = quat_axis_angle(kTilt, 1.9f);
+            for (const Skeleton* upright : {&bind, has_idle ? &idle : &bind}) {
+                const Skeleton pitched = turned(*upright, tilt);
+                float worst = 0.0f;
+                std::string worst_bone;
+                for (int sign : {1, -1}) {
+                    const Pose pose = every_control(sign);
+                    const auto flat = posed_on(*upright, bind, map, rig, pose, nullptr);
+                    const auto same = posed_on(*upright, bind, map, rig, pose, upright);
+                    for (std::size_t b = 0; b < flat.size(); ++b)
+                        for (int axis = 0; axis < 3; ++axis)
+                            require(flat[b].position[axis] == same[b].position[axis],
+                                    slug + ": an upright reference is not exact");
+                    const auto tilted = posed_on(pitched, bind, map, rig, pose, upright);
+                    require(finite_pose(tilted), slug + ": pitched pose finite");
+                    for (std::size_t b = 0; b < flat.size(); ++b) {
+                        const Vec expect = rotated(tilt, {flat[b].position[0], flat[b].position[1],
+                                                          flat[b].position[2]});
+                        const Vec got{tilted[b].position[0], tilted[b].position[1],
+                                      tilted[b].position[2]};
+                        const float off = len(Vec{got.x - expect.x, got.y - expect.y,
+                                                  got.z - expect.z});
+                        if (off > worst) {
+                            worst = off;
+                            worst_bone = bind.names[b];
+                        }
+                    }
+                }
+                worst_carry = std::max(worst_carry, worst);
+                require(worst < 0.05f, slug + ": quick pose and extras turn with the posed frame (" +
+                                           std::to_string(worst) + " u off at " + worst_bone + ")");
+            }
+        }
+        // Regions: helpers list under Other, every real bone somewhere else,
+        // and the region's dots keep each appendage's first joints.
+        {
+            std::size_t extras = 0;
+            for (std::size_t b = 0; b < classes.size(); ++b) {
+                const BoneClass& c = classes[b];
+                require(c.region != Region::Count, slug + ": a bone without a region");
+                require(c.helper == (c.region == Region::Other),
+                        slug + ": " + bind.names[b] + " helper / Other mismatch");
+                if (c.region == Region::Extras)
+                    ++extras;
+            }
+            extras_bones += extras;
+            const auto dots = handle_bones(classes, bind.parents, Region::Extras);
+            std::size_t roots = 0, shown_roots = 0;
+            for (std::size_t b = 0; b < classes.size(); ++b) {
+                if (classes[b].region != Region::Extras)
+                    continue;
+                const int parent = bind.parents[b];
+                if (parent >= 0 && classes[std::size_t(parent)].region == Region::Extras)
+                    continue;
+                ++roots;
+                if (std::find(dots.begin(), dots.end(), int(b)) != dots.end())
+                    ++shown_roots;
+            }
+            require(shown_roots == std::min(roots, kMaxBoneHandles),
+                    slug + ": Extras dots cut an appendage root");
+        }
         std::printf("  %-24s hands %c%c eyes %-14s jaw %-8s lids %zu face %2zu krill %c wings %d/%d "
                     "tail %2zu\n",
                     entry.slug, (rig.features & kFeatureHandL) ? 'L' : '-',
@@ -1012,6 +1275,10 @@ void test_installed() {
         require((rig.features & kFeatureTail) && (rig.features & kFeatureJaw), "Ivy: tail and jaw");
         require(!(rig.features & kFeatureKrill), "Ivy: no Krill");
     }
+    test_ivy_installed(*library, check("ivy").second, check("ivy").first);
+    std::printf("posed frame: worst %.2e u over every control on 56 pitched heroes; %zu Extras "
+                "bones\n",
+                double(worst_carry), extras_bones);
     {
         const auto [rig, s] = check("mo_krill");
         require((rig.features & kFeatureKrill) && name_of(s, rig.krill.head) == "rider_head" &&
@@ -1041,9 +1308,50 @@ void test_installed() {
         const auto [rig, s] = check(slug);
         require(rig.features & kFeatureTail, std::string(slug) + ": tail");
     }
-    for (const char* slug : {"amber_trooper", "sapphire_trooper", "vindicta"}) {
+    for (const char* slug : {"amber_trooper", "sapphire_trooper", "amber_medic", "sapphire_medic",
+                             "vindicta", "baba"}) {
         const auto [rig, s] = check(slug);
-        require(!(rig.features & kFeatureHands), std::string(slug) + ": no finger chains");
+        require((rig.features & kFeatureHands) == kFeatureHands,
+                std::string(slug) + ": both hands from their finger chains");
+    }
+    {
+        // Three-finger hands: the extra finger takes the outer slot and Fist
+        // curls it (checked above with every other three-joint finger).
+        for (const char* slug : {"ivy", "vyper"}) {
+            const auto [rig, s] = check(slug);
+            for (int side = 0; side < 2; ++side) {
+                const FingerChain& outer = rig.hands[side].fingers[std::size_t(Finger::Pinky)];
+                require(outer.count == 2 &&
+                            name_of(s, outer.bones[0]).rfind("finger_extra_0_", 0) == 0,
+                        std::string(slug) + ": finger_extra is the outer finger");
+            }
+        }
+        const auto [baba, bs] = check("baba");
+        require(name_of(bs, baba.hands[0].hand) == "baba_hand_L" &&
+                    name_of(bs, baba.hands[0].fingers[std::size_t(Finger::Index)].bones[0]) ==
+                        "baba_finger_index_0_L" &&
+                    baba.hands[1].fingers[std::size_t(Finger::Pinky)].count == 3,
+                "Baba: baba_finger_* chains under baba_hand_*");
+        const auto [vindicta, vs] = check("vindicta");
+        require(name_of(vs, vindicta.hands[0].fingers[std::size_t(Finger::Index)].bones[0]) ==
+                        "finger_index_meta_L" &&
+                    vindicta.hands[0].fingers[std::size_t(Finger::Middle)].count == 3,
+                "Vindicta: the index meta stands in for a numberless index");
+        const auto [midboss, ms] = check("midboss");
+        require(name_of(ms, midboss.hands[0].hand) == "up_hand_L" &&
+                    (midboss.features & kFeatureHands) == kFeatureHands,
+                "Midboss: the up_finger_* chains on its main hands");
+        const auto [guardian, gs] = check("guardian");
+        require((guardian.features & kFeatureHandL) && !(guardian.features & kFeatureHandR),
+                "Guardian: one-joint fingers on its left hand only");
+        const auto [bebop, bbs] = check("bebop");
+        require(!(bebop.features & kFeatureHandL) && (bebop.features & kFeatureHandR),
+                "Bebop: no finger bones on his left hand");
+        const auto [mirage, mis] = check("mirage");
+        for (const auto& finger : mirage.hands[1].fingers)
+            for (int j = 0; j < finger.count; ++j)
+                require(name_of(mis, finger.bones[j]).rfind("darm_", 0) != 0,
+                        "Mirage: the detached arm's fingers stay off her own hand");
     }
     std::printf("idle bends agreeing with the palm side: %zu of %zu fingers\n", curl_agree,
                 curl_checked);

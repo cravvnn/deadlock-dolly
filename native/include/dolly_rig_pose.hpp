@@ -80,11 +80,18 @@ enum class Region : std::uint8_t {
     RightArm,
     LeftLeg,
     RightLeg,
+    // Character-specific optional appendages: wings and their membrane ribs,
+    // tails, hair, capes and coat flaps, weapons, bags and props, and
+    // companion bodies (Krill's rider, Calico's cat, Pocket's frog, Baba's
+    // pigeon). Every real bone that hangs off the torso or the root and is not
+    // the torso itself lands here.
+    Extras,
+    // Engine helpers only: IK targets, offsets, tips, attachments, cloth.
     Other,
     Count
 };
-inline constexpr const char* kRegionLabels[] = {"Head",      "Torso",    "Left arm", "Right arm",
-                                                "Left leg",  "Right leg", "Other"};
+inline constexpr const char* kRegionLabels[] = {"Head",     "Torso",     "Left arm", "Right arm",
+                                                "Left leg", "Right leg", "Extras",   "Other"};
 static_assert(sizeof(kRegionLabels) / sizeof(kRegionLabels[0]) == std::size_t(Region::Count),
               "One label per region");
 
@@ -421,10 +428,25 @@ struct Pose {
 
 // Every bone's model-space rotation delta for `pose`: the quick controls
 // distributed over the rig map, then the deep per-bone overrides.
-std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose);
+//
+// The quick controls turn about anatomical axes (forward, left, up) that are
+// the model axes on an upright `reference` pose. `reference` is that upright
+// pose of the same skeleton (the bind or idle base a clip replaced): each
+// control's axes ride from it onto `skeleton`'s posed frame of the bone's
+// parent, so Arm raise still lifts toward the head and Head yaw still turns
+// about the neck while a clip pitches, dives or rolls the body. Null (or
+// `skeleton` itself) keeps the model axes exactly: the upright Bind / Idle.
+std::vector<Quat> pose_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose,
+                              const Skeleton* reference = nullptr);
 // The two layers of pose_deltas on their own, so other layers (hands, face,
 // extras) can sit between them: the quick controls, then the overrides.
-std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose);
+std::vector<Quat> quick_deltas(const Skeleton& skeleton, const RigMap& map, const Pose& pose,
+                               const Skeleton* reference = nullptr);
+// Per bone, the rotation that carries `reference`'s model frame of the bone's
+// parent onto `skeleton`'s (identity at a root, or for every bone when
+// `reference` is null, `skeleton` itself or does not fit). Rotating a fixed
+// anatomical axis by it gives that axis in the posed frame.
+std::vector<Quat> posed_carry(const Skeleton& skeleton, const Skeleton* reference);
 void apply_overrides(const Skeleton& skeleton, const Pose& pose, std::vector<Quat>& deltas);
 
 // An accessory re-parented onto its carrier for FK: `offset` is its rest
@@ -563,11 +585,20 @@ bool contains(const Bounds& outer, const Bounds& inner) noexcept;
 
 // ----- Viewport bone handles -----------------------------------------------------
 // Dots shown in the viewport for one region (Region::Count = "All": the
-// anatomical role bones only). Helpers only appear under Other. Capped, with
-// role and non-helper bones first, then skeleton order.
+// anatomical role bones of the main body and, given the parents, each
+// appendage's root joint). Helpers only appear under Other. Capped, with
+// role bones first, then non-helper bones shallowest in their chain first
+// (so a long cape or tail never crowds out a wing's root), then skeleton order.
 inline constexpr std::size_t kMaxBoneHandles = 48;
 std::vector<int> handle_bones(const std::vector<BoneClass>& classes, Region region,
                               std::size_t cap = kMaxBoneHandles);
+std::vector<int> handle_bones(const std::vector<BoneClass>& classes,
+                              const std::vector<std::int16_t>& parents, Region region,
+                              std::size_t cap = kMaxBoneHandles);
+// Whether `bone` is in the "All" list: a main-body role bone, or the root
+// joint of an Extras appendage with a real bone below it.
+bool all_bone(const std::vector<BoneClass>& classes, const std::vector<std::int16_t>& parents,
+              std::size_t bone) noexcept;
 
 struct ScreenDot {
     int bone = -1;

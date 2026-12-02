@@ -170,7 +170,8 @@ void sort_chain(std::vector<std::pair<int, int>>& joints) {
 
 }  // namespace
 
-bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side) noexcept {
+bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side,
+                 bool* extra) noexcept {
     Tokens t;
     try {
         if (!tokenize(name, t))
@@ -178,10 +179,15 @@ bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side) 
     } catch (...) {
         return false;
     }
+    // "finger_<name>_<n>_<side>", the bare "<name>_<n>_<side>", or one body
+    // prefix in front ("baba_finger_..."); the hand it hangs under decides
+    // whose finger it is.
     std::size_t at = 0;
     if (t.items[0] == "finger")
         at = 1;
-    // finger name, joint number, side (in that order), nothing else.
+    else if (t.count == 5 && t.items[1] == "finger")
+        at = 2;
+    // finger name, joint number (or "meta"), side (in that order), nothing else.
     if (t.count != at + 3)
         return false;
     static constexpr std::string_view kNames[kFingerCount] = {"thumb", "index", "middle", "ring",
@@ -190,13 +196,22 @@ bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side) 
     for (std::size_t i = 0; i < kFingerCount; ++i)
         if (t.items[at] == kNames[i] || (i == 4 && t.items[at] == "little"))
             which = int(i);
+    const bool is_extra = t.items[at] == "extra";
+    if (is_extra)
+        which = int(Finger::Pinky);
     int n = 0;
     Side s = Side::Center;
-    if (which < 0 || !number(t.items[at + 1], n) || !side_token(t.items[at + 2], s))
+    if (t.items[at + 1] == "meta")
+        n = -1;
+    else if (!number(t.items[at + 1], n))
+        return false;
+    if (which < 0 || !side_token(t.items[at + 2], s))
         return false;
     finger = Finger(which);
     joint = n;
     side = s;
+    if (extra)
+        *extra = is_extra;
     return true;
 }
 
@@ -223,14 +238,32 @@ bool eye_name(std::string_view name, Side& side) noexcept {
     return false;
 }
 
+int HandRig::inner_knuckle() const noexcept {
+    for (Finger f : {Finger::Index, Finger::Middle, Finger::Ring})
+        if (fingers[std::size_t(f)].count)
+            return fingers[std::size_t(f)].bones[0];
+    return -1;
+}
+
+int HandRig::outer_knuckle() const noexcept {
+    for (Finger f : {Finger::Pinky, Finger::Ring, Finger::Middle})
+        if (fingers[std::size_t(f)].count) {
+            const int bone = fingers[std::size_t(f)].bones[0];
+            return bone == inner_knuckle() ? -1 : bone;
+        }
+    return -1;
+}
+
 bool HandRig::usable() const noexcept {
-    if (hand < 0 || fingers[std::size_t(Finger::Index)].count < 2)
+    if (hand < 0 || inner_knuckle() < 0 || outer_knuckle() < 0)
         return false;
-    int others = 0;
-    for (Finger f : {Finger::Thumb, Finger::Middle, Finger::Ring, Finger::Pinky})
-        if (fingers[std::size_t(f)].count >= 2)
-            ++others;
-    return others >= 2;
+    int fingers_found = 0, joints = 0;
+    for (Finger f : {Finger::Index, Finger::Middle, Finger::Ring, Finger::Pinky})
+        if (fingers[std::size_t(f)].count) {
+            ++fingers_found;
+            joints += fingers[std::size_t(f)].count;
+        }
+    return fingers_found >= 2 && joints >= 3;
 }
 
 ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
@@ -248,18 +281,28 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
             if (hand.hand < 0)
                 continue;
             const Side want = s == 0 ? Side::Left : Side::Right;
-            std::vector<std::pair<int, int>> joints[kFingerCount];
+            // [kFingerCount]: a three-finger hand's "extra" finger.
+            std::vector<std::pair<int, int>> joints[kFingerCount + 1];
             for (std::size_t i = 0; i < count; ++i) {
                 Finger finger{};
                 int joint = 0;
                 Side side{};
-                if (!finger_name(bind.names[i], finger, joint, side) || side != want ||
-                    !below(bind, int(i), hand.hand))
+                bool extra = false;
+                if (!finger_name(bind.names[i], finger, joint, side, &extra) || side != want ||
+                    classes[i].helper || !below(bind, int(i), hand.hand))
                     continue;
-                joints[std::size_t(finger)].emplace_back(joint, int(i));
+                joints[extra ? kFingerCount : std::size_t(finger)].emplace_back(joint, int(i));
             }
+            // The extra finger takes the free outer slot (pinky, else ring).
+            for (Finger slot : {Finger::Pinky, Finger::Ring})
+                if (!joints[kFingerCount].empty() && joints[std::size_t(slot)].empty())
+                    joints[std::size_t(slot)].swap(joints[kFingerCount]);
             for (std::size_t f = 0; f < kFingerCount; ++f) {
                 sort_chain(joints[f]);
+                // The "_meta" bone (joint -1) stands in only for a finger
+                // without numbered joints (Vindicta's index).
+                if (joints[f].size() > 1 && joints[f].front().first < 0)
+                    joints[f].erase(joints[f].begin());
                 FingerChain& chain = hand.fingers[f];
                 for (const auto& j : joints[f]) {
                     if (chain.count == int(kMaxFingerJoints))
@@ -448,6 +491,40 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                     rig.wings.bones[s][rig.wings.count[s]++] = j.second;
                 }
             }
+            // The tip and the membrane ribs: a joint's other non-helper
+            // children beside the next joint fan with that joint.
+            std::vector<BoneTransform> model;
+            const bool solved = solve_model(bind, {}, model);
+            for (int s = 0; s < 2 && solved; ++s) {
+                WingRig& w = rig.wings;
+                const int n = w.count[s];
+                if (n == 0)
+                    continue;
+                w.tip[s] = first_child(bind, w.bones[s][n - 1]);
+                for (int j = 0; j + 1 < n; ++j) {
+                    const int next = w.bones[s][j + 1];
+                    V3 span;
+                    const int next_tip = j + 2 < n ? w.bones[s][j + 2] : w.tip[s];
+                    if (next_tip < 0 ||
+                        !unit(position(model, next_tip) - position(model, next), span, 1e-3f))
+                        continue;
+                    for (std::size_t i = 0; i < count; ++i) {
+                        const int bone = int(i);
+                        if (bind.parents[i] != w.bones[s][j] || bone == next || classes[i].helper ||
+                            w.rib_count[s] == int(kMaxWingRibs))
+                            continue;
+                        const int child = first_child(bind, bone);
+                        V3 rib;
+                        if (child < 0 ||
+                            !unit(position(model, child) - position(model, bone), rib, 1e-3f))
+                            continue;
+                        const int r = w.rib_count[s]++;
+                        w.ribs[s][r] = bone;
+                        w.rib_joint[s][r] = j + 1;
+                        w.rib_share[s][r] = std::clamp(dot(rib, span), 0.2f, 1.0f);
+                    }
+                }
+            }
             if (rig.wings.count[0] && rig.wings.count[1])
                 rig.features |= kFeatureWings;
         }
@@ -542,13 +619,11 @@ bool look_target(const BoneTransform& root, const double world[3], LookTarget& o
 
 bool palm_normal(const std::vector<BoneTransform>& model, const HandRig& hand, int side,
                  float out[3]) noexcept {
-    const int index = hand.fingers[std::size_t(Finger::Index)].bones[0];
-    // The outermost knuckle: pinky, else ring, else middle (Vyper and Ivy
-    // carry three fingers).
-    int outer = -1;
-    for (Finger f : {Finger::Pinky, Finger::Ring, Finger::Middle})
-        if (outer < 0)
-            outer = hand.fingers[std::size_t(f)].bones[0];
+    // The innermost and outermost knuckles: index (else middle) and pinky
+    // (else ring, else middle); Ivy's and Vyper's third finger sits in the
+    // pinky slot, troopers carry no index.
+    const int index = hand.inner_knuckle();
+    const int outer = hand.outer_knuckle();
     const auto in = [&](int bone) { return bone >= 0 && std::size_t(bone) < model.size(); };
     if (!in(hand.hand) || !in(index) || !in(outer) || outer == index)
         return false;
@@ -586,7 +661,7 @@ bool palm_normal(const std::vector<BoneTransform>& model, const HandRig& hand, i
 }
 
 bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleton,
-                const FaceRig& face, float forward[3], float up[3]) noexcept {
+                const FaceRig& face, float forward[3], float up[3], const Quat* carry) noexcept {
     if (face.head < 0 || std::size_t(face.head) >= model.size() ||
         model.size() != skeleton.size())
         return false;
@@ -598,7 +673,10 @@ bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleto
         if (unit(head - position(model, parent), candidate, 1e-3f))
             u = candidate;
     }
-    V3 f{1, 0, 0};
+    // Without eyes: the model forward, in the head's posed frame when the
+    // pose carries one (a clip pitching the body).
+    const Quat frame = carry ? *carry : Quat{};
+    V3 f = rotate(frame, {1, 0, 0});
     if (face.eyes[0] >= 0 && face.eyes[1] >= 0) {
         const V3 mid = (position(model, face.eyes[0]) + position(model, face.eyes[1])) * 0.5f;
         f = mid - head;
@@ -607,7 +685,7 @@ bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleto
     V3 fu;
     if (!unit(f, fu, 1e-4f)) {
         // Eyes straight above the head pivot: model forward, flattened.
-        V3 x{1, 0, 0};
+        V3 x = rotate(frame, {1, 0, 0});
         x = x - u * dot(x, u);
         if (!unit(x, fu, 1e-4f))
             return false;
@@ -717,8 +795,7 @@ void apply_hands(const Skeleton& base, const std::vector<BoneTransform>& rest,
             continue;
         const V3 palm = v3(palm_raw);
         const FingerChain& middle = hand.fingers[std::size_t(Finger::Middle)];
-        const FingerChain& index = hand.fingers[std::size_t(Finger::Index)];
-        const int centre_knuckle = middle.count ? middle.bones[0] : index.bones[0];
+        const int centre_knuckle = middle.count ? middle.bones[0] : hand.inner_knuckle();
         for (Finger finger : {Finger::Index, Finger::Middle, Finger::Ring, Finger::Pinky}) {
             const FingerChain& chain = hand.fingers[std::size_t(finger)];
             if (chain.count < 1)
@@ -803,10 +880,10 @@ struct FaceFrame {
 };
 
 FaceFrame face_frame(const std::vector<BoneTransform>& rest, const Skeleton& base,
-                     const FaceRig& face) noexcept {
+                     const FaceRig& face, const Quat* carry = nullptr) noexcept {
     FaceFrame frame;
     float f[3], u[3];
-    if (!head_frame(rest, base, face, f, u))
+    if (!head_frame(rest, base, face, f, u, carry))
         return frame;
     frame.forward = v3(f);
     frame.up = v3(u);
@@ -825,13 +902,17 @@ FaceFrame face_frame(const std::vector<BoneTransform>& rest, const Skeleton& bas
 constexpr float kJawDeg = 25.0f;
 
 void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
-                const ExpressionRig& rig, const Pose& pose, std::vector<Quat>& deltas) {
+                const ExpressionRig& rig, const Pose& pose, const std::vector<Quat>& carry,
+                std::vector<Quat>& deltas) {
     const float blink = float(pose.detail(Detail::Blink)) / 100.0f;
     const float jaw = float(pose.detail(Detail::Jaw)) / 100.0f;
     if (blink == 0.0f && jaw == 0.0f)
         return;
     const FaceRig& face = rig.face;
-    const FaceFrame frame = face_frame(rest, base, face);
+    const Quat* head_carry = face.head >= 0 && std::size_t(face.head) < carry.size()
+                                 ? &carry[std::size_t(face.head)]
+                                 : nullptr;
+    const FaceFrame frame = face_frame(rest, base, face, head_carry);
     if (!frame.valid)
         return;
     if (jaw != 0.0f && (rig.features & kFeatureJaw))
@@ -886,58 +967,169 @@ void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
     }
 }
 
-void apply_extras(const Skeleton& base, const std::vector<BoneTransform>& rest,
-                  const ExpressionRig& rig, const Pose& pose, std::vector<Quat>& deltas) {
+// Joint `j`'s own turn when the joints of a chain turn their subtrees by the
+// cumulative `total[j]` about the same model axes: inv(T[j-1]) * T[j].
+Quat chain_step(const Quat* total, int j) noexcept {
+    return j == 0 ? total[0] : quat_normalize(quat_multiply(quat_conjugate(total[j - 1]), total[j]));
+}
+
+// `q` scaled to `share` of its angle (about the same axis).
+Quat partial(const Quat& q, float share) noexcept {
+    Quat n = quat_normalize(q);
+    if (n.w < 0.0f)
+        n = {-n.x, -n.y, -n.z, -n.w};
+    const float half = std::acos(std::clamp(n.w, -1.0f, 1.0f));
+    const float s = std::sin(half);
+    if (!(s > 1e-6f))
+        return Quat{};
+    const V3 axis{n.x / s, n.y / s, n.z / s};
+    return axis_quat(axis, 2.0f * half * share * kRadToDeg);
+}
+
+// Signed angle (degrees) from `a` to `b` about unit `axis` (both projected off it).
+float angle_about(V3 a, V3 b, V3 axis) noexcept {
+    a = a - axis * dot(a, axis);
+    b = b - axis * dot(b, axis);
+    return std::atan2(dot(cross(a, b), axis), dot(a, b)) * kRadToDeg;
+}
+
+void apply_wings(const std::vector<BoneTransform>& rest, const ExpressionRig& rig,
+                 const Pose& pose, const std::vector<Quat>& carry, std::vector<Quat>& deltas) {
+    const float flap = float(pose.detail(Detail::WingFlap)) / 100.0f;
+    const float fold = float(pose.detail(Detail::WingFold)) / 100.0f;
+    if (flap == 0.0f && fold == 0.0f)
+        return;
+    // Degrees at 100 %: the whole stroke, and each joint's base share of Fold.
+    static constexpr float kFlapTotal = 75.0f;
+    static constexpr float kFlapLimit = 85.0f;
+    static constexpr float kFoldShare[kMaxWingJoints] = {55.0f, 45.0f, 30.0f, 20.0f};
+    // Fold aims the span this far past straight back, toward the spine.
+    static constexpr float kFoldInward = 10.0f;
+    const WingRig& w = rig.wings;
+    for (int s = 0; s < 2; ++s) {
+        const int count = w.count[s];
+        if (count < 1)
+            continue;
+        const float side = s == 0 ? 1.0f : -1.0f;
+        // The chest frame: the model axes carried from the upright reference
+        // by the wing root's parent (exactly the model axes when upright).
+        const int root = w.bones[s][0];
+        const Quat chest = std::size_t(root) < carry.size() ? carry[std::size_t(root)] : Quat{};
+        const V3 forward = rotate(chest, {1, 0, 0}), left = rotate(chest, {0, 1, 0}),
+                 up = rotate(chest, {0, 0, 1});
+        // Each joint's outgoing segment, and the whole span to the tip.
+        V3 segments[kMaxWingJoints]{};
+        float lengths[kMaxWingJoints]{};
+        for (int j = 0; j < count; ++j) {
+            const int to = j + 1 < count ? w.bones[s][j + 1] : w.tip[s];
+            if (to >= 0)
+                segments[j] = position(rest, to) - position(rest, w.bones[s][j]);
+            lengths[j] = length(segments[j]);
+        }
+        const int end = w.tip[s] >= 0 ? w.tip[s] : w.bones[s][count - 1];
+        const V3 span = position(rest, end) - position(rest, root);
+        V3 flat = span - up * dot(span, up);
+        // A span pointing straight up or down reads as straight out.
+        if (!(length(flat) > 0.2f * length(span)))
+            flat = left * side;
+        // Fold: sweep the span about the chest up toward straight back (a
+        // little past it, toward the spine); never forward.
+        const V3 fold_axis = up * side;
+        const V3 back = rotate(axis_quat(fold_axis, kFoldInward), forward * -1.0f);
+        const float sweep = std::clamp(angle_about(flat, back, fold_axis), 0.0f, 150.0f) * fold;
+        float fold_total = 0.0f;
+        for (int j = 0; j < count; ++j)
+            fold_total += kFoldShare[std::size_t(j)];
+        // Flap: the hinge is the folded span x the chest up (+ lifts the
+        // span toward up); the joints whose segment the stroke lifts
+        // (long, across the hinge) carry it.
+        const Quat folded = axis_quat(fold_axis, sweep);
+        V3 hinge;
+        if (!unit(cross(rotate(folded, flat), up), hinge, 1e-4f))
+            hinge = forward * side;
+        // The stroke turns the span's elevation; it stops short of straight
+        // up or straight down (a wing hanging at rest only strokes down as
+        // far as it can still fall).
+        float stroke = flap * kFlapTotal;
+        V3 span_dir;
+        if (unit(rotate(folded, span), span_dir, 1e-4f)) {
+            const float elevation =
+                std::asin(std::clamp(dot(span_dir, up), -1.0f, 1.0f)) * kRadToDeg;
+            stroke = std::clamp(stroke, std::min(0.0f, -(elevation + kFlapLimit)),
+                                std::max(0.0f, kFlapLimit - elevation));
+        }
+        float weight[kMaxWingJoints]{}, weight_total = 0.0f;
+        for (int j = 0; j < count; ++j) {
+            V3 lift;
+            if (!(lengths[j] > 1e-3f) ||
+                !unit(cross(hinge, rotate(folded, segments[j])), lift, 1e-4f))
+                continue;
+            const float vertical = std::max(0.0f, dot(lift, up));
+            weight[j] = vertical * vertical * lengths[j];
+            weight_total += weight[j];
+        }
+        // Cumulative turn of each joint's subtree: fold first, then flap.
+        Quat total[kMaxWingJoints];
+        float fold_sum = 0.0f, flap_sum = 0.0f;
+        for (int j = 0; j < count; ++j) {
+            fold_sum += kFoldShare[std::size_t(j)] / fold_total;
+            flap_sum = weight_total > 0.0f ? flap_sum + weight[j] / weight_total
+                                           : float(j + 1) / float(count);
+            total[j] = quat_normalize(quat_multiply(axis_quat(hinge, stroke * flap_sum),
+                                                    axis_quat(fold_axis, sweep * fold_sum)));
+        }
+        for (int j = 0; j < count; ++j)
+            turn(deltas, w.bones[s][j], chain_step(total, j));
+        // The membrane ribs fan with the joint beside them.
+        for (int r = 0; r < w.rib_count[s]; ++r) {
+            const int j = w.rib_joint[s][r];
+            if (j >= 1 && j < count)
+                turn(deltas, w.ribs[s][r], partial(chain_step(total, j), w.rib_share[s][r]));
+        }
+    }
+}
+
+void apply_extras(const std::vector<BoneTransform>& rest, const ExpressionRig& rig,
+                  const Pose& pose, const std::vector<Quat>& carry, std::vector<Quat>& deltas) {
+    // A model axis in `bone`'s posed anatomical frame (exact on an upright base).
+    const auto axis = [&carry](int bone, V3 a) {
+        return bone >= 0 && std::size_t(bone) < carry.size() ? rotate(carry[std::size_t(bone)], a)
+                                                             : a;
+    };
     static const V3 kX{1, 0, 0}, kNegX{-1, 0, 0}, kY{0, 1, 0}, kZ{0, 0, 1};
     if (rig.features & kFeatureKrill) {
         const KrillRig& k = rig.krill;
         const float yaw = float(pose.detail(Detail::KrillYaw));
         const float pitch = float(pose.detail(Detail::KrillPitch));
         // Head 60 %, the neck chain 40 % (the quick-pose split).
-        const auto split = [&](V3 axis, float degrees) {
+        const auto split = [&](V3 a, float degrees) {
             if (degrees == 0.0f)
                 return;
             const float head = k.neck.empty() ? 1.0f : 0.6f;
-            turn_axis(deltas, k.head, axis, degrees * head);
+            turn_axis(deltas, k.head, axis(k.head, a), degrees * head);
             for (int bone : k.neck)
-                turn_axis(deltas, bone, axis, degrees * (1.0f - head) / float(k.neck.size()));
+                turn_axis(deltas, bone, axis(bone, a),
+                          degrees * (1.0f - head) / float(k.neck.size()));
         };
         split(kZ, yaw);
         split(kY, pitch);
         const float arms = float(pose.detail(Detail::KrillArms)) / 100.0f;
-        turn_axis(deltas, k.arm_upper[0], kX, arms * 70.0f);
-        turn_axis(deltas, k.arm_upper[1], kNegX, arms * 70.0f);
+        turn_axis(deltas, k.arm_upper[0], axis(k.arm_upper[0], kX), arms * 70.0f);
+        turn_axis(deltas, k.arm_upper[1], axis(k.arm_upper[1], kNegX), arms * 70.0f);
         const float bend = float(pose.detail(Detail::KrillBend)) / 100.0f;
         if (!k.spine.empty())
             for (int bone : k.spine)
-                turn_axis(deltas, bone, kY, bend * 40.0f / float(k.spine.size()));
+                turn_axis(deltas, bone, axis(bone, kY), bend * 40.0f / float(k.spine.size()));
     }
-    if (rig.features & kFeatureWings) {
-        const float flap = float(pose.detail(Detail::WingFlap)) / 100.0f;
-        const float fold = float(pose.detail(Detail::WingFold)) / 100.0f;
-        static constexpr float kFlap[kMaxWingJoints] = {45.0f, 20.0f, 10.0f, 5.0f};
-        static constexpr float kFold[kMaxWingJoints] = {55.0f, 45.0f, 30.0f, 20.0f};
-        for (int s = 0; s < 2 && (flap != 0.0f || fold != 0.0f); ++s) {
-            const int count = rig.wings.count[s];
-            for (int j = 0; j < count; ++j) {
-                V3 d, axis;
-                if (!joint_direction(rest, base, rig.wings.bones[s], count, j, d))
-                    continue;
-                // Fold sweeps each segment back, then flap lifts it.
-                if (fold != 0.0f && unit(cross(d, kNegX), axis, 1e-3f))
-                    turn_axis(deltas, rig.wings.bones[s][j], axis, fold * kFold[std::size_t(j)]);
-                if (flap != 0.0f && unit(cross(d, kZ), axis, 1e-3f))
-                    turn_axis(deltas, rig.wings.bones[s][j], axis, flap * kFlap[std::size_t(j)]);
-            }
-        }
-    }
+    if (rig.features & kFeatureWings)
+        apply_wings(rest, rig, pose, carry, deltas);
     if ((rig.features & kFeatureTail) && !rig.tail.empty()) {
         const float n = float(rig.tail.size());
         const float curl = float(pose.detail(Detail::TailCurl)) / 100.0f;
         const float sway = float(pose.detail(Detail::TailSway)) / 100.0f;
         for (int bone : rig.tail) {
-            turn_axis(deltas, bone, kY, curl * 110.0f / n);
-            turn_axis(deltas, bone, kZ, sway * 80.0f / n);
+            turn_axis(deltas, bone, axis(bone, kY), curl * 110.0f / n);
+            turn_axis(deltas, bone, axis(bone, kZ), sway * 80.0f / n);
         }
     }
 }
@@ -1132,10 +1324,10 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
 
 std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
                                    const ExpressionRig* rig, const Pose& pose,
-                                   const LookTarget* look) {
+                                   const LookTarget* look, const Skeleton* reference) {
     if (!rig || !rig->fits(base) || pose.details_default())
-        return pose_deltas(base, map, pose);
-    std::vector<Quat> deltas = quick_deltas(base, map, pose);
+        return pose_deltas(base, map, pose, reference);
+    std::vector<Quat> deltas = quick_deltas(base, map, pose, reference);
     if (deltas.size() != base.size())
         return deltas;
     std::vector<BoneTransform> rest;
@@ -1145,12 +1337,14 @@ std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
     }
     try {
         apply_hands(base, rest, *rig, pose, deltas);
-        apply_face(base, rest, *rig, pose, deltas);
-        apply_extras(base, rest, *rig, pose, deltas);
+        const std::vector<Quat> carry = posed_carry(base, reference);
+        apply_face(base, rest, *rig, pose, carry, deltas);
+        if (!pose.group_default(DetailGroup::Extras))
+            apply_extras(rest, *rig, pose, carry, deltas);
         apply_overrides(base, pose, deltas);
         apply_eyes(base, rest, *rig, pose, look, deltas);
     } catch (...) {
-        return pose_deltas(base, map, pose);
+        return pose_deltas(base, map, pose, reference);
     }
     return deltas;
 }

@@ -1600,7 +1600,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const auto region = rig::Region(std::clamp(sandbox.rig_region, 0, int(rig::Region::Count)));
         std::vector<rig::BoneClass> classes(rig_live->classes.begin(),
                                             rig_live->classes.begin() + std::ptrdiff_t(rig_bones));
-        std::vector<int> handles = rig::handle_bones(classes, region);
+        std::vector<std::int16_t> parents;
+        if (rig_live->parents.size() >= rig_bones)
+            parents.assign(rig_live->parents.begin(),
+                           rig_live->parents.begin() + std::ptrdiff_t(rig_bones));
+        std::vector<int> handles = rig::handle_bones(classes, parents, region);
         int picked = -1;
         for (std::size_t bone = 0; bone < rig_bones && sandbox.rig_bone_key; ++bone)
             if (rig::bone_key(rig_live->names[bone]) == sandbox.rig_bone_key)
@@ -2190,7 +2194,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             sandbox.pose_section = 4;  // Selected bone opens on its own
             const auto& cls = rig_live->classes[std::size_t(bone_hit)];
             const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
-                                cls.role != rig::Role::None && !cls.helper;
+                                rig::all_bone(rig_live->classes, rig_live->parents,
+                                              std::size_t(bone_hit));
             if (!in_all && sandbox.rig_region != int(cls.region))
                 sandbox.rig_region = int(cls.region);
         } else if (object_gizmo && (axis_hit >= 0 || centre_hit)) {

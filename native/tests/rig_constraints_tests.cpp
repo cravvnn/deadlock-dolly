@@ -597,8 +597,9 @@ void test_prefixed_classification() {
     require(map.pelvis == 1 && map.leg_upper[0] == 2 && map.leg_lower[0] == 3,
             "the walking legs drive the strides");
     require(classes[11].region == Region::LeftLeg, "baba's own leg is a left leg");
-    require(classes[29].region == Region::Other && classes[30].region == Region::Other,
-            "the pigeon is an accessory");
+    require(classes[29].region == Region::Extras && classes[30].region == Region::Extras &&
+                classes[29].role == Role::None,
+            "the pigeon is an accessory (Extras, no role)");
     require(control_mask(map) == (1u << kControlCount) - 1u, "every quick control works on baba");
 
     const Skeleton midboss = names_only({
@@ -619,9 +620,7 @@ void test_prefixed_classification() {
             "midboss up arms are the primary right arm");
     require(mid_classes[15].region == Region::RightArm && mid_classes[21].region == Region::LeftArm,
             "mid and lo arms sit in their arm regions");
-    require(mid_classes[24].region == Region::LeftLeg || mid_classes[24].region == Region::Other ||
-                mid_classes[24].region == Region::Torso,
-            "tentacles classified");
+    require(mid_classes[24].region == Region::Extras, "tentacles are an Extras appendage");
 }
 
 // ----- installed game ----------------------------------------------------------------------
@@ -722,6 +721,8 @@ void test_installed() {
     const PresetEntry* presets = idle_presets(preset_count);
     std::size_t kinds[std::size_t(ConstraintKind::Count)]{};
     std::size_t unknown = 0, constrained_models = 0, disabled = 0, fallback_models = 0;
+    std::size_t disabled_stripped = 0;
+    std::vector<std::string> disabled_by;
     for (std::size_t p = 0; p < preset_count; ++p) {
         const PresetEntry& entry = presets[p];
         std::vector<std::uint8_t> bytes;
@@ -742,6 +743,34 @@ void test_installed() {
             ++fallback_models;
         const ConstraintRig rig = bind_constraints(list, model.skeleton);
         disabled += rig.disabled;
+        // Every disabled rule is one whose slave the compiled model stripped
+        // (twist, pec, scapula, jowl and nape helpers the source rig had): no
+        // name, hash or case mismatch drops a rule whose bones exist.
+        {
+            std::vector<char> bound(list.defs.size(), 0);
+            for (const auto& c : rig.items)
+                bound[c.source] = 1;
+            std::vector<std::uint32_t> present;
+            for (const auto& name : model.skeleton.names)
+                present.push_back(bone_hash(name));
+            std::sort(present.begin(), present.end());
+            const auto has = [&present](std::uint32_t hash) {
+                return std::binary_search(present.begin(), present.end(), hash);
+            };
+            std::size_t stripped = 0;
+            for (std::size_t d = 0; d < list.defs.size(); ++d) {
+                if (bound[d])
+                    continue;
+                const ConstraintDef& def = list.defs[d];
+                require(!has(def.slave.hash),
+                        std::string(entry.slug) + ": a constraint on present bone " +
+                            def.slave.name + " was disabled");
+                ++stripped;
+            }
+            disabled_stripped += stripped;
+            if (stripped)
+                disabled_by.push_back(std::string(entry.slug) + " " + std::to_string(stripped));
+        }
         // Bind pose: every tilt/twist is a fixed point.
         std::vector<BoneTransform> bind_model, solved;
         require(solve_model(model.skeleton, {}, bind_model), "bind solve");
@@ -797,7 +826,14 @@ void test_installed() {
     require(unknown == 3, "Bebop's three pose-space bones are the only unknown class");
     require(constrained_models == 38, "38 characters carry a constraint list");
     require(fallback_models == 3, "sinclair, solomon and yamato get fallback twists");
-    std::printf("installed: %zu characters, %zu disabled constraints\n", preset_count, disabled);
+    std::string breakdown;
+    for (const auto& by : disabled_by)
+        breakdown += (breakdown.empty() ? "" : ", ") + by;
+    std::printf("installed: %zu characters, %zu disabled constraints (all %zu on bones the compiled "
+                "models strip: %s)\n",
+                preset_count, disabled, disabled_stripped, breakdown.c_str());
+    require(disabled == disabled_stripped && disabled == 94,
+            "94 disabled constraints, each on a stripped slave bone");
 }
 
 }  // namespace

@@ -500,6 +500,28 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(state.project.anim_timeline, {})
         self.assertTrue(rig_pose.clip_of(state.project.objects[hero].rig_pose))
 
+    def test_add_clip_stops_the_active_clip_in_one_undo_step(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1001, 0.0, 1.0, 1, 0])
+        self.assertTrue(rig_pose.clip_of(app.project.objects[hero].rig_pose))
+        steps = len(app.history_keys)
+        # + Add Clip: the strip drives the character, the single clip stops.
+        self.dispatch(app, "scene_anim_clip", hero, [0, 0x1002, 0.0, 1.0, 1.0, 3, 0])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.assertEqual([c["clip_id"] for c in app.project.anim_timeline["clips"]], [0x1002])
+        self.assertFalse(rig_pose.clip_of(app.project.objects[hero].rig_pose))
+        # One Undo brings back both: no strip, the clip playing again.
+        state = app.shot_history.move()
+        self.assertEqual(state.project.anim_timeline, {})
+        self.assertTrue(rig_pose.clip_of(state.project.objects[hero].rig_pose))
+        # A character with no clip keeps its pose untouched.
+        app = self.make_app()
+        hero = self.place_character(app)
+        before = app.project.objects[hero].rig_pose
+        self.dispatch(app, "scene_anim_clip", hero, [0, 0x1002, 0.0, 1.0, 1.0, 3, 0])
+        self.assertEqual(app.project.objects[hero].rig_pose, before)
+
     def test_chain_of_the_playing_clip_only_promotes_and_grows_duration(self):
         app = self.make_app()
         hero = self.place_character(app)

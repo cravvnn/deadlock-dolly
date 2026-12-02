@@ -2744,6 +2744,53 @@ void editor_framing_checks() {
                 "Hero prop for a row past the sandbox was accepted");
         dolly::gAcknowledged = dolly::gLastEvent;
     }
+    {
+        // Anim timeline (180..183): every dock gesture carries its op in the
+        // pose, so the generic "no pose on this action" guard must not drop
+        // them. Each one has to land in the real event ring unchanged.
+        struct AnimCase {
+            EditorAction action;
+            double value;
+            CameraPose pose;
+            const char* what;
+        };
+        const AnimCase cases[] = {
+            {EditorAction::SceneAnimTimeline, 0, {0, 8, 0, 0, 0, 0, 0}, "duration"},
+            {EditorAction::SceneAnimTimeline, 0, {1, 2.5, 0, 0, 0, 0, 0}, "scrub"},
+            {EditorAction::SceneAnimTimeline, 0, {2, 1, 0, 0, 0, 0, 0}, "loop"},
+            {EditorAction::SceneAnimClip, 3, {0, 4242, 0.5, 2.0, 1.0, 0, 0}, "+ Add Clip"},
+            {EditorAction::SceneAnimClip, 1, {1, 1.0, 2.0, 0.25, 1.0, 0, 1}, "strip move/trim"},
+            {EditorAction::SceneAnimClip, 1, {2, 0, 0, 0, 0, 0, 0}, "strip delete"},
+            {EditorAction::SceneAnimClip, 3, {3, 4242, 2.0, 0.2, 1.0, 0, 0}, "+ Chain"},
+            {EditorAction::SceneAnimClip, 1, {4, 0.2, 0, 0, 0, 0, 0}, "strip duplicate"},
+            {EditorAction::SceneAnimPoseKey, 3, {0, 1.5, 0, 0, 0, 0, 0}, "+ Key Pose"},
+            {EditorAction::SceneAnimPoseKey, 0, {1, 2.0, 0, 0, 0, 0, 1}, "pose key retime"},
+            {EditorAction::SceneAnimPoseKey, 0, {2, 1, 0, 0, 0, 0, 0}, "pose key easing"},
+            {EditorAction::SceneAnimPoseKey, 0, {3, 0, 0, 0, 0, 0, 0}, "pose key delete"},
+            {EditorAction::SceneAnimMoveKey, 3, {0, 1.5, 0, 0, 0, 0, 0}, "+ Key Move"},
+            {EditorAction::SceneAnimMoveKey, 0, {1, 2.0, 0, 0, 0, 0, 0}, "move key retime"},
+            {EditorAction::SceneAnimMoveKey, 0, {2, 2, 0, 0, 0, 0, 0}, "move key easing"},
+            {EditorAction::SceneAnimMoveKey, 0, {3, 0, 0, 0, 0, 0, 0}, "move key delete"},
+        };
+        for (const auto& c : cases) {
+            dolly::gAcknowledged = dolly::gLastEvent;
+            const auto serial = dolly::gLastEvent;
+            const bool queued = editor_enqueue(c.action, c.value, &c.pose);
+            const auto& event = dolly::gEvents[serial % kEditorEventCount];
+            if (!queued || dolly::gLastEvent != serial + 1 ||
+                event.action != std::uint32_t(c.action) || event.value != c.value ||
+                event.pose[0] != c.pose[0] || event.pose[1] != c.pose[1])
+                throw std::runtime_error(std::string("Anim timeline action was dropped by editor_enqueue: ") + c.what);
+        }
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose bad{};
+        bad[0] = 9;
+        require(!editor_enqueue(EditorAction::SceneAnimClip, 0, &bad) &&
+                    !editor_enqueue(EditorAction::SceneAnimClip, 0) &&
+                    !editor_enqueue(EditorAction::SceneAnimPoseKey, 0.5, &bad),
+                "A malformed Anim timeline action entered the event ring");
+        dolly::gAcknowledged = dolly::gLastEvent;
+    }
     dolly::gAcknowledged = dolly::gLastEvent;
     const auto preparation_serial = dolly::gLastEvent;
     require(editor_enqueue(EditorAction::PrepareCinematic,42,&request),

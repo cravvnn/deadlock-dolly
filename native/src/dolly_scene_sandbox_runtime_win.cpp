@@ -2190,9 +2190,12 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
             mark_live(exp.krill.arm_upper[1]);
         }
         if (pose->detail(rig::Detail::WingFlap) != 0 || pose->detail(rig::Detail::WingFold) != 0) {
-            for (int side = 0; side < 2; ++side)
+            for (int side = 0; side < 2; ++side) {
                 for (int j = 0; j < exp.wings.count[side]; ++j)
                     mark_live(exp.wings.bones[side][j]);
+                for (int r = 0; r < exp.wings.rib_count[side]; ++r)
+                    mark_live(exp.wings.ribs[side][r]);
+            }
         }
         if (pose->detail(rig::Detail::TailCurl) != 0 || pose->detail(rig::Detail::TailSway) != 0)
             for (int b : exp.tail)
@@ -2332,6 +2335,11 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         const bool idle = pose && pose->preset == rig::Preset::Idle && state.has_idle();
         const bool clipped = clip && clip->active && clip->base && clip->attach;
         const rig::Skeleton& base = clipped ? *clip->base : idle ? state.idle : state.skeleton;
+        // Under a clip the quick controls and the Krill, wing and tail axes
+        // ride from the upright bind pose onto the clip's posed frame, so a
+        // pitched, diving or rolling clip keeps Arm raise lifting toward the
+        // head; Bind and Idle keep the model axes exactly.
+        const rig::Skeleton* upright = clipped ? &state.skeleton : nullptr;
         // Hands, face and extras: a preset hand starts from the bind fingers
         // and Smile / Brows shift the face bones, on a scratch copy of the
         // base; Look at camera aims at the main view's camera.
@@ -2354,7 +2362,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         auto deltas =
             pose && pose->edited()
                 ? rig::character_deltas(shown, state.map, details ? &state.expressions : nullptr,
-                                        *pose, look.valid ? &look : nullptr)
+                                        *pose, look.valid ? &look : nullptr, upright)
                 : std::vector<rig::Quat>{};
         static const std::vector<rig::Attachment> kNone;
         const std::vector<rig::Attachment>& attach =
@@ -2422,8 +2430,9 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         if (gFreezeUid.load(std::memory_order_acquire) == item.uid) {
             // The frozen rows hold the clip frame, quick pose and overrides;
             // hands, face and extras stay live controls on top of them.
-            const auto plain = pose && pose->edited() ? rig::pose_deltas(base, state.map, *pose)
-                                                      : std::vector<rig::Quat>{};
+            const auto plain = pose && pose->edited()
+                                   ? rig::pose_deltas(base, state.map, *pose, upright)
+                                   : std::vector<rig::Quat>{};
             solve_freeze(state, base, plain, pose, idle, item.uid);
             gFreezeUid.store(0, std::memory_order_release);
         }

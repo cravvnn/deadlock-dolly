@@ -490,6 +490,31 @@ static void anim_dock_regressions(const char* output) {
                     "Browse clips: the chain action does not validate");
         }
         require(panel.clip_popup_open(), "Browse clips: + Chain closed the popup");
+        // From the dock, double-click and Enter add to the timeline too (one
+        // chain action each), never Apply's single looping clip.
+        {
+            auto one_chain = [&](const char* what) {
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                            observed_actions[0].value == 1 && observed_actions[0].pose[0] == 3,
+                        what);
+                require(panel.clip_popup_open(), "Browse clips: adding to the timeline closed it");
+            };
+            observed_actions.clear();
+            move(ImVec2(row.x + (row.z - row.x) * .5f, (row.y + row.w) * .5f));
+            button(0, true);
+            button(0, false);
+            button(0, true);
+            button(0, false);
+            settle(2);
+            one_chain("Browse clips: double-click from the dock is not one chain action");
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            settle(2);
+            one_chain("Browse clips: Enter from the dock is not one chain action");
+        }
         // The proof capture: the chain's X crossfades with a hovered strip,
         // beside Browse clips and its + Chain.
         move(ImVec2(x_at(3.2), lane_y));

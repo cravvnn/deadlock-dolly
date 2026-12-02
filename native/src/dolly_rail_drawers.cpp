@@ -202,9 +202,10 @@ f::SliderOpts rig_angle_opts() {
     return opt;
 }
 // Region filter labels in the Rig drawer's order: All first. Index 0 maps to
-// rig::Region::Count ("All": the main control bones), 1..7 to the regions.
-constexpr const char* kRigRegionLabels[]{"All",   "Head",  "Torso", "L Arm",
-                                         "R Arm", "L Leg", "R Leg", "Other"};
+// rig::Region::Count ("All": the main control bones and each appendage's
+// root), 1..8 to the regions.
+constexpr const char* kRigRegionLabels[]{"All",   "Head",  "Torso",  "L Arm", "R Arm",
+                                         "L Leg", "R Leg", "Extras", "Other"};
 static_assert(std::size(kRigRegionLabels) == std::size_t(rig::Region::Count) + 1,
               "One label per region plus All");
 // Quick pose groups: Head & spine, Arms, Legs (4 + 6 + 4 of the 14 controls).
@@ -309,15 +310,16 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
         sandbox.rig_bone_key = 0;
     sandbox.rig_region = region == 0 ? int(rig::Region::Count) : region - 1;
     // Helpers (IK targets, attachments, cloth) only show under Other; All
-    // lists one body's main chain (a rider's or a lower body's limbs stay in
-    // their regions).
+    // lists one body's main chain plus each appendage's root (a rider's or a
+    // lower body's limbs stay in their regions); Extras lists wings, tails,
+    // hair, capes, props and companions.
     std::vector<int> bones;
     std::vector<const char*> names;
     const std::size_t known = std::min(info->names.size(), info->classes.size());
     for (std::size_t bone = 0; bone < known; ++bone) {
         const auto& cls = info->classes[bone];
         if (sandbox.rig_region == int(rig::Region::Count)) {
-            if (cls.role == rig::Role::None || cls.helper || cls.rank > 1)
+            if (!rig::all_bone(info->classes, info->parents, bone))
                 continue;
         } else if (int(cls.region) != sandbox.rig_region ||
                    (cls.helper && cls.region != rig::Region::Other)) {

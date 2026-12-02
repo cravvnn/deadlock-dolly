@@ -1643,7 +1643,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                action != EditorAction::FinishBonePicker &&
                action != EditorAction::StartGameFollow && action != EditorAction::ObjectPlace &&
                action != EditorAction::ObjectTransform &&
-               !sandbox_pose_action && action != EditorAction::ClearCameraPath &&
+               !sandbox_pose_action && !anim_action && action != EditorAction::ClearCameraPath &&
                action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
         return false;
     if (action == EditorAction::SetSpeed) {

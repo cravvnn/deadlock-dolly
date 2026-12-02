@@ -493,6 +493,11 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         return;
     }
     const ss::Item& item = scene_ptr->items[index];
+    // Opened from the Anim dock's + Add Clip, or with the Anim dock open:
+    // building the timeline is the point, so + Add to timeline is primary and
+    // double-click / Enter chain the clip onto it; Apply (one looping clip)
+    // stays a secondary button. From the Rig drawer alone, Apply leads.
+    const bool timeline_first = popup.from_dock || anim_view_;
     const std::uint32_t uid = popup.uid;
     auto& io = ImGui::GetIO();
     const float sc = k::Scale();
@@ -635,8 +640,11 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         const bool info_hover = ImGui::IsItemHovered();
         k::PaintInfoButton(dl, info_at, info_hover);
         if (info_hover)
-            k::ShowTooltip("Up/Down browse, Enter applies, Esc closes. Drag the 3D preview to "
-                           "orbit, wheel zooms.");
+            k::ShowTooltip(timeline_first
+                               ? "Up/Down browse, Enter or double-click adds the clip to the Anim "
+                                 "timeline, Esc closes. Drag the 3D preview to orbit, wheel zooms."
+                               : "Up/Down browse, Enter applies, Esc closes. Drag the 3D preview "
+                                 "to orbit, wheel zooms.");
         // "Browse clips · Abrams".
         const float ty = title.Min.y + 14 * sc;
         k::PaintText(dl, k::Role::Title, "Browse clips", ImVec2(title.Min.x + kPad * sc, ty), 18,
@@ -994,8 +1002,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     }
 
     // ----- Right pane: stick figure, details, controls -----
-    bool apply = apply_index;
-    bool chain = false;
+    bool apply = apply_index && !timeline_first;
+    bool chain = apply_index && timeline_first;
     bool freeze = false;
     {
         k::BeginRegion(ImVec2(right_x, body_top), right_w);
@@ -1160,15 +1168,30 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             k::BeginRow(30, 8);
             const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
             const float half = (k::Avail() - 8) / 2;
-            if (k::Button("Apply##clip-popup-apply", half, k::Btn::Primary, !target))
-                apply = true;
-            k::ItemTooltip("Plays this clip on the character with these Loop, In place and "
-                           "Speed settings, as one undo step.");
-            if (k::Button("+ Chain##clip-popup-chain", half, k::Btn::Secondary, !target))
-                chain = true;
-            popup.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
-                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-            k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
+            const auto apply_button = [&] {
+                if (k::Button("Apply##clip-popup-apply", half,
+                              timeline_first ? k::Btn::Secondary : k::Btn::Primary, !target))
+                    apply = true;
+                k::ItemTooltip("Plays this clip on the character with these Loop, In place and "
+                               "Speed settings, as one undo step.");
+            };
+            const auto chain_button = [&] {
+                if (k::Button(timeline_first ? "+ Add to timeline###clip-popup-chain"
+                                             : "+ Chain###clip-popup-chain",
+                              half, timeline_first ? k::Btn::Primary : k::Btn::Secondary,
+                              !target))
+                    chain = true;
+                popup.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                          ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+                k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
+            };
+            if (timeline_first) {
+                chain_button();
+                apply_button();
+            } else {
+                apply_button();
+                chain_button();
+            }
             k::EndRow();
         }
         k::VGap(8);

@@ -1023,7 +1023,8 @@ def _anim_duplicate_after(app, event, publish, values):
 def _scene_anim_clip(app, event, publish):
     """Clip strips: add on a character, move / trim / retime (a drag merges
     into one Undo step), delete, chain a clip (op 3) and duplicate after (op 4)."""
-    from . import anim_timeline
+    from . import anim_timeline, rig_pose
+    from . import object_picker as picks
     values = _scene_pose_values(event, 7)
     op, a, b, c, d, e, merge = values
     if op == 3:
@@ -1046,6 +1047,12 @@ def _scene_anim_clip(app, event, publish):
             timeline, obj.uid, identity, b, max(anim_timeline.STRIP_MIN, c), path=path,
             speed=d, loop=bool(int(e) & anim_timeline.STRIP_LOOP),
             in_place=bool(int(e) & anim_timeline.STRIP_IN_PLACE))
+        # The timeline now drives the character: a single looping clip it
+        # was playing stops in the same Undo step (as + Chain does), so the
+        # strip is what shows.
+        if rig_pose.clip_of(obj.rig_pose):
+            app.project = picks.set_rig_pose(app.project, index,
+                                             rig_pose.with_clip(obj.rig_pose, None))
         _anim_set(app, timeline)
         _scene_changed(app, publish, f"{obj.name or 'The character'} plays "
                                      f"{_scene_clip_name(path)} at {b:.2f} s.")

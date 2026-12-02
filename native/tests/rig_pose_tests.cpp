@@ -390,9 +390,14 @@ void classification() {
                 require(k.helper && k.role == Role::None, "an engine helper is not flagged");
             if (name == "root_motion" || name == "$cloth_m1p0" || name == "arm_L_IKTARGET")
                 require(k.region == Region::Other, "a root helper is not in Other");
-            if (name == "head_end" || name == "jaw_0" || name == "eye_0_L" || name == "brow_mid" ||
-                name == "lip_lower_mid" || name == "hair_a_0_R" || name == "jawline_L")
+            if (name == "head_end")
+                require(k.helper && k.region == Region::Other,
+                        "a tip helper does not list under Other");
+            if (name == "jaw_0" || name == "eye_0_L" || name == "brow_mid" ||
+                name == "lip_lower_mid" || name == "jawline_L")
                 require(k.region == Region::Head, "a head/face bone is not in Head");
+            if (name == "hair_a_0_R")
+                require(k.region == Region::Extras && !k.helper, "hair is not an Extras appendage");
             if (name == "weapon_hand_R" || name == "finger_index_0_R" || name == "gunMain_0" ||
                 name == "elbow_helper_R" || name == "arm_upper_R_TWIST")
                 require(k.region == Region::RightArm, "a right-arm child is not in Right arm");
