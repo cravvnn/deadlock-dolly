@@ -245,10 +245,14 @@ public:
     // Anim dock diagnostics (screen px): 0 dock, 1 Play, 2 Loop, 3 time, 4 + Key Pose,
     // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes, 11 Blend,
     // 12 the first crossfade band, 13 Auto-Key, 14 the zoom / scroll bar's trough,
-    // 15 its thumb; and what the last frame painted.
+    // 15 its thumb, 16 the vertical lane scrollbar's trough and 17 its thumb (both
+    // empty while the lanes fit), 18 the top-edge resize grip pill; and what the
+    // last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
-        return index == 12 ? anim_.overlap_rect : index < 16 ? anim_.rects[index] : ImVec4();
+        return index == 12 ? anim_.overlap_rect : index < kAnimRects ? anim_.rects[index] : ImVec4();
     }
+    // Whether the vertical lane scrollbar's thumb is being dragged.
+    bool anim_vbar_dragging() const noexcept { return anim_.vbar_drag; }
     // The Anim timeline's visible window (seconds, inside [0, duration]).
     double anim_view_start() const noexcept { return anim_.view_start; }
     double anim_view_end() const noexcept { return anim_.view_end; }
@@ -508,6 +512,7 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
+    static constexpr unsigned kAnimRects = 19;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
@@ -541,7 +546,12 @@ private:
         bool loop_shown = false;
         float bar_press_x = 0;
         double bar_view_start = 0, bar_view_end = 0;
-        ImVec4 rects[16]{};
+        // The vertical lane scrollbar (shown only while the lanes overflow):
+        // dragging, where on the thumb it grabbed and the scroll before the
+        // press (Escape restores it).
+        bool vbar_drag = false;
+        float vbar_grab = 0, vbar_scroll = 0;
+        ImVec4 rects[kAnimRects]{};
         ImVec4 overlap_rect{};
         // Auto-Key: a click held until the publication agrees (or 1 s).
         int autokey_pending = -1;

@@ -1,5 +1,6 @@
 #include "dolly_rig_expressions.hpp"
 #include "dolly_weather_runtime.hpp"
+#include "dolly_depth.hpp"
 #include <cstring>
 #include <vector>
 #include <cmath>
@@ -292,7 +293,13 @@ static void sandbox_regressions() {
             std::snprintf(placed.name, sizeof(placed.name), "Lamp %u", index);
         }
     }
+    // Each frame starts with the game's Present: the weather runtime services a
+    // pending drag-start depth snapshot before the overlay UI draws. This
+    // session has no device and no scene depth, so a snapshot gives up after
+    // four Presents and placement falls back to the map ground.
     auto frame = [&] {
+        if (dolly::weather_runtime::wants_scene_depth())
+            dolly::weather_runtime::surface_snapshot_present(nullptr, nullptr, nullptr);
         ImGui::NewFrame();
         panel.draw_sandbox_scene(snapshot);
         panel.draw_rail(snapshot);
@@ -300,6 +307,11 @@ static void sandbox_regressions() {
     };
     auto settle = [&] {
         for (int count = 0; count < 60; ++count)
+            frame();
+    };
+    // The drag-start depth snapshot's window: the preview waits for it.
+    auto snapshot_window = [&] {
+        for (int count = 0; count < 5; ++count)
             frame();
     };
     auto find = [&](const char* part) -> ImGuiWindow* {
@@ -457,8 +469,14 @@ static void sandbox_regressions() {
     io.AddMousePosEvent(1600, 820);
     frame();
     // GMod-style live preview: the real model follows the drop point in the
-    // world while the tile is held, and R turns it before the drop.
+    // world while the tile is held, and R turns it before the drop. It waits
+    // for the drag-start depth snapshot first, so it is never in it.
     namespace ssr = dolly::scene_sandbox_runtime;
+    require(!ssr::drag_preview_active && dolly::weather_runtime::surface_snapshot_pending(),
+            "The live preview showed before the drag-start depth snapshot");
+    snapshot_window();
+    require(!dolly::weather_runtime::surface_snapshot_pending(),
+            "A session with no scene depth kept the depth snapshot pending");
     require(ssr::drag_preview_active && !ssr::drag_preview_holding,
             "The held tile shows no live 3D preview over the world");
     require(ssr::drag_preview_model == "models/props_street/citi_crate_01.vmdl_c" &&
@@ -522,6 +540,7 @@ static void sandbox_regressions() {
             frame();
             io.AddMousePosEvent(1600, 820);
             frame();
+            snapshot_window();
             require(ssr::drag_preview_active && panel.sandbox_drag_active() &&
                         panel.sandbox_drag_yaw() == 0.0f,
                     "A new tile drag did not start its own unturned preview");
@@ -651,6 +670,135 @@ static void sandbox_regressions() {
         ctx->NavNextActivateId = drawer()->GetID("Props##sandbox-source");
         frame();
         settle();
+
+        // Surface placement reads the one depth snapshot taken at drag start,
+        // before the preview exists: the drop lands on the surface the snapshot
+        // saw (a roof 40 u up here), with no per-frame live depth probe, so the
+        // preview can never occlude itself and flash between roof and floor.
+        namespace wr = dolly::weather_runtime;
+        constexpr double kPi = 3.14159265358979323846;
+        constexpr std::uint32_t kSnapW = 480, kSnapH = 270;
+        constexpr float kRoof = 40.0f;
+        const auto roof_snapshot = [&](bool sky_top) {
+            dolly::depth::Projection projection{};
+            projection.inverse_z = {0.0, -4.0, 1.0, 0.0};  // reversed: 4 / z units
+            projection.viewport_min = 0;
+            projection.viewport_max = 1;
+            const double pitch = snapshot.pose[3] * kPi / 180, yaw = snapshot.pose[4] * kPi / 180;
+            projection.forward = {std::cos(pitch) * std::cos(yaw), std::cos(pitch) * std::sin(yaw),
+                                  -std::sin(pitch)};
+            projection.up = {std::sin(pitch) * std::cos(yaw), std::sin(pitch) * std::sin(yaw),
+                             std::cos(pitch)};
+            projection.position = {snapshot.pose[0], snapshot.pose[1], snapshot.pose[2]};
+            const double tan_x = std::tan(snapshot.horizontal_fov * kPi / 360);
+            const double tan_y = tan_x * io.DisplaySize.y / io.DisplaySize.x;
+            projection.projection_matrix[0] = 1 / tan_x;
+            projection.projection_matrix[5] = 1 / tan_y;
+            projection.view_valid = true;
+            const auto& f = projection.forward;
+            const auto& u = projection.up;
+            const std::array<double, 3> r{f[1] * u[2] - f[2] * u[1], f[2] * u[0] - f[0] * u[2],
+                                          f[0] * u[1] - f[1] * u[0]};
+            std::vector<float> depth(std::size_t(kSnapW) * kSnapH,
+                                     std::numeric_limits<float>::quiet_NaN());
+            for (std::uint32_t py = 0; py < kSnapH; ++py) {
+                if (sky_top && py < kSnapH / 4)
+                    continue;
+                for (std::uint32_t px = 0; px < kSnapW; ++px) {
+                    const double fx = std::min(1.0, (px + .5) / double(kSnapW - 1));
+                    const double fy = std::min(1.0, (py + .5) / double(kSnapH - 1));
+                    const double nx = fx * 2 - 1, ny = 1 - fy * 2;
+                    const double ray_z = f[2] + r[2] * nx * tan_x + u[2] * ny * tan_y;
+                    if (ray_z > -1e-6)
+                        continue;
+                    const double linear = (kRoof - snapshot.pose[2]) / ray_z;
+                    if (linear > 4)
+                        depth[std::size_t(py) * kSnapW + px] = float(4 / linear);
+                }
+            }
+            wr::snapshot_detail::install_surface_snapshot(snapshot.pose.data(), kSnapW, kSnapH,
+                                                          std::move(depth), projection);
+        };
+        const auto start_drag = [&] {
+            io.AddMousePosEvent(1600, 820);
+            for (int count = 0; count < 20; ++count)
+                frame();
+            io.AddMousePosEvent(grid->Pos.x + 12 * scale, grid->Pos.y + 12 * scale);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            frame();
+            require(panel.sandbox_drag_active() && wr::surface_snapshot_pending() &&
+                        wr::wants_scene_depth(),
+                    "Snapshot: the tile drag did not ask for its depth snapshot over the drawer");
+        };
+        // A Ready snapshot: the surface, the preview on it, and the drop.
+        start_drag();
+        roof_snapshot(true);
+        require(!wr::surface_snapshot_pending() && !wr::wants_scene_depth(),
+                "Snapshot: a Ready snapshot still asks for scene depth");
+        io.AddMousePosEvent(1600, 820);
+        frame();
+        require(panel.sandbox_drop_source() == 0, "Snapshot: the drop did not use the surface");
+        require(ssr::drag_preview_active && std::abs(ssr::drag_preview_position[2] - kRoof) < 2.0f,
+                "Snapshot: the live preview is not on the snapshot's surface");
+        require(!wr::wants_surface_probe(),
+                "Snapshot: the tile drag still asks for the per-frame live depth probe");
+        for (int step = 0; step < 6; ++step) {
+            io.AddMousePosEvent(1500.0f + 20.0f * float(step), 780.0f + 8.0f * float(step));
+            frame();
+            require(panel.sandbox_drop_source() == 0 && ssr::drag_preview_active &&
+                        std::abs(ssr::drag_preview_position[2] - kRoof) < 2.0f,
+                    "Snapshot: the preview left the surface while the pointer moved");
+        }
+        // Sky in the snapshot: the map ground answers instead.
+        io.AddMousePosEvent(1600, 240);
+        frame();
+        require(panel.sandbox_drop_source() == 1, "Snapshot: a sky texel did not fall back to ground");
+        io.AddMousePosEvent(1600, 820);
+        frame();
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool roof_drop = false;
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxPlaceProp)
+                roof_drop = std::abs(event.pose[2] - kRoof) < 2.0;
+        require(roof_drop, "Snapshot: the drop did not land on the snapshot's surface");
+        require(!wr::snapshot_detail::surface_snapshot_resident() &&
+                    !wr::surface_snapshot_pending(),
+                "Snapshot: the drop kept the depth snapshot in memory");
+        // A view change mid-drag re-captures with the preview hidden; Escape
+        // frees it.
+        start_drag();
+        roof_snapshot(false);
+        io.AddMousePosEvent(1600, 820);
+        frame();
+        require(ssr::drag_preview_active, "Snapshot: the preview did not show on the surface");
+        snapshot.pose[4] += 5;
+        frame();
+        require(wr::surface_snapshot_pending() && !ssr::drag_preview_active,
+                "Snapshot: a new view did not re-capture with the preview hidden");
+        snapshot.pose[4] -= 5;
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        frame();
+        require(!panel.sandbox_drag_active() && !wr::surface_snapshot_pending() &&
+                    !wr::snapshot_detail::surface_snapshot_resident(),
+                "Snapshot: Escape left the depth snapshot behind");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        if (!panel.rail_drawers_open() || panel.sandbox_page() != 1) {
+            ctx->NavNextActivateId = scene->GetID("##rail-button");
+            frame();
+            settle();
+            ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+            frame();
+            settle();
+        }
+        require(panel.rail_drawers_open() && panel.sandbox_page() == 1,
+                "Snapshot: the Library did not return after Escape");
     }
     settle();
     require(panel.rail_chrome_alpha() > .9f, "UI chrome did not recover after the drop");

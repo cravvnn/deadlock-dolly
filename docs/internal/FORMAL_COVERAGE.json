@@ -8446,7 +8446,7 @@
     },
     {
       "path": "native/include/dolly_overlay.hpp",
-      "sha256": "be78989aed088b2d8905c96b9b24f613489a1fb411a1b0cca81c25c23191585e",
+      "sha256": "6bc775bafc90e5da42b2454aa4067897390f7492ab344595a5b6677150b71da6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -8462,7 +8462,8 @@
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/include/dolly_path.hpp",
@@ -9365,7 +9366,7 @@
     },
     {
       "path": "native/include/dolly_weather_runtime.hpp",
-      "sha256": "e427bb4584d9866f3aad82e7963364c0ab35630397b5bd1c3a4830ebead8bd75",
+      "sha256": "7e59bcf2e147427c0f0d1e668f6bfbe3d8e2991a272eae64dae33f0183d974d0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9377,12 +9378,16 @@
       "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
       "source_structure": {
         "includes": [
-          "dolly_weather_state.hpp"
+          "dolly_weather_state.hpp",
+          "cstddef",
+          "cstdint",
+          "vector"
         ],
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Live weather owner: editor block (worker), replay clock (view thread), background map bake, Present-thread pass; GPU resources released with the overlay device."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Live weather owner: editor block (worker), replay clock (view thread), background map bake, Present-thread pass; GPU resources released with the overlay device.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/include/dolly_weather_state.hpp",
@@ -10004,7 +10009,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "fbe9ffae8b5e7f4fc758cdbf2584d49724b17c3bcac9d09c4951e1bb02110623",
+      "sha256": "ade7f590fc54685a161dbcaf5cdde3d56ec0c076fc4189c5687eb7e7a48940bc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10034,6 +10039,7 @@
           "thread",
           "MinHook.h",
           "dolly_editor.hpp",
+          "dolly_rig_appearance.hpp",
           "dolly_lite.hpp",
           "dolly_replay_events.hpp",
           "dolly_bone_picker.hpp",
@@ -10066,7 +10072,8 @@
       "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model."
+      "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -10561,7 +10568,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "0ff6432e9dd859c96ea4a3d17c32232e194139c05ca2349fce1ee2350332cc8d",
+      "sha256": "94c584996c89d1a1909791566ab09b64c87768a942c7adf066acaf89ff00f54a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10600,11 +10607,12 @@
       "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py."
+      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "44613ed3431553bfd799ec32dba6365940e78b9df3507f11b39e54124bc97720",
+      "sha256": "1a00dd4daa0131a0e802d83fd471196be078915de50000915644a22b0c8bab1e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10659,7 +10667,8 @@
       "reconciliation_20261119v": "2026-11-19: clean_frame gates capture() through video::present_should_capture so finalizing takes keep draining (V2).",
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
       "reconciliation_20261123weather": "2026-11-23 weather branch: weather requests scene depth and draws in its own device-state scope before ReShade and capture; released with the device.",
-      "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression."
+      "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -11484,7 +11493,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "c0bfbea44d559e2d2fcf6a1619e0233f200df34cb2ef9de4cf9373df3b7478e4",
+      "sha256": "2354d4a88879e785f6990e7ea28faa2dbad3731f7a690efb5c4f78703991368f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11527,7 +11536,8 @@
       "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression.",
       "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
-      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py."
+      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
@@ -12025,7 +12035,7 @@
     },
     {
       "path": "native/src/dolly_weather_runtime_win.cpp",
-      "sha256": "b82681b227aa4165c89a432a1a71670c57e810d6c9a10294f0bf1aa89f37755d",
+      "sha256": "2e631902f577c6a545f79f6d07497cbb9e5d4d42e376263e32fdc5e5480a7b7d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12050,18 +12060,22 @@
           "d3d11.h",
           "dxgi.h",
           "wrl/client.h",
+          "algorithm",
           "array",
           "atomic",
           "chrono",
+          "cctype",
           "cmath",
           "cstdio",
           "cstring",
           "filesystem",
           "future",
+          "limits",
           "memory",
           "mutex",
           "stdexcept",
           "string",
+          "thread",
           "vector"
         ],
         "persistent_state_signals": [
@@ -12069,7 +12083,8 @@
         ]
       },
       "full_formal_signoff": false,
-      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Live weather owner: editor block (worker), replay clock (view thread), background map bake, Present-thread pass; GPU resources released with the overlay device."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: added. Live weather owner: editor block (worker), replay clock (view thread), background map bake, Present-thread pass; GPU resources released with the overlay device.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "native/src/dolly_weather_state.cpp",
@@ -13932,7 +13947,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "cb7cd46579c1c848e7152290d770d91b5ec4edf60000da8c873f13c68ef55d91",
+      "sha256": "c228e879becfb1dd1912cb0784281c3869a6826cb6b1de1fd7e2280d97f73d89",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13961,7 +13976,8 @@
       "full_formal_signoff": false,
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
-      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py."
+      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
+      "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock)."
     },
     {
       "path": "dolly/stage_mode.py",

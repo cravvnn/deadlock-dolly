@@ -41,13 +41,22 @@ constexpr float kBlendX = 991;      // the Blend field
 constexpr float kBarH = 13, kBarGap = 4, kBarMargin = 11;
 constexpr float kThumbMin = 20, kThumbGrip = 7;
 constexpr double kMinSpan = 0.25;  // the narrowest window, seconds
+// The vertical lane scrollbar: a 14 px gutter right of the tracks while the
+// lanes overflow, holding a 10 px bar.
+constexpr float kVBarGutter = 14, kVBarGap = 4, kVThumbMin = 20;
+// The top-edge resize grip pill (design px from the dock's top left).
+constexpr float kGripX0 = 542, kGripX1 = 578, kGripY0 = 3, kGripY1 = 6;
 constexpr const char* kAnimInfo =
-    "Space plays and pauses. Drag playhead to scrub. Wheel zooms around the pointer "
-    "(Shift+Wheel scrolls lanes); right- or middle-drag pans. Drag the bottom bar to pan "
-    "and its ends to zoom; double-click the ruler or bar to fit all. Drag clip bars to "
-    "move or trim edges; overlap two clips to crossfade. + Chain in Browse clips appends "
-    "a clip with the Blend crossfade. Drag diamonds to retime; right-click for easing or "
-    "strip options.";
+    "Space plays and pauses. Drag playhead to scrub. Wheel over the lanes scrolls them up "
+    "and down when they overflow (the right-edge scrollbar drags too), and zooms when "
+    "everything fits; Ctrl+Wheel or Alt+Wheel, or the wheel over the ruler or the bottom "
+    "bar, always zooms around the pointer. Shift+Wheel scrolls lanes (or pans when they "
+    "fit). Right- or middle-drag pans time and lanes together. Drag the bottom bar to pan "
+    "and its ends to zoom; double-click the ruler or bar to fit all. Drag clip bars to move "
+    "or trim edges; overlap two clips to crossfade. + Chain in Browse clips appends a clip "
+    "with the Blend crossfade. Drag diamonds to retime; right-click for easing or strip "
+    "options. Delete or Backspace removes the selected clip or key. Drag the dock's top "
+    "edge to make it taller.";
 static_assert(anim::kChainBlendDefault == 0.15f, "SandboxUiState::chain_blend starts at 0.15 s");
 
 enum DragKind : int {
@@ -196,6 +205,9 @@ void OverlayPanel::cancel_anim_interaction() noexcept {
         anim_.view_start = anim_.bar_view_start;
         anim_.view_end = anim_.bar_view_end;
     }
+    if (anim_.vbar_drag)
+        anim_.scroll = anim_.vbar_scroll;
+    anim_.vbar_drag = false;
     anim_.drag = DragNone;
     anim_.drag_index = -1;
     anim_.time_editing = false;
@@ -286,7 +298,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool space_ready =
                 editable && has_tracks && !io.WantTextInput && !anim_.time_editing &&
                 !io.KeyCtrl && !io.KeyAlt && anim_.drag == DragNone && !anim_.bar_drag &&
-                !anim_.pan_active && !sandbox_interaction_active() &&
+                !anim_.vbar_drag && !anim_.pan_active && !sandbox_interaction_active() &&
                 state.owner != EditorOwner::Flight &&
                 !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
                 !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
@@ -504,9 +516,30 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         k::At(921, 17);
         const bool can_delete = editable && anim_.sel_kind != 0 && anim_.sel_index >= 0;
-        if (k::Button("Delete###anim-delete", 62, k::Btn::Secondary, !can_delete) ||
-            (can_delete && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-             !io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Delete, false))) {
+        // Delete or Backspace removes the selected clip or key, even when the
+        // pointer drifted off the dock after clicking it, but never while
+        // typing, mid-gesture or over a popup. While an item is selected (or
+        // the pointer is over the dock) the dock owns both keys, so the
+        // viewport never deletes the object and the editor never treats
+        // Backspace as Stop.
+        bool key_delete = false;
+        {
+            const ImGuiID delete_owner = ImGui::GetID("##anim-delete-key");
+            const bool typing = io.WantTextInput || anim_.time_editing ||
+                                ImGui::IsAnyItemActive();
+            const bool key_ready = can_delete && !typing && !sandbox_interaction_active() &&
+                                   !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+                                   !io.KeyCtrl && !io.KeyAlt && !io.KeyShift;
+            if (key_ready)
+                key_delete =
+                    ImGui::IsKeyPressed(ImGuiKey_Delete, ImGuiInputFlags_None, delete_owner) ||
+                    ImGui::IsKeyPressed(ImGuiKey_Backspace, ImGuiInputFlags_None, delete_owner);
+            if (!typing && (can_delete || ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows))) {
+                ImGui::SetKeyOwner(ImGuiKey_Delete, delete_owner);
+                ImGui::SetKeyOwner(ImGuiKey_Backspace, delete_owner);
+            }
+        }
+        if (k::Button("Delete###anim-delete", 62, k::Btn::Secondary, !can_delete) || key_delete) {
             CameraPose p{};
             const EditorAction action = anim_.sel_kind == 1   ? EditorAction::SceneAnimClip
                                         : anim_.sel_kind == 2 ? EditorAction::SceneAnimPoseKey
@@ -577,7 +610,15 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float lanes_bottom = bar_top - kBarGap;
     const float content = y - kLanesY;
     const float visible = lanes_bottom - kLanesY;
-    anim_.scroll = std::clamp(anim_.scroll, 0.0f, std::max(0.0f, content - visible));
+    const float scroll_max = std::max(0.0f, content - visible);
+    anim_.scroll = std::clamp(anim_.scroll, 0.0f, scroll_max);
+    // Overflowing lanes give the tracks, ruler and zoom bar a 14 px gutter on
+    // the right for the vertical scrollbar; lanes that fit keep the full width
+    // and draw no scrollbar at all.
+    const bool vbar_shown = scroll_max > 0.0f;
+    const float track_end = vbar_shown ? kTrackEnd - kVBarGutter : kTrackEnd;
+    if (!vbar_shown)
+        anim_.vbar_drag = false;
 
     // ----- View: zoomable seconds inside [0, duration] ---------------------------
     if (!anim_.fitted || anim_.fitted_duration != duration) {
@@ -589,7 +630,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.pan_button = -1;
         anim_.pan_active = false;
     }
-    const float track_w = kTrackEnd - kTrackX;
+    const float track_w = track_end - kTrackX;
     const double full = std::max(1e-3, double(duration));
     const double min_span = std::min(kMinSpan, full);
     double span = full, px_time = full / track_w;  // seconds per design px
@@ -618,21 +659,62 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         x1 = kTrackX + float(anim_.view_end / full) * track_w;
         if (x1 - x0 < kThumbMin) {
             const float mid = std::clamp((x0 + x1) * .5f, kTrackX + kThumbMin * .5f,
-                                         kTrackEnd - kThumbMin * .5f);
+                                         track_end - kThumbMin * .5f);
             x0 = mid - kThumbMin * .5f;
             x1 = mid + kThumbMin * .5f;
         }
     };
-    anim_.rects[9] = ImVec4(o.x + kTrackX * s, o.y + kRulerY * s, o.x + kTrackEnd * s,
+    anim_.rects[9] = ImVec4(o.x + kTrackX * s, o.y + kRulerY * s, o.x + track_end * s,
                             o.y + (kRulerY + kRulerH) * s);
-    anim_.rects[10] = ImVec4(o.x + 17 * s, o.y + kLanesY * s, o.x + kTrackEnd * s,
+    anim_.rects[10] = ImVec4(o.x + 17 * s, o.y + kLanesY * s, o.x + track_end * s,
                              o.y + lanes_bottom * s);
+
+    // ----- Vertical lane scrollbar input (before painting and before the lane
+    // hit test, so every lane and the thumb render from one scroll) ---------------
+    const float vbar_x0 = track_end + kVBarGap, vbar_x1 = kTrackEnd;
+    float vthumb_h = 0, vthumb_y = kLanesY;
+    auto vthumb_place = [&] {
+        vthumb_h = std::clamp(visible * visible / std::max(content, 1.0f), kVThumbMin, visible);
+        const float travel = std::max(0.0f, visible - vthumb_h);
+        vthumb_y = kLanesY + (scroll_max > 0.0f ? anim_.scroll / scroll_max : 0.0f) * travel;
+    };
+    bool vbar_hovered = false;
+    if (vbar_shown) {
+        vthumb_place();
+        const float travel = std::max(1.0f, visible - vthumb_h);
+        ImGui::SetCursorScreenPos(screen(vbar_x0, kLanesY));
+        ImGui::InvisibleButton("##anim-vscroll", ImVec2((vbar_x1 - vbar_x0) * s, visible * s));
+        vbar_hovered = ImGui::IsItemHovered();
+        const float pointer_y = (io.MousePos.y - o.y) / s;
+        if (ImGui::IsItemActivated() && anim_.drag == DragNone && anim_.pan_button < 0 &&
+            anim_.bar_drag == 0) {
+            anim_.vbar_scroll = anim_.scroll;
+            if (pointer_y >= vthumb_y && pointer_y <= vthumb_y + vthumb_h) {
+                anim_.vbar_grab = pointer_y - vthumb_y;
+            } else {
+                // Trough: centre the thumb on the click, then keep dragging.
+                anim_.vbar_grab = vthumb_h * .5f;
+                anim_.scroll = std::clamp((pointer_y - anim_.vbar_grab - kLanesY) / travel *
+                                              scroll_max,
+                                          0.0f, scroll_max);
+            }
+            anim_.vbar_drag = true;
+        }
+        if (anim_.vbar_drag && ImGui::IsItemActive()) {
+            anim_.scroll = std::clamp((pointer_y - anim_.vbar_grab - kLanesY) / travel * scroll_max,
+                                      0.0f, scroll_max);
+        } else if (!ImGui::IsItemActive()) {
+            anim_.vbar_drag = false;
+        }
+        if (anim_.vbar_drag)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+    }
 
     // ----- Hit testing and gestures (resolved before painting so the ruler,
     // lanes, tracks, playhead and zoom bar share one consistent view) -----------
     ImGui::SetCursorScreenPos(screen(17, kRulerY));
     ImGui::InvisibleButton("##anim-tracks",
-                           ImVec2((kTrackEnd - 17) * s, (lanes_bottom - kRulerY) * s),
+                           ImVec2((track_end - 17) * s, (lanes_bottom - kRulerY) * s),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
@@ -645,26 +727,46 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         for (const Lane& lane : lanes)
             if (mouse_y >= lane_top(lane) && mouse_y < lane_top(lane) + lane.h)
                 lane_hit = &lane;
-    const float scroll_max = std::max(0.0f, content - visible);
 
-    // Wheel over the ruler or the lanes zooms around the time under the
-    // pointer; Shift+Wheel, or the wheel over the lane names, scrolls the
-    // lanes; a horizontal wheel pans. Suppressed mid-pan / mid-zoombar drag so
-    // the drag anchor never jumps.
-    if (hovered && anim_.pan_button < 0 && anim_.bar_drag == 0 &&
-        (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)) {
-        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
-        ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelX);
-        if (io.MouseWheel != 0.0f && !io.KeyShift && mouse_x >= kTrackX) {
+    // The wheel, as in an NLE sequencer: over the ruler or the bottom zoom
+    // bar, or with Ctrl / Alt anywhere, it zooms around the time under the
+    // pointer. Over overflowing lanes (or the vertical scrollbar) it scrolls
+    // them; over lanes that fit it zooms, except over the lane names.
+    // Shift+Wheel scrolls overflowing lanes, or pans when they fit; a
+    // horizontal wheel pans. Suppressed mid-pan / mid-bar drag so the drag
+    // anchor never jumps.
+    const bool over_bar = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
+                          mouse_x >= kTrackX && mouse_x <= track_end && mouse_y >= bar_top &&
+                          mouse_y <= bar_bottom;
+    if ((hovered || over_bar || vbar_hovered) && anim_.pan_button < 0 && anim_.bar_drag == 0 &&
+        !anim_.vbar_drag && (io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f)) {
+        const ImGuiID wheel_owner = ImGui::GetID("##anim-wheel");
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelY, wheel_owner);
+        ImGui::SetKeyOwner(ImGuiKey_MouseWheelX, wheel_owner);
+        auto zoom = [&] {
             const double pivot = std::clamp(time_of(mouse.x), anim_.view_start, anim_.view_end);
             const double factor = std::pow(0.85, double(io.MouseWheel));
             const double new_span = std::clamp(span * factor, min_span, full);
             const double ratio = (pivot - anim_.view_start) / span;
             const double start = pivot - ratio * new_span;
             set_view(start, start + new_span);
-        } else if (io.MouseWheel != 0.0f) {
+        };
+        auto scroll_lanes = [&] {
             anim_.scroll =
                 std::clamp(anim_.scroll - io.MouseWheel * 30.0f, 0.0f, scroll_max);
+        };
+        if (io.MouseWheel != 0.0f) {
+            const bool ruler = hovered && in_ruler;
+            if (io.KeyCtrl || io.KeyAlt || ruler || over_bar) {
+                zoom();
+            } else if (vbar_hovered || (scroll_max > 0.0f)) {
+                scroll_lanes();
+            } else if (io.KeyShift) {
+                const double shift = -double(io.MouseWheel) * span * 0.1;
+                set_view(anim_.view_start + shift, anim_.view_end + shift);
+            } else if (mouse_x >= kTrackX) {
+                zoom();
+            }
         }
         if (io.MouseWheelH != 0.0f) {
             const double shift = -double(io.MouseWheelH) * span * 0.1;
@@ -672,10 +774,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
     }
 
-    // Right or middle drag pans the window through [0, duration] (a middle
-    // drag scrolls overflowing lanes too). A right click that never moves
-    // 4 px opens the strip / key menu on release instead.
-    if (hovered && anim_.drag == DragNone && anim_.pan_button < 0 && anim_.bar_drag == 0) {
+    // Right or middle drag pans the window through [0, duration] and scrolls
+    // overflowing lanes, both at once. A right click that never moves 4 px
+    // opens the strip / key menu on release instead.
+    if (hovered && anim_.drag == DragNone && anim_.pan_button < 0 && anim_.bar_drag == 0 &&
+        !anim_.vbar_drag) {
         const bool middle = ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
         if (middle || ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
             anim_.pan_button = middle ? 2 : 1;
@@ -695,15 +798,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
             const double start = anim_.pan_view_start - double(dx) * px_time;
             set_view(start, start + span);
-            if (anim_.pan_button == 2)
-                anim_.scroll = std::clamp(anim_.pan_scroll - dy, 0.0f, scroll_max);
+            anim_.scroll = std::clamp(anim_.pan_scroll - dy, 0.0f, scroll_max);
         }
     }
 
     // What lies under the pointer: a key diamond, a clip edge or body.
     int hit_kind = 0, hit_index = -1;  // 1 strip, 2 pose key, 3 move key
     int hit_edge = 0;                  // -1 left, 1 right (strips)
-    if (timeline && lane_hit && mouse_x >= kTrackX - kDiamond && mouse_x <= kTrackEnd) {
+    if (timeline && lane_hit && mouse_x >= kTrackX - kDiamond && mouse_x <= track_end) {
         if (lane_hit->kind == LanePose || lane_hit->kind == LaneMove) {
             const bool poses = lane_hit->kind == LanePose;
             const std::size_t count = poses ? timeline->poses.size() : timeline->moves.size();
@@ -1031,7 +1133,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // Escape mid-pan / mid-zoombar / mid-track-drag restores the prior view
     // and cancels the gesture cleanly.
-    if ((anim_.pan_button >= 0 || anim_.bar_drag != 0 || anim_.drag != DragNone) &&
+    if ((anim_.pan_button >= 0 || anim_.bar_drag != 0 || anim_.vbar_drag ||
+         anim_.drag != DragNone) &&
         ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
         cancel_anim_interaction();
         set_view(anim_.view_start, anim_.view_end);
@@ -1041,10 +1144,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // ----- Paint ruler, lane bodies and tracks from one consistent view --------
     const double step = nice_step(span / track_w);
-    dl->AddRectFilled(screen(kTrackX, kRulerY), screen(kTrackEnd, kRulerY + kRulerH),
+    dl->AddRectFilled(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH),
                       t::U32(t::bg_field), 4 * s);
     const ImVec2 track_clip_min = screen(kTrackX, kRulerY);
-    const ImVec2 track_clip_max = screen(kTrackEnd, lanes_bottom);
+    const ImVec2 track_clip_max = screen(track_end, lanes_bottom);
     dl->PushClipRect(track_clip_min, track_clip_max, true);
     for (double tick = std::floor(anim_.view_start / step) * step; tick <= anim_.view_end + 1e-9;
          tick += step) {
@@ -1063,17 +1166,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     }
     // The timeline's end.
     if (duration < anim_.view_end)
-        dl->AddRectFilled(screen(x_of(duration), kRulerY), screen(kTrackEnd, lanes_bottom),
+        dl->AddRectFilled(screen(x_of(duration), kRulerY), screen(track_end, lanes_bottom),
                           ImGui::GetColorU32(ImVec4(0, 0, 0, .18f)));
     dl->PopClipRect();
 
     // Lane bodies.
-    dl->PushClipRect(screen(17, kLanesY), screen(kTrackEnd, lanes_bottom), true);
+    dl->PushClipRect(screen(17, kLanesY), screen(track_end, lanes_bottom), true);
     for (const Lane& lane : lanes) {
         const float top = lane_top(lane);
         if (top + lane.h < kLanesY || top > lanes_bottom)
             continue;
-        dl->AddRectFilled(screen(kTrackX, top), screen(kTrackEnd, top + lane.h),
+        dl->AddRectFilled(screen(kTrackX, top), screen(track_end, top + lane.h),
                           t::U32(lane.kind == LaneCamera ? t::bg_window : t::bg_field), 3 * s);
         const bool title = lane.first || lane.kind == LaneCamera;
         if (title) {
@@ -1092,7 +1195,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     dl->PopClipRect();
 
     // ----- Paint tracks ---------------------------------------------------------
-    dl->PushClipRect(screen(kTrackX, kLanesY), screen(kTrackEnd, lanes_bottom), true);
+    dl->PushClipRect(screen(kTrackX, kLanesY), screen(track_end, lanes_bottom), true);
     const ImU32 accent = t::U32(t::accent_default);
     // The camera lane: the campath's camera times and the shot's extent.
     if (const auto graph = visualization_snapshot()) {
@@ -1286,7 +1389,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
         // Diamonds: pose keys and move keys (a key at 0 s shows whole).
-        dl->PushClipRect(screen(kTrackX - kDiamond - 1, kLanesY), screen(kTrackEnd + kDiamond + 1, lanes_bottom),
+        dl->PushClipRect(screen(kTrackX - kDiamond - 1, kLanesY), screen(track_end + kDiamond + 1, lanes_bottom),
                          false);
         auto diamond = [&](float x, float cy, bool chosen_key, anim::Easing easing) {
             const ImVec2 c = screen(x, cy);
@@ -1336,7 +1439,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // Playhead: a crisp accent line through the ruler and every lane.
     {
         const float x = x_of(now);
-        if (x >= kTrackX - 1 && x <= kTrackEnd + 1) {
+        if (x >= kTrackX - 1 && x <= track_end + 1) {
             const ImVec2 top = screen(x, kRulerY), bottom = screen(x, lanes_bottom);
             dl->AddLine(ImVec2(std::round(top.x) + .5f, top.y),
                         ImVec2(std::round(bottom.x) + .5f, bottom.y), accent, 1.5f * s);
@@ -1351,7 +1454,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         float tx0 = 0, tx1 = 0;
         thumb_of(tx0, tx1);
         const float radius = kBarH * .5f * s;
-        const ImVec2 trough_min = screen(kTrackX, bar_top), trough_max = screen(kTrackEnd, bar_bottom);
+        const ImVec2 trough_min = screen(kTrackX, bar_top), trough_max = screen(track_end, bar_bottom);
         dl->AddRectFilled(trough_min, trough_max, t::U32(t::bg_window), radius);
         dl->AddRect(trough_min, trough_max, t::U32(t::border_default), radius, 0, s);
         // The playhead's place along the whole timeline.
@@ -1380,15 +1483,48 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ShowTooltip("Drag to pan, drag an end to zoom, click to jump, double-click to "
                            "fit the whole timeline.");
     }
+    // ----- Vertical lane scrollbar visuals (same trough and thumb as the bar) ---
+    if (vbar_shown) {
+        vthumb_place();
+        const float radius = (vbar_x1 - vbar_x0) * .5f * s;
+        const ImVec2 trough_min = screen(vbar_x0, kLanesY), trough_max = screen(vbar_x1, lanes_bottom);
+        dl->AddRectFilled(trough_min, trough_max, t::U32(t::bg_window), radius);
+        dl->AddRect(trough_min, trough_max, t::U32(t::border_default), radius, 0, s);
+        const bool hot = anim_.vbar_drag || vbar_hovered;
+        const ImVec4 thumb = anim_.vbar_drag ? t::Mix(t::button_hover, t::accent_default, .45f)
+                             : hot ? t::Mix(t::button_hover, t::accent_default, .3f)
+                                   : t::Mix(t::button_hover, t::text_muted, .22f);
+        const ImVec2 thumb_min = screen(vbar_x0, vthumb_y),
+                     thumb_max = screen(vbar_x1, vthumb_y + vthumb_h);
+        dl->AddRectFilled(thumb_min, thumb_max, t::U32(thumb), radius);
+        dl->AddRect(thumb_min, thumb_max,
+                    t::U32(hot ? t::accent_hover : t::Mix(t::border_default, t::text_muted, .5f)),
+                    radius, 0, s);
+        anim_.rects[16] = ImVec4(trough_min.x, trough_min.y, trough_max.x, trough_max.y);
+        anim_.rects[17] = ImVec4(thumb_min.x, thumb_min.y, thumb_max.x, thumb_max.y);
+        if (vbar_hovered && !anim_.vbar_drag)
+            k::ShowTooltip("Drag to scroll the lanes; click to jump. The wheel over the lanes "
+                           "scrolls too.");
+    } else {
+        anim_.rects[16] = anim_.rects[17] = ImVec4();
+    }
     // The dock's top edge resizes it (180 .. 560 px).
     {
         const ImVec2 grip_min(o.x + 60 * s, o.y), grip_max(o.x + 1060 * s, o.y + 5 * s);
         ImGui::SetCursorScreenPos(grip_min);
         ImGui::InvisibleButton("##anim-resize", ImVec2(grip_max.x - grip_min.x, grip_max.y - grip_min.y));
-        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+        const bool grip_hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (grip_hot)
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         if (ImGui::IsItemActive() && io.MouseDelta.y != 0.0f)
             anim_.height = std::clamp(anim_.height - io.MouseDelta.y / s, 180.0f, 560.0f);
+        // A small centred pill says the top edge drags the dock taller.
+        const ImVec2 pill_min = screen(kGripX0, kGripY0), pill_max = screen(kGripX1, kGripY1);
+        const ImVec4 pill = ImGui::IsItemActive() ? t::accent_hover
+                            : grip_hot           ? t::Mix(t::text_muted, t::accent_default, .5f)
+                                                 : t::Mix(t::border_default, t::text_muted, .35f);
+        dl->AddRectFilled(pill_min, pill_max, t::U32(pill), (kGripY1 - kGripY0) * .5f * s);
+        anim_.rects[18] = ImVec4(pill_min.x, pill_min.y, pill_max.x, pill_max.y);
     }
     k::EndRegion();
 }

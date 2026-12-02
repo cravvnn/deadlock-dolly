@@ -33,12 +33,9 @@ using Vec3 = std::array<double, 3>;
 // World length of each clickable Move axis. Short enough to hug the object,
 // long enough that a 10 px hit band is a comfortable grab.
 constexpr float kAxisWorldLength = 64.0f;
-// A depth probe younger than this many request frames is still the surface
-// under the cursor; anything older falls back to the map ground.
-constexpr double kProbeFreshFrames = 3.0;
-// The probe must reproject within this many screen pixels of the cursor,
-// otherwise a stale sample from a previous angle would place the object
-// somewhere the user is not pointing at.
+// The drag-start surface snapshot must reproject within this many screen
+// pixels of the cursor, otherwise a snapshot from another angle would place
+// the object somewhere the user is not pointing at.
 constexpr double kProbeScreenRadius = 64.0;
 
 // ----- held props --------------------------------------------------------------
@@ -144,14 +141,15 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
         return object_place_view(view, screen.x, screen.y, PlaceMode::Distance,
                                  sandbox.place_distance, 0.0, point);
     }
-    // Prefer the fresh live scene-depth surface: roofs, stairs, props and
-    // streets. The probe is a single staged texel requested while dragging, so
-    // it costs nothing when nothing is being placed.
-    const auto probe = weather_runtime::surface_probe_result();
-    if (probe.valid &&
-        double(probe.frame) + kProbeFreshFrames >=
-            double(weather_runtime::surface_probe_serial())) {
-        const Vec3 world{probe.world_pos[0], probe.world_pos[1], probe.world_pos[2]};
+    // Prefer the scene-depth surface: roofs, stairs, props and streets, from
+    // the one full-screen depth snapshot taken at drag start, before the drag's
+    // own 3D preview existed. A CPU lookup: no lag, and the preview can never
+    // occlude itself (the live depth under the cursor would hit the preview,
+    // then the floor, then the preview again, every other frame).
+    float sampled[3]{};
+    if (weather_runtime::sample_surface_snapshot(screen.x, screen.y, float(view.width),
+                                                 float(view.height), sampled)) {
+        const Vec3 world{sampled[0], sampled[1], sampled[2]};
         VisualizationPoint projected{};
         bool finite = true;
         for (double value : world)
@@ -164,7 +162,7 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
                 sandbox.drop_source = 0;
                 if (sandbox.snap_grid) {
                     // Snap the horizontal grid only: rounding Z would lift the
-                    // drop off the roof or stair the depth probe found.
+                    // drop off the roof or stair the depth snapshot found.
                     point[0] = std::round(point[0] / 16.0) * 16.0;
                     point[1] = std::round(point[1] / 16.0) * 16.0;
                 }
@@ -570,7 +568,7 @@ void orbit_pivot(const EditorSnapshot& state, const SandboxUiState& sandbox,
 
 bool OverlayPanel::sandbox_interaction_active() const noexcept {
     return (rail_design_ && rail_design_->sandbox.busy()) || anim_.drag != 0 ||
-           anim_.pan_button >= 0 || anim_.bar_drag != 0;
+           anim_.pan_button >= 0 || anim_.bar_drag != 0 || anim_.vbar_drag;
 }
 bool OverlayPanel::sandbox_drag_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.drag_active;
@@ -639,6 +637,7 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.orbit.active = false;
     clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
+    weather_runtime::clear_surface_snapshot();
 }
 unsigned OverlayPanel::sandbox_page() const noexcept {
     return rail_design_ ? unsigned(rail_design_->sandbox.page) : 0u;
@@ -1055,6 +1054,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.ik_drag.override_seq = 0;
         sandbox.ik_hover = sandbox.ik_hover_axis = -1;
         weather_runtime::clear_surface_probe();
+        weather_runtime::clear_surface_snapshot();
     };
     if (cancel_requested) {
         abandon();
@@ -1541,8 +1541,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
 
     // A pending tile drag: draw the reticle and resolve the drop on release.
     // A gesture that ended elsewhere (the drawer, a cancel) leaves no preview.
-    if (!sandbox.drag_active)
+    if (!sandbox.drag_active) {
         end_drag_preview(sandbox, false);
+        weather_runtime::clear_surface_snapshot();
+    }
     bool drop_ready = false;
     bool drop_handoff = false;
     Vec3 drop_point{};
@@ -1553,7 +1555,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             sandbox.drag_active = false;
             sandbox.drag_distance_override = false;
             weather_runtime::clear_surface_probe();
+            weather_runtime::clear_surface_snapshot();
         } else {
+            // Surface placement: take the one drag-start depth snapshot now,
+            // while the pointer may still be over the drawer and before any 3D
+            // preview exists, so the preview can never end up in it.
+            if (sandbox.ground && !sandbox.drag_distance_override)
+                weather_runtime::begin_surface_snapshot(view.pose.data());
             // R turns the held object 15 degrees left, Shift+R right (Q / E
             // too); the drop carries the yaw.
             if (in_scene && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt) {
@@ -1596,14 +1604,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
             if (io.MouseWheel != 0.0f)
                 consume_wheel();
-            if (in_scene && sandbox.ground)
-                weather_runtime::request_surface_probe(io.MousePos.x, io.MousePos.y,
-                                                       io.DisplaySize.x, io.DisplaySize.y);
-            else
-                weather_runtime::clear_surface_probe();
+            // The tile drag never asks for the per-frame live depth probe: the
+            // snapshot answers every frame on the CPU, with no GPU copy.
+            weather_runtime::clear_surface_probe();
+            // Hold the preview back for the one or two frames the snapshot
+            // copy takes: a preview on screen then would be in the snapshot.
+            const bool snapshot_wait = sandbox.ground && !sandbox.drag_distance_override &&
+                                       weather_runtime::surface_snapshot_pending();
             // The live 3D preview follows the drop point while it resolves in
             // the world; off the world (over the drawer, no hit) it goes away.
-            if (sandbox.drag_kind == 0 && sandbox.drag_model[0] && drop_ready) {
+            if (sandbox.drag_kind == 0 && sandbox.drag_model[0] && drop_ready && !snapshot_wait) {
                 const float position[3]{float(drop_point[0]), float(drop_point[1]),
                                         float(drop_point[2])};
                 const float angles[3]{0.0f, sandbox.drag_yaw, 0.0f};
@@ -1611,7 +1621,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                                         sandbox.drag_is_character, position,
                                                         angles, 1.0f);
                 sandbox.drag_preview_live = true;
-            } else if (!drop_ready) {
+            } else if (!drop_ready || snapshot_wait) {
                 end_drag_preview(sandbox, false);
             }
             if (in_scene && ImGui::IsMouseReleased(0)) {
@@ -1633,11 +1643,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.drag_active = false;
                 sandbox.drag_distance_override = false;
                 weather_runtime::clear_surface_probe();
+                weather_runtime::clear_surface_snapshot();
             } else if (!in_scene && ImGui::IsMouseReleased(0)) {
                 end_drag_preview(sandbox, false);
                 sandbox.drag_active = false;
                 sandbox.drag_distance_override = false;
                 weather_runtime::clear_surface_probe();
+                weather_runtime::clear_surface_snapshot();
             }
         }
         if (!sandbox.drag_active)
@@ -2368,10 +2380,17 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     if (state.paused && !state.busy && !sandbox.drag_active && !sandbox.gizmo.active &&
         !ring.active && !io.WantTextInput && !ImGui::IsAnyItemActive() && sandbox.selected < scene_count) {
         const unsigned selected = sandbox.selected;
+        // The Anim dock draws after the viewport and deletes its own selected
+        // clip or key on Delete: with a timeline item selected, or the pointer
+        // over the dock, Delete belongs to it and never deletes the object
+        // (which would also prune the very timeline item being deleted).
+        const bool anim_owns_delete =
+            timeline_mode() == 3 &&
+            (over_transport || (anim_.sel_kind != 0 && anim_.sel_index >= 0));
         if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteAlways))
             d.send(EditorAction::SceneSandboxDuplicate, selected);
         else if (ImGui::IsKeyPressed(ImGuiKey_Delete) && !io.KeyCtrl && !io.KeyAlt &&
-                 !io.KeyShift) {
+                 !io.KeyShift && !anim_owns_delete) {
             if (d.send(EditorAction::SceneSandboxDelete, selected)) {
                 clear_sandbox_override();
                 sandbox.selected = ~0u;

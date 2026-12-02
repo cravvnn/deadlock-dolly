@@ -17,6 +17,12 @@
 //  - the Blend field sits in the toolbar row; right-click Duplicate after
 //    chains a copy; + Add Clip opens Browse clips over the dock and its
 //    + Chain sends one chain action and keeps the popup open;
+//  - Delete or Backspace with both a Scene character and an Anim item
+//    selected deletes only the timeline item, never the character;
+//  - overflowing lanes show a right-edge vertical scrollbar; the wheel scrolls
+//    them, Ctrl+Wheel / the ruler / the bottom bar zoom, right- and
+//    middle-drag pan both ways, and Escape cancels a scrollbar drag;
+//  - the top edge shows a centred resize grip pill;
 //  - cancelling with no ImGui context makes no ImGui call.
 // With `output`, writes the 1080p review capture (PPM) there.
 static void anim_dock_regressions(const char* output) {
@@ -472,6 +478,86 @@ static void anim_dock_regressions(const char* output) {
                 "Anim dock: Delete did not remove the selected strip");
         require(panel.anim_selection_kind() == 0, "Anim dock: Delete kept the selection");
 
+        // 6'. Delete and Backspace with Abrams selected in the Scene AND a clip
+        //     selected on the timeline remove only the clip: the viewport's
+        //     Delete never also deletes Abrams (which would prune the very
+        //     clip and fail the timeline delete), even with the pointer drifted
+        //     off the dock over the viewport.
+        {
+            auto press = [&](ImGuiKey key) {
+                io.AddKeyEvent(key, true);
+                frame();
+                io.AddKeyEvent(key, false);
+                frame();
+            };
+            auto sandbox_deleted = [&] {
+                for (const auto& event : observed_actions)
+                    if (event.action == dolly::EditorAction::SceneSandboxDelete)
+                        return true;
+                return false;
+            };
+            require(panel.sandbox_selection() == 1, "Anim dock: Abrams is not the Scene selection");
+            const ImVec2 viewport(config.size.x * .5f, config.size.y * .35f);
+            for (const ImGuiKey key : {ImGuiKey_Delete, ImGuiKey_Backspace}) {
+                const char* name = key == ImGuiKey_Delete ? "Delete" : "Backspace";
+                settle(20);  // out of the double-click window
+                move(ImVec2(x_at(1.4), clip_y));
+                button(0, true);
+                button(0, false);
+                require(panel.anim_selection_kind() == 1 && panel.anim_selection_index() == 1,
+                        "Anim dock: a clip click did not select the strip");
+                move(viewport);
+                observed_actions.clear();
+                press(key);
+                require(!sandbox_deleted(),
+                        key == ImGuiKey_Delete
+                            ? "Anim dock: Delete with a clip selected also deleted the character"
+                            : "Anim dock: Backspace with a clip selected deleted the character");
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                            observed_actions[0].value == 1 && observed_actions[0].pose[0] == 2,
+                        key == ImGuiKey_Delete ? "Anim dock: Delete did not delete the clip once"
+                                               : "Anim dock: Backspace did not delete the clip once");
+                require(panel.anim_selection_kind() == 0 && panel.sandbox_selection() == 1,
+                        name[0] == 'D' ? "Anim dock: Delete changed the wrong selection"
+                                       : "Anim dock: Backspace changed the wrong selection");
+            }
+            // A pose key the same way, by Backspace.
+            settle(20);
+            move(ImVec2(x_at(1.4), pose_y));
+            button(0, true);
+            button(0, false);
+            require(panel.anim_selection_kind() == 2, "Anim dock: a diamond click did not select");
+            move(viewport);
+            observed_actions.clear();
+            press(ImGuiKey_Backspace);
+            bool key_deleted = false;
+            for (const auto& event : observed_actions)
+                key_deleted |= event.action == dolly::EditorAction::SceneAnimPoseKey &&
+                               event.value == 0 && event.pose[0] == 3;
+            require(key_deleted && !sandbox_deleted(),
+                    "Anim dock: Backspace did not delete only the selected pose key");
+            // Nothing selected, the pointer over the dock: neither key acts.
+            move(ImVec2(x_at(2.5), y_at(88.0f)));
+            observed_actions.clear();
+            press(ImGuiKey_Delete);
+            press(ImGuiKey_Backspace);
+            require(observed_actions.empty(),
+                    "Anim dock: Delete or Backspace over the dock acted with nothing selected");
+            // The guard is live, not vacuous: with nothing selected on the
+            // timeline and the pointer over the viewport, Delete still deletes
+            // the selected character.
+            move(viewport);
+            observed_actions.clear();
+            press(ImGuiKey_Delete);
+            require(sandbox_deleted(),
+                    "Anim dock: the viewport's Delete no longer deletes the selected object");
+            ++sb.sequence;
+            move(ImVec2(-100, -100));
+            settle(90);
+            require(panel.sandbox_selection() == 1, "Anim dock: the Scene selection did not return");
+        }
+
         // 6a. Auto-Key: a click sends SceneAnimTimeline op 3 and shows on at
         //     once; the publication then agrees (the header flag).
         require(!panel.anim_autokey_shown(), "Anim dock: Auto-Key starts on");
@@ -771,6 +857,229 @@ static void anim_dock_regressions(const char* output) {
             settle(20);
         }
 
+        // 6f. Overflowing lanes: three characters and three keyed props. A
+        //     10 px vertical scrollbar takes a 14 px gutter right of the
+        //     tracks; the wheel over the lanes scrolls them, Ctrl+Wheel and
+        //     the wheel over the ruler or bottom bar zoom; the thumb drags,
+        //     the trough jumps, Escape cancels; right / middle drag pan time
+        //     and lanes together. The top edge carries the resize grip pill.
+        {
+            require(empty(panel.anim_rect(16)) && empty(panel.anim_rect(17)),
+                    "Anim dock: lanes that fit show a vertical scrollbar");
+            const auto saved_scene = std::make_unique<dolly::SceneSandboxConfig>(sb);
+            const auto saved_timeline = dolly::anim_timeline_stub;
+            auto add = [&](unsigned index, std::uint32_t uid, const char* name, bool rig,
+                           bool light) {
+                auto& item = sb.items[index];
+                item = sb.items[rig ? 1 : 0];
+                item.uid = uid;
+                item.is_light = light;
+                std::snprintf(item.name, sizeof(item.name), "%s", name);
+            };
+            add(2, 3, "Ivy", true, false);
+            add(3, 4, "Haze", true, false);
+            add(4, 5, "Key Spot", false, true);
+            add(5, 6, "Barrel", false, false);
+            sb.count = 6;
+            ++sb.sequence;
+            auto busy = std::make_shared<an::Timeline>(*saved_timeline);
+            for (std::uint32_t uid : {3u, 4u}) {
+                an::Strip strip = saved_timeline->strips[0];
+                strip.uid = uid;
+                strip.start = 0.4f * float(uid - 2);
+                busy->strips.push_back(strip);
+            }
+            for (std::uint32_t uid : {3u, 4u, 5u, 6u})
+                for (float time : {0.5f, 3.0f}) {
+                    an::MoveKey key;
+                    key.uid = uid;
+                    key.time = time;
+                    busy->moves.push_back(key);
+                }
+            busy->sequence += 1;
+            dolly::anim_timeline_stub = busy;
+            move(ImVec2(-100, -100));
+            settle(4);
+            const ImVec4 trough = panel.anim_rect(16), vthumb = panel.anim_rect(17);
+            const ImVec4 lanes_v = panel.anim_rect(10), ruler_v = panel.anim_rect(9),
+                         bar_v = panel.anim_rect(14), dock_v = panel.anim_rect(0);
+            require(!empty(trough) && !empty(vthumb),
+                    "Anim dock: overflowing lanes show no vertical scrollbar");
+            require(trough.x >= lanes_v.z + 3.0f * s - 1.0f && trough.z <= dock_v.z &&
+                        std::abs(trough.y - lanes_v.y) <= 1.0f &&
+                        std::abs(trough.w - lanes_v.w) <= 1.0f &&
+                        std::abs((trough.z - trough.x) - 10.0f * s) <= 1.0f,
+                    "Anim dock: the vertical scrollbar is out of place");
+            require(!overlap(trough, lanes_v) && !overlap(trough, ruler_v) &&
+                        !overlap(trough, bar_v),
+                    "Anim dock: the vertical scrollbar overlaps the lanes, ruler or zoom bar");
+            require(std::abs(ruler_v.z - (ruler.z - 14.0f * s)) <= 1.0f &&
+                        std::abs(bar_v.z - ruler_v.z) <= 1.0f &&
+                        std::abs(lanes_v.z - ruler_v.z) <= 1.0f,
+                    "Anim dock: the tracks, ruler and zoom bar do not end at the gutter");
+            require(vthumb.x >= trough.x - .5f && vthumb.z <= trough.z + .5f &&
+                        vthumb.y >= trough.y - .5f && vthumb.w <= trough.w + .5f &&
+                        vthumb.w - vthumb.y >= 20.0f * s - .5f &&
+                        vthumb.w - vthumb.y < trough.w - trough.y - 1.0f,
+                    "Anim dock: the vertical thumb is out of its trough or the wrong size");
+            {
+                const ImVec4 grip = panel.anim_rect(18);
+                require(!empty(grip) && std::abs(grip.x - (dock_v.x + 542.0f * s)) <= 1.0f &&
+                            std::abs((grip.z - grip.x) - 36.0f * s) <= 1.0f &&
+                            std::abs(grip.y - (dock_v.y + 3.0f * s)) <= 1.0f &&
+                            std::abs((grip.w - grip.y) - 3.0f * s) <= 1.0f,
+                        "Anim dock: the top resize grip pill is missing or out of place");
+            }
+            auto x_v = [&](double time) {
+                return ruler_v.x + float((time - panel.anim_view_start()) /
+                                         (panel.anim_view_end() - panel.anim_view_start())) *
+                                       (ruler_v.z - ruler_v.x);
+            };
+            auto span = [&] { return panel.anim_view_end() - panel.anim_view_start(); };
+            auto wheel = [&](float notches) {
+                io.AddMouseWheelEvent(0, notches);
+                frame();
+            };
+            auto with_key = [&](ImGuiKey key, auto&& action) {
+                io.AddKeyEvent(key, true);
+                frame();
+                action();
+                io.AddKeyEvent(key, false);
+                frame();
+            };
+            const float lane_mid = (lanes_v.y + lanes_v.w) * .5f;
+            require(panel.anim_scroll() == 0.0f && std::abs(span() - 4.0) < 1e-6,
+                    "Anim dock: the overflowing timeline does not start at the top, fitted");
+            // Plain wheel over the lanes scrolls them, never zooms.
+            move(ImVec2(x_v(2.0), lane_mid));
+            wheel(-1);
+            require(panel.anim_scroll() > 20.0f && std::abs(span() - 4.0) < 1e-9,
+                    "Anim dock: the wheel over overflowing lanes did not scroll them");
+            require(panel.anim_rect(17).y > vthumb.y + .5f,
+                    "Anim dock: the vertical thumb did not follow the scroll");
+            wheel(1);
+            require(panel.anim_scroll() == 0.0f, "Anim dock: the wheel did not scroll back up");
+            with_key(ImGuiMod_Shift, [&] { wheel(-1); });
+            require(panel.anim_scroll() > 20.0f && std::abs(span() - 4.0) < 1e-9,
+                    "Anim dock: Shift+Wheel over overflowing lanes did not scroll them");
+            // Ctrl+Wheel and Alt+Wheel over the lanes zoom around the pointer.
+            {
+                const float scroll = panel.anim_scroll();
+                with_key(ImGuiMod_Ctrl, [&] { wheel(2); });
+                const double after_ctrl = span();
+                require(after_ctrl < 4.0 - 1e-3 && panel.anim_scroll() == scroll,
+                        "Anim dock: Ctrl+Wheel over the lanes did not zoom");
+                with_key(ImGuiMod_Alt, [&] { wheel(1); });
+                require(span() < after_ctrl - 1e-3 && panel.anim_scroll() == scroll,
+                        "Anim dock: Alt+Wheel over the lanes did not zoom");
+            }
+            // The wheel over the ruler and over the bottom bar zooms too.
+            {
+                const float scroll = panel.anim_scroll();
+                double before = span();
+                move(ImVec2(x_v(2.0), (ruler_v.y + ruler_v.w) * .5f));
+                wheel(-1);
+                require(span() > before + 1e-3 && panel.anim_scroll() == scroll,
+                        "Anim dock: the wheel over the ruler did not zoom");
+                before = span();
+                move(ImVec2((bar_v.x + bar_v.z) * .5f, (bar_v.y + bar_v.w) * .5f));
+                wheel(1);
+                require(span() < before - 1e-3 && panel.anim_scroll() == scroll,
+                        "Anim dock: the wheel over the bottom bar did not zoom");
+            }
+            // The thumb drags the lanes; Escape mid-drag restores the scroll.
+            move(ImVec2(x_v(2.0), lane_mid));
+            wheel(20);
+            require(panel.anim_scroll() == 0.0f, "Anim dock: the lanes did not return to the top");
+            {
+                ImVec4 thumb = panel.anim_rect(17);
+                const float cx = (thumb.x + thumb.z) * .5f, cy = (thumb.y + thumb.w) * .5f;
+                move(ImVec2(cx, cy));
+                button(0, true);
+                move(ImVec2(cx, cy + 30.0f * s));
+                require(panel.anim_vbar_dragging() && panel.anim_scroll() > 30.0f,
+                        "Anim dock: dragging the vertical thumb did not scroll the lanes");
+                require(panel.sandbox_interaction_active(),
+                        "Anim dock: a vertical scrollbar drag is not an active interaction");
+                thumb = panel.anim_rect(17);
+                require(std::abs((thumb.y + thumb.w) * .5f - (cy + 30.0f * s)) <= 1.5f,
+                        "Anim dock: the vertical thumb does not stay under the pointer");
+                button(0, false);
+                const float kept = panel.anim_scroll();
+                require(!panel.anim_vbar_dragging() && kept > 30.0f,
+                        "Anim dock: releasing the vertical thumb lost the scroll");
+                thumb = panel.anim_rect(17);
+                const float cy2 = (thumb.y + thumb.w) * .5f;
+                move(ImVec2(cx, cy2));
+                button(0, true);
+                move(ImVec2(cx, cy2 + 20.0f * s));
+                require(panel.anim_scroll() > kept + 1.0f, "Anim dock: a second thumb drag stuck");
+                io.AddKeyEvent(ImGuiKey_Escape, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Escape, false);
+                frame();
+                require(!panel.anim_vbar_dragging() && std::abs(panel.anim_scroll() - kept) < 1e-4f,
+                        "Anim dock: Escape did not cancel the vertical scrollbar drag");
+                button(0, false);
+                require(std::abs(panel.anim_scroll() - kept) < 1e-4f,
+                        "Anim dock: releasing after Escape moved the lanes");
+            }
+            // Clicking the trough jumps there and keeps dragging.
+            {
+                settle(20);
+                move(ImVec2((trough.x + trough.z) * .5f, trough.w - 3.0f * s));
+                button(0, true);
+                require(panel.anim_vbar_dragging() &&
+                            panel.anim_rect(17).w >= trough.w - 2.0f * s,
+                        "Anim dock: clicking the trough did not jump to the bottom");
+                move(ImVec2((trough.x + trough.z) * .5f, trough.y + 2.0f * s));
+                require(panel.anim_scroll() < 1.0f, "Anim dock: the trough jump did not keep dragging");
+                button(0, false);
+            }
+            // Right- and middle-drag pan time and lanes together.
+            settle(20);
+            for (const int which : {1, 2}) {
+                move(ImVec2(x_v(2.0), lane_mid));
+                wheel(20);
+                const double start = panel.anim_view_start(), width = span();
+                const float scroll = panel.anim_scroll();
+                const float way = panel.anim_view_end() < 3.9 ? -1.0f : 1.0f;
+                button(which, true);
+                for (int step = 1; step <= 3; ++step)
+                    move(ImVec2(x_v(2.0) + way * 20.0f * s * step, lane_mid - 12.0f * s * step));
+                require(panel.anim_panning(), "Anim dock: a drag over overflowing lanes did not pan");
+                button(which, false);
+                settle(2);
+                require(std::abs(panel.anim_view_start() - start) > 1e-3 &&
+                            std::abs(span() - width) < 1e-6 && panel.anim_scroll() > scroll + 20.0f,
+                        which == 1 ? "Anim dock: right-drag did not pan time and lanes together"
+                                   : "Anim dock: middle-drag did not pan time and lanes together");
+            }
+            if (output && config.size.x == 1920) {
+                // The proof: mid-scroll, zoomed in, the grip under the pointer.
+                const ImVec4 grip = panel.anim_rect(18);
+                move(ImVec2((grip.x + grip.z) * .5f, (grip.y + grip.w) * .5f));
+                settle(2);
+                capture("stage36_anim_vscroll_warp");
+            }
+            // Back to the two-object timeline, fitted, lanes at the top.
+            move(ImVec2(-100, -100));
+            sb = *saved_scene;
+            ++sb.sequence;
+            dolly::anim_timeline_stub = saved_timeline;
+            settle(20);
+            move(ImVec2((ruler.x + ruler.z) * .5f, (ruler.y + ruler.w) * .5f));
+            button(0, true);
+            button(0, false);
+            button(0, true);
+            button(0, false);
+            move(ImVec2(-100, -100));
+            settle(20);
+            require(std::abs(panel.anim_view_start()) < 1e-6 && std::abs(span() - 4.0) < 1e-6 &&
+                        panel.anim_scroll() == 0.0f && empty(panel.anim_rect(16)),
+                    "Anim dock: the timeline did not return fitted with no vertical scrollbar");
+        }
+
         // 6c. + Add Clip with no playing clip opens Browse clips over the
         //     dock; + Chain sends one chain action and the popup stays.
         observed_actions.clear();
@@ -882,8 +1191,9 @@ static void anim_dock_regressions(const char* output) {
         sr::anim_clock_stub = {};
         std::printf("Anim dock %s: 4 mode pills clear of Play cinematic and the Curves groups, "
                     "one-row toolbar with Blend, Option A crossfades and hover-only trims, "
-                    "scrub, diamond select / retime, clip drag, + Key Pose, Delete, Duplicate "
-                    "after, Browse clips + Chain and Escape passed.\n",
+                    "scrub, diamond select / retime, clip drag, + Key Pose, Delete, Delete / "
+                    "Backspace over a Scene selection, vertical lane scrollbar and NLE wheel, "
+                    "Duplicate after, Browse clips + Chain and Escape passed.\n",
                     config.tag);
     }
 }

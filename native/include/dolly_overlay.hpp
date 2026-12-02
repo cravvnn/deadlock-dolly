@@ -44,6 +44,10 @@ bool overlay_close_drawers_on_escape() noexcept;
 // consults this first, so a gesture is cancelled instead of closing drawers or
 // handing the camera back to flight.
 bool overlay_sandbox_interaction_active() noexcept;
+// True while the drawn panel's bottom dock shows the Anim timeline. Backspace
+// then belongs to the timeline (it deletes the selected clip or key) and is
+// never the Stop / restore shortcut. Published per frame, cleared on hide.
+bool overlay_anim_dock_open() noexcept;
 // Ask the scene overlay to cancel its active gesture. False when none is
 // active, so Escape keeps its ordinary drawer/flight meaning.
 bool overlay_request_sandbox_cancel() noexcept;

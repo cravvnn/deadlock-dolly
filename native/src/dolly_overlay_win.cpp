@@ -51,6 +51,9 @@ std::atomic<bool> rail_drawers_open{false}, rail_escape_requested{false};
 // A Scene sandbox tile/gizmo gesture owns the pointer; Escape cancels the
 // gesture instead of closing drawers or leaving the panel for flight.
 std::atomic<bool> sandbox_interaction_active{false}, sandbox_cancel_requested{false};
+// The bottom dock shows the Anim timeline in the drawn panel this frame, so
+// Backspace belongs to it (delete the selected clip or key) and never to Stop.
+std::atomic<bool> anim_dock_open{false};
 bool rail_background_attempted = false; // render-lock-owned, reset with the device
 std::atomic<std::uint64_t> diagnostic_present{0}, diagnostic_panel{0}, diagnostic_init_attempts{0},
     diagnostic_init_successes{0}, diagnostic_releases{0}, diagnostic_resizes{0};
@@ -280,6 +283,7 @@ void reset_depth_lifecycle() noexcept {
 }
 void release_device() noexcept {
     rail_drawers_open.store(false);
+    anim_dock_open.store(false, std::memory_order_release);
     rail_escape_requested.store(false);
     // A device loss skips the scene overlay until the next successful frame;
     // drop every gesture it owned so nothing fades or drags invisibly.
@@ -617,8 +621,10 @@ void render_overlay(IDXGISwapChain* chain) {
         sandbox_interaction_active.store(false, std::memory_order_release);
     }
     if (!state.enabled || !state.focused || state.owner != EditorOwner::Panel ||
-        state.bone_picker || state.object_picker || renderer_pressure.load())
+        state.bone_picker || state.object_picker || renderer_pressure.load()) {
         rail_drawers_open.store(false, std::memory_order_release);
+        anim_dock_open.store(false, std::memory_order_release);
+    }
     if (resizing.load(std::memory_order_acquire))
         return;
     const bool media_live = media_session_active();
@@ -833,6 +839,7 @@ void render_overlay(IDXGISwapChain* chain) {
     // Paused editing keeps render-only guides while desktop controls own
     // focus. Playback, game UI, console and capture still hide them.
     if (!panel) {
+        anim_dock_open.store(false, std::memory_order_release);
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
@@ -886,6 +893,9 @@ void render_overlay(IDXGISwapChain* chain) {
     sandbox_interaction_active.store(
         panel && sandbox_drawn && panel_ui.sandbox_interaction_active(),
         std::memory_order_release);
+    anim_dock_open.store(panel && !state.bone_picker && !state.object_picker &&
+                             panel_ui.rail_enabled() && panel_ui.timeline_mode() == 3,
+                         std::memory_order_release);
     if (!panel && panel_ui.rail_enabled()) panel_ui.cancel_position_graph();
     if (draw_campaths && !panel_ui.rail_enabled()) {
         panel_ui.draw_lite_campaths(state);
@@ -1178,6 +1188,9 @@ bool overlay_close_drawers_on_escape() noexcept {
     if (!rail_drawers_open.exchange(false, std::memory_order_acq_rel)) return false;
     rail_escape_requested.store(true, std::memory_order_release);
     return true;
+}
+bool overlay_anim_dock_open() noexcept {
+    return anim_dock_open.load(std::memory_order_acquire);
 }
 bool overlay_sandbox_interaction_active() noexcept {
     return sandbox_interaction_active.load(std::memory_order_acquire);

@@ -573,6 +573,20 @@ void dispatch_key_press(unsigned vk) noexcept {
         const bool while_moving = owner == EditorOwner::Flight && (i == 0 || i == 2) &&
                                   !c->bindings[i].modifiers;
         if (c->bindings[i].vk == vk && binding_down(c->bindings[i], while_moving)) {
+            // Backspace as Stop / restore never fires from the Panel while the
+            // Anim timeline is open (there it deletes the selected clip or
+            // key, or does nothing), nor in an idle Stage, where it would hand
+            // the paused Stage camera back to the map spawn and lock orbit.
+            // Playing cinematics, attach previews, Replay and the footer's
+            // Stop / restore button are unchanged.
+            if (i == static_cast<unsigned>(EditorAction::Stop) && vk == VK_BACK &&
+                owner == EditorOwner::Panel) {
+                if (overlay_anim_dock_open())
+                    return;
+                const auto state = editor_snapshot();
+                if (state.stage && !state.playing && !state.attach_preview)
+                    return;
+            }
             gMouseX = 0;
             gMouseY = 0;
             dispatch(static_cast<EditorAction>(i));

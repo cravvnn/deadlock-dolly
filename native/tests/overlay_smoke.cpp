@@ -4682,10 +4682,173 @@ static void shader_notice_regressions(float scale) {
 #include "rail_regressions.hpp"
 #include "anim_dock_regressions.hpp"
 #include "stage_dock_regressions.hpp"
+// The drag-start surface snapshot (no GPU): every depth format decodes row by
+// row with its real pitch and texel stride, sky and invalid texels read as
+// empty, a Ready snapshot answers O(1) lookups, a session without scene depth
+// gives up after four Presents, and clearing frees the CPU array.
+static void surface_snapshot_regressions() {
+    namespace wr = dolly::weather_runtime;
+    namespace sd = dolly::weather_runtime::snapshot_detail;
+    wr::clear_surface_snapshot();
+    auto put32 = [](std::vector<unsigned char>& bytes, std::size_t at, std::uint32_t value) {
+        std::memcpy(bytes.data() + at, &value, 4);
+    };
+    auto putf = [](std::vector<unsigned char>& bytes, std::size_t at, float value) {
+        std::memcpy(bytes.data() + at, &value, 4);
+    };
+    constexpr std::uint32_t kW = 3, kH = 2;
+    const float expected[kH][kW]{{0.25f, 0.5f, 0.0f}, {1.0f, 0.75f, 0.125f}};
+    // Row pitches wider than the texels, padded with garbage that must be skipped.
+    {
+        // R24G8: 4 bytes, 24-bit unorm depth, stencil in the high byte.
+        const std::size_t pitch = kW * 4 + 4;
+        std::vector<unsigned char> bytes(pitch * kH, 0xCD);
+        for (std::uint32_t y = 0; y < kH; ++y)
+            for (std::uint32_t x = 0; x < kW; ++x) {
+                const auto unorm = std::uint32_t(std::lround(double(expected[y][x]) * 16777215.0));
+                put32(bytes, y * pitch + x * 4, unorm | 0xAB000000u);
+            }
+        std::vector<float> out;
+        require(sd::decode_depth_texels(bytes.data(), pitch, kW, kH, DXGI_FORMAT_R24G8_TYPELESS, out) &&
+                    out.size() == kW * kH,
+                "Snapshot decode: R24G8 failed");
+        for (std::uint32_t y = 0; y < kH; ++y)
+            for (std::uint32_t x = 0; x < kW; ++x) {
+                const float value = out[y * kW + x];
+                if (expected[y][x] == 0.0f)
+                    require(std::isnan(value), "Snapshot decode: R24G8 sky is not empty");
+                else
+                    require(std::abs(value - expected[y][x]) < 1e-6f,
+                            "Snapshot decode: R24G8 texel or stencil mask is wrong");
+            }
+    }
+    {
+        // R32 float: 4 bytes per texel.
+        const std::size_t pitch = kW * 4 + 12;
+        std::vector<unsigned char> bytes(pitch * kH, 0x7F);
+        for (std::uint32_t y = 0; y < kH; ++y)
+            for (std::uint32_t x = 0; x < kW; ++x)
+                putf(bytes, y * pitch + x * 4, expected[y][x]);
+        std::vector<float> out;
+        require(sd::decode_depth_texels(bytes.data(), pitch, kW, kH, DXGI_FORMAT_R32_TYPELESS, out),
+                "Snapshot decode: R32 failed");
+        for (std::uint32_t y = 0; y < kH; ++y)
+            for (std::uint32_t x = 0; x < kW; ++x)
+                require(expected[y][x] == 0.0f ? std::isnan(out[y * kW + x])
+                                               : out[y * kW + x] == expected[y][x],
+                        "Snapshot decode: R32 texel or row pitch is wrong");
+    }
+    {
+        // R32G8X24: 8 bytes per texel, float depth first, stencil + unused after.
+        const std::size_t pitch = kW * 8 + 8;
+        std::vector<unsigned char> bytes(pitch * kH, 0xEE);
+        for (std::uint32_t y = 0; y < kH; ++y)
+            for (std::uint32_t x = 0; x < kW; ++x) {
+                putf(bytes, y * pitch + x * 8, expected[y][x]);
+                put32(bytes, y * pitch + x * 8 + 4, 0xFFFFFFFFu);
+            }
+        std::vector<float> out;
+        require(sd::decode_depth_texels(bytes.data(), pitch, kW, kH,
+                                        DXGI_FORMAT_R32G8X24_TYPELESS, out),
+                "Snapshot decode: R32G8X24 failed");
+        for (std::uint32_t y = 0; y < kH; ++y)
+            for (std::uint32_t x = 0; x < kW; ++x)
+                require(expected[y][x] == 0.0f ? std::isnan(out[y * kW + x])
+                                               : out[y * kW + x] == expected[y][x],
+                        "Snapshot decode: R32G8X24 texel stride is wrong");
+        // A pitch shorter than one row of 8-byte texels is refused.
+        require(!sd::decode_depth_texels(bytes.data(), kW * 4, kW, kH,
+                                         DXGI_FORMAT_R32G8X24_TYPELESS, out),
+                "Snapshot decode: a short R32G8X24 pitch was accepted");
+    }
+    {
+        // Invalid floats and depths past 1 read as empty; unknown formats fail.
+        std::vector<unsigned char> bytes(12, 0);
+        putf(bytes, 0, std::numeric_limits<float>::quiet_NaN());
+        putf(bytes, 4, 1.5f);
+        putf(bytes, 8, 1.0e-7f);
+        std::vector<float> out;
+        require(sd::decode_depth_texels(bytes.data(), 12, 3, 1, DXGI_FORMAT_R32_TYPELESS, out) &&
+                    std::isnan(out[0]) && std::isnan(out[1]) && std::isnan(out[2]),
+                "Snapshot decode: invalid depth was not empty");
+        require(!sd::decode_depth_texels(bytes.data(), 12, 3, 1, DXGI_FORMAT_R16_TYPELESS, out),
+                "Snapshot decode: an unknown format was accepted");
+    }
+    // Lookups: a camera at the origin looking down +X, a wall 100 u away at the
+    // centre texel, sky elsewhere.
+    {
+        dolly::depth::Projection projection{};
+        projection.inverse_z = {0.0, -4.0, 1.0, 0.0};
+        projection.viewport_min = 0;
+        projection.viewport_max = 1;
+        projection.forward = {1, 0, 0};
+        projection.up = {0, 0, 1};
+        projection.position = {0, 0, 0};
+        projection.projection_matrix[0] = 1;  // 90 degrees across
+        projection.projection_matrix[5] = 1;
+        projection.view_valid = true;
+        const double pose[7]{0, 0, 0, 0, 0, 0, 90};
+        std::vector<float> depth(25, std::numeric_limits<float>::quiet_NaN());
+        depth[2 * 5 + 2] = 4.0f / 100.0f;
+        float world[3]{};
+        require(!wr::sample_surface_snapshot(50, 50, 100, 100, world),
+                "Snapshot: a lookup answered with no snapshot");
+        sd::install_surface_snapshot(pose, 5, 5, std::move(depth), projection);
+        require(sd::surface_snapshot_resident() && !wr::surface_snapshot_pending(),
+                "Snapshot: an installed snapshot is not Ready");
+        require(wr::sample_surface_snapshot(50, 50, 100, 100, world) &&
+                    std::abs(world[0] - 100.0f) < 1e-3f && std::abs(world[1]) < 1e-3f &&
+                    std::abs(world[2]) < 1e-3f,
+                "Snapshot: the centre texel is not the wall 100 u ahead");
+        require(!wr::sample_surface_snapshot(5, 5, 100, 100, world),
+                "Snapshot: a sky texel answered");
+        // The same view keeps the Ready snapshot; a new one re-captures.
+        wr::begin_surface_snapshot(pose);
+        require(!wr::surface_snapshot_pending() && wr::sample_surface_snapshot(50, 50, 100, 100, world),
+                "Snapshot: the same view threw the snapshot away");
+        const double near_pose[7]{0.05, 0, 0, 0.05, 0, 0, 90.05};
+        wr::begin_surface_snapshot(near_pose);
+        require(!wr::surface_snapshot_pending(), "Snapshot: a 0.05 change re-captured");
+        const double moved[7]{0, 0, 0, 0, 1, 0, 90};
+        wr::begin_surface_snapshot(moved);
+        require(wr::surface_snapshot_pending() && wr::wants_scene_depth() &&
+                    !wr::sample_surface_snapshot(50, 50, 100, 100, world) &&
+                    !sd::surface_snapshot_resident(),
+                "Snapshot: a new view did not re-capture");
+        // No scene depth (WARP, depth off): unavailable after the settle and
+        // four Presents, never stalling the drag.
+        int presents = 0;
+        while (wr::surface_snapshot_pending() && presents < 12) {
+            wr::surface_snapshot_present(nullptr, nullptr, nullptr);
+            ++presents;
+        }
+        require(!wr::surface_snapshot_pending() && presents == 6 && !wr::wants_scene_depth(),
+                "Snapshot: a session with no depth did not give up after four Presents");
+        wr::begin_surface_snapshot(moved);
+        require(!wr::surface_snapshot_pending(), "Snapshot: an unavailable view retried every frame");
+        wr::clear_surface_snapshot();
+        wr::begin_surface_snapshot(moved);
+        int fresh = 0;
+        while (wr::surface_snapshot_pending() && fresh < 12) {
+            wr::surface_snapshot_present(nullptr, nullptr, nullptr);
+            ++fresh;
+        }
+        require(fresh == 4, "Snapshot: a fresh drag did not give up after exactly four Presents");
+        wr::clear_surface_snapshot();
+        require(!sd::surface_snapshot_resident() && !wr::surface_snapshot_pending() &&
+                    !wr::sample_surface_snapshot(50, 50, 100, 100, world),
+                "Snapshot: clearing kept the snapshot");
+    }
+    require(!dolly::overlay_anim_dock_open(),
+            "Overlay: the Anim dock reads open with no drawn panel");
+    std::printf("Surface snapshot: R24G8 / R32 / R32G8X24 pitch and stride decode, Ready "
+                "lookups, pose re-capture, four-Present give-up and release passed.\n");
+}
 int main(int argc, char** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     try {
         if (argc>=2 && std::strcmp(argv[1],"--rail-check")==0) {
+            surface_snapshot_regressions();
             rail_regressions(argc==3 ? argv[2] : nullptr);
             stage_dock_regressions();
             return 0;

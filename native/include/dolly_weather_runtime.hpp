@@ -12,8 +12,13 @@ struct ID3D11RenderTargetView;
 struct IDXGISwapChain;
 namespace dolly::depth {
 struct SceneFrame;
+struct Projection;
 }
 #include "dolly_weather_state.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace dolly::weather_runtime {
 
@@ -87,6 +92,51 @@ SurfaceProbeResult surface_probe_result() noexcept;
 // with weather off.
 void surface_probe_present(ID3D11Device* device, ID3D11DeviceContext* context,
                            const depth::SceneFrame* frame) noexcept;
+
+// --- Drag-start surface snapshot ---------------------------------------------
+// Surface placement during a tile drag must never sample the live depth buffer
+// once the drag's own 3D preview is in it (the preview would occlude itself and
+// the drop point would jump between the preview and the floor every frame).
+// Instead the drag asks for ONE full-screen copy of the scene depth for the
+// camera pose at drag start, before the preview spawns. The Present thread
+// copies it once, decodes it into a CPU array and releases the staging texture
+// immediately; every later lookup is O(1) on the CPU with no GPU work at all.
+// UI thread: ask for a snapshot of this camera pose (x, y, z, pitch, yaw, roll,
+// fov). A Pending, Ready or Unavailable snapshot of the same pose (every
+// component within 0.1) is kept; a different pose re-captures.
+void begin_surface_snapshot(const double camera_pose[7]) noexcept;
+// True while the requested copy has not been taken yet. After a few Presents
+// with no usable scene depth (WARP, depth off) the snapshot is marked
+// unavailable, so this never stalls a drag.
+bool surface_snapshot_pending() noexcept;
+// The world point under a screen point (CSS pixels in a view of view_w x
+// view_h) from the Ready snapshot. False when no snapshot is ready, or the
+// texel is sky / empty.
+bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float view_h,
+                             float out_world[3]) noexcept;
+// Drop the snapshot, its CPU depth array and any staging copy now (drag end,
+// cancel, release).
+void clear_surface_snapshot() noexcept;
+// Present thread: service a pending snapshot from this Present's verified
+// scene depth. Called from render() before the weather gate.
+void surface_snapshot_present(ID3D11Device* device, ID3D11DeviceContext* context,
+                              const depth::SceneFrame* frame) noexcept;
+
+namespace snapshot_detail {
+// Decode a mapped depth subresource into device depth per texel, row by row
+// with `row_pitch` bytes per row. `dxgi_format` is the staging format:
+// R24G8_TYPELESS (4 bytes), R32_TYPELESS (4) or R32G8X24_TYPELESS (8, the
+// float depth in the first four). Sky, empty and invalid texels become NaN.
+bool decode_depth_texels(const void* data, std::size_t row_pitch, std::uint32_t width,
+                         std::uint32_t height, unsigned dxgi_format,
+                         std::vector<float>& out) noexcept;
+// Install a Ready snapshot directly (tests; no GPU).
+void install_surface_snapshot(const double camera_pose[7], std::uint32_t width,
+                              std::uint32_t height, std::vector<float> device_z,
+                              const depth::Projection& projection) noexcept;
+// Whether a CPU depth array is currently held (tests: cleared means freed).
+bool surface_snapshot_resident() noexcept;
+} // namespace snapshot_detail
 
 // Present thread, inside a dedicated device-state scope before ReShade and capture.
 // Composites the weather into `target` (the back buffer) using the frame's verified
