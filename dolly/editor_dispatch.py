@@ -944,6 +944,7 @@ def _scene_anim_timeline(app, event, publish):
         if not 0.0 <= value <= duration:
             raise ValueError("The playhead must stay inside the timeline")
         app._anim_playhead = round(value, 4) + 0.0
+        app._anim_playhead_epoch = (int(getattr(app, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
         publish()
         return
     if op == 0:

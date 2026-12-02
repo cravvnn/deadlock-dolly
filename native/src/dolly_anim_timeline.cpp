@@ -105,11 +105,12 @@ bool decode(const WireBlock& block, Timeline& out) {
         header.abi != kWireAbi || (header.sequence & 1u) || (header.flags & ~kHeaderFlags) ||
         header.strip_count > kMaxStrips || header.pose_count > kMaxPoseKeys ||
         header.move_count > kMaxMoveKeys || header.row_count > kMaxPoseRows ||
-        header.reserved != 0 || !finite(header.duration) || header.duration < kDurationMin ||
+        !finite(header.duration) || header.duration < kDurationMin ||
         header.duration > kDurationMax || !time_ok(header.playhead, header.duration))
         return false;
     Timeline result;
     result.sequence = header.sequence;
+    result.playhead_epoch = header.playhead_epoch;
     result.duration = header.duration;
     result.playhead = header.playhead;
     result.loop = (header.flags & kFlagLoop) != 0;

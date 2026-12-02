@@ -1193,6 +1193,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                                          original_angles[2]},
                                         original_fov};
             publish_weather_clock(demo, game);
+        } else if (!gWeatherClockPublished && stage_session) {
+            // Stage Release / Fault / empty command: drop shot and replay clock
+            // immediately instead of letting the 3-tick freshness window linger.
+            scene_sandbox_runtime::set_shot_clock(-1.0);
+            scene_sandbox_runtime::set_session_clock(0.0, false);
         }
     };
     // With the game's replay UI (F9) in charge, the classic particles follow its camera.

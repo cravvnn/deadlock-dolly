@@ -3930,7 +3930,8 @@ class DollyApp:
                 cache_dir=str(vpk_models.default_cache_dir()),
                 prewarmed=self._vpk_thumbs_warmed,
                 anim=getattr(self.project, "anim_timeline", None) or {},
-                anim_playhead=float(getattr(self, "_anim_playhead", 0.0) or 0.0))
+                anim_playhead=float(getattr(self, "_anim_playhead", 0.0) or 0.0),
+                anim_playhead_epoch=int(getattr(self, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF)
         except Exception:  # a closed or old bridge must not block the desktop edit
             LOG.debug("Scene sandbox publication skipped", exc_info=True)
 
@@ -4081,13 +4082,15 @@ class DollyApp:
 
     def _scene_aim_from_camera(self):
         from . import object_picker as picks
+        from .editor_dispatch import _commit_edit
         def operation():
             if self._scene_selected < 0:
                 raise ValueError("Choose a placed object first")
             index = self._scene_selected
             label = self.project.objects[index].name or "the placed object"
             pose = self._scene_camera_pose()
-            self.project = picks.aim_from_camera(self.project, index, pose[:3], pose[3:6])
+            candidate = picks.aim_from_camera(self.project, index, pose[:3], pose[3:6])
+            _commit_edit(self, candidate, index, move=True)
             self._scene_after_change(f"Aimed {label} from the camera.")
         self._guard("Aiming object from camera", operation)
 
@@ -4192,7 +4195,11 @@ class DollyApp:
             # One undo step per object/control gesture: a slider release or a
             # typed value after another commit of the same control coalesces.
             kind = {"inner_cone": "cone", "outer_cone": "cone"}.get(field, field)
-            self.project = candidate
+            if field in ("transform", "color", "intensity"):
+                from .editor_dispatch import _commit_edit
+                _commit_edit(self, candidate, index, move=True)
+            else:
+                self.project = candidate
             self._scene_after_change(
                 merge_key=f"sandbox:{kind}:{int(getattr(item, 'uid', 0) or 0)}")
         self._guard("Editing object", operation)
@@ -6366,6 +6373,7 @@ class DollyApp:
         self._native_camera_page = 0
         self._scene_selected = -1
         self._anim_playhead = 0.0
+        self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
         self.file_path = None
         self.dirty = False
         self._refresh_project()
@@ -6386,6 +6394,7 @@ class DollyApp:
             self._native_camera_page = 0
             self._scene_selected = -1
             self._anim_playhead = 0.0
+            self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
             self.file_path = Path(path)
             self.dirty = False
             self._refresh_project()

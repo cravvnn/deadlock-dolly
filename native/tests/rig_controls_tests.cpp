@@ -1414,6 +1414,43 @@ void test_installed() {
                 require(deg > 30.0f, std::string(slug) + ": Fist vs Open moves short finger " +
                                          name_of(s, chain.bones[0]));
             }
+            if (std::string(slug) == "vindicta") {
+                // Verify Vindicta's 1-bone leaf index finger folds along its
+                // rest +X axis into the palm rather than folding sideways.
+                const auto rest = posed_on(s, s, rmap, rig, Pose{}, nullptr);
+                const auto mf = posed_on(s, s, rmap, rig, fist, nullptr);
+                const auto mo = posed_on(s, s, rmap, rig, open, nullptr);
+                float palm[3];
+                require(palm_normal(rest, rig.hands[0], 0, palm), "vindicta palm normal");
+                const int idx_bone = rig.hands[0].fingers[std::size_t(Finger::Index)].bones[0];
+                const int hand_bone = rig.hands[0].hand;
+                auto rot = [](const Quat& q, float x, float y, float z) {
+                    const float tx = 2.0f * (q.y * z - q.z * y);
+                    const float ty = 2.0f * (q.z * x - q.x * z);
+                    const float tz = 2.0f * (q.x * y - q.y * x);
+                    return std::array<float, 3>{x + q.w * tx + (q.y * tz - q.z * ty),
+                                                y + q.w * ty + (q.z * tx - q.x * tz),
+                                                z + q.w * tz + (q.x * ty - q.y * tx)};
+                };
+                const auto x_rest = rot(rest[std::size_t(idx_bone)].rotation, 1.0f, 0.0f, 0.0f);
+                const float kx = rest[std::size_t(idx_bone)].position[0] -
+                                 rest[std::size_t(hand_bone)].position[0];
+                const float ky = rest[std::size_t(idx_bone)].position[1] -
+                                 rest[std::size_t(hand_bone)].position[1];
+                const float kz = rest[std::size_t(idx_bone)].position[2] -
+                                 rest[std::size_t(hand_bone)].position[2];
+                const float sign =
+                    (x_rest[0] * kx + x_rest[1] * ky + x_rest[2] * kz < 0.0f) ? -1.0f : 1.0f;
+                const auto x_fist = rot(mf[std::size_t(idx_bone)].rotation, 1.0f, 0.0f, 0.0f);
+                const auto x_open = rot(mo[std::size_t(idx_bone)].rotation, 1.0f, 0.0f, 0.0f);
+                const float dpx = (x_fist[0] - x_open[0]) * sign;
+                const float dpy = (x_fist[1] - x_open[1]) * sign;
+                const float dpz = (x_fist[2] - x_open[2]) * sign;
+                const float toward_palm = dpx * palm[0] + dpy * palm[1] + dpz * palm[2];
+                const float dlen = std::sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
+                require(dlen > 0.7f && toward_palm / dlen > 0.85f,
+                        "vindicta: 1-bone leaf index folds toward palm along rest +X axis");
+            }
         }
     }
     std::printf("idle bends agreeing with the palm side: %zu of %zu fingers\n", curl_agree,

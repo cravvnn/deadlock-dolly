@@ -553,7 +553,7 @@ def _f32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def pack(sequence, timeline, objects=None, *, playhead=0.0) -> bytes:
+def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0) -> bytes:
     """The DLYANM01 block (``BLOCK_BYTES``) for one validated timeline.
 
     Rows of objects that are no longer placed are dropped (``objects`` None
@@ -563,6 +563,9 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0) -> bytes:
     if isinstance(sequence, bool) or not isinstance(sequence, int) \
             or not 0 <= sequence <= 0xFFFFFFFF:
         raise ValueError("sequence must be an unsigned 32-bit integer")
+    if isinstance(playhead_epoch, bool) or not isinstance(playhead_epoch, int) \
+            or not 0 <= playhead_epoch <= 0xFFFFFFFF:
+        raise ValueError("playhead_epoch must be an unsigned 32-bit integer")
     timeline = validate(timeline)
     duration, loop = settings(timeline)
     playhead = min(duration, max(0.0, _finite(playhead, "Playhead")))
@@ -607,20 +610,20 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0) -> bytes:
                            key.get("intensity", 1.0) if light else 1.0,
                            *(key.get("color", (1.0, 1.0, 1.0)) if light else (1.0, 1.0, 1.0)))
     HEADER.pack_into(data, 0, MAGIC, sequence, ABI, FLAG_LOOP if loop else 0, len(clips),
-                     len(poses), len(moves), len(rows), 0, duration, playhead)
+                     len(poses), len(moves), len(rows), playhead_epoch, duration, playhead)
     return bytes(data)
 
 
 def unpack(data) -> dict | None:
-    """Parse a DLYANM01 block back into ``{"timeline", "playhead", "sequence"}``."""
+    """Parse a DLYANM01 block back into ``{"timeline", "playhead", "playhead_epoch", "sequence"}``."""
     from . import object_wire
     if len(data) != BLOCK_BYTES:
         raise ValueError("Anim timeline block returned the wrong size")
     if not any(data):
         return None
-    (magic, sequence, abi, flags, strip_count, pose_count, move_count, row_count, reserved,
+    (magic, sequence, abi, flags, strip_count, pose_count, move_count, row_count, playhead_epoch,
      duration, playhead) = HEADER.unpack_from(data)
-    if magic != MAGIC or abi != ABI or sequence & 1 or flags & ~FLAG_LOOP or reserved \
+    if magic != MAGIC or abi != ABI or sequence & 1 or flags & ~FLAG_LOOP \
             or strip_count > MAX_STRIPS or pose_count > MAX_POSE_KEYS \
             or move_count > MAX_MOVE_KEYS or row_count > MAX_POSE_ROWS \
             or not math.isfinite(duration) or not DURATION_MIN <= duration <= DURATION_MAX \
@@ -668,7 +671,8 @@ def unpack(data) -> dict | None:
     for name, items in (("clips", clips), ("poses", poses), ("moves", moves)):
         if items:
             timeline[name] = items
-    return {"sequence": sequence, "playhead": playhead, "timeline": validate(timeline)}
+    return {"sequence": sequence, "playhead": playhead, "playhead_epoch": playhead_epoch,
+            "timeline": validate(timeline)}
 
 
 # -- evaluation (mirrors dolly_anim_timeline.cpp) ------------------------------------

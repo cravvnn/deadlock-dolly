@@ -76,8 +76,10 @@ class ProjectRefreshTests(unittest.TestCase):
         stub.interpolation.get.return_value = "linear"
         stub._scene_selected = 5
         stub._anim_playhead = 7.0
+        stub._anim_playhead_epoch = 2
         gui.DollyApp.new(stub)
-        self.assertEqual((stub._scene_selected, stub._anim_playhead), (-1, 0.0))
+        self.assertEqual((stub._scene_selected, stub._anim_playhead, stub._anim_playhead_epoch),
+                         (-1, 0.0, 3))
         stub._refresh_project.assert_called_once()
 
     def test_publication_clamps_a_stale_selection(self):
@@ -161,6 +163,126 @@ class StageFixedStepLockTests(unittest.TestCase):
         reader.join(2)
         self.assertEqual(result, [60])
         self.assertEqual(export_timing.stage_fixed_step_rate(SimpleNamespace()), 0)
+
+    def test_set_and_clear_export_timing_gate_stage_rate(self):
+        """Review #7 Finding #2: pending during set_export_timing and
+        restore_pending during/after failed clear_export_timing report 0."""
+        from dolly import export_timing
+        from test_reviewed_owners import TimingOwner
+        rates_seen = []
+        published = []
+
+        class Owner(TimingOwner):
+            _stage_map = "dl_midtown"
+
+            def _message(self, _text):
+                pass
+
+            def _request(self, command):
+                rates_seen.append((command, export_timing.stage_fixed_step_rate(self)))
+                return super()._request(command)
+
+            def _native_bridge(self):
+                return SimpleNamespace(
+                    configure_editor=lambda **kw: published.append(kw["stage_fixed_step_fps"]))
+
+        owner = Owner()
+        owner._export_timing = None
+        owner.values.update(host_framerate=0.0, r_wait_on_present=0.0, snd_mute_losefocus=1.0)
+        owner.set_export_timing(60, 1.0)
+        # During the console requests inside set_export_timing, stage rate stays 0.
+        self.assertTrue(all(rate == 0 for _cmd, rate in rates_seen))
+        self.assertEqual(published[-1], 60)
+        self.assertEqual(export_timing.stage_fixed_step_rate(owner), 60)
+
+        # Simulate a disconnect during clear_export_timing: restore_pending stays True,
+        # stage rate drops to 0 and stays 0 even though _export_timing is not None.
+        owner._console = None
+        with self.assertRaises(RuntimeError):
+            owner.clear_export_timing()
+        self.assertEqual(published[-1], 0)
+        self.assertEqual(export_timing.stage_fixed_step_rate(owner), 0)
+
+
+class PlayheadEpochTests(unittest.TestCase):
+    """Review #7 Finding #1: explicit seek back to 0.0 / prior playhead or
+    project switch bumps playhead_epoch so signature & native both adopt."""
+    make_app = anim_cases.DispatchTests.make_app
+    dispatch = anim_cases.DispatchTests.dispatch
+    place_character = anim_cases.DispatchTests.place_character
+    event = staticmethod(anim_cases.DispatchTests.event)
+
+    def test_explicit_seek_to_same_time_republishes_with_new_epoch(self):
+        from dolly import editor_publication
+        from dolly.settings import AppSettings
+        app = self.make_app()
+        self.place_character(app)
+        self.dispatch(app, "scene_anim_pose_key", 0, [0, 0.0, 0, 0, 0, 0, 0])
+        calls = []
+        bridge = SimpleNamespace(
+            configure_editor=lambda *args, **kwargs: None,
+            configure_scene_sandbox=lambda objects, **kw: calls.append(kw),
+        )
+        app.app_settings = AppSettings()
+        app.camera_tree = SimpleNamespace()
+        app.busy = False
+        app.closed = False
+        app.native_editor_active = True
+        app._selection_index = lambda _tree: 0
+        app.scene_mode = SimpleNamespace(get=lambda: "objects")
+        app._vpk_thumbs_warmed = False
+        app.controller = SimpleNamespace(
+            status=lambda: {"game_running": True, "connected": True,
+                            "native_editor_active": True},
+            _native_bridge=lambda: bridge, _follow_settings=None, _startup_evidence={})
+        app._scene_selected = 0
+        app._anim_playhead = 0.0
+        app._anim_playhead_epoch = 0
+
+        editor_publication.configure(app)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((calls[-1]["anim_playhead"], calls[-1]["anim_playhead_epoch"]), (0.0, 0))
+
+        # Explicit seek to 0.0 again (e.g. after Replay moved gAnimTime to 3.1 s):
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 0.0, 0, 0, 0, 0, 0])
+        editor_publication.configure(app)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((calls[-1]["anim_playhead"], calls[-1]["anim_playhead_epoch"]), (0.0, 1))
+        # Wire roundtrip carries playhead_epoch.
+        unpacked = anim.unpack(anim.pack(2, app.project.anim_timeline, app.project.objects,
+                                         playhead=0.0, playhead_epoch=calls[-1]["anim_playhead_epoch"]))
+        self.assertEqual(unpacked["playhead_epoch"], 1)
+
+    def test_desktop_scene_edits_autokey_move_tracks(self):
+        """Review #7 Finding #4: desktop Scene transform/color/intensity/aim
+        auto-key objects that already have move tracks."""
+        from dolly.gui import DollyApp
+        stub = sandbox_cases.DesktopSceneHistoryTests.make_stub(
+            sandbox_cases.DesktopSceneHistoryTests())
+        uid = stub.project.objects[0].uid
+        stub.project = replace(stub.project, anim_timeline=_anim_with_move(uid))
+        stub._anim_playhead = 2.0
+        stub._scene_camera_pose = lambda: [50.0, 60.0, 70.0, 10.0, 45.0, 0.0]
+        DollyApp._scene_aim_from_camera(stub)
+        moves = sorted(stub.project.anim_timeline["moves"], key=lambda m: m["time_s"])
+        self.assertIn(2.0, [m["time_s"] for m in moves])
+        # Transform edit from desktop Scene panel also auto-keys at playhead 3.0.
+        stub._anim_playhead = 3.0
+        stub.scene_object_vars = {
+            "name": SimpleNamespace(get=lambda: stub.project.objects[0].name),
+            "pos_x": SimpleNamespace(get=lambda: "123.0"),
+            "pos_y": SimpleNamespace(get=lambda: "45.0"),
+            "pos_z": SimpleNamespace(get=lambda: "6.0"),
+            "ang_pitch": SimpleNamespace(get=lambda: "0.0"),
+            "ang_yaw": SimpleNamespace(get=lambda: "90.0"),
+            "ang_roll": SimpleNamespace(get=lambda: "0.0"),
+            "scale": SimpleNamespace(get=lambda: "1.5"),
+        }
+        DollyApp._scene_object_changed(stub, "transform")
+        moves = sorted(stub.project.anim_timeline["moves"], key=lambda m: m["time_s"])
+        at_three = [m for m in moves if m["time_s"] == 3.0]
+        self.assertEqual(len(at_three), 1)
+        self.assertEqual(at_three[0]["position"], [123.0, 45.0, 6.0])
 
 
 class AutokeyTests(unittest.TestCase):

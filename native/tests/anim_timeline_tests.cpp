@@ -643,12 +643,24 @@ void test_moves() {
             "no timeline keeps the row");
 }
 
-// A publication sets the clock only when its playhead moved (or first): an
-// unrelated edit after Replay advanced the time must not pull it back.
+// A publication sets the clock when it is first, its playhead moved, or its
+// playhead_epoch bumped (an explicit seek back to 0.0 / prior time, or a
+// project switch). An unrelated edit keeps both and leaves the moving clock.
 void test_playhead_adoption() {
-    require(anim::adopts_playhead(false, 0.0, 1.0), "the first publication adopts");
-    require(!anim::adopts_playhead(true, 1.0, 1.0), "a selection edit keeps the clock");
-    require(anim::adopts_playhead(true, 1.0, 2.5), "a moved playhead adopts");
+    require(anim::adopts_playhead(false, 0.0, 0, 1.0, 0), "the first publication adopts");
+    require(!anim::adopts_playhead(true, 1.0, 0, 1.0, 0), "a selection edit keeps the clock");
+    require(anim::adopts_playhead(true, 1.0, 0, 2.5, 0), "a moved playhead adopts");
+    require(anim::adopts_playhead(true, 0.0, 0, 0.0, 1),
+            "an explicit seek back to 0.0 or project switch adopts");
+    require(anim::adopts_playhead(true, 1.0, 3, 1.0, 4),
+            "an explicit seek back to the previously adopted playhead adopts");
+    auto block = empty_block();
+    block->header.playhead_epoch = 7;
+    block->header.playhead = 1.25f;
+    anim::Timeline decoded;
+    require(anim::decode(*block, decoded) && decoded.playhead_epoch == 7 &&
+                near(decoded.playhead, 1.25),
+            "playhead_epoch survives wire decode");
 }
 
 // ----- installed game -----------------------------------------------------------------

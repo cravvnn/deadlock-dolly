@@ -59,7 +59,7 @@ struct WireHeader {
     std::uint32_t pose_count;
     std::uint32_t move_count;
     std::uint32_t row_count;
-    std::uint32_t reserved;
+    std::uint32_t playhead_epoch;
     float duration;
     float playhead;
 };
@@ -146,6 +146,7 @@ struct MoveKey {
 struct Timeline {
     std::uint32_t sequence = 0;
     std::uint32_t rejected = 0;
+    std::uint32_t playhead_epoch = 0;
     float duration = kDurationDefault;
     float playhead = 0.0f;
     bool loop = true;
@@ -187,12 +188,14 @@ bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std:
 double wrap_time(double time, double duration, bool loop) noexcept;
 
 // Whether a newly published timeline sets the clock from its playhead: the
-// first publication does, and one whose playhead moved. A publication that
-// keeps the last adopted playhead (a selection, pose or strip edit) keeps the
-// time a replay or Play advanced to.
+// first publication does, one with a new playhead epoch (an explicit seek or
+// a new/opened shot, even back to the same time) does, and one whose playhead
+// value moved does. A publication that keeps both (a selection, pose or strip
+// edit) keeps the time a replay or Play advanced to.
 inline bool adopts_playhead(bool adopted_before, double adopted_playhead,
-                            double playhead) noexcept {
-    return !adopted_before || playhead != adopted_playhead;
+                            std::uint32_t adopted_epoch, double playhead,
+                            std::uint32_t playhead_epoch) noexcept {
+    return !adopted_before || playhead_epoch != adopted_epoch || playhead != adopted_playhead;
 }
 
 // One clip layer a character shows at a time: the strip, its clip-local time

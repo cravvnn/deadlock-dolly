@@ -55,7 +55,8 @@ def stage_fixed_step_rate(controller) -> int:
     time), read as one snapshot of the export timing state."""
     with timing_lock(controller):
         state = getattr(controller, "_export_timing", None)
-        if not isinstance(state, dict) or state.get("suspended"):
+        if (not isinstance(state, dict) or state.get("suspended")
+                or state.get("restore_pending") or state.get("pending")):
             return 0
         try:
             return int(state.get("fps") or 0)
@@ -153,7 +154,8 @@ class ExportTimingMixin:
         names = ("host_framerate", "r_wait_on_present") + (("snd_mute_losefocus",) if stage else ())
         snapshot = {name: float(read_cvar_value(name, self._request(name))) for name in names}
         engine_fps = fps / speed
-        self._export_timing = {"fps": fps, "speed": speed, "restore": snapshot}
+        with timing_lock(self):
+            self._export_timing = {"fps": fps, "speed": speed, "restore": snapshot, "pending": True}
         try:
             # A live stage advances the whole world by speed / fps per frame;
             # there is no replay timescale, and its audio must keep playing
@@ -165,7 +167,9 @@ class ExportTimingMixin:
             synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
             if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:
                 raise RuntimeError("The game did not accept fixed-step export timing. Choose a lower video FPS or a higher export speed.")
-            self._publish_stage_fixed_step(fps)
+            with timing_lock(self):
+                self._export_timing["pending"] = False
+                self._publish_stage_fixed_step(fps)
         except Exception:
             self.clear_export_timing()
             raise
@@ -173,14 +177,15 @@ class ExportTimingMixin:
             f"Fixed-step export at {fps} FPS, {numeric(speed)}x; each rendered frame is captured.")
 
     def clear_export_timing(self):
-        state = getattr(self, "_export_timing", None)
-        if state is None:
-            return
-        if not self._alive():
-            self._export_timing = None
-            return
-        self._publish_stage_fixed_step(0, required=False)
-        state["restore_pending"] = True
+        with timing_lock(self):
+            state = getattr(self, "_export_timing", None)
+            if state is None:
+                return
+            if not self._alive():
+                self._export_timing = None
+                return
+            state["restore_pending"] = True
+            self._publish_stage_fixed_step(0, required=False)
         if not console_connected(self._console):
             raise RuntimeError("Reconnect and finish the recording to restore export timing.")
         restore = state.get("restore") or {}
@@ -201,7 +206,8 @@ class ExportTimingMixin:
             actual = read_cvar_value(name, self._request(name))
             if not math.isclose(actual, expected, rel_tol=1e-6):
                 raise RuntimeError("Could not restore export timing. Finish the recording again to retry.")
-        self._export_timing = None
+        with timing_lock(self):
+            self._export_timing = None
 
     def suspend_export_timing(self):
         """Restore normal engine pacing for a paused-camera calibration.

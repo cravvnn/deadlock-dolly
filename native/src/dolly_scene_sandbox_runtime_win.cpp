@@ -570,9 +570,11 @@ double gAnimTime = 0.0;
 double gAnimShownTime = -1.0;
 std::uint32_t gAnimMovesRevision = 0;
 std::uint32_t gAnimAdopted = 0;
-// The playhead of the publication last adopted: a later publication that keeps
-// it (a selection, pose or strip edit) must not pull a moving clock back.
+// The playhead and seek epoch of the publication last adopted: a later
+// publication that keeps both (a selection, pose or strip edit) must not pull
+// a moving clock back, while an explicit seek or shot switch bumps the epoch.
 double gAnimAdoptedPlayhead = 0.0;
+std::uint32_t gAnimAdoptedEpoch = 0;
 bool gAnimMoves = false;  // the last reconcile applied move keys
 // The shot clock: shot seconds while a camera path plays (and records), so a
 // capture shows the timeline frame-accurately from the shot start.
@@ -2659,6 +2661,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
         gAnimTime = 0.0;
         gAnimAdopted = 0;
         gAnimAdoptedPlayhead = 0.0;
+        gAnimAdoptedEpoch = 0;
         publish_anim_clock(false, false, false);
         return;
     }
@@ -2668,13 +2671,15 @@ void advance_anim_clock(const StageStep& step) noexcept {
                            tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
     const double duration = gAnim->duration;
     if (gAnim->sequence != gAnimAdopted) {
-        // Only a publication that moves the playhead (or the first one) sets
-        // the clock; a selection, pose or strip edit republishes the old
-        // playhead and must keep the time a replay or Play advanced to.
+        // Only a publication that moved the playhead or bumped its seek epoch
+        // (or the first one) sets the clock; a selection, pose or strip edit
+        // republishes the old playhead and epoch and keeps the moving clock.
         const bool adopt = anim::adopts_playhead(gAnimAdopted != 0, gAnimAdoptedPlayhead,
-                                                 gAnim->playhead);
+                                                 gAnimAdoptedEpoch, gAnim->playhead,
+                                                 gAnim->playhead_epoch);
         gAnimAdopted = gAnim->sequence;
         gAnimAdoptedPlayhead = gAnim->playhead;
+        gAnimAdoptedEpoch = gAnim->playhead_epoch;
         if (adopt && !shot_live && !scrubbing && !step.moving && !playing)
             gAnimTime = gAnim->playhead;
     }

@@ -1093,7 +1093,8 @@ class NativeBridge(MediaTransport):
             self._publish_block(wire.OBJECT_CONFIG_OFFSET, "_editor_object_sequence", build)
 
     def configure_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
-                                prewarmed=False, anim=None, anim_playhead=0.0):
+                                prewarmed=False, anim=None, anim_playhead=0.0,
+                                anim_playhead_epoch=0):
         """Optional Scene sandbox v2 block: stable-uid rows plus the thumbnail cache.
 
         The block lives in its own appended 32 KiB page
@@ -1113,10 +1114,12 @@ class NativeBridge(MediaTransport):
                 lambda odd: wire.pack_rig(odd, objects))
             # The animation timeline rides in its own seqlocked Anim page.
             from . import anim_timeline
+            epoch = int(anim_playhead_epoch or 0) & 0xFFFFFFFF
             self._publish_block(
                 wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
                 lambda odd: anim_timeline.pack(odd, anim or {}, objects,
-                                               playhead=float(anim_playhead or 0.0)))
+                                               playhead=float(anim_playhead or 0.0),
+                                               playhead_epoch=epoch))
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""
