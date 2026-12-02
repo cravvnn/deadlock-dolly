@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "8d621ab7980ddad4ff99c22e1afec93fa7fd6a3dcc95c156e0e07f5ca5f18982",
+      "sha256": "a79a7f67fda2bb62a0b1189445dfa0b3018d73027368bf32a43c4e13003bcf05",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -195,7 +195,7 @@
     },
     {
       "path": "dolly/_runtime_generated.py",
-      "sha256": "f2b73f85077b83e029d1fc67dda848e5e364bf124c43da9152c6a8dfac49a58c",
+      "sha256": "ac4ccaef55b84b0697d1b65c8e14e008d5fbcf4fe3f6f7071d9603f9ac82f1f7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -2446,7 +2446,7 @@
     },
     {
       "path": "dolly/follow_target.py",
-      "sha256": "9835bd3166d307b01dcae83806e4629b7812e1a37f99bc7ed51a0139d89721ed",
+      "sha256": "260eba95d9a97bc11b8b8262bfafe5ddb13dbce74f410ff97d6ffea218185b7a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -9001,7 +9001,7 @@
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
-      "sha256": "15aaa778d09a976613427e547cbbfa796907d99c5ddf1ee5a37e4b1fe8209a61",
+      "sha256": "1916cc8f6b3b66d240e250fe6b4453fc119f7adf78a4ebebff4889fee166e9e7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9728,7 +9728,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "06309bcfca76e6d6108bb066581b60550a5226fd49162492df44de80e6361b72",
+      "sha256": "81ad8377e62fe6dfb3b33d3a7c4344fc5a55b528ca26b853f8406b0c717037e1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9783,7 +9783,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "4778522379eb7f98222a49ce6d577c22848550e116b79716acfb59873bf0898f",
+      "sha256": "2766bdffee6de887214faa38f14aea97c77bb454d7b66b29b86062a554853c3f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10111,7 +10111,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "1ade5cb2e8f1a4d1e6df6ea356d2ecb15fd5be522f3c85cba15334f38c58df4c",
+      "sha256": "7b4d1d02556f119285b3c64b4b24f9b1e4d70ad5afd3448b68d511d69280b2e6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11538,7 +11538,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "1afb41635b489473df2044c578360346be26fe55cb35db615bb5a263226420c6",
+      "sha256": "cd1f193c34120b949885c9f53f89b66d1eb7058c050a5beeaa871fd79ef6586b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12228,7 +12228,7 @@
     },
     {
       "path": "native/src/native_gameplay_effects_win.hpp",
-      "sha256": "c6ebab0a876ec3d0104e50a36fd2393aee4ee6135390c9ccab76afeaf151568c",
+      "sha256": "0758b9465e595f26d51020ec5fa4567b5c105dadf4c7bea5d7f702048be1cc44",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -22904,15 +22904,30 @@
       "path": "tools/stage_ci_release.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.7.76-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/profiles/deadlock-2026-12-02-6895-complete.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/unlocker-build-6895.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 630,
+    "metadata/configuration/documentation input": 632,
     "implementation/tool": 392,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
     "test/support input": 137,
-    "external dependency/resource": 217
+    "external dependency/resource": 218
   },
   "unclassified": 0,
   "full_program_formal_verified": false,

@@ -41,6 +41,14 @@ take hit the 250 ms final-frame drain window (23/24 written, 1 dropped) and was
 discarded by the completeness guard as designed. Recorded game audio was not
 exercised live. This does not certify every replay, recording mode or driver.
 
+The Scene Sandbox light normalizer relocates to `0x22d51b0` on the 6895 client
+(`+0x650` from 6894, verified at the `CreateLightObject` caller `0xa944c1` with
+identical length `0x273`), and the drop-shadow helper pair relocates to
+`0x6525a0` (`UpdateDropShadow`) and `0x6524f0` (`DestroyDropShadow`, `+0x650`
+from 6894, exact 23- and 24-byte prologues and decal field offsets). The
+supporting modules (`scenesystem.dll`, `resourcesystem.dll`, `meshsystem.dll`)
+keep their reviewed identities and prologues unchanged.
+
 ## December 1 build 6894 review
 
 Build 6894 changes `client.dll`, `server.dll` and the Steam depot manifests;
