@@ -1110,8 +1110,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             bool capture_active = false;
             if (stage_session && !faulted && admitted && !lease_active) {
                 const auto recorder = video::status().state;
-                capture_active =
-                    recorder == video::State::starting || recorder == video::State::recording;
+                capture_active = player_capture::is_capture_active() ||
+                                 recorder == video::State::starting ||
+                                 recorder == video::State::recording;
             }
             if (stage::hides_local_hero(stage_session, faulted, admitted, lease_active,
                                         capture_active))

@@ -60,6 +60,7 @@ std::uint32_t hidden_handle() noexcept;
 // bridge clears it with 0 when the stage camera stops or is released.
 void set_stage_hidden_handle(std::uint32_t handle) noexcept;
 std::uint32_t stage_hidden_handle() noexcept;
+bool is_capture_active() noexcept;
 bool producer_hook_requested() noexcept;
 bool install_producer_hook() noexcept;
 bool allow_draw(ID3D11DeviceContext*, unsigned instances, unsigned first) noexcept;

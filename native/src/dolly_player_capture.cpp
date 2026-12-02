@@ -1786,6 +1786,9 @@ void set_stage_hidden_handle(std::uint32_t handle) noexcept {
 std::uint32_t stage_hidden_handle() noexcept {
     return stageHidden.load(std::memory_order_acquire);
 }
+bool is_capture_active() noexcept {
+    return captureActive.load(std::memory_order_acquire);
+}
 bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noexcept {
     const std::uint32_t target = hiddenHandle.load(std::memory_order_relaxed);
     const std::uint32_t other = hiddenOther.load(std::memory_order_relaxed);
