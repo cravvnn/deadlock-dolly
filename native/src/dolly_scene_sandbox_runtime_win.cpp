@@ -328,6 +328,12 @@ struct RigState {
     std::shared_ptr<const rig::ClothFeModel> cloth_fe;
     rig::ClothState cloth_state;
     double cloth_at = -1.0;
+    // The shot clock of the last step while a camera path plays, so a
+    // fixed-step export steps the drape by exactly one frame per frame and
+    // every pass of a take starts from the same snapped rest.
+    double cloth_shot_time = -1.0;
+    bool cloth_from_shot = false;
+    std::uint32_t cloth_tick = ~0u;
     std::uint32_t cloth_clip = 0;
     double cloth_time = -1.0;
     bool cloth_idle = false;
@@ -564,11 +570,24 @@ double gAnimTime = 0.0;
 double gAnimShownTime = -1.0;
 std::uint32_t gAnimMovesRevision = 0;
 std::uint32_t gAnimAdopted = 0;
+// The playhead of the publication last adopted: a later publication that keeps
+// it (a selection, pose or strip edit) must not pull a moving clock back.
+double gAnimAdoptedPlayhead = 0.0;
 bool gAnimMoves = false;  // the last reconcile applied move keys
 // The shot clock: shot seconds while a camera path plays (and records), so a
 // capture shows the timeline frame-accurately from the shot start.
 std::atomic<double> gShotTime{-1.0};
 std::atomic<std::uint32_t> gShotStamp{0};
+// Game thread: this tick's clocks for secondary motion (cloth). A live shot
+// steps the drape by shot seconds, a moving replay by replay seconds; only
+// paused interactive editing falls back to the wall clock.
+struct ClothClock {
+    bool shot_live = false;
+    double shot = -1.0;
+    bool moving = false;
+    double replay = 0.0;
+};
+ClothClock gClothClock{};
 
 // Riggable characters: the last accepted DLYRIG01 pose block and the overlay's
 // read-only view of every live rig.
@@ -848,6 +867,8 @@ void delete_engine_objects(Owned& owned) noexcept {
     owned.object = nullptr;
 }
 
+void reset_anim_transport() noexcept;
+
 // CSceneWorld vtable slot 1 (0x14CC00) detour: drop every Dolly handle that
 // belongs to the dying world before the engine frees it.
 void __fastcall destroy_hook(void* world) {
@@ -866,6 +887,7 @@ void __fastcall destroy_hook(void* world) {
             clear_bone_drag_override();
             clear_ik_drag_override();
             clear_clip_preview();
+            reset_anim_transport();
             {
                 std::lock_guard<std::mutex> lock(gClipMutex);
                 gClipStatus.fill(ClipStatus{});
@@ -2014,6 +2036,10 @@ bool cloth_ticking(const RigState& state, const rig::Pose* pose) noexcept {
     const rig::ClothSettings settings = pose ? pose->cloth : rig::ClothSettings{};
     if (!settings.enabled)
         return state.cloth_live;  // one more solve puts the plain pose back
+    // A shot that starts or jumps back re-snaps the drape on its first frame.
+    if (rig::cloth_shot_cut(gClothClock.shot_live, gClothClock.shot, state.cloth_from_shot,
+                       state.cloth_shot_time))
+        return true;
     if (settings.freeze)
         return !state.cloth_live;
     return !state.cloth_live || !state.cloth_state.settled;
@@ -2238,8 +2264,12 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
         return;
     const rig::ClothSettings settings = pose ? pose->cloth : rig::ClothSettings{};
     const double now = wall_seconds();
+    const ClothClock clock = gClothClock;
+    const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
     rig::ClothStep step;
-    step.dt = state.cloth_at < 0.0 ? 0.0f : float(std::clamp(now - state.cloth_at, 0.0, 0.25));
+    step.dt = rig::cloth_step_seconds(clock.shot_live, clock.shot, clock.moving, clock.replay, now,
+                                 state.cloth_from_shot, state.cloth_shot_time, state.cloth_at,
+                                 state.cloth_tick == tick);
     step.pose = pose;
     const std::uint32_t clip_id = clip && clip->active ? clip->id : 0u;
     const bool from_timeline = clip_id && clip->from_timeline;
@@ -2250,7 +2280,12 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
                                  ? (state.cloth_from_timeline &&
                                     state.cloth_revision == timeline_rev)
                                  : (!state.cloth_from_timeline && clip_id == state.cloth_clip);
-    step.cut = !same_source || idle != state.cloth_idle ||
+    // A shot starting (or jumping back) snaps the drape to rest whatever the
+    // character plays (a clip, pose or move keys, idle or bind), so every pass
+    // of a multi-pass export starts identically.
+    step.cut = rig::cloth_shot_cut(clock.shot_live, clock.shot, state.cloth_from_shot,
+                              state.cloth_shot_time) ||
+               !same_source || idle != state.cloth_idle ||
                (clip_id && (clip_time < state.cloth_time ||
                             clip_time - state.cloth_time > kLongestStep));
     std::uint32_t expected = uid;
@@ -2262,6 +2297,9 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
     state.cloth_from_timeline = from_timeline;
     state.cloth_revision = timeline_rev;
     state.cloth_at = now;
+    state.cloth_from_shot = clock.shot_live;
+    state.cloth_shot_time = clock.shot_live ? clock.shot : -1.0;
+    state.cloth_tick = tick;
     state.cloth_live =
         rig::apply_cloth(*state.cloth, settings, cloth_wind(), step, root, model, state.cloth_state);
 }
@@ -2620,6 +2658,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
     if (!gAnim || !gAnim->active()) {
         gAnimTime = 0.0;
         gAnimAdopted = 0;
+        gAnimAdoptedPlayhead = 0.0;
         publish_anim_clock(false, false, false);
         return;
     }
@@ -2629,8 +2668,14 @@ void advance_anim_clock(const StageStep& step) noexcept {
                            tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
     const double duration = gAnim->duration;
     if (gAnim->sequence != gAnimAdopted) {
+        // Only a publication that moves the playhead (or the first one) sets
+        // the clock; a selection, pose or strip edit republishes the old
+        // playhead and must keep the time a replay or Play advanced to.
+        const bool adopt = anim::adopts_playhead(gAnimAdopted != 0, gAnimAdoptedPlayhead,
+                                                 gAnim->playhead);
         gAnimAdopted = gAnim->sequence;
-        if (!shot_live && !scrubbing && !step.moving && !playing)
+        gAnimAdoptedPlayhead = gAnim->playhead;
+        if (adopt && !shot_live && !scrubbing && !step.moving && !playing)
             gAnimTime = gAnim->playhead;
     }
     if (shot_live) {
@@ -3778,6 +3823,15 @@ void tick_on_game_thread() noexcept {
         gClipPreviewStart = wall_seconds();
     gClipPreviewLive = preview;
     const StageStep stage_step = advance_stage_clock();
+    {
+        const double shot = gShotTime.load(std::memory_order_acquire);
+        const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+        gClothClock.shot_live = shot >= 0.0 && std::isfinite(shot) &&
+                                tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
+        gClothClock.shot = gClothClock.shot_live ? shot : -1.0;
+        gClothClock.moving = stage_step.moving;
+        gClothClock.replay = stage_step.replay;
+    }
     advance_anim_clock(stage_step);
     const bool anim_moves = gAnim && !gAnim->moves.empty();
     const bool anim_changed =
@@ -3976,8 +4030,21 @@ SceneSandboxRuntimeStatus status() noexcept {
     return result;
 }
 
-const char* last_error() noexcept {
-    return gLastErrorText;
+// Copies the last error text under the writer's lock, so a reader never sees
+// a torn message. Empty when a writer keeps the lock past a short spin.
+std::size_t copy_last_error(char* dst, std::size_t cap) noexcept {
+    if (!dst || !cap)
+        return 0;
+    dst[0] = 0;
+    for (int spin = 0; spin < 64; ++spin) {
+        if (!gErrorLock.test_and_set(std::memory_order_acquire)) {
+            std::snprintf(dst, cap, "%s", gLastErrorText);
+            gErrorLock.clear(std::memory_order_release);
+            return std::strlen(dst);
+        }
+        std::this_thread::yield();
+    }
+    return 0;
 }
 
 } // namespace dolly::scene_sandbox_runtime

@@ -958,13 +958,21 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     prop_runtime::tick();
     // Scene sandbox: reconcile the editor's placed lights and stock props on
     // the same admitted game/render thread. It never blocks: model loads run on
-    // the sandbox worker and only ready handles reach the engine here.
-    scene_sandbox_runtime::tick_on_game_thread();
+    // the sandbox worker and only ready handles reach the engine here. It runs
+    // on every way out of this view, after the shot clock, the session clock
+    // and the final camera below are published for this frame and before the
+    // game renders it: the timeline, cloth and Look at camera evaluate the
+    // frame being rendered (no one-frame lag, and frame 0 of each pass at the
+    // pass's own start time).
+    struct TickSandbox {
+        ~TickSandbox() { scene_sandbox_runtime::tick_on_game_thread(); }
+    } tick_sandbox;
     gWeatherClockPublished = false;
     auto view = reinterpret_cast<std::uintptr_t>(self) + 0x10;
     // Sandbox characters with Look at camera aim at the camera this view
     // finally renders from (the game's, a held shot or a playing path), so
-    // hand it over on every way out; the next tick reads it.
+    // hand it over on every way out, before the sandbox tick above reads it
+    // (declared later, so destroyed first).
     struct PublishViewCamera {
         std::uintptr_t view;
         ~PublishViewCamera() {

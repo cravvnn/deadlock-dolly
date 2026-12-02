@@ -109,8 +109,9 @@ class PlacedObject:
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
             raise ValueError(f"{label} must name an object from the library")
-        if not isinstance(self.model, str) or len(self.model) > 256:
-            raise ValueError(f"{label} model path must be text no longer than 256 characters")
+        # The wire row holds 256 bytes with a terminator: at most 255 UTF-8 bytes.
+        if not isinstance(self.model, str) or len(self.model.encode("utf-8")) >= 256:
+            raise ValueError(f"{label} model path must be text no longer than 255 bytes")
         _vec(self.position, label + ".position")
         _vec(self.angles, label + ".angles")
         if any(abs(value) > POSITION_LIMIT for value in self.position):

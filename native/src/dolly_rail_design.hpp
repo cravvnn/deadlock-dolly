@@ -135,6 +135,7 @@ struct SandboxUiState {
         std::uint32_t uid = 0;
         std::array<std::int8_t, rig::kDetailCount> value{};
         bool dragging = false;
+        int drag_frame = -1;  // the ImGui frame that last drew its sliders
         double until = -1;
         double sent_at = -1;
     } detail_edit;
@@ -145,6 +146,7 @@ struct SandboxUiState {
         std::uint32_t uid = 0;
         rig::ClothSettings value{};
         bool dragging = false;
+        int drag_frame = -1;  // the ImGui frame that last drew its sliders
         double until = -1;
         double sent_at = -1;
     } cloth_edit;
@@ -172,6 +174,7 @@ struct SandboxUiState {
         std::uint32_t uid = 0;
         rig::LimbIk value{};
         bool dragging = false;
+        int drag_frame = -1;  // the ImGui frame that last drew its sliders
         double until = -1;
         double sent_at = -1;
     } ik_edit;
@@ -413,12 +416,33 @@ struct SandboxUiState {
         return drag_active || gizmo.active || ring.active || ik_drag.active;
     }
 };
+// A slider drag flag set by a section that is no longer drawn (its section or
+// drawer closed mid-drag) would hold the shown value off the publication
+// forever; it lapses once a frame passes without the sliders.
+template <class Edit>
+inline void mark_drag(Edit& edit, bool active) {
+    edit.dragging = active;
+    edit.drag_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1;
+}
+template <class Edit>
+inline void settle_stale_drag(Edit& edit) {
+    if (edit.dragging &&
+        (!ImGui::GetCurrentContext() || ImGui::GetFrameCount() - edit.drag_frame > 1))
+        edit.dragging = false;
+}
+// Drop every drawer slider drag (Escape, a cancelled interaction).
+inline void clear_drawer_drags(SandboxUiState& sandbox) {
+    sandbox.detail_edit.dragging = false;
+    sandbox.cloth_edit.dragging = false;
+    sandbox.ik_edit.dragging = false;
+}
 // The Limb IK block the Rig drawer and the viewport diamonds show for the
 // character `uid`: the published pose, or an edit still travelling to the
 // editor (held until the publication agrees or the edit's `until` passes).
 inline rig::LimbIk& ik_shown(SandboxUiState& sandbox, std::uint32_t uid, const rig::Pose* pose,
                              double now) {
     auto& edit = sandbox.ik_edit;
+    settle_stale_drag(edit);
     const rig::LimbIk published = pose ? pose->ik : rig::LimbIk{};
     if (edit.uid != uid) {
         edit = {};

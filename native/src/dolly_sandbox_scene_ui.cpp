@@ -618,6 +618,7 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.ik_drag.override_until = -1;
     sandbox.ik_drag.override_seq = 0;
     sandbox.ik_hover = sandbox.ik_hover_axis = -1;
+    clear_drawer_drags(sandbox);
     sandbox.orbit.active = false;
     clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
@@ -983,16 +984,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         over_drawer = true;
     // Bottom chrome: the centred transport keeps a tall guard, while the rest of
     // the bottom edge only loses 48 px, so corner objects stay clickable.
-    const float transport_width = 1120 * scale;
-    const float transport_height = (curve_view_ ? (341 + 40) : 188) * scale;
-    const float transport_x0 = (display_w - transport_width) * .5f + rail_bar_offset_.x;
-    const float transport_x1 = transport_x0 + transport_width;
-    const float transport_top =
-        display_h - transport_height - 8 * scale + rail_bar_offset_.y;
-    const bool over_transport =
-        io.MousePos.x >= transport_x0 - 8 * scale && io.MousePos.x <= transport_x1 + 8 * scale &&
-        io.MousePos.y >= transport_top - 8 * scale &&
-        io.MousePos.y <= transport_top + transport_height + 8 * scale;
+    // The guard is the dock's real height: 188 px, the curve view, or the
+    // Anim dock (230 px by default, resizable up to 560 px).
+    const ImVec4 transport = scene_transport_guard(state, io.DisplaySize, scale);
+    const bool over_transport = io.MousePos.x >= transport.x && io.MousePos.x <= transport.z &&
+                                io.MousePos.y >= transport.y && io.MousePos.y <= transport.w;
     if (over_transport || io.MousePos.y > display_h - 48 * scale)
         over_drawer = true;
     const bool in_scene = io.MousePos.x >= 0 && io.MousePos.x <= display_w &&
@@ -1031,8 +1027,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.ik_hover = sandbox.ik_hover_axis = -1;
         weather_runtime::clear_surface_probe();
     };
-    if (cancel_requested)
+    if (cancel_requested) {
         abandon();
+        // A cancel also drops a drawer slider drag (the drawers draw after
+        // this; a drawn slider still held re-marks itself this frame).
+        clear_drawer_drags(sandbox);
+    }
     if (!allowed) {
         abandon();
         return;
@@ -1081,9 +1081,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Held props: the gizmo works on their world pose and every value it
     // sends goes back into the bone's frame.
     const auto held_poses = editor_scene_rig_snapshot();
+    // Move keys: an animated object's markers, light cone and gizmo sit where
+    // the timeline shows it at the runtime's current time (a live gizmo drag
+    // of it still wins through live_item below).
+    const auto anim_timeline = editor_scene_anim_snapshot();
+    const auto anim_now = scene_sandbox_runtime::anim_clock();
     const auto world_of = [&](const ss::Item& item, double out[7]) {
         double row[7] = {item.position[0], item.position[1], item.position[2], item.angles[0],
                          item.angles[1],   item.angles[2],   item.scale};
+        if (anim_now.active && anim_timeline && anim_timeline->active())
+            anim::move_row(anim_timeline.get(), item.uid, anim_now.time, row);
         rig::BoneTransform frame{};
         if (!held_frame(scene, scene_count, held_poses.get(), item.uid, frame) ||
             !held_to_world(frame, row, out))

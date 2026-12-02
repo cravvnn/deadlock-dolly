@@ -11,7 +11,9 @@ namespace dolly {
 // 188 px docked; the curve view is 341 px, plus 40 while a tangent lane shows;
 // the Anim dock is 230 px by default and resizable (180 .. 560).
 float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
-    const float s = panel_scale;
+    return docked_transport_height(state, panel_scale);
+}
+float OverlayPanel::docked_transport_height(const EditorSnapshot& state, float s) const {
     if (anim_view_)
         return anim_dock_height() * s;
     if (!curve_view_)
@@ -21,6 +23,18 @@ float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
                           state.selected_camera < graph->graph_keys().size() &&
                           (curve_compare_ ? (curve_lanes_ & 1u) != 0 : curve_group_ == 0);
     return (341 + (tangents ? 40 : 0)) * s;
+}
+// The bottom dock as the scene viewport refuses it (8 px margin all round), at
+// the viewport's layout scale: clicks, drags and the wheel over it never reach
+// the 3D scene behind, whatever its mode or height.
+ImVec4 OverlayPanel::scene_transport_guard(const EditorSnapshot& state, ImVec2 display,
+                                           float scale) const {
+    const float height = docked_transport_height(state, scale);
+    const float width = 1120 * scale;
+    const float x0 = (display.x - width) * .5f + rail_bar_offset_.x;
+    const float top = display.y - height - 8 * scale + rail_bar_offset_.y;
+    return ImVec4(x0 - 8 * scale, top - 8 * scale, x0 + width + 8 * scale,
+                  top + height + 8 * scale);
 }
 void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     namespace k = rail_kit;

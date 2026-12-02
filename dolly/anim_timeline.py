@@ -164,7 +164,13 @@ def _clip(value, label):
     if path is not None:
         result["path"] = path
     result["start_s"] = _time(value.get("start_s", 0.0), f"{label} start")
-    length = _ranged(value.get("duration_s", 1.0), STRIP_MIN, DURATION_MAX, f"{label} duration")
+    length = value.get("duration_s", 1.0)
+    # A left-edge trim sent through float32 can land a hair under the floor
+    # (0.04999995 for 0.05); that is the minimum length, not an error.
+    if isinstance(length, (int, float)) and not isinstance(length, bool) \
+            and math.isfinite(length) and STRIP_MIN - 1e-5 <= length < STRIP_MIN:
+        length = STRIP_MIN
+    length = _ranged(length, STRIP_MIN, DURATION_MAX, f"{label} duration")
     result["duration_s"] = round(length, 4) + 0.0
     result["trim_in_s"] = round(_ranged(value.get("trim_in_s", 0.0), 0.0, TRIM_MAX,
                                         f"{label} trim"), 4) + 0.0
@@ -284,6 +290,40 @@ def set_duration(timeline, seconds) -> dict:
     """A new duration; an empty timeline stays empty (nothing to keep)."""
     seconds = round(_ranged(seconds, DURATION_MIN, DURATION_MAX, "Timeline duration"), 4) + 0.0
     return _finish(_base(timeline, duration=seconds))
+
+
+def retime(timeline, factor) -> dict:
+    """The timeline with every time scaled by ``factor`` (a corrected replay
+    tick rate): its duration, clip strip starts and lengths, and pose and move
+    key times. Clip trims and speeds are clip seconds and stay. Raises
+    ValueError (nothing changes) when a scaled value leaves its range."""
+    factor = _finite(factor, "Retime factor")
+    if factor <= 0:
+        raise ValueError("Retime factor must be positive")
+    timeline = validate(timeline)
+    if not timeline:
+        return {}
+    result = copy.deepcopy(timeline)
+
+    def scaled(value, low, high, label):
+        value = round(value * factor, 4) + 0.0
+        if not low <= value <= high:
+            raise ValueError(f"Retiming would put the animation timeline's {label} at "
+                             f"{value:g} s, outside {low:g} .. {high:g} s.")
+        return value
+
+    result["duration_s"] = scaled(timeline["duration_s"], DURATION_MIN, DURATION_MAX,
+                                  "duration")
+    for clip in result.get("clips", []):
+        clip["start_s"] = scaled(clip["start_s"], 0.0, DURATION_MAX, "clip start")
+        clip["duration_s"] = scaled(clip["duration_s"], STRIP_MIN, DURATION_MAX, "clip length")
+    for name in ("poses", "moves"):
+        for key in result.get(name, []):
+            key["time_s"] = scaled(key["time_s"], 0.0, DURATION_MAX, "key time")
+    try:
+        return validate(result)
+    except ValueError as exc:
+        raise ValueError(f"Retiming would break the animation timeline: {exc}") from exc
 
 
 def set_loop(timeline, loop) -> dict:
@@ -513,11 +553,12 @@ def _f32(value):
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
-def pack(sequence, timeline, objects=(), *, playhead=0.0) -> bytes:
+def pack(sequence, timeline, objects=None, *, playhead=0.0) -> bytes:
     """The DLYANM01 block (``BLOCK_BYTES``) for one validated timeline.
 
-    Rows of objects that are no longer placed are dropped (``objects`` empty
-    keeps every row). An empty timeline still publishes a valid empty block.
+    Rows of objects that are no longer placed are dropped (``objects`` None
+    keeps every row; an empty list places nothing, so it drops them all). An
+    empty timeline still publishes a valid empty block.
     """
     if isinstance(sequence, bool) or not isinstance(sequence, int) \
             or not 0 <= sequence <= 0xFFFFFFFF:
@@ -527,7 +568,7 @@ def pack(sequence, timeline, objects=(), *, playhead=0.0) -> bytes:
     playhead = min(duration, max(0.0, _finite(playhead, "Playhead")))
     lights = None
     uids = None
-    if objects:
+    if objects is not None:
         uids = set()
         lights = set()
         for obj in objects:

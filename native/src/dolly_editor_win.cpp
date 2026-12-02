@@ -2258,9 +2258,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 wire.last_owner_handle = st.last_owner_handle;
                 wire.rigged_characters = st.rigged_characters;
                 wire.world_ptr = st.world_ptr;
-                const char* err = scene_sandbox_runtime::last_error();
-                if (err)
-                    std::snprintf(wire.last_error_text, sizeof(wire.last_error_text), "%s", err);
+                scene_sandbox_runtime::copy_last_error(wire.last_error_text,
+                                                       sizeof(wire.last_error_text));
                 publish_seqlocked(memory + kEditorSceneSandboxStatusOffset, wire);
             }
         }

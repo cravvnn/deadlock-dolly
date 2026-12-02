@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 
 from .camera_commands import numeric
 from .convar_response import read_cvar_value
@@ -22,6 +23,44 @@ def console_connected(console) -> bool:
     so callers pass ``self._console`` instead of reading it twice.
     """
     return console is not None and bool(getattr(console, "is_connected", False))
+
+
+_LOCK_GUARD = threading.Lock()
+_RLOCK_TYPE = type(threading.RLock())
+
+
+def timing_lock(controller):
+    """The controller's export-timing lock (created on first use).
+
+    The worker changes ``_export_timing`` (suspend / resume) and publishes the
+    Stage fixed-step rate under it; the UI publication reads the rate and
+    republishes the editor config under it, so a stale read can never
+    overwrite the worker's newer rate.
+    """
+    lock = getattr(controller, "_export_timing_lock", None)
+    if not isinstance(lock, _RLOCK_TYPE):
+        with _LOCK_GUARD:
+            lock = getattr(controller, "_export_timing_lock", None)
+            if not isinstance(lock, _RLOCK_TYPE):
+                lock = threading.RLock()
+                try:
+                    controller._export_timing_lock = lock
+                except AttributeError:
+                    pass
+    return lock
+
+
+def stage_fixed_step_rate(controller) -> int:
+    """The fixed-step rate the native Stage clock should run at (0 = real
+    time), read as one snapshot of the export timing state."""
+    with timing_lock(controller):
+        state = getattr(controller, "_export_timing", None)
+        if not isinstance(state, dict) or state.get("suspended"):
+            return 0
+        try:
+            return int(state.get("fps") or 0)
+        except (TypeError, ValueError):
+            return 0
 
 
 def _stage_session(controller) -> bool:
@@ -180,7 +219,11 @@ class ExportTimingMixin:
             raise RuntimeError("Restore the previous export timing before continuing playback.")
         if not console_connected(self._console) or not self._alive():
             return
-        self._publish_stage_fixed_step(0, required=False)
+        # Suspended first, then the real-time rate: a UI publication between
+        # the two can only agree with it.
+        with timing_lock(self):
+            state["suspended"] = True
+            self._publish_stage_fixed_step(0, required=False)
         restore = state.get("restore") or {}
         host = restore.get("host_framerate")
         wait = restore.get("r_wait_on_present")
@@ -188,14 +231,21 @@ class ExportTimingMixin:
                     "r_wait_on_present " + (numeric(wait) if wait is not None else "0")]
         if self._demo_speed_changed and not _stage_session(self):
             commands.append("demo_timescale 1")
-        self._request("; ".join(commands))
-        for name, expected in restore.items():
-            if name == "snd_mute_losefocus":
-                continue  # Stays unmuted for the whole stage take.
-            actual = read_cvar_value(name, self._request(name))
-            if not math.isclose(actual, expected, rel_tol=1e-6):
-                raise RuntimeError("The game did not suspend export timing. Finish the recording to restore it.")
-        state["suspended"] = True
+        try:
+            self._request("; ".join(commands))
+            for name, expected in restore.items():
+                if name == "snd_mute_losefocus":
+                    continue  # Stays unmuted for the whole stage take.
+                actual = read_cvar_value(name, self._request(name))
+                if not math.isclose(actual, expected, rel_tol=1e-6):
+                    raise RuntimeError("The game did not suspend export timing. Finish the recording to restore it.")
+        except Exception:
+            # Not suspended after all: the fixed-step rate stays published so
+            # a retry (or the restore) starts from the export's own state.
+            with timing_lock(self):
+                state["suspended"] = False
+                self._publish_stage_fixed_step(state["fps"], required=False)
+            raise
 
     def resume_export_timing(self):
         state = getattr(self, "_export_timing", None)
@@ -212,5 +262,7 @@ class ExportTimingMixin:
         synchronized = read_cvar_value("r_wait_on_present", self._request("r_wait_on_present"))
         if not math.isclose(actual, engine_fps, rel_tol=1e-6) or synchronized != 1:
             raise RuntimeError("The game did not resume export timing. Finish the recording to restore it.")
-        self._publish_stage_fixed_step(state["fps"])
-        state["suspended"] = False
+        # Resumed first, then the fixed-step rate, under the publication lock.
+        with timing_lock(self):
+            state["suspended"] = False
+            self._publish_stage_fixed_step(state["fps"])

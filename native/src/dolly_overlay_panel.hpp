@@ -249,6 +249,8 @@ public:
     int anim_selection_kind() const noexcept { return anim_.sel_kind; }
     int anim_selection_index() const noexcept { return anim_.sel_index; }
     float anim_dock_height() const noexcept;
+    // The bottom dock's rect the scene viewport refuses input over, at `scale`.
+    ImVec4 scene_transport_guard(const EditorSnapshot& state, ImVec2 display, float scale) const;
     void set_anim_dock_height(float height) noexcept { anim_.height = height; }
     void cancel_anim_interaction() noexcept;
     void stop_anim_transport() noexcept;
@@ -319,6 +321,7 @@ private:
     ImVec4 clip_popup_rect_{};
     // The docked transport height (screen px), whatever its drag offset.
     float docked_transport_height(const EditorSnapshot& state) const;
+    float docked_transport_height(const EditorSnapshot& state, float scale) const;
     // F8 viewport orbit (middle mouse), pan (Shift + middle mouse) and wheel
     // dolly around the selection. Runs before the sandbox overlay gate, so it
     // also works with an empty scene.

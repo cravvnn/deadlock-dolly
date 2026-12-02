@@ -3904,6 +3904,9 @@ class DollyApp:
                  key.y + math.sin(radians) * 240.0, key.z], key.yaw)
 
     def _scene_after_change(self, message=None, *, merge_key=None):
+        # A removed object takes its timeline tracks with it (same Undo step).
+        from .editor_dispatch import _anim_prune
+        _anim_prune(self)
         previous = getattr(self, "_history_edit_group", None)
         self._history_edit_group = merge_key
         try:
@@ -3920,10 +3923,14 @@ class DollyApp:
         from . import vpk_models
         active = self.scene_mode.get() == "objects"
         try:
+            # The animation timeline travels with every publication: a
+            # publication without it would clear DLYANM01 in the game.
             self.controller.set_native_scene_sandbox(
                 list(self.project.objects), active=active, selected=self._scene_selected,
                 cache_dir=str(vpk_models.default_cache_dir()),
-                prewarmed=self._vpk_thumbs_warmed)
+                prewarmed=self._vpk_thumbs_warmed,
+                anim=getattr(self.project, "anim_timeline", None) or {},
+                anim_playhead=float(getattr(self, "_anim_playhead", 0.0) or 0.0))
         except Exception:  # a closed or old bridge must not block the desktop edit
             LOG.debug("Scene sandbox publication skipped", exc_info=True)
 
@@ -6211,6 +6218,9 @@ class DollyApp:
         self._refresh_keys()
         self._refresh_tracks()
         self._refresh_fixed()
+        # The Scene list (and its selection clamp) follows the new project
+        # before the game is told about it.
+        self._refresh_objects()
         self._title()
         if hasattr(self, "native_editor_active"):
             editor_session.configure(self)
@@ -6354,6 +6364,8 @@ class DollyApp:
                                interpolation=self.interpolation.get())
         self.shot_history.reset(self.project)
         self._native_camera_page = 0
+        self._scene_selected = -1
+        self._anim_playhead = 0.0
         self.file_path = None
         self.dirty = False
         self._refresh_project()
@@ -6372,6 +6384,8 @@ class DollyApp:
             self.project = project
             self.shot_history.reset(self.project)
             self._native_camera_page = 0
+            self._scene_selected = -1
+            self._anim_playhead = 0.0
             self.file_path = Path(path)
             self.dirty = False
             self._refresh_project()

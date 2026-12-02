@@ -1,4 +1,5 @@
 #pragma once
+#include "../src/dolly_rail_design.hpp"
 // The bottom dock's Anim mode, at 720p, 1080p, 1440p and 4K:
 //  - one Replay | Campaths | Curves | Anim pill strip in every mode, with no
 //    overlap between the pills, the Curves divider / groups and Play
@@ -281,6 +282,47 @@ static void anim_dock_regressions(const char* output) {
                 "Anim dock: the dock is not 230 px tall");
         require(dock->Pos.y + dock->Size.y <= config.size.y,
                 "Anim dock: the dock leaves the screen");
+        // 1b. The scene viewport refuses input over the whole Anim dock, at
+        //     its default height and resized to its tallest.
+        auto guards_dock = [&](const char* what) {
+            auto* shown = find("##lite-timeline");
+            require(shown != nullptr, "Anim dock: bottom dock window missing");
+            const ImVec4 guard = panel.scene_transport_guard(snapshot, config.size, s);
+            if (!(guard.x <= shown->Pos.x && guard.z >= shown->Pos.x + shown->Size.x &&
+                  guard.y <= shown->Pos.y && guard.w >= shown->Pos.y + shown->Size.y)) {
+                std::fprintf(stderr, "%s %s: guard y %.1f..%.1f, dock y %.1f..%.1f\n",
+                             config.tag, what, guard.y, guard.w, shown->Pos.y,
+                             shown->Pos.y + shown->Size.y);
+                require(false, "Anim dock: the scene viewport takes input over the dock");
+            }
+        };
+        guards_dock("230 px");
+        // 1c. A drawer slider drag whose section stops drawing lapses after a
+        //     frame, and a cancel drops every drawer drag at once.
+        {
+            dolly::SandboxUiState ui{};
+            dolly::mark_drag(ui.cloth_edit, true);
+            dolly::mark_drag(ui.detail_edit, true);
+            dolly::mark_drag(ui.ik_edit, true);
+            dolly::settle_stale_drag(ui.cloth_edit);
+            require(ui.cloth_edit.dragging, "Anim dock: a drawn drag lapsed at once");
+            frame();
+            frame();
+            dolly::settle_stale_drag(ui.cloth_edit);
+            require(!ui.cloth_edit.dragging, "Anim dock: an undrawn cloth drag never lapses");
+            require(ui.detail_edit.dragging, "Anim dock: settling one drag touched another");
+            dolly::clear_drawer_drags(ui);
+            require(!ui.detail_edit.dragging && !ui.ik_edit.dragging,
+                    "Anim dock: a cancel leaves a drawer drag");
+        }
+        panel.set_anim_dock_height(560.0f);
+        settle(3);
+        require(find("##lite-timeline")->Size.y > 300.0f * s,
+                "Anim dock: the dock did not grow");
+        guards_dock("560 px");
+        panel.set_anim_dock_height(230.0f);
+        settle(3);
+        dock = find("##lite-timeline");
 
         // 2. The toolbar: one row, no overlaps, inside the dock.
         const ImVec4 area = panel.anim_rect(0);

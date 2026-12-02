@@ -2712,14 +2712,20 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xfeb7094au, {0.0f, 0.0f, 0.25131f, 0.96791f}, {-22.185f, 0.0f, 0.0f}},  // knee_helper_R
     {0xff6b4bebu, {-0.21894f, 0.6983f, 0.64121f, 0.23086f}, {-2.085f, 2.4f, -5.175f}},  // collar_b_R_0
     // midboss
+    {0x8029e42fu, {0.19214f, 0.71609f, 0.07876f, 0.66641f}, {-6.907f, -1.053f, -0.539f}},  // tongue_0_R
+    {0x80b242f6u, {-0.01804f, 4e-05f, 0.03401f, 0.99926f}, {16.178f, -0.007f, 0.024f}},  // tongue_1_L
+    {0x827af29du, {0.00621f, -0.0098f, -0.03604f, 0.99928f}, {-14.343f, -0.001f, 0.0f}},  // tongue_6_R
     {0x82e0d824u, {0.02391f, -0.13288f, 0.01429f, 0.99074f}, {17.106f, 0.124f, -0.028f}},  // tentacle_d_8_L
     {0x83b075bcu, {-0.012f, 0.0237f, 0.00121f, 0.99965f}, {25.21f, 0.0f, 0.0f}},  // back_drip_b_3_L
     {0x8478cb09u, {-0.04078f, -0.11791f, 0.03431f, 0.99159f}, {-22.776f, -0.038f, -0.061f}},  // tentacle_d_1_R
+    {0x847af5c3u, {0.00794f, -0.03353f, -0.05718f, 0.99777f}, {13.878f, 0.004f, -0.001f}},  // tongue_6_L
+    {0x85501866u, {0.02348f, -0.01631f, 0.82049f, 0.57094f}, {0.916f, -4.563f, 0.0f}},  // jaw_0
     {0x85e83812u, {-0.18433f, -0.05757f, -0.04946f, 0.97993f}, {-22.694f, -0.099f, 0.248f}},  // tentacle_b_6_R
     {0x862902a2u, {0.04626f, -0.19284f, 0.08839f, 0.97615f}, {8.347f, 1.312f, 4.757f}},  // lo_finger_ring_meta_L
     {0x875de617u, {0.04342f, -0.03819f, 0.39244f, 0.91796f}, {-15.796f, 0.0f, 0.0f}},  // lo_finger_thumb_2_R
     {0x88e0e196u, {0.0154f, 0.05766f, 0.0085f, 0.99818f}, {-20.095f, -0.024f, -0.003f}},  // tentacle_d_8_R
     {0x8901301cu, {0.06012f, 0.42774f, -0.12512f, 0.89318f}, {9.582f, -21.224f, -57.461f}},  // tentacle_d_0_L
+    {0x89023166u, {-0.00069f, -0.006f, -0.00427f, 0.99997f}, {-14.39f, 0.001f, -0.001f}},  // tongue_3_R
     {0x89a128efu, {-0.00267f, 0.00258f, 0.51566f, 0.85679f}, {-15.501f, 0.0f, 0.0f}},  // lo_finger_index_2_R
     {0x8b8224e6u, {0.14808f, -0.30898f, 0.31652f, 0.88455f}, {-24.048f, 0.0f, 0.0f}},  // mid_arm_upper_R
     {0x8ba9d307u, {0.99093f, 0.10168f, 0.08787f, 0.00026f}, {-30.783f, -18.236f, -38.287f}},  // tentacle_c_0_R
@@ -2730,6 +2736,7 @@ inline constexpr PresetBone kIdleBones[] = {
     {0x92bc8cf7u, {0.0142f, -0.22045f, 0.04108f, 0.97443f}, {17.849f, -0.021f, -0.027f}},  // tentacle_c_2_L
     {0x930f2b3fu, {-0.03228f, 0.03655f, 0.08183f, 0.99545f}, {-17.939f, -0.008f, 0.003f}},  // tentacle_c_8_R
     {0x9344ebbeu, {0.02003f, 0.01074f, 0.03711f, 0.99905f}, {-21.924f, 0.037f, -0.001f}},  // tentacle_c_3_R
+    {0x93fcc83eu, {0.62571f, -0.0574f, 0.77127f, 0.10164f}, {40.306f, -7.872f, 0.861f}},  // tongue_1_edge_R
     {0x944eda3du, {0.31683f, -0.76654f, -0.13246f, 0.54267f}, {12.08f, 14.329f, 9.519f}},  // lo_clavicle_L
     {0x9470a979u, {0.58782f, 0.4044f, 0.08316f, 0.69571f}, {-11.41f, -4.605f, 7.115f}},  // lo_finger_thumb_0_R
     {0x948e5632u, {-0.024f, -0.34402f, 0.17445f, 0.9223f}, {16.773f, -0.19f, 0.031f}},  // tentacle_d_6_L
@@ -2746,11 +2753,14 @@ inline constexpr PresetBone kIdleBones[] = {
     {0x9c57f8b8u, {0.21778f, 0.02373f, -0.04458f, 0.97469f}, {-8.597f, -1.411f, 5.06f}},  // lo_finger_index_meta_R
     {0x9cde668bu, {0.00855f, -0.15222f, 0.05274f, 0.9869f}, {-19.707f, -0.011f, 0.06f}},  // tentacle_a_2_R
     {0x9d44fb7cu, {0.00073f, -0.20949f, 0.0344f, 0.97721f}, {16.103f, 0.063f, -0.016f}},  // tentacle_c_3_L
+    {0x9dea9efau, {0.22611f, -0.67271f, 0.34604f, 0.61367f}, {90.421f, 3.385f, 5.469f}},  // tongue_end_edge_L
+    {0x9dfcd7fcu, {-0.03604f, -0.70926f, -0.1151f, 0.69455f}, {40.306f, -7.872f, 0.861f}},  // tongue_1_edge_L
     {0x9e784161u, {0.14704f, 0.11195f, -0.21048f, 0.95997f}, {-7.697f, 0.0f, 0.0f}},  // mid_finger_thumb_1_R
     {0x9fab34b1u, {0.00647f, -0.06068f, 0.08265f, 0.99471f}, {23.919f, 0.184f, 0.056f}},  // tentacle_b_1_L
     {0xa06953f7u, {0.01316f, 0.08032f, -0.1829f, 0.97976f}, {-17.342f, -0.077f, -0.001f}},  // tentacle_b_9_R
     {0xa108bee9u, {-0.00203f, -0.00639f, 0.23375f, 0.97227f}, {-6.759f, 0.0f, 0.0f}},  // lo_finger_middle_1_R
     {0xa2e7d0d2u, {-0.04886f, -0.07462f, -0.07165f, 0.99343f}, {-18.773f, 0.0f, 0.0f}},  // mid_finger_index_0_R
+    {0xa3025a54u, {0.0f, 0.01109f, 0.00082f, 0.99994f}, {13.345f, -0.02f, 0.011f}},  // tongue_3_L
     {0xa32b3575u, {0.02736f, 0.29784f, 0.01364f, 0.95413f}, {-21.169f, 0.033f, -0.043f}},  // tentacle_a_8_R
     {0xa43399c4u, {-0.95497f, -0.13867f, 0.22381f, 0.13677f}, {-37.96f, -17.321f, -1.076f}},  // tentacle_b_0_R
     {0xa59123fcu, {-0.0726f, -0.05455f, 0.10043f, 0.99079f}, {12.129f, 0.0f, 0.0f}},  // lo_finger_middle_0_L
@@ -2773,10 +2783,14 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xadfde903u, {-0.08066f, -0.13138f, -0.042f, 0.98715f}, {16.147f, -0.118f, -0.044f}},  // tentacle_b_7_L
     {0xae6b9613u, {0.08843f, -0.53745f, -0.14065f, 0.82676f}, {18.892f, -15.076f, 18.761f}},  // tentacle_a_0_L
     {0xae70d267u, {0.58782f, 0.40439f, 0.08316f, 0.69572f}, {11.41f, 4.605f, -7.115f}},  // lo_finger_thumb_0_L
+    {0xae8f806au, {0.00194f, -0.01532f, -0.04044f, 0.99906f}, {13.02f, 0.017f, -0.007f}},  // tongue_5_L
+    {0xaf17df31u, {-0.00665f, -0.01929f, -0.01752f, 0.99964f}, {-14.406f, 0.0f, 0.0f}},  // tongue_2_R
+    {0xb08f8390u, {0.00233f, -0.006f, -0.02274f, 0.99972f}, {-14.338f, -0.001f, 0.0f}},  // tongue_5_R
     {0xb2694bc3u, {-0.00056f, 0.02136f, -0.01277f, 0.99969f}, {19.899f, 0.0f, 0.0f}},  // head
     {0xb28391a6u, {-0.00466f, -0.03155f, 0.09992f, 0.99448f}, {-22.406f, -0.118f, -0.03f}},  // tentacle_b_2_R
     {0xb6164df1u, {-0.15667f, -0.05183f, -0.0483f, 0.98511f}, {-15.116f, 0.0f, 0.0f}},  // lo_finger_index_0_R
     {0xb62690c4u, {-0.00164f, 0.00665f, 0.35213f, 0.93593f}, {-11.823f, 0.0f, 0.0f}},  // mid_finger_middle_1_R
+    {0xb917eeefu, {-0.00531f, 0.00634f, 0.00125f, 0.99997f}, {14.426f, 0.0f, 0.0f}},  // tongue_2_L
     {0xb9969c68u, {0.00281f, 0.04286f, 0.16171f, 0.9859f}, {-18.336f, 0.023f, 0.006f}},  // tentacle_c_5_R
     {0xbb6be4b1u, {0.0293f, -0.01204f, -0.01631f, 0.99937f}, {20.146f, 0.009f, 0.01f}},  // tentacle_d_end_L
     {0xbb9e3b6fu, {-0.00116f, -0.00414f, 0.3195f, 0.94758f}, {-18.368f, 0.0f, 0.0f}},  // mid_finger_middle_0_R
@@ -2790,6 +2804,7 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xc06a2479u, {0.00013f, -0.02127f, 0.08874f, 0.99583f}, {29.845f, 0.0f, 0.0f}},  // spine_2
     {0xc25f26a7u, {0.00315f, -0.1151f, -0.05628f, 0.99175f}, {16.456f, 0.025f, 0.018f}},  // tentacle_b_end_L
     {0xc2fbf3a4u, {0.04074f, 0.27643f, 0.00048f, 0.96017f}, {-18.954f, 0.005f, -0.003f}},  // tentacle_a_end_R
+    {0xc367e085u, {0.00026f, 0.0035f, -0.01433f, 0.99989f}, {12.855f, -0.013f, 0.004f}},  // tongue_4_L
     {0xc37a82ddu, {0.04743f, -0.11778f, 0.37056f, 0.92009f}, {29.973f, 0.0f, 0.0f}},  // lo_arm_upper_L
     {0xc4502ef3u, {0.16314f, -0.05274f, -0.01933f, 0.985f}, {9.064f, 0.801f, 1.144f}},  // lo_finger_middle_meta_L
     {0xc4a30c34u, {-0.00259f, 0.28394f, 0.02383f, 0.95854f}, {-18.678f, -0.011f, 0.058f}},  // tentacle_a_7_R
@@ -2798,6 +2813,7 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xc5f739cfu, {-0.18964f, 0.12451f, 0.22049f, 0.94864f}, {-10.535f, 0.0f, 0.0f}},  // lo_finger_ring_2_R
     {0xc683159du, {-0.00795f, 0.0328f, 0.46892f, 0.8826f}, {-16.409f, 0.0f, 0.0f}},  // mid_finger_index_1_R
     {0xc6b0e65eu, {-0.04225f, 0.07552f, 0.03768f, 0.99554f}, {21.303f, 0.003f, 0.043f}},  // tentacle_d_2_L
+    {0xc7dd3471u, {-0.01744f, -0.56201f, 0.05654f, 0.82501f}, {21.745f, -8.49f, -1.298f}},  // tongue_0_edge_L
     {0xc8871e62u, {-0.0328f, -0.31242f, -0.14557f, 0.93815f}, {-25.848f, 0.0f, 0.0f}},  // mid_hand_R
     {0xc8fbfd16u, {-0.11942f, -0.44626f, -0.03578f, 0.88618f}, {10.377f, 0.029f, -0.019f}},  // tentacle_a_end_L
     {0xc966e8adu, {-0.04769f, -0.30767f, 0.12097f, 0.94257f}, {13.14f, -0.211f, 0.137f}},  // tentacle_d_7_L
@@ -2806,15 +2822,19 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xca79992bu, {-0.02374f, -0.0552f, 0.05675f, 0.99658f}, {21.088f, -0.003f, -0.047f}},  // tentacle_d_5_L
     {0xcac74360u, {0.00682f, 0.19943f, 0.02801f, 0.97949f}, {18.637f, 0.017f, -0.021f}},  // tentacle_c_end_L
     {0xcb166264u, {0.00604f, 0.23659f, 0.01109f, 0.97153f}, {15.614f, -0.008f, 0.043f}},  // tentacle_a_5_L
+    {0xcc040212u, {0.0f, 0.0f, 0.0f, 1.0f}, {-18.847f, 0.001f, 0.0f}},  // tongue_end_R
     {0xcc1187b7u, {0.81274f, -0.02253f, 0.13962f, 0.5652f}, {46.911f, 0.0f, 0.0f}},  // lo_hand_L
     {0xcc6bc54du, {-0.86106f, -0.13219f, 0.48492f, 0.07716f}, {-18.892f, -15.076f, 18.761f}},  // tentacle_a_0_R
     {0xcc83ba94u, {-0.01075f, -0.01804f, 0.08856f, 0.99585f}, {27.179f, 0.21f, 0.117f}},  // tentacle_b_2_L
+    {0xcdfa60e6u, {0.40262f, -0.59524f, 0.10453f, 0.6875f}, {76.698f, -9.27f, 5.063f}},  // tongue_3_edge_L
     {0xd00cbb86u, {0.00164f, 0.00686f, 0.28433f, 0.9587f}, {-6.281f, 0.0f, 0.0f}},  // lo_finger_ring_1_R
     {0xd0b0f61cu, {-0.02473f, -0.20267f, 0.06466f, 0.9768f}, {-20.404f, -0.006f, -0.035f}},  // tentacle_d_2_R
     {0xd1166bd6u, {-0.00721f, 0.15438f, 0.00716f, 0.98796f}, {-21.165f, -0.011f, -0.004f}},  // tentacle_a_5_R
     {0xd135c9e6u, {0.04213f, -0.0312f, 0.59425f, 0.80257f}, {-33.999f, 0.0f, 0.0f}},  // lo_arm_lower_R
+    {0xd1dd442fu, {-0.46257f, 0.02072f, -0.88396f, 0.06491f}, {21.745f, -8.489f, -1.298f}},  // tongue_0_edge_R
     {0xd2119129u, {0.81274f, -0.02253f, 0.13961f, 0.5652f}, {-46.911f, 0.0f, 0.0f}},  // lo_hand_R
     {0xd4de9ccau, {-0.00742f, -0.06754f, -0.01161f, 0.99762f}, {-18.666f, -0.133f, -0.021f}},  // tentacle_d_4_R
+    {0xd567fcdbu, {0.00026f, -0.00164f, -0.00522f, 0.99998f}, {-14.355f, 0.001f, 0.0f}},  // tongue_4_R
     {0xd5980aaau, {0.0593f, 0.11929f, 0.14985f, 0.97969f}, {22.331f, -0.182f, -0.135f}},  // tentacle_b_4_L
     {0xd59abb59u, {0.23038f, -0.97251f, 0.03262f, 0.0088f}, {41.041f, -46.015f, 36.985f}},  // back_drip_b_0_L
     {0xd6206971u, {-0.01861f, -0.06189f, 0.1306f, 0.98933f}, {-22.542f, 0.026f, 0.036f}},  // tentacle_b_3_R
@@ -2825,6 +2845,7 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xdc271739u, {-0.06172f, 0.24005f, 0.03647f, 0.96811f}, {21.027f, -0.001f, 0.021f}},  // tentacle_d_3_L
     {0xdc31e63eu, {0.02827f, -0.18343f, 0.02223f, 0.98237f}, {20.599f, -0.002f, -0.028f}},  // tentacle_c_1_L
     {0xddac470du, {0.00052f, -0.04812f, 0.00785f, 0.99881f}, {16.217f, 0.061f, -0.056f}},  // tentacle_c_4_L
+    {0xde041e68u, {0.0f, 0.0f, 0.0f, 1.0f}, {18.846f, 0.0f, 0.0f}},  // tongue_end_L
     {0xdeec5c64u, {-0.0003f, -0.02071f, 0.35571f, 0.93437f}, {-13.102f, 0.0f, 0.0f}},  // mid_finger_ring_0_R
     {0xdf7b75c1u, {0.01468f, 0.3933f, 0.0013f, 0.91929f}, {12.885f, -0.09f, 0.064f}},  // tentacle_a_6_L
     {0xdffc2c0bu, {0.00025f, 0.32494f, -0.01683f, 0.94558f}, {14.619f, -0.086f, 0.075f}},  // tentacle_c_6_L
@@ -2835,6 +2856,7 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xe464070fu, {-0.00505f, 0.02793f, 0.51587f, 0.8562f}, {-14.688f, 0.0f, 0.0f}},  // mid_finger_ring_1_R
     {0xe47e0ebeu, {-0.11338f, 0.09853f, 0.39874f, 0.90468f}, {14.08f, 0.0f, 0.0f}},  // lo_finger_middle_2_L
     {0xe631f5fcu, {0.03341f, -0.21458f, 0.04178f, 0.97524f}, {-18.696f, 0.029f, 0.017f}},  // tentacle_c_1_R
+    {0xe7fa89d4u, {-0.62196f, -0.32844f, -0.68729f, 0.18148f}, {76.699f, -9.27f, 5.063f}},  // tongue_3_edge_R
     {0xe8136071u, {0.00233f, -0.00876f, 0.40953f, 0.91225f}, {-9.676f, 0.0f, 0.0f}},  // mid_finger_middle_2_R
     {0xe8c7729au, {-0.01109f, -0.00039f, 0.00967f, 0.99989f}, {-19.805f, -0.004f, 0.005f}},  // tentacle_c_end_R
     {0xe923fb2au, {-0.02106f, 0.05951f, 0.17125f, 0.9832f}, {-15.555f, 0.003f, -0.074f}},  // tentacle_c_7_R
@@ -2854,20 +2876,26 @@ inline constexpr PresetBone kIdleBones[] = {
     {0xf4ac78c1u, {0.73686f, 0.07026f, -0.13246f, 0.6592f}, {-5.55f, -5.266f, -0.754f}},  // mid_finger_index_meta_R
     {0xf4e534d1u, {-0.10967f, -0.09275f, 0.1555f, 0.97734f}, {-9.477f, 0.0f, 0.0f}},  // lo_finger_ring_0_R
     {0xf6274027u, {-0.01748f, -0.24264f, 0.04925f, 0.96871f}, {-17.997f, -0.081f, -0.069f}},  // tentacle_d_3_R
+    {0xf629d471u, {0.18934f, 0.7049f, 0.07182f, 0.67979f}, {6.906f, 1.053f, 0.539f}},  // tongue_0_L
     {0xf68e48e1u, {-0.00401f, -0.0836f, 0.01084f, 0.99643f}, {-20.106f, 0.042f, -0.06f}},  // tentacle_a_4_R
     {0xf7668980u, {0.00095f, -0.27561f, 0.04161f, 0.96037f}, {-18.056f, 0.013f, 0.011f}},  // tentacle_a_3_R
+    {0xf7bf23ddu, {0.60991f, 0.09374f, 0.78685f, 0.00915f}, {58.288f, -11.871f, 2.897f}},  // tongue_2_edge_R
     {0xf828ec98u, {0.04627f, -0.19283f, 0.08839f, 0.97615f}, {-8.347f, -1.312f, -4.757f}},  // lo_finger_ring_meta_R
     {0xf9006456u, {-0.87454f, -0.29093f, -0.19926f, 0.33292f}, {-7.628f, -6.708f, -2.147f}},  // mid_finger_thumb_0_R
     {0xf9280737u, {-0.00017f, 0.00958f, 0.03777f, 0.99924f}, {25.164f, 0.0f, 0.0f}},  // back_drip_b_2_L
     {0xf9b065feu, {0.0032f, -0.00392f, -0.04618f, 0.99892f}, {17.632f, 0.0f, 0.0f}},  // back_drip_b_3_R
+    {0xf9bf2703u, {0.23513f, -0.66352f, -0.14156f, 0.696f}, {58.288f, -11.87f, 2.897f}},  // tongue_2_edge_L
     {0xfa53a62cu, {-0.04894f, 0.02249f, -0.11963f, 0.99136f}, {-19.757f, -0.051f, -0.077f}},  // tentacle_b_8_R
+    {0xfab23984u, {-0.01925f, -0.03323f, 0.00842f, 0.99923f}, {-14.422f, 0.0f, 0.0f}},  // tongue_1_R
     {0xfad5746cu, {0.24898f, 0.08382f, 0.0344f, 0.96426f}, {7.855f, 0.0f, 0.0f}},  // lo_finger_thumb_1_L
     {0xfc70871bu, {-0.11079f, -0.05788f, 0.02101f, 0.99193f}, {-22.66f, 0.067f, 0.281f}},  // tentacle_b_5_R
+    {0xfd6f4a38u, {0.0f, 0.0f, 0.0f, 1.0f}, {36.446f, -4.12f, 0.0f}},  // teeth_lower_0
     {0xfe78c197u, {-0.02218f, -0.13587f, 0.05041f, 0.9892f}, {20.609f, 0.001f, -0.013f}},  // tentacle_d_1_L
     {0xfee5448fu, {-0.10966f, -0.09275f, 0.1555f, 0.97734f}, {9.477f, 0.0f, 0.0f}},  // lo_finger_ring_0_L
     {0xff01205eu, {-0.74195f, -0.13707f, -0.65558f, 0.03078f}, {-9.582f, -21.224f, -57.461f}},  // tentacle_d_0_R
     {0xff2810a9u, {0.00182f, 0.00868f, 0.03004f, 0.99951f}, {17.619f, 0.0f, 0.0f}},  // back_drip_b_2_R
     {0xffa11931u, {-0.00267f, 0.0026f, 0.51566f, 0.85679f}, {15.501f, 0.0f, 0.0f}},  // lo_finger_index_2_L
+    {0xffea6fc0u, {-0.64461f, -0.26957f, -0.64644f, 0.30647f}, {90.421f, 3.386f, 5.469f}},  // tongue_end_edge_R
     // mina
     {0x80103834u, {0.0f, 0.0f, 0.0f, 1.0f}, {3.072f, 0.0f, 0.0f}},  // purse_1
     {0x80912cefu, {0.0f, 0.00043f, 0.10798f, 0.99415f}, {10.281f, 0.0f, 0.0f}},  // rib_f_1
@@ -6401,59 +6429,59 @@ inline constexpr PresetEntry kIdlePresets[] = {
     {"models/heroes_staging/archer/archer.vmdl", "grey_talon", 1425u, 134u, 10u, 0u},
     {"models/heroes_staging/astro/astro.vmdl", "holliday", 1800u, 88u, 10u, 0u},
     {"models/heroes_staging/bebop/bebop.vmdl", "bebop", 487u, 141u, 4u, 0u},
-    {"models/heroes_staging/chrono/chrono.vmdl", "paradox", 3511u, 98u, 17u, 0u},
-    {"models/heroes_staging/digger/digger.vmdl", "mo_krill", 3146u, 144u, 14u, 0u},
-    {"models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl", "seven", 4341u, 188u, 19u, 0u},
+    {"models/heroes_staging/chrono/chrono.vmdl", "paradox", 3539u, 98u, 17u, 0u},
+    {"models/heroes_staging/digger/digger.vmdl", "mo_krill", 3174u, 144u, 14u, 0u},
+    {"models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl", "seven", 4369u, 188u, 19u, 0u},
     {"models/heroes_staging/haze/haze.vmdl", "haze", 1603u, 105u, 10u, 0u},
-    {"models/heroes_staging/hornet_v3/hornet.vmdl", "vindicta", 5502u, 45u, 26u, 0u},
+    {"models/heroes_staging/hornet_v3/hornet.vmdl", "vindicta", 5530u, 45u, 26u, 0u},
     {"models/heroes_staging/kelvin_v2/kelvin.vmdl", "kelvin", 2070u, 114u, 10u, 0u},
-    {"models/heroes_staging/magician_v2/magician.vmdl", "sinclair", 4944u, 114u, 21u, 1u},
-    {"models/heroes_staging/mirage_v2/mirage.vmdl", "mirage", 3001u, 145u, 13u, 1u},
+    {"models/heroes_staging/magician_v2/magician.vmdl", "sinclair", 4972u, 114u, 21u, 1u},
+    {"models/heroes_staging/mirage_v2/mirage.vmdl", "mirage", 3029u, 145u, 13u, 1u},
     {"models/heroes_staging/nano/nano_v2/nano.vmdl", "calico", 704u, 122u, 5u, 0u},
-    {"models/heroes_staging/shiv/shiv.vmdl", "shiv", 4529u, 131u, 19u, 0u},
-    {"models/heroes_staging/viper/viper.vmdl", "vyper", 5784u, 72u, 27u, 0u},
-    {"models/heroes_staging/viscous/viscous.vmdl", "viscous", 5704u, 80u, 27u, 0u},
-    {"models/heroes_staging/warden/warden.vmdl", "warden", 5935u, 121u, 27u, 0u},
-    {"models/heroes_staging/yamato_v2/yamato.vmdl", "yamato", 6190u, 106u, 27u, 0u},
+    {"models/heroes_staging/shiv/shiv.vmdl", "shiv", 4557u, 131u, 19u, 0u},
+    {"models/heroes_staging/viper/viper.vmdl", "vyper", 5812u, 72u, 27u, 0u},
+    {"models/heroes_staging/viscous/viscous.vmdl", "viscous", 5732u, 80u, 27u, 0u},
+    {"models/heroes_staging/warden/warden.vmdl", "warden", 5963u, 121u, 27u, 0u},
+    {"models/heroes_staging/yamato_v2/yamato.vmdl", "yamato", 6218u, 106u, 27u, 0u},
     {"models/heroes_wip/abrams/abrams.vmdl", "abrams", 0u, 121u, 0u, 1u},
-    {"models/heroes_wip/artist/artist.vmdl", "violet", 5547u, 157u, 26u, 1u},
+    {"models/heroes_wip/artist/artist.vmdl", "violet", 5575u, 157u, 26u, 1u},
     {"models/heroes_wip/baba/baba.vmdl", "baba", 423u, 64u, 2u, 2u},
-    {"models/heroes_wip/bookworm/bookworm.vmdl", "paige", 3432u, 79u, 16u, 1u},
-    {"models/heroes_wip/chessmaster/chessmaster.vmdl", "solomon", 5058u, 159u, 22u, 1u},
+    {"models/heroes_wip/bookworm/bookworm.vmdl", "paige", 3460u, 79u, 16u, 1u},
+    {"models/heroes_wip/chessmaster/chessmaster.vmdl", "solomon", 5086u, 159u, 22u, 1u},
     {"models/heroes_wip/deadpack/deadpack.vmdl", "deadman_danny", 900u, 111u, 6u, 1u},
-    {"models/heroes_wip/doorman_v2/doorman.vmdl", "the_doorman", 5217u, 87u, 23u, 1u},
+    {"models/heroes_wip/doorman_v2/doorman.vmdl", "the_doorman", 5245u, 87u, 23u, 1u},
     {"models/heroes_wip/drifter/drifter.vmdl", "drifter", 1011u, 95u, 7u, 1u},
     {"models/heroes_wip/dynamo/dynamo.vmdl", "dynamo", 1106u, 184u, 8u, 1u},
-    {"models/heroes_wip/familiar/familiar_wip.vmdl", "rem", 4076u, 114u, 18u, 1u},
+    {"models/heroes_wip/familiar/familiar_wip.vmdl", "rem", 4104u, 114u, 18u, 1u},
     {"models/heroes_wip/fencer/fencer.vmdl", "apollo", 272u, 79u, 1u, 1u},
-    {"models/heroes_wip/frank/frank.vmdl", "victor", 5387u, 115u, 25u, 1u},
+    {"models/heroes_wip/frank/frank.vmdl", "victor", 5415u, 115u, 25u, 1u},
     {"models/heroes_wip/geist/geist.vmdl", "lady_geist", 2184u, 173u, 10u, 0u},
     {"models/heroes_wip/inferno/inferno.vmdl", "infernus", 1888u, 84u, 10u, 0u},
     {"models/heroes_wip/ivy/ivy.vmdl", "ivy", 1972u, 98u, 10u, 0u},
     {"models/heroes_wip/lash/lash.vmdl", "lash", 2357u, 138u, 10u, 0u},
     {"models/heroes_wip/mcginnis/mcginnis.vmdl", "mcginnis", 2495u, 181u, 10u, 1u},
     {"models/heroes_wip/necro/necro.vmdl", "graves", 1290u, 135u, 9u, 1u},
-    {"models/heroes_wip/nurse/nurse.vmdl", "nurse_harrow", 3290u, 142u, 14u, 2u},
-    {"models/heroes_wip/pocket/pocket.vmdl", "pocket", 3609u, 194u, 17u, 0u},
-    {"models/heroes_wip/priest/priest.vmdl", "venator", 5304u, 83u, 24u, 1u},
+    {"models/heroes_wip/nurse/nurse.vmdl", "nurse_harrow", 3318u, 142u, 14u, 2u},
+    {"models/heroes_wip/pocket/pocket.vmdl", "pocket", 3637u, 194u, 17u, 0u},
+    {"models/heroes_wip/priest/priest.vmdl", "venator", 5332u, 83u, 24u, 1u},
     {"models/heroes_wip/punkgoat/punkgoat.vmdl", "billy", 628u, 76u, 4u, 1u},
-    {"models/heroes_wip/ratking/ratking.vmdl", "rat_king", 3803u, 273u, 17u, 1u},
+    {"models/heroes_wip/ratking/ratking.vmdl", "rat_king", 3831u, 273u, 17u, 1u},
     {"models/heroes_wip/unicorn/unicorn.vmdl", "celeste", 826u, 74u, 5u, 1u},
-    {"models/heroes_wip/vampirebat/vampirebat.vmdl", "mina", 2832u, 169u, 11u, 2u},
-    {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", "silver_wolf", 4837u, 107u, 20u, 1u},
-    {"models/heroes_wip/werewolf/werewolf.vmdl", "silver", 4660u, 177u, 19u, 1u},
-    {"models/heroes_wip/wraith/wraith.vmdl", "wraith", 6056u, 134u, 27u, 0u},
+    {"models/heroes_wip/vampirebat/vampirebat.vmdl", "mina", 2860u, 169u, 11u, 2u},
+    {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", "silver_wolf", 4865u, 107u, 20u, 1u},
+    {"models/heroes_wip/werewolf/werewolf.vmdl", "silver", 4688u, 177u, 19u, 1u},
+    {"models/heroes_wip/wraith/wraith.vmdl", "wraith", 6084u, 134u, 27u, 0u},
     {"models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl", "guardian", 1559u, 44u, 10u, 0u},
-    {"models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl", "walker", 5856u, 79u, 27u, 0u},
-    {"models/npc/midboss/midboss.vmdl", "midboss", 2676u, 156u, 11u, 0u},
+    {"models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl", "walker", 5884u, 79u, 27u, 0u},
+    {"models/npc/midboss/midboss.vmdl", "midboss", 2676u, 184u, 11u, 0u},
     {"models/npc/patron_amber/patron_amber.vmdl", "hidden_king", 1708u, 92u, 10u, 0u},
     {"models/npc/patron_sapphire/patron_sapphire.vmdl", "archmother", 351u, 72u, 2u, 0u},
     {"models/npc_units/troopers/amber_medic_01/amber_medic_01.vmdl", "amber_medic", 121u, 53u, 1u, 0u},
     {"models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl", "amber_trooper", 224u, 48u, 1u, 0u},
     {"models/npc_units/troopers/amber_trooper_01_melee/amber_trooper_01_melee.vmdl", "amber_melee_trooper", 174u, 50u, 1u, 0u},
-    {"models/npc_units/troopers/sapphire_medic_01/sapphire_medic_01.vmdl", "sapphire_medic", 4190u, 53u, 19u, 0u},
-    {"models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl", "sapphire_trooper", 4293u, 48u, 19u, 0u},
-    {"models/npc_units/troopers/sapphire_trooper_01_melee/sapphire_trooper_01_melee.vmdl", "sapphire_melee_trooper", 4243u, 50u, 19u, 0u},
+    {"models/npc_units/troopers/sapphire_medic_01/sapphire_medic_01.vmdl", "sapphire_medic", 4218u, 53u, 19u, 0u},
+    {"models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl", "sapphire_trooper", 4321u, 48u, 19u, 0u},
+    {"models/npc_units/troopers/sapphire_trooper_01_melee/sapphire_trooper_01_melee.vmdl", "sapphire_melee_trooper", 4271u, 50u, 19u, 0u},
 };
 static_assert(sizeof(kIdlePresets) / sizeof(kIdlePresets[0]) == kIdlePresetCount,
               "One table row per preset");

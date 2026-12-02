@@ -160,16 +160,17 @@ def configure(app):
     # keeps the stage fixed-step rate in sync with controller export timing.
     stage_active = bool(status.get("stage_map"))
     values["stage"] = stage_active
-    timing = getattr(app.controller, "_export_timing", None) if stage_active else None
-    values["stage_fixed_step_fps"] = (
-        int(timing["fps"]) if isinstance(timing, dict) and timing.get("fps") and not timing.get("suspended") else 0
-    )
-    # A UI refresh must not overwrite an owner chosen by F7/F8/F9 in-game.
-    # Explicit owner changes are handled only by command transitions below.
-    if getattr(app, "_native_editor_config_cache", None) != values or getattr(app, "_native_editor_bridge", None) is not bridge:
-        bridge.configure_editor(**values)
-        app._native_editor_config_cache = values
-        app._native_editor_bridge = bridge
+    # One snapshot of the export timing, read and published under its lock so
+    # the worker's suspend / resume can never be overwritten by a stale read.
+    from .export_timing import stage_fixed_step_rate, timing_lock
+    with timing_lock(app.controller):
+        values["stage_fixed_step_fps"] = stage_fixed_step_rate(app.controller) if stage_active else 0
+        # A UI refresh must not overwrite an owner chosen by F7/F8/F9 in-game.
+        # Explicit owner changes are handled only by command transitions below.
+        if getattr(app, "_native_editor_config_cache", None) != values or getattr(app, "_native_editor_bridge", None) is not bridge:
+            bridge.configure_editor(**values)
+            app._native_editor_config_cache = values
+            app._native_editor_bridge = bridge
     _configure_visualization(app, bridge, active, selected)
     from . import curve_preview
     curve_preview.configure(app, bridge, active=active, selected=selected)
@@ -313,6 +314,9 @@ def configure(app):
         mode = getattr(app, "scene_mode", None)
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
         selected = int(getattr(app, "_scene_selected", -1))
+        # A stale selection (a project opened or replaced under it) never
+        # reaches the wire.
+        selected = selected if -1 <= selected < len(objects) else -1
         cache = str(vpk_models.default_cache_dir())
         # The animation timeline and the dock's committed playhead (session
         # state, never in the shot history).
@@ -322,7 +326,8 @@ def configure(app):
                             tuple(obj.angles), obj.scale, obj.name, obj.light_type,
                             tuple(obj.color), obj.intensity, obj.radius, obj.inner_cone,
                             obj.outer_cone, obj.cast_shadows, obj.include_in_players,
-                            obj.visible, tuple(rig_pose.wire_rows(obj.rig_pose)))
+                            obj.visible, tuple(rig_pose.wire_rows(obj.rig_pose)),
+                            obj.attach_uid, obj.attach_bone)
                            for obj in objects),
                      sandbox_active, selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),

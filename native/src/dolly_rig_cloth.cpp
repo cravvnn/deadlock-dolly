@@ -1433,6 +1433,9 @@ bool apply_cloth(const ClothRig& rig, const ClothSettings& settings,
         for (int i = 0; i < 3; ++i)
             s.root[i] = base.position[i];
         if (snap) {
+            // A cut restarts the gust clock, so the wind phase of each export
+            // pass starts from the same instant.
+            s.clock = 0.0;
             // A frozen drape survives a cut or a teleport; a first solve (a
             // project loaded frozen) settles once so it holds a real drape.
             if (!settings.freeze || !s.valid) {

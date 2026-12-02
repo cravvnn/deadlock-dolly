@@ -186,6 +186,15 @@ bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std:
 // clamped to [0, duration]. Non-finite time is 0.
 double wrap_time(double time, double duration, bool loop) noexcept;
 
+// Whether a newly published timeline sets the clock from its playhead: the
+// first publication does, and one whose playhead moved. A publication that
+// keeps the last adopted playhead (a selection, pose or strip edit) keeps the
+// time a replay or Play advanced to.
+inline bool adopts_playhead(bool adopted_before, double adopted_playhead,
+                            double playhead) noexcept {
+    return !adopted_before || playhead != adopted_playhead;
+}
+
 // One clip layer a character shows at a time: the strip, its clip-local time
 // and its weight. At most two layers: the earlier strip fading out and the
 // later one fading in across their overlap.
@@ -282,6 +291,11 @@ struct MoveSample {
 // The move keys of `uid` at `t` (held before the first and after the last);
 // false when the uid has no move key.
 bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t, MoveSample& out) noexcept;
+// The seven row values (position, angles, scale) the move keys of `uid` put
+// the object at, at `t`; false (and `row` untouched) with no timeline or no
+// move key for it. The viewport's markers, light cones and gizmos use it so
+// they follow an animated object.
+bool move_row(const Timeline* timeline, std::uint32_t uid, double t, double row[7]) noexcept;
 
 // Editor action payloads (editor_wire.SANDBOX_ANIM_ACTIONS). `kind` 0 is
 // SceneAnimTimeline, 1 SceneAnimClip, 2 SceneAnimPoseKey, 3 SceneAnimMoveKey;

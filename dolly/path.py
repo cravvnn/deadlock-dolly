@@ -783,12 +783,15 @@ class Project:
                                 source_blend=key.source_blend * factor))
         tracks = [replace(track, keys=[replace(key, time=key.time * factor) for key in track.keys])
                   for track in self.tracks]
-        replace(self, keyframes=keys, tracks=tracks, tick_rate=rate).validate()
+        # The animation timeline runs on the same shot seconds.
+        anim = anim_timeline.retime(self.anim_timeline, factor)
+        replace(self, keyframes=keys, tracks=tracks, tick_rate=rate, anim_timeline=anim).validate()
         for key, retimed in zip(self.keyframes, keys):
             key.time, key.tangents, key.source_blend = retimed.time, retimed.tangents, retimed.source_blend
         for track, retimed in zip(self.tracks, tracks):
             for key, retimed_key in zip(track.keys, retimed.keys):
                 key.time = retimed_key.time
+        self.anim_timeline = anim
         self.tick_rate = rate
 
     def camera_channel_samples(self, name: str) -> CameraChannelSamples:

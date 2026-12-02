@@ -525,6 +525,20 @@ bool MoveSample::same(const MoveSample& other) const noexcept {
     return scale == other.scale && light == other.light && intensity == other.intensity;
 }
 
+bool move_row(const Timeline* timeline, std::uint32_t uid, double t, double row[7]) noexcept {
+    if (!timeline || !uid || !row || !std::isfinite(t))
+        return false;
+    MoveSample sample;
+    if (!evaluate_move(*timeline, uid, t, sample))
+        return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        row[axis] = sample.position[axis];
+        row[axis + 3] = sample.angles[axis];
+    }
+    row[6] = sample.scale;
+    return true;
+}
+
 bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t,
                    MoveSample& out) noexcept {
     const MoveKey* before = nullptr;

@@ -775,8 +775,20 @@ bool joint_direction(const std::vector<BoneTransform>& rest, const Skeleton& ske
         return true;
     if (j > 0)
         return unit(at - position(rest, bones[j - 1]), out, 1e-4f);
-    if (root_bone >= 0)
-        return unit(at - position(rest, root_bone), out, 1e-4f);
+    if (root_bone >= 0) {
+        // A one-bone leaf finger or thumb points along its own rest +X axis
+        // (the hand-to-knuckle direction can be far off it, e.g. Vindicta's
+        // index and thumb), turned to agree with the hand-to-knuckle side.
+        V3 knuckle;
+        if (!unit(at - position(rest, root_bone), knuckle, 1e-4f))
+            return false;
+        const V3 axis = rotate(rest[std::size_t(bones[j])].rotation, V3{1.0f, 0.0f, 0.0f});
+        if (!unit(axis, out, 1e-4f))
+            return false;
+        if (dot(out, knuckle) < 0.0f)
+            out = out * -1.0f;
+        return true;
+    }
     return false;
 }
 

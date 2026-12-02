@@ -630,6 +630,25 @@ void test_moves() {
     other.color[2] = 0.5f;
     require(!sample.same(other), "a color change is a change");
     require(!anim::evaluate_move(timeline, 9, 1.0, sample), "no keys for another uid");
+    // The viewport's markers and gizmos read the same row the runtime moves.
+    double row[7]{-1, -1, -1, -1, -1, -1, -1};
+    require(anim::move_row(&timeline, 8, 1.0, row) && near(row[0], 50.0) &&
+                near(row[1], -25.0) && near(row[5], 5.0) && near(row[6], 2.0),
+            "move_row is the evaluated position, angles and scale");
+    double untouched[7]{1, 2, 3, 4, 5, 6, 7};
+    require(!anim::move_row(&timeline, 9, 1.0, untouched) && untouched[0] == 1 &&
+                untouched[6] == 7,
+            "an unkeyed object keeps its row");
+    require(!anim::move_row(nullptr, 8, 1.0, untouched) && untouched[0] == 1,
+            "no timeline keeps the row");
+}
+
+// A publication sets the clock only when its playhead moved (or first): an
+// unrelated edit after Replay advanced the time must not pull it back.
+void test_playhead_adoption() {
+    require(anim::adopts_playhead(false, 0.0, 1.0), "the first publication adopts");
+    require(!anim::adopts_playhead(true, 1.0, 1.0), "a selection edit keeps the clock");
+    require(anim::adopts_playhead(true, 1.0, 2.5), "a moved playhead adopts");
 }
 
 // ----- installed game -----------------------------------------------------------------
@@ -838,6 +857,7 @@ int main() {
         test_root_chain();
         test_pose_slerp();
         test_moves();
+        test_playhead_adoption();
         test_installed_crossfade();
     } catch (const std::exception& e) {
         std::cerr << "anim_timeline_tests FAILED: " << e.what() << "\n";

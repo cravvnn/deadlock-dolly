@@ -284,10 +284,9 @@ def _scene_transform(app, event, publish):
     if len(pose) < 7 or any(isinstance(pose[i], bool) or not isinstance(pose[i], (int, float))
                             or not math.isfinite(pose[i]) for i in range(7)):
         raise ValueError("Scene sandbox transform is invalid")
-    app.project = picks.set_transform(
+    _commit_edit(app, picks.set_transform(
         app.project, index, position=[pose[0], pose[1], pose[2]],
-        angles=[pose[3], pose[4], pose[5]], scale=pose[6])
-    _anim_autokey(app, index, move=True)
+        angles=[pose[3], pose[4], pose[5]], scale=pose[6]), index, move=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "transform"))
 
 
@@ -308,9 +307,8 @@ def _scene_pose_values(event, count):
 def _scene_set(app, event, publish, *, kind, **changes):
     from . import object_picker as picks
     index = _scene_index(event)
-    app.project = picks.set_properties(app.project, index, **changes)
-    if kind in ("color", "intensity"):
-        _anim_autokey(app, index, move=True)
+    _commit_edit(app, picks.set_properties(app.project, index, **changes), index,
+                 move=kind in ("color", "intensity"))
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, kind))
 
 
@@ -481,7 +479,8 @@ def _scene_aim_from_camera(app, event, publish):
     from . import object_picker as picks
     index = _scene_index(event)
     position = _scene_pose_values(event, 6)
-    app.project = picks.aim_from_camera(app.project, index, position[:3], position[3:6])
+    _commit_edit(app, picks.aim_from_camera(app.project, index, position[:3], position[3:6]),
+                 index, move=True)
     label = app.project.objects[index].name or "the placed object"
     _scene_changed(app, publish, f"Aimed {label} from the camera.")
 
@@ -510,8 +509,7 @@ def _scene_rig_control(app, event, publish):
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
     pose = rig_pose.with_control(current[index].rig_pose, name, degrees)
-    app.project = picks.set_rig_pose(app.project, index, pose)
-    _anim_autokey(app, index, pose=True)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{name}"))
 
 
@@ -525,8 +523,7 @@ def _scene_rig_bone(app, event, publish):
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
     pose = rig_pose.with_bone(current[index].rig_pose, key, (pitch, yaw, roll))
-    app.project = picks.set_rig_pose(app.project, index, pose)
-    _anim_autokey(app, index, pose=True)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"rig:{key:08x}"))
 
 
@@ -547,7 +544,7 @@ def _scene_rig_reset(app, event, publish):
         # the cloth settings stay.
         pose = rig_pose.reset_pose(current[index].rig_pose)
         message = f"Reset the pose of {label}."
-    app.project = picks.set_rig_pose(app.project, index, pose)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     _scene_changed(app, publish, message)
 
 
@@ -670,7 +667,7 @@ def _scene_rig_freeze(app, event, publish):
         return
     app._scene_rig_freeze_pending = None
     pose = rig_pose.frozen(current[index].rig_pose, pending["bones"])
-    app.project = picks.set_rig_pose(app.project, index, pose)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     label = current[index].name or "the character"
     count = len(pending["bones"])
     _scene_changed(app, publish,
@@ -739,8 +736,7 @@ def _scene_rig_detail(app, event, publish):
     updated = rig_pose.details_of(pose, name)
     if updated == previous:
         return
-    app.project = picks.set_rig_pose(app.project, index, pose)
-    _anim_autokey(app, index, pose=True)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     label = current[index].name or "the character"
     message = None
     if not updated:
@@ -793,8 +789,7 @@ def _scene_rig_ik(app, event, publish):
         pose = rig_pose.with_bone(pose, _scene_rig_key(a), (b, c, d))
     if rig_pose.validate(pose) == rig_pose.validate(current[index].rig_pose):
         return
-    app.project = picks.set_rig_pose(app.project, index, pose)
-    _anim_autokey(app, index, pose=True)
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     merge_key = _scene_merge_key(app, index, "rig:ik") if merge else None
     _scene_changed(app, publish, message, merge_key=merge_key)
 
@@ -886,24 +881,39 @@ def _anim_prune(app):
         _anim_set(app, pruned)
 
 
-def _anim_autokey(app, index, *, move=False, pose=False):
-    """Auto-key: an edit of an object that already has keys of that kind
-    re-keys it at the playhead, so the timeline shows the edit (same Undo step)."""
+def _autokeyed(app, project, index, *, move=False, pose=False):
+    """``project`` with the auto-key of object ``index`` applied: an edit of an
+    object that already has keys of that kind re-keys it at the playhead, so
+    the timeline shows the edit. Raises ValueError (a full timeline) without
+    touching anything."""
     from . import anim_timeline
-    timeline = getattr(getattr(app, "project", None), "anim_timeline", None)
+    timeline = getattr(project, "anim_timeline", None)
     if not timeline:
-        return
+        return project
     try:
-        obj = app.project.objects[index]
+        obj = project.objects[index]
     except (AttributeError, IndexError, TypeError):
-        return
+        return project
     uid = int(getattr(obj, "uid", 0) or 0)
     playhead = _anim_playhead(app)
     if move and anim_timeline.has_track(timeline, "moves", uid):
         timeline, _key = anim_timeline.capture_move(timeline, uid, playhead, obj)
     if pose and anim_timeline.has_track(timeline, "poses", uid):
         timeline, _key = anim_timeline.capture_pose(timeline, uid, playhead, obj.rig_pose)
-    _anim_set(app, timeline)
+    if timeline == project.anim_timeline:
+        return project
+    return replace(project, anim_timeline=timeline)
+
+
+def _commit_edit(app, project, index, *, move=False, pose=False):
+    """Commit an object edit together with its auto-key (same Undo step), or
+    neither: a full timeline refuses the edit and leaves the project as it was."""
+    app.project = _autokeyed(app, project, index, move=move, pose=pose)
+
+
+def _anim_autokey(app, index, *, move=False, pose=False):
+    """Auto-key object ``index`` of the current project (see :func:`_autokeyed`)."""
+    app.project = _autokeyed(app, app.project, index, move=move, pose=pose)
 
 
 def _anim_index(event, limit):
@@ -1095,12 +1105,22 @@ def _scene_anim_key(app, event, publish, name):
     if op == 0:
         index = _anim_index(event, len(app.project.objects))
         obj = app.project.objects[index]
+        # A key added between keys holds the frame the timeline shows there
+        # (the interpolated pose or move), not the object's stored base; the
+        # first key of a track captures the object itself.
         if name == "poses":
             if not obj.is_character:
                 raise ValueError("Pose keys go on a character")
-            timeline, _key = anim_timeline.capture_pose(timeline, obj.uid, a, obj.rig_pose)
+            shown = anim_timeline.evaluate_pose(timeline, obj.uid, a)
+            timeline, _key = anim_timeline.capture_pose(
+                timeline, obj.uid, a, shown if shown is not None else obj.rig_pose)
         else:
-            timeline, _key = anim_timeline.capture_move(timeline, obj.uid, a, obj)
+            shown = anim_timeline.evaluate_move(timeline, obj.uid, a)
+            source = obj
+            if shown is not None:
+                source = {"kind": "light" if obj.is_light else "prop",
+                          **anim_timeline.move_values(obj), **shown}
+            timeline, _key = anim_timeline.capture_move(timeline, obj.uid, a, source)
         _anim_set(app, timeline)
         _scene_changed(app, publish,
                        f"Keyed the {noun} of {obj.name or 'the object'} at {a:.2f} s.")

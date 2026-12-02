@@ -6532,6 +6532,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                             '_dof_shader_restore','_stage_restore','_restore'):
                 getattr(self,journal,{}).clear()
             self._stage_particles_hidden_at = None
+            # The dead game's Stage map is gone with it: a later replay launch
+            # must not be treated as a Stage session.
+            self._stage_map = None
             self._game_hero_restore = None
             self._replay_hud_session = None
             self._layer_hidden = self._matte_cvar_restore = None

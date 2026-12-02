@@ -1335,6 +1335,7 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
                 const rig::Pose* pose) {
     const double now = ImGui::GetTime();
     auto& edit = sandbox.cloth_edit;
+    settle_stale_drag(edit);
     const rig::ClothSettings published = pose ? pose->cloth : rig::ClothSettings{};
     if (edit.uid != item.uid) {
         edit = {};
@@ -1471,7 +1472,7 @@ void cloth_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& ite
         }
         k::VGap(4);
     }
-    edit.dragging = any_active;
+    mark_drag(edit, any_active);
 }
 
 // ----- Pose page: hands, face and extras ------------------------------------------
@@ -1541,6 +1542,7 @@ std::array<std::int8_t, rig::kDetailCount>& detail_shown(SandboxUiState& sandbox
                                                         const rig::Pose* pose) {
     const double now = ImGui::GetTime();
     auto& edit = sandbox.detail_edit;
+    settle_stale_drag(edit);
     const std::array<std::int8_t, rig::kDetailCount> published =
         pose ? pose->details : std::array<std::int8_t, rig::kDetailCount>{};
     if (edit.uid != item.uid) {
@@ -1667,7 +1669,7 @@ void hands_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
     for (int which = 1; which < 4; ++which)
         detail_slider(d, sandbox, item, selected_index, rig::hand_detail(side, which), nullptr, false,
                       active);
-    sandbox.detail_edit.dragging = active;
+    mark_drag(sandbox.detail_edit, active);
 }
 
 void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
@@ -1715,7 +1717,7 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
     for (const auto& e : expressions)
         if (features & e.feature)
             detail_slider(d, sandbox, item, selected_index, e.detail, nullptr, false, active);
-    sandbox.detail_edit.dragging = active;
+    mark_drag(sandbox.detail_edit, active);
 }
 
 void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
@@ -1761,7 +1763,7 @@ void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
         for (rig::Detail detail : {rig::Detail::TailCurl, rig::Detail::TailSway})
             detail_slider(d, sandbox, item, selected_index, detail, nullptr, false, active);
     }
-    sandbox.detail_edit.dragging = active;
+    mark_drag(sandbox.detail_edit, active);
 }
 
 // ----- Pose page: Limb IK ----------------------------------------------------------
@@ -2010,7 +2012,7 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
         k::ItemTooltip("Stop driving this limb; it keeps its current pose.");
         k::EndRow();
     }
-    edit.dragging = active;
+    mark_drag(edit, active);
 }
 
 // The Rig drawer body under the sticky header: the Pose page (3D workflow

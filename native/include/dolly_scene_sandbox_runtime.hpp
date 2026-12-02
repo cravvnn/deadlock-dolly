@@ -17,6 +17,7 @@
 // Every engine entry point is gated on the exact build-6883 image sizes, vtable
 // pointers and reviewed slot RVAs. When any check fails the runtime does
 // nothing: no allocation, no engine call and no hook.
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -344,7 +345,9 @@ AnimClock anim_clock() noexcept;
 void shutdown() noexcept;
 
 SceneSandboxRuntimeStatus status() noexcept;
-const char* last_error() noexcept;
+// Copies the last error text into `dst` (always terminated) under the
+// writer's lock; returns its length.
+std::size_t copy_last_error(char* dst, std::size_t cap) noexcept;
 
 } // namespace dolly::scene_sandbox_runtime
 

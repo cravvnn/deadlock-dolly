@@ -280,7 +280,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (std::isfinite(span) && span >= anim::kDurationMin &&
                         span <= anim::kDurationMax) {
                         const double rounded = std::round(span * 100.0) / 100.0;
-                        playhead_limit = rounded;
+                        // With no tracks the duration edit is refused, so the
+                        // playhead keeps the current length as its limit.
+                        if (has_tracks)
+                            playhead_limit = rounded;
                         if (std::abs(span - duration) > 1e-4) {
                             CameraPose p{};
                             p[0] = 0;
@@ -665,7 +668,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     double(anim::kTrimMax));
                 draft.trim_in = float(trim);
                 draft.start = float(start);
-                draft.length = float(end - start);
+                // Float rounding may leave end - start a hair under the
+                // floor; the strip never goes below its minimum length.
+                draft.length = std::max(anim::kStripMinLength, float(end - start));
             } else {
                 draft.length = float(std::clamp(snap(double(draft.length) + delta),
                                                 double(anim::kStripMinLength),

@@ -499,6 +499,69 @@ void test_freeze_and_snap() {
             "a clip cut snaps");
 }
 
+// Multi-pass fixed-step exports: a shot start cuts the drape whatever ran
+// before it (another pass, wall-clock editing, a different history), restarts
+// the gust clock, and steps by shot seconds, so every pass is identical.
+void test_shot_determinism() {
+    require(cloth_shot_cut(true, 0.0, false, -1.0), "a shot start cuts");
+    require(cloth_shot_cut(true, 0.5, true, 3.0), "a shot jumping back cuts");
+    require(!cloth_shot_cut(true, 0.5, true, 0.4), "a running shot does not cut");
+    require(!cloth_shot_cut(false, -1.0, true, 3.0), "no shot, no shot cut");
+    require(cloth_step_seconds(true, 0.0, false, 0.0, 99.0, false, -1.0, 1.0, false) == 0.0f,
+            "the first shot frame steps nothing (wall time ignored)");
+    require(std::abs(cloth_step_seconds(true, 1.0 + 1.0 / 60.0, true, 0.2, 99.0, true, 1.0, 1.0,
+                                        false) - 1.0f / 60.0f) < 1e-6f,
+            "a live shot steps by shot seconds");
+    require(cloth_step_seconds(true, 9.0, false, 0.0, 0.0, true, 1.0, 0.0, false) == 0.25f,
+            "a long shot step clamps");
+    require(std::abs(cloth_step_seconds(false, -1.0, true, 0.05, 99.0, false, -1.0, 1.0, false) -
+                     0.05f) < 1e-6f,
+            "a moving replay steps by its own step");
+    require(cloth_step_seconds(false, -1.0, true, 0.05, 99.0, false, -1.0, 1.0, true) == 0.0f,
+            "a second solve within one tick steps nothing");
+    require(std::abs(cloth_step_seconds(false, -1.0, false, 0.0, 1.1, false, -1.0, 1.0, false) -
+                     0.1f) < 1e-5f,
+            "paused editing follows the wall clock");
+    require(cloth_step_seconds(false, -1.0, false, 0.0, 5.0, false, -1.0, -1.0, false) == 0.0f,
+            "the first wall-clock solve steps nothing");
+
+    Fixture f;
+    ClothSettings settings;
+    settings.wind = 1.0f;
+    const ClothEnvironment env = wind_toward(1, 1, 500.0f);
+    const BoneTransform root{};
+    auto pass = [&](ClothState& state, double& clock_after_cut) {
+        std::vector<BoneTransform> frames;
+        for (int frame = 0; frame < 48; ++frame) {
+            std::vector<BoneTransform> model = f.model;
+            ClothStep shot;
+            shot.cut = frame == 0;
+            shot.dt = frame == 0 ? 0.0f : 1.0f / 60.0f;
+            require(apply_cloth(f.rig, settings, env, shot, root, model, state), "pass frame");
+            if (frame == 0)
+                clock_after_cut = state.clock;
+            frames.insert(frames.end(), model.begin(), model.end());
+        }
+        return frames;
+    };
+    ClothState first, second;
+    for (int i = 0; i < 37; ++i)
+        step(f, first, settings, env, root, 1.0f / 45.0f);
+    for (int i = 0; i < 211; ++i)
+        step(f, second, settings, wind_toward(-1, 0, 900.0f), root, 1.0f / 30.0f);
+    require(first.clock != second.clock, "the two histories differ");
+    double clock_a = -1.0, clock_b = -2.0;
+    const auto a = pass(first, clock_a);
+    const auto b = pass(second, clock_b);
+    require(clock_a == clock_b, "a cut restarts the gust clock");
+    require(a.size() == b.size(), "same frame count");
+    float worst = 0.0f;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        worst = std::max(worst, distance(a[i], b[i]));
+    std::printf("shot determinism: worst pass difference %.6f u\n", double(worst));
+    require(worst == 0.0f, "two passes of one shot drape identically");
+}
+
 void test_overrides_and_bad_input() {
     Fixture f;
     ClothSettings settings;
@@ -1193,6 +1256,7 @@ int main() {
         test_stability();
         test_gravity_and_wind();
         test_freeze_and_snap();
+        test_shot_determinism();
         test_overrides_and_bad_input();
         test_wire();
         test_installed();
