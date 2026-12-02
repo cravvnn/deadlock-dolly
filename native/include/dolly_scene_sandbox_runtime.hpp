@@ -71,6 +71,10 @@ struct SceneSandboxRuntimeStatus {
     std::uint32_t mesh_masks = 0;
     // Props riding on a character bone this tick.
     std::uint32_t attached_props = 0;
+    // Scene drawer tile drag: 1 while the preview model is live in the
+    // world, and 1 when it shows a character's idle pose on its palette.
+    std::uint32_t drag_preview = 0;
+    std::uint32_t drag_preview_posed = 0;
 };
 
 // Overlay thread: what the runtime learned about one live rigged row, for the
@@ -201,6 +205,21 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
                           float roll) noexcept;
 void clear_ik_drag_override() noexcept;
 
+// Overlay thread: the Scene drawer tile drag's live 3D preview. One model
+// (`model_path`, a stock "models/.../x.vmdl_c" path) follows the drop point
+// while the tile is held over the world: a character as an animatable object
+// standing in its bundled idle pose, anything else as a static prop. It lives
+// in its own slot, apart from the placed rows: it never counts as a spawned,
+// rigged or attached row, never reaches the reconciler, Undo or the sound
+// block. `hold_drag_preview_for_handoff` (the drop) keeps it in place until
+// the placed row spawns at that point or 0.5 s pass, so the release never
+// flickers; `clear_drag_preview` (Escape, a cancel, leaving the world, a
+// release over the drawer) removes it on the next game tick. Thread-safe.
+void set_drag_preview(const char* model_path, bool is_character, const float position[3],
+                      const float angles[3], float scale) noexcept;
+void hold_drag_preview_for_handoff() noexcept;
+void clear_drag_preview() noexcept;
+
 // ----- Animation clips (Rig drawer Clips page) -----------------------------------
 // Clip categories in vnmclip::Category order.
 inline constexpr unsigned kClipCategoryCount = 7;
@@ -321,6 +340,8 @@ void set_shot_clock(double shot_time) noexcept;
 // (AnimScrubOverride: no editor action and no wire round trip while it
 // drags; the release commits the playhead once). Paused in the editor, the
 // timeline plays on the wall clock while `playing` and loops by its Loop.
+// Play at the end of a timeline that does not loop starts again from 0: the
+// game thread rewinds before its next step, so no tick shows the end twice.
 void set_anim_playing(bool playing) noexcept;
 void set_anim_scrub(double time) noexcept;
 void clear_anim_scrub() noexcept;

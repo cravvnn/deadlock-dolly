@@ -528,6 +528,49 @@ ClipPreview gClipPreview;
 std::uint64_t gClipPreviewRevision = 0;
 ClipPreview gClipPreviewLive;
 double gClipPreviewStart = 0.0;
+// Scene drawer tile drag preview. The overlay's request (guarded by
+// gPreviewMutex) and the game thread's single preview object, kept apart
+// from gLive: it is never a placed row, so it never reaches the reconciler,
+// the counts, Undo or the sound block.
+struct DragPreviewRequest {
+    bool active = false;
+    bool hold = false;  // the drop: keep in place until the placed row spawns
+    bool character = false;
+    char model[scene_sandbox::kModelBytes]{};  // normalized source path
+    char wire[scene_sandbox::kModelBytes]{};   // as given (idle preset lookup)
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1.0f;
+    std::uint32_t stamp = 0;  // gTicks of the last set
+};
+std::mutex gPreviewMutex;
+DragPreviewRequest gPreviewRequest;
+std::uint64_t gPreviewRevision = 0;
+// Game thread only (and the teardown paths that own gLock).
+struct DragPreviewLive {
+    void* object = nullptr;
+    void* world = nullptr;
+    char model[scene_sandbox::kModelBytes]{};
+    bool character = false;
+    bool failed = false;  // the model failed: wait for another model
+    bool posed = false;   // an animatable showing the idle pose
+    bool holding = false;
+    double hold_until = 0.0;
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1.0f;
+    std::vector<rig::BoneTransform> model_space;  // idle pose, model space
+    std::vector<rig::Matrix3x4> matrices;         // world palette scratch
+};
+DragPreviewLive gDragPreview;
+std::atomic<std::uint32_t> gPreviewShown{0};
+std::atomic<std::uint32_t> gPreviewPosed{0};
+constexpr double kPreviewHoldSeconds = 0.5;
+// An overlay that stops refreshing a held tile (it stopped drawing: a hidden
+// panel, Flight) leaves no preview behind.
+constexpr std::uint32_t kPreviewStaleTicks = 90;
+// A placed row this close to the dropped preview (units) has taken over.
+constexpr float kPreviewHandoffReach = 48.0f;
 // The stage clock clips play on: replay time while the replay moves (so a
 // recording keeps clips in step with the footage), else the wall clock.
 std::atomic<double> gReplayTime{0.0};
@@ -567,6 +610,9 @@ std::atomic<std::uint32_t> gAnimRevision{0};
 std::uint32_t gAppliedAnimRevision = 0;
 std::shared_ptr<const anim::Timeline> gAnim;
 bool gAnimPlaying = false;     // the dock's Play (guarded)
+// Play just started (guarded): the game thread rewinds a timeline that does
+// not loop and rests at its end before its next step.
+bool gAnimRestart = false;
 bool gAnimScrubbing = false;   // a live playhead drag (guarded)
 double gAnimScrubTime = 0.0;   // guarded
 AnimClock gAnimClockOut{};     // guarded
@@ -877,6 +923,16 @@ void delete_engine_objects(Owned& owned) noexcept {
 
 void reset_anim_transport() noexcept;
 
+// Delete the tile drag preview object (unless its world already freed it) and
+// forget it. The overlay's request stays: a held tile respawns it next tick.
+void destroy_drag_preview(bool objects_invalid) noexcept {
+    if (gDragPreview.object && !objects_invalid)
+        delete_object(gDragPreview.object);
+    gDragPreview = DragPreviewLive{};
+    gPreviewShown.store(0, std::memory_order_relaxed);
+    gPreviewPosed.store(0, std::memory_order_relaxed);
+}
+
 // CSceneWorld vtable slot 1 (0x14CC00) detour: drop every Dolly handle that
 // belongs to the dying world before the engine frees it.
 void __fastcall destroy_hook(void* world) {
@@ -885,6 +941,7 @@ void __fastcall destroy_hook(void* world) {
         bool locked = !gLock.test_and_set(std::memory_order_acquire);
         if (locked) {
             const auto generation = gWorldGeneration.load(std::memory_order_relaxed);
+            destroy_drag_preview(gDragPreview.world != world);
             for (std::size_t index = 0; index < gLiveCount; ++index) {
                 delete_engine_objects(gLive[index]);
                 gLive[index] = Owned{};
@@ -2659,13 +2716,15 @@ void advance_anim_clock(const StageStep& step) noexcept {
         gAnim = gAnimDesired;
         gAppliedAnimRevision = revision;
     }
-    bool playing = false, scrubbing = false;
+    bool playing = false, scrubbing = false, restart = false;
     double scrub = 0.0;
     {
         std::lock_guard<std::mutex> lock(gAnimMutex);
         playing = gAnimPlaying;
         scrubbing = gAnimScrubbing;
         scrub = gAnimScrubTime;
+        restart = gAnimRestart;
+        gAnimRestart = false;
     }
     if (!gAnim || !gAnim->active()) {
         gAnimTime = 0.0;
@@ -2700,6 +2759,9 @@ void advance_anim_clock(const StageStep& step) noexcept {
     } else if (step.moving) {
         gAnimTime += step.replay;
     } else if (playing) {
+        // Play at the end of a timeline that does not loop replays it.
+        if (restart && !gAnim->loop && gAnimTime >= duration - 1e-3)
+            gAnimTime = 0.0;
         gAnimTime += step.wall;
         if (!gAnim->loop && gAnimTime >= duration) {
             gAnimTime = duration;
@@ -2716,6 +2778,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
 void reset_anim_transport() noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimPlaying = false;
+    gAnimRestart = false;
     gAnimScrubbing = false;
     gAnimClockOut.playing = gAnimClockOut.scrubbing = false;
 }
@@ -3406,6 +3469,244 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
     gRejectedRows.store(desired.rejected, std::memory_order_relaxed);
 }
 
+// ----- Scene drawer tile drag preview ----------------------------------------------
+
+Item drag_preview_item(const DragPreviewRequest& request) noexcept {
+    Item item{};
+    // Visible, no shadow and outside the Players matte: a staging ghost.
+    item.flags = scene_sandbox::kRowVisible;
+    item.library_index = scene_sandbox::kStockPropIndex;
+    for (int axis = 0; axis < 3; ++axis) {
+        item.position[axis] = request.position[axis];
+        item.angles[axis] = request.angles[axis];
+    }
+    item.scale = request.scale;
+    std::memcpy(item.model, request.model, sizeof(item.model));
+    std::memcpy(item.wire_model, request.wire, sizeof(item.wire_model));
+    return item;
+}
+
+// Write the idle pose at the preview's current root into its palette (bone
+// palettes are world space) and grow its culling box to the posed bones.
+void pose_drag_preview(const scene_sandbox::Transform& transform) noexcept {
+    DragPreviewLive& preview = gDragPreview;
+    if (!preview.posed || !preview.object ||
+        preview.matrices.size() != preview.model_space.size())
+        return;
+    rig::BoneTransform root{};
+    for (int axis = 0; axis < 3; ++axis)
+        root.position[axis] = transform.position[axis];
+    root.scale = transform.scale;
+    root.rotation = rig::quat_normalize(
+        {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]});
+    for (std::size_t bone = 0; bone < preview.model_space.size(); ++bone)
+        preview.matrices[bone] = rig::to_matrix(rig::concat(root, preview.model_space[bone]));
+    unsigned char* data = nullptr;
+    if (!palette(preview.object, preview.matrices.size(), data) ||
+        !write_palette(data, preview.matrices.data(), preview.matrices.size())) {
+        preview.posed = false;
+        gPreviewPosed.store(0, std::memory_order_relaxed);
+        return;
+    }
+    refresh_bounds(preview.object);
+    rig::Bounds mesh{}, posed{};
+    if (read_bounds(preview.object, mesh) && mesh.valid() &&
+        rig::posed_bounds(preview.matrices.data(), preview.matrices.size(),
+                          rig::kPoseBoundsPadding, transform.scale, &mesh, posed) &&
+        !rig::contains(mesh, posed))
+        push_bounds(preview.object, posed);
+}
+
+// The idle pose of a character model in model space (held weapons on their
+// carriers), or empty when the model is not a posable character. The same
+// skeleton read and preset tables create_prop uses; no constraint, cloth or
+// clip work is queued for a preview.
+std::vector<rig::BoneTransform> drag_preview_pose(void* model, const char* wire) noexcept {
+    std::vector<rig::BoneTransform> posed;
+    std::shared_ptr<RigState> rig_state = load_rig(model_data(model));
+    if (!rig_state)
+        return posed;
+    try {
+        const rig::Skeleton* base = &rig_state->skeleton;
+        std::vector<rig::Attachment> attach;
+        if (const rig::PresetEntry* preset = rig::find_idle_preset(wire)) {
+            if (rig::apply_preset(rig_state->skeleton, rig::preset_bones(*preset), preset->count,
+                                  rig_state->idle)) {
+                attach = rig::resolve_attachments(
+                    rig_state->idle, rig::preset_attachments(*preset), preset->attach_count);
+                base = &rig_state->idle;
+            }
+        }
+        if (!rig::solve_model(*base, std::vector<rig::Quat>{}, attach, posed) ||
+            posed.size() != rig_state->skeleton.size())
+            posed.clear();
+    } catch (...) {
+        posed.clear();
+    }
+    return posed;
+}
+
+// Spawn the preview once its model is resident (a first drag of a model
+// queues the same async load a placement would).
+void spawn_drag_preview(const DragPreviewRequest& request, void* world) noexcept {
+    DragPreviewLive& preview = gDragPreview;
+    const Item item = drag_preview_item(request);
+    const LoadSlot* slot = find_slot(item.model);
+    const auto state =
+        slot ? LoadState(slot->state.load(std::memory_order_acquire)) : LoadState::Empty;
+    if (state == LoadState::Empty) {
+        request_model(item.model);
+        return;
+    }
+    if (state == LoadState::Pending)
+        return;
+    void* model = state == LoadState::Ready ? slot->handle.load(std::memory_order_acquire)
+                                            : nullptr;
+    scene_sandbox::Transform transform{};
+    if (!model || !scene_sandbox::build_transform(item, transform)) {
+        preview.failed = true;
+        return;
+    }
+    std::vector<rig::BoneTransform> posed;
+    if (request.character)
+        posed = drag_preview_pose(model, item.wire_model);
+    void* object = nullptr;
+    if (!posed.empty()) {
+        object = create_mesh(model, transform, kAnimatableDesc, item, world);
+        unsigned char* data = nullptr;
+        // meshsystem fell back to a static object: keep it, unposed.
+        if (object && !palette(object, posed.size(), data))
+            posed.clear();
+    }
+    if (!object)
+        object = create_mesh(model, transform, nullptr, item, world);
+    if (!object) {
+        preview.failed = true;
+        return;
+    }
+    sync_flags(object, item);
+    preview.object = object;
+    preview.world = world;
+    for (int axis = 0; axis < 3; ++axis) {
+        preview.position[axis] = request.position[axis];
+        preview.angles[axis] = request.angles[axis];
+    }
+    preview.scale = request.scale;
+    preview.posed = !posed.empty();
+    if (preview.posed) {
+        try {
+            preview.matrices.resize(posed.size());
+            preview.model_space = std::move(posed);
+        } catch (...) {
+            preview.posed = false;
+        }
+    }
+    pose_drag_preview(transform);
+    gPreviewShown.store(1, std::memory_order_relaxed);
+    gPreviewPosed.store(preview.posed ? 1u : 0u, std::memory_order_relaxed);
+}
+
+// A placed row of the preview's model now stands where it was dropped.
+bool drag_preview_handed_off() noexcept {
+    const DragPreviewLive& preview = gDragPreview;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        const Owned& owned = gLive[index];
+        if (!owned.object || owned.state.is_light ||
+            std::strncmp(owned.state.model, preview.model, sizeof(preview.model)) != 0)
+            continue;
+        float distance = 0.0f;
+        for (int axis = 0; axis < 3; ++axis) {
+            const float delta = owned.state.position[axis] - preview.position[axis];
+            distance += delta * delta;
+        }
+        if (distance <= kPreviewHandoffReach * kPreviewHandoffReach)
+            return true;
+    }
+    return false;
+}
+
+// Move the live preview to the request's pose (the overlay's drop point).
+void follow_drag_preview(const DragPreviewRequest& request) noexcept {
+    DragPreviewLive& preview = gDragPreview;
+    if (!preview.object)
+        return;
+    bool moved = preview.scale != request.scale;
+    for (int axis = 0; axis < 3; ++axis)
+        moved = moved || preview.position[axis] != request.position[axis] ||
+                preview.angles[axis] != request.angles[axis];
+    if (!moved)
+        return;
+    const Item item = drag_preview_item(request);
+    scene_sandbox::Transform transform{};
+    if (!scene_sandbox::build_transform(item, transform))
+        return;
+    update_transform(preview.object, item);
+    pose_drag_preview(transform);
+    for (int axis = 0; axis < 3; ++axis) {
+        preview.position[axis] = request.position[axis];
+        preview.angles[axis] = request.angles[axis];
+    }
+    preview.scale = request.scale;
+}
+
+// Game thread, every tick with a live world (before the reconcile, so the
+// placed row of a drop and the held preview share at most one frame).
+void tick_drag_preview(void* world) noexcept {
+    DragPreviewRequest request;
+    std::uint64_t revision = 0;
+    {
+        std::lock_guard<std::mutex> lock(gPreviewMutex);
+        request = gPreviewRequest;
+        revision = gPreviewRevision;
+    }
+    DragPreviewLive& preview = gDragPreview;
+    if (preview.object && preview.world != world)
+        destroy_drag_preview(!world_alive(preview.world));
+    if (!request.active) {
+        if (preview.object || preview.model[0])
+            destroy_drag_preview(false);
+        return;
+    }
+    // Drop the request this tick read, unless a new drag replaced it.
+    auto retire = [&] {
+        destroy_drag_preview(false);
+        std::lock_guard<std::mutex> lock(gPreviewMutex);
+        if (gPreviewRevision == revision)
+            gPreviewRequest = DragPreviewRequest{};
+    };
+    if (std::strncmp(preview.model, request.model, sizeof(preview.model)) != 0 ||
+        preview.character != request.character) {
+        destroy_drag_preview(false);
+        std::memcpy(preview.model, request.model, sizeof(preview.model));
+        preview.character = request.character;
+    }
+    if (request.hold) {
+        // The drop: settle on the final drop point once, then hold still
+        // until the placed row spawns there, or time out.
+        const double now = wall_seconds();
+        if (!preview.holding) {
+            follow_drag_preview(request);
+            preview.holding = true;
+            preview.hold_until = now + kPreviewHoldSeconds;
+        }
+        if (!preview.object || drag_preview_handed_off() || now >= preview.hold_until)
+            retire();
+        return;
+    }
+    if (gTicks.load(std::memory_order_relaxed) - request.stamp > kPreviewStaleTicks) {
+        retire();
+        return;
+    }
+    preview.holding = false;
+    if (preview.failed)
+        return;
+    if (!preview.object) {
+        spawn_drag_preview(request, world);
+        return;
+    }
+    follow_drag_preview(request);
+}
+
 bool initialize_locked(std::uintptr_t client_base) noexcept {
     if (gReady.load(std::memory_order_acquire))
         return true;
@@ -3544,6 +3845,54 @@ void clear_ik_drag_override() noexcept {
         return;
     gIkDrag.active = false;
     ++gIkDragRevision;
+}
+
+void set_drag_preview(const char* model_path, bool is_character, const float position[3],
+                      const float angles[3], float scale) noexcept {
+    if (!model_path || !position || !angles) {
+        clear_drag_preview();
+        return;
+    }
+    DragPreviewRequest request{};
+    request.active = true;
+    request.character = is_character;
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!std::isfinite(position[axis]) || !std::isfinite(angles[axis])) {
+            clear_drag_preview();
+            return;
+        }
+        request.position[axis] = position[axis];
+        request.angles[axis] = angles[axis];
+    }
+    request.scale = std::isfinite(scale) && scale > 0.0f ? scale : 1.0f;
+    const std::size_t length = strnlen(model_path, sizeof(request.wire));
+    if (!length || length >= sizeof(request.wire) ||
+        !scene_sandbox::normalize_vmdl_source_path(std::string_view(model_path, length),
+                                                   request.model)) {
+        clear_drag_preview();
+        return;
+    }
+    std::memcpy(request.wire, model_path, length);
+    request.stamp = gTicks.load(std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    gPreviewRequest = request;
+    ++gPreviewRevision;
+}
+
+void hold_drag_preview_for_handoff() noexcept {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if (!gPreviewRequest.active || gPreviewRequest.hold)
+        return;
+    gPreviewRequest.hold = true;
+    ++gPreviewRevision;
+}
+
+void clear_drag_preview() noexcept {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if (!gPreviewRequest.active)
+        return;
+    gPreviewRequest = DragPreviewRequest{};
+    ++gPreviewRevision;
 }
 
 std::shared_ptr<const ClipCatalog> clip_catalog(const char* model, bool shared,
@@ -3689,7 +4038,11 @@ void set_shot_clock(double shot_time) noexcept {
 
 void set_anim_playing(bool playing) noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
+    const bool was = gAnimPlaying;
     gAnimPlaying = playing && gAnimDesired && gAnimDesired->active();
+    // The end-of-timeline check runs on the game thread against its own
+    // clock, so it never races advance_anim_clock().
+    gAnimRestart = gAnimPlaying && !was ? true : gAnimPlaying && gAnimRestart;
     gAnimClockOut.playing = gAnimPlaying;
 }
 
@@ -3745,7 +4098,10 @@ void tick_on_game_thread() noexcept {
         reset_anim_transport();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
+        clear_drag_preview();
         void* dying = gWorld.load(std::memory_order_acquire);
+        destroy_drag_preview(!(gDragPreview.world && gDragPreview.world == dying &&
+                               world_alive(dying)));
         if (dying && world_alive(dying))
             drop_all(false);
         else
@@ -3768,6 +4124,7 @@ void tick_on_game_thread() noexcept {
             reset_anim_transport();
             gFreezeUid.store(0, std::memory_order_release);
             gClothResetUid.store(0, std::memory_order_release);
+            destroy_drag_preview(true);
             drop_all(true);
             gWorld.store(nullptr, std::memory_order_release);
             gWorldReady.store(0, std::memory_order_relaxed);
@@ -3786,6 +4143,7 @@ void tick_on_game_thread() noexcept {
         reset_anim_transport();
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
+        destroy_drag_preview(true);
         drop_all(true);
         gWorld.store(nullptr, std::memory_order_release);
         gWorldReady.store(0, std::memory_order_relaxed);
@@ -3818,6 +4176,7 @@ void tick_on_game_thread() noexcept {
     if (!world)
         return;
     poll_pending_models();
+    tick_drag_preview(world);
     std::shared_ptr<const Config> desired = std::atomic_load(&gDesired);
     if (!desired)
         return;
@@ -3975,6 +4334,7 @@ void shutdown() noexcept {
         Sleep(1);
     }
     if (acquired) {
+        destroy_drag_preview(true);
         drop_all(true);
         release_models();
         gWorld.store(nullptr, std::memory_order_release);
@@ -3995,6 +4355,7 @@ void shutdown() noexcept {
     clear_bone_drag_override();
     clear_ik_drag_override();
     clear_clip_preview();
+    clear_drag_preview();
     gFreezeUid.store(0, std::memory_order_release);
     gClothResetUid.store(0, std::memory_order_release);
     {
@@ -4032,6 +4393,8 @@ SceneSandboxRuntimeStatus status() noexcept {
     result.drop_shadows = gDropShadows.load(std::memory_order_relaxed);
     result.mesh_masks = gMeshMaskReady ? 1u : 0u;
     result.attached_props = gAttachedProps.load(std::memory_order_relaxed);
+    result.drag_preview = gPreviewShown.load(std::memory_order_relaxed);
+    result.drag_preview_posed = gPreviewPosed.load(std::memory_order_relaxed);
     result.world_ptr = reinterpret_cast<std::uint64_t>(gWorld.load(std::memory_order_acquire));
     std::uint32_t loading = 0, failed = 0, cached = 0;
     for (const auto& slot : gSlots) {

@@ -80,6 +80,10 @@ constexpr const char* kFilterLabels[kFilterCount] = {
     "All",      "Favorites", "Props", "Street",    "Architecture",
     "Vehicles", "Foliage",   "Misc",  "Characters"};
 bool filter_matches(Filter filter, const struct Row& row) noexcept;
+// A stock model under a hero or NPC folder (dolly/object_model.py
+// CHARACTER_PREFIXES, any case, either slash): a posable character the
+// Scene drawer previews standing in its idle pose.
+bool character_model(std::string_view model) noexcept;
 
 // Wire light order from scene_sandbox::kWire* and dolly/vpk_thumbnails.py.
 inline constexpr std::uint32_t kLightTypeCount = 5;

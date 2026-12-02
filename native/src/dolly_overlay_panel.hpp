@@ -146,6 +146,10 @@ public:
     // 0 Surface (live depth), 1 Ground (map fallback), 2 Distance: what the
     // last resolved drop reticle used.
     unsigned sandbox_drop_source() const noexcept;
+    // The held tile's yaw (R / Shift+R) and the ImGui frame that last staged
+    // a held light tile's helper at the drop point.
+    float sandbox_drag_yaw() const noexcept;
+    int sandbox_drag_light_frame() const noexcept;
     // Last drawn prop-tile favorite star rect (screen coordinates). The rail
     // regression clicks it through the same manual hit test the user does.
     ImVec4 sandbox_favorite_rect() const noexcept;
@@ -240,10 +244,19 @@ public:
     void sync_stage(const EditorSnapshot& state) noexcept;
     // Anim dock diagnostics (screen px): 0 dock, 1 Play, 2 Loop, 3 time, 4 + Key Pose,
     // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes, 11 Blend,
-    // 12 the first crossfade band, 13 Auto-Key; and what the last frame painted.
+    // 12 the first crossfade band, 13 Auto-Key, 14 the zoom / scroll bar's trough,
+    // 15 its thumb; and what the last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
-        return index == 12 ? anim_.overlap_rect : index < 14 ? anim_.rects[index] : ImVec4();
+        return index == 12 ? anim_.overlap_rect : index < 16 ? anim_.rects[index] : ImVec4();
     }
+    // The Anim timeline's visible window (seconds, inside [0, duration]).
+    double anim_view_start() const noexcept { return anim_.view_start; }
+    double anim_view_end() const noexcept { return anim_.view_end; }
+    // Lane scroll (design px) and whether a right / middle drag pans the view.
+    float anim_scroll() const noexcept { return anim_.scroll; }
+    bool anim_panning() const noexcept { return anim_.pan_active; }
+    // The Loop toggle as drawn (on only with tracks and a looping timeline).
+    bool anim_loop_shown() const noexcept { return anim_.loop_shown; }
     // The Auto-Key toggle as shown (the publication, or a click on its way).
     bool anim_autokey_shown() const noexcept { return anim_.autokey_shown; }
     int anim_trims_drawn() const noexcept { return anim_.trims_drawn; }
@@ -512,7 +525,23 @@ private:
         double view_start = 0, view_end = 10;
         float scroll = 0;
         float playhead_x = 0;
-        ImVec4 rects[14]{};
+        // Right / middle drag pan: the button held (-1 none, 1 right, 2
+        // middle), where it pressed, the view and scroll it started from,
+        // whether it passed the 4 px drag threshold, and what a right click
+        // without a drag opens its menu on.
+        int pan_button = -1;
+        bool pan_active = false;
+        ImVec2 pan_press{};
+        double pan_view_start = 0;
+        float pan_scroll = 0;
+        int pan_hit_kind = 0, pan_hit_index = -1;
+        // The bottom zoom / scroll bar: 0 none, 1 thumb body (pan), 2 left
+        // edge, 3 right edge (zoom); where it pressed and the view then.
+        int bar_drag = 0;
+        bool loop_shown = false;
+        float bar_press_x = 0;
+        double bar_view_start = 0, bar_view_end = 0;
+        ImVec4 rects[16]{};
         ImVec4 overlap_rect{};
         // Auto-Key: a click held until the publication agrees (or 1 s).
         int autokey_pending = -1;

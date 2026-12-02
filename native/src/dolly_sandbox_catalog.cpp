@@ -199,6 +199,26 @@ bool filter_matches(Filter filter, const Row& row) noexcept {
     }
 }
 
+bool character_model(std::string_view model) noexcept {
+    static constexpr std::string_view kPrefixes[]{"models/heroes/", "models/heroes_wip/",
+                                                  "models/heroes_staging/", "models/npc/",
+                                                  "models/npc_units/"};
+    for (const std::string_view prefix : kPrefixes) {
+        if (model.size() < prefix.size())
+            continue;
+        bool match = true;
+        for (std::size_t index = 0; index < prefix.size() && match; ++index) {
+            char c = char(std::tolower(static_cast<unsigned char>(model[index])));
+            if (c == '\\')
+                c = '/';
+            match = c == prefix[index];
+        }
+        if (match)
+            return true;
+    }
+    return false;
+}
+
 const char* light_label(std::uint32_t type) noexcept {
     return type < kLightTypeCount ? kLightLabels[type] : kLightLabels[0];
 }

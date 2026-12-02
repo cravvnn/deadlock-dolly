@@ -176,6 +176,20 @@ def _scene_point(event, default=(0.0, 0.0, 0.0)):
     return [float(pose[i]) for i in range(3)]
 
 
+def _scene_drop_angles(event):
+    """The yaw a Scene drawer tile drag carries in ``pose[4]`` (R / Shift+R),
+    as placement angles; None for a plain three-coordinate drop (or a zero,
+    missing or non-finite yaw), which keeps the default orientation."""
+    pose = event.get("pose") or ()
+    if len(pose) < 5:
+        return None
+    yaw = pose[4]
+    if isinstance(yaw, bool) or not isinstance(yaw, (int, float)) \
+            or not math.isfinite(yaw) or yaw == 0:
+        return None
+    return [0.0, float(math.remainder(float(yaw), 360.0)), 0.0]
+
+
 def _scene_position(app):
     """A sensible spawn point: in front of the last saved camera, else the origin."""
     keyframes = getattr(app.project, "keyframes", None) or ()
@@ -242,7 +256,7 @@ def _scene_place_prop(app, event, publish):
     row = catalog.by_id(_scene_index(event))
     position = _scene_point(event, _scene_position(app)[0])
     app.project = picks.place_stock_prop(app.project, row.model, position,
-                                        name=row.name)
+                                        name=row.name, angles=_scene_drop_angles(event))
     app._scene_selected = len(app.project.objects) - 1
     _scene_changed(app, publish, f"Placed {row.name}.")
 
@@ -255,7 +269,8 @@ def _scene_place_light(app, event, publish):
         raise ValueError("Choose a light type from the library")
     light_type = LIGHT_TYPES[index]
     position = _scene_point(event, _scene_position(app)[0])
-    app.project = picks.place_light(app.project, light_type, position)
+    app.project = picks.place_light(app.project, light_type, position,
+                                    angles=_scene_drop_angles(event))
     app._scene_selected = len(app.project.objects) - 1
     _scene_changed(app, publish, f"Placed a {LIGHT_LABELS[light_type]} light.")
 

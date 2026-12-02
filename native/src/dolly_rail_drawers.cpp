@@ -3320,7 +3320,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             // its top-right corner; clicking it never starts a drag.
             auto tile = [&](const ImRect& rect, const char* label, std::string_view thumb,
                             bool selected, bool favorite, int kind, std::uint32_t id,
-                            const char* place_name) {
+                            const char* place_name, std::string_view model) {
                 ImGui::PushID(int(id) + 1 + kind * 100000);
                 ImGui::SetCursorScreenPos(rect.Min);
                 ImGui::InvisibleButton("##sandbox-tile", rect.GetSize());
@@ -3346,6 +3346,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     sandbox.drag_id = id;
                     std::snprintf(sandbox.drag_name, sizeof(sandbox.drag_name), "%s",
                                   place_name);
+                    // The live 3D preview: this model (a character in its
+                    // idle pose), unturned until R / Shift+R.
+                    const std::size_t length =
+                        std::min(model.size(), sizeof(sandbox.drag_model) - 1);
+                    std::memcpy(sandbox.drag_model, model.data(), length);
+                    sandbox.drag_model[length] = 0;
+                    sandbox.drag_is_character = kind == 0 && sc::character_model(model);
+                    sandbox.drag_yaw = 0.0f;
                 }
                 if (hovered && !star_hover && ImGui::IsMouseDoubleClicked(0)) {
                     scene_send_place(d, sandbox, s,
@@ -3458,7 +3466,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         tile(rect, row.name.c_str(), row.thumb,
                              sandbox.drag_active && sandbox.drag_kind == 0 &&
                                  sandbox.drag_id == row.id,
-                             row.favorite, 0, row.id, row.name.c_str());
+                             row.favorite, 0, row.id, row.name.c_str(), row.model);
                     });
                 } else {
                     k::Notice(sandbox.catalog_cache.loaded()
@@ -3473,7 +3481,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                          sc::light_thumb_relpath(std::uint32_t(index)),
                          sandbox.drag_active && sandbox.drag_kind == 1 &&
                              sandbox.drag_id == std::uint32_t(index),
-                         false, 1, std::uint32_t(index), sc::kLightLabels[index]);
+                         false, 1, std::uint32_t(index), sc::kLightLabels[index], {});
                 });
             }
             split();

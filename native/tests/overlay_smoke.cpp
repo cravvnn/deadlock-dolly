@@ -1064,6 +1064,36 @@ void clear_drag_override() noexcept {
     drag_override_uid = 0;
     ++drag_override_clears;
 }
+// Scene drawer tile drag preview: observable so the rail regression can check
+// the live 3D preview starts, follows the pointer, hands off on a drop and is
+// removed on Escape, a cancel or a release over the drawer.
+bool drag_preview_active = false, drag_preview_holding = false, drag_preview_character = false;
+std::uint32_t drag_preview_sets = 0, drag_preview_holds = 0, drag_preview_clears = 0;
+std::string drag_preview_model;
+float drag_preview_position[3]{};
+float drag_preview_angles[3]{};
+void set_drag_preview(const char* model_path, bool is_character, const float position[3],
+                      const float angles[3], float) noexcept {
+    ++drag_preview_sets;
+    drag_preview_active = true;
+    drag_preview_holding = false;
+    drag_preview_character = is_character;
+    drag_preview_model = model_path ? model_path : "";
+    for (int axis = 0; axis < 3; ++axis) {
+        drag_preview_position[axis] = position[axis];
+        drag_preview_angles[axis] = angles[axis];
+    }
+}
+void hold_drag_preview_for_handoff() noexcept {
+    if (!drag_preview_active || drag_preview_holding)
+        return;
+    ++drag_preview_holds;
+    drag_preview_holding = true;
+}
+void clear_drag_preview() noexcept {
+    ++drag_preview_clears;
+    drag_preview_active = drag_preview_holding = false;
+}
 // Live bone-ring drag override (Rig drawer): observable like the gizmo one.
 std::uint32_t bone_override_uid = 0, bone_override_key = 0;
 std::uint32_t bone_override_sets = 0, bone_override_clears = 0;

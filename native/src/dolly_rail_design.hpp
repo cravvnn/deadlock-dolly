@@ -66,6 +66,16 @@ struct SandboxUiState {
     int drag_kind = 0; // 0 prop, 1 light
     std::uint32_t drag_id = 0;
     char drag_name[64]{};
+    // The dragged prop's stock model (the live 3D preview), whether it is a
+    // character (previewed in its idle pose) and the yaw R / Shift+R turn it
+    // by before the drop. `drag_preview_live`: the runtime holds a preview
+    // this gesture must hand off or clear.
+    char drag_model[256]{};
+    bool drag_is_character = false;
+    float drag_yaw = 0.0f;
+    bool drag_preview_live = false;
+    // The ImGui frame that last staged a held light tile's helper (tests).
+    int drag_light_helper_frame = -1;
     // Wheel depth for Distance drops, kept for the session (48..4000 u). A
     // wheel notch during a Surface/Ground tile drag lifts that drag off the
     // surface into Distance mode at the surface's own depth.

@@ -542,6 +542,235 @@ static void anim_dock_regressions(const char* output) {
         move(ImVec2(-100, -100));
         settle(2);
 
+        // 6d. Space plays and pauses (Pause commits the playhead); at the end
+        //     of a timeline that does not loop, Play replays from 0.00 s. Not
+        //     while flying.
+        {
+            auto space = [&] {
+                io.AddKeyEvent(ImGuiKey_Space, true);
+                frame();
+                io.AddKeyEvent(ImGuiKey_Space, false);
+                frame();
+            };
+            auto set_loop = [&](bool on) {
+                auto next = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+                next->loop = on;
+                dolly::anim_timeline_stub = next;
+                sr::anim_clock_stub.loop = on;
+                settle(2);
+            };
+            require(panel.anim_loop_shown(), "Anim dock: Loop on is not shown on");
+            sr::anim_clock_stub.playing = false;
+            sr::anim_clock_stub.time = 1.0;
+            observed_actions.clear();
+            space();
+            require(sr::anim_clock_stub.playing && observed_actions.empty(),
+                    "Anim dock: Space did not start playback");
+            space();
+            require(!sr::anim_clock_stub.playing && observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
+                        std::abs(observed_actions[0].pose[1] - 1.0) < 1e-6,
+                    "Anim dock: Space did not pause and commit the playhead");
+            set_loop(false);
+            require(!panel.anim_loop_shown(), "Anim dock: Loop off still shows on");
+            sr::anim_clock_stub.time = 4.0;
+            observed_actions.clear();
+            space();
+            require(sr::anim_clock_stub.playing && observed_actions.size() == 1 &&
+                        observed_actions[0].pose[0] == 1 && observed_actions[0].pose[1] == 0.0,
+                    "Anim dock: Play at the end did not replay from 0.00 s");
+            sr::anim_clock_stub.playing = false;
+            sr::anim_clock_stub.time = 2.0;
+            snapshot.owner = dolly::EditorOwner::Flight;
+            space();
+            require(!sr::anim_clock_stub.playing, "Anim dock: Space played while flying");
+            snapshot.owner = dolly::EditorOwner::Panel;
+            set_loop(true);
+            require(panel.anim_loop_shown(), "Anim dock: Loop did not return on");
+        }
+
+        // 6e. The view: wheel zooms around the pointer inside [0, duration]
+        //     (never past it), Shift+Wheel scrolls lanes, the bottom bar pans
+        //     and zooms, right / middle drag pans, double-clicks fit all.
+        {
+            const ImVec4 lanes_now = panel.anim_rect(10), bar = panel.anim_rect(14);
+            require(!empty(bar) && bar.y >= lanes_now.w && bar.w <= area.w &&
+                        std::abs(bar.x - ruler.x) <= 1.0f && std::abs(bar.z - ruler.z) <= 1.0f &&
+                        !overlap(bar, lanes_now) && !overlap(bar, ruler),
+                    "Anim dock: the zoom bar is out of place or overlaps the lanes");
+            require(std::abs(bar.w - bar.y - 13.0f * s) <= 1.0f,
+                    "Anim dock: the zoom bar is not 13 px tall");
+            auto view_is = [&](double a, double b) {
+                return std::abs(panel.anim_view_start() - a) < 1e-6 &&
+                       std::abs(panel.anim_view_end() - b) < 1e-6;
+            };
+            auto span = [&] { return panel.anim_view_end() - panel.anim_view_start(); };
+            auto set_loop = [&](bool on) {
+                auto next = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+                next->loop = on;
+                dolly::anim_timeline_stub = next;
+                sr::anim_clock_stub.loop = on;
+                settle(2);
+            };
+            auto wheel = [&](float notches) {
+                io.AddMouseWheelEvent(0, notches);
+                frame();
+            };
+            require(view_is(0, 4), "Anim dock: the view does not start fitted");
+            {
+                const ImVec4 thumb = panel.anim_rect(15);
+                require(std::abs(thumb.x - bar.x) <= 1.0f && std::abs(thumb.z - bar.z) <= 1.0f,
+                        "Anim dock: the fitted thumb does not fill the trough");
+            }
+            const float pose_lane = y_at(140.0f);
+            move(ImVec2(x_at(1.0), pose_lane));
+            wheel(4);
+            require(span() < 4.0 - 1e-3 && panel.anim_view_start() >= 0.0 &&
+                        panel.anim_view_end() <= 4.0 + 1e-9,
+                    "Anim dock: the wheel over the lanes did not zoom in");
+            wheel(-40);
+            require(view_is(0, 4), "Anim dock: zooming out went past the timeline's duration");
+            wheel(5);
+            const double zoomed = span();
+            require(zoomed < 2.0, "Anim dock: the wheel did not zoom far enough in");
+            const float scroll = panel.anim_scroll();
+            io.AddKeyEvent(ImGuiMod_Shift, true);
+            wheel(1);
+            io.AddKeyEvent(ImGuiMod_Shift, false);
+            frame();
+            require(std::abs(span() - zoomed) < 1e-9 && panel.anim_scroll() == scroll,
+                    "Anim dock: Shift+Wheel zoomed instead of scrolling lanes");
+            // The thumb: at least 20 px, inside the trough.
+            ImVec4 thumb = panel.anim_rect(15);
+            require(thumb.z - thumb.x >= 20.0f * s - .5f && thumb.x >= bar.x - .5f &&
+                        thumb.z <= bar.z + .5f,
+                    "Anim dock: the thumb is too thin or leaves the trough");
+            // Thumb body drag pans with the same span.
+            {
+                const double start = panel.anim_view_start();
+                const float cx = (thumb.x + thumb.z) * .5f, cy = (thumb.y + thumb.w) * .5f;
+                move(ImVec2(cx, cy));
+                button(0, true);
+                move(ImVec2(cx + 60.0f * s, cy));
+                button(0, false);
+                require(panel.anim_view_start() > start + 1e-3 && std::abs(span() - zoomed) < 1e-6,
+                        "Anim dock: dragging the thumb did not pan");
+            }
+            // Its right edge zooms out.
+            {
+                thumb = panel.anim_rect(15);
+                const float ex = thumb.z - 3.0f * s, cy = (thumb.y + thumb.w) * .5f;
+                const double start = panel.anim_view_start();
+                move(ImVec2(ex, cy));
+                button(0, true);
+                move(ImVec2(ex + 50.0f * s, cy));
+                button(0, false);
+                require(span() > zoomed + 1e-3 && std::abs(panel.anim_view_start() - start) < 1e-6,
+                        "Anim dock: dragging the thumb's right edge did not zoom");
+            }
+            // Its left edge zooms back in.
+            {
+                thumb = panel.anim_rect(15);
+                const float ex = thumb.x + 3.0f * s, cy = (thumb.y + thumb.w) * .5f;
+                const double before = span(), end = panel.anim_view_end();
+                move(ImVec2(ex, cy));
+                button(0, true);
+                move(ImVec2(ex + 30.0f * s, cy));
+                button(0, false);
+                require(span() < before - 1e-3 && std::abs(panel.anim_view_end() - end) < 1e-6,
+                        "Anim dock: dragging the thumb's left edge did not zoom");
+            }
+            settle(20);  // out of the double-click window
+            // Right-drag on empty lane space pans and opens no menu.
+            auto popup_open = [&] {
+                for (auto* window : ctx->Windows)
+                    if (window->Active && std::strstr(window->Name, "##Popup"))
+                        return true;
+                return false;
+            };
+            const float camera_y = y_at(88.0f);
+            for (int which : {1, 2}) {
+                const double start = panel.anim_view_start();
+                const double width = span();
+                // Toward whichever end has room.
+                const float way = panel.anim_view_end() < 3.9 ? -1.0f : 1.0f;
+                move(ImVec2(x_at(2.0), camera_y));
+                button(which, true);
+                for (int step = 1; step <= 3; ++step)
+                    move(ImVec2(x_at(2.0) + way * 25.0f * s * step, camera_y));
+                require(panel.anim_panning(), "Anim dock: a drag did not start panning");
+                button(which, false);
+                settle(2);
+                require(std::abs(panel.anim_view_start() - start) > 1e-3 &&
+                            std::abs(span() - width) < 1e-6,
+                        which == 1 ? "Anim dock: right-drag did not pan"
+                                   : "Anim dock: middle-drag did not pan");
+                require(!popup_open(), "Anim dock: a pan opened the strip menu");
+            }
+            // Right-drag starting on a strip pans too, with no menu.
+            {
+                const double start = panel.anim_view_start();
+                const float clip_lane = y_at(115.0f);
+                // The Clip lane is strips from 0 to 3.85 s.
+                const double on_strip =
+                    std::clamp((panel.anim_view_start() + panel.anim_view_end()) * .5, 0.1, 3.8);
+                const float sx = ruler.x + (ruler.z - ruler.x) *
+                                               float((on_strip - start) / span());
+                const float way = panel.anim_view_end() < 3.9 ? -1.0f : 1.0f;
+                move(ImVec2(sx, clip_lane));
+                button(1, true);
+                for (int step = 1; step <= 3; ++step)
+                    move(ImVec2(sx + way * 20.0f * s * step, clip_lane));
+                button(1, false);
+                settle(2);
+                require(std::abs(panel.anim_view_start() - start) > 1e-3 && !popup_open(),
+                        "Anim dock: a right-drag over a strip opened its menu");
+            }
+            if (output && config.size.x == 1920) {
+                set_loop(true);
+                capture("stage35_anim_zoom_loop_on_warp");
+                set_loop(false);
+                capture("stage35_anim_zoom_loop_off_warp");
+                set_loop(true);
+            }
+            // Double-click on the bar fits all.
+            {
+                const ImVec4 trough = panel.anim_rect(14);
+                const ImVec2 at(trough.x + 30.0f * s, (trough.y + trough.w) * .5f);
+                move(at);
+                button(0, true);
+                button(0, false);
+                button(0, true);
+                button(0, false);
+                require(view_is(0, 4), "Anim dock: double-clicking the zoom bar did not fit all");
+            }
+            // Clicking the trough jumps the view's centre there.
+            move(ImVec2(x_at(1.0), pose_lane));
+            wheel(5);
+            settle(20);
+            {
+                const ImVec4 trough = panel.anim_rect(14);
+                const ImVec2 at(trough.z - 4.0f * s, (trough.y + trough.w) * .5f);
+                move(at);
+                button(0, true);
+                button(0, false);
+                require(std::abs(panel.anim_view_end() - 4.0) < 1e-6,
+                        "Anim dock: clicking the trough did not jump the view");
+            }
+            settle(20);
+            // Double-click on the ruler fits all.
+            move(ImVec2((ruler.x + ruler.z) * .5f, (ruler.y + ruler.w) * .5f));
+            button(0, true);
+            button(0, false);
+            button(0, true);
+            button(0, false);
+            require(view_is(0, 4), "Anim dock: double-clicking the ruler did not fit all");
+            sr::anim_clock_stub.time = 2.0;
+            move(ImVec2(-100, -100));
+            settle(20);
+        }
+
         // 6c. + Add Clip with no playing clip opens Browse clips over the
         //     dock; + Chain sends one chain action and the popup stays.
         observed_actions.clear();

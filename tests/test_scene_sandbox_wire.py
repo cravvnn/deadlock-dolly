@@ -502,6 +502,25 @@ class DispatchTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_delete", 0)
         self.assertEqual(app.project.objects, [])
 
+    def test_tile_drop_carries_held_yaw(self):
+        # R / Shift+R during a tile drag send the yaw in pose[4]; a zero yaw
+        # and a three-coordinate drop keep the default orientation.
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [1, 2, 3, 0, 45, 0, 1])
+        self.assertEqual(app.project.objects[-1].angles, [0.0, 45.0, 0.0])
+        self.assertEqual(app.project.objects[-1].position, [1.0, 2.0, 3.0])
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [1, 2, 3, 0, 0, 0, 1])
+        self.assertEqual(app.project.objects[-1].angles, [0.0, 0.0, 0.0])
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [1, 2, 3])
+        self.assertEqual(app.project.objects[-1].angles, [0.0, 0.0, 0.0])
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [1, 2, 3, 0, 375, 0, 1])
+        self.assertAlmostEqual(app.project.objects[-1].angles[1], 15.0)
+        self.dispatch(app, "scene_sandbox_place_prop", 0,
+                      [1, 2, 3, 0, float("nan"), 0, 1])
+        self.assertEqual(app.project.objects[-1].angles, [0.0, 0.0, 0.0])
+        self.dispatch(app, "scene_sandbox_place_light", 1, [4, 5, 6, 0, -30, 0, 1])
+        self.assertEqual(app.project.objects[-1].angles, [0.0, -30.0, 0.0])
+
     def test_place_prop_and_swap_model(self):
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_prop", 0, [1, 2, 3, 0, 0, 0, 1])

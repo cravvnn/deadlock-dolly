@@ -456,9 +456,44 @@ static void sandbox_regressions() {
     frame();
     io.AddMousePosEvent(1600, 820);
     frame();
+    // GMod-style live preview: the real model follows the drop point in the
+    // world while the tile is held, and R turns it before the drop.
+    namespace ssr = dolly::scene_sandbox_runtime;
+    require(ssr::drag_preview_active && !ssr::drag_preview_holding,
+            "The held tile shows no live 3D preview over the world");
+    require(ssr::drag_preview_model == "models/props_street/citi_crate_01.vmdl_c" &&
+                !ssr::drag_preview_character,
+            "The live preview is not the dragged prop");
+    require(std::abs(ssr::drag_preview_position[2]) < .001f &&
+                ssr::drag_preview_angles[1] == 0.0f,
+            "The live preview is not on the ground drop point");
+    {
+        const float before[2]{ssr::drag_preview_position[0], ssr::drag_preview_position[1]};
+        const auto sets = ssr::drag_preview_sets;
+        io.AddMousePosEvent(1500, 800);
+        frame();
+        require(ssr::drag_preview_sets > sets &&
+                    (ssr::drag_preview_position[0] != before[0] ||
+                     ssr::drag_preview_position[1] != before[1]),
+                "The live preview does not follow the pointer");
+        io.AddKeyEvent(ImGuiKey_R, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_R, false);
+        frame();
+        require(std::abs(panel.sandbox_drag_yaw() - 15.0f) < 1e-4f &&
+                    std::abs(ssr::drag_preview_angles[1] - 15.0f) < 1e-4f,
+                "R did not turn the held preview 15 degrees");
+        io.AddMousePosEvent(1600, 820);
+        frame();
+    }
+    const auto preview_holds = ssr::drag_preview_holds;
+    const auto preview_clears = ssr::drag_preview_clears;
     observed_actions.clear();
     io.AddMouseButtonEvent(0, false);
     frame();
+    require(ssr::drag_preview_holds == preview_holds + 1 && ssr::drag_preview_holding &&
+                ssr::drag_preview_clears == preview_clears,
+            "The drop did not hand the live preview off to the placed row");
     require(panel.rail_drawers_open(), "Dropping a tile closed the Scene drawer");
     require(!panel.sandbox_drag_active(), "The tile drag did not finish");
     require(panel.sandbox_page() == 1, "Dropping a tile switched away from Library");
@@ -469,8 +504,76 @@ static void sandbox_regressions() {
             require(std::isfinite(event.pose[0]) && std::isfinite(event.pose[1]) &&
                         std::isfinite(event.pose[2]) && std::abs(event.pose[2]) < .001,
                     "Ground drop did not resolve on the ground plane");
+            require(std::abs(event.pose[4] - 15.0) < 1e-4,
+                    "The drop did not carry the held yaw in pose[4]");
         }
     require(placed, "Dropping a tile did not place it");
+    // A cancel mid-drag, and a release back over the drawer, remove the
+    // preview at once and place nothing.
+    {
+        const auto placed_actions = observed_actions;
+        auto drag_into_world = [&] {
+            io.AddMousePosEvent(1600, 820);
+            for (int count = 0; count < 20; ++count)
+                frame();
+            io.AddMousePosEvent(grid->Pos.x + 12 * scale, grid->Pos.y + 12 * scale);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMousePosEvent(1600, 820);
+            frame();
+            require(ssr::drag_preview_active && panel.sandbox_drag_active() &&
+                        panel.sandbox_drag_yaw() == 0.0f,
+                    "A new tile drag did not start its own unturned preview");
+        };
+        drag_into_world();
+        auto clears = ssr::drag_preview_clears;
+        panel.cancel_sandbox_interaction();
+        require(!ssr::drag_preview_active && ssr::drag_preview_clears > clears,
+                "A cancel left the live preview in the world");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        drag_into_world();
+        clears = ssr::drag_preview_clears;
+        io.AddMousePosEvent(grid->Pos.x + 40 * scale, grid->Pos.y + 40 * scale);
+        frame();
+        require(!ssr::drag_preview_active && ssr::drag_preview_clears > clears,
+                "Leaving the world kept the live preview");
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool dropped = false;
+        for (const auto& event : observed_actions)
+            dropped |= event.action == dolly::EditorAction::SceneSandboxPlaceProp;
+        require(!dropped && !ssr::drag_preview_active && !panel.sandbox_drag_active(),
+                "A release over the drawer placed the tile or kept its preview");
+        // Escape drops the drag and its preview like a cancel.
+        drag_into_world();
+        clears = ssr::drag_preview_clears;
+        io.AddKeyEvent(ImGuiKey_Escape, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Escape, false);
+        frame();
+        require(!ssr::drag_preview_active && ssr::drag_preview_clears > clears &&
+                    !panel.sandbox_drag_active(),
+                "Escape left the tile drag or its live preview");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        if (!panel.rail_drawers_open() || panel.sandbox_page() != 1) {
+            // Escape may close the drawer: reopen Library for what follows.
+            ctx->NavNextActivateId = scene->GetID("##rail-button");
+            frame();
+            settle();
+            ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+            frame();
+            settle();
+        }
+        require(panel.rail_drawers_open() && panel.sandbox_page() == 1,
+                "The Library did not return after Escape");
+        grid = find("##sandbox-grid");
+        require(grid != nullptr, "The asset browser grid did not return");
+        observed_actions = placed_actions;  // the ground drop, for the wheel checks
+    }
     require(panel.sandbox_drop_source() == 1,
             "Surface placement did not fall back to map ground without live depth");
     // Wheel during a tile drag: the first notch lifts the drop off the ground
@@ -525,6 +628,29 @@ static void sandbox_regressions() {
                 "The Distance override leaked into the next tile drag");
         io.AddMouseButtonEvent(0, false);
         frame();
+        // A held light tile stages its cone / radius helper live at the drop
+        // point and never asks the runtime for a model preview.
+        ctx->NavNextActivateId = drawer()->GetID("Lights##sandbox-source");
+        frame();
+        settle();
+        const auto light_sets = dolly::scene_sandbox_runtime::drag_preview_sets;
+        tile_drag_to(1600, 820);
+        frame();
+        require(panel.sandbox_drag_light_frame() == ImGui::GetFrameCount() - 1 ||
+                    panel.sandbox_drag_light_frame() == ImGui::GetFrameCount(),
+                "A held light tile does not stage its helper at the drop point");
+        require(dolly::scene_sandbox_runtime::drag_preview_sets == light_sets,
+                "A held light tile asked for a model preview");
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool lit = false;
+        for (const auto& event : observed_actions)
+            lit |= event.action == dolly::EditorAction::SceneSandboxPlaceLight;
+        require(lit, "Dropping a light tile did not place it");
+        ctx->NavNextActivateId = drawer()->GetID("Props##sandbox-source");
+        frame();
+        settle();
     }
     settle();
     require(panel.rail_chrome_alpha() > .9f, "UI chrome did not recover after the drop");

@@ -105,6 +105,21 @@ bool held_to_local(const rig::BoneTransform& frame, const double world[7], doubl
     return true;
 }
 
+// One R / Q / E press turns a held tile this many degrees.
+constexpr float kDragYawStep = 15.0f;
+
+// End the tile drag's live 3D preview: a drop holds it until the placed row
+// spawns in its place (no flicker); anything else removes it at once.
+void end_drag_preview(SandboxUiState& sandbox, bool handoff) noexcept {
+    if (!sandbox.drag_preview_live)
+        return;
+    if (handoff)
+        scene_sandbox_runtime::hold_drag_preview_for_handoff();
+    else
+        scene_sandbox_runtime::clear_drag_preview();
+    sandbox.drag_preview_live = false;
+}
+
 // A held Move gesture owns the mouse wheel for push / pull.
 bool gizmo_wheel_mode(const SandboxUiState& sandbox) {
     return sandbox.gizmo.active && sandbox.gizmo.mode == 0;
@@ -595,6 +610,7 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     if (!rail_design_)
         return;
     auto& sandbox = rail_design_->sandbox;
+    end_drag_preview(sandbox, false);
     sandbox.drag_active = false;
     sandbox.drag_distance_override = false;
     sandbox.hover_axis = -1;
@@ -635,6 +651,12 @@ bool OverlayPanel::sandbox_disclosure(unsigned index) const noexcept {
 }
 unsigned OverlayPanel::sandbox_drop_source() const noexcept {
     return rail_design_ ? unsigned(rail_design_->sandbox.drop_source) : 0u;
+}
+float OverlayPanel::sandbox_drag_yaw() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.drag_yaw : 0.0f;
+}
+int OverlayPanel::sandbox_drag_light_frame() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.drag_light_helper_frame : -1;
 }
 ImVec4 OverlayPanel::sandbox_favorite_rect() const noexcept {
     return rail_design_ ? rail_design_->sandbox.favorite_rect : ImVec4();
@@ -1007,6 +1029,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
          (scene_count > 0 && !rail_other_drawer_open() &&
           (!scene_drawer_open || scene_page)));
     auto abandon = [&] {
+        end_drag_preview(sandbox, false);
         sandbox.drag_active = false;
         sandbox.drag_distance_override = false;
         if (sandbox.gizmo.active || sandbox.gizmo.override_active)
@@ -1515,15 +1538,34 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
 
     // A pending tile drag: draw the reticle and resolve the drop on release.
+    // A gesture that ended elsewhere (the drawer, a cancel) leaves no preview.
+    if (!sandbox.drag_active)
+        end_drag_preview(sandbox, false);
     bool drop_ready = false;
+    bool drop_handoff = false;
     Vec3 drop_point{};
     if (sandbox.drag_active) {
         if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
             (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0))) {
+            end_drag_preview(sandbox, false);
             sandbox.drag_active = false;
             sandbox.drag_distance_override = false;
             weather_runtime::clear_surface_probe();
         } else {
+            // R turns the held object 15 degrees left, Shift+R right (Q / E
+            // too); the drop carries the yaw.
+            if (in_scene && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt) {
+                float turn = 0.0f;
+                if (ImGui::IsKeyPressed(ImGuiKey_R))
+                    turn = io.KeyShift ? -kDragYawStep : kDragYawStep;
+                if (ImGui::IsKeyPressed(ImGuiKey_E))
+                    turn += kDragYawStep;
+                if (ImGui::IsKeyPressed(ImGuiKey_Q))
+                    turn -= kDragYawStep;
+                if (turn != 0.0f)
+                    sandbox.drag_yaw =
+                        float(std::remainder(double(sandbox.drag_yaw) + double(turn), 360.0));
+            }
             drop_ready = in_scene && sandbox_place_at(sandbox, view, io.MousePos, drop_point);
             if (in_scene && io.MouseWheel != 0.0f) {
                 // The first notch over a surface lifts this drag into Distance
@@ -1557,25 +1599,47 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                                        io.DisplaySize.x, io.DisplaySize.y);
             else
                 weather_runtime::clear_surface_probe();
+            // The live 3D preview follows the drop point while it resolves in
+            // the world; off the world (over the drawer, no hit) it goes away.
+            if (sandbox.drag_kind == 0 && sandbox.drag_model[0] && drop_ready) {
+                const float position[3]{float(drop_point[0]), float(drop_point[1]),
+                                        float(drop_point[2])};
+                const float angles[3]{0.0f, sandbox.drag_yaw, 0.0f};
+                scene_sandbox_runtime::set_drag_preview(sandbox.drag_model,
+                                                        sandbox.drag_is_character, position,
+                                                        angles, 1.0f);
+                sandbox.drag_preview_live = true;
+            } else if (!drop_ready) {
+                end_drag_preview(sandbox, false);
+            }
             if (in_scene && ImGui::IsMouseReleased(0)) {
                 if (drop_ready) {
                     CameraPose pose{};
                     pose[0] = drop_point[0];
                     pose[1] = drop_point[1];
                     pose[2] = drop_point[2];
-                    d.send(sandbox.drag_kind ? EditorAction::SceneSandboxPlaceLight
-                                             : EditorAction::SceneSandboxPlaceProp,
-                           double(sandbox.drag_id), &pose);
+                    // Yaw in pose[4] (the editor's angles order); 0 keeps
+                    // the three-coordinate drop of earlier builds.
+                    pose[4] = double(sandbox.drag_yaw);
+                    if (d.send(sandbox.drag_kind ? EditorAction::SceneSandboxPlaceLight
+                                                 : EditorAction::SceneSandboxPlaceProp,
+                               double(sandbox.drag_id), &pose))
+                        drop_handoff = sandbox.drag_kind == 0;
                 }
+                // The placed row takes over from the held preview with no gap.
+                end_drag_preview(sandbox, drop_handoff);
                 sandbox.drag_active = false;
                 sandbox.drag_distance_override = false;
                 weather_runtime::clear_surface_probe();
             } else if (!in_scene && ImGui::IsMouseReleased(0)) {
+                end_drag_preview(sandbox, false);
                 sandbox.drag_active = false;
                 sandbox.drag_distance_override = false;
                 weather_runtime::clear_surface_probe();
             }
         }
+        if (!sandbox.drag_active)
+            end_drag_preview(sandbox, false);
     }
 
     // Editor-only light helpers: staging guides for cone, beam and radius.
@@ -1584,6 +1648,28 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const auto& item = scene.items[index];
         if (item.is_light)
             draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
+    }
+    // A held light tile stages its footprint live at the drop point, with the
+    // defaults a drop places (dolly/object_model.py) and the held yaw.
+    if (sandbox.drag_active && sandbox.drag_kind == 1 && drop_ready &&
+        sandbox.drag_id < ss::kWireLightTypeCount) {
+        ss::Item staged{};
+        staged.is_light = true;
+        staged.flags = ss::kRowVisible;
+        staged.light_type = sandbox.drag_id;
+        for (int axis = 0; axis < 3; ++axis)
+            staged.position[axis] = float(drop_point[axis]);
+        staged.angles[1] = sandbox.drag_yaw;
+        staged.scale = 1.0f;
+        staged.color[0] = 1.0f;
+        staged.color[1] = 0.85f;
+        staged.color[2] = 0.65f;
+        staged.intensity = 3.0f;
+        staged.radius = 640.0f;
+        staged.inner_cone = 22.0f;
+        staged.outer_cone = 42.0f;
+        draw_light_helper(dl, view, staged, true, scale);
+        sandbox.drag_light_helper_frame = ImGui::GetFrameCount();
     }
 
     // Bone dots: the selected character's control bones for the Rig drawer's
@@ -2317,15 +2403,19 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         dl->AddLine(ImVec2(io.MousePos.x + 4 * scale, io.MousePos.y - 5 * scale),
                     ImVec2(io.MousePos.x + 9 * scale, io.MousePos.y - 5 * scale),
                     t::U32(t::text_primary), scale);
-        char label[128];
+        char label[160];
+        char turn[32] = "";
+        if (std::abs(sandbox.drag_yaw) >= 0.5f)
+            std::snprintf(turn, sizeof(turn), " \xC2\xB7 Yaw %+.0f\xC2\xB0",
+                          double(sandbox.drag_yaw));
         if (sandbox.drop_source == 2)
-            std::snprintf(label, sizeof(label), "Drop: %s (Distance \xC2\xB7 %.0f u)",
+            std::snprintf(label, sizeof(label), "Drop: %s (Distance \xC2\xB7 %.0f u%s)",
                           sandbox.drag_name[0] ? sandbox.drag_name : "Object",
-                          sandbox.place_distance);
+                          sandbox.place_distance, turn);
         else
-            std::snprintf(label, sizeof(label), "Drop: %s (%s)",
+            std::snprintf(label, sizeof(label), "Drop: %s (%s%s)",
                           sandbox.drag_name[0] ? sandbox.drag_name : "Object",
-                          sandbox_drop_kind(sandbox));
+                          sandbox_drop_kind(sandbox), turn);
         pill(dl, io.MousePos, label, io.DisplaySize, scale);
     }
 
