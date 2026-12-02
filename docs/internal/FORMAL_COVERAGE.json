@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 392,
+  "accounted_units": 393,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -10,17 +10,17 @@
     "generated data/schema": 11,
     "child-job contract open": 4,
     "native owner/delegated contract open": 170,
-    "offline-tool scope": 28
+    "offline-tool scope": 29
   },
   "families": {
-    "L05": 23,
+    "L05": 24,
     "L03": 29,
-    "value": 46,
-    "generated": 10,
-    "L01": 101,
+    "value": 48,
+    "generated": 11,
+    "L01": 122,
     "L02": 55,
-    "L04": 72,
-    "L06": 27
+    "L04": 75,
+    "L06": 29
   },
   "backlog": {
     "L01": {
@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "c76f9d35329c94d4f95e58c86a522b997474059917a578db2cd4277599e73366",
+      "sha256": "8d621ab7980ddad4ff99c22e1afec93fa7fd6a3dcc95c156e0e07f5ca5f18982",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -195,7 +195,7 @@
     },
     {
       "path": "dolly/_runtime_generated.py",
-      "sha256": "1e2c7689d41b4cd07da218204f598b615e84557320917656795ae7ce8eb6af27",
+      "sha256": "f2b73f85077b83e029d1fc67dda848e5e364bf124c43da9152c6a8dfac49a58c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -2445,7 +2445,7 @@
     },
     {
       "path": "dolly/follow_target.py",
-      "sha256": "2257e1cc787cb494af060bece42e4d22b5e30b210ea41fc1ea3d2add919c814f",
+      "sha256": "9835bd3166d307b01dcae83806e4629b7812e1a37f99bc7ed51a0139d89721ed",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -8998,7 +8998,7 @@
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
-      "sha256": "4cff52e6731cbd95c984b7bc40aa120ae980d8724c2ff37f065518a83ee9c1a6",
+      "sha256": "15aaa778d09a976613427e547cbbfa796907d99c5ddf1ee5a37e4b1fe8209a61",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9724,7 +9724,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "edc66040bd0e761cdc860296583f26f80017663c64f2273415917ff2b77452e0",
+      "sha256": "06309bcfca76e6d6108bb066581b60550a5226fd49162492df44de80e6361b72",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9779,7 +9779,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "6fa4678c47822f4291e1061e1b44ac5196e72ae4d10b914d8126b6549659e1d6",
+      "sha256": "4778522379eb7f98222a49ce6d577c22848550e116b79716acfb59873bf0898f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10106,7 +10106,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "e06f292e7096c95e51f3d87b94eb1391a61f27c7cf0cf265fd71e3d5f174cbf2",
+      "sha256": "1ade5cb2e8f1a4d1e6df6ea356d2ecb15fd5be522f3c85cba15334f38c58df4c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11531,7 +11531,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "89ae9be647f1bc474acb3e90c81cb9db547c16c530c47e7f62e74c5f80f94041",
+      "sha256": "e210895891d53108f8480ddd3b84b01d6197e1a67a8ef2cb933a06d837539d91",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12221,7 +12221,7 @@
     },
     {
       "path": "native/src/native_gameplay_effects_win.hpp",
-      "sha256": "c825c10699f4c6c78fc3e2fcddf1e8331f69eb98f887538e6366acbf313c7909",
+      "sha256": "c6ebab0a876ec3d0104e50a36fd2393aee4ee6135390c9ccab76afeaf151568c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13984,6 +13984,49 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged)."
+    },
+    {
+      "path": "tools/stage_ci_release.py",
+      "sha256": "09b3235e1f1267858c5d5ed4e127113878361bed50e6c82d558c8cba89a75847",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L06",
+      "disposition": "offline-tool scope",
+      "reason": "Invoked as a local tool/job; generated files/processes are checked by build/release owners. No claim of formal tool crash/network correctness.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_build_tooling.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Stage a finished GitHub Actions Windows build into the local dist folder.",
+        "classes": [],
+        "functions": [
+          "_run",
+          "release_names",
+          "verify_artifact",
+          "find_run",
+          "main"
+        ],
+        "imports": [
+          "__future__",
+          "argparse",
+          "datetime",
+          "json",
+          "pathlib",
+          "re",
+          "release_files",
+          "shutil",
+          "subprocess",
+          "sys",
+          "tempfile",
+          "zipfile"
+        ],
+        "persistent_state_signals": [
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261130": "2026-11-30: CI-built release staging tool (publisher workflow); see commit log"
     }
   ],
   "models": {
@@ -22832,15 +22875,35 @@
       "path": "tests/test_stage_ui.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.7.75-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/profiles/deadlock-2026-12-01-6894-complete.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/unlocker-build-6894.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tools/stage_ci_release.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage"
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 614,
-    "implementation/tool": 376,
+    "metadata/configuration/documentation input": 630,
+    "implementation/tool": 392,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 127,
-    "external dependency/resource": 214
+    "test/support input": 137,
+    "external dependency/resource": 217
   },
   "unclassified": 0,
   "full_program_formal_verified": false,

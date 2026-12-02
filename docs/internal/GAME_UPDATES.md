@@ -79,6 +79,14 @@ dropped) and was discarded by the completeness guard as designed. Recorded game
 audio was not exercised live. This does not certify every replay, recording
 mode or driver.
 
+The Scene Sandbox light normalizer relocates to `0x22d4b60` on the 6894 client
+(`+0x320` from 6891, verified at the `CreateLightObject` caller `0xa93eb1` with
+identical length `0x273`), and the drop-shadow helper pair relocates to
+`0x651f50` (`UpdateDropShadow`) and `0x651ea0` (`DestroyDropShadow`, `-0x60`
+from 6891, exact 23- and 24-byte prologues and decal field offsets). The
+supporting modules (`scenesystem.dll`, `resourcesystem.dll`, `meshsystem.dll`)
+keep their reviewed identities and prologues unchanged.
+
 ## November 30 build 6891 review
 
 Build 6891 changes `client.dll`, `server.dll` and the Steam depot manifests;
