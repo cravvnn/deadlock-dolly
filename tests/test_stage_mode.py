@@ -28,7 +28,8 @@ class StageConsole(FakeConsole):
         self.values.update(r_drawviewmodel=1.0, snd_mute_losefocus=1.0, host_framerate=0.0,
                            r_wait_on_present=0.0, citadel_trooper_spawn_enabled=1.0,
                            citadel_npc_spawn_enabled=1.0, citadel_neutral_spawn_enabled=1.0,
-                           citadel_spawn_practice_bots=1.0, citadel_hud_hide_own_health=0.0)
+                           citadel_spawn_practice_bots=1.0, citadel_hud_hide_own_health=0.0,
+                           citadel_photomode_enabled=0.0)
 
 
 class FakeBridge:
@@ -446,8 +447,8 @@ class StageConsoleWithMap(StageConsole):
         return super()._request_item(command)
 
 
-def startup_controller(stage):
-    bridge = MidtownBridge("stage:" + stage)
+def startup_controller(stage, bridge_cls=None):
+    bridge = (bridge_cls or MidtownBridge)("stage:" + stage)
     controller, _ = stage_controller(stage=stage, bridge=bridge)
     console = StageConsoleWithMap(bridge)
     controller._console = console
@@ -603,8 +604,10 @@ class StagePlayableHeroTests(unittest.TestCase):
             self.assertEqual((console.values["citadel_hud_visible"], console.values["hud_free_cursor"],
                               console.values["r_drawviewmodel"]), (1, 0, 1))
             self.assertEqual(console.values["citadel_hide_replay_hud"], 0)  # Its original.
-            # The own health bar shows again for walking (its original).
+            # The own health bar shows again for walking (its original), and
+            # photo mode is off so the hero's own particles draw again.
             self.assertEqual(console.values["citadel_hud_hide_own_health"], 0)
+            self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
             for name, value in stage_mode.NPC_OFF_CVARS.items():
                 self.assertEqual(console.values[name], value, name)
             self.assertFalse(any("spec_target" in sent or "citadel_spectator_mode" in sent
@@ -618,6 +621,7 @@ class StagePlayableHeroTests(unittest.TestCase):
         self.assertEqual((console.values["citadel_hud_visible"], console.values["r_drawviewmodel"],
                           console.values["citadel_hide_replay_hud"]), (1, 1, 0))
         self.assertEqual(console.values["citadel_hud_hide_own_health"], 0)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
 
     def test_play_hero_skips_replay_spectator_and_health_checks(self):
         bridge = FakeBridge()
@@ -675,6 +679,185 @@ class StagePlayableHeroTests(unittest.TestCase):
         self.assertIn("owner == EditorOwner::GameUI && !in_game_shortcut(i)", editor)
         self.assertIn("owner == EditorOwner::Disabled && !in_game_shortcut(i)", editor)
         self.assertIn("(state.paused || state.stage) && !state.manual_active", editor)
+
+
+class RecordingBridge(MidtownBridge):
+    """A Midtown bridge with the native recorder's start / stop / status."""
+
+    def __init__(self, name="stage:dl_midtown"):
+        super().__init__(name)
+        self.video = {"state": "idle", "ack": 0}
+        self.videos = []
+
+    def video_status(self):
+        return dict(self.video, width=1280, height=720, fps=60)
+
+    def start_video(self, path, **options):
+        self.videos.append((path, options))
+        self.video.update(state="recording", ack=self.video["ack"] + 1)
+
+    def stop_video(self, *, cancel=False):
+        self.video.update(state="cancelled" if cancel else "completed", ack=self.video["ack"] + 1)
+
+
+class RecordedWaits:
+    """A stop event whose waits are recorded instead of slept."""
+
+    def __init__(self):
+        self.waits = []
+        self._set = False
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        return self._set
+
+    def set(self):
+        self._set = True
+
+    def clear(self):
+        self._set = False
+
+    def is_set(self):
+        return self._set
+
+
+class StageParticleTests(unittest.TestCase):
+    def test_photomode_hides_the_hero_particles_and_play_hero_restores_them(self):
+        controller, console = stage_controller()
+        self.assertEqual(stage_mode.STAGE_HUD_VALUES[stage_mode.STAGE_PHOTOMODE], 1)
+        self.assertIn(stage_mode.STAGE_PHOTOMODE, stage_mode.STAGE_PLAY_RESTORED)
+        controller._apply_stage_hud()
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 1)
+        self.assertIsNotNone(controller._stage_particles_hidden_at)
+        # Re-applying while photo mode is already on does not restart the fade.
+        controller._stage_particles_hidden_at = first = 5.0
+        controller._apply_stage_hud()
+        self.assertEqual(controller._stage_particles_hidden_at, first)
+        self.assertEqual(controller._stage_restore[stage_mode.STAGE_PHOTOMODE], 0)
+        controller._apply_stage_play_hud()
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
+        controller._apply_stage_hud()
+        self.assertIsNone(controller._restore_stage_settings())
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
+
+    def test_a_user_who_already_uses_photo_mode_keeps_it(self):
+        controller, console = stage_controller()
+        console.values[stage_mode.STAGE_PHOTOMODE] = 1.0
+        controller._apply_stage_hud()
+        self.assertIsNone(getattr(controller, "_stage_particles_hidden_at", None))
+        controller._apply_stage_play_hud()
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 1)
+
+    def test_settle_waits_only_for_the_rest_of_the_fade(self):
+        controller, _ = stage_controller()
+        controller._stop_event = waits = RecordedWaits()
+        self.assertEqual(controller._stage_wait_particles_settled(), 0.0)
+        with patch.object(stage_mode.time, "monotonic", return_value=100.0):
+            controller._stage_particles_hidden_at = 99.0
+            self.assertAlmostEqual(controller._stage_wait_particles_settled(),
+                                   stage_mode.STAGE_PARTICLE_SETTLE_S - 1.0)
+            controller._stage_particles_hidden_at = 90.0
+            self.assertEqual(controller._stage_wait_particles_settled(), 0.0)
+        self.assertEqual(len(waits.waits), 1)
+        self.assertAlmostEqual(waits.waits[0], stage_mode.STAGE_PARTICLE_SETTLE_S - 1.0)
+
+
+class StageVideoExportTests(unittest.TestCase):
+    """VideoExport on a Stage project: no replay tick, start from either view."""
+
+    REPLAY_ONLY = ("demo_pause", "demo_resume", "demo_goto", "demo_gototick", "demo_timescale",
+                   "playdemo")
+
+    def take(self, root, *, from_camera):
+        from dolly.video_export import VideoExport, VideoOptions, recording_ready
+        controller, console, bridge, patches = startup_controller("dl_midtown", RecordingBridge)
+        self.addCleanup(lambda: [active.stop() for active in patches])
+        controller.start_stage("game", "dl_midtown")
+        bridge.state = "armed"
+        controller._stop_event = waits = RecordedWaits()
+        if from_camera:
+            controller.enter_native_flight()
+            controller._stage_particles_hidden_at -= 60  # Long settled.
+        # Play hero keeps the session ready for recording.
+        real = Controller.status(controller)
+        self.assertEqual(real["startup_stage"], "editing_ready")
+        self.assertEqual(real["game_ui_visible"], not from_camera)
+        # A Stage shot has no replay tick: start_tick stays at its default.
+        project = Project(name="Stage", keyframes=[Keyframe(0, 0, 0, 100, 0, 90, 0),
+                                                   Keyframe(1, 100, 50, 120, 5, 80, 0),
+                                                   Keyframe(2, 200, 0, 100, 0, 70, 0)])
+        self.assertEqual(project.start_tick, 0)
+        self.assertTrue(recording_ready(dict(real, connected=True, camera_backend="native")))
+        console.values["mat_viewportscale"] = 1.0
+        bridge.calls.clear()
+        console.requests.clear()
+        events = []
+        options = VideoOptions(root / "take.mp4", fps=60, codec="h264_nvenc",
+                               ffmpeg_path=root / "ffmpeg.exe", fixed_step=True, depth=True,
+                               depth_exr=True, camera_track=True, bundle_audio=True)
+
+        def ready_status():
+            return dict(Controller.status(controller), connected=True, camera_backend="native")
+
+        with patch.object(controller, "status", ready_status), \
+                patch("dolly.video_export.resolve_ffmpeg", lambda configured: root / "ffmpeg.exe"), \
+                patch("dolly.video_export.ffmpeg_encoder_names", lambda ffmpeg: None):
+            export = VideoExport(controller)
+            status = export.start(options, project=project, before_record=lambda: events.append("movie"))
+            self.assertEqual(status["state"], "recording")
+            self.assertEqual(events, ["movie"])
+            (path, native), = bridge.videos
+            self.assertEqual(Path(path), root / "take" / "take.mp4")
+            for key in ("fixed_step", "depth", "depth_exr", "camera_track", "shot_only"):
+                self.assertIs(native[key], True, key)
+            self.assertEqual(native["fps"], 60)
+            # The camera opened on the shot's first key under the stage identity.
+            flights = [c for c in bridge.calls if isinstance(c, tuple) and c[0] == "start_flight"]
+            first = project.evaluate(0)
+            self.assertEqual(flights[-1][1], "stage:dl_midtown")
+            self.assertEqual(tuple(flights[-1][3][:5]),
+                             tuple(first[k] for k in ("x", "y", "z", "pitch", "yaw")))
+            self.assertFalse(controller._game_ui_visible)
+            for name, value in stage_mode.STAGE_HUD_VALUES.items():
+                self.assertEqual(console.values[name], value, name)
+            # Fixed-step timing drives the stage clock; no replay timescale.
+            self.assertEqual(console.values["host_framerate"], 60)
+            self.assertIn(("configure_editor", {"stage_fixed_step_fps": 60}), bridge.calls)
+            self.assertEqual(controller._recording_replay, (controller._session, "stage:dl_midtown", 0))
+            # The prepared shot is consumed by Play, then the take finishes.
+            controller._wait_for_recorder_ready = lambda: {"state": "recording"}
+            self.assertIsNone(controller._prepare_native_shot_replay(project, 0))
+            final = export.stop()
+        self.assertEqual(final["state"], "completed")
+        self.assertFalse(export.finish_pending)
+        self.assertIsNone(controller._export_timing)
+        self.assertIsNone(controller._export_resolution)
+        self.assertEqual(console.values["mat_viewportscale"], 1)
+        self.assertEqual(console.values["host_framerate"], 0)
+        self.assertIn(("configure_editor", {"stage_fixed_step_fps": 0}), bridge.calls)
+        sent = " ; ".join(console.requests)
+        for command in self.REPLAY_ONLY:
+            self.assertNotIn(command, sent)
+        # Play hero after the export brings the walking hero and its particles back.
+        controller.toggle_game_ui(True)
+        self.assertTrue(controller._game_ui_visible)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
+        self.assertEqual(console.values["citadel_hud_visible"], 1)
+        return waits.waits
+
+    def test_multipass_take_started_while_playing_the_hero(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            waits = self.take(Path(root), from_camera=False)
+        # Photo mode turned on as the take opened the camera: wait out the fade.
+        self.assertEqual(len(waits), 1)
+        self.assertGreater(waits[0], stage_mode.STAGE_PARTICLE_SETTLE_S - 1.0)
+
+    def test_multipass_take_started_in_the_native_camera(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            waits = self.take(Path(root), from_camera=True)
+        self.assertEqual(waits, [])
 
 
 class StageSandboxTests(unittest.TestCase):

@@ -43,12 +43,20 @@ NPC_OFF_CVARS = {"citadel_trooper_spawn_enabled": 0, "citadel_npc_spawn_enabled"
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
 # The Native Camera hides the game HUD, its free cursor and the view model, and
 # the playable hero's own world-space health bar, which citadel_hud_visible 0
-# leaves floating where the hidden Midtown hero stands.
+# leaves floating where the hidden Midtown hero stands. Deadlock's photo mode
+# also stops the particle systems attached to the local hero (Abrams' blue
+# book), which the native mesh hide cannot reach; placed sandbox objects,
+# lights and world particles keep drawing.
+STAGE_PHOTOMODE = "citadel_photomode_enabled"
 STAGE_HUD_VALUES = {"citadel_hud_visible": 0, "citadel_hide_replay_hud": 1,
                     "hud_free_cursor": 0, "r_drawviewmodel": 0,
-                    "citadel_hud_hide_own_health": 1}
+                    "citadel_hud_hide_own_health": 1, STAGE_PHOTOMODE: 1}
 # Play hero returns these to the user's journaled originals.
-STAGE_PLAY_RESTORED = ("citadel_hide_replay_hud", "citadel_hud_hide_own_health")
+STAGE_PLAY_RESTORED = ("citadel_hide_replay_hud", "citadel_hud_hide_own_health", STAGE_PHOTOMODE)
+# Photo mode stops the hero's particles from emitting; the live ones fade out
+# over about two seconds (measured on build 6894). A take prepared sooner
+# waits for the rest of this, so its first frames carry no fading glow.
+STAGE_PARTICLE_SETTLE_S = 2.5
 # Playing the hero shows the normal playable HUD and view model with mouse
 # look. The free cursor stays off: it would turn walking into a menu cursor.
 STAGE_PLAY_HUD_VALUES = {"citadel_hud_visible": 1, "hud_free_cursor": 0, "r_drawviewmodel": 1}
@@ -328,21 +336,37 @@ class StageModeMixin:
 
     def _apply_stage_hud(self):
         """Hide the HUD, free cursor and view model; originals return on disconnect."""
-        self._journal_stage_hud()
+        current = self._journal_stage_hud()[1]
         self._request("; ".join(name + " " + numeric(value) for name, value in STAGE_HUD_VALUES.items()))
         self._verify_game_ui_values(dict(STAGE_HUD_VALUES))
+        if current.get(STAGE_PHOTOMODE) != STAGE_HUD_VALUES[STAGE_PHOTOMODE]:
+            self._stage_particles_hidden_at = time.monotonic()
+
+    def _stage_wait_particles_settled(self):
+        """Let the hero's stopped particles finish fading before a take starts."""
+        hidden_at = getattr(self, "_stage_particles_hidden_at", None)
+        if hidden_at is None:
+            return 0.0
+        remaining = hidden_at + STAGE_PARTICLE_SETTLE_S - time.monotonic()
+        if remaining > 0:
+            self._stop_event.wait(remaining)
+        return max(0.0, remaining)
 
     def _journal_stage_hud(self):
-        """Save the first originals of every HUD control either view writes."""
+        """Save the first originals of every HUD control either view writes.
+
+        Returns the journal and the values read now.
+        """
         journal = self._stage_journal()
         output = self._request("; ".join(STAGE_HUD_VALUES))
-        for name in STAGE_HUD_VALUES:
-            journal.setdefault(name, read_cvar_value(name, output))
-        return journal
+        current = {name: read_cvar_value(name, output) for name in STAGE_HUD_VALUES}
+        for name, value in current.items():
+            journal.setdefault(name, value)
+        return journal, current
 
     def _apply_stage_play_hud(self):
         """The normal playable HUD, view model and mouse look; NPCs stay off."""
-        journal = self._journal_stage_hud()
+        journal = self._journal_stage_hud()[0]
         values = dict(STAGE_PLAY_HUD_VALUES)
         for name in STAGE_PLAY_RESTORED:
             original = journal.get(name)
@@ -364,6 +388,7 @@ class StageModeMixin:
         if restoration_error:
             raise RuntimeError(restoration_error)
         self._apply_stage_play_hud()
+        self._stage_particles_hidden_at = None
         self._game_ui_visible = True
         self._message("Playing the hero. Press Esc to swap hero; use your Dolly panel or free "
                       "camera bind to return to Native Camera.", playing=False, paused_flight=False)
@@ -484,6 +509,8 @@ class StageModeMixin:
         self.enter_native_flight(pose=pose)
         if project is None:
             self._resume_debug_view()
+        # Started from Play hero, the hero's particles began fading just now.
+        self._stage_wait_particles_settled()
         self._recording_replay = (self._session, self._session_name(), 0)
         self._message("Stage prepared for recording. Play the shot once, then finish recording.")
 
