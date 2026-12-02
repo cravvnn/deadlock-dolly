@@ -492,12 +492,15 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         clip_popup_close(d);
         return;
     }
+    if (!anim_view_)
+        popup.from_dock = false;
     const ss::Item& item = scene_ptr->items[index];
-    // Opened from the Anim dock's + Add Clip, or with the Anim dock open:
-    // building the timeline is the point, so + Add to timeline is primary and
-    // double-click / Enter chain the clip onto it; Apply (one looping clip)
-    // stays a secondary button. From the Rig drawer alone, Apply leads.
-    const bool timeline_first = popup.from_dock || anim_view_;
+    // While the Anim dock is open (including when opened from its + Add Clip
+    // button), building the timeline is the point, so + Add to timeline is
+    // primary and double-click / Enter chain the clip onto it; Apply (one
+    // looping clip) stays a secondary button. From the Rig drawer alone, Apply
+    // leads.
+    const bool timeline_first = anim_view_;
     const std::uint32_t uid = popup.uid;
     auto& io = ImGui::GetIO();
     const float sc = k::Scale();
@@ -643,8 +646,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             k::ShowTooltip(timeline_first
                                ? "Up/Down browse, Enter or double-click adds the clip to the Anim "
                                  "timeline, Esc closes. Drag the 3D preview to orbit, wheel zooms."
-                               : "Up/Down browse, Enter applies, Esc closes. Drag the 3D preview "
-                                 "to orbit, wheel zooms.");
+                               : "Up/Down browse, Enter or double-click applies, Esc closes. Drag "
+                                 "the 3D preview to orbit, wheel zooms.");
         // "Browse clips · Abrams".
         const float ty = title.Min.y + 14 * sc;
         k::PaintText(dl, k::Role::Title, "Browse clips", ImVec2(title.Min.x + kPad * sc, ty), 18,

@@ -1219,6 +1219,15 @@ void test_installed() {
             }
             require(shown_roots == std::min(roots, kMaxBoneHandles),
                     slug + ": Extras dots cut an appendage root");
+            // "All" prioritizes core body role joints over Extras roots so
+            // high-appendage heroes never drop main limbs under the handle cap.
+            const auto all_dots = handle_bones(classes, bind.parents, Region::Count);
+            for (std::size_t b = 0; b < classes.size(); ++b) {
+                const BoneClass& c = classes[b];
+                if (c.role != Role::None && !c.helper && c.rank <= 1 && c.region != Region::Extras)
+                    require(std::find(all_dots.begin(), all_dots.end(), int(b)) != all_dots.end(),
+                            slug + ": All dots dropped core role bone " + bind.names[b]);
+            }
         }
         std::printf("  %-24s hands %c%c eyes %-14s jaw %-8s lids %zu face %2zu krill %c wings %d/%d "
                     "tail %2zu\n",
@@ -1352,6 +1361,60 @@ void test_installed() {
             for (int j = 0; j < finger.count; ++j)
                 require(name_of(mis, finger.bones[j]).rfind("darm_", 0) != 0,
                         "Mirage: the detached arm's fingers stay off her own hand");
+        // Point keeps the innermost finger straight even when Index is absent
+        // (Troopers), and Fist turns 1-joint / 2-joint leaf fingers too
+        // (Guardian, Vindicta index, Ivy / Vyper finger_extra).
+        for (const char* slug : {"amber_trooper", "sapphire_trooper", "vindicta", "ivy", "vyper"}) {
+            const auto [rig, s] = check(slug);
+            const auto cls = classify(s);
+            const RigMap rmap = build_rig_map(s, cls);
+            Pose point;
+            const HandShape shape = hand_preset_shape(HandPreset::Point);
+            point.set_detail(Detail::HandPresetL, float(int(HandPreset::Point)));
+            point.set_detail(Detail::HandCurlL, float(shape.curl));
+            point.set_detail(Detail::HandThumbL, float(shape.thumb));
+            Skeleton shaped;
+            const Skeleton& base = shape_skeleton(s, s, rig, point, shaped) ? shaped : s;
+            const auto deltas = character_deltas(base, rmap, &rig, point, nullptr);
+            const int inner = rig.hands[0].inner_knuckle();
+            const int outer = rig.hands[0].outer_knuckle();
+            require(inner >= 0 && outer >= 0 && inner != outer,
+                    std::string(slug) + ": Point has distinct inner and outer knuckles");
+            const auto turn_deg = [&](int bone) {
+                const Quat q = deltas[std::size_t(bone)];
+                return 2.0f * std::acos(std::clamp(std::abs(q.w), 0.0f, 1.0f)) * kRad;
+            };
+            // On Point, the inner finger stays much straighter than the outer curled finger.
+            require(turn_deg(outer) > 25.0f && turn_deg(outer) > turn_deg(inner) + 15.0f,
+                    std::string(slug) + ": Point keeps inner finger straight and curls outer");
+        }
+        for (const char* slug : {"guardian", "vindicta", "ivy", "vyper"}) {
+            const auto [rig, s] = check(slug);
+            const auto cls = classify(s);
+            const RigMap rmap = build_rig_map(s, cls);
+            Pose fist, open;
+            const HandShape fs = hand_preset_shape(HandPreset::Fist);
+            const HandShape os = hand_preset_shape(HandPreset::Open);
+            fist.set_detail(Detail::HandPresetL, float(int(HandPreset::Fist)));
+            fist.set_detail(Detail::HandCurlL, float(fs.curl));
+            open.set_detail(Detail::HandPresetL, float(int(HandPreset::Open)));
+            open.set_detail(Detail::HandCurlL, float(os.curl));
+            Skeleton sf, so;
+            const Skeleton& bf = shape_skeleton(s, s, rig, fist, sf) ? sf : s;
+            const Skeleton& bo = shape_skeleton(s, s, rig, open, so) ? so : s;
+            const auto df = character_deltas(bf, rmap, &rig, fist, nullptr);
+            const auto do_ = character_deltas(bo, rmap, &rig, open, nullptr);
+            for (Finger f : {Finger::Index, Finger::Middle, Finger::Ring, Finger::Pinky}) {
+                const FingerChain& chain = rig.hands[0].fingers[std::size_t(f)];
+                if (chain.count < 1 || chain.count >= 3)
+                    continue;
+                const Quat rel = quat_multiply(df[std::size_t(chain.bones[0])],
+                                               quat_conjugate(do_[std::size_t(chain.bones[0])]));
+                const float deg = 2.0f * std::acos(std::clamp(std::abs(rel.w), 0.0f, 1.0f)) * kRad;
+                require(deg > 30.0f, std::string(slug) + ": Fist vs Open moves short finger " +
+                                         name_of(s, chain.bones[0]));
+            }
+        }
     }
     std::printf("idle bends agreeing with the palm side: %zu of %zu fingers\n", curl_agree,
                 curl_checked);

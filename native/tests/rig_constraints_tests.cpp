@@ -762,9 +762,11 @@ void test_installed() {
                 if (bound[d])
                     continue;
                 const ConstraintDef& def = list.defs[d];
+                char hex[16];
+                std::snprintf(hex, sizeof(hex), "0x%08x", def.slave.hash);
                 require(!has(def.slave.hash),
                         std::string(entry.slug) + ": a constraint on present bone " +
-                            def.slave.name + " was disabled");
+                            def.slave.name + " (" + hex + ") was disabled");
                 ++stripped;
             }
             disabled_stripped += stripped;

@@ -535,6 +535,11 @@ class DispatchTests(unittest.TestCase):
         self.assertAlmostEqual(clips[1]["start_s"], 0.6 - 0.15)
         self.dispatch(app, "scene_anim_clip", hero, [3, 0x1005, 12.0, 0.15, 1.0, 3, 0])
         self.assertEqual(app.project.anim_timeline["duration_s"], 13.0)
+        # Chaining when strips already exist still clears a leftover single clip.
+        self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1006, 0.0, 1.0, 3, 0])
+        self.assertTrue(rig_pose.clip_of(app.project.objects[hero].rig_pose))
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1007, 1.0, 0.15, 1.0, 3, 0])
+        self.assertFalse(rig_pose.clip_of(app.project.objects[hero].rig_pose))
         for bad in ([3, 0, 1.0, 0.15, 1.0, 3, 0], [3, 7, 1.0, 1.5, 1.0, 3, 0],
                     [3, 7, 0.01, 0.15, 1.0, 3, 0], [3, 7, 1.0, 0.15, 1.0, 4, 0],
                     [3, 7, 1.0, 0.15, 1.0, 3, 0.01]):

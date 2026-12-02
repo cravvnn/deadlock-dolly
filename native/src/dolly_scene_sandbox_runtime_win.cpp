@@ -2346,7 +2346,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         const bool details = pose && !pose->details_default() && state.expressions.fits(base);
         const rig::Skeleton& shown =
             details && rig::shape_skeleton(base, state.skeleton, state.expressions, *pose,
-                                           state.shaped)
+                                           state.shaped, upright)
                 ? state.shaped
                 : base;
         rig::LookTarget look;

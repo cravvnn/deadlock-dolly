@@ -451,34 +451,32 @@ std::vector<BoneClass> classify(const Skeleton& skeleton) {
     for (std::size_t i = 0; i < count; ++i)
         classes[i] = classify_name(skeleton.names[i]);
     // A soft helper ("..._end", "..._JNT") that carries a real bone is a joint.
+    // Walk bottom-up so chained soft helpers above a real bone all promote.
     std::vector<char> real_child(count, 0);
-    for (std::size_t i = 0; i < count; ++i)
-        if (!classes[i].helper && parent_of(i) >= 0)
-            real_child[std::size_t(parent_of(i))] = 1;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (!classes[i].helper || !real_child[i])
-            continue;
-        try {
-            if (!soft_helper(tokenize(skeleton.names[i]), skeleton.names[i]))
-                continue;
-        } catch (...) {
-            continue;
+    for (std::size_t i = count; i-- > 0;) {
+        if (classes[i].helper && real_child[i]) {
+            Tokens tokens;
+            try {
+                tokens = tokenize(skeleton.names[i]);
+            } catch (...) {
+                tokens = {};
+            }
+            if (tokens.count && soft_helper(tokens, skeleton.names[i])) {
+                BoneClass real = classes[i];
+                real.helper = false;
+                real.region = named_region(tokens, real.side);
+                if (tokens.items[0] == "spine" || tokens.items[0] == "pelvis")
+                    real.region = Region::Torso;
+                else if (tokens.items[0] == "neck" || tokens.items[0] == "head")
+                    real.region = Region::Head;
+                classes[i] = real;
+            }
         }
-        BoneClass real = classify_name(skeleton.names[i]);
-        real.helper = false;
-        // Re-read without the helper mark: a named region, else inherit.
-        Tokens tokens;
-        try {
-            tokens = tokenize(skeleton.names[i]);
-        } catch (...) {
-            continue;
+        if (!classes[i].helper) {
+            const int parent = parent_of(i);
+            if (parent >= 0)
+                real_child[std::size_t(parent)] = 1;
         }
-        real.region = named_region(tokens, real.side);
-        if (tokens.items[0] == "spine" || tokens.items[0] == "pelvis")
-            real.region = Region::Torso;
-        else if (tokens.items[0] == "neck" || tokens.items[0] == "head")
-            real.region = Region::Head;
-        classes[i] = real;
     }
     for (std::size_t i = 0; i < count; ++i) {
         if (classes[i].region != Region::Count)
@@ -1361,10 +1359,16 @@ bool all_bone(const std::vector<BoneClass>& classes, const std::vector<std::int1
     // wing_0, a tail_0, a cape's first joint) with a real bone below it.
     if (cls.region != Region::Extras || bone >= parents.size())
         return false;
-    const int parent = parents[bone];
-    if (parent >= 0 && std::size_t(parent) < classes.size() &&
-        classes[std::size_t(parent)].region == Region::Extras &&
-        !classes[std::size_t(parent)].helper)
+    int ancestor = parents[bone];
+    while (ancestor >= 0 && std::size_t(ancestor) < classes.size() &&
+           classes[std::size_t(ancestor)].helper) {
+        const int next = parents[std::size_t(ancestor)];
+        if (next >= ancestor)
+            break;
+        ancestor = next;
+    }
+    if (ancestor >= 0 && std::size_t(ancestor) < classes.size() &&
+        classes[std::size_t(ancestor)].region == Region::Extras)
         return false;
     for (std::size_t child = bone + 1; child < parents.size() && child < classes.size(); ++child)
         if (parents[child] == int(bone) && !classes[child].helper)
@@ -1387,7 +1391,16 @@ std::vector<int> handle_bones(const std::vector<BoneClass>& classes,
     std::vector<int> depth(classes.size(), 0);
     if (parents.size() == classes.size())
         for (std::size_t bone = 0; bone < classes.size(); ++bone) {
-            const int parent = parents[bone];
+            int parent = parents[bone];
+            if (!classes[bone].helper) {
+                while (parent >= 0 && std::size_t(parent) < bone &&
+                       classes[std::size_t(parent)].helper) {
+                    const int next = parents[std::size_t(parent)];
+                    if (next >= parent)
+                        break;
+                    parent = next;
+                }
+            }
             if (parent >= 0 && std::size_t(parent) < bone &&
                 classes[std::size_t(parent)].region == classes[bone].region)
                 depth[bone] = depth[std::size_t(parent)] + 1;
@@ -1396,11 +1409,11 @@ std::vector<int> handle_bones(const std::vector<BoneClass>& classes,
         const BoneClass& cls = classes[bone];
         const bool role = cls.role != Role::None && !cls.helper;
         if (all) {
-            // "All": the main body's joints plus each appendage's root (an
-            // extra limb set stays in its region).
+            // "All": main body role joints first, then each appendage's root
+            // up to the handle cap (an extra limb set stays in its region).
             if (parents.size() == classes.size() ? all_bone(classes, parents, bone)
                                                   : role && cls.rank <= 1)
-                picked.push_back(int(bone));
+                (role ? picked : plain).push_back(int(bone));
             continue;
         }
         if (cls.region != region || (cls.helper && region != Region::Other))

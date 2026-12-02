@@ -349,8 +349,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                        (pose->clip.in_place ? anim::kStripInPlace : 0u);
                 d.send(EditorAction::SceneAnimClip, double(selected), &p);
             } else {
-                // No clip yet: open Browse clips for the character; picking one
-                // there sets its clip, and + Add Clip places it.
+                // No clip yet: open Browse clips for the character in
+                // timeline-first mode so picking one adds it straight to the
+                // Anim timeline.
                 auto& popup = d.sandbox.clip_popup;
                 clip_popup_close(d);
                 popup.open = true;

@@ -992,7 +992,7 @@ def _anim_chain(app, event, publish, values):
             timeline, obj.uid, identity, length, blend, path=path, speed=speed,
             loop=bool(flags & anim_timeline.STRIP_LOOP),
             in_place=bool(flags & anim_timeline.STRIP_IN_PLACE))
-    if promoted:
+    if active:
         app.project = picks.set_rig_pose(app.project, index,
                                          rig_pose.with_clip(obj.rig_pose, None))
     _anim_set(app, timeline)

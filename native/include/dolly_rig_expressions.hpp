@@ -187,8 +187,10 @@ bool look_target(const BoneTransform& root, const double world[3], LookTarget& o
 // on the bind hand's locals and the face bones shifted by Smile and Brows.
 // False (and `out` untouched) when nothing changes, so the caller keeps
 // `base`. `bind` must share the skeleton (it may be `base` itself).
+// `reference` is the upright pose a clip replaced, so Smile/Brows keep the
+// head's posed forward axis even without eye bones.
 bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const ExpressionRig& rig,
-                    const Pose& pose, Skeleton& out);
+                    const Pose& pose, Skeleton& out, const Skeleton* reference = nullptr);
 
 // Every bone's delta for `pose` on `base`: the quick controls, then hands,
 // face and extras, then the bone overrides, then the eyes (Look at camera
