@@ -2229,6 +2229,8 @@ void editor_input_checks() {
                 dolly::gBlocked[vk] = false;
             }
             const auto before = event_count();
+            require(dolly::reserved_input_configured(VK_F10) && !dolly::reserved_input_configured('K'),
+                    "The Flight binding must be swallowed while the game owns input");
             dolly::key_event(VK_F10, true);
             dolly::key_event(VK_F10, false);
             const auto& event = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
@@ -2254,6 +2256,8 @@ void editor_input_checks() {
         dolly::gKeys['J'] = false;
         dolly::gBlocked['J'] = false;
         const auto before = event_count();
+        require(!dolly::reserved_input_configured(VK_F10) && dolly::reserved_input_configured('J'),
+                "Rebound Flight shortcut reservation did not follow bindings[11]");
         dolly::key_event(VK_F10, true);
         dolly::key_event(VK_F10, false);
         require(event_count() == before, "An unbound default Flight key stayed a shortcut");

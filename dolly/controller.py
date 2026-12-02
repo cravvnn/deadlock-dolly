@@ -1071,6 +1071,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._demo = path
             self._stage_map = stage
             self._stage_restore = {}
+            self._stage_particles_hidden_at = None
             self._protocol = protocol
             self._invalidate_probe()
             self._restore.clear()
@@ -3725,13 +3726,18 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 self._require_probe()
                 self._require_demo()
                 self._require_native_dof_support(project)
-                if not self._stage_map:
+                was_stage_play = bool(self._stage_map and self._game_ui_visible)
+                if self._stage_map:
+                    self._stage_enter_camera_view()
+                else:
                     self._request("demo_pause")
                 self._snapshot(project)
                 bridge = self._native_bridge()
                 bridge.prepare(project, shot_time, 1.0, True, self._session_name())
                 self._native_active = True
                 self._native_manual = True
+                if was_stage_play:
+                    bridge.configure_editor(owner="panel")
                 self._detach_spectator_view()
                 status = bridge.status()
                 self._require_native_demo(status)
@@ -4114,9 +4120,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._remember_game_ui_settings()
             if self._console_open:
                 self.toggle_console(enabled=False)
+            self._check_paused_cancelled()
             self._hide_game_ui()
             self._game_ui_visible = False
-            self._check_paused_cancelled()
             bridge = self._native_bridge()
             # With no supplied pose, the callback seeds from the currently
             # rendered view, including a held path endpoint. No spec_goto or
@@ -4126,6 +4132,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             options = {"owner": owner} if owner != "flight" else {}
             armed = None
             try:
+                self._check_paused_cancelled()
                 armed = bridge.start_flight(self._session_name(), pose=pose, cancelled=cancelled,
                                             playback=None, **options)
                 self._native_active = self._native_manual = True
@@ -5347,6 +5354,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             if self._stage_map:
                 if bridge is None:
                     raise RuntimeError("Stage mode requires the native camera bridge.")
+                self._stage_enter_camera_view()
                 bridge.prepare(project, shot_time, 1.0, True, self._session_name())
                 self._native_active = self._native_manual = True
                 status = bridge.status()
@@ -6520,8 +6528,10 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             self._recording_warmup = None
             self._recording_pending = False
             for journal in ('_game_ui_restore','_playback_restore','_replay_hud_restore',
-                            '_healthbar_restore','_near_opacity_restore','_look_restore','_dof_shader_restore','_restore'):
+                            '_healthbar_restore','_near_opacity_restore','_look_restore',
+                            '_dof_shader_restore','_stage_restore','_restore'):
                 getattr(self,journal,{}).clear()
+            self._stage_particles_hidden_at = None
             self._game_hero_restore = None
             self._replay_hud_session = None
             self._layer_hidden = self._matte_cvar_restore = None

@@ -235,9 +235,7 @@ bool speed_key(EditorOwner owner, unsigned vk) noexcept {
            !(modifiers() & 3u) && !key_down(VK_LWIN) && !key_down(VK_RWIN) &&
            (vk == VK_OEM_PLUS || vk == VK_ADD || vk == VK_OEM_MINUS || vk == VK_SUBTRACT);
 }
-bool reserved_input(unsigned vk) noexcept {
-    if (!configured() || !focused())
-        return false;
+bool reserved_input_configured(unsigned vk) noexcept {
     if (vk == VK_F7)
         return true;
     auto owner = gOwner.load();
@@ -269,11 +267,19 @@ bool reserved_input(unsigned vk) noexcept {
         if (b.vk && b.vk == vk && b.modifiers == modifiers())
             return true;
     }
-    for (unsigned i : {9u, 10u})
+    for (unsigned i : {9u, 10u, 11u}) {
+        if (i == 11u && owner != EditorOwner::GameUI && owner != EditorOwner::Disabled)
+            continue;
         if ((owner != EditorOwner::Console || (i == 9 && function_key(vk))) &&
             c->bindings[i].vk == vk && c->bindings[i].modifiers == modifiers())
             return true;
+    }
     return false;
+}
+bool reserved_input(unsigned vk) noexcept {
+    if (!configured() || !focused())
+        return false;
+    return reserved_input_configured(vk);
 }
 bool reshade_owner_tracked() noexcept {
     return gReShadePriorOwner.load() != EditorOwner::Unfocused;

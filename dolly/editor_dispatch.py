@@ -1135,7 +1135,12 @@ def _native_operation(app, label, function, bridge, *, complete=None):
                 # runs. A failed opening must not be mistaken for confirmed
                 # game-UI ownership; keep Dolly's retry controls available.
                 confirmed_ui = app.controller.status().get("game_ui_visible", False)
-                owner = "console" if state.get("console_open") else ("game_ui" if confirmed_ui else "panel")
+                unprobed_disabled = (state.get("input_mode") == "disabled"
+                                     and getattr(app.controller, "_probe_result", None) is None)
+                owner = ("console" if state.get("console_open")
+                         else "game_ui" if confirmed_ui
+                         else "disabled" if unprobed_disabled
+                         else "panel")
                 bridge.configure_editor(owner=owner)
             except (RuntimeError, ValueError, OSError):
                 LOG.exception("Could not restore native input after a failed action")

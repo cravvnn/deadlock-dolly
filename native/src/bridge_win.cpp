@@ -996,7 +996,6 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     static std::uint32_t previous_mode = 0;
     // Stage sessions (no replay) time Play from QPC or the fixed-step counter.
     static stage::Clock stage_clock;
-    static std::uint32_t stage_hidden = 0;
     // The shot's classic particles from the last camera command, so they keep falling
     // through the game's own camera while its replay UI (F9) owns the view.
     struct Particles {
@@ -1108,7 +1107,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                  state == State::Completed) &&
                 command && command->wire.mode != std::uint32_t(Mode::Release);
             bool capture_active = false;
-            if (stage_session && !faulted && admitted && !lease_active) {
+            if (editor_stage_mode() && !faulted && admitted && !lease_active) {
                 const auto recorder = video::status().state;
                 capture_active = player_capture::is_capture_active() ||
                                  recorder == video::State::starting ||
@@ -1117,10 +1116,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             if (stage::hides_local_hero(stage_session, faulted, admitted, lease_active,
                                         capture_active))
                 wanted = stage_local_pawn_handle();
-            if (wanted != stage_hidden) {
-                stage_hidden = wanted;
+            if (wanted != player_capture::stage_hidden_handle())
                 player_capture::set_stage_hidden_handle(wanted);
-            }
         }
         char effect_restore_message[192]{};
         if ((state == State::Fault || state == State::Stopped) && !gEffects.restore()) {

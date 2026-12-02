@@ -276,6 +276,7 @@ class StageModeMixin:
         # clear awards no souls, boons or kill-feed entries to the hero.
         self._stage_npc_preamble(clear=True)
         hero = self._stage_spawn_playable_hero(cancel_event)
+        self._check_startup_cancelled(cancel_event)
         self._request(STAGE_SWAP_HERO_COMMAND, allow_error=True)
         evidence.update(map=self._stage_map, loaded=True, hero=STAGE_HERO, team=STAGE_TEAM,
                         hero_spawned=hero == STAGE_HERO)
@@ -299,6 +300,8 @@ class StageModeMixin:
         selected = None
         while time.monotonic() < deadline:
             self._check_startup_cancelled(cancel_event)
+            if not self._alive():
+                return hero
             hero = self._stage_player_hero()
             if hero == STAGE_HERO:
                 return hero
@@ -308,8 +311,12 @@ class StageModeMixin:
             if hero is not None and (selected is None or now - selected >= 2):
                 self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
                 selected = now
-            time.sleep(.25)
-        if selected is None:
+            if cancel_event is not None:
+                cancel_event.wait(.25)
+            else:
+                time.sleep(.25)
+        self._check_startup_cancelled(cancel_event)
+        if selected is None and self._alive():
             self._request(STAGE_SELECT_HERO_COMMAND, allow_error=True)
             hero = self._stage_player_hero()
         if hero != STAGE_HERO:
@@ -344,12 +351,14 @@ class StageModeMixin:
 
     def _stage_wait_particles_settled(self):
         """Let the hero's stopped particles finish fading before a take starts."""
+        if self._stop_event.is_set():
+            raise RuntimeError("Recording preparation was cancelled.")
         hidden_at = getattr(self, "_stage_particles_hidden_at", None)
         if hidden_at is None:
             return 0.0
         remaining = hidden_at + STAGE_PARTICLE_SETTLE_S - time.monotonic()
-        if remaining > 0:
-            self._stop_event.wait(remaining)
+        if remaining > 0 and self._stop_event.wait(remaining):
+            raise RuntimeError("Recording preparation was cancelled.")
         return max(0.0, remaining)
 
     def _journal_stage_hud(self):
@@ -370,7 +379,7 @@ class StageModeMixin:
         values = dict(STAGE_PLAY_HUD_VALUES)
         for name in STAGE_PLAY_RESTORED:
             original = journal.get(name)
-            values[name] = original if original is not None else STAGE_HUD_VALUES[name]
+            values[name] = original if original is not None else 0
         self._request("; ".join(name + " " + numeric(value) for name, value in values.items()))
         self._verify_game_ui_values(values)
 
@@ -405,10 +414,13 @@ class StageModeMixin:
         if not journal or not self._alive() or self._console is None:
             if not self._alive():
                 self._stage_restore = {}
+                self._stage_particles_hidden_at = None
             return None
         try:
             self._request("; ".join(name + " " + numeric(value) for name, value in sorted(journal.items())))
             self._stage_restore = {}
+            self._stage_particles_hidden_at = None
+            self._game_ui_visible = True
         except Exception as exc:  # noqa: BLE001 - disconnect must still finish
             LOG.warning("Stage settings restoration remains pending: %s", exc)
             return "Stage HUD settings could not be restored. " + str(exc)
@@ -497,8 +509,6 @@ class StageModeMixin:
         bridge = self._native_bridge()
         if bridge is None:
             raise RuntimeError("Recording preparation requires the native camera.")
-        if frozen:
-            return
         pose = self._native_pose(bridge.status(), "applied_pose" if self._native_active else "original_pose")
         self.stop()
         self._stop_event.clear()
@@ -556,6 +566,8 @@ class StageModeMixin:
             export = getattr(self, "_export_timing", None)
             if export and export.get("speed"):
                 speed = float(export["speed"])
+            elif export is None:
+                self._publish_stage_fixed_step(0, required=False)
             self.suspend_export_timing()
             if rate not in (30, 60, 120):
                 raise ValueError("Choose a command rate of 30, 60, or 120.")

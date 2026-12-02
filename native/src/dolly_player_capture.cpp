@@ -715,7 +715,7 @@ void remember_hide_owner(int result, std::uint32_t owner, std::uint32_t engineFr
     }
     hideRecords[result].store(fingerprint, std::memory_order_relaxed);
     hideOwners[result].store((std::uint64_t(engineFrame) << 32) | owner,
-                             std::memory_order_relaxed);
+                             std::memory_order_release);
 }
 // Diagnostics keep a chronological log. Shot exports recycle only unreferenced
 // slots; GPU evidence stays pinned until verification and redirect both finish.
@@ -1898,7 +1898,7 @@ bool allow_draw(ID3D11DeviceContext* c, unsigned instances, unsigned first) noex
     unsigned index = 0;
     if (!hide_instance_index(instances, stride, offset, info.w[4], first, HideSlots, index))
         return true;
-    const std::uint64_t entry = hideOwners[index].load(std::memory_order_relaxed);
+    const std::uint64_t entry = hideOwners[index].load(std::memory_order_acquire);
     const std::uint64_t now = frame();
     const bool attachHit =
         !capturing &&

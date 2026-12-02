@@ -859,6 +859,63 @@ class StageVideoExportTests(unittest.TestCase):
             waits = self.take(Path(root), from_camera=True)
         self.assertEqual(waits, [])
 
+    def test_seek_and_select_camera_from_play_hero_hide_hud_and_switch_owner(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller("dl_midtown", bridge)
+        controller.probe()
+        controller._game_ui_visible = True
+        project = Project(name="Stage", keyframes=[Keyframe(0, 0, 0, 100, 0, 90, 0),
+                                                   Keyframe(2, 200, 0, 100, 0, 70, 0)])
+        controller.select_paused_camera(project, 0.0)
+        self.assertFalse(controller._game_ui_visible)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 1)
+        self.assertEqual(console.values["citadel_hud_visible"], 0)
+        self.assertIn(("configure_editor", {"owner": "panel"}), bridge.calls)
+        controller.toggle_game_ui(True)
+        self.assertTrue(controller._game_ui_visible)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
+        bridge.calls.clear()
+        controller.seek(project, 1.0)
+        self.assertFalse(controller._game_ui_visible)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 1)
+        self.assertEqual(console.values["citadel_hud_visible"], 0)
+        self.assertIn(("configure_editor", {"owner": "panel"}), bridge.calls)
+
+    def test_prepare_recording_frozen_from_play_hero_still_enters_camera_and_settles(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller("dl_midtown", bridge)
+        controller.probe()
+        controller._game_ui_visible = True
+        waits = RecordedWaits()
+        controller._stop_event = waits
+        project = Project(name="Stage", keyframes=[Keyframe(0, 0, 0, 100, 0, 90, 0),
+                                                   Keyframe(2, 200, 0, 100, 0, 70, 0)])
+        controller._stage_prepare_recording(project, frozen=True)
+        self.assertFalse(controller._game_ui_visible)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 1)
+        self.assertEqual(len(waits.waits), 1)
+        self.assertEqual(controller._recording_replay, (controller._session, "stage:dl_midtown", 0))
+
+    def test_particle_settle_wait_honors_stop_cancellation(self):
+        bridge = FakeBridge()
+        controller, _console = stage_controller("dl_midtown", bridge)
+        controller._stage_particles_hidden_at = stage_mode.time.monotonic()
+        controller._stop_event.set()
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            controller._stage_wait_particles_settled()
+
+    def test_disconnect_and_dead_session_reset_stage_ui_and_particle_state(self):
+        bridge = FakeBridge()
+        controller, console = stage_controller("dl_midtown", bridge)
+        controller._apply_stage_hud()
+        controller._game_ui_visible = False
+        self.assertIsNotNone(controller._stage_particles_hidden_at)
+        self.assertIsNone(controller._restore_stage_settings())
+        self.assertEqual(controller._stage_restore, {})
+        self.assertIsNone(controller._stage_particles_hidden_at)
+        self.assertTrue(controller._game_ui_visible)
+        self.assertEqual(console.values[stage_mode.STAGE_PHOTOMODE], 0)
+
 
 class StageSandboxTests(unittest.TestCase):
     def test_placed_characters_join_the_players_matte(self):
