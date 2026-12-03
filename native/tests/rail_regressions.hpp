@@ -4640,7 +4640,7 @@ static void rig_tab_regressions(const char* output) {
                     require(inside(panel.clip_popup_widget_rect(part), tight),
                             "Browse clips: a compact part leaves the popup");
                 require(inside(panel.clip_popup_widget_rect(40), panel.clip_popup_widget_rect(42)),
-                        "Browse clips: + Add to timeline leaves the deck");
+                        "Browse clips: + Chain leaves the deck");
                 click(panel.clip_popup_widget_rect(41));
                 settle(3);
                 const ImVec4 roomy = panel.clip_popup_widget_rect(0);
@@ -4650,13 +4650,38 @@ static void rig_tab_regressions(const char* output) {
                                 1.0f &&
                             inside(stage, roomy) && stage.x > panel.clip_popup_widget_rect(3).z,
                         "Browse clips: 3D Preview did not widen on screen at this resolution");
-                click(panel.clip_popup_widget_rect(41));
-                settle(3);
-                const ImVec4 back = panel.clip_popup_widget_rect(0);
-                require(!panel.clip_popup_preview_open() &&
-                            std::abs((back.z - back.x) - (tight.z - tight.x)) <= 1.0f &&
-                            empty(panel.clip_popup_widget_rect(6)),
-                        "Browse clips: 3D Preview off did not narrow back at this resolution");
+                // Dragging the title bar while 3D Preview is on clears the
+                // auto-clamp shift so closing 3D Preview never jumps back.
+                if (display.x == 1920 && display.y == 1080) {
+                    const ImVec4 title_bar = panel.clip_popup_widget_rect(1);
+                    const ImVec2 grab((title_bar.x + title_bar.z) * 0.5f,
+                                      (title_bar.y + title_bar.w) * 0.5f);
+                    io.AddMousePosEvent(grab.x, grab.y);
+                    frame();
+                    io.AddMouseButtonEvent(0, true);
+                    frame();
+                    io.AddMousePosEvent(grab.x - 40.0f, grab.y);
+                    frame();
+                    io.AddMouseButtonEvent(0, false);
+                    settle(2);
+                    const float dragged_x = panel.clip_popup_widget_rect(0).x;
+                    click(panel.clip_popup_widget_rect(41));
+                    settle(3);
+                    const ImVec4 after_drag = panel.clip_popup_widget_rect(0);
+                    require(!panel.clip_popup_preview_open() &&
+                                std::abs(after_drag.x - dragged_x) <= 1.0f &&
+                                std::abs((after_drag.z - after_drag.x) - (tight.z - tight.x)) <= 1.0f &&
+                                empty(panel.clip_popup_widget_rect(6)),
+                            "Browse clips: closing 3D Preview after dragging jumped the window");
+                } else {
+                    click(panel.clip_popup_widget_rect(41));
+                    settle(3);
+                    const ImVec4 back = panel.clip_popup_widget_rect(0);
+                    require(!panel.clip_popup_preview_open() &&
+                                std::abs((back.z - back.x) - (tight.z - tight.x)) <= 1.0f &&
+                                empty(panel.clip_popup_widget_rect(6)),
+                            "Browse clips: 3D Preview off did not narrow back at this resolution");
+                }
             }
             require(observed_actions.empty(),
                     "Browse clips: resizing across resolutions sent an editor action");

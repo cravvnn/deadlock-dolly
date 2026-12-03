@@ -2773,9 +2773,8 @@ void advance_anim_clock(const StageStep& step) noexcept {
                 std::lock_guard<std::mutex> lock(gAnimMutex);
                 gAnimRestart = false;
             }
-            // Play at (or past) the end of a timeline that does not loop
-            // replays it.
-            if (!gAnim->loop && gAnimTime >= play_end - 1e-3)
+            // Play at (or past) the animation end starts cleanly from 0.00 s.
+            if (gAnimTime >= play_end - 1e-3)
                 gAnimTime = 0.0;
         }
         bool ended = false;

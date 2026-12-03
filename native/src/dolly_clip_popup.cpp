@@ -639,6 +639,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                                                             title.GetHeight()));
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
             popup.gesture = 1;
+            popup.preview_shift = 0;
             popup.x = std::round(popup.x + io.MouseDelta.x);
             popup.y = std::round(popup.y + io.MouseDelta.y);
         } else if (popup.gesture == 1 && !ImGui::IsItemActive()) {
@@ -690,7 +691,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             if (pressed) {
                 popup.preview_open = !preview;
                 if (popup.preview_open) {
-                    const float wide = std::round(popup.w + kPreviewGrow * sc);
+                    const float wide =
+                        std::min(display_w, std::round(popup.w + kPreviewGrow * sc));
                     const float x = std::round(
                         std::clamp(popup.x, 0.f, std::max(0.f, display_w - wide)));
                     popup.preview_shift = popup.x - x;
@@ -1152,7 +1154,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         const ImRect deck = snap(ImRect(ImVec2(mid_x, body_bottom - deck_h * sc),
                                         ImVec2(mid_x + mid_w * sc, body_bottom)));
         popup.deck_rect = rect4(deck);
-        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_field), 6 * sc);
+        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_window), 6 * sc);
         dl->AddRect(ImVec2(deck.Min.x + .5f, deck.Min.y + .5f),
                     ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_soft), 6 * sc, 0,
                     1.0f);
@@ -1286,7 +1288,8 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 if (k::Button("Close##clip-popup-close-button", w, k::Btn::Secondary))
                     close_now = true;
             };
-            constexpr float close_w = 58, freeze_w = 64;
+            constexpr float close_w = 58;
+            const float freeze_w = freezing ? 72.0f : 64.0f;
             const float second_w = timeline_first ? 62.0f : 74.0f;
             k::BeginRow(30, 6);
             if (actions_one_row) {
@@ -1330,6 +1333,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         const bool hot = ImGui::IsItemHovered() || ImGui::IsItemActive();
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
             popup.gesture = 2;
+            popup.preview_shift = 0;
             popup.w = std::round(popup.w + io.MouseDelta.x);
             popup.h = std::round(popup.h + io.MouseDelta.y);
         } else if (popup.gesture == 2 && !ImGui::IsItemActive()) {

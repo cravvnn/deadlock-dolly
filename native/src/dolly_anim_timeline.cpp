@@ -278,19 +278,31 @@ double wrap_time(double time, double duration, bool loop) noexcept {
 
 double content_end(const Timeline& timeline) noexcept {
     double end = 0.0;
-    for (const Strip& strip : timeline.strips)
-        end = std::max(end, double(strip.end()));
-    for (const PoseKey& key : timeline.poses)
-        end = std::max(end, double(key.time));
-    for (const MoveKey& key : timeline.moves)
-        end = std::max(end, double(key.time));
+    for (const Strip& strip : timeline.strips) {
+        const double value = double(strip.end());
+        if (std::isfinite(value))
+            end = std::max(end, value);
+    }
+    for (const PoseKey& key : timeline.poses) {
+        const double value = double(key.time);
+        if (std::isfinite(value))
+            end = std::max(end, value);
+    }
+    for (const MoveKey& key : timeline.moves) {
+        const double value = double(key.time);
+        if (std::isfinite(value))
+            end = std::max(end, value);
+    }
     const double duration = std::isfinite(timeline.duration) ? double(timeline.duration) : 0.0;
-    return std::isfinite(end) ? std::clamp(end, 0.0, std::max(0.0, duration)) : 0.0;
+    return std::clamp(end, 0.0, std::max(0.0, duration));
 }
 
 double playback_end(const Timeline& timeline) noexcept {
     const double end = content_end(timeline);
-    return end > kPlaybackEndMin ? end : double(timeline.duration);
+    if (end > kPlaybackEndMin)
+        return end;
+    return std::isfinite(timeline.duration) && timeline.duration > 0.0f ? double(timeline.duration)
+                                                                       : 0.0;
 }
 
 double advance_playback(double time, double step, double play_end, double duration, bool loop,
@@ -336,7 +348,7 @@ std::vector<double> snap_landmarks(const Timeline& timeline) {
 bool snap_time(const std::vector<double>& landmarks, double time, double px_per_second,
                double radius_px, double duration, double& out) noexcept {
     if (!std::isfinite(time) || !std::isfinite(px_per_second) || px_per_second <= 0.0 ||
-        !(radius_px >= 0.0))
+        !std::isfinite(radius_px) || !(radius_px >= 0.0))
         return false;
     double best = radius_px;
     bool found = false;

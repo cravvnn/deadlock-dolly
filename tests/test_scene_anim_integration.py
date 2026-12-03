@@ -24,7 +24,7 @@ def _anim_with_move(uid, times=(0.0, 2.0)):
 
 
 class DesktopPublicationTests(unittest.TestCase):
-    """C3: a desktop Scene edit republishes the timeline instead of wiping it."""
+    """A desktop Scene edit republishes the timeline instead of wiping it."""
 
     def test_push_scene_sandbox_carries_the_timeline_and_playhead(self):
         from dolly.gui import DollyApp
@@ -56,7 +56,7 @@ class DesktopPublicationTests(unittest.TestCase):
 
 
 class ProjectRefreshTests(unittest.TestCase):
-    """C4: a replaced project refreshes the Scene list before the game hears."""
+    """A replaced project refreshes the Scene list before the game hears."""
 
     def test_refresh_project_refreshes_objects_before_configure(self):
         from dolly import gui
@@ -101,7 +101,7 @@ class ProjectRefreshTests(unittest.TestCase):
                 _native_bridge=lambda: bridge, _follow_settings=None, _startup_evidence={}))
         editor_publication.configure(app)
         self.assertEqual(published[-1]["selected"], -1)
-        # m1: re-attaching a prop to another bone republishes.
+        # Re-attaching a prop to another bone republishes.
         project = app.project
         hero_uid = project.objects[0].uid
         objects = list(project.objects) + [PlacedObject(
@@ -117,7 +117,7 @@ class ProjectRefreshTests(unittest.TestCase):
 
 
 class StageFixedStepLockTests(unittest.TestCase):
-    """M2: the publication reads one snapshot and suspend/resume order flags
+    """The publication reads one snapshot and suspend/resume order flags
     before the native rate."""
 
     def make_owner(self):
@@ -165,7 +165,7 @@ class StageFixedStepLockTests(unittest.TestCase):
         self.assertEqual(export_timing.stage_fixed_step_rate(SimpleNamespace()), 0)
 
     def test_set_and_clear_export_timing_gate_stage_rate(self):
-        """Review #7 Finding #2: pending during set_export_timing and
+        """Pending during set_export_timing and
         restore_pending during/after failed clear_export_timing report 0."""
         from dolly import export_timing
         from test_reviewed_owners import TimingOwner
@@ -205,7 +205,7 @@ class StageFixedStepLockTests(unittest.TestCase):
 
 
 class PlayheadEpochTests(unittest.TestCase):
-    """Review #7 Finding #1: explicit seek back to 0.0 / prior playhead or
+    """Explicit seek back to 0.0 / prior playhead or
     project switch bumps playhead_epoch so signature & native both adopt."""
     make_app = anim_cases.DispatchTests.make_app
     dispatch = anim_cases.DispatchTests.dispatch
@@ -254,7 +254,7 @@ class PlayheadEpochTests(unittest.TestCase):
         self.assertEqual(unpacked["playhead_epoch"], 1)
 
     def test_desktop_scene_edits_autokey_move_tracks(self):
-        """Review #7 Finding #4: desktop Scene transform/color/intensity/aim
+        """Desktop Scene transform/color/intensity/aim
         auto-key objects that already have move tracks."""
         from dolly.gui import DollyApp
         stub = sandbox_cases.DesktopSceneHistoryTests.make_stub(
@@ -292,7 +292,7 @@ class AutokeyTests(unittest.TestCase):
     event = staticmethod(anim_cases.DispatchTests.event)
 
     def test_full_timeline_refuses_the_edit_atomically(self):
-        """M3: MAX_MOVE_KEYS reached: neither the transform nor a key lands."""
+        """MAX_MOVE_KEYS reached: neither the transform nor a key lands."""
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
         light = len(app.project.objects) - 1
@@ -310,7 +310,7 @@ class AutokeyTests(unittest.TestCase):
         self.assertEqual(app.project.objects[light].position, [10.0, 20.0, 30.0])
 
     def test_reset_freeze_and_aim_autokey(self):
-        """M6: Reset, Freeze and Aim from camera re-key a keyed object."""
+        """Reset, Freeze and Aim from camera re-key a keyed object."""
         app = self.make_app()
         hero = self.place_character(app)
         self.dispatch(app, "scene_sandbox_rig_control", hero, [1, 25, 0, 0, 0, 0, 0])
@@ -337,7 +337,7 @@ class AutokeyTests(unittest.TestCase):
         self.assertNotEqual(moves[1]["angles"], moves[0]["angles"])
 
     def test_intermediate_key_holds_the_shown_frame(self):
-        """Bug 3: + Key between two keys captures the interpolated frame."""
+        """+ Key between two keys captures the interpolated frame."""
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_prop", 1, [0, 0, 0, 0, 0, 0, 1])
         crate = len(app.project.objects) - 1
@@ -362,7 +362,7 @@ class AutokeyTests(unittest.TestCase):
 
 
 class PruneAndPackTests(unittest.TestCase):
-    """M4: desktop Delete / Clear All prune; pack([]) drops every row."""
+    """Desktop Delete / Clear All prune; pack([]) drops every row."""
 
     def test_pack_with_no_objects_drops_every_row(self):
         full = _anim_with_move(9)
@@ -385,7 +385,7 @@ class PruneAndPackTests(unittest.TestCase):
 
 
 class StripTrimTests(unittest.TestCase):
-    """M5: a float32 left-edge trim at the floor is the minimum length."""
+    """A float32 left-edge trim at the floor is the minimum length."""
 
     def test_float32_floor_is_accepted(self):
         value = anim.validate(anim_cases.timeline(clips=[anim_cases.strip(length=0.04999995)]))
@@ -396,7 +396,7 @@ class StripTrimTests(unittest.TestCase):
 
 class RecoveryAndModelTests(unittest.TestCase):
     def test_dead_session_recovery_forgets_the_stage_map(self):
-        """M7: a later replay launch is not treated as the dead Stage."""
+        """A later replay launch is not treated as the dead Stage."""
         from dolly.controller import Controller
         controller = Controller()
         controller._session = SimpleNamespace(process=SimpleNamespace(poll=lambda: 1),
@@ -406,7 +406,7 @@ class RecoveryAndModelTests(unittest.TestCase):
         self.assertIsNone(controller._stage_map)
 
     def test_model_path_holds_at_most_255_utf8_bytes(self):
-        """m1: the wire row keeps a terminator after the path."""
+        """The wire row keeps a terminator after the path."""
         base = PlacedObject(library_id="stock_prop", model="models/" + "a" * 241 + ".vmdl_c",
                             kind="prop")
         base.validate()
@@ -417,7 +417,7 @@ class RecoveryAndModelTests(unittest.TestCase):
 
 
 class RetimeTests(unittest.TestCase):
-    """m5 / Bug 4: Project.retime scales the timeline with the camera keys."""
+    """Project.retime scales the timeline with the camera keys."""
 
     def project(self):
         timeline = anim.validate(anim_cases.timeline(

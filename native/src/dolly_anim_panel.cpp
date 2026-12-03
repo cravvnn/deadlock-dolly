@@ -359,7 +359,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 send_playhead(clock.time);
                 return;
             }
-            if (!loop && now >= play_end - 1e-3)
+            if (now >= play_end - 1e-3)
                 send_playhead(0.0);
             sr::set_anim_playing(true);
         };
@@ -779,10 +779,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         std::vector<double> marks = anim::snap_landmarks(*timeline);
         if (graph)
             for (const auto& key : graph->graph_keys())
-                marks.push_back(key.time);
+                if (key.time >= 0.0 && key.time <= double(duration))
+                    marks.push_back(key.time);
         double snapped = raw;
-        if (anim::snap_time(marks, time_of(screen_x), 1.0 / px_time, anim::kSnapRadiusPx,
-                            double(duration), snapped))
+        if (anim::snap_time(marks, raw, 1.0 / px_time, anim::kSnapRadiusPx, double(duration),
+                            snapped))
             anim_.scrub_snapped = true;
         return snapped;
     };
@@ -1460,27 +1461,20 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         dl->AddRectFilled(screen(x_of(duration), kRulerY), screen(track_end, lanes_bottom),
                           ImGui::GetColorU32(ImVec4(0, 0, 0, .18f)));
     // The loop end: where Play repeats or stops, when the animation ends
-    // before the duration. A small accent bracket on the ruler, a quiet
-    // hairline through the lanes and, with Loop on, a faint veil past it.
+    // before the duration. The small accent bracket sits on the ruler here;
+    // the lane hairline and loop veil paint after the opaque lane bodies below.
     anim_.loop_end_x = 0;
-    if (has_tracks && play_end < double(duration) - 1e-3) {
-        const float x = x_of(play_end);
-        if (x >= kTrackX - 1 && x <= track_end + 1) {
-            const float px = std::round(o.x + x * s) + .5f;
-            if (loop)
-                dl->AddRectFilled(ImVec2(px, o.y + kLanesY * s),
-                                  screen(std::min(x_of(double(duration)), track_end), lanes_bottom),
-                                  ImGui::GetColorU32(ImVec4(0, 0, 0, .10f)));
-            dl->AddLine(ImVec2(px, o.y + kLanesY * s), ImVec2(px, o.y + lanes_bottom * s),
-                        t::U32(t::Mix(t::border_default, t::accent_default, .45f)), s);
-            const ImU32 mark = t::U32(loop ? t::accent_default : t::text_muted);
-            const float top = o.y + (kRulerY + 3) * s, foot = o.y + (kRulerY + kRulerH) * s;
-            dl->AddLine(ImVec2(px, top), ImVec2(px, foot), mark, 1.5f * s);
-            dl->AddLine(ImVec2(px - 5 * s, top), ImVec2(px + .75f * s, top), mark, 1.5f * s);
-            dl->AddLine(ImVec2(px - 5 * s, foot - .75f * s), ImVec2(px + .75f * s, foot - .75f * s),
-                        mark, 1.5f * s);
-            anim_.loop_end_x = px;
-        }
+    const bool has_loop_end = has_tracks && play_end < double(duration) - 1e-3;
+    const float loop_end_design = has_loop_end ? x_of(play_end) : 0.0f;
+    if (has_loop_end && loop_end_design >= kTrackX - 1 && loop_end_design <= track_end + 1) {
+        const float px = std::round(o.x + loop_end_design * s) + .5f;
+        const ImU32 mark = t::U32(loop ? t::accent_default : t::text_muted);
+        const float top = o.y + (kRulerY + 3) * s, foot = o.y + (kRulerY + kRulerH) * s;
+        dl->AddLine(ImVec2(px, top), ImVec2(px, foot), mark, 1.5f * s);
+        dl->AddLine(ImVec2(px - 5 * s, top), ImVec2(px + .75f * s, top), mark, 1.5f * s);
+        dl->AddLine(ImVec2(px - 5 * s, foot - .75f * s), ImVec2(px + .75f * s, foot - .75f * s),
+                    mark, 1.5f * s);
+        anim_.loop_end_x = px;
     }
     dl->PopClipRect();
 
@@ -1589,6 +1583,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // ----- Paint tracks ---------------------------------------------------------
     dl->PushClipRect(screen(kTrackX, kLanesY), screen(track_end, lanes_bottom), true);
+    if (has_loop_end) {
+        const float px = std::round(o.x + loop_end_design * s) + .5f;
+        if (loop && loop_end_design <= track_end) {
+            const float veil_left = std::max(px, o.x + kTrackX * s);
+            const ImVec2 veil_end = screen(std::min(x_of(double(duration)), track_end), lanes_bottom);
+            if (veil_end.x > veil_left)
+                dl->AddRectFilled(ImVec2(veil_left, o.y + kLanesY * s), veil_end,
+                                  ImGui::GetColorU32(ImVec4(0, 0, 0, .14f)));
+        }
+        if (loop_end_design >= kTrackX - 1 && loop_end_design <= track_end + 1)
+            dl->AddLine(ImVec2(px, o.y + kLanesY * s), ImVec2(px, o.y + lanes_bottom * s),
+                        t::U32(t::Mix(t::border_default, t::accent_default, .55f)), s);
+    }
     const ImU32 accent = t::U32(t::accent_default);
     // The camera lane: the shot's extent and its cameras as gold diamonds
     // (a dragged one at its draft time), painted from this frame's view.
