@@ -61,6 +61,9 @@ ANCHOR_LABELS = ("Origin", "Pelvis", "Chest", "Head", "Hand R", "Hand L")
 # Editor actions (editor_wire.STAGE_FX_ACTIONS): 192 add, 193 edit.
 ADD_SENTINEL = 0xFFFFFFFF
 EDIT_MOVE, EDIT_DELETE, EDIT_RETARGET = 0, 1, 2
+TRACK_MAX = 7
+CUE_TRACK_SHIFT = 8
+CUE_TRACK_MASK = 0x700
 
 HEADER = struct.Struct("<8s4I")
 CUE = struct.Struct(f"<4I10f{PATH_BYTES}s")
@@ -77,7 +80,7 @@ assert BLOCK_BYTES == 7704 and BLOCK_BYTES <= PAGE_TAIL
 FX_OFFSET = 2203648 + PAGE_OFFSET
 
 _FIELDS = ("id", "path", "name", "start_s", "duration_s", "uid", "anchor", "position",
-           "angles", "scale", "cp1_radius")
+           "angles", "scale", "cp1_radius", "track")
 _PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
 _UPPER_WORDS = frozenset(("fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"))
 
@@ -178,7 +181,8 @@ def validate_cue(value, label: str = "FX cue") -> dict:
     if uid == 0:
         anchor = "origin"
     limit = OFFSET_LIMIT if uid else POSITION_LIMIT
-    return {
+    track = _integer(value.get("track", 0), 0, TRACK_MAX, f"{label} track")
+    result = {
         "id": _integer(value.get("id"), 1, 0xFFFFFFFF, f"{label} id"),
         "path": path,
         "name": _name(value.get("name"), path, label),
@@ -194,6 +198,9 @@ def validate_cue(value, label: str = "FX cue") -> dict:
         "scale": _ranged(value.get("scale", 1.0), *SCALE_RANGE, f"{label} scale"),
         "cp1_radius": _ranged(value.get("cp1_radius", 0.0), *CP1_RANGE, f"{label} CP1 radius"),
     }
+    if track:
+        result["track"] = track
+    return result
 
 
 def validate(cues, label: str = "Stage FX") -> list:
@@ -359,7 +366,8 @@ def valid_action(kind, value, pose) -> bool:
                     and _whole(values[2], 0, len(ANCHORS) - 1)
                     and SCALE_RANGE[0] <= values[3] <= SCALE_RANGE[1]
                     and CP1_RANGE[0] <= values[4] <= CP1_RANGE[1]
-                    and not any(values[5:]))
+                    and _whole(values[5], 0, TRACK_MAX)
+                    and not values[6])
     return False
 
 
@@ -374,8 +382,9 @@ def pack(sequence, cues) -> bytes:
     data = bytearray(BLOCK_BYTES)
     HEADER.pack_into(data, 0, MAGIC, sequence, ABI, 0, len(cues))
     for index, cue in enumerate(cues):
+        cflags = (int(cue.get("track", 0)) & 0x7) << CUE_TRACK_SHIFT
         CUE.pack_into(data, HEADER.size + index * CUE.size, cue["id"], cue["uid"],
-                      ANCHORS.index(cue["anchor"]), 0, cue["start_s"], cue["duration_s"],
+                      ANCHORS.index(cue["anchor"]), cflags, cue["start_s"], cue["duration_s"],
                       *cue["position"], *cue["angles"], cue["scale"], cue["cp1_radius"],
                       cue["path"].encode("ascii"))
     return bytes(data)
@@ -397,14 +406,19 @@ def unpack(data) -> dict | None:
         identity, uid, anchor, cflags = values[:4]
         start, length = values[4:6]
         raw = values[-1]
-        if cflags or anchor >= len(ANCHORS) or (uid == 0 and anchor != 0) or b"\0" not in raw:
+        if (cflags & ~CUE_TRACK_MASK) or anchor >= len(ANCHORS) or (uid == 0 and anchor != 0) \
+                or b"\0" not in raw:
             raise ValueError("Stage FX cue is out of range")
+        track = (cflags & CUE_TRACK_MASK) >> CUE_TRACK_SHIFT
         path = raw.split(b"\0", 1)[0].decode("ascii", "replace")
-        cues.append({"id": identity, "path": path, "start_s": round(start, 4),
-                     "duration_s": round(length, 4), "uid": uid, "anchor": ANCHORS[anchor],
-                     "position": [round(v, 4) for v in values[6:9]],
-                     "angles": [round(v, 4) for v in values[9:12]],
-                     "scale": round(values[12], 4), "cp1_radius": round(values[13], 4)})
+        item = {"id": identity, "path": path, "start_s": round(start, 4),
+                "duration_s": round(length, 4), "uid": uid, "anchor": ANCHORS[anchor],
+                "position": [round(v, 4) for v in values[6:9]],
+                "angles": [round(v, 4) for v in values[9:12]],
+                "scale": round(values[12], 4), "cp1_radius": round(values[13], 4)}
+        if track:
+            item["track"] = track
+        cues.append(item)
     return {"sequence": sequence, "cues": validate(cues)}
 
 

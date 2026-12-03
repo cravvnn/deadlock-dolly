@@ -649,12 +649,22 @@ private:
         double autokey_until = -1;
         bool autokey_shown = false;
         int trims_drawn = 0, crossfades_drawn = 0, fx_crossfades_drawn = 0;
-        // Stage FX strips: a body drag moves the start, either edge trims the
-        // length (a draft; the release sends one SceneAnimFxEdit).
+        // Stage FX strips: a body drag moves the start (and vertically switches
+        // FX tracks), either edge trims the length (drafts commit on release).
         std::uint32_t fx_drag_id = 0;
         float fx_origin_start = 0, fx_origin_length = 0;
         float fx_draft_start = 0, fx_draft_length = 0;
+        int fx_origin_track = 0, fx_draft_track = 0;
+        bool fx_drop_new_track = false;
         int fx_strips_drawn = 0, fx_lanes_drawn = 0;
+        // User-added empty FX tracks per uid (uid -> minimum FX lane count).
+        std::vector<std::pair<std::uint32_t, int>> extra_fx_tracks;
+        // Right-click empty FX lane target + pending Browse FX track override.
+        std::uint32_t fx_lane_menu_uid = 0;
+        int fx_lane_menu_track = 0;
+        bool fx_add_override = false;
+        std::uint32_t fx_add_uid = 0;
+        int fx_add_track = 0;
         // Multi-selection (clips, FX, pose keys, move keys) + marquee box +
         // Shift-snap guide while dragging or trimming.
         struct AnimSelItem {
@@ -688,6 +698,7 @@ private:
         std::uint32_t fx_menu_id = 0;
         std::uint32_t fx_menu_sequence = 0;
         float fx_menu_scale = 1, fx_menu_cp1 = 0;
+        int fx_menu_track = 0;
     } anim_;
     unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;

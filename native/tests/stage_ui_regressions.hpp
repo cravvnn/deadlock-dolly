@@ -557,8 +557,11 @@ static void stage_ui_captures(const char* output) {
         require(panel.anim_fx_lanes_drawn() == 2 && panel.anim_fx_strips_drawn() == 2,
                 "Stage FX: Haze's FX sub-lane, the Stage FX lane or a strip is missing");
         // Adding an overlapping FX cue on Haze blends on the same single FX
-        // track with an Option A crossfade band (no extra stacked sub-row).
+        // track with an Option A crossfade band; putting it on track 1 opens a
+        // dedicated FX 2 lane without crossfading against track 0.
         {
+            const float prev_h = panel.anim_dock_height();
+            panel.set_anim_dock_height(300.0f);
             auto blended = std::make_shared<fxw::Config>(*cues);
             blended->sequence = 5;
             blended->cues[2] = cue(3, "particles/world/fire/fire_large.vpcf", 2.0f, 1.5f,
@@ -568,8 +571,17 @@ static void stage_ui_captures(const char* output) {
             settle(2);
             require(panel.anim_fx_lanes_drawn() == 2 && panel.anim_fx_strips_drawn() == 3 &&
                         panel.anim_fx_crossfades_drawn() == 1,
-                    "Stage FX: overlapping cues on one character did not blend on a single FX lane");
+                    "Stage FX: overlapping cues on one track did not blend on a single FX lane");
+            auto multi_track = std::make_shared<fxw::Config>(*blended);
+            multi_track->sequence = 6;
+            multi_track->cues[2].track = 1;
+            dolly::stage_fx_stub = multi_track;
+            settle(2);
+            require(panel.anim_fx_lanes_drawn() == 3 && panel.anim_fx_strips_drawn() == 3 &&
+                        panel.anim_fx_crossfades_drawn() == 0,
+                    "Stage FX: cue on track 1 did not render on its own FX 2 lane");
             dolly::stage_fx_stub = cues;
+            panel.set_anim_dock_height(prev_h);
             settle(2);
         }
         const ImVec4 pill = panel.anim_rect(23), strip = panel.anim_rect(24);

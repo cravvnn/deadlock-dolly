@@ -133,6 +133,10 @@ class WireTests(unittest.TestCase):
         struct.pack_into("<I", bad_world, stage_fx.HEADER.size + 8, 2)
         with self.assertRaises(ValueError):
             stage_fx.unpack(bytes(bad_world))
+        # Explicit FX track (0..7) round-trips through DLYFX001 flags bits 8..10.
+        layered = stage_fx.unpack(stage_fx.pack(8, [cue(), {**cue(), "id": 2, "track": 2}]))
+        self.assertNotIn("track", layered["cues"][0])
+        self.assertEqual(layered["cues"][1]["track"], 2)
 
     def test_actions_mirror_native_validation(self):
         add = [
@@ -152,6 +156,8 @@ class WireTests(unittest.TestCase):
             (True, 0, [0, 2.0, 1.5, 0, 0, 0, 0]),
             (True, 31, [1, 0, 0, 0, 0, 0, 0]),
             (True, 3, [2, 4242, 3, 1.5, 120, 0, 0]),
+            (True, 3, [2, 4242, 3, 1.5, 120, 2, 0]),
+            (False, 3, [2, 4242, 3, 1.5, 120, 8, 0]),
             (False, 32, [1, 0, 0, 0, 0, 0, 0]),
             (False, 0, [0, 2.0, 1.5, 1, 0, 0, 0]),
             (False, 0, [1, 1, 0, 0, 0, 0, 0]),

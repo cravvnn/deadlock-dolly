@@ -85,6 +85,7 @@ struct Cue {
     std::uint32_t id = 0;
     std::uint32_t uid = 0;
     Anchor anchor = Anchor::Origin;
+    std::uint8_t track = 0;
     float start = 0.0f;
     float duration = kDurationDefault;
     float position[3]{};
@@ -131,6 +132,9 @@ std::string display_name(const char* path);
 // start, pose[2] length; 1 delete; 2 retarget pose[1] uid, pose[2] anchor,
 // pose[3] scale, pose[4] CP1 radius; unused values 0).
 inline constexpr std::uint32_t kEditMove = 0, kEditDelete = 1, kEditRetarget = 2;
+inline constexpr std::uint32_t kTrackMax = 7;
+inline constexpr std::uint32_t kCueTrackShift = 8;
+inline constexpr std::uint32_t kCueTrackMask = 0x700u;
 bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
 
 // ----- Reconciler ------------------------------------------------------------------

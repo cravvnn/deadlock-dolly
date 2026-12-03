@@ -70,7 +70,7 @@ bool decode(const WireBlock& block, Config& out) noexcept {
     parsed.count = block.count;
     for (std::uint32_t i = 0; i < block.count; ++i) {
         const WireCue& wire = block.cues[i];
-        if (!wire.id || wire.flags || wire.anchor >= kAnchorCount ||
+        if (!wire.id || (wire.flags & ~kCueTrackMask) != 0 || wire.anchor >= kAnchorCount ||
             (wire.uid == 0 && wire.anchor != 0) || !valid_path(wire.path))
             return false;
         for (std::uint32_t j = 0; j < i; ++j)
@@ -89,6 +89,7 @@ bool decode(const WireBlock& block, Config& out) noexcept {
         cue.id = wire.id;
         cue.uid = wire.uid;
         cue.anchor = Anchor(wire.anchor);
+        cue.track = std::uint8_t((wire.flags & kCueTrackMask) >> kCueTrackShift);
         cue.start = wire.start;
         cue.duration = wire.duration;
         for (int axis = 0; axis < 3; ++axis) {
@@ -118,6 +119,7 @@ bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexce
         wire.id = cue.id;
         wire.uid = cue.uid;
         wire.anchor = std::uint32_t(cue.anchor);
+        wire.flags = (std::uint32_t(cue.track) & 0x7u) << kCueTrackShift;
         wire.start = cue.start;
         wire.duration = cue.duration;
         for (int axis = 0; axis < 3; ++axis) {
@@ -239,7 +241,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     if (pose[0] == kEditRetarget)
         return whole(pose[1], 0, 4294967295.0) && whole(pose[2], 0, kAnchorCount - 1) &&
                pose[3] >= kScaleMin && pose[3] <= kScaleMax && pose[4] >= 0 &&
-               pose[4] <= kCp1Max && zero_from(5);
+               pose[4] <= kCp1Max && whole(pose[5], 0, kTrackMax) && zero_from(6);
     return false;
 }
 

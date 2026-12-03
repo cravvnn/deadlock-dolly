@@ -113,6 +113,12 @@ void test_roundtrip_and_rejection() {
     WireBlock far = block;
     far.cues[0].position[0] = 50000.0f;  // a world cue may sit anywhere on the map
     require(decode(far, out), "world position");
+    Config layered = config;
+    layered.cues[1].track = 2;
+    WireBlock layered_wire = wire_of(layered);
+    require((layered_wire.cues[1].flags & kCueTrackMask) == (2u << kCueTrackShift) &&
+                decode(layered_wire, out) && out.cues[1].track == 2 && out.cues[0].track == 0,
+            "multi-track FX lane round-trips in WireCue::flags");
     Config empty;
     require(decode(wire_of(empty), out) && out.count == 0, "an empty block clears");
 }
@@ -151,7 +157,10 @@ void test_actions() {
     const double move[7]{0, 2.0, 1.5, 0, 0, 0, 0};
     const double del[7]{1, 0, 0, 0, 0, 0, 0};
     const double retarget[7]{2, 4242, 3, 1.5, 120, 0, 0};
-    require(valid_action(1, 0, move) && valid_action(1, 31, del) && valid_action(1, 3, retarget),
+    const double retarget_track[7]{2, 4242, 3, 1.5, 120, 3, 0};
+    const double retarget_bad_track[7]{2, 4242, 3, 1.5, 120, 8, 0};
+    require(valid_action(1, 0, move) && valid_action(1, 31, del) && valid_action(1, 3, retarget) &&
+                valid_action(1, 3, retarget_track) && !valid_action(1, 3, retarget_bad_track),
             "edits");
     const double move_junk[7]{0, 2.0, 1.5, 1, 0, 0, 0};
     const double del_junk[7]{1, 1, 0, 0, 0, 0, 0};

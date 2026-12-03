@@ -1605,8 +1605,10 @@ def _scene_anim_fx_edit(app, event, publish):
                              if o.uid == cue["uid"]), None)
             if previous is not None:
                 position = _stage_fx_world(app, previous, cue["position"], cue["start_s"])
+    track = int(values[5])
     updated = stage_fx.update_cue(cues, index, uid=uid, anchor=_stage_fx_anchor(obj, values[2]),
-                                  position=position, scale=values[3], cp1_radius=values[4])
+                                  position=position, scale=values[3], cp1_radius=values[4],
+                                  track=track)
     if updated == cues:
         return
     _anim_set(app, anim_timeline.set_fx(timeline, updated))
@@ -1614,6 +1616,8 @@ def _scene_anim_fx_edit(app, event, publish):
         message = (f"{cue['name']} rides {obj.name or 'the object'}." if obj is not None
                    else f"{cue['name']} stays in the world.")
         _scene_changed(app, publish, message)
+    elif track != int(cue.get("track", 0)):
+        _scene_changed(app, publish, f"{cue['name']} moved to FX {track + 1}.")
     else:
         _scene_changed(app, publish, merge_key=f"fx:{cue['id']}:tune")
 
