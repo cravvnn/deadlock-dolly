@@ -13515,11 +13515,6 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": ".signpath/artifact-configuration.xml",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
       "path": "CODE_OF_CONDUCT.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"

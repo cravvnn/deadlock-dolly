@@ -3,7 +3,6 @@
 
 # Sensitive CI, signing, native bridge, and release tooling
 /.github/ @cravvnn
-/.signpath/ @cravvnn
 /native/ @cravvnn
 /tools/ @cravvnn
 /packaging/ @cravvnn

@@ -9,7 +9,6 @@
 .github/pull_request_template.md
 .github/workflows/ci-checks.yml
 .github/workflows/windows.yml
-.signpath/artifact-configuration.xml
 .gitignore
 CODE_OF_CONDUCT.md
 CONTRIBUTING.md
