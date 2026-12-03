@@ -850,11 +850,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         };
         if (io.MouseWheel != 0.0f) {
             const bool ruler = hovered && in_ruler;
-            if (io.KeyCtrl || io.KeyAlt || ruler || over_bar) {
+            if (io.KeyCtrl || io.KeyAlt) {
                 zoom();
             } else if (io.KeyShift && !vbar_hovered) {
                 const double shift = -double(io.MouseWheel) * span * 0.1;
                 set_view(anim_.view_start + shift, anim_.view_end + shift);
+            } else if (ruler || over_bar) {
+                zoom();
             } else if (vbar_hovered || (scroll_max > 0.0f)) {
                 scroll_lanes();
             } else if (mouse_x >= kTrackX) {

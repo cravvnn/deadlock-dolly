@@ -195,10 +195,12 @@ def configure(app):
     # The in-game Scene drawer shows the shot's weather from the published block.
     publish_weather = getattr(bridge, "set_weather", None)
     if callable(publish_weather):
-        signature = (app.project.weather, app.project.start_tick)
+        weather_start = (0 if getattr(getattr(app, "controller", None), "_stage_map", None)
+                         else app.project.start_tick)
+        signature = (app.project.weather, weather_start)
         if (getattr(app, "_native_weather_cache", None) != signature
                 or getattr(app, "_native_weather_bridge", None) is not bridge):
-            publish_weather(app.project.weather, app.project.start_tick)
+            publish_weather(app.project.weather, weather_start)
             app._native_weather_cache, app._native_weather_bridge = signature, bridge
     # Hero tracks: the open replay's track store (the game fills it whenever the replay
     # plays, whatever the weather) and the shot's time window it draws tracks for.

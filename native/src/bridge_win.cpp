@@ -1237,17 +1237,19 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
         }
     };
-    // With the game's replay UI (F9) in charge, the classic particles follow its camera.
+    // With the game's replay UI (F9) or Stage hero view in charge, the classic
+    // particles follow its camera.
     const auto game_ui_particles = [&]() noexcept {
-        if (editor_owner() != EditorOwner::GameUI || !last_particles.enabled || !demo_ok ||
-            !demo.playing || !view_ok)
+        if (editor_owner() != EditorOwner::GameUI || !last_particles.enabled || !view_ok ||
+            (!stage_session && (!demo_ok || !demo.playing)))
             return false;
         confetti::Camera game{{original_xyz[0], original_xyz[1], original_xyz[2]},
                               {original_angles[0], original_angles[1], original_angles[2]},
                               original_fov};
-        confetti::on_frame(demo.time, demo.playing, demo.seeking, &game, true,
-                           last_particles.height, last_particles.despawn, last_particles.preset,
-                           last_particles.intensity);
+        const WeatherFrameClock particle_clock = weather_frame_clock(demo, stage_session, -1.0);
+        confetti::on_frame(particle_clock.time, particle_clock.playing, particle_clock.seeking,
+                           &game, true, last_particles.height, last_particles.despawn,
+                           last_particles.preset, last_particles.intensity);
         return true;
     };
     if (!command) {

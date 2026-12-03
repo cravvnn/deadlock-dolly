@@ -72,6 +72,8 @@ static void anim_dock_regressions(const char* output) {
         snapshot.owner = dolly::EditorOwner::Panel;
         snapshot.camera_count = 4;
         snapshot.horizontal_fov = 90;
+        snapshot.view_width = width;
+        snapshot.view_height = height;
         snapshot.duration = 8;
         snapshot.speed = 400;
         snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
@@ -1127,7 +1129,8 @@ static void anim_dock_regressions(const char* output) {
                         "Anim dock: Shift+Wheel over the scrollbar did not scroll the lanes");
                 move(ImVec2(x_v(2.0), lane_mid));
             }
-            // The wheel over the ruler and over the bottom bar zooms too.
+            // The wheel over the ruler and over the bottom bar zooms too,
+            // while Shift+Wheel still pans time horizontally over both.
             {
                 const float scroll = panel.anim_scroll();
                 double before = span();
@@ -1135,11 +1138,24 @@ static void anim_dock_regressions(const char* output) {
                 wheel(-1);
                 require(span() > before + 1e-3 && panel.anim_scroll() == scroll,
                         "Anim dock: the wheel over the ruler did not zoom");
+                double width = span(), start0 = panel.anim_view_start();
+                with_key(ImGuiMod_Shift, [&] { wheel(-1); });
+                require(panel.anim_view_start() > start0 + width * .05 &&
+                            std::abs(span() - width) < 1e-9 && panel.anim_scroll() == scroll,
+                        "Anim dock: Shift+Wheel over the ruler did not pan time");
+                with_key(ImGuiMod_Shift, [&] { wheel(1); });
                 before = span();
                 move(ImVec2((bar_v.x + bar_v.z) * .5f, (bar_v.y + bar_v.w) * .5f));
                 wheel(1);
                 require(span() < before - 1e-3 && panel.anim_scroll() == scroll,
                         "Anim dock: the wheel over the bottom bar did not zoom");
+                width = span();
+                start0 = panel.anim_view_start();
+                with_key(ImGuiMod_Shift, [&] { wheel(-1); });
+                require(panel.anim_view_start() > start0 + width * .05 &&
+                            std::abs(span() - width) < 1e-9 && panel.anim_scroll() == scroll,
+                        "Anim dock: Shift+Wheel over the bottom bar did not pan time");
+                with_key(ImGuiMod_Shift, [&] { wheel(1); });
             }
             // The thumb drags the lanes; Escape mid-drag restores the scroll.
             move(ImVec2(x_v(2.0), lane_mid));
@@ -1357,7 +1373,7 @@ static void anim_dock_regressions(const char* output) {
                             std::abs(center(guides).y - camera_y) <= 2.0f * s,
                         "Camera lane: Camera, Guides, Cam and the 0 s diamond overlap");
                 require(!panel.anim_camera_preview_guides() && !panel.anim_guides_shown() &&
-                            panel.camera_preview_clean(),
+                            panel.camera_preview_clean() && !panel.guides_visible(snapshot),
                         "Camera lane: Camera Preview does not start clean");
                 require(!find("##sandbox-scene") && panel.sandbox_transform_keys_mask() == 0,
                         "Camera lane: the clean Camera Preview still draws scene overlays");
@@ -1368,7 +1384,8 @@ static void anim_dock_regressions(const char* output) {
                 button(0, false);
                 settle(2);
                 require(panel.anim_camera_preview_guides() && panel.anim_guides_shown() &&
-                            !panel.camera_preview_clean() && dolly::anim_camera_lock_stub,
+                            !panel.camera_preview_clean() && panel.guides_visible(snapshot) &&
+                            dolly::anim_camera_lock_stub,
                         "Camera lane: the Guides pill did not show the viewport guides");
                 require(find("##sandbox-scene") != nullptr,
                         "Camera lane: Guides on did not bring the scene overlays back");
@@ -1378,8 +1395,20 @@ static void anim_dock_regressions(const char* output) {
                 button(0, false);
                 settle(2);
                 require(!panel.anim_camera_preview_guides() && panel.camera_preview_clean() &&
-                            !find("##sandbox-scene"),
+                            !panel.guides_visible(snapshot) && !find("##sandbox-scene"),
                         "Camera lane: the Guides pill did not hide the viewport guides again");
+                // Middle-mouse orbit in the clean preview still unlocks Cam lock.
+                move(ImVec2(config.size.x * 0.25f, config.size.y * 0.35f));
+                button(2, true);
+                button(2, false);
+                settle(2);
+                require(!dolly::anim_camera_lock_stub && !panel.camera_preview_clean() &&
+                            panel.guides_visible(snapshot),
+                        "Camera lane: middle-mouse orbit did not unlock a clean Camera Preview");
+                // Re-lock Cam for the pill toggle-off check below.
+                click(center(pill));
+                require(dolly::anim_camera_lock_stub && panel.camera_preview_clean(),
+                        "Camera lane: re-locking Cam did not restore clean preview");
                 move(ImVec2(-100, -100));
                 settle(2);
             }

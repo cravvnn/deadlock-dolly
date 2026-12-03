@@ -61,6 +61,38 @@ class StageWeatherMapTests(unittest.TestCase):
         self.assertTrue(controller.set_native_weather(WeatherSettings(), 3456))
         self.assertEqual(bridge.weather[-1], ("start", 3456))
 
+    def test_editor_publication_forces_stage_weather_start_tick_zero(self):
+        from types import SimpleNamespace
+        from dolly import editor_publication
+        from dolly.path import Project
+        from dolly.settings import AppSettings
+
+        controller, _, bridge = self.start("dl_midtown")
+        project = Project(start_tick=4321, weather=WeatherSettings(preset="rain"))
+        app = SimpleNamespace(
+            controller=controller,
+            project=project,
+            app_settings=AppSettings(),
+            native_editor_active=True,
+            busy=False,
+            speed="1.0",
+            rate="60",
+            video_fps="60",
+            video_bitrate="50",
+            video_codec="Auto",
+            video_fixed_step=True,
+            video_depth=False,
+            video_depth_exr=False,
+            video_export_speed="1.0",
+            video_pov_duration="10.0",
+            shot_history=None,
+            camera_tree=None,
+            _selection_index=lambda _tree: 0,
+            editor_shortcuts=None,
+        )
+        editor_publication.configure(app)
+        self.assertEqual(bridge.weather[-1], ("dl_midtown", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -298,7 +298,8 @@ float ReadoutScrubStep(scrub::FieldScrub& sc, float current, float dx, float sca
         v = std::max(v, double(vmin));
     else if (o.map == scrub::Map::Log1p)
         v = std::max(v, 0.0);
-    return v == 0.0 ? 0.0f : float(v);
+    const float out = v == 0.0 ? 0.0f : float(v);
+    return std::isfinite(out) ? out : current;
 }
 namespace {
 
@@ -386,12 +387,15 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
               const ReadoutHit* readout = nullptr) {
     ImGuiContext& g = *GImGui;
     Edit e;
-    if (!ImGui::ItemAdd(r, id))
-        return e;
+    const bool track_visible = ImGui::ItemAdd(r, id);
+    const bool readout_active = readout && readout->id != 0 && g.ActiveId == readout->id;
     bool typing = ImGui::TempInputIsActive(id);
+    if (!track_visible && !typing && !readout_active &&
+        !(readout && (readout->type || readout->right)))
+        return e;
     bool open = false;
     if (!typing) {
-        const PressResult p = Press(r, id, o.disabled, false);
+        const PressResult p = track_visible ? Press(r, id, o.disabled, false) : PressResult{};
         if (p.type || (readout && readout->type)) {
             typing = open = true;
             if (readout && g.ActiveId == readout->id)
@@ -418,15 +422,14 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
         ImGuiStorage* st = ImGui::GetStateStorage();
         const scrub::Mods mods = HeldMods(rid);
         scrub::FieldScrub sc;
-        float pressValue;
+        bool moved = false;
         if (g.ActiveIdIsJustActivated) {
             sc = scrub::FieldBegin(ReadoutToU(*v, vmin, vmax, o.map), mods);
-            pressValue = *v;
         } else {
             sc.start = st->GetFloat(rid ^ 0x5d01u, float(ReadoutToU(*v, vmin, vmax, o.map)));
             sc.accum = st->GetFloat(rid ^ 0x5d02u, 0.0f);
             sc.mods = unsigned(st->GetInt(rid ^ 0x5d03u, int(mods.bits())));
-            pressValue = st->GetFloat(rid ^ 0x5d04u, *v);
+            moved = st->GetBool(rid ^ 0x5d05u, false);
         }
         if (g.IO.MouseDown[ImGuiMouseButton_Left] && !o.disabled) {
             if (ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left,
@@ -437,19 +440,21 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
                 if (nv != *v) {
                     *v = nv;
                     e.changed = true;
+                    moved = true;
                 }
             }
             e.active = true;
         } else {
             ImGui::ClearActiveID();
-            e.released = *v != pressValue;
+            e.released = moved;
+            moved = false;
         }
         st->SetFloat(rid ^ 0x5d01u, float(sc.start));
         st->SetFloat(rid ^ 0x5d02u, float(sc.accum));
         st->SetInt(rid ^ 0x5d03u, int(sc.mods));
-        st->SetFloat(rid ^ 0x5d04u, pressValue);
+        st->SetBool(rid ^ 0x5d05u, moved);
     }
-    if (g.ActiveId == id) {
+    if (track_visible && g.ActiveId == id) {
         const float s = S();
         const float x = g.IO.MousePos.x - r.Min.x - 6.0f * s;
         const float w = std::max(1.0f, r.GetWidth() - 12.0f * s);
@@ -480,8 +485,10 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
         st->SetFloat(id ^ 0x5c02u, sc.anchorT);
         st->SetInt(id ^ 0x5c03u, int(sc.mods));
     }
-    AlphaScope dim(o.disabled);
-    DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map));
+    if (track_visible) {
+        AlphaScope dim(o.disabled);
+        DrawSlider(r, scrub::ToT(*v, vmin, vmax, o.map));
+    }
     return e;
 }
 
@@ -498,6 +505,7 @@ bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabl
     const scrub::Mods mods = HeldMods(id);
     scrub::FieldScrub sc;
     double pressValue;
+    bool moved = false;
     if (g.ActiveIdIsJustActivated) {
         sc = scrub::FieldBegin(*value, mods);
         pressValue = *value;
@@ -506,6 +514,7 @@ bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabl
         sc.accum = st->GetFloat(id ^ 0x51a2u, 0.0f);
         sc.mods = unsigned(st->GetInt(id ^ 0x51a3u, int(mods.bits())));
         pressValue = st->GetFloat(id ^ 0x51a4u, float(*value));
+        moved = st->GetBool(id ^ 0x51a5u, false);
     }
     bool click = false;
     if (g.IO.MouseDown[ImGuiMouseButton_Left] && !disabled) {
@@ -516,20 +525,23 @@ bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabl
             if (nv != *value) {
                 *value = nv;
                 e.changed = true;
+                moved = true;
             }
         }
         e.active = true;
     } else {
         ImGui::ClearActiveID();
-        click = !disabled && !e.changed &&
+        click = !disabled && !moved &&
                 scrub::IsClick(g.IO.MouseDragMaxDistanceSqr[ImGuiMouseButton_Left]) &&
                 float(*value) == float(pressValue);
-        e.released = !click && float(*value) != float(pressValue);
+        e.released = moved;
+        moved = false;
     }
     st->SetFloat(id ^ 0x51a1u, float(sc.start));
     st->SetFloat(id ^ 0x51a2u, float(sc.accum));
     st->SetInt(id ^ 0x51a3u, int(sc.mods));
     st->SetFloat(id ^ 0x51a4u, float(pressValue));
+    st->SetBool(id ^ 0x51a5u, moved);
     return click;
 }
 

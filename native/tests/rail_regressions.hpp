@@ -5580,6 +5580,87 @@ static void rail_regressions(const char* output, bool motion = false) {
                 settle();
                 observed_actions.clear();
             }
+            // ReadoutScrubStep stays finite for unclamped Log / Log1p sliders even under extreme Shift drags.
+            {
+                rf::SliderOpts log_opts;
+                log_opts.map = dolly::scrub::Map::Log;
+                log_opts.unclamped_entry = true;
+                dolly::scrub::FieldScrub sc{};
+                sc.mods = ~0u;
+                const dolly::scrub::Mods shift = dolly::scrub::FromKeys(false, true, false);
+                const float out_log = rf::ReadoutScrubStep(sc, 100.0f, 100000.0f, 1.0f, 1.0f,
+                                                           10000.0f, "%.1f", log_opts, shift);
+                require(std::isfinite(out_log) && out_log >= 1.0f,
+                        "ReadoutScrubStep overflowed float on unclamped Log slider");
+                rf::SliderOpts log1p_opts;
+                log1p_opts.map = dolly::scrub::Map::Log1p;
+                log1p_opts.unclamped_entry = true;
+                sc.mods = ~0u;
+                const float out_log1p = rf::ReadoutScrubStep(sc, 50.0f, 100000.0f, 1.0f, 0.0f,
+                                                             10000.0f, "%.1f", log1p_opts, shift);
+                require(std::isfinite(out_log1p) && out_log1p >= 0.0f,
+                        "ReadoutScrubStep overflowed float on unclamped Log1p slider");
+            }
+            // Clipped SliderRow track: clicking/dragging the visible readout must never wedge ActiveId,
+            // single click emits released == false, and drag-away-and-return emits released == true.
+            {
+                dolly::rail_kit::Context clipped_kit;
+                float clipped_val = 50.0f;
+                rf::Edit last_edit{};
+                rf::ReadoutRects clipped_rects{};
+                auto run_clipped = [&] {
+                    io.DeltaTime = 1.0f / 60.0f;
+                    ImGui::NewFrame();
+                    dolly::rail_kit::Scope kscope(clipped_kit);
+                    dolly::rail_kit::SetScale(1.0f);
+                    ImGui::SetNextWindowPos(ImVec2(20, 20));
+                    ImGui::SetNextWindowSize(ImVec2(260, 26));
+                    if (ImGui::Begin("##clipped-sliderrow-test", nullptr,
+                                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                         ImGuiWindowFlags_NoSavedSettings |
+                                         ImGuiWindowFlags_NoScrollbar)) {
+                        dolly::rail_kit::BeginRegion(ImGui::GetCursorScreenPos(), 240.0f);
+                        last_edit = rf::SliderRow("ClippedTestRow", &clipped_val, 0.0f, 100.0f,
+                                                  "%.0f");
+                        dolly::rail_kit::EndRegion();
+                    }
+                    ImGui::End();
+                    ImGui::Render();
+                    rf::FindReadout("ClippedTestRow", &clipped_rects);
+                };
+                run_clipped();
+                require(clipped_rects.value.GetWidth() > 0.0f,
+                        "Clipped SliderRow test: readout rect missing");
+                const ImVec2 rc = clipped_rects.value.GetCenter();
+                // Single click on readout with track clipped: must release cleanly and not emit released.
+                io.AddMousePosEvent(rc.x, rc.y);
+                run_clipped();
+                io.AddMouseButtonEvent(0, true);
+                run_clipped();
+                io.AddMouseButtonEvent(0, false);
+                run_clipped();
+                require(ctx->ActiveId == 0 && !last_edit.released && clipped_val == 50.0f,
+                        "Clipped SliderRow test: single click wedged ActiveId or emitted release");
+                // Drag right then back to start value: must emit released == true on mouse-up.
+                for (int w = 0; w < 25; ++w)
+                    run_clipped();
+                io.AddMousePosEvent(rc.x, rc.y);
+                run_clipped();
+                io.AddMouseButtonEvent(0, true);
+                run_clipped();
+                io.AddMousePosEvent(rc.x + 24.0f, rc.y);
+                run_clipped();
+                require(clipped_val > 50.0f,
+                        "Clipped SliderRow test: dragging visible readout did not change value");
+                io.AddMousePosEvent(rc.x, rc.y);
+                run_clipped();
+                io.AddMouseButtonEvent(0, false);
+                run_clipped();
+                require(ctx->ActiveId == 0 && last_edit.released,
+                        "Clipped SliderRow test: drag-and-return wedged ActiveId or dropped release");
+                io.AddMousePosEvent(-100, -100);
+                run_clipped();
+            }
             // Right-click on the readout resets to the slider's default.
             snapshot.citadel_dof_sensor = 2;
             activate_tab(3);

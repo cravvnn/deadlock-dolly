@@ -2448,8 +2448,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         for (int axis = 0; axis < 3; ++axis) {
             if (!axis_visible[std::size_t(axis)])
                 continue;
-            const bool active = (sandbox.gizmo.active && sandbox.gizmo.axis == axis) ||
-                                hover_axis == axis;
+            const bool active =
+                (sandbox.gizmo.active && sandbox.gizmo.mode == 0 && sandbox.gizmo.axis == axis) ||
+                hover_axis == axis;
             if (!active)
                 continue;
             const char* label = axis == 0 ? "X" : axis == 1 ? "Y" : "Z";
