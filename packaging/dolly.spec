@@ -13,6 +13,7 @@ a = Analysis(
            (str(root / "assets" / "reshade"), "assets/reshade"),
            (str(root / "assets" / "editing"), "assets/editing"),
            (str(root / "assets" / "ui"), "assets/ui"),
+           (str(root / "assets" / "rig_presets" / "idle_poses.json"), "assets/rig_presets"),
            (str(root / "assets" / "fonts" / "inter"), "assets/fonts/inter"), *ffmpeg_data],
     hiddenimports=["tools.export_captured_audio", "tools.filter_captured_audio_window",
                    "tools.fit_reference_voices", *ffmpeg_hidden],

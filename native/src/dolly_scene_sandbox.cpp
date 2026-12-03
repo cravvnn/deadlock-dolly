@@ -1190,4 +1190,45 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
     return plan;
 }
 
+void kelvin_to_rgb(double kelvin, double rgb[3]) noexcept {
+    if (!std::isfinite(kelvin))
+        kelvin = kKelvinDefault;
+    const double temp = std::clamp(kelvin, kKelvinMin, kKelvinMax) / 100.0;
+    double red, green, blue;
+    if (temp <= 66.0) {
+        red = 255.0;
+        green = 99.4708025861 * std::log(temp) - 161.1195681661;
+    } else {
+        red = 329.698727446 * std::pow(temp - 60.0, -0.1332047592);
+        green = 288.1221695283 * std::pow(temp - 60.0, -0.0755148492);
+    }
+    if (temp >= 66.0)
+        blue = 255.0;
+    else if (temp <= 19.0)
+        blue = 0.0;
+    else
+        blue = 138.5177312231 * std::log(temp - 10.0) - 305.0447927307;
+    rgb[0] = std::clamp(red, 0.0, 255.0) / 255.0;
+    rgb[1] = std::clamp(green, 0.0, 255.0) / 255.0;
+    rgb[2] = std::clamp(blue, 0.0, 255.0) / 255.0;
+}
+
+double rgb_to_kelvin(const double rgb[3]) noexcept {
+    auto channel = [](double value) {
+        return std::isfinite(value) ? std::clamp(value, 0.0, 1.0) : 0.0;
+    };
+    const double ratio = channel(rgb[2]) / std::max(channel(rgb[0]), 1e-6);
+    double low = kKelvinMin, high = kKelvinMax;
+    for (int step = 0; step < 48; ++step) {
+        const double middle = (low + high) * 0.5;
+        double probe[3];
+        kelvin_to_rgb(middle, probe);
+        if (probe[2] / std::max(probe[0], 1e-6) < ratio)
+            low = middle;
+        else
+            high = middle;
+    }
+    return (low + high) * 0.5;
+}
+
 } // namespace dolly::scene_sandbox

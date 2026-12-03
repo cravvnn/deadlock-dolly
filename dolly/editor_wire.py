@@ -214,10 +214,23 @@ SANDBOX_ANIM_ACTIONS = ("scene_anim_timeline", "scene_anim_clip", "scene_anim_po
 #                 light radius / spot blend); keyed like radius and cones.
 # Exact id: 184 set_softness.
 SANDBOX_LIGHT_ACTIONS = ("scene_sandbox_set_softness",)
+# Filmmaker pack (Scene drawer character inspector and Rig drawer Pose page),
+# appended strictly after 184:
+#   add_three_point_rig: value = placed character index, pose[0] = mood
+#                        (0 studio neutral, 1 warm noir, 2 cool rim),
+#                        pose[1..6] = 0; adds Key, Fill and Rim in one step
+#   rig_mirror: value = placed character index, pose[0..6] = 0; mirrors the
+#               pose left to right in one step
+#   rig_pose_lib: value = placed character index, pose[0] = op (0 apply,
+#                 1 save the current pose, 2 delete a saved pose), pose[1] =
+#                 library pose id (0..65535; 0 for a save), pose[2..6] = 0
+# Exact ids: 185 add_three_point_rig, 186 rig_mirror, 187 rig_pose_lib.
+SANDBOX_FILMMAKER_ACTIONS = ("scene_sandbox_add_three_point_rig", "scene_sandbox_rig_mirror",
+                             "scene_sandbox_rig_pose_lib")
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
                   + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
-                  + SANDBOX_LIGHT_ACTIONS)
+                  + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

@@ -943,6 +943,88 @@ def _scene_rig_prop(app, event, publish):
                    f"{label} {'holds' if added else 'put away'} the {prop}.")
 
 
+# -- Filmmaker pack (editor_wire.SANDBOX_FILMMAKER_ACTIONS) --------------------
+
+def _scene_add_three_point_rig(app, event, publish):
+    """Key, Fill and Rim lights aimed at the character at ``value`` in mood
+    ``pose[0]``: one undo step, the character stays selected."""
+    from . import object_picker as picks
+    index = _scene_index(event)
+    preset, *rest = _scene_pose_values(event, 7)
+    if preset != int(preset) or not 0 <= preset < len(picks.THREE_POINT_PRESETS) or any(rest):
+        raise ValueError("Choose a 3-point rig mood")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed character first")
+    app.project = picks.add_three_point_rig(app.project, index, int(preset))
+    app._scene_selected = index
+    label = current[index].name or "the character"
+    mood = picks.THREE_POINT_PRESETS[int(preset)][0]
+    _scene_changed(app, publish, f"Added {mood} 3-point rig around {label}.")
+
+
+def _scene_rig_target(app, event):
+    from . import object_picker as picks
+    index = _scene_index(event)
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if not current[index].is_character:
+        raise ValueError("Only a placed character can be posed")
+    return index, current[index]
+
+
+def _scene_rig_mirror(app, event, publish):
+    """Mirror the shown pose of one character left to right (one undo step)."""
+    from . import object_picker as picks
+    from . import rig_pose
+    if any(_scene_pose_values(event, 7)):
+        raise ValueError("The mirror request is invalid")
+    index, character = _scene_rig_target(app, event)
+    shown = rig_pose.validate(_shown_rig_pose(app, character))
+    mirrored = rig_pose.mirror_pose(shown)
+    if mirrored == shown:
+        return
+    _commit_edit(app, picks.set_rig_pose(app.project, index, mirrored), index, pose=True)
+    _scene_changed(app, publish, f"Mirrored the pose of {character.name or 'the character'}.")
+
+
+def _scene_rig_pose_lib(app, event, publish):
+    """Pose Library: ``pose[0]`` 0 applies library pose ``pose[1]`` (one undo
+    step), 1 saves the character's current pose, 2 removes a saved pose. The
+    library itself lives outside the shot, so a save or a removal is no undo
+    step."""
+    from . import object_picker as picks
+    from . import pose_library
+    op, identity, *rest = _scene_pose_values(event, 7)
+    if op not in (0, 1, 2) or identity != int(identity)             or not 0 <= identity <= pose_library.MAX_POSE_ID or any(rest)             or (op == 1 and identity):
+        raise ValueError("The Pose Library request is invalid")
+    op, identity = int(op), int(identity)
+    index, character = _scene_rig_target(app, event)
+    label = character.name or "the character"
+    if op == 0:
+        entry = pose_library.get_pose(identity)
+        shown = _shown_rig_pose(app, character)
+        pose = pose_library.apply_layers(shown, entry["pose"])
+        _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
+        _scene_changed(app, publish, f"Applied '{entry['name']}' to {label}.")
+        return
+    if op == 1:
+        layers = pose_library.extract_layers(_shown_rig_pose(app, character))
+        if not layers:
+            app.status_text.set(f"Pose {label} first before saving to the library.")
+            publish()
+            return
+        entry = pose_library.save_pose(pose_library.unique_name(f"{label} Pose"), layers)
+        message = f"Saved '{entry['name']}' to Pose Library."
+    else:
+        entry = pose_library.delete_pose(identity)
+        message = f"Removed '{entry['name']}' from Pose Library."
+    # The Rig drawer notices the rewritten poses.idx by its mtime.
+    app.status_text.set(message)
+    publish()
+
+
 # -- Animation timeline (editor_wire.SANDBOX_ANIM_ACTIONS) ---------------------
 
 def _anim_of(app):
@@ -1725,6 +1807,12 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_set_radius(app, event, publish)
     elif action == "scene_sandbox_set_softness":
         _scene_set_softness(app, event, publish)
+    elif action == "scene_sandbox_add_three_point_rig":
+        _scene_add_three_point_rig(app, event, publish)
+    elif action == "scene_sandbox_rig_mirror":
+        _scene_rig_mirror(app, event, publish)
+    elif action == "scene_sandbox_rig_pose_lib":
+        _scene_rig_pose_lib(app, event, publish)
     elif action == "scene_sandbox_set_cone":
         _scene_set_cone(app, event, publish)
     elif action == "scene_sandbox_set_flags":

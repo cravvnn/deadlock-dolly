@@ -259,7 +259,14 @@ enum class EditorAction : std::uint32_t {
     SceneAnimMoveKey,
     // Light softness (Scene drawer Light inspector), appended strictly after
     // 183: value = placed index, pose[0] = softness 0..1, keyed like radius.
-    SceneSandboxSetSoftness
+    SceneSandboxSetSoftness,
+    // Filmmaker pack, appended strictly after 184 (editor_wire.
+    // SANDBOX_FILMMAKER_ACTIONS): a one-click Key / Fill / Rim light rig around
+    // a character (pose[0] mood 0..2), a left / right pose mirror, and the
+    // Pose Library (pose[0] op 0 apply / 1 save / 2 delete, pose[1] pose id).
+    SceneSandboxAddThreePointRig,
+    SceneSandboxRigMirror,
+    SceneSandboxRigPoseLib
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -342,8 +349,17 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimTimeline) == 180
               "Stable animation timeline action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxSetSoftness) == 184,
               "Stable light softness action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxSetSoftness;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 184, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxAddThreePointRig) == 185 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigMirror) == 186 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigPoseLib) == 187,
+              "Stable filmmaker pack action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigPoseLib;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 187, "Last editor action ID");
+// Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
+// op / id bounds of SceneSandboxRigPoseLib.
+constexpr std::uint32_t kThreePointRigPresets = 3;
+constexpr std::uint32_t kPoseLibOps = 3;
+constexpr std::uint32_t kPoseLibMaxId = 65535;
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&

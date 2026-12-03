@@ -443,6 +443,106 @@ def set_rig_pose(project, index, pose):
     return candidate
 
 
+# One-click 3-point hero light rig: (mood label, key, fill, rim) where each
+# light is (kelvin, intensity). Preset ids are the wire value of
+# ``scene_sandbox_add_three_point_rig`` pose[0].
+THREE_POINT_PRESETS = (
+    ("Studio neutral", (5600.0, 4.5), (6500.0, 1.8), (7000.0, 5.5)),
+    ("Warm noir", (3200.0, 5.2), (5200.0, 1.2), (2600.0, 6.0)),
+    ("Cool rim", (4600.0, 4.2), (6800.0, 1.6), (8800.0, 6.5)),
+)
+THREE_POINT_SCALE_RANGE = (0.25, 4.0)
+# (suffix, light type, softness, casts shadows, forward, left, up, aim height,
+#  radius, inner cone, outer cone), all distances at character scale 1.
+_THREE_POINT_LIGHTS = (
+    ("Key", "barn", 0.35, True, 90.0, -85.0, 110.0, 56.0, 640.0, 18.0, 38.0),
+    ("Fill", "spot", 0.75, False, 105.0, 100.0, 78.0, 46.0, 720.0, 26.0, 56.0),
+    ("Rim", "spot", 0.25, False, -95.0, 55.0, 118.0, 58.0, 560.0, 16.0, 34.0),
+)
+
+
+def _aim_angles(source, target):
+    """Source ``(pitch, yaw, 0)`` that points from ``source`` at ``target``
+    (pitch is positive looking down)."""
+    dx, dy, dz = (target[i] - source[i] for i in range(3))
+    yaw = math.degrees(math.atan2(dy, dx))
+    pitch = math.degrees(math.atan2(-dz, math.hypot(dx, dy)))
+    return [round(pitch, 4) + 0.0, round(math.remainder(yaw, 360.0), 4) + 0.0, 0.0]
+
+
+def three_point_layout(obj, preset=0):
+    """The Key, Fill and Rim light records (keyword dicts for
+    :func:`place_light`) around ``obj`` for mood ``preset``. Pure geometry:
+    the lights face the character from its yaw, offsets scale with the
+    character (clamped to 0.25..4)."""
+    from .object_model import kelvin_to_rgb
+    if isinstance(preset, bool) or not isinstance(preset, int)             or not 0 <= preset < len(THREE_POINT_PRESETS):
+        raise ValueError("Choose a 3-point rig mood")
+    position = [float(v) for v in obj.position]
+    yaw = math.radians(float(obj.angles[1]))
+    low, high = THREE_POINT_SCALE_RANGE
+    scale = min(high, max(low, float(obj.scale)))
+    forward = (math.cos(yaw), math.sin(yaw), 0.0)
+    left = (-math.sin(yaw), math.cos(yaw), 0.0)
+    raw_name = obj.name.strip() if isinstance(obj.name, str) else ""
+    base = (raw_name or _model_label(obj.model) or "Hero")[:NAME_MAX - 5].rstrip() or "Hero"
+    _label, *moods = THREE_POINT_PRESETS[preset]
+    lights = []
+    for (suffix, light_type, softness, shadows, ahead, side, up, aim, radius, inner,
+         outer), (kelvin, intensity) in zip(_THREE_POINT_LIGHTS, moods):
+        at = [position[i] + forward[i] * ahead * scale + left[i] * side * scale
+              for i in range(3)]
+        at[2] += up * scale
+        at = [round(v, 4) + 0.0 for v in at]
+        target = (position[0], position[1], position[2] + aim * scale)
+        lights.append({"name": f"{base} {suffix}", "light_type": light_type,
+                       "position": at, "angles": _aim_angles(at, target),
+                       "color": list(kelvin_to_rgb(kelvin)), "intensity": intensity,
+                       "radius": round(radius * scale, 4), "inner_cone": inner,
+                       "outer_cone": outer, "softness": softness, "cast_shadows": shadows})
+    return lights
+
+
+def _unique_light_name(name: str, taken: set[str]) -> str:
+    candidate = name[:NAME_MAX]
+    if candidate not in taken:
+        return candidate
+    number = 2
+    while True:
+        suffix = f" {number}"
+        candidate = name[:NAME_MAX - len(suffix)].rstrip() + suffix
+        if candidate not in taken:
+            return candidate
+        number += 1
+
+
+def add_three_point_rig(project, index, preset=0):
+    """Return a new project with a Key, Fill and Rim light aimed at the
+    character at ``index`` (one undoable edit). Rejects a light, a static or
+    held prop, and a scene without room for three more objects."""
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed character first")
+    subject = current[index]
+    if not subject.is_character:
+        raise ValueError("Choose a placed character for the 3-point rig")
+    if len(current) + 3 > MAX_OBJECTS:
+        raise ValueError(f"A 3-point rig needs room for three lights "
+                         f"(at most {MAX_OBJECTS} objects in a shot)")
+    taken = {obj.name for obj in current if obj.name}
+    candidate = project
+    for light in three_point_layout(subject, preset):
+        shadows = light.pop("cast_shadows")
+        name = _unique_light_name(light.pop("name"), taken)
+        taken.add(name)
+        light_type = light.pop("light_type")
+        position = light.pop("position")
+        candidate = place_light(candidate, light_type, position, name=name, **light)
+        candidate.objects[-1].cast_shadows = shadows
+    candidate.validate()
+    return candidate
+
+
 def light_defaults(light_type):
     """The inspector's starting values for a type (also used by the desktop UI)."""
     if light_type not in LIGHT_TYPE_IDS:

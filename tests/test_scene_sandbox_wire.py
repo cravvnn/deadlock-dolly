@@ -330,9 +330,11 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[177:178], editor_wire.SANDBOX_IK_ACTIONS)
         self.assertEqual(names[178:180], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
         self.assertEqual(names[180:184], editor_wire.SANDBOX_ANIM_ACTIONS)
-        self.assertEqual(names[184:], editor_wire.SANDBOX_LIGHT_ACTIONS)
-        self.assertEqual(names[-1], "scene_sandbox_set_softness")
-        self.assertEqual(len(names), 185)
+        self.assertEqual(names[184:185], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(names[185:], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(names[184], "scene_sandbox_set_softness")
+        self.assertEqual(names[-1], "scene_sandbox_rig_pose_lib")
+        self.assertEqual(len(names), 188)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
                          [164, 165, 166, 167, 168])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_RIG_ACTIONS],
@@ -346,7 +348,7 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names.index("scene_sandbox_rig_prop"), 179)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_ANIM_ACTIONS],
                          [180, 181, 182, 183])
-        self.assertEqual(names[-2], "scene_anim_move_key")
+        self.assertEqual(names[183], "scene_anim_move_key")
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(editor_wire.SANDBOX_WORKFLOW_ACTIONS,
                          ("scene_sandbox_duplicate", "scene_sandbox_clear_all",

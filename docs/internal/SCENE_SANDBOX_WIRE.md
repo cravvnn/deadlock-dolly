@@ -508,7 +508,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 184` (183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 187` (184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -549,6 +549,43 @@ preset action, 168 before the stage 3 rig actions).
 | 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete |
 | 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color) |
 | 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius) |
+| 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |
+| 186 | `scene_sandbox_rig_mirror` | placed character index | zeros |
+| 187 | `scene_sandbox_rig_pose_lib` | placed character index | op in `pose[0]` (`0` apply, `1` save current, `2` delete saved), pose id 0..65535 in `pose[1]` (`0` for a save), then zeros |
+
+Actions 185-187 (the filmmaker pack) are appended strictly after 184:
+
+- **185 add_three_point_rig**: `object_picker.add_three_point_rig` appends a
+  `<Name> Key` barn light (softness 0.35, shadows on), a `<Name> Fill` spot
+  (0.75, no shadows) and a `<Name> Rim` spot (0.25, no shadows) around the
+  character, placed from its yaw and scale (clamped 0.25..4) and aimed at its
+  head / chest height. Colours come from `object_model.kelvin_to_rgb` (the
+  same Planckian fit as native `scene_sandbox::kelvin_to_rgb`). All three are
+  one Undo step; the character stays selected. Refused for a light, a held
+  prop, or when fewer than three object slots are free.
+- **186 rig_mirror**: `rig_pose.mirror_pose` swaps left / right controls,
+  hands, IK limbs (target Y and roll negated) and sided bones (a cached
+  `_L` / `_R` / `left` / `right` token lookup over the bundled idle preset
+  bones and the hero templates; angles become `[pitch, -yaw, -roll]`), and
+  negates head yaw, spine twist, eye yaw, jaw side, Krill yaw and tail sway.
+  Preset, clip, cloth and bodygroups are kept. One Undo step; a pose that
+  mirrors onto itself is a no-op.
+- **187 rig_pose_lib**: the Pose Library (`dolly/pose_library.py`). Op 0
+  replaces the character's pose layers (`controls`, `bones`, `hands`, `face`,
+  `face_expr`, `extras`, `ik`) with library pose `pose[1]` in one Undo step;
+  op 1 saves the current layers as `<Hero> Pose N`; op 2 removes a saved
+  pose (built-ins `0..5` are refused). Saved poses live in
+  `%LOCALAPPDATA%\DeadlockDolly\pose_library\poses.json` (format 1, at most
+  128, ids from 100). The Rig drawer lists `poses.idx` beside it:
+
+  ```text
+  DLYPLIB1<TAB>1<TAB><count>
+  <id><TAB><builtin 0|1><TAB><name>
+  ```
+
+  UTF-8, LF, built-ins first. Native re-reads it on an mtime change (at most
+  once a second) and shows the six built-in names when it does not exist
+  yet. `DOLLY_POSE_LIBRARY_DIR` overrides the folder on both sides.
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets

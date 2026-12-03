@@ -200,6 +200,76 @@ Stats stats() noexcept;
 } // namespace textures
 #endif
 
+// Pose Library index for the Rig drawer (dolly/pose_library.py writes it):
+//
+//   poses.idx   UTF-8, LF, tab separated
+//     line 1: DLYPLIB1 <format=1> <row_count>
+//     line n: <id> <builtin 0|1> <name>
+//
+// Built-ins (ids 0..5) come first, then saved poses (ids 100..65535). The
+// drawer lists the six built-in names when the index does not exist yet.
+namespace poses {
+inline constexpr char kIndexFile[] = "poses.idx";
+inline constexpr char kMagic[] = "DLYPLIB1";
+inline constexpr std::uint32_t kFormat = 1;
+inline constexpr std::uint32_t kMaxId = 65535;
+// Six built-ins plus at most 128 saved poses, with headroom.
+inline constexpr std::size_t kMaxRows = 256;
+inline constexpr std::size_t kMaxNameBytes = 255;
+inline constexpr std::size_t kMaxIndexBytes = 256 * 1024;
+inline constexpr std::size_t kBuiltinCount = 6;
+constexpr const char* kBuiltinNames[kBuiltinCount] = {
+    "Heroic Stance", "Action Sprint", "Guard Ready", "Casual Wave", "Dramatic Look Back",
+    "Arms Crossed"};
+
+struct Entry {
+    std::uint32_t id = 0;
+    bool builtin = false;
+    std::string name;
+};
+// Strict parse of the whole index; a malformed header or row (a bad id, a
+// repeated id, an empty or oversized name, a CR, a count mismatch) rejects
+// the file and leaves `out` untouched.
+bool parse(std::string_view text, std::vector<Entry>& out);
+// The six built-in poses (ids 0..5), the fallback before the index exists.
+std::vector<Entry> builtins();
+// DOLLY_POSE_LIBRARY_DIR, else %LOCALAPPDATA%\DeadlockDolly\pose_library
+// (UTF-8; empty when neither is set).
+std::string default_dir();
+
+// Throttled reload, like Cache: stats the index at most once per second (at
+// once when the directory changes) and re-reads it only on a size or mtime
+// change. A missing index shows the built-ins; a malformed one keeps the last
+// good list.
+class PoseCache {
+public:
+    bool update(std::string_view dir, double now) noexcept;
+    void force_check() noexcept;
+    void refresh_soon(double now) noexcept;
+    const std::vector<Entry>& entries() const noexcept { return entries_; }
+    bool from_file() const noexcept { return from_file_; }
+    std::uint64_t generation() const noexcept { return generation_; }
+
+    static constexpr double kCheckSeconds = 1.0;
+    static constexpr double kBurstCheckSeconds = 0.05;
+    static constexpr double kBurstWindowSeconds = 1.0;
+
+private:
+    std::string dir_;
+    std::vector<Entry> entries_ = builtins();
+    bool from_file_ = false;
+    std::uint64_t generation_ = 0;
+    std::uint64_t stamp_size_ = 0;
+    std::int64_t stamp_mtime_ = 0;
+    bool have_stamp_ = false;
+    bool have_dir_ = false;
+    bool force_check_ = false;
+    double next_check_ = 0;
+    double burst_until_ = -1;
+    double last_now_ = -1;
+};
+} // namespace poses
+
 } // namespace dolly::sandbox_catalog
 
 namespace dolly {

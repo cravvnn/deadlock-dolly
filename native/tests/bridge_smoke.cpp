@@ -2965,6 +2965,51 @@ void editor_framing_checks() {
         dolly::gAcknowledged = dolly::gLastEvent;
     }
     {
+        // Filmmaker pack (185..187): a 3-point rig mood, a bare mirror and a
+        // Pose Library op + id enter the ring; anything else is refused.
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose rig{};
+        rig[0] = 2;
+        require(editor_enqueue(EditorAction::SceneSandboxAddThreePointRig, 1, &rig) &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action == 185,
+                "3-point rig cannot enter the real event ring");
+        rig[0] = 3;
+        require(!editor_enqueue(EditorAction::SceneSandboxAddThreePointRig, 1, &rig),
+                "3-point rig past the moods was accepted");
+        rig[0] = 0;
+        rig[4] = 1;
+        require(!editor_enqueue(EditorAction::SceneSandboxAddThreePointRig, 1, &rig),
+                "3-point rig carried extra words");
+        CameraPose mirror{};
+        require(editor_enqueue(EditorAction::SceneSandboxRigMirror, 1, &mirror) &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action == 186,
+                "Mirror pose cannot enter the real event ring");
+        mirror[0] = 1;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigMirror, 1, &mirror),
+                "Mirror pose carried a payload");
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose library{};
+        library[1] = 101;
+        require(editor_enqueue(EditorAction::SceneSandboxRigPoseLib, 1, &library) &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].action == 187 &&
+                    dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount].pose[1] == 101,
+                "Pose Library apply cannot enter the real event ring");
+        library[0] = 1;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigPoseLib, 1, &library),
+                "Pose Library save carried a pose id");
+        library[1] = 0;
+        require(editor_enqueue(EditorAction::SceneSandboxRigPoseLib, 1, &library),
+                "Pose Library save cannot enter the real event ring");
+        library[0] = 3;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigPoseLib, 1, &library),
+                "Unknown Pose Library op was accepted");
+        library[0] = 2;
+        library[1] = 65536;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigPoseLib, 1, &library),
+                "Pose Library id past 65535 was accepted");
+        dolly::gAcknowledged = dolly::gLastEvent;
+    }
+    {
         // Anim timeline (180..183): every dock gesture carries its op in the
         // pose, so the generic "no pose on this action" guard must not drop
         // them. Each one has to land in the real event ring unchanged.

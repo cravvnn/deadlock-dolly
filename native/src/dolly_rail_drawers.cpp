@@ -40,6 +40,98 @@ constexpr const char* kLightSoftnessTip =
     "softer hotspots and highlights. Barn: feathered barn doors. Spot, Omni and "
     "Barn also fade out more gently toward their range. Directional and Ortho: "
     "a wider beam falloff. 0 % is the original hard light.";
+
+// Kara's compact popup surface (the HSV popup's look): an elevated fill, a
+// crisp 1 px border, 10 px padding. Pair with pop_kara_popup_style().
+void push_kara_popup_style(float scale) {
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * scale, 10 * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * scale, 6 * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+    ImGui::PushStyleColor(ImGuiCol_Button, t::bg_field);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t::button_hover);
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, t::button_default);
+    ImGui::PushStyleColor(ImGuiCol_Text, t::text_primary);
+    ImGui::PushStyleColor(ImGuiCol_TextDisabled, t::text_dim);
+    ImGui::PushStyleColor(ImGuiCol_Header, t::button_default);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, t::button_hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, t::button_pressed);
+    ImGui::PushStyleColor(ImGuiCol_Separator, t::border_soft);
+}
+void pop_kara_popup_style() {
+    ImGui::PopStyleColor(11);
+    ImGui::PopStyleVar(4);
+}
+// Opens the next popup under `anchor` (its right edge flush with the
+// anchor's), or above it near the bottom of the stage, never off-screen.
+void place_kara_popup(const ImRect& anchor, float width, float height, float scale) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    float x = anchor.Max.x - width;
+    float y = anchor.Max.y + 6 * scale;
+    if (y + height > display.y - 4 * scale)
+        y = std::max(4 * scale, anchor.Min.y - 6 * scale - height);
+    x = std::clamp(x, 4 * scale, std::max(4 * scale, display.x - width - 4 * scale));
+    ImGui::SetNextWindowPos(ImVec2(x, y));
+}
+
+// Keep a measured popup inside the stage even when its estimate was short.
+void clamp_kara_popup(float scale) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const ImVec2 size = ImGui::GetWindowSize();
+    const ImVec2 pos = ImGui::GetWindowPos();
+    if (size.x <= 0 || size.y <= 0 || display.x <= 0 || display.y <= 0)
+        return;
+    const float margin = 4 * scale;
+    const float x = std::clamp(pos.x, margin, std::max(margin, display.x - size.x - margin));
+    const float y = std::clamp(pos.y, margin, std::max(margin, display.y - size.y - margin));
+    if (x != pos.x || y != pos.y)
+        ImGui::SetWindowPos(ImVec2(x, y));
+}
+
+// One-click 3-point light rig moods (SceneSandboxAddThreePointRig pose[0]).
+constexpr const char* kThreePointLabels[kThreePointRigPresets] = {
+    "Studio neutral##sandbox-3pt-0", "Warm noir##sandbox-3pt-1", "Cool rim##sandbox-3pt-2"};
+constexpr const char* kThreePointTips[kThreePointRigPresets] = {
+    "Daylight key, soft fill and a crisp cool rim.",
+    "Warm tungsten key, dim fill and a hot amber rim.",
+    "Neutral key, cool fill and a bright blue rim."};
+
+void three_point_popup(RailDesignState& d, const char* name, unsigned selected_index,
+                       const ImRect& anchor, bool measuring) {
+    const float scale = k::Scale();
+    constexpr float kWidth = 236;
+    place_kara_popup(anchor, kWidth * scale, 208 * scale, scale);
+    ImGui::SetNextWindowSize(ImVec2(kWidth * scale, 0));
+    push_kara_popup_style(scale);
+    if (ImGui::BeginPopup("##sandbox-three-point-popup")) {
+        clamp_kara_popup(scale);
+        ImGui::TextUnformatted("3-point light rig");
+        char caption[96];
+        std::snprintf(caption, sizeof(caption), "Key, fill and rim aimed at %s.", name);
+        ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (kWidth - 20) * scale);
+        ImGui::TextUnformatted(caption);
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::Dummy(ImVec2(1, 2 * scale));
+        for (std::uint32_t preset = 0; preset < kThreePointRigPresets; ++preset) {
+            const bool pressed =
+                ImGui::Button(kThreePointLabels[preset], ImVec2((kWidth - 20) * scale, 28 * scale));
+            if (ImGui::IsItemHovered())
+                k::ShowTooltip(kThreePointTips[preset]);
+            if (pressed && !measuring) {
+                CameraPose p{};
+                p[0] = double(preset);
+                if (d.send(EditorAction::SceneSandboxAddThreePointRig, selected_index, &p))
+                    ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+    pop_kara_popup_style();
+}
 // Frames of the take the current Export settings would record; 0 when its
 // length is unknown (a free-camera take). Same rule as the desktop estimate.
 // A live stage records its camera path only, and plays a real-time take at
@@ -2365,6 +2457,161 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
     }
 }
 
+// A calm 18 px secondary button for a row that must not grow (the Pose
+// page's Show bones row): Kara's button fill and Small text.
+bool compact_button(const char* label, float width, bool disabled, bool measuring) {
+    const ImRect r = k::Place(width, 18);
+    const ImGuiID id = ImGui::GetID(label);
+    if (!ImGui::ItemAdd(r, id))
+        return false;
+    bool hovered = false, held = false, pressed = false;
+    if (!disabled && !measuring)
+        pressed = ImGui::ButtonBehavior(r, id, &hovered, &held);
+    else
+        hovered = ImGui::IsMouseHoveringRect(r.Min, r.Max) && !measuring;
+    const float scale = k::Scale();
+    const ImVec4 fill = disabled ? t::bg_field
+                        : held   ? t::button_pressed
+                        : hovered ? t::button_hover
+                                  : t::button_default;
+    auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(r.Min, r.Max, t::U32(fill), 4 * scale);
+    const char* end = ImGui::FindRenderedTextEnd(label);
+    const std::string text(label, end);
+    const float text_width = k::TextWidth(text.c_str(), k::Role::Small) * scale;
+    k::PaintText(dl, k::Role::Small, text.c_str(),
+                 ImVec2(std::floor(r.Min.x + (r.GetWidth() - text_width) * .5f), r.Min.y), 18,
+                 t::U32(disabled ? t::text_dim : t::text_primary));
+    return pressed;
+}
+
+// Pose Library (Rig drawer Pose page): the six built-ins and the saved poses
+// listed from poses.idx (dolly/pose_library.py), reloaded on an mtime change.
+sc::poses::PoseCache& pose_library_cache() {
+    static sc::poses::PoseCache cache;
+    return cache;
+}
+
+const std::vector<sc::poses::Entry>& pose_library_entries() {
+    auto& cache = pose_library_cache();
+    cache.update(sc::poses::default_dir(), ImGui::GetTime());
+    return cache.entries();
+}
+
+bool pose_library_send(RailDesignState& d, unsigned selected_index, int op, std::uint32_t id) {
+    CameraPose p{};
+    p[0] = double(op);
+    p[1] = double(id);
+    const bool sent = d.send(EditorAction::SceneSandboxRigPoseLib, selected_index, &p);
+    if (sent && (op == 1 || op == 2))
+        pose_library_cache().refresh_soon(ImGui::GetTime());
+    return sent;
+}
+
+void pose_library_popup(RailDesignState& d, unsigned selected_index, bool posed,
+                        const ImRect& anchor) {
+    const float scale = k::Scale();
+    constexpr float kWidth = 264;
+    const float inner = (kWidth - 20) * scale;
+    const float display_h = ImGui::GetIO().DisplaySize.y;
+    const float max_height = display_h > 0
+                                 ? std::min(420.0f * scale,
+                                            std::max(120.0f * scale, display_h - 8.0f * scale))
+                                 : 420.0f * scale;
+    place_kara_popup(anchor, kWidth * scale, max_height, scale);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(kWidth * scale, 0),
+                                        ImVec2(kWidth * scale, max_height));
+    push_kara_popup_style(scale);
+    // Row names centre on the 24 px rows, level with the Built-in tags.
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0, .5f));
+    if (ImGui::BeginPopup("##rig-pose-library-popup")) {
+        clamp_kara_popup(scale);
+        if (ImGui::IsWindowAppearing())
+            pose_library_cache().force_check();
+        ImGui::TextUnformatted("Pose Library");
+        ImGui::BeginDisabled(!posed);
+        const bool save = ImGui::Button("+ Save current pose##rig-pose-save",
+                                        ImVec2(inner, 28 * scale));
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            k::ShowTooltip(posed ? "Saves this character's pose layers for any hero."
+                                 : "Pose the character first.");
+        if (save && !d.measuring)
+            pose_library_send(d, selected_index, 1, 0);
+        const auto& entries = pose_library_entries();
+        bool saved_header = false;
+        ImGui::Dummy(ImVec2(1, 2 * scale));
+        ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+        ImGui::TextUnformatted("Built-in");
+        ImGui::PopStyleColor();
+        const float row_height = 24 * scale;
+        const float delete_width = 24 * scale;
+        auto* dl = ImGui::GetWindowDrawList();
+        const float tag = k::TextWidth("Built-in", k::Role::Small) * scale;
+        for (const auto& entry : entries) {
+            if (!entry.builtin && !saved_header) {
+                saved_header = true;
+                ImGui::Dummy(ImVec2(1, 2 * scale));
+                ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+                ImGui::TextUnformatted("Saved");
+                ImGui::PopStyleColor();
+            }
+            char id[32];
+            std::snprintf(id, sizeof(id), "##rig-pose-%u", entry.id);
+            const float row_width =
+                entry.builtin ? inner : inner - delete_width - 6 * scale;
+            const ImVec2 row_min = ImGui::GetCursorScreenPos();
+            if (ImGui::Selectable(id, false, ImGuiSelectableFlags_None,
+                                  ImVec2(row_width, row_height)) &&
+                !d.measuring)
+                pose_library_send(d, selected_index, 0, entry.id);
+            if (ImGui::IsItemHovered())
+                k::ShowTooltip("Apply this pose to the character (one undo step).");
+            // Draw the pose name verbatim so `##` in a user name never truncates
+            // or collides with ImGui IDs, and clip cleanly before the tag.
+            const float text_right =
+                row_min.x + row_width - (entry.builtin ? tag + 14 * scale : 6 * scale);
+            dl->PushClipRect(row_min, ImVec2(std::max(row_min.x, text_right),
+                                             row_min.y + row_height), true);
+            dl->AddText(ImVec2(row_min.x + 4 * scale,
+                               row_min.y + (row_height - ImGui::GetFontSize()) * .5f),
+                        t::U32(t::text_primary), entry.name.c_str(),
+                        entry.name.c_str() + entry.name.size());
+            dl->PopClipRect();
+            if (entry.builtin) {
+                // A dim tag, flush right on the row.
+                k::PaintText(dl, k::Role::Small, "Built-in",
+                             ImVec2(row_min.x + row_width - tag - 8 * scale,
+                                    row_min.y + (row_height - 18 * scale) * .5f),
+                             18, t::U32(t::text_dim));
+            } else {
+                ImGui::SameLine(0, 6 * scale);
+                char remove[48];
+                std::snprintf(remove, sizeof(remove), "\xC3\x97##rig-pose-delete-%u", entry.id);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+                const bool removed = ImGui::Button(remove, ImVec2(delete_width, row_height));
+                ImGui::PopStyleColor(2);
+                if (ImGui::IsItemHovered())
+                    k::ShowTooltip("Remove this saved pose from the library.");
+                if (removed && !d.measuring)
+                    pose_library_send(d, selected_index, 2, entry.id);
+            }
+        }
+        if (!saved_header) {
+            ImGui::Dummy(ImVec2(1, 2 * scale));
+            ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + inner);
+            ImGui::TextUnformatted("Saved poses appear here and work on any hero.");
+            ImGui::PopTextWrapPos();
+            ImGui::PopStyleColor();
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+    pop_kara_popup_style();
+}
+
 void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
               unsigned selected_index, const scene_sandbox_runtime::RigInfo* rig_info,
               const rig::Pose* pose) {
@@ -2376,14 +2623,37 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         cloth_page(d, sandbox, item, selected_index, rig_info, pose);
         return;
     }
-    // 3D workflow bar; the gesture help lives in the Show bones tooltip.
-    k::BeginRow(18, 8);
-    k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
-    k::EndRow();
-    k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, Shift "
-                   "fast, Alt 15\xC2\xB0 steps, Esc cancels).");
     for (std::size_t at = 6; at < std::size(sandbox.rig_rects); ++at)
         sandbox.rig_rects[at] = ImVec4();
+    // 3D workflow bar; the gesture help lives in the Show bones tooltip.
+    // Mirror and the Pose Library sit flush right on the same 18 px row, so
+    // the page gains no height.
+    {
+        const bool posed = pose && (pose->edited() || pose->ik.active());
+        const float mirror_width = std::ceil(k::TextWidth("Mirror", k::Role::Small)) + 20;
+        const float poses_width = std::ceil(k::TextWidth("Poses", k::Role::Small)) + 20;
+        k::BeginRow(18, 8);
+        k::Checkbox("Show bones##sandbox-rig", &sandbox.rig_show_bone);
+        k::ItemTooltip("Click a bone dot to select it, drag a ring to turn it (Ctrl fine, Shift "
+                       "fast, Alt 15\xC2\xB0 steps, Esc cancels).");
+        k::Spring(mirror_width + 6 + poses_width);
+        if (compact_button("Mirror##rig-pose-mirror", mirror_width, !posed, d.measuring)) {
+            CameraPose p{};
+            d.send(EditorAction::SceneSandboxRigMirror, selected_index, &p);
+        }
+        sandbox.rig_rects[34] = last_item_rect();
+        k::ItemTooltip("Mirror pose left to right.");
+        k::HGap(6 - 8);
+        const bool library = compact_button("Poses##rig-pose-library", poses_width, false,
+                                            d.measuring);
+        sandbox.rig_rects[35] = last_item_rect();
+        const ImRect library_button(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        k::ItemTooltip("Pose Library: built-in and saved poses for any hero.");
+        if (library && !d.measuring)
+            ImGui::OpenPopup("##rig-pose-library-popup");
+        pose_library_popup(d, selected_index, posed, library_button);
+        k::EndRow();
+    }
     const std::uint32_t features = rig_info ? rig_info->detail_features : 0u;
     auto& shown = detail_shown(sandbox, item, pose);
     const rig::LimbIk& ik = ik_shown(sandbox, item.uid, pose, ImGui::GetTime());
@@ -4026,19 +4296,33 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                     k::VGap(10);
                     // Colour: a clickable swatch (#HEX) opens Kara's compact HSV
-                    // popup, and four cinematic temperature dots commit at once.
-                    static const ImVec4 temperatures[4] = {
-                        t::Rgb(0xFFD9A6), t::Rgb(0xF4F7FF), t::Rgb(0x9EC8FF), t::Rgb(0xFF9F4A)};
-                    static const char* const temperature_names[4] = {"3200K", "5600K", "8000K",
-                                                                     "2200K"};
-                    auto send_colour = [&](const double colour[3]) {
+                    // popup, and four cinematic temperature dots commit at once
+                    // (the same Planckian locus as the Temp slider below).
+                    static const auto temperatures = [] {
+                        constexpr double kelvins[4] = {2800.0, 3400.0, 5600.0, 7500.0};
+                        std::array<ImVec4, 4> out{};
+                        for (int preset = 0; preset < 4; ++preset) {
+                            double rgb[3];
+                            ss::kelvin_to_rgb(kelvins[preset], rgb);
+                            out[std::size_t(preset)] =
+                                ImVec4(float(rgb[0]), float(rgb[1]), float(rgb[2]), 1);
+                        }
+                        return out;
+                    }();
+                    static const char* const temperature_labels[4] = {"2800K", "3400K", "5600K",
+                                                                      "7500K"};
+                    static const char* const temperature_names[4] = {
+                        "Warm 2800K", "Tungsten 3400K", "Daylight 5600K", "Cool 7500K"};
+                    auto send_colour = [&](const double colour[3]) -> bool {
                         CameraPose p{};
                         for (int channel = 0; channel < 3; ++channel)
                             p[channel] = colour[channel];
                         if (d.send(EditorAction::SceneSandboxSetColor, selected_index, &p)) {
                             sandbox.color_editing = true;
                             sandbox.color_pending_until = now + 1;
+                            return true;
                         }
+                        return false;
                     };
                     k::BeginRow(30, 6);
                     k::Label("Colour", 76);
@@ -4160,14 +4444,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 char id[40];
                                 // Distinct ids: every preset must press on its own.
                                 std::snprintf(id, sizeof(id), "%s##sandbox-temperature%d",
-                                              temperature_names[preset], preset);
-                                if (ImGui::Button(id, ImVec2(56 * scale, 26 * scale)) &&
-                                    !measuring) {
+                                              temperature_labels[preset], preset);
+                                const bool pressed =
+                                    ImGui::Button(id, ImVec2(56 * scale, 26 * scale));
+                                if (ImGui::IsItemHovered())
+                                    k::ShowTooltip(temperature_names[preset]);
+                                if (pressed && !measuring) {
                                     for (int channel = 0; channel < 3; ++channel)
                                         sandbox.color[channel] =
-                                            channel == 0   ? temperatures[preset].x
-                                            : channel == 1 ? temperatures[preset].y
-                                                           : temperatures[preset].z;
+                                            channel == 0   ? temperatures[std::size_t(preset)].x
+                                            : channel == 1 ? temperatures[std::size_t(preset)].y
+                                                           : temperatures[std::size_t(preset)].z;
                                     sandbox.color_dirty = false;
                                     send_colour(sandbox.color);
                                 }
@@ -4197,19 +4484,19 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             !measuring) {
                             for (int channel = 0; channel < 3; ++channel)
                                 sandbox.color[channel] =
-                                    channel == 0   ? temperatures[preset].x
-                                    : channel == 1 ? temperatures[preset].y
-                                                   : temperatures[preset].z;
+                                    channel == 0   ? temperatures[std::size_t(preset)].x
+                                    : channel == 1 ? temperatures[std::size_t(preset)].y
+                                                   : temperatures[std::size_t(preset)].z;
                             send_colour(sandbox.color);
                         }
                         const bool hovered = ImGui::IsItemHovered();
                         auto* dl = ImGui::GetWindowDrawList();
-                        const bool current =
-                            std::abs(sandbox.color[0] - temperatures[preset].x) < .5 / 255.0 &&
-                            std::abs(sandbox.color[1] - temperatures[preset].y) < .5 / 255.0 &&
-                            std::abs(sandbox.color[2] - temperatures[preset].z) < .5 / 255.0;
+                        const ImVec4& dot = temperatures[std::size_t(preset)];
+                        const bool current = std::abs(sandbox.color[0] - dot.x) < .5 / 255.0 &&
+                                             std::abs(sandbox.color[1] - dot.y) < .5 / 255.0 &&
+                                             std::abs(sandbox.color[2] - dot.z) < .5 / 255.0;
                         dl->AddCircleFilled(centre, (hovered ? 5.5f : 4.5f) * scale,
-                                            t::U32(temperatures[preset]), 16);
+                                            t::U32(dot), 16);
                         dl->AddCircle(centre, 7.5f * scale,
                                       t::U32(current ? t::accent_default : t::border_default),
                                       16, (current ? 1.4f : 1.0f) * scale);
@@ -4217,6 +4504,35 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             k::ShowTooltip(temperature_names[preset]);
                     }
                     k::EndRow();
+                    k::VGap(10);
+                    // Temp: the colour's correlated temperature on the Planckian
+                    // locus. A drag recolours the swatch live and commits one
+                    // SceneSandboxSetColor on release, so Undo and the Anim
+                    // light keys work exactly like a swatch edit.
+                    {
+                        constexpr const char* label = "Temp###sandbox-kelvin";
+                        auto& n = d.number(label, std::round(ss::rgb_to_kelvin(sandbox.color)));
+                        float kelvin = float(n.value);
+                        f::SliderOpts opt = f::Resets(float(ss::kKelvinDefault));
+                        opt.snapStep = 200.0f;
+                        const auto e = f::SliderLine(label, &kelvin, float(ss::kKelvinMin),
+                                                     float(ss::kKelvinMax), "%.0f K", 76, 0, opt);
+                        n.value = kelvin;
+                        n.active = e.active;
+                        if (e.changed)
+                            ss::kelvin_to_rgb(n.value, sandbox.color);
+                        if (e.changed || e.active)
+                            sandbox.color_editing = true;
+                        if (e.released) {
+                            ss::kelvin_to_rgb(n.value, sandbox.color);
+                            if (send_colour(sandbox.color))
+                                n.pending_until = ImGui::GetTime() + 1;
+                        }
+                        if (e.hovered && !e.active)
+                            k::ShowTooltip("Colour temperature: warm tungsten (2000 K) to cool "
+                                           "shade (10000 K). Alt snaps to 200 K; right-click "
+                                           "resets to 5600 K daylight.");
+                    }
                     k::VGap(10);
                     param("Intensity###sandbox-intensity", item->intensity, ss::kIntensityMin,
                           ss::kIntensityMax, "%.1f", EditorAction::SceneSandboxSetIntensity,
@@ -4447,18 +4763,34 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                             : idle ? "Pose \xC2\xB7 Idle"
                                                    : "Pose \xC2\xB7 Bind";
                         const float open_width = std::ceil(k::TextWidth("Open Rig")) + 26;
+                        const float rig_width = std::ceil(k::TextWidth("3-point rig")) + 26;
                         k::VGap(10);
                         k::BeginRow(30, 8);
                         k::Text(state, t::text_muted, k::Role::Body, 18,
                                 std::ceil(k::TextWidth(state)));
-                        k::Spring(open_width);
+                        k::Spring(rig_width + 8 + open_width);
+                        // One-click Key / Fill / Rim around the character: a
+                        // compact popup offers three moods.
+                        const bool rig_room = scene_count + 3 <= unsigned(ss::kMaxItems);
+                        const bool rig_clicked =
+                            k::Button("3-point rig##sandbox-three-point", rig_width,
+                                      k::Btn::Secondary, !rig_room);
+                        k::ItemTooltip(rig_room
+                                           ? "Adds a key, fill and rim light aimed at this "
+                                             "character, in one undo step."
+                                           : "A 3-point rig needs three free object slots.");
+                        const ImRect rig_button(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                        if (rig_clicked && !measuring)
+                            ImGui::OpenPopup("##sandbox-three-point-popup");
+                        three_point_popup(d, item->name[0] ? item->name : "the character",
+                                          selected_index, rig_button, measuring);
                         if (k::Button("Open Rig##sandbox-open-rig", open_width,
                                       k::Btn::Secondary) &&
                             !measuring)
                             open_rail_rig_drawer();
-                        k::EndRow();
                         k::ItemTooltip("Pose this character in the left Rig drawer: bones, "
                                        "rotate rings and quick pose.");
+                        k::EndRow();
                     }
                 }
             }

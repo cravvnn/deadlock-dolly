@@ -312,3 +312,67 @@ def assign_uids(objects) -> None:
             obj.uid = uid
             next_uid = min(0xFFFFFFFF, uid + 1)
         seen.add(uid)
+
+
+# -- Colour temperature --------------------------------------------------------
+
+KELVIN_MIN, KELVIN_MAX = 2000.0, 10000.0
+KELVIN_DEFAULT = 5600.0
+
+
+def _clamp_kelvin(kelvin) -> float:
+    if isinstance(kelvin, bool) or not isinstance(kelvin, (int, float)) \
+            or not math.isfinite(kelvin):
+        raise ValueError("Colour temperature must be a finite number of kelvin")
+    return min(KELVIN_MAX, max(KELVIN_MIN, float(kelvin)))
+
+
+def _kelvin_rgb_exact(kelvin: float) -> tuple[float, float, float]:
+    """Unrounded Planckian locus approximation (Tanner Helland's fit), 0..1 sRGB.
+    Mirrors ``scene_sandbox::kelvin_to_rgb`` in native/src/dolly_scene_sandbox.cpp."""
+    temp = kelvin / 100.0
+    if temp <= 66.0:
+        red = 255.0
+        green = 99.4708025861 * math.log(temp) - 161.1195681661
+    else:
+        red = 329.698727446 * (temp - 60.0) ** -0.1332047592
+        green = 288.1221695283 * (temp - 60.0) ** -0.0755148492
+    if temp >= 66.0:
+        blue = 255.0
+    elif temp <= 19.0:
+        blue = 0.0
+    else:
+        blue = 138.5177312231 * math.log(temp - 10.0) - 305.0447927307
+    return tuple(min(255.0, max(0.0, channel)) / 255.0 for channel in (red, green, blue))
+
+
+def kelvin_to_rgb(kelvin) -> tuple[float, float, float]:
+    """A light colour for ``kelvin`` (clamped to 2000..10000 K) as ``(r, g, b)``
+    in 0..1, rounded to 4 decimals: warm temperatures are red-heavy, cool
+    ones blue-heavy."""
+    return tuple(round(channel, 4) + 0.0 for channel in _kelvin_rgb_exact(_clamp_kelvin(kelvin)))
+
+
+def rgb_to_kelvin(rgb) -> float:
+    """The correlated temperature of a light colour (2000..10000 K): the
+    kelvin whose blue / red balance matches ``rgb`` on the same locus, so
+    ``rgb_to_kelvin(kelvin_to_rgb(k))`` returns ``k`` within a few kelvin."""
+    if not isinstance(rgb, (list, tuple)) or len(rgb) != 3:
+        raise ValueError("A colour needs red, green and blue")
+    channels = []
+    for channel in rgb:
+        if isinstance(channel, bool) or not isinstance(channel, (int, float)):
+            raise ValueError("A colour needs three numeric channels")
+        value = float(channel)
+        channels.append(min(1.0, max(0.0, value)) if math.isfinite(value) else 0.0)
+    red, _green, blue = channels
+    ratio = blue / max(red, 1e-6)
+    low, high = KELVIN_MIN, KELVIN_MAX
+    for _ in range(48):
+        middle = (low + high) * 0.5
+        r, _g, b = _kelvin_rgb_exact(middle)
+        if b / max(r, 1e-6) < ratio:
+            low = middle
+        else:
+            high = middle
+    return round((low + high) * 0.5, 1)

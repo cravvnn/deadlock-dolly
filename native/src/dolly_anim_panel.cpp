@@ -2225,6 +2225,8 @@ void anim_sync_playhead(EditorAction action) noexcept {
     case EditorAction::SceneSandboxRigCloth:
     case EditorAction::SceneSandboxRigDetail:
     case EditorAction::SceneSandboxRigIk:
+    case EditorAction::SceneSandboxRigMirror:
+    case EditorAction::SceneSandboxRigPoseLib:
     case EditorAction::Capture:  // Stage + Anim: capture at the playhead
         break;
     default:

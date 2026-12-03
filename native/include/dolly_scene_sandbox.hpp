@@ -91,6 +91,18 @@ inline constexpr float kOuterConeMin = 1.0f;
 inline constexpr float kOuterConeMax = 89.5f;
 inline constexpr float kSoftnessMin = 0.0f;
 inline constexpr float kSoftnessMax = 1.0f;
+// Light colour temperature (the Light inspector's Temp slider and the 3-point
+// rig moods): the Planckian locus as Tanner Helland's sRGB fit, 0..1 per
+// channel, clamped to 2000..10000 K (dolly/object_model.py kelvin_to_rgb).
+inline constexpr double kKelvinMin = 2000.0;
+inline constexpr double kKelvinMax = 10000.0;
+inline constexpr double kKelvinDefault = 5600.0;
+// Unrounded rgb of `kelvin` (clamped; a non-finite value reads as the default).
+void kelvin_to_rgb(double kelvin, double rgb[3]) noexcept;
+// The correlated temperature of a colour: the kelvin whose blue / red balance
+// on the same locus matches it, so rgb_to_kelvin(kelvin_to_rgb(k)) == k within
+// a fraction of a kelvin.
+double rgb_to_kelvin(const double rgb[3]) noexcept;
 
 inline constexpr std::size_t kHeaderBytes = 296;
 inline constexpr std::size_t kRowBytes = 396;

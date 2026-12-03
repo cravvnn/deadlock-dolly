@@ -399,4 +399,162 @@ bool Cache::update(std::string_view cache_dir, double now) noexcept {
     return true;
 }
 
+namespace poses {
+
+std::vector<Entry> builtins() {
+    std::vector<Entry> out;
+    out.reserve(kBuiltinCount);
+    for (std::size_t id = 0; id < kBuiltinCount; ++id)
+        out.push_back(Entry{std::uint32_t(id), true, kBuiltinNames[id]});
+    return out;
+}
+
+bool parse(std::string_view text, std::vector<Entry>& out) {
+    if (text.size() > kMaxIndexBytes || text.find('\r') != std::string_view::npos ||
+        text.find('\0') != std::string_view::npos)
+        return false;
+    // Every line ends in LF (the last one too).
+    if (text.empty() || text.back() != '\n')
+        return false;
+    std::vector<std::string_view> lines;
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = text.find('\n', start);
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    auto split = [](std::string_view line, std::string_view (&fields)[3]) {
+        const std::size_t a = line.find('\t');
+        if (a == std::string_view::npos)
+            return false;
+        const std::size_t b = line.find('\t', a + 1);
+        if (b == std::string_view::npos)
+            return false;
+        fields[0] = line.substr(0, a);
+        fields[1] = line.substr(a + 1, b - a - 1);
+        fields[2] = line.substr(b + 1);
+        return fields[2].find('\t') == std::string_view::npos;
+    };
+    std::string_view header[3];
+    std::uint32_t format = 0, count = 0;
+    if (!split(lines[0], header) || header[0] != kMagic || !parse_u32(header[1], format) ||
+        format != kFormat || !parse_u32(header[2], count) || count > kMaxRows ||
+        lines.size() - 1 != count)
+        return false;
+    std::vector<Entry> parsed;
+    parsed.reserve(count);
+    for (std::size_t at = 1; at < lines.size(); ++at) {
+        std::string_view fields[3];
+        std::uint32_t id = 0;
+        if (!split(lines[at], fields) || !parse_u32(fields[0], id) || id > kMaxId ||
+            (fields[1] != "0" && fields[1] != "1") || fields[2].empty() ||
+            fields[2].size() > kMaxNameBytes)
+            return false;
+        for (const auto& seen : parsed)
+            if (seen.id == id)
+                return false;
+        parsed.push_back(Entry{id, fields[1] == "1", std::string(fields[2])});
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+#ifndef _WIN32
+std::string default_dir() {
+    if (const char* forced = std::getenv("DOLLY_POSE_LIBRARY_DIR"); forced && *forced)
+        return forced;
+    return {};
+}
+#endif
+
+void PoseCache::force_check() noexcept {
+    force_check_ = true;
+}
+
+void PoseCache::refresh_soon(double now) noexcept {
+    force_check_ = true;
+    burst_until_ = std::isfinite(now) ? now + kBurstWindowSeconds : kBurstWindowSeconds;
+}
+
+bool PoseCache::update(std::string_view dir, double now) noexcept {
+    if (!std::isfinite(now))
+        now = 0;
+    bool directory_changed = false;
+    if (!have_dir_ || dir != dir_) {
+        try {
+            dir_.assign(dir);
+        } catch (...) {
+            return false;
+        }
+        have_dir_ = true;
+        have_stamp_ = false;
+        directory_changed = true;
+    }
+    // A new ImGui context restarts GetTime; never wait a full second on it.
+    if (!directory_changed && !force_check_ && now >= last_now_ && now < next_check_)
+        return false;
+    force_check_ = false;
+    last_now_ = now;
+    const double interval =
+        (burst_until_ >= 0 && now <= burst_until_) ? kBurstCheckSeconds : kCheckSeconds;
+    next_check_ = now + interval;
+    if (burst_until_ >= 0 && now > burst_until_)
+        burst_until_ = -1;
+    auto fall_back = [&]() noexcept {
+        have_stamp_ = false;
+        if (!from_file_)
+            return false;
+        try {
+            entries_ = builtins();
+        } catch (...) {
+            return false;
+        }
+        from_file_ = false;
+        ++generation_;
+        return true;
+    };
+    if (dir_.empty())
+        return fall_back();
+    std::error_code error;
+    std::filesystem::path path;
+    try {
+        path = std::filesystem::u8path(dir_) / kIndexFile;
+    } catch (...) {
+        return fall_back();
+    }
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > kMaxIndexBytes)
+        return fall_back();
+    const auto write_time = std::filesystem::last_write_time(path, error);
+    if (error)
+        return fall_back();
+    const std::int64_t mtime = std::int64_t(write_time.time_since_epoch().count());
+    if (have_stamp_ && stamp_size_ == size && stamp_mtime_ == mtime)
+        return false;
+    try {
+        std::ifstream file(path, std::ios::binary);
+        if (!file)
+            return false;
+        std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        if (file.bad() || text.size() != size)
+            return false;
+        std::vector<Entry> parsed;
+        // A malformed index keeps the last good list (the built-ins at first).
+        if (!parse(text, parsed))
+            return directory_changed ? fall_back() : false;
+        entries_ = std::move(parsed);
+    } catch (...) {
+        return false;
+    }
+    from_file_ = true;
+    stamp_size_ = size;
+    stamp_mtime_ = mtime;
+    have_stamp_ = true;
+    burst_until_ = -1;
+    next_check_ = now + kCheckSeconds;
+    ++generation_;
+    return true;
+}
+
+} // namespace poses
+
 } // namespace dolly::sandbox_catalog

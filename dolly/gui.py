@@ -3467,6 +3467,7 @@ class DollyApp:
             self.status_text.set(graphics["warning"])
             self._log(json.dumps(graphics, indent=2))
         editor_session.configure(self)
+        self._ensure_pose_library_index()
         self._submit("Preparing attach camera fields", self._query_attach_fields,
                      self._attach_fields_complete)
         if not hasattr(self, "full_editor") or self.full_editor.get():
@@ -3900,6 +3901,14 @@ class DollyApp:
             self._show_trails_status()
             self._refresh_objects()
 
+    def _ensure_pose_library_index(self):
+        if getattr(self, "_pose_library_indexed", False):
+            return
+        # The Rig drawer's Pose Library lists poses.idx: write it once per
+        # session so the built-in and saved poses are there from the first open.
+        from . import pose_library
+        self._pose_library_indexed = pose_library.ensure_index() is not None
+
     # -- Scene: objects and lights ---------------------------------------------------------------
     def _ensure_vpk_catalog(self):
         """The stock model catalog for `game_path`, loaded once per session."""
@@ -3912,6 +3921,7 @@ class DollyApp:
         catalog = vpk_models.load_catalog(path)
         self._vpk_catalog = catalog
         self._vpk_catalog_error = ""
+        self._ensure_pose_library_index()
         cache = vpk_models.default_cache_dir()
         if not self._vpk_thumbs_warmed:
             queue = vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=catalog.vpk)
@@ -3986,6 +3996,8 @@ class DollyApp:
     def _push_scene_sandbox(self):
         """Publish the placed list immediately (the poll also does this)."""
         from . import vpk_models
+        if hasattr(self, "_ensure_pose_library_index"):
+            self._ensure_pose_library_index()
         active = self.scene_mode.get() == "objects"
         try:
             # The animation timeline travels with every publication: a

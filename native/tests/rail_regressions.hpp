@@ -1047,15 +1047,18 @@ static void sandbox_regressions() {
             std::strstr(window->Name, "##Popup_"))
             popup = window;
     require(popup != nullptr, "The HSV colour popup window is missing");
-    ctx->NavNextActivateId = popup->GetID("3200K##sandbox-temperature0");
+    ctx->NavNextActivateId = popup->GetID("2800K##sandbox-temperature0");
     frame();
     bool colour = false;
     char colour_detail[160] = "no SetColor";
+    // The presets sit on the Planckian locus (warm 2800 K: full red, low blue).
+    double warm_rgb[3];
+    dolly::scene_sandbox::kelvin_to_rgb(2800.0, warm_rgb);
     for (const auto& event : observed_actions)
         if (event.action == dolly::EditorAction::SceneSandboxSetColor && event.value == 1) {
-            const bool match = std::abs(event.pose[0] - 1.0) < .01 &&
-                               std::abs(event.pose[1] - 0.85098) < .01 &&
-                               std::abs(event.pose[2] - 0.65098) < .01;
+            const bool match = std::abs(event.pose[0] - warm_rgb[0]) < .01 &&
+                               std::abs(event.pose[1] - warm_rgb[1]) < .01 &&
+                               std::abs(event.pose[2] - warm_rgb[2]) < .01;
             colour |= match;
             if (!match)
                 std::snprintf(colour_detail, sizeof(colour_detail), "got %.4f %.4f %.4f",
@@ -1063,17 +1066,26 @@ static void sandbox_regressions() {
         }
     require(colour, colour_detail);
     // Every temperature preset owns its id and emits its own colour: with a
-    // shared id, presses 1-3 would all land on 3200K.
+    // shared id, presses 1-3 would all land on 2800K.
     {
         struct PresetCase {
             const char* id;
+            double kelvin;
             double r, g, b;
         };
-        const PresetCase presets[] = {
-            {"3200K##sandbox-temperature0", 1.0, 217.0 / 255.0, 166.0 / 255.0},
-            {"5600K##sandbox-temperature1", 244.0 / 255.0, 247.0 / 255.0, 1.0},
-            {"8000K##sandbox-temperature2", 158.0 / 255.0, 200.0 / 255.0, 1.0},
-            {"2200K##sandbox-temperature3", 1.0, 159.0 / 255.0, 74.0 / 255.0}};
+        PresetCase presets[] = {{"2800K##sandbox-temperature0", 2800.0},
+                                {"3400K##sandbox-temperature1", 3400.0},
+                                {"5600K##sandbox-temperature2", 5600.0},
+                                {"7500K##sandbox-temperature3", 7500.0}};
+        for (auto& preset : presets) {
+            double rgb[3];
+            dolly::scene_sandbox::kelvin_to_rgb(preset.kelvin, rgb);
+            preset.r = rgb[0];
+            preset.g = rgb[1];
+            preset.b = rgb[2];
+        }
+        require(presets[0].b < presets[3].b && presets[0].r > presets[3].r,
+                "Temperature presets are not ordered warm to cool");
         double emitted[4][3]{};
         for (int index = 0; index < 4; ++index) {
             observed_actions.clear();
@@ -1114,6 +1126,58 @@ static void sandbox_regressions() {
     frame();
     settle();
     require(!panel.sandbox_color_popup(), "The colour popup did not close");
+    // Temp (Stage 43): a kelvin slider under the Colour row. Right-click resets
+    // to 5600 K and a track drag commits one SetColor on release, both on the
+    // Planckian locus (zero new wire actions: Undo and Anim keys come free).
+    {
+        namespace rf = dolly::rail_fields;
+        rf::ReadoutRects temp{};
+        require(rf::FindReadout("Temp###sandbox-kelvin", &temp), "The Temp slider did not draw");
+        dolly::rail_fields::ReadoutRects colour_row{};
+        require(rf::FindReadout("Intensity###sandbox-intensity", &colour_row) &&
+                    temp.track.Max.y < colour_row.track.Min.y,
+                "The Temp slider is not above Intensity");
+        auto set_colour = [&]() -> const ObservedAction* {
+            for (const auto& event : observed_actions)
+                if (event.action == dolly::EditorAction::SceneSandboxSetColor && event.value == 1)
+                    return &event;
+            return nullptr;
+        };
+        observed_actions.clear();
+        const ImVec2 track = temp.track.GetCenter();
+        io.AddMousePosEvent(track.x, track.y);
+        frame();
+        io.AddMouseButtonEvent(1, true);
+        frame();
+        io.AddMouseButtonEvent(1, false);
+        frame();
+        double day[3];
+        dolly::scene_sandbox::kelvin_to_rgb(5600.0, day);
+        const auto* reset = set_colour();
+        require(reset && std::abs(reset->pose[0] - day[0]) < 1e-6 &&
+                    std::abs(reset->pose[1] - day[1]) < 1e-6 &&
+                    std::abs(reset->pose[2] - day[2]) < 1e-6,
+                "Temp right-click did not commit 5600 K daylight");
+        // Drag the track to its warm end: nothing is sent until the release.
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        for (int step = 1; step <= 8; ++step) {
+            io.AddMousePosEvent(track.x - 40.0f * float(step), track.y);
+            frame();
+        }
+        require(set_colour() == nullptr, "Temp streamed SetColor during the drag");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        const auto* warm = set_colour();
+        require(warm && warm->pose[0] > .99 && warm->pose[2] < .2,
+                "Temp drag to the warm end did not commit a warm colour");
+        const double committed[3] = {warm->pose[0], warm->pose[1], warm->pose[2]};
+        require(dolly::scene_sandbox::rgb_to_kelvin(committed) < 2400.0,
+                "Temp drag did not land near 2000 K");
+        io.AddMousePosEvent(-100, -100);
+        settle();
+    }
     // Viewport gizmo: the drag streams a live override and commits once.
     dolly::VisualizationView view{};
     view.pose = snapshot.pose;
@@ -2475,6 +2539,19 @@ static void rail_left_captures(const char* output) {
         io.AddMousePosEvent(-100, -100);
         settle(4);
     }
+    // 3d. Stage 43: the Temp kelvin slider under the Colour row, hovered so
+    //     its readout and tooltip read in the capture.
+    {
+        dolly::rail_fields::ReadoutRects temp{};
+        require(dolly::rail_fields::FindReadout("Temp###sandbox-kelvin", &temp),
+                "Left rail capture: Temp readout missing");
+        const ImVec2 at = temp.value.GetCenter();
+        io.AddMousePosEvent(at.x, at.y);
+        settle(40);
+        capture("light_kelvin_temp");
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+    }
     // 4. The compact HSV colour popover over the Colour row.
     ctx->NavNextActivateId = drawer()->GetID("##sandbox-color-swatch");
     frame();
@@ -2531,6 +2608,34 @@ static void rail_left_captures(const char* output) {
         frame();
         settle(30);
         capture("left_scene_rig");
+        // 7a. Stage 43: 3-point rig beside Open Rig opens a compact popover
+        //     with three moods; Warm noir sends action 185 with mood 1.
+        {
+            auto* host = drawer();
+            ctx->NavNextActivateId = host->GetID("3-point rig##sandbox-three-point");
+            frame();
+            settle(6);
+            require(!ctx->OpenPopupStack.empty() && ctx->OpenPopupStack.back().Window,
+                    "Left rail capture: 3-point rig did not open its popover");
+            auto* popup = ctx->OpenPopupStack.back().Window;
+            require(popup->Pos.x >= 0 && popup->Pos.y >= 0 &&
+                        popup->Pos.x + popup->Size.x <= 1920.0f &&
+                        popup->Pos.y + popup->Size.y <= 1080.0f,
+                    "Left rail capture: the 3-point popover leaves the screen");
+            capture("scene_three_point_rig");
+            observed_actions.clear();
+            ctx->NavNextActivateId = popup->GetID("Warm noir##sandbox-3pt-1");
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action ==
+                            dolly::EditorAction::SceneSandboxAddThreePointRig &&
+                        observed_actions[0].value == 4.0 && observed_actions[0].pose[0] == 1.0 &&
+                        observed_actions[0].pose[1] == 0.0,
+                    "Left rail capture: Warm noir did not send the 3-point rig action");
+            settle(4);
+            require(ctx->OpenPopupStack.empty(),
+                    "Left rail capture: the 3-point popover stayed open after a mood");
+        }
         ctx->NavNextActivateId = drawer()->GetID("Open Rig##sandbox-open-rig");
         frame();
         settle(40);
@@ -2671,7 +2776,8 @@ static void rail_left_captures(const char* output) {
     snapshot = saved_snapshot;
     dolly::scene_sandbox_stub = *saved_stub;
     std::printf("Left rail captures: closed pill, Library, Scene + gizmo, value hover / typing, "
-                "HSV popover, Weather, the mid-drag fade, the Pose summary, the Rig drawer "
+                "Temp kelvin slider, HSV popover, Weather, the mid-drag fade, the Pose "
+                "summary with the 3-point rig popover, the Rig drawer "
                 "with Idle / Bind and the viewport bone dots (hover, pick, priority) "
                 "written to %s\n", output);
 }
@@ -3431,6 +3537,112 @@ static void rig_tab_regressions(const char* output) {
                 "Rig tab: the Selected bone card has no Pitch slider");
     }
     capture("left_rig_drawer_calm");
+
+    // 4b. Stage 43: Mirror and Poses sit flush right on the 18 px Show bones
+    //     row (no extra height), Mirror sends action 186, and the Pose
+    //     Library popup lists the six built-ins (before poses.idx exists),
+    //     then the saved poses with their remove buttons (action 187).
+    {
+        std::error_code error;
+        const auto library = std::filesystem::temp_directory_path(error) /
+                             ("DollyPoseLibrary-" + std::to_string(GetTickCount64()));
+        std::filesystem::remove_all(library, error);
+        std::filesystem::create_directories(library, error);
+        require(!error, "Rig tab: the pose library fixture folder could not be created");
+        SetEnvironmentVariableA("DOLLY_POSE_LIBRARY_DIR", library.u8string().c_str());
+        auto* host = drawer();
+        const ImVec4 mirror = panel.sandbox_rig_rect(34), poses = panel.sandbox_rig_rect(35);
+        require(!empty(mirror) && !empty(poses), "Rig tab: Mirror / Poses did not draw");
+        require(std::abs((mirror.w - mirror.y) - 18.0f * s) <= 1.0f &&
+                    std::abs((poses.w - poses.y) - 18.0f * s) <= 1.0f &&
+                    std::abs(mirror.y - poses.y) <= .5f,
+                "Rig tab: Mirror / Poses are not on one 18 px row");
+        require(poses.x >= mirror.z + 4.0f * s && poses.z <= host->InnerRect.Max.x + .5f &&
+                    mirror.x >= host->InnerRect.Min.x,
+                "Rig tab: Mirror / Poses leave the drawer or overlap");
+        observed_actions.clear();
+        io.AddMousePosEvent((mirror.x + mirror.z) * .5f, (mirror.y + mirror.w) * .5f);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool mirrored = false;
+        for (const auto& event : observed_actions)
+            mirrored |= event.action == dolly::EditorAction::SceneSandboxRigMirror &&
+                        event.value == 1.0 && event.pose[0] == 0.0 && event.pose[6] == 0.0;
+        require(mirrored, "Rig tab: Mirror did not send action 186 for the character");
+        auto pose_popup = [&]() -> ImGuiWindow* {
+            return ctx->OpenPopupStack.empty() ? nullptr : ctx->OpenPopupStack.back().Window;
+        };
+        auto open_library = [&] {
+            io.AddMousePosEvent((poses.x + poses.z) * .5f, (poses.y + poses.w) * .5f);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            settle(3);
+            require(pose_popup() != nullptr, "Rig tab: Poses did not open the Pose Library");
+        };
+        open_library();
+        auto send_from = [&](const char* id) {
+            observed_actions.clear();
+            auto* popup = pose_popup();
+            require(popup != nullptr, "Rig tab: the Pose Library closed early");
+            ctx->NavNextActivateId = popup->GetID(id);
+            frame();
+            for (const auto& event : observed_actions)
+                if (event.action == dolly::EditorAction::SceneSandboxRigPoseLib)
+                    return event;
+            return ObservedAction{dolly::EditorAction::Console, -1, 0, 0, {}};
+        };
+        // Save current pose (the Haze fixture is posed): op 1, id 0.
+        auto saved = send_from("+ Save current pose##rig-pose-save");
+        require(saved.action == dolly::EditorAction::SceneSandboxRigPoseLib &&
+                    saved.value == 1.0 && saved.pose[0] == 1.0 && saved.pose[1] == 0.0,
+                "Rig tab: Save current pose did not send op 1");
+        require(pose_popup() != nullptr, "Rig tab: saving closed the Pose Library");
+        // No poses.idx yet: the built-ins still list (Arms Crossed is id 5).
+        auto applied = send_from("##rig-pose-5");
+        require(applied.value == 1.0 && applied.pose[0] == 0.0 && applied.pose[1] == 5.0,
+                "Rig tab: a built-in pose row did not apply (op 0, id 5)");
+        settle(3);
+        // The desktop rewrote poses.idx with one saved pose.
+        {
+            std::ofstream index(library / "poses.idx", std::ios::binary | std::ios::trunc);
+            index << "DLYPLIB1\t1\t7\n0\t1\tHeroic Stance\n1\t1\tAction Sprint\n"
+                     "2\t1\tGuard Ready\n3\t1\tCasual Wave\n4\t1\tDramatic Look Back\n"
+                     "5\t1\tArms Crossed\n100\t0\tHaze Pose 1\n";
+        }
+        settle(70);  // the throttled reload notices the index within a second
+        open_library();
+        settle(70);
+        capture("rig_pose_library");
+        auto removed = send_from("\xC3\x97##rig-pose-delete-100");
+        require(removed.value == 1.0 && removed.pose[0] == 2.0 && removed.pose[1] == 100.0,
+                "Rig tab: the saved pose remove button did not send op 2");
+        require(pose_popup() != nullptr, "Rig tab: removing a pose closed the Pose Library");
+        auto user = send_from("##rig-pose-100");
+        require(user.pose[0] == 0.0 && user.pose[1] == 100.0,
+                "Rig tab: a saved pose row did not apply");
+        // A built-in row has no remove button.
+        settle(3);
+        open_library();
+        auto none = send_from("\xC3\x97##rig-pose-delete-0");
+        require(none.action != dolly::EditorAction::SceneSandboxRigPoseLib,
+                "Rig tab: a built-in pose offered a remove button");
+        io.AddMousePosEvent(20, 20);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        io.AddMousePosEvent(-100, -100);
+        settle(6);
+        require(pose_popup() == nullptr, "Rig tab: the Pose Library did not close");
+        require(panel.rail_rig_drawer_open(), "Rig tab: closing the Pose Library closed the drawer");
+        SetEnvironmentVariableA("DOLLY_POSE_LIBRARY_DIR", nullptr);
+        std::filesystem::remove_all(library, error);
+        settle(2);
+    }
 
     // 5. Quick pose opens as its own section (closing Selected bone); Arms
     //    opens on its own; Head & spine and Legs stay shut.

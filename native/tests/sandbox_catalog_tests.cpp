@@ -209,6 +209,95 @@ void write_text(const std::filesystem::path& path, const std::string& text) {
     require(bool(file), "cannot write the catalog fixture");
 }
 
+// Pose Library index (dolly/pose_library.py poses.idx): strict parse, the
+// built-in fallback and the throttled reload.
+void test_pose_index() {
+    namespace pl = poses;
+    const auto builtin = pl::builtins();
+    require(builtin.size() == 6 && builtin[0].name == "Heroic Stance" &&
+                builtin[5].name == "Arms Crossed" && builtin[5].id == 5 && builtin[3].builtin,
+            "pose built-ins are wrong");
+    const std::string good = "DLYPLIB1\t1\t3\n0\t1\tHeroic Stance\n1\t1\tAction Sprint\n"
+                             "100\t0\tHaze Pose 1\n";
+    std::vector<pl::Entry> rows;
+    require(pl::parse(good, rows) && rows.size() == 3 && rows[2].id == 100 &&
+                !rows[2].builtin && rows[2].name == "Haze Pose 1" && rows[1].builtin,
+            "a good pose index did not parse");
+    const std::string bad[] = {
+        "",
+        "DLYPLIB1\t1\t0",                                        // no final LF
+        "DLYPLIB2\t1\t0\n",                                      // magic
+        "DLYPLIB1\t2\t0\n",                                      // format
+        "DLYPLIB1\t1\t2\n0\t1\tA\n",                             // count mismatch
+        "DLYPLIB1\t1\t1\n0\t2\tA\n",                             // builtin flag
+        "DLYPLIB1\t1\t1\n0\t1\t\n",                              // empty name
+        "DLYPLIB1\t1\t1\n70000\t0\tA\n",                         // id past 65535
+        "DLYPLIB1\t1\t2\n100\t0\tA\n100\t0\tB\n",                // repeated id
+        "DLYPLIB1\t1\t1\r\n0\t1\tA\r\n",                         // CRLF
+        "DLYPLIB1\t1\t1\n0\t1\tA\tB\n",                          // a tab in the name
+        "DLYPLIB1\t1\t1\n-1\t1\tA\n",                            // signed id
+        "DLYPLIB1\t1\t1\n0\t1\t" + std::string(256, 'x') + "\n", // oversized name
+    };
+    for (const auto& text : bad) {
+        std::vector<pl::Entry> kept = builtin;
+        require(!pl::parse(text, kept) && kept.size() == 6,
+                "a malformed pose index parsed or touched its output");
+    }
+    std::vector<pl::Entry> empty;
+    require(pl::parse("DLYPLIB1\t1\t0\n", empty) && empty.empty(), "an empty index failed");
+
+    const auto dir = temp_directory("poses");
+    pl::PoseCache cache;
+    require(cache.entries().size() == 6 && !cache.from_file(), "a new cache is not the built-ins");
+    require(!cache.update(dir.u8string(), 0.0) && cache.entries().size() == 6 &&
+                !cache.from_file(),
+            "a missing index did not keep the built-ins");
+    write_text(dir / pl::kIndexFile, good);
+    require(!cache.update(dir.u8string(), 0.5), "the throttled check reloaded");
+    require(cache.update(dir.u8string(), 1.1) && cache.from_file() && cache.entries().size() == 3,
+            "a new index did not load after the throttle");
+    write_text(dir / pl::kIndexFile, "DLYPLIB1\tbroken\n");
+    require(!cache.update(dir.u8string(), 2.2) && cache.entries().size() == 3,
+            "a malformed rewrite dropped the last good list");
+    std::error_code error;
+    std::filesystem::remove(dir / pl::kIndexFile, error);
+    require(cache.update(dir.u8string(), 3.3) && !cache.from_file() &&
+                cache.entries().size() == 6,
+            "a removed index did not fall back to the built-ins");
+    // A directory change loads at once, even inside the throttle window.
+    const auto other = temp_directory("poses-other");
+    write_text(other / pl::kIndexFile, good);
+    require(cache.update(other.u8string(), 3.4) && cache.entries().size() == 3,
+            "a directory change did not reload at once");
+    // refresh_soon burst-polls every 50 ms after a save/delete so updates appear right away.
+    const std::string updated = "DLYPLIB1\t1\t4\n0\t1\tHeroic Stance\n1\t1\tAction Sprint\n"
+                                "100\t0\tHaze Pose 1\n101\t0\tHaze Pose 2\n";
+    cache.refresh_soon(3.5);
+    require(!cache.update(other.u8string(), 3.5), "unchanged index reloaded on burst start");
+    write_text(other / pl::kIndexFile, updated);
+    require(cache.update(other.u8string(), 3.56) && cache.entries().size() == 4,
+            "refresh_soon did not reload within the 50 ms burst window");
+    // force_check forces an immediate stat on popup re-open.
+    write_text(other / pl::kIndexFile, good);
+    require(!cache.update(other.u8string(), 3.7), "steady throttle did not resume after burst");
+    cache.force_check();
+    require(cache.update(other.u8string(), 3.7) && cache.entries().size() == 3,
+            "force_check did not bypass the 1 s throttle");
+#ifdef _WIN32
+    SetEnvironmentVariableA("DOLLY_POSE_LIBRARY_DIR", other.u8string().c_str());
+    require(pl::default_dir() == other.u8string(), "DOLLY_POSE_LIBRARY_DIR is ignored");
+    SetEnvironmentVariableA("DOLLY_POSE_LIBRARY_DIR", nullptr);
+    const std::string fallback = pl::default_dir();
+    const std::string suffix = "\\DeadlockDolly\\pose_library";
+    require(fallback.size() > suffix.size() &&
+                fallback.compare(fallback.size() - suffix.size(), suffix.size(), suffix) == 0,
+            "the default pose library folder is not under LOCALAPPDATA");
+#endif
+    std::filesystem::remove_all(dir, error);
+    std::filesystem::remove_all(other, error);
+    std::puts("Sandbox catalog: pose library index parse, fallback and reload passed.");
+}
+
 void test_cache_reload() {
     const auto first = temp_directory("first");
     const auto second = temp_directory("second");
@@ -367,6 +456,7 @@ int main() {
         test_parse_and_search();
         test_rejections();
         test_cache_reload();
+        test_pose_index();
 #ifdef _WIN32
         test_texture_cache();
 #endif

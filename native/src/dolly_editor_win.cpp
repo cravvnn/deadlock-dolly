@@ -1404,7 +1404,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigDetail ||
         action == EditorAction::SceneSandboxRigIk ||
         action == EditorAction::SceneSandboxRigMeshGroups ||
-        action == EditorAction::SceneSandboxRigProp;
+        action == EditorAction::SceneSandboxRigProp ||
+        action == EditorAction::SceneSandboxAddThreePointRig ||
+        action == EditorAction::SceneSandboxRigMirror ||
+        action == EditorAction::SceneSandboxRigPoseLib;
     // Animation timeline (180..183): `value` is a placed index (an add or a
     // capture) or a strip / key index; pose[0] is the op.
     const bool anim_action = action == EditorAction::SceneAnimTimeline ||
@@ -1438,6 +1441,30 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 return false;
             for (unsigned i = 1; i < 7; ++i)
                 if ((*pose_override)[i] != 0.0)
+                    return false;
+        } else if (action == EditorAction::SceneSandboxAddThreePointRig) {
+            // pose[0] mood preset (0 studio neutral, 1 warm noir, 2 cool rim);
+            // nothing else is carried.
+            const auto& p = *pose_override;
+            if (p[0] < 0 || p[0] >= double(kThreePointRigPresets) || p[0] != std::floor(p[0]))
+                return false;
+            for (unsigned i = 1; i < 7; ++i)
+                if (p[i] != 0.0)
+                    return false;
+        } else if (action == EditorAction::SceneSandboxRigMirror) {
+            for (unsigned i = 0; i < 7; ++i)
+                if ((*pose_override)[i] != 0.0)
+                    return false;
+        } else if (action == EditorAction::SceneSandboxRigPoseLib) {
+            // pose[0] op (0 apply, 1 save, 2 delete), pose[1] library pose id
+            // (0 for a save), pose[2..6] zero.
+            const auto& p = *pose_override;
+            if (p[0] < 0 || p[0] >= double(kPoseLibOps) || p[0] != std::floor(p[0]) ||
+                p[1] < 0 || p[1] > double(kPoseLibMaxId) || p[1] != std::floor(p[1]) ||
+                (p[0] == 1 && p[1] != 0))
+                return false;
+            for (unsigned i = 2; i < 7; ++i)
+                if (p[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxPlaceProp ||
                    action == EditorAction::SceneSandboxPlaceLight) {

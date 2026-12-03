@@ -156,8 +156,9 @@ struct SandboxUiState {
     // hero prop button, 25 the bodygroups (i), 26 the Cloth page Tail physics
     // toggle (empty without a tail), 27 the Cloth page key diamond, 28..33 the
     // Pose page section key diamonds (Quick pose, Hands, Face, Extras, Selected
-    // bone, Limb IK; empty when not drawn).
-    ImVec4 rig_rects[34]{};
+    // bone, Limb IK; empty when not drawn), 34 the Pose page Mirror button,
+    // 35 its Poses (Pose Library) button.
+    ImVec4 rig_rects[36]{};
     // Scene inspector key diamonds last drawn (tests): 0 Transform & layers,
     // 1 the light's Beam & shadows header, 2 the Visible row, 3 the light's
     // Softness row (empty when not drawn).
@@ -618,6 +619,8 @@ struct RailDesignState {
         case EditorAction::SceneSandboxRigClip:
         case EditorAction::SceneSandboxRigFreeze:
         case EditorAction::SceneSandboxRigPreset:
+        case EditorAction::SceneSandboxRigMirror:
+        case EditorAction::SceneSandboxRigPoseLib:
             sandbox.rig_reset_uid = 0;
             sandbox.rig_reset_until = -1;
             sandbox.rig_reset_had_poses = false;

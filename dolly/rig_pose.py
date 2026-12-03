@@ -1032,6 +1032,161 @@ def frozen(pose: dict, bones) -> dict:
     return _keep_look(current, result)
 
 
+# -- Mirror (left <-> right) ---------------------------------------------------
+
+_MIRROR_CONTROL_PAIRS = (("arm_l_raise", "arm_r_raise"), ("arm_l_swing", "arm_r_swing"),
+                         ("elbow_l", "elbow_r"), ("leg_l_stride", "leg_r_stride"),
+                         ("knee_l", "knee_r"))
+_MIRROR_CONTROL_NEGATE = ("head_yaw", "spine_twist")
+_MIRROR_DETAIL_PAIRS = {"hands": (("preset_l", "preset_r"), ("curl_l", "curl_r"),
+                                  ("spread_l", "spread_r"), ("thumb_l", "thumb_r"))}
+_MIRROR_DETAIL_NEGATE = {"face": ("eye_yaw",), "face_expr": ("jaw_side",),
+                         "extras": ("krill_yaw", "tail_sway")}
+_MIRROR_IK_PAIRS = (("arm_l", "arm_r"), ("leg_l", "leg_r"))
+# Sided bone names every hero skeleton shares; the bundled idle presets add
+# the rest (cloth, armour and hero-specific chains).
+_MIRROR_TEMPLATE_BONES = tuple(
+    f"{stem}_{side}" for stem in (
+        "clavicle", "arm_upper", "arm_lower", "hand", "leg_upper", "leg_lower", "ankle",
+        "ball", "eye", "eyelid_upper", "eyelid_lower", "brow",
+        *(f"finger_{finger}_{joint}" for finger in ("thumb", "index", "middle", "ring",
+                                                    "pinky")
+          for joint in ("meta", "0", "1", "2")))
+    for side in ("L", "R"))
+_SIDE_TOKENS = {"l": "r", "r": "l", "left": "right", "right": "left"}
+_mirror_cache: dict = {}
+
+
+def mirror_bone_name(name: str) -> str:
+    """The opposite-side bone name (``arm_upper_L`` -> ``arm_upper_R``,
+    ``shoulder_left`` -> ``shoulder_right``); a centre bone returns itself.
+    Sides are whole ``_`` separated tokens, so ``spine_0`` or ``tail_1``
+    never change."""
+    if not isinstance(name, str) or not name:
+        return name
+    parts = name.split("_")
+    changed = False
+    for at, part in enumerate(parts):
+        swap = _SIDE_TOKENS.get(part.lower())
+        if swap is None:
+            continue
+        if part.isupper():
+            swap = swap.upper()
+        elif part[:1].isupper():
+            swap = swap.capitalize()
+        parts[at] = swap
+        changed = True
+    return "_".join(parts) if changed else name
+
+
+def _bundled_bone_names() -> tuple:
+    if "bundled" not in _mirror_cache:
+        import json
+        from pathlib import Path
+        from . import runtime
+        names = set(_MIRROR_TEMPLATE_BONES)
+        path = (runtime.resource_root(Path(__file__).resolve().parent.parent)
+                / "assets" / "rig_presets" / "idle_poses.json")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for preset in data.get("presets", ()):
+                names.update(name for name in preset.get("bones", {}) if isinstance(name, str))
+        except (OSError, ValueError, AttributeError, TypeError):
+            pass
+        _mirror_cache["bundled"] = tuple(sorted(names))
+    return _mirror_cache["bundled"]
+
+
+def _mirror_pairs(names) -> dict:
+    """``{key_text: partner_key_text}`` for every sided bone in ``names``."""
+    pairs = {}
+    for name in names:
+        partner = mirror_bone_name(name)
+        if partner == name:
+            continue
+        try:
+            a, b = key_text(bone_key(name)), key_text(bone_key(partner))
+        except (ValueError, UnicodeError):
+            continue
+        pairs[a] = b
+        pairs[b] = a
+    return pairs
+
+
+def mirror_key_map(bone_names=None) -> dict:
+    """The cached left <-> right bone key lookup (``{key_text: partner}``):
+    every sided bone of the bundled idle presets and the common hero
+    templates, plus ``bone_names`` when given."""
+    if "pairs" not in _mirror_cache:
+        _mirror_cache["pairs"] = _mirror_pairs(_bundled_bone_names())
+    if not bone_names:
+        return _mirror_cache["pairs"]
+    extra = _mirror_pairs(name for name in bone_names if isinstance(name, str))
+    if not extra:
+        return _mirror_cache["pairs"]
+    merged = dict(_mirror_cache["pairs"])
+    merged.update(extra)
+    return merged
+
+
+def _swap(block: dict, pairs) -> dict:
+    result = dict(block)
+    for left, right in pairs:
+        a, b = block.get(left), block.get(right)
+        result.pop(left, None)
+        result.pop(right, None)
+        if b is not None:
+            result[left] = b
+        if a is not None:
+            result[right] = a
+    return result
+
+
+def _negate(block: dict, names) -> dict:
+    result = dict(block)
+    for name in names:
+        value = result.get(name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            result[name] = -value + 0
+    return result
+
+
+def mirror_pose(pose: dict, bone_names=None) -> dict:
+    """Mirror a pose left to right about the character's forward axis (+X):
+    left and right controls, hands, IK limbs and sided bones swap; yaw-like
+    and sideways values flip sign (IK targets mirror across Y). The base
+    preset, clip, cloth and bodygroups are kept. ``bone_names`` (the
+    character's skeleton, when known) extends the bundled bone lookup."""
+    current = validate(pose)
+    result = dict(current)
+    if current.get("controls"):
+        result["controls"] = _negate(_swap(current["controls"], _MIRROR_CONTROL_PAIRS),
+                                     _MIRROR_CONTROL_NEGATE)
+    for group, pairs in _MIRROR_DETAIL_PAIRS.items():
+        if current.get(group):
+            result[group] = _swap(current[group], pairs)
+    for group, names in _MIRROR_DETAIL_NEGATE.items():
+        if current.get(group):
+            result[group] = _negate(current[group], names)
+    if current.get("ik"):
+        ik = _swap(current["ik"], _MIRROR_IK_PAIRS)
+        for limb in IK_LIMBS:
+            if limb in ik:
+                target = list(ik[limb]["target"])
+                target[1] = -target[1] + 0.0
+                ik[limb] = {"target": target, "roll": -ik[limb]["roll"] + 0.0}
+        result["ik"] = ik
+    if current.get("bones"):
+        lookup = mirror_key_map(bone_names)
+        mirrored = {}
+        for key, (pitch, yaw, roll) in current["bones"].items():
+            mirrored[lookup.get(key, key)] = [
+                pitch, min(BONE_ANGLE_LIMIT, max(-BONE_ANGLE_LIMIT, -yaw)) + 0.0,
+                min(BONE_ANGLE_LIMIT, max(-BONE_ANGLE_LIMIT, -roll)) + 0.0]
+        result["bones"] = mirrored
+    return validate(result)
+
+
 __all__ = [
     "BONE_ANGLE_LIMIT", "BONE_KEY_BIT", "CLOTH_DEFAULTS", "CLOTH_FIELDS", "CLOTH_FLAG_ENABLED",
     "CLOTH_FLAG_FREEZE", "CLOTH_FLAG_TAILS", "CLOTH_FLAGS", "CLOTH_KEY", "CLOTH_RANGES", "CLIP_FIELDS", "CLIP_FLAG_IN_PLACE", "CLIP_FLAG_LOOP",
@@ -1053,4 +1208,5 @@ __all__ = [
     "ATTACH_KEY", "ATTACH_POINTS", "MESH_KEY", "MESH_MASK_MAX", "MESH_VALID",
     "decode_attach_row", "decode_mesh_row", "encode_attach_row", "encode_mesh_row",
     "is_attach_key", "mesh_mask_of", "validate_mesh_mask", "with_mesh_mask",
+    "mirror_bone_name", "mirror_key_map", "mirror_pose",
 ]

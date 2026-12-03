@@ -1286,9 +1286,60 @@ void test_light_softness() {
     require(reconcile(desired, &live, 1, 1, 1).empty(), "applied softness settles");
 }
 
+void test_kelvin() {
+    // Python's kelvin_to_rgb rounds these exact values to 4 decimals.
+    double rgb[3];
+    kelvin_to_rgb(2000.0, rgb);
+    close_to(rgb[0], 1.0, "2000 K red", 1e-9);
+    close_to(rgb[1], 0.5367, "2000 K green", 5e-5);
+    close_to(rgb[2], 0.0545, "2000 K blue", 5e-5);
+    kelvin_to_rgb(5600.0, rgb);
+    close_to(rgb[0], 1.0, "5600 K red", 1e-9);
+    close_to(rgb[1], 0.9384, "5600 K green", 5e-5);
+    close_to(rgb[2], 0.8835, "5600 K blue", 5e-5);
+    kelvin_to_rgb(10000.0, rgb);
+    close_to(rgb[0], 0.791, "10000 K red", 5e-5);
+    close_to(rgb[1], 0.8552, "10000 K green", 5e-5);
+    close_to(rgb[2], 1.0, "10000 K blue", 1e-9);
+    // Clamped at both ends, and a non-finite temperature reads as daylight.
+    double low[3], high[3], nan_rgb[3], day[3];
+    kelvin_to_rgb(500.0, low);
+    kelvin_to_rgb(2000.0, rgb);
+    require(std::equal(low, low + 3, rgb), "below 2000 K clamps");
+    kelvin_to_rgb(40000.0, high);
+    kelvin_to_rgb(10000.0, rgb);
+    require(std::equal(high, high + 3, rgb), "above 10000 K clamps");
+    kelvin_to_rgb(std::numeric_limits<double>::quiet_NaN(), nan_rgb);
+    kelvin_to_rgb(kKelvinDefault, day);
+    require(std::equal(nan_rgb, nan_rgb + 3, day), "NaN kelvin reads as the default");
+    // Round trip and monotonic: warmer is redder, cooler is bluer.
+    double previous[3]{};
+    for (double kelvin = 2000.0; kelvin <= 10000.0; kelvin += 100.0) {
+        kelvin_to_rgb(kelvin, rgb);
+        close_to(rgb_to_kelvin(rgb), kelvin, "kelvin round trip", 0.5);
+        for (int channel = 0; channel < 3; ++channel)
+            require(rgb[channel] >= 0.0 && rgb[channel] <= 1.0, "kelvin rgb in 0..1");
+        if (kelvin > 2000.0) {
+            require(rgb[0] <= previous[0] + 1e-12, "red never rises with kelvin");
+            require(rgb[2] >= previous[2] - 1e-12, "blue never falls with kelvin");
+        }
+        std::copy(rgb, rgb + 3, previous);
+    }
+    double warm[3], cool[3];
+    kelvin_to_rgb(2800.0, warm);
+    kelvin_to_rgb(7500.0, cool);
+    require(warm[0] > cool[0] && cool[2] > warm[2], "warm is red, cool is blue");
+    const double black[3] = {0, 0, 0}, blue[3] = {0, 0, 1},
+                 bad[3] = {std::numeric_limits<double>::quiet_NaN(), 1, 1};
+    close_to(rgb_to_kelvin(black), kKelvinMin, "black is the warm end", 1e-6);
+    close_to(rgb_to_kelvin(blue), kKelvinMax, "pure blue is the cool end", 1e-6);
+    require(std::isfinite(rgb_to_kelvin(bad)), "a NaN channel stays finite");
+}
+
 int main() {
     try {
         test_wire_layout();
+        test_kelvin();
         test_light_softness();
         test_decode();
         test_model_paths();
