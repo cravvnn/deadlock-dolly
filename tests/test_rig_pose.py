@@ -1081,20 +1081,30 @@ class DetailTests(unittest.TestCase):
     def test_tables_match_native(self):
         source = (ROOT / "native" / "src" / "dolly_rig_pose.cpp").read_text(encoding="utf-8")
         native = re.findall(r'\{"([a-z_]+)", "[^"]+", (-?\d+), '
-                            r'(-?\d+|int\(HandPreset::Count\) - 1), (?:true|false)\}', source)
+                            r'(-?\d+|int\((?:Hand|Face)Preset::Count\) - 1), (?:true|false)\}',
+                            source)
         self.assertEqual(len(native), len(rig_pose.DETAILS))
+        self.assertEqual(len(native), 32)
         for (name, _group, low, high), (n_name, n_low, n_high) in zip(rig_pose.DETAILS, native):
             with self.subTest(detail=name):
                 self.assertEqual(name, n_name)
-                if n_high.startswith("int("):
+                if n_high.startswith("int(Hand"):
                     self.assertEqual((low, high), (int(n_low), len(rig_pose.HAND_PRESETS) - 1))
+                elif n_high.startswith("int(Face"):
+                    self.assertEqual((low, high), (int(n_low), len(rig_pose.FACE_PRESETS) - 1))
                 else:
                     self.assertEqual((low, high), (int(n_low), int(n_high)))
+        self.assertEqual([row[1] for row in rig_pose.DETAILS[24:]], ["face_expr"] * 8)
+        self.assertEqual(rig_pose.DETAIL_GROUPS, ("hands", "face", "extras", "face_expr"))
         self.assertEqual(len(rig_pose.HAND_PRESETS), 6)
         for name, (curl, spread, thumb) in rig_pose.HAND_PRESET_SHAPES.items():
             with self.subTest(preset=name):
                 self.assertIn(f"return {{{curl}, {spread}, {thumb}}};", source)
         header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        ids = re.search(r'kFacePresetIds\[\] = \{([^}]*)\}', header).group(1)
+        self.assertEqual(tuple(re.findall(r'"([a-z]+)"', ids)), rig_pose.FACE_PRESETS)
+        labels = re.search(r'kFacePresetLabels\[\] = \{([^}]*)\}', header).group(1)
+        self.assertEqual(tuple(re.findall(r'"([A-Za-z]*)"', labels)), rig_pose.FACE_PRESET_LABELS)
         self.assertIn("kDetailKey = 0x103", header)
         self.assertIn("kDetailBias = 128", header)
         self.assertIn("kIkKey = 0x104", header)
@@ -1125,10 +1135,14 @@ class DetailTests(unittest.TestCase):
             "hands": {"preset_l": "point", "curl_l": 100, "thumb_l": 85, "spread_r": -30},
             "face": {"look_at": True, "head_follow": 60, "eye_yaw": -40, "eye_pitch": 30,
                      "blink": 100, "smile": -100, "brows": 100, "jaw": 100},
-            "extras": {"krill_yaw": -60, "krill_pitch": 45, "wing_fold": 100, "tail_sway": -100}})
-        self.assertEqual(rig_pose.row_count(pose), 5)
+            "extras": {"krill_yaw": -60, "krill_pitch": 45, "wing_fold": 100, "tail_sway": -100},
+            "face_expr": {"preset": "surprised", "strength": 100, "squint": -100, "sneer": 100,
+                          "pucker": 100, "brow_tilt": -100, "jaw_side": 100, "tongue": 100}})
+        self.assertEqual(rig_pose.row_count(pose), 6)
         rows = [row for row in rig_pose.wire_rows(pose) if row[0] == rig_pose.DETAIL_KEY]
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 4)
+        # FaceExpr is group 3: preset 4 and strength 100 in its first word.
+        self.assertEqual(rows[3][1], float(3 | 132 << 8 | 228 << 16))
         hands = rows[0][1:]
         self.assertEqual(hands, (float(0 | 132 << 8 | 228 << 16), float(128 | 213 << 8 | 128 << 16),
                                  float(128 | 98 << 8 | 128 << 16)))
@@ -1148,7 +1162,8 @@ class DetailTests(unittest.TestCase):
         # a fraction, a negative or an oversized value.
         rest = float(128 << 8 | 128 << 16)
         rest_word = float(128 | 128 << 8 | 128 << 16)
-        for bad in ((3.0 + rest, rest_word, rest_word),
+        for bad in ((4.0 + rest, rest_word, rest_word), (3.0 + rest, rest_word, rest_word),
+                    (float(3 | 137 << 8 | 128 << 16), rest_word, rest_word),
                     (rest, rest_word, rest_word),
                     (float(1 | 130 << 8 | 128 << 16), rest_word, rest_word),
                     (rest + 0.5, rest_word, rest_word), (-1.0, rest_word, rest_word),
@@ -1218,7 +1233,9 @@ class DetailTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
         self.assertEqual(app.project.objects[0].rig_pose, base)
         rest = packed([0] * 8)
-        for bad in ([3, *rest, 0, 0, 0, 0], [0.5, *rest, 0, 0, 0, 0], [0, *rest, 2, 0, 0, 0],
+        for bad in ([4, *rest, 0, 0, 0, 0], [0.5, *rest, 0, 0, 0, 0], [0, *rest, 2, 0, 0, 0],
+                    [3, *packed([9, 100, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0],
+                    [3, *packed([0, 0, 0, -1, 0, 0, 0, 0]), 0, 0, 0, 0],
                     [0, *rest, 0, 1, 0, 0], [0, 1.5, rest[1], 0, 0, 0, 0],
                     [0, *packed([6, 0, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0],
                     [1, *packed([0, 61, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0],
@@ -1227,6 +1244,102 @@ class DetailTests(unittest.TestCase):
                 self.dispatch(app, "scene_sandbox_rig_detail", 0, bad)
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_sandbox_rig_detail", 5, [0, *rest, 0, 0, 0, 0])
+
+    def test_face_expression_block(self):
+        # Presets by name (ids accepted), zeros omitted, an empty block dropped.
+        self.assertEqual(rig_pose.validate({"face_expr": {"preset": "none", "strength": 0}}), {})
+        self.assertEqual(rig_pose.validate({"face_expr": {"tongue": 30, "preset": 1,
+                                                          "strength": 100, "sneer": 0}}),
+                         {"face_expr": {"preset": "happy", "strength": 100, "tongue": 30}})
+        self.assertEqual(rig_pose.FACE_PRESETS, ("none", "happy", "angry", "sad", "surprised",
+                                                 "smirk", "focused", "shout", "wink"))
+        for bad in ({"face_expr": {"preset": "grin"}}, {"face_expr": {"preset": 9}},
+                    {"face_expr": {"strength": 101}}, {"face_expr": {"sneer": -1}},
+                    {"face_expr": {"tongue": True}}, {"face_expr": {"squint": 1.5}},
+                    {"face_expr": {"smile": 10}}, {"face": {"preset": "happy"}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate(bad)
+        # Older shots without the block load unchanged and cost no extra row.
+        old = rig_pose.validate({"face": {"smile": 40}, "hands": {"curl_r": 50}})
+        self.assertNotIn("face_expr", old)
+        self.assertEqual(rig_pose.row_count(old), 2)
+        self.assertEqual([r[1:] for r in rig_pose.wire_rows(old)
+                          if r[0] == rig_pose.DETAIL_KEY][1],
+                         (float(1 | 128 << 8 | 128 << 16), float(128 | 128 << 8 | 128 << 16),
+                          float(168 | 128 << 8 | 128 << 16)))
+        # The DLYRIG01 row round trips.
+        block = {"preset": "wink", "strength": 80, "squint": -40, "sneer": 30, "pucker": -100,
+                 "brow_tilt": 55, "jaw_side": -12, "tongue": 100}
+        row = rig_pose.encode_detail_row("face_expr", rig_pose.detail_values(
+            {"face_expr": block}, "face_expr"))
+        self.assertEqual(rig_pose.decode_detail_row(*row), ("face_expr", block))
+        self.assertEqual(int(row[0]) & 0xFF, 3)
+        # Reset pose clears it; Freeze to pose keeps it.
+        pose = rig_pose.validate({"preset": "idle", "face_expr": block})
+        self.assertNotIn("face_expr", rig_pose.reset_pose(pose))
+        self.assertEqual(rig_pose.frozen(pose, {})["face_expr"], block)
+        self.assertEqual(rig_pose.with_details(pose, "face_expr", [0] * 8), {"preset": "idle"})
+
+    def test_face_preset_actions_with_undo(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        before = len(app.history_keys)
+        # A preset pill: Happy at full Strength, its own step and a status line.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [3, *packed([1, 100, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose["face_expr"],
+                         {"preset": "happy", "strength": 100})
+        self.assertIn("Happy expression", app.status)
+        self.assertEqual(len(app.history_keys), before + 1)
+        # A Strength drag merges into one step.
+        picked = len(app.history_keys)
+        for strength in (90, 70, 55):
+            self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                          [3, *packed([1, strength, 0, 0, 0, 0, 0, 0]), 1, 0, 0, 0])
+        self.assertEqual(len(set(app.history_keys[picked:])), 1)
+        self.assertEqual(app.project.objects[0].rig_pose["face_expr"]["strength"], 55)
+        # Another pill swaps the expression.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [3, *packed([8, 100, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].rig_pose["face_expr"]["preset"], "wink")
+        self.assertIn("Wink expression", app.status)
+        # The lit pill again clears it.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [3, *packed([0] * 8), 0, 0, 0, 0])
+        self.assertNotIn("face_expr", app.project.objects[0].rig_pose)
+        self.assertIn("Cleared the expression", app.status)
+        # Undo walks back through wink and the merged Strength drag; redo returns.
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["face_expr"]["preset"], "wink")
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["face_expr"],
+                         {"preset": "happy", "strength": 55})
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[0].rig_pose["face_expr"]["preset"], "wink")
+        app.project = state.project
+        # Sliders alone (no preset) reset with their own message.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [3, *packed([0, 0, 20, 0, 0, 0, 0, 0]), 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [3, *packed([0] * 8), 0, 0, 0, 0])
+        self.assertIn("Reset the expression", app.status)
+        # Paired Face + FaceExpr section Reset (merge == 2) is ONE undo step.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [1, *packed([1, 20, 0, 0, 0, 50, 0, 0]), 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_detail", 0,
+                      [3, *packed([1, 100, 0, 0, 0, 0, 0, 0]), 0, 0, 0, 0])
+        reset_at = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [1, *packed([0] * 8), 2, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [3, *packed([0] * 8), 2, 0, 0, 0])
+        self.assertNotIn("face", app.project.objects[0].rig_pose)
+        self.assertNotIn("face_expr", app.project.objects[0].rig_pose)
+        self.assertIn("Reset the face", app.status)
+        self.assertEqual(len(set(app.history_keys[reset_at:])), 1)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[0].rig_pose["face"],
+                         {"look_at": True, "head_follow": 20, "smile": 50})
+        self.assertEqual(state.project.objects[0].rig_pose["face_expr"],
+                         {"preset": "happy", "strength": 100})
+        state = app.shot_history.move(redo=True)
+        app.project = state.project
 
     def test_native_detail_action_is_declared_and_validated(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")

@@ -1539,10 +1539,14 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         } else if (action == EditorAction::SceneSandboxRigDetail) {
             // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
             // controls 4..7 of the group as biased bytes (value + 128, low
-            // byte first), [3] 1 merges a slider drag, [4..6] zero.
+            // byte first), [3] 1 merges a slider drag, 2 pairs a Face +
+            // FaceExpr section reset into one undo step, [4..6] zero.
             const auto& p = *pose_override;
+            const bool pair_reset =
+                p[3] == 2 && (p[0] == double(int(rig::DetailGroup::Face)) ||
+                              p[0] == double(int(rig::DetailGroup::FaceExpr)));
             if (p[0] < 0 || p[0] >= double(rig::kDetailGroups) || p[0] != std::floor(p[0]) ||
-                (p[3] != 0 && p[3] != 1) || p[4] != 0 || p[5] != 0 || p[6] != 0)
+                (p[3] != 0 && p[3] != 1 && !pair_reset) || p[4] != 0 || p[5] != 0 || p[6] != 0)
                 return false;
             const std::size_t first = std::size_t(p[0]) * rig::kDetailGroupSize;
             for (unsigned half = 0; half < 2; ++half) {

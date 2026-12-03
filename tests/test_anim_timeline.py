@@ -438,6 +438,29 @@ class EvaluatorTests(unittest.TestCase):
                 self.assertEqual(anim.evaluate_pose(value, 7, 9.0)["controls"]["head_yaw"], 40.0)
                 self.assertIsNone(anim.evaluate_pose(value, 8, 1.0))
 
+    def test_face_expression_keys_step_the_preset_and_ease_the_amounts(self):
+        happy = {"face_expr": {"preset": "happy", "strength": 100, "squint": -40}}
+        angry = {"face_expr": {"preset": "angry", "strength": 20, "squint": 60, "tongue": 50,
+                               "jaw_side": -30}}
+        value = anim.validate({"poses": [pose_key(time_s=0.0, easing="linear", pose=happy),
+                                         pose_key(time_s=2.0, easing="linear", pose=angry)]})
+        quarter = anim.evaluate_pose(value, 7, 0.5)["face_expr"]
+        self.assertEqual(quarter, {"preset": "happy", "strength": 80, "squint": -15,
+                                   "jaw_side": -7, "tongue": 13})
+        late = anim.evaluate_pose(value, 7, 1.5)["face_expr"]
+        self.assertEqual((late["preset"], late["strength"], late["tongue"]), ("angry", 40, 38))
+        self.assertEqual(anim.evaluate_pose(value, 7, 9.0)["face_expr"], angry["face_expr"])
+        # Fading to a neutral key: the preset clears at the middle, Strength eases out.
+        fade = anim.validate({"poses": [pose_key(time_s=0.0, easing="linear", pose=happy),
+                                        pose_key(time_s=2.0, easing="linear",
+                                                 pose={"controls": {"head_yaw": 1.0}})]})
+        mid = anim.evaluate_pose(fade, 7, 1.0)["face_expr"]
+        self.assertEqual(mid, {"strength": 50, "squint": -20})
+        # The DLYANM01 block carries the FaceExpr row both ways.
+        parsed = anim.unpack(anim.pack(6, value))
+        self.assertEqual([key["pose"]["face_expr"] for key in parsed["timeline"]["poses"]],
+                         [happy["face_expr"], angry["face_expr"]])
+
     def test_bone_slerp_matches_the_shortest_arc(self):
         half = anim.blend_bone([0.0, 0.0, 0.0], [0.0, 90.0, 0.0], 0.5)
         self.assertAlmostEqual(half[1], 45.0, places=4)

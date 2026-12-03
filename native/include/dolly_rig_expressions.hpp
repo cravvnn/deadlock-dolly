@@ -18,11 +18,16 @@
 //     normal, Thumb folds the thumb across the palm. The presets (Relax,
 //     Fist, Grip, Point, Open) start the fingers from the bind hand.
 //   * Face: the eyeballs (`eye_L`, `eye_0_L`, `eyeball_L`; the one without
-//     eyelids under it), the jaw, eyelid pivots, brows, lip and mouth
-//     corners and cheeks under the head. Look at camera aims both eyes from
-//     the posed head at a model-space target, clamped to anatomical limits
-//     and faded back to rest while the target is behind the head; Head
-//     follow turns the head part of the way too.
+//     eyelids under it), the jaw, eyelid pivots (`lid_*`, `eyelid_*`), brows,
+//     lip and mouth corners, cheeks, and on a full facial rig (Abrams,
+//     McGinnis) the lips, squint, above-eye, forehead, nose, cheekbone and
+//     chin bones plus the tongue chain (also Ivy's and Vyper's). Look at
+//     camera aims both eyes from the posed head at a model-space target,
+//     clamped to each hero's own eye limits (FaceCalibration) and faded back
+//     to rest while the target is behind the head; the eyelids follow the
+//     eyes' pitch; Head follow turns the head part of the way too. The
+//     expression presets (Happy, Angry, ...) are recipes of facial action
+//     channels that the manual face sliders add to.
 //   * Extras: Krill's rider body on Mo & Krill (`rider_*`), Ivy's wings
 //     (`wing_<n>_<L|R>` with their membrane ribs, `segment_*` children of a
 //     wing joint) and a tail (`tail_<n>`, Calico's `cat_tail_<n>`). Wings
@@ -57,9 +62,14 @@ inline constexpr std::uint32_t kFeatureJaw = 1u << 6;
 inline constexpr std::uint32_t kFeatureKrill = 1u << 7;
 inline constexpr std::uint32_t kFeatureWings = 1u << 8;
 inline constexpr std::uint32_t kFeatureTail = 1u << 9;
+inline constexpr std::uint32_t kFeatureLips = 1u << 10;    // upper / lower lip bones
+inline constexpr std::uint32_t kFeatureNose = 1u << 11;    // nose, nostrils, nasolabial
+inline constexpr std::uint32_t kFeatureTongue = 1u << 12;  // a tongue chain
+inline constexpr std::uint32_t kFeatureSquint = 1u << 13;  // squint bones or eyelids
 inline constexpr std::uint32_t kFeatureHands = kFeatureHandL | kFeatureHandR;
-inline constexpr std::uint32_t kFeatureFace =
-    kFeatureEyes | kFeatureBlink | kFeatureSmile | kFeatureBrows | kFeatureJaw;
+inline constexpr std::uint32_t kFeatureFace = kFeatureEyes | kFeatureBlink | kFeatureSmile |
+                                              kFeatureBrows | kFeatureJaw | kFeatureLips |
+                                              kFeatureNose | kFeatureTongue | kFeatureSquint;
 inline constexpr std::uint32_t kFeatureExtras = kFeatureKrill | kFeatureWings | kFeatureTail;
 
 enum class Finger : std::uint8_t { Thumb = 0, Index, Middle, Ring, Pinky, Count };
@@ -68,6 +78,7 @@ inline constexpr std::size_t kMaxFingerJoints = 4;
 inline constexpr std::size_t kMaxWingJoints = 4;
 inline constexpr std::size_t kMaxWingRibs = 4;
 inline constexpr std::size_t kMaxTailJoints = 24;
+inline constexpr std::size_t kMaxTongueJoints = 6;
 
 struct FingerChain {
     int bones[kMaxFingerJoints]{-1, -1, -1, -1};
@@ -94,18 +105,43 @@ enum class FacePart : std::uint8_t {
     CornerUpper,
     CornerLower,
     Cheek,
+    LipUpper,   // lip_upper_mid / inner / outer, philtrum (+ its corners)
+    LipLower,   // lip_lower_mid / inner / outer
+    Squint,     // squint_inner / mid / outer
+    AboveEye,   // aboveeye_inner / mid / outer
+    Forehead,   // forehead_inner / mid / outer
+    Nose,       // nose_corner, nostril, nosebridge, nose_upper / lower, nasolabial
+    Cheekbone,  // cheekbone, cheekbone_outer, cheek_lower
+    Chin,       // chin_upper / mid / lower, chin_corner
     Count
 };
+inline constexpr std::size_t kFacePartCount = std::size_t(FacePart::Count);
 struct FaceBone {
     int bone = -1;
     FacePart part = FacePart::LidUpper;
     int tip = -1;  // eyelids: a child marking the lid edge (its elevation), else -1
+    std::uint8_t zone = 0;  // across its feature: 0 mid / centre, 1 inner, 2 outer
+};
+// Per-hero eye, eyelid and jaw limits (degrees; the lid tracking is the
+// share of the eye's pitch the eyelids follow looking up / down). Yaw "in"
+// turns an eye toward the nose, "out" toward its own side.
+struct FaceCalibration {
+    float max_yaw_in = 24.0f;
+    float max_yaw_out = 24.0f;
+    float max_pitch_up = 16.0f;
+    float max_pitch_down = 18.0f;
+    float lid_track_up = 0.15f;
+    float lid_track_down = 0.30f;
+    float jaw_max_deg = 25.0f;
 };
 struct FaceRig {
     int head = -1;
     int eyes[2]{-1, -1};  // [0] left, [1] right
     int jaw = -1;
     std::vector<FaceBone> bones;
+    // tongue_0 .. tongue_N in parent order (tongue_end excluded).
+    std::vector<int> tongue;
+    FaceCalibration calibration;
 };
 
 struct KrillRig {
@@ -152,20 +188,71 @@ bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side,
 // An eyeball: "eye_L", "eye_0_R", "eyeball_L" (no prefix, a side).
 bool eye_name(std::string_view name, Side& side) noexcept;
 
+// The part a face bone name maps to (exposed for tests): false for a name
+// that is no expression bone (an eyeball, the jaw, a tongue joint, an ear).
+// Eyelids need a side; a lid's "corner" and "main" bones are no part.
+bool face_part_name(std::string_view name, FacePart& part) noexcept;
+
+// The eye, eyelid and jaw limits of a hero model ("models/heroes_wip/lash/
+// lash.vmdl", any case, slashes either way, with or without "_c"); the
+// defaults for an unknown or empty path.
+FaceCalibration face_calibration(std::string_view model_path) noexcept;
+
 // Map `bind` (the model's bind skeleton) once at spawn. Only bones under the
 // rig map's own hand / head count, so a rider's hands, a pet's eyes or a
 // "jar_lid" never do. An invalid skeleton or a size mismatch maps nothing.
+// `model_path` picks the hero's FaceCalibration.
 ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
-                                   const RigMap& map);
+                                   const RigMap& map, std::string_view model_path = {});
 // One bit per rig::Detail the features drive.
 std::uint32_t detail_mask(std::uint32_t features) noexcept;
+// Whether the skeleton can show any expression preset: a facial feature
+// beyond the eyes and the jaw (eyelids, lip corners, brows, lips or nose).
+bool has_face_presets(std::uint32_t features) noexcept;
+// Whether one preset has the bones it needs (None always does).
+bool face_preset_supported(FacePreset preset, std::uint32_t features) noexcept;
+
+// The facial action channels a pose asks for: the preset recipe times
+// Strength plus the manual sliders, clamped. Per side [0] left, [1] right.
+struct FaceChannels {
+    float blink[2]{};   // 0..1 closes, below 0 opens wide
+    float squint[2]{};  // lower lids and cheeks up (below 0: eyes wide)
+    float smile[2]{};   // mouth corners up (below 0: down)
+    float cheek[2]{};   // cheek raise on top of the smile's
+    float brows[2]{};   // whole brow up (below 0: down and in)
+    float tilt = 0;       // inner brows up, outer down (below 0: the reverse)
+    float sneer = 0;      // nose, nostrils, nasolabial and outer upper lip up
+    float pucker = 0;     // lips forward and in (below 0: corners stretched wide)
+    float upper_lip = 0;  // upper lip up
+    float lower_lip = 0;  // lower lip down (below 0: pushed up)
+    float press = 0;      // lips pressed together
+    float chin = 0;       // chin raised (the pout of a sad shrug)
+    float forehead = 0;   // forehead up
+    float jaw = 0;        // 0..1 open
+    float jaw_side = 0;   // toward the character's left (below 0: right)
+    float tongue = 0;     // 0..1 out and down
+    // Any channel that shifts face bones (shape_skeleton) / turns them (apply_face).
+    bool any_translation() const noexcept;
+    bool any_rotation() const noexcept;
+};
+FaceChannels face_channels(const Pose& pose) noexcept;
+// The face bones `pose` moves on `rig` (Freeze to pose keeps them live): one
+// flag per FacePart, the jaw, the tongue and the eyes.
+struct FaceLive {
+    bool parts[kFacePartCount]{};
+    bool jaw = false;
+    bool tongue = false;
+    bool eyes = false;
+};
+FaceLive face_live(const Pose& pose, const ExpressionRig& rig) noexcept;
 
 // ----- Solving ---------------------------------------------------------------------
 
-// Anatomical eye limits for Look at camera, the limits of the eye angles with
-// the manual Eye yaw / pitch on top, and Head follow's own limits (before its
-// 0..60 % share). A target more than kLookFadeStart degrees off the face
-// fades the aim back to rest, fully by kLookFadeEnd.
+// The widest eye limits for Look at camera (each hero's FaceCalibration
+// sits inside them), the limits of the eye angles with the manual Eye yaw /
+// pitch on top, and Head follow's own limits (before its 0..60 % share). A
+// target more than kLookFadeStart degrees off the face fades the aim back
+// to rest, fully by kLookFadeEnd.
 inline constexpr float kEyeMaxYaw = 35.0f;
 inline constexpr float kEyeMaxPitch = 25.0f;
 inline constexpr float kEyeTotalYaw = 40.0f;
@@ -210,9 +297,14 @@ std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
 // side. False when the knuckles are degenerate.
 bool palm_normal(const std::vector<BoneTransform>& model, const HandRig& hand, int side,
                  float out[3]) noexcept;
-// The face's forward and up in `model`: up from the head's parent to the
-// head, forward toward the eyes (without them model +X, carried by `carry`,
-// the head's posed frame, when given), both unit.
+// The face's forward and up in `model`, both unit and orthogonal. Up runs
+// from the head's parent to the head when that agrees with the carried up
+// (model +Z carried by `carry`, the head's posed frame, when given) within
+// about 45 degrees; a forward-leaning or quadruped neck (Silver's wolf, Rat
+// King, Vyper) keeps the carried up instead. With both eyes the frame is
+// built square to the line between them, forward toward the eyes (or the
+// carried model +X when the eyes do not sit in front of the head); without
+// them forward is the carried model +X.
 bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleton,
                 const FaceRig& face, float forward[3], float up[3],
                 const Quat* carry = nullptr) noexcept;

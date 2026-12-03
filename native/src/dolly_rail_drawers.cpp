@@ -1579,7 +1579,7 @@ bool pose_section_header(RailDesignState& d, SandboxUiState& sandbox, const ss::
 // per value, low byte first.
 bool detail_send(RailDesignState& d, unsigned selected_index,
                  const std::array<std::int8_t, rig::kDetailCount>& value, rig::DetailGroup group,
-                 bool merge) {
+                 int merge) {
     const std::size_t first = std::size_t(group) * rig::kDetailGroupSize;
     CameraPose p{};
     p[0] = double(int(group));
@@ -1592,7 +1592,7 @@ bool detail_send(RailDesignState& d, unsigned selected_index,
         }
         p[1 + half] = double(bits);
     }
-    p[3] = merge ? 1.0 : 0.0;
+    p[3] = double(merge);
     return d.send(EditorAction::SceneSandboxRigDetail, selected_index, &p);
 }
 
@@ -1618,12 +1618,13 @@ std::array<std::int8_t, rig::kDetailCount>& detail_shown(SandboxUiState& sandbox
 }
 
 // A whole-group step (a preset, a toggle, Reset): shown at once, one undo step.
+// `merge` 2 pairs a Face + FaceExpr reset into a single undo step.
 void detail_commit(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_index,
-                   rig::DetailGroup group) {
+                   rig::DetailGroup group, int merge = 0) {
     auto& edit = sandbox.detail_edit;
     const double now = ImGui::GetTime();
     edit.until = now + 1.0;
-    if (detail_send(d, selected_index, edit.value, group, false))
+    if (detail_send(d, selected_index, edit.value, group, merge))
         edit.sent_at = now;
 }
 
@@ -1655,7 +1656,7 @@ bool detail_slider(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
         edit.until = now + 1.0;
         const auto group = rig::DetailGroup(std::size_t(detail) / rig::kDetailGroupSize);
         if ((moved || e.released) && (e.released || now - edit.sent_at >= 0.05)) {
-            if (detail_send(d, selected_index, edit.value, group, true))
+            if (detail_send(d, selected_index, edit.value, group, 1))
                 edit.sent_at = now;
         }
     }
@@ -1745,17 +1746,28 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
             detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face);
         }
         k::InfoButton("##rig-face-info",
-                      "The eyes follow the viewport camera as it moves, within natural limits, "
-                      "and ease back to rest when the camera goes behind the head. Head follow "
-                      "turns the head part of the way too.");
+                      "The eyes follow the viewport camera as it moves, within this hero's "
+                      "natural limits, and ease back to rest when the camera goes behind the "
+                      "head; the eyelids follow the eyes. Head follow turns the head part of "
+                      "the way too.");
         sandbox.rig_rects[12] = last_item_rect();
         (void)looking_live;
     }
-    if (section_reset("Reset##rig-face-reset", group_edited(value, rig::DetailGroup::Face)) &&
-        !d.measuring) {
-        for (std::size_t i = rig::kDetailGroupSize; i < 2 * rig::kDetailGroupSize; ++i)
-            value[i] = 0;
-        detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face);
+    // Reset clears the eyes and the expression together as one undo step.
+    const bool face_edited = group_edited(value, rig::DetailGroup::Face);
+    const bool expr_edited = group_edited(value, rig::DetailGroup::FaceExpr);
+    if (section_reset("Reset##rig-face-reset", face_edited || expr_edited) && !d.measuring) {
+        const int merge = face_edited && expr_edited ? 2 : 0;
+        if (face_edited) {
+            for (std::size_t i = rig::kDetailGroupSize; i < 2 * rig::kDetailGroupSize; ++i)
+                value[i] = 0;
+            detail_commit(d, sandbox, selected_index, rig::DetailGroup::Face, merge);
+        }
+        if (expr_edited) {
+            for (std::size_t i = 3 * rig::kDetailGroupSize; i < 4 * rig::kDetailGroupSize; ++i)
+                value[i] = 0;
+            detail_commit(d, sandbox, selected_index, rig::DetailGroup::FaceExpr, merge);
+        }
     }
     k::ItemTooltip("Eyes, look and expression back to rest.");
     k::EndRow();
@@ -1768,13 +1780,70 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
         detail_slider(d, sandbox, item, selected_index, rig::Detail::EyeYaw, nullptr, false, active);
         detail_slider(d, sandbox, item, selected_index, rig::Detail::EyePitch, nullptr, false, active);
     }
+    // Expression presets: two calm rows of four pills. A click sets the
+    // expression at full Strength; clicking the lit pill clears it.
+    if (rig::has_face_presets(features)) {
+        if (eyes)
+            k::VGap(4);
+        k::BeginRow(18, 6);
+        k::Text("Expression", t::text_dim, k::Role::Small, 18);
+        k::EndRow();
+        k::VGap(6);
+        static constexpr const char* kTips[] = {
+            "",
+            "A smile that reaches the eyes: corners and cheeks up, a soft squint.",
+            "Brows down and in, a hard squint, nose and lips tight.",
+            "Inner brows up, the mouth turned down, the chin pushed up.",
+            "Brows and forehead high, eyes wide, the jaw dropped.",
+            "A one-sided smile on the left, the right corner pressed.",
+            "A light frown with narrowed eyes.",
+            "Brows down, the mouth stretched wide open.",
+            "The left eye closed with its cheek and corner raised.",
+        };
+        const int preset = value[std::size_t(rig::Detail::FacePreset)];
+        for (int row = 0; row < 2; ++row) {
+            k::BeginRow(30, 4);
+            const float pill = std::floor((k::Avail() - 3.0f * 4.0f) / 4.0f);
+            for (int at = 0; at < 4; ++at) {
+                const int id = 1 + row * 4 + at;
+                const bool supported = rig::face_preset_supported(rig::FacePreset(id), features);
+                char label[48];
+                std::snprintf(label, sizeof(label), "%s##rig-face-preset-%d",
+                              rig::kFacePresetLabels[id], id);
+                if (k::Tab(label, preset == id && supported, pill, !supported) && !d.measuring) {
+                    const bool clear = preset == id;
+                    value[std::size_t(rig::Detail::FacePreset)] = std::int8_t(clear ? 0 : id);
+                    value[std::size_t(rig::Detail::ExprStrength)] = std::int8_t(clear ? 0 : 100);
+                    detail_commit(d, sandbox, selected_index, rig::DetailGroup::FaceExpr);
+                }
+                k::ItemTooltip(supported ? kTips[id] : "This hero's face has no bones for it.");
+                sandbox.rig_rects[13] = last_item_rect();
+            }
+            k::EndRow();
+            k::VGap(4);
+        }
+        k::VGap(6);
+        const int cur_preset = value[std::size_t(rig::Detail::FacePreset)];
+        const bool preset_active =
+            cur_preset > 0 && cur_preset < int(rig::FacePreset::Count) &&
+            rig::face_preset_supported(rig::FacePreset(cur_preset), features);
+        detail_slider(d, sandbox, item, selected_index, rig::Detail::ExprStrength, nullptr,
+                      !preset_active, active);
+    }
+    // Fine-tune: only what this face has bones for, on top of the preset.
     const struct {
         rig::Detail detail;
         std::uint32_t feature;
     } expressions[] = {{rig::Detail::Blink, rig::kFeatureBlink},
+                       {rig::Detail::Squint, rig::kFeatureSquint},
                        {rig::Detail::Smile, rig::kFeatureSmile},
                        {rig::Detail::Brows, rig::kFeatureBrows},
-                       {rig::Detail::Jaw, rig::kFeatureJaw}};
+                       {rig::Detail::BrowTilt, rig::kFeatureBrows},
+                       {rig::Detail::Sneer, rig::kFeatureNose},
+                       {rig::Detail::MouthPucker, rig::kFeatureLips},
+                       {rig::Detail::Jaw, rig::kFeatureJaw},
+                       {rig::Detail::JawSide, rig::kFeatureJaw},
+                       {rig::Detail::Tongue, rig::kFeatureTongue}};
     for (const auto& e : expressions)
         if (features & e.feature)
             detail_slider(d, sandbox, item, selected_index, e.detail, nullptr, false, active);
@@ -1798,7 +1867,9 @@ void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
             if (section_reset("Reset##rig-extras-reset",
                               group_edited(value, rig::DetailGroup::Extras)) &&
                 !d.measuring) {
-                for (std::size_t i = 2 * rig::kDetailGroupSize; i < rig::kDetailCount; ++i)
+                // Extras only: the expression group after it stays.
+                for (std::size_t i = 2 * rig::kDetailGroupSize; i < 3 * rig::kDetailGroupSize;
+                     ++i)
                     value[i] = 0;
                 detail_commit(d, sandbox, selected_index, rig::DetailGroup::Extras);
             }
@@ -2395,8 +2466,27 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
     // 3. Face (only with eyes, eyelids, lips, brows or a jaw).
     if (offered[kSectionFace]) {
         split();
+        // "Happy", "Looking · Happy", "Looking", "Posed" or nothing.
         const bool looking = shown[std::size_t(rig::Detail::LookAt)] != 0;
-        const char* summary = looking ? "Looking" : group_edited(shown, rig::DetailGroup::Face) ? "Posed" : "";
+        const int expression = shown[std::size_t(rig::Detail::FacePreset)];
+        const char* preset_name =
+            expression > 0 && expression < int(rig::FacePreset::Count) &&
+                    shown[std::size_t(rig::Detail::ExprStrength)] != 0 &&
+                    rig::face_preset_supported(rig::FacePreset(expression), features)
+                ? rig::kFacePresetLabels[expression]
+                : nullptr;
+        bool expr_tuned = false;
+        for (std::size_t i = std::size_t(rig::Detail::Squint);
+             i < 4 * rig::kDetailGroupSize; ++i)
+            expr_tuned |= shown[i] != 0;
+        char summary[48]{};
+        if (preset_name)
+            std::snprintf(summary, sizeof(summary), "%s%s", looking ? "Looking \xC2\xB7 " : "",
+                          preset_name);
+        else if (looking)
+            std::snprintf(summary, sizeof(summary), "Looking");
+        else if (group_edited(shown, rig::DetailGroup::Face) || expr_tuned)
+            std::snprintf(summary, sizeof(summary), "Posed");
         if (pose_section_header(d, sandbox, item, selected_index, kSectionFace, summary)) {
             k::VGap(10);
             face_section(d, sandbox, item, selected_index, features,

@@ -271,14 +271,17 @@ struct ClothSettings {
 bool normalize_cloth(ClothSettings& settings) noexcept;
 
 // ----- Hands, face and hero extras -------------------------------------------------
-// Twenty-four small integer controls in three groups of eight (dolly_rig_
+// Thirty-two small integer controls in four groups of eight (dolly_rig_
 // expressions.hpp maps them onto each skeleton). Every default is 0, so a
 // character that never touched them carries nothing on the wire or in JSON.
-//   Hands  (group 0): per side a preset id (HandPreset), Curl, Spread, Thumb (%).
-//   Face   (group 1): Look at camera (0/1), Head follow (%), Eye yaw / pitch
-//                     (degrees), Blink, Smile, Brows, Jaw (%).
-//   Extras (group 2): Krill head yaw / pitch (degrees), Krill arms, Krill bend,
-//                     Wing flap, Wing fold, Tail curl, Tail sway (%).
+// The first three groups keep their order and ranges; the fourth only adds.
+//   Hands    (group 0): per side a preset id (HandPreset), Curl, Spread, Thumb (%).
+//   Face     (group 1): Look at camera (0/1), Head follow (%), Eye yaw / pitch
+//                       (degrees), Blink, Smile, Brows, Jaw (%).
+//   Extras   (group 2): Krill head yaw / pitch (degrees), Krill arms, Krill bend,
+//                       Wing flap, Wing fold, Tail curl, Tail sway (%).
+//   FaceExpr (group 3): an expression preset id (FacePreset) and its Strength,
+//                       Squint, Sneer, Pucker, Brow tilt, Jaw side, Tongue (%).
 enum class Detail : std::uint8_t {
     HandPresetL = 0,
     HandCurlL,
@@ -304,13 +307,22 @@ enum class Detail : std::uint8_t {
     WingFold,
     TailCurl,
     TailSway,
+    FacePreset,
+    ExprStrength,
+    Squint,
+    Sneer,
+    MouthPucker,
+    BrowTilt,
+    JawSide,
+    Tongue,
     Count
 };
 inline constexpr std::size_t kDetailCount = std::size_t(Detail::Count);
 inline constexpr std::size_t kDetailGroupSize = 8;
 inline constexpr std::size_t kDetailGroups = kDetailCount / kDetailGroupSize;
-static_assert(kDetailGroups * kDetailGroupSize == kDetailCount, "Three groups of eight");
-enum class DetailGroup : std::uint8_t { Hands = 0, Face, Extras };
+static_assert(kDetailGroups * kDetailGroupSize == kDetailCount, "Four groups of eight");
+static_assert(kDetailCount <= 32, "detail_mask holds one bit per detail");
+enum class DetailGroup : std::uint8_t { Hands = 0, Face, Extras, FaceExpr };
 
 // One-click hand shapes. A preset starts the fingers from the bind (open)
 // hand, so it reads the same on Idle, Bind or a clip; with None the sliders
@@ -322,6 +334,32 @@ struct HandShape {
 };
 // The slider values a preset click sets (None: all zero).
 HandShape hand_preset_shape(HandPreset preset) noexcept;
+
+// One-click facial expressions (FaceExpr group). A preset is a recipe of
+// facial action channels scaled by Strength (%); the manual face sliders add
+// on top of it. Wire ids are stable: never reorder.
+enum class FacePreset : std::uint8_t {
+    None = 0,
+    Happy,
+    Angry,
+    Sad,
+    Surprised,
+    Smirk,
+    Focused,
+    Shout,
+    Wink,
+    Count
+};
+inline constexpr const char* kFacePresetLabels[] = {"",      "Happy",   "Angry", "Sad", "Surprised",
+                                                    "Smirk", "Focused", "Shout", "Wink"};
+inline constexpr const char* kFacePresetIds[] = {"none",  "happy",   "angry", "sad", "surprised",
+                                                 "smirk", "focused", "shout", "wink"};
+static_assert(sizeof(kFacePresetLabels) / sizeof(kFacePresetLabels[0]) ==
+                  std::size_t(FacePreset::Count),
+              "One label per face preset");
+static_assert(sizeof(kFacePresetIds) / sizeof(kFacePresetIds[0]) ==
+                  std::size_t(FacePreset::Count),
+              "One id per face preset");
 
 struct DetailInfo {
     const char* id;     // JSON / wire name, stable

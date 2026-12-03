@@ -789,18 +789,20 @@ def _scene_rig_cloth(app, event, publish):
 
 
 def _scene_rig_detail(app, event, publish):
-    """One whole hands / face / extras group of a character. A preset, a
-    toggle or a section Reset is its own undo step; ``pose[3] == 1`` merges a
-    slider drag with the previous step of the same character and group."""
+    """One whole hands / face / extras / face expression group of a
+    character. A preset, a toggle or a section Reset is its own undo step;
+    ``pose[3] == 1`` merges a slider drag with the previous step of the same
+    character and group, and ``pose[3] == 2`` pairs a Face + FaceExpr section
+    reset into one undo step."""
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
     group, low, high, merge, *rest = _scene_pose_values(event, 7)
     packed = (low, high)
     if group != int(group) or not 0 <= group < len(rig_pose.DETAIL_GROUPS) \
-            or merge not in (0, 1) or any(rest) \
+            or merge not in (0, 1, 2) or (merge == 2 and int(group) not in (1, 3)) or any(rest) \
             or any(v != int(v) or not 0 <= v < 1 << 32 for v in packed):
-        raise ValueError("The hands, face or extras settings are invalid")
+        raise ValueError("The hands, face, extras or expression settings are invalid")
     name = rig_pose.DETAIL_GROUPS[int(group)]
     values = [(int(word) >> (8 * at) & 0xFF) - rig_pose.DETAIL_BIAS
               for word in packed for at in range(4)]
@@ -816,11 +818,25 @@ def _scene_rig_detail(app, event, publish):
     _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index, pose=True)
     label = current[index].name or "the character"
     message = None
-    if not updated:
-        message = f"Reset the {name} of {label}."
+    if merge == 2 and not updated:
+        message = f"Reset the face of {label}."
+    elif name == "face_expr" and updated.get("preset", "none") != previous.get("preset", "none"):
+        preset = updated.get("preset", "none")
+        if preset == "none":
+            message = f"Cleared the expression of {label}."
+        else:
+            title = rig_pose.FACE_PRESET_LABELS[rig_pose.FACE_PRESETS.index(preset)]
+            message = f"{title} expression on {label}."
+    elif not updated:
+        message = f"Reset the {'expression' if name == 'face_expr' else name} of {label}."
     elif bool(updated.get("look_at")) != bool(previous.get("look_at")):
         message = f"{label} {'looks at' if updated.get('look_at') else 'stops looking at'} the camera."
-    merge_key = _scene_merge_key(app, index, f"rig:detail:{name}") if merge else None
+    if merge == 2:
+        merge_key = _scene_merge_key(app, index, "rig:detail:face_reset")
+    elif merge == 1:
+        merge_key = _scene_merge_key(app, index, f"rig:detail:{name}")
+    else:
+        merge_key = None
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 

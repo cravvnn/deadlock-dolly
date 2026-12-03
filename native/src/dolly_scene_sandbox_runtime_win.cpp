@@ -1650,7 +1650,9 @@ bool copy_skeleton(const SkeletonView& view, std::int16_t* parents, float* posit
 }
 
 // The model's skeleton when it is a posable character, else null.
-std::shared_ptr<RigState> load_rig(const void* model) noexcept {
+// `model_path` (the published models/.../*.vmdl_c) picks the hero's face
+// calibration.
+std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = nullptr) noexcept {
     SkeletonView view{};
     if (!read_skeleton_view(model, view))
         return {};
@@ -1682,7 +1684,10 @@ std::shared_ptr<RigState> load_rig(const void* model) noexcept {
         state->map = rig::build_rig_map(skeleton, state->classes);
         if (!state->map.riggable())
             return {};
-        state->expressions = rig::build_expression_rig(skeleton, state->classes, state->map);
+        const std::string_view path =
+            model_path ? std::string_view(model_path, strnlen(model_path, scene_sandbox::kModelBytes))
+                       : std::string_view();
+        state->expressions = rig::build_expression_rig(skeleton, state->classes, state->map, path);
         state->ik = rig::build_ik_rig(skeleton, state->map);
         state->matrices.resize(count);
         return state;
@@ -2260,27 +2265,22 @@ void solve_freeze(const RigState& state, const rig::Skeleton& shown,
                 for (int j = 0; j < chain.count; ++j)
                     mark_live(chain.bones[j]);
         }
-        const bool eyes_active = pose->looking() || pose->detail(rig::Detail::EyeYaw) != 0 ||
-                                 pose->detail(rig::Detail::EyePitch) != 0;
-        if (eyes_active) {
+        // Face and expression: the eyes, the lids that follow them, the jaw,
+        // the tongue and every face bone the Face / FaceExpr controls (a
+        // preset times its Strength plus the sliders) currently move.
+        const rig::FaceLive face = rig::face_live(*pose, exp);
+        if (face.eyes) {
             mark_live(exp.face.eyes[0]);
             mark_live(exp.face.eyes[1]);
         }
-        if (pose->detail(rig::Detail::Jaw) != 0)
+        if (face.jaw)
             mark_live(exp.face.jaw);
-        const bool blink = pose->detail(rig::Detail::Blink) != 0;
-        const bool smile = pose->detail(rig::Detail::Smile) != 0;
-        const bool brows = pose->detail(rig::Detail::Brows) != 0;
-        for (const auto& fb : exp.face.bones) {
-            const bool active =
-                (blink && (fb.part == rig::FacePart::LidUpper || fb.part == rig::FacePart::LidLower)) ||
-                (brows && (fb.part == rig::FacePart::BrowInner || fb.part == rig::FacePart::BrowMid ||
-                           fb.part == rig::FacePart::BrowOuter)) ||
-                (smile && (fb.part == rig::FacePart::CornerUpper ||
-                           fb.part == rig::FacePart::CornerLower || fb.part == rig::FacePart::Cheek));
-            if (active)
+        if (face.tongue)
+            for (int b : exp.face.tongue)
+                mark_live(b);
+        for (const auto& fb : exp.face.bones)
+            if (face.parts[std::size_t(fb.part)])
                 mark_live(fb.bone);
-        }
         if (pose->detail(rig::Detail::KrillYaw) != 0 || pose->detail(rig::Detail::KrillPitch) != 0) {
             mark_live(exp.krill.head);
             for (int b : exp.krill.neck)
@@ -3101,7 +3101,7 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     // CSceneObject path.
     std::shared_ptr<RigState> rig_state;
     if (item.rig())
-        rig_state = load_rig(model_data(model));
+        rig_state = load_rig(model_data(model), item.wire_model);
     if (rig_state) {
         // Bundled idle preset (compiled table, O(log n) lookup by model path):
         // resolved once here, never on a pose update.
@@ -3570,7 +3570,7 @@ void pose_drag_preview(const scene_sandbox::Transform& transform) noexcept {
 // clip work is queued for a preview.
 std::vector<rig::BoneTransform> drag_preview_pose(void* model, const char* wire) noexcept {
     std::vector<rig::BoneTransform> posed;
-    std::shared_ptr<RigState> rig_state = load_rig(model_data(model));
+    std::shared_ptr<RigState> rig_state = load_rig(model_data(model), wire);
     if (!rig_state)
         return posed;
     try {

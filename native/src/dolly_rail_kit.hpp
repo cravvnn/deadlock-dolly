@@ -124,7 +124,8 @@ bool Checkbox(const char* label, bool* v, bool disabled = false); // 18 tall
 bool Disclosure(const char* label, bool* open);
 // The same chevron row at section weight (Title text, 18 tall): a collapsible section header.
 bool SectionDisclosure(const char* label, bool* open);
-bool Tab(const char* label, bool selected, float w = HUG); // Dolly / Tab 30 tall
+bool Tab(const char* label, bool selected, float w = HUG,
+         bool disabled = false); // Dolly / Tab 30 tall (disabled: dim label, no press)
 void ShortcutChip(const char* keys, float w = HUG);        // Overlay / Shortcut 20 tall
 bool Keycap(const char* id, const char* keys, float w = 140.0f,
             KeycapState s = KeycapState::Default);

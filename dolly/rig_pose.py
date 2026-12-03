@@ -54,18 +54,22 @@ It is omitted while every value is at its default (drape on, not frozen),
 so older shots load unchanged, and costs one DLYRIG01 row (``CLOTH_KEY``)
 otherwise. Resetting the pose keeps it.
 
-Optional ``hands``, ``face`` and ``extras`` blocks hold the character's
-hand shapes, eyes and expression, and hero extras (Krill, wings, tail)::
+Optional ``hands``, ``face``, ``extras`` and ``face_expr`` blocks hold the
+character's hand shapes, eyes and expression, hero extras (Krill, wings,
+tail) and the facial expression preset with its fine-tune sliders::
 
     "hands": {"preset_r": "fist", "curl_r": 100, "thumb_r": 90},
     "face": {"look_at": true, "head_follow": 30, "smile": 40},
-    "extras": {"wing_fold": 60, "tail_curl": -25}
+    "extras": {"wing_fold": 60, "tail_curl": -25},
+    "face_expr": {"preset": "happy", "strength": 100, "squint": 20}
 
 Every control is a whole number in its range (``DETAILS``): percentages,
 or degrees for ``eye_yaw``, ``eye_pitch``, ``krill_yaw`` and
 ``krill_pitch``. A hand preset (relax, fist, grip, point, open) sets the
 absolute finger shape that curl, spread and thumb then fine-tune;
-``look_at`` makes the eyes follow the viewport camera. Zero values are
+``look_at`` makes the eyes follow the viewport camera. A face preset
+(happy, angry, sad, surprised, smirk, focused, shout, wink) is scaled by
+``strength`` and the face sliders add on top of it. Zero values are
 omitted and an all-zero block is dropped, so older shots load unchanged;
 each non-default block costs one DLYRIG01 row (``DETAIL_KEY``). Resetting
 the pose clears them; freezing a clip keeps them.
@@ -153,7 +157,7 @@ CLOTH_FIELDS = tuple(CLOTH_DEFAULTS)
 # order, eight per group; never reorder. (id, group, low, high).
 DETAIL_KEY = 0x103
 DETAIL_BIAS = 128
-DETAIL_GROUPS = ("hands", "face", "extras")
+DETAIL_GROUPS = ("hands", "face", "extras", "face_expr")
 DETAILS = (
     ("preset_l", "hands", 0, 5), ("curl_l", "hands", -30, 100),
     ("spread_l", "hands", -30, 100), ("thumb_l", "hands", -50, 100),
@@ -167,6 +171,10 @@ DETAILS = (
     ("krill_arms", "extras", -100, 100), ("krill_bend", "extras", -100, 100),
     ("wing_flap", "extras", -100, 100), ("wing_fold", "extras", 0, 100),
     ("tail_curl", "extras", -100, 100), ("tail_sway", "extras", -100, 100),
+    ("preset", "face_expr", 0, 8), ("strength", "face_expr", 0, 100),
+    ("squint", "face_expr", -100, 100), ("sneer", "face_expr", 0, 100),
+    ("pucker", "face_expr", -100, 100), ("brow_tilt", "face_expr", -100, 100),
+    ("jaw_side", "face_expr", -100, 100), ("tongue", "face_expr", 0, 100),
 )
 DETAIL_IDS = tuple(row[0] for row in DETAILS)
 DETAIL_RANGES = {row[0]: (row[2], row[3]) for row in DETAILS}
@@ -178,6 +186,11 @@ HAND_PRESETS = ("none", "relax", "fist", "grip", "point", "open")
 HAND_PRESET_SHAPES = {"relax": (35, 10, 20), "fist": (100, 0, 90), "grip": (70, 0, 60),
                       "point": (100, 0, 85), "open": (-15, 70, -30)}
 _PRESET_DETAILS = ("preset_l", "preset_r")
+# Face expression presets by wire value (native rig::FacePreset; 0 none).
+FACE_PRESETS = ("none", "happy", "angry", "sad", "surprised", "smirk", "focused", "shout",
+                "wink")
+FACE_PRESET_LABELS = ("", "Happy", "Angry", "Sad", "Surprised", "Smirk", "Focused", "Shout",
+                      "Wink")
 # Limb IK (native rig::Limb order; the wire part id). Row kind IK_KEY in the
 # low 16 bits of the key, the part in bits 16..18 and the roll in tenths of a
 # degree plus 1200 in bits 19..30.
@@ -430,6 +443,11 @@ def _detail_value(name, value, label):
             if value not in HAND_PRESETS:
                 raise ValueError(f"{label} must be one of {', '.join(HAND_PRESETS)}")
             return HAND_PRESETS.index(value)
+    elif name == "preset":
+        if isinstance(value, str):
+            if value not in FACE_PRESETS:
+                raise ValueError(f"{label} must be one of {', '.join(FACE_PRESETS)}")
+            return FACE_PRESETS.index(value)
     elif name == "look_at" and isinstance(value, bool):
         return int(value)
     amount = _finite(value, label)
@@ -442,13 +460,15 @@ def _detail_value(name, value, label):
 def _detail_json(name, value):
     if name in _PRESET_DETAILS:
         return HAND_PRESETS[value]
+    if name == "preset":
+        return FACE_PRESETS[value]
     if name == "look_at":
         return bool(value)
     return value
 
 
 def validate_details(value, group: str, label: str = "Rig details") -> dict:
-    """A normalized copy of one ``hands`` / ``face`` / ``extras`` block: only
+    """A normalized copy of one ``hands`` / ``face`` / ``extras`` / ``face_expr`` block: only
     non-zero controls, in wire order (``{}`` when every control is at rest)."""
     if group not in DETAIL_GROUPS:
         raise ValueError("Unknown detail group")
@@ -679,7 +699,7 @@ def validate(value, label: str = "Rig pose") -> dict:
             or set(value) - {"controls", "bones", "preset", "clip", "cloth", "ik",
                              "mesh_group_mask", *DETAIL_GROUPS}:
         raise ValueError(f"{label} must hold only a preset, a clip, cloth, hands, face, "
-                         "extras, ik, mesh_group_mask, controls and bones")
+                         "extras, face_expr, ik, mesh_group_mask, controls and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -891,7 +911,7 @@ def with_cloth(pose: dict, cloth) -> dict:
 
 
 def details_of(pose: dict, group: str) -> dict:
-    """One validated ``hands`` / ``face`` / ``extras`` block (``{}`` at rest)."""
+    """One validated ``hands`` / ``face`` / ``extras`` / ``face_expr`` block (``{}`` at rest)."""
     if group not in DETAIL_GROUPS:
         raise ValueError("Unknown detail group")
     return dict(validate(pose).get(group, {}))
@@ -981,8 +1001,9 @@ def _keep_look(current: dict, result: dict) -> dict:
 
 
 def reset_pose(pose: dict) -> dict:
-    """Reset pose: the quick controls, overrides, hands, face, extras, limb IK
-    and clip go; the base preset, the cloth settings and the bodygroups stay."""
+    """Reset pose: the quick controls, overrides, hands, face, face_expr,
+    extras, limb IK and clip go; the base preset, the cloth settings and the
+    bodygroups stay."""
     current = validate(pose)
     return _keep_look(current, with_cloth(with_preset({}, preset_of(current)),
                                           current.get("cloth")))
@@ -992,8 +1013,9 @@ def frozen(pose: dict, bones) -> dict:
     """Freeze to pose: a new pose on the same base preset whose only edits are
     ``bones`` (``{"9a3c12ef": [pitch, yaw, roll]}`` or integer keys), the
     evaluated clip frame baked into editable overrides. The clip and the quick
-    controls go; the hands, face, extras and limb IK stay (they still layer on
-    top, so pinned limbs stay pinned); at most ``MAX_BONES_PER_OBJECT`` bones."""
+    controls go; the hands, face, face_expr, extras and limb IK stay (they
+    still layer on top, so pinned limbs stay pinned); at most
+    ``MAX_BONES_PER_OBJECT`` bones."""
     if not isinstance(bones, dict):
         raise ValueError("Frozen bones must be an object")
     if len(bones) > MAX_BONES_PER_OBJECT:
@@ -1023,6 +1045,7 @@ __all__ = [
     "decode_cloth_row", "encode_cloth_row", "reset_pose", "validate_cloth", "with_cloth",
     "DETAILS", "DETAIL_BIAS", "DETAIL_GROUPS", "DETAIL_IDS", "DETAIL_KEY", "DETAIL_RANGES",
     "GROUP_DETAILS", "HAND_PRESETS", "HAND_PRESET_SHAPES", "decode_detail_row", "detail_values",
+    "FACE_PRESETS", "FACE_PRESET_LABELS",
     "details_of", "encode_detail_row", "validate_details", "with_details",
     "IK_FIELDS", "IK_KEY", "IK_LIMBS", "IK_LIMB_LABELS", "IK_PELVIS_LIMIT", "IK_PELVIS_PART",
     "IK_ROLL_LIMIT", "IK_TARGET_LIMIT", "decode_ik_row", "encode_ik_rows", "ik_of", "ik_pelvis",

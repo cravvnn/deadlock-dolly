@@ -646,6 +646,54 @@ void test_pose_slerp() {
     require(anim::blend_pose(a, b, 0.4f).ik.limbs[0].enabled &&
                 !anim::blend_pose(a, b, 0.6f).ik.limbs[0].enabled,
             "a one-sided limb steps at the middle");
+    // Face expression: the preset steps at the middle, Strength and the
+    // expression sliders ease.
+    {
+        rig::Pose happy, angry;
+        happy.set_detail(rig::Detail::FacePreset, float(int(rig::FacePreset::Happy)));
+        happy.set_detail(rig::Detail::ExprStrength, 100);
+        happy.set_detail(rig::Detail::Squint, -40);
+        angry.set_detail(rig::Detail::FacePreset, float(int(rig::FacePreset::Angry)));
+        angry.set_detail(rig::Detail::ExprStrength, 20);
+        angry.set_detail(rig::Detail::Squint, 60);
+        angry.set_detail(rig::Detail::Tongue, 50);
+        angry.set_detail(rig::Detail::JawSide, -30);
+        rig::Pose e = anim::blend_pose(happy, angry, 0.25f);
+        require(e.detail(rig::Detail::FacePreset) == int(rig::FacePreset::Happy) &&
+                    e.detail(rig::Detail::ExprStrength) == 80 &&
+                    e.detail(rig::Detail::Squint) == -15 && e.detail(rig::Detail::Tongue) == 13 &&
+                    e.detail(rig::Detail::JawSide) == -7,
+                "face expression: the preset holds, the amounts ease");
+        e = anim::blend_pose(happy, angry, 0.75f);
+        require(e.detail(rig::Detail::FacePreset) == int(rig::FacePreset::Angry) &&
+                    e.detail(rig::Detail::ExprStrength) == 40,
+                "face expression: the preset steps at the middle");
+        rig::Pose neutral;
+        e = anim::blend_pose(happy, neutral, 0.5f);
+        require(e.detail(rig::Detail::FacePreset) == 0 && e.detail(rig::Detail::ExprStrength) == 50,
+                "face expression: fading to a neutral key");
+        // DLYANM01 pose keys carry the FaceExpr row like any detail group.
+        const auto row = [](const rig::Pose& pose) {
+            anim::WirePoseRow r{rig::kDetailKey, {}};
+            require(rig::encode_detail_row(pose, rig::DetailGroup::FaceExpr, r.value),
+                    "FaceExpr row");
+            return r;
+        };
+        auto block = empty_block();
+        add_pose(*block, 9, 0.0f, Easing::Linear, {row(happy)});
+        add_pose(*block, 9, 2.0f, Easing::Linear, {row(angry)});
+        anim::Timeline timeline;
+        require(anim::decode(*block, timeline), "FaceExpr pose keys decode");
+        rig::Pose at;
+        require(anim::evaluate_pose(timeline, 9, 0.5, at) &&
+                    at.detail(rig::Detail::FacePreset) == int(rig::FacePreset::Happy) &&
+                    at.detail(rig::Detail::ExprStrength) == 80,
+                "FaceExpr keys evaluate on the timeline");
+        require(anim::evaluate_pose(timeline, 9, 1.5, at) &&
+                    at.detail(rig::Detail::FacePreset) == int(rig::FacePreset::Angry) &&
+                    at.detail(rig::Detail::Tongue) == 38,
+                "FaceExpr keys step the preset and ease the sliders");
+    }
 }
 
 void test_moves() {

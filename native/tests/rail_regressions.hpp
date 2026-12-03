@@ -4869,7 +4869,12 @@ static void rig_tab_regressions(const char* output) {
             require(!empty(about) && about.z <= header.z + .5f &&
                         std::abs((about.z - about.x) - 16.0f * s) <= 1.0f,
                     "Face: the (i) is missing or spills");
+            // The expression pills: two rows of four inside the drawer.
+            const ImVec4 last = panel.sandbox_rig_rect(13);
+            require(!empty(last) && last.z <= header.z + .5f && last.x >= header.x - .5f,
+                    "Face: the expression presets are missing or spill");
         }
+        capture("rig_face_open");
         observed_actions.clear();
         ctx->NavNextActivateId = drawer()->GetID("Look at camera##rig-face-look");
         frame();
@@ -4883,6 +4888,78 @@ static void rig_tab_regressions(const char* output) {
         settle(2);
         require(observed_actions.size() == 1 && group_sent(1, {}, 0.0),
                 "Face: Reset did not clear the face");
+        // An expression preset: one click sets it at full Strength in one
+        // unmerged step on the FaceExpr group; the lit pill clears it.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Happy##rig-face-preset-1");
+        frame();
+        settle(4);
+        require(observed_actions.size() == 1 && group_sent(3, {1, 100, 0, 0, 0, 0, 0, 0}, 0.0),
+                "Face: Happy did not send one unmerged FaceExpr action 176");
+        require(panel.sandbox_detail_shown(unsigned(dolly::rig::Detail::FacePreset)) == 1 &&
+                    panel.sandbox_detail_shown(unsigned(dolly::rig::Detail::ExprStrength)) == 100,
+                "Face: Happy did not show at once");
+        {
+            char label[64];
+            std::snprintf(label, sizeof(label), "Strength###rig-%u-d%zu", hero.uid,
+                          std::size_t(dolly::rig::Detail::ExprStrength));
+            rf::ReadoutRects strength{};
+            require(rf::FindReadout(label, &strength), "Face: the Strength slider is missing");
+            const ImVec4 header = panel.rail_rig_header_rect();
+            require(strength.value.Max.x <= header.z + .5f,
+                    "Face: the Strength slider spills past the drawer");
+        }
+        capture("rig_face_preset");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Happy##rig-face-preset-1");
+        frame();
+        settle(4);
+        require(observed_actions.size() == 1 && group_sent(3, {}, 0.0),
+                "Face: clicking the lit Happy did not clear the expression");
+        // Reset clears the look and the expression together: one step each.
+        ctx->NavNextActivateId = drawer()->GetID("Look at camera##rig-face-look");
+        frame();
+        settle(4);
+        ctx->NavNextActivateId = drawer()->GetID("Wink##rig-face-preset-8");
+        frame();
+        settle(4);
+        // Extras Reset clears only group 2 and keeps the active Wink expression.
+        open_section("Extras##rig-section-extras", 3);
+        ctx->NavNextActivateId = drawer()->GetID("Reset##rig-extras-reset");
+        frame();
+        settle(2);
+        require(panel.sandbox_detail_shown(unsigned(dolly::rig::Detail::FacePreset)) ==
+                    int(dolly::rig::FacePreset::Wink),
+                "Extras: Reset wiped FaceExpr");
+        open_section("Face##rig-section-face", 2);
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Reset##rig-face-reset");
+        frame();
+        settle(2);
+        require(observed_actions.size() == 2 && group_sent(1, {}, 2.0) && group_sent(3, {}, 2.0),
+                "Face: Reset did not pair both groups into one undo step");
+        // Disabled preset pills ignore clicks when their feature bit is absent.
+        {
+            const std::uint32_t saved_features = info->detail_features;
+            info->detail_features = dolly::rig::kFeatureBrows;
+            settle(3);
+            observed_actions.clear();
+            const ImVec4 wink_rect = panel.sandbox_rig_rect(13);  // last pill: Wink (id 8)
+            const ImVec2 at((wink_rect.x + wink_rect.z) * 0.5f,
+                            (wink_rect.y + wink_rect.w) * 0.5f);
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            settle(3);
+            require(observed_actions.empty() &&
+                        panel.sandbox_detail_shown(unsigned(dolly::rig::Detail::FacePreset)) == 0,
+                    "Face: clicking a disabled preset pill sent an edit");
+            io.AddMousePosEvent(-100, -100);
+            info->detail_features = saved_features;
+            settle(3);
+        }
 
         open_section("Extras##rig-section-extras", 3);
         {

@@ -844,7 +844,7 @@ bool SectionDisclosure(const char* label, bool* open) {
     return DisclosureRow(label, open, Role::Title);
 }
 
-bool Tab(const char* label, bool selected, float w) {
+bool Tab(const char* label, bool selected, float w, bool disabled) {
     const char* end = ImGui::FindRenderedTextEnd(label);
     float tw = WidthRange(label, end, Role::Body);
     if (w == HUG)
@@ -853,17 +853,22 @@ bool Tab(const char* label, bool selected, float w) {
     ImGuiID id = ImGui::GetID(label);
     if (!ImGui::ItemAdd(r, id))
         return false;
-    bool hov = false, held = false;
-    bool pressed = SafeButtonBehavior(r, id, &hov, &held);
+    bool hov = false, held = false, pressed = false;
+    if (!disabled)
+        pressed = SafeButtonBehavior(r, id, &hov, &held);
+    else
+        hov = ClaimHover(r, id);
     if (hov)
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
     ImDrawList* dl = DL();
-    if (selected)
+    if (selected && !disabled)
         dl->AddRectFilled(r.Min, r.Max, C(theme::button_default), 4.0f * S());
     const float tx = std::floor(r.Min.x + (r.GetWidth() - tw * S()) * 0.5f);
-    DrawRange(dl, Role::Body, label, end, ImVec2(tx, r.Min.y + 6.0f * S()),
-              18.0f, C(selected ? theme::text_primary : theme::text_muted));
+    const ImVec4 text = disabled ? theme::text_dim
+                        : selected ? theme::text_primary
+                                   : theme::text_muted;
+    DrawRange(dl, Role::Body, label, end, ImVec2(tx, r.Min.y + 6.0f * S()), 18.0f, C(text));
     return pressed;
 }
 

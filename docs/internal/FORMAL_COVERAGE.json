@@ -1826,7 +1826,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "924a20a2fd74498f7e17a4e2e40cbeff1f7515f1ff6d5609bf39d2e1d8201d15",
+      "sha256": "da2018410c6b66ee0f4a2dd6e6be30868377f3c1042b8acf632da29e9c8a465c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4879,7 +4879,7 @@
     },
     {
       "path": "dolly/rig_pose.py",
-      "sha256": "3995687846a4689b64449536869c1e47986561fa9cf77ac24eae312b244e1651",
+      "sha256": "b361b01e2f6a54251bf865f95c75a601f173037a10a203f4c8cdf3f4089835c0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -8996,7 +8996,7 @@
     },
     {
       "path": "native/include/dolly_rig_pose.hpp",
-      "sha256": "1748a00ca4c9df21559884db716f3569bb4fccd78a6358cc74c1580550d31041",
+      "sha256": "a392ee2ca6a09415c061d7bfb185dede2ff8f44ef975df2212292a0f52b10807",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10037,7 +10037,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "58058221f7b7527d1b2b91cc6a64e21490105bfc310c86d0528e2289fde21afc",
+      "sha256": "392b0b549002f6f0e9f95de17a6aa6681500f0c8753598b4ffe7a3ee54043533",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10900,7 +10900,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "83a3d8d5003f54cd1ff1233f8dc7a91b2ed1f17fa6a920b8eaa29978add1736a",
+      "sha256": "dcbdd4f754ca615bbdb68f15fded230f5d9005a282fc614e62a3344c7b1fa9d9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11132,7 +11132,7 @@
     },
     {
       "path": "native/src/dolly_rail_kit.cpp",
-      "sha256": "384ab4014755039edb689538d01274e33c7054506a3c2e36f92cfd813cfd0af7",
+      "sha256": "16529b0a5bf90c9440e62144fe1d63b8677584356f8908248cf60660a524b2c0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11161,7 +11161,7 @@
     },
     {
       "path": "native/src/dolly_rail_kit.hpp",
-      "sha256": "bdea5c744fc06664513f18f4d37dd747c6bb35fcb902be901092f9a1ac994345",
+      "sha256": "e178cb8039bde5f6379a7a298e8d3d1eea651a5a582aca8618d8dfb89ff6bc4e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11421,7 +11421,7 @@
     },
     {
       "path": "native/src/dolly_rig_pose.cpp",
-      "sha256": "d89522fa26896ddd41d8760212963e5fc3217fdd501f4a3b79f7517d2f526b01",
+      "sha256": "7ac3c4270761033aa3c3ed4278a55c72384e87c3895108d79f63bad16e48a9a1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11612,7 +11612,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "3445f5a3144caf482485f39d1c5c60371c712f76a520626adb1bb2ca6025b55d",
+      "sha256": "660ec521218c8a0a17817626939bb9bceb57792931b5c5632030d1cf57a822ee",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13746,7 +13746,7 @@
     },
     {
       "path": "native/include/dolly_rig_expressions.hpp",
-      "sha256": "1a518b2cca5fac138766f55672fdb6cfadcc348025b68a1148830e18fefd9ba8",
+      "sha256": "c52709daa526cb8f46fe88cf4655f83c075ba62b2fa11fc8470cff6192ecf968",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13771,7 +13771,7 @@
     },
     {
       "path": "native/src/dolly_rig_expressions.cpp",
-      "sha256": "6446c5593f6bf9f7b2f3816ee62ab1903466e967108e7d53cc4e3a603680c9b7",
+      "sha256": "3d6fd972d224b814a46a0559212390d650198b22451bbb346288e1cdf1e310ed",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13917,7 +13917,7 @@
     },
     {
       "path": "dolly/anim_timeline.py",
-      "sha256": "3618ba5f822a2c1bf8d3f51b5004d608d755fbd4b93d3dca2d8ca2df7e769731",
+      "sha256": "107b863a8ee5723439513993ae255be8326bc83e1f1bb3a0398d622f8f37ab66",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -13971,7 +13971,7 @@
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
-      "sha256": "d12cbac7bd5e6475a14fac0db9d3baeac5ef34522631a19df41abaeaee6857b9",
+      "sha256": "43459c1e7d6f69ace77e223fcde79ed2224f9a19c7d9453c87a2ffaebee879e5",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",

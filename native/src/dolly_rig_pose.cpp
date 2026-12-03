@@ -757,6 +757,14 @@ const DetailInfo& detail_info(Detail detail) noexcept {
         {"wing_fold", "Wing fold", 0, 100, false},
         {"tail_curl", "Tail curl", -100, 100, false},
         {"tail_sway", "Tail sway", -100, 100, false},
+        {"preset", "Expression", 0, int(FacePreset::Count) - 1, false},
+        {"strength", "Strength", 0, 100, false},
+        {"squint", "Squint", -100, 100, false},
+        {"sneer", "Sneer", 0, 100, false},
+        {"pucker", "Pucker", -100, 100, false},
+        {"brow_tilt", "Brow tilt", -100, 100, false},
+        {"jaw_side", "Jaw side", -100, 100, false},
+        {"tongue", "Tongue", 0, 100, false},
     };
     const std::size_t index = std::size_t(detail);
     return kInfo[index < kDetailCount ? index : 0];

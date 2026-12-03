@@ -161,7 +161,7 @@ character costs no row. A duplicate cloth row, a non-integer, an out-of-range
 field or a row equal to the defaults rejects the row. Reset pose and Freeze to
 pose keep the cloth settings.
 
-Key `0x103` is one group of eight hands / face / extras controls, at most one
+Key `0x103` is one group of eight hands / face / extras / face expression controls, at most one
 row per group per uid and only while some control in the group is non-zero
 (`rig_pose.DETAIL_KEY`, `rig::kDetailKey`). Each control is a whole number
 biased by 128 into a byte; every value is an exact integer below 2^24:
@@ -177,11 +177,19 @@ biased by 128 into a byte; every value is an exact integer below 2^24:
 | 0 hands | preset_l (0..5), curl_l (-30..100), spread_l (-30..100), thumb_l (-50..100), then the same four for the right hand |
 | 1 face | look_at (0..1), head_follow (0..60), eye_yaw (+/-40 deg), eye_pitch (+/-30 deg), blink (0..100), smile (+/-100), brows (+/-100), jaw (0..100) |
 | 2 extras | krill_yaw (+/-60 deg), krill_pitch (+/-45 deg), krill_arms, krill_bend, wing_flap (each +/-100), wing_fold (0..100), tail_curl, tail_sway (each +/-100) |
+| 3 face_expr | preset (0..8), strength (0..100), squint (+/-100), sneer (0..100), pucker (+/-100), brow_tilt (+/-100), jaw_side (+/-100), tongue (0..100) |
+
+Groups 0..2 keep their order, ranges and bytes; group 3 only adds. Face
+presets are 0 none, 1 happy, 2 angry, 3 sad, 4 surprised, 5 smirk, 6 focused,
+7 shout, 8 wink (`rig::FacePreset`, `rig_pose.FACE_PRESETS`): a recipe of
+facial action channels scaled by strength, with the face and expression
+sliders added on top (`rig::face_channels`). A preset pill writes strength
+100; clicking the lit pill writes 0 / 0.
 
 Hand presets are 0 none, 1 relax, 2 fist, 3 grip, 4 point, 5 open; a preset
 sets the absolute finger shape and curl / spread / thumb fine-tune it (the
 drawer writes the preset's own values, `rig::hand_preset_shape`). The JSON
-`rig_pose["hands"]`, `["face"]` and `["extras"]` blocks hold only the non-zero
+`rig_pose["hands"]`, `["face"]`, `["extras"]` and `["face_expr"]` blocks hold only the non-zero
 controls by name (a preset by name, `look_at` as a boolean) and are omitted at
 rest, so older projects load unchanged. A bad group, an out-of-range control,
 a non-integer, a group at rest or a second row for the same group rejects the
@@ -486,8 +494,9 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
   roots) follows the first driven root rigidly in `vnmclip::sample_clip`, so
   a travelling clip carries the coat instead of leaving it at the origin.
 - **Poses.** Between the keys around `t`, eased by the earlier key: quick
-  controls, limb targets and the pelvis lerp, hands / face / extras lerp and
-  round (hand presets and Look at camera step at the middle), bones slerp
+  controls, limb targets and the pelvis lerp, hands / face / extras / face
+  expression amounts lerp and round (hand presets, the face preset and Look
+  at camera step at the middle), bones slerp
   (a bone only one key moves turns from rest), a limb enabled in one key only
   steps at the middle. Before the first key and after the last, the nearest
   key holds.
@@ -531,7 +540,7 @@ preset action, 168 before the stage 3 rig actions).
 | 173 | `scene_sandbox_rig_clip` | placed index | clip id (`0` clears), time, speed, flags, merge in `pose[0..4]` |
 | 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
 | 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
-| 176 | `scene_sandbox_rig_detail` | placed index | group (0..2), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
+| 176 | `scene_sandbox_rig_detail` | placed index | group (0..3), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
 | 177 | `scene_sandbox_rig_ik` | placed index | op (0..6), five values, merge in `pose[0..6]` (below) |
 | 178 | `scene_sandbox_rig_mesh_groups` | placed index | op (`0` set, `1` model default), mask bits 0..31, bits 32..63, then zeros |
 | 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
@@ -599,13 +608,17 @@ previous step of the same character under `sandbox:rig:cloth:<uid>`. Settings
 equal to the stored ones record nothing. Reset also asks the runtime to snap
 the drape to rest (`scene_sandbox_runtime::reset_cloth`).
 
-Action 176 replaces one whole hands / face / extras group of a character from
-the Rig drawer's Pose page. A hand preset, Look at camera and a section Reset
-are each one Undo step; slider drags stream with `merge` = 1 (about 20 Hz, and
+Action 176 replaces one whole hands / face / extras / face expression group of
+a character from the Rig drawer's Pose page. A hand preset, a face preset, Look
+at camera and a section Reset are each one Undo step (when both the face and
+expression groups hold anything, the Face section's Reset pairs them with
+`merge` = 2 under `sandbox:rig:detail:face_reset:<uid>` so they land as one
+Undo step); slider drags stream with `merge` = 1 (about 20 Hz, and
 on release) and merge into the previous step of the same character and group
 under `sandbox:rig:detail:<group>:<uid>`. A group equal to the stored one
 records nothing. Native rejects a bad group, a byte outside its control's
-range, a merge other than 0 / 1 or a non-zero `pose[4..6]`.
+range, a merge other than 0 / 1 (or 2 on face / face_expr) or a non-zero
+`pose[4..6]`.
 
 Action 177 edits a character's limb IK from the Rig drawer's Limb IK section
 and the viewport diamonds. `pose[0]` is the op and `pose[6]` the merge flag:

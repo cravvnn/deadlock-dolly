@@ -147,10 +147,20 @@ Skeleton character() {
         add("brow_outer" + sfx, head, at(3.0f, 2.3f * y, 2.6f));
         add("lip_corner" + sfx, head, at(3.0f, 1.2f * y, -1.6f));
         add("cheek_mid" + sfx, head, at(2.8f, 2.0f * y, -0.2f));
+        add("lip_upper_outer" + sfx, head, at(3.2f, 0.8f * y, -1.3f));
+        add("nostril" + sfx, head, at(3.6f, 0.5f * y, 0.0f));
     }
+    add("lip_upper_mid", head, at(3.4f, 0, -1.2f));
     add("brow_mid", head, at(3.3f, 0, 2.7f));
     const int jaw = add("jaw", head, at(0.8f, 0, -0.8f));
     add("chin", jaw, at(2.2f, 0, -1.4f));
+    add("lip_lower_mid", jaw, at(2.5f, 0, -0.6f));
+    {
+        int tongue = add("tongue_0", jaw, at(0.6f, 0, 0.1f));
+        tongue = add("tongue_1", tongue, at(0.6f, 0, 0));
+        tongue = add("tongue_2", tongue, at(0.5f, 0, 0));
+        add("tongue_end", tongue, at(0.4f, 0, 0));
+    }
     for (int side = 0; side < 2; ++side) {
         const std::string sfx = side ? "_R" : "_L";
         add("mouth_corner_lower" + sfx, jaw, at(2.2f, (side ? -1.1f : 1.1f), -0.9f));
@@ -273,25 +283,30 @@ void test_mapping() {
     require(rig.face.eyes[0] == find(s, "eye_L") && rig.face.eyes[1] == find(s, "eye_R"),
             "the eyeball wins over the lid container");
     require(rig.face.jaw == find(s, "jaw"), "jaw");
-    int lids = 0, upper = 0, brows = 0, corners = 0, cheeks = 0;
+    int parts[kFacePartCount]{};
     for (const FaceBone& fb : rig.face.bones) {
         const std::string& name = s.names[std::size_t(fb.bone)];
         if (fb.part == FacePart::LidUpper || fb.part == FacePart::LidLower) {
-            ++lids;
             require(name.find("pivot") != std::string::npos, "lids use their pivots");
             require(fb.tip >= 0, "a lid pivot knows its lid edge");
-            upper += fb.part == FacePart::LidUpper;
-        } else if (fb.part == FacePart::Cheek) {
-            ++cheeks;
-        } else if (fb.part == FacePart::CornerUpper || fb.part == FacePart::CornerLower) {
-            ++corners;
-        } else {
-            ++brows;
         }
+        ++parts[std::size_t(fb.part)];
         require(name != "jar_lid", "a jar lid is not an eyelid");
     }
-    require(lids == 4 && upper == 2 && brows == 5 && corners == 4 && cheeks == 2,
-            "face parts: 4 lids, 5 brows, 4 corners, 2 cheeks");
+    const auto count = [&](FacePart p) { return parts[std::size_t(p)]; };
+    require(count(FacePart::LidUpper) == 2 && count(FacePart::LidLower) == 2,
+            "face parts: 4 lids");
+    require(count(FacePart::BrowInner) + count(FacePart::BrowMid) + count(FacePart::BrowOuter) == 5,
+            "face parts: 5 brows");
+    require(count(FacePart::CornerUpper) + count(FacePart::CornerLower) == 4 &&
+                count(FacePart::Cheek) == 2,
+            "face parts: 4 corners, 2 cheeks");
+    require(count(FacePart::LipUpper) == 3 && count(FacePart::LipLower) == 1 &&
+                count(FacePart::Nose) == 2 && count(FacePart::Chin) == 1,
+            "face parts: 3 upper lip, 1 lower lip, 2 nostrils, a chin");
+    require(rig.face.tongue.size() == 3 && rig.face.tongue[0] == find(s, "tongue_0") &&
+                rig.face.tongue[2] == find(s, "tongue_2"),
+            "tongue_0..2 in order, tongue_end excluded");
     require((rig.features & kFeatureFace) == kFeatureFace, "every face feature");
     require((rig.features & kFeatureExtras) == kFeatureExtras, "krill, wings and tail");
     require(rig.wings.count[0] == 3 && rig.wings.count[1] == 3, "three wing joints a side");
@@ -301,9 +316,14 @@ void test_mapping() {
                 rig.krill.arm_upper[1] >= 0,
             "rider body");
     const std::uint32_t mask = detail_mask(rig.features);
-    require(mask == (1u << kDetailCount) - 1, "every detail offered");
+    require(mask == ~std::uint32_t(0), "every detail offered");
     require(detail_mask(kFeatureHandR) == 0xF0u, "right hand: four details");
-    require(detail_mask(kFeatureJaw) == 1u << std::uint32_t(Detail::Jaw), "jaw only");
+    require(detail_mask(kFeatureJaw) ==
+                (1u << std::uint32_t(Detail::Jaw) | 1u << std::uint32_t(Detail::JawSide)),
+            "jaw only: Jaw and Jaw side");
+    require(detail_mask(kFeatureEyes | kFeatureJaw) &
+                    (1u << std::uint32_t(Detail::FacePreset)) ? false : true,
+            "eyes and a jaw offer no expression presets");
 
     // A bare skeleton offers nothing; a size mismatch maps nothing.
     Skeleton bare;
@@ -422,10 +442,10 @@ void test_look_at() {
     };
     const Case cases[] = {
         {"front", {mid.x + 200, 0, mid.z}, true},
-        {"left", {mid.x + 200, 110, mid.z}, true},    // ~29 deg
-        {"right", {mid.x + 200, -110, mid.z}, true},
-        {"above", {mid.x + 200, 0, mid.z + 80}, true},  // ~22 deg
-        {"below", {mid.x + 200, 0, mid.z - 70}, true},
+        {"left", {mid.x + 200, 73, mid.z}, true},    // ~20 deg
+        {"right", {mid.x + 200, -73, mid.z}, true},
+        {"above", {mid.x + 200, 0, mid.z + 50}, true},  // ~14 deg
+        {"below", {mid.x + 200, 0, mid.z - 54}, true},
     };
     for (const Case& c : cases) {
         LookTarget look;
@@ -440,19 +460,31 @@ void test_look_at() {
             require(error < 0.5f, std::string("eyes look ") + c.name);
         }
     }
-    // Far to the side: clamped at the anatomical limit, never further.
+    // Far to the side: clamped at this face's limit, never further (the
+    // fixture has no model path, so the default calibration).
+    const FaceCalibration& cal = f.rig.face.calibration;
     {
         LookTarget look{true, {mid.x, 300, mid.z}};
         const auto posed = solve(f, looking, &look);
         const Vec g = gaze(posed, rest, eyes[0]);
         const float yaw = std::atan2(g.y, g.x) * kRad;
-        require(std::abs(yaw - kEyeMaxYaw) < 0.5f, "a 90 degree target clamps at 35 degrees");
+        require(std::abs(yaw - cal.max_yaw_out) < 0.5f,
+                "a 90 degree target clamps the left eye at its outward limit");
+        const Vec gr = gaze(posed, rest, eyes[1]);
+        require(std::abs(std::atan2(gr.y, gr.x) * kRad - cal.max_yaw_in) < 0.5f,
+                "and the right eye at its inward limit");
         LookTarget high{true, {mid.x + 50, 0, mid.z + 400}};
         const auto up = solve(f, looking, &high);
         const Vec gu = gaze(up, rest, eyes[0]);
         require(std::abs(std::atan2(gu.z, std::sqrt(gu.x * gu.x + gu.y * gu.y)) * kRad -
-                         kEyeMaxPitch) < 0.5f,
-                "a steep target clamps at 25 degrees of pitch");
+                         cal.max_pitch_up) < 0.5f,
+                "a steep target clamps at the upward limit");
+        LookTarget low{true, {mid.x + 50, 0, mid.z - 400}};
+        const auto down = solve(f, looking, &low);
+        const Vec gd = gaze(down, rest, eyes[0]);
+        require(std::abs(std::atan2(gd.z, std::sqrt(gd.x * gd.x + gd.y * gd.y)) * kRad +
+                         cal.max_pitch_down) < 0.5f,
+                "a target far below clamps at the downward limit");
     }
     // Behind the head: back to rest, never rolled into the skull.
     {
@@ -469,7 +501,7 @@ void test_look_at() {
         LookTarget quarter{true, {mid.x - 40, 100, mid.z}};  // ~112 deg: partial
         const auto partial = solve(f, looking, &quarter);
         const float turned = angle_between(gaze(partial, rest, eyes[0]), Vec{1, 0, 0});
-        require(turned > 2.0f && turned < kEyeMaxYaw - 2.0f, "the fade is gradual");
+        require(turned > 2.0f && turned < cal.max_yaw_out - 2.0f, "the fade is gradual");
     }
     // The head turned by Quick pose: the eyes still find the target.
     {
@@ -686,6 +718,606 @@ void test_expressions() {
     }
 }
 
+// ----- face rigs of the build 6895 archetypes -------------------------------------------
+
+// A small upright body (pelvis, spine, neck, head) whose head sits `neck_dir`
+// (unit-ish, model space) from the neck, plus face bones added by `face`.
+struct HeadSkeleton {
+    Skeleton s;
+    int head = -1;
+    int add(const std::string& name, int parent, BoneTransform local) {
+        s.names.push_back(name);
+        s.parents.push_back(std::int16_t(parent));
+        s.bind_local.push_back(local);
+        return int(s.names.size() - 1);
+    }
+    explicit HeadSkeleton(Vec neck_dir = {0, 0, 1}) {
+        const int pelvis = add("pelvis", -1, at(0, 0, 40));
+        const int spine = add("spine_0", pelvis, at(0, 0, 8));
+        const int neck = add("neck_0", spine, at(0, 0, 8));
+        head = add("head", neck, at(4 * neck_dir.x, 4 * neck_dir.y, 4 * neck_dir.z));
+    }
+    ExpressionRig rig(std::string_view model = {}) const {
+        RigMap map;
+        map.head = head;
+        return build_expression_rig(s, classify(s), map, model);
+    }
+};
+
+void add_eyes(HeadSkeleton& h, bool lids, const char* prefix = "eye_0") {
+    for (int side = 0; side < 2; ++side) {
+        const std::string sfx = side ? "_R" : "_L";
+        const float y = side ? -1.0f : 1.0f;
+        const int eye = h.add(prefix + sfx, h.head, at(2.5f, 1.5f * y, 1.5f));
+        h.add("eye_end" + sfx, eye, at(1, 0, 0));
+        if (lids) {
+            const int lid = h.add("eyelid_0" + sfx, h.head, at(2.5f, 1.5f * y, 1.5f));
+            h.add("eyelid_end" + sfx, lid, at(1.1f, 0, 0.6f));
+        }
+    }
+}
+
+void test_face_names() {
+    struct Case {
+        const char* name;
+        bool mapped;
+        FacePart part;
+    };
+    // Names straight from Abrams' / McGinnis' 137-bone heads, Mid-boss and
+    // the rest of build 6895.
+    const Case cases[] = {
+        {"lid_upper_mid_pivot_L", true, FacePart::LidUpper},
+        {"lid_lower_inner_pivot_R", true, FacePart::LidLower},
+        {"eyelid_0_L", true, FacePart::LidUpper},
+        {"eyelid_0_R", true, FacePart::LidUpper},
+        {"lid_corner_outer_pivot_L", false, FacePart::LidUpper},
+        {"lid_main_L", false, FacePart::LidUpper},
+        {"jar_lid", false, FacePart::LidUpper},
+        {"brow_outer_lower_L", true, FacePart::BrowOuter},
+        {"brow_mid", true, FacePart::BrowMid},
+        {"mouth_corner_upper_L", true, FacePart::CornerUpper},
+        {"lip_lower_corner_R", true, FacePart::CornerLower},
+        {"lip_upper_mid", true, FacePart::LipUpper},
+        {"lip_upper_inner_L", true, FacePart::LipUpper},
+        {"lip_upper_outer_R", true, FacePart::LipUpper},
+        {"philtrum", true, FacePart::LipUpper},
+        {"philtrum_corner_L", true, FacePart::LipUpper},
+        {"lip_lower_mid", true, FacePart::LipLower},
+        {"lip_lower_outer_L", true, FacePart::LipLower},
+        {"squint_inner_L", true, FacePart::Squint},
+        {"squint_outer_R", true, FacePart::Squint},
+        {"aboveeye_mid_L", true, FacePart::AboveEye},
+        {"forehead_inner_R", true, FacePart::Forehead},
+        {"nose_corner_L", true, FacePart::Nose},
+        {"nostril_R", true, FacePart::Nose},
+        {"nosebridge_upper", true, FacePart::Nose},
+        {"nose_lower", true, FacePart::Nose},
+        {"nasolabial_mid_L", true, FacePart::Nose},
+        {"cheekbone_L", true, FacePart::Cheekbone},
+        {"cheekbone_outer_R", true, FacePart::Cheekbone},
+        {"cheek_lower_L", true, FacePart::Cheekbone},
+        {"cheek_mid_R", true, FacePart::Cheek},
+        {"cheek_upper_L", true, FacePart::Cheek},
+        {"chin_upper", true, FacePart::Chin},
+        {"chin_corner_L", true, FacePart::Chin},
+        {"nose_0", false, FacePart::Nose},       // Rat King's snout
+        {"nose_end", false, FacePart::Nose},
+        {"tongue_0", false, FacePart::Nose},     // the tongue is its own chain
+        {"jawline_L", false, FacePart::Nose},
+        {"temple_R", false, FacePart::Nose},
+        {"upper_teeth", false, FacePart::Nose},
+        {"ear_0_L", false, FacePart::Nose},
+    };
+    for (const Case& c : cases) {
+        FacePart part{};
+        const bool mapped = face_part_name(c.name, part);
+        require(mapped == c.mapped && (!mapped || part == c.part),
+                std::string("face part of ") + c.name);
+    }
+}
+
+void test_face_archetypes() {
+    const auto features_of = [](const ExpressionRig& rig) { return rig.features; };
+    // Full FACS (Abrams, McGinnis): every face feature, presets on.
+    {
+        HeadSkeleton h;
+        for (int side = 0; side < 2; ++side) {
+            const std::string sfx = side ? "_R" : "_L";
+            const float y = side ? -1.0f : 1.0f;
+            const int socket = h.add("eye_0" + sfx, h.head, at(2.5f, 1.5f * y, 1.5f));
+            h.add("squint_mid" + sfx, socket, at(0.8f, 0, -0.9f));
+            h.add("aboveeye_mid" + sfx, socket, at(0.8f, 0, 0.9f));
+            const int main = h.add("lid_main" + sfx, socket, at(0, 0, 0));
+            const int up = h.add("lid_upper_mid_pivot" + sfx, main, at(0, 0, 0));
+            h.add("lid_upper_mid" + sfx, up, at(1.1f, 0, 0.6f));
+            const int low = h.add("lid_lower_mid_pivot" + sfx, main, at(0, 0, 0));
+            h.add("lid_lower_mid" + sfx, low, at(1.1f, 0, -0.5f));
+            h.add("eye" + sfx, h.head, at(2.5f, 1.5f * y, 1.5f));
+            h.add("brow_inner" + sfx, h.head, at(3.2f, 0.7f * y, 2.6f));
+            h.add("forehead_mid" + sfx, h.head, at(3.0f, 1.0f * y, 3.6f));
+            h.add("nostril" + sfx, h.head, at(3.6f, 0.5f * y, 0.0f));
+            h.add("cheekbone" + sfx, h.head, at(2.6f, 2.2f * y, 0.6f));
+            h.add("mouth_corner" + sfx, h.head, at(3.0f, 1.2f * y, -1.6f));
+            h.add("lip_upper_outer" + sfx, h.head, at(3.2f, 0.8f * y, -1.3f));
+            h.add("cheek_mid" + sfx, h.head, at(2.8f, 2.0f * y, -0.2f));
+        }
+        const int jaw = h.add("jaw", h.head, at(0.8f, 0, -0.8f));
+        h.add("chin_mid", jaw, at(2.2f, 0, -1.4f));
+        h.add("lip_lower_mid", jaw, at(2.5f, 0, -0.6f));
+        int t = h.add("tongue_0", jaw, at(0.6f, 0, 0.1f));
+        t = h.add("tongue_1", t, at(0.6f, 0, 0));
+        t = h.add("tongue_2", t, at(0.5f, 0, 0));
+        h.add("tongue_end", t, at(0.4f, 0, 0));
+        const ExpressionRig rig = h.rig("models/heroes_wip/abrams/abrams.vmdl_c");
+        require((features_of(rig) & kFeatureFace) == kFeatureFace, "full FACS: every face feature");
+        require(rig.face.tongue.size() == 3, "full FACS: tongue_0..2");
+        require(has_face_presets(rig.features), "full FACS: expression presets");
+        for (int p = 1; p < int(FacePreset::Count); ++p)
+            require(face_preset_supported(FacePreset(p), rig.features),
+                    std::string("full FACS supports ") + kFacePresetLabels[p]);
+        require(rig.face.calibration.max_yaw_in == 22.0f && rig.face.calibration.jaw_max_deg == 22.0f,
+                "full FACS: Abrams' calibration rides along");
+        const std::uint32_t mask = detail_mask(rig.features);
+        for (Detail d : {Detail::FacePreset, Detail::ExprStrength, Detail::Squint, Detail::Sneer,
+                         Detail::MouthPucker, Detail::BrowTilt, Detail::JawSide, Detail::Tongue})
+            require(mask & (1u << std::uint32_t(d)), "full FACS: every expression control");
+    }
+    // Quadruped forward neck (Silver's wolf: neck -> head (+0.95, 0, +0.31)).
+    {
+        HeadSkeleton h({0.95f, 0.0f, 0.31f});
+        add_eyes(h, false);
+        h.add("jaw_0", h.head, at(1.0f, 0, -1.0f));
+        const ExpressionRig rig = h.rig("models/heroes_wip/werewolf/transform/werewolf_transform.vmdl_c");
+        require((rig.features & (kFeatureEyes | kFeatureJaw)) == (kFeatureEyes | kFeatureJaw),
+                "wolf: eyes and a jaw");
+        std::vector<BoneTransform> model;
+        require(solve_model(h.s, {}, model), "wolf solve");
+        float fwd[3], up[3];
+        require(head_frame(model, h.s, rig.face, fwd, up), "wolf head frame");
+        require(fwd[0] > 0.999f && up[2] > 0.999f,
+                "wolf: a forward neck keeps the face forward +X and up +Z (not twisted 90 degrees)");
+        // Carried by a posed frame: the same frame turned.
+        static const float kAxis[3] = {0.2f, 0.9f, 0.1f};
+        const Quat tilt = quat_axis_angle(kAxis, 0.7f);
+        std::vector<BoneTransform> turned = model;
+        for (auto& t : turned) {
+            const float p[3] = {t.position[0], t.position[1], t.position[2]};
+            quat_rotate(tilt, p, t.position);
+        }
+        float tf[3], tu[3];
+        require(head_frame(turned, h.s, rig.face, tf, tu, &tilt), "wolf turned frame");
+        const Vec ef = rotated(tilt, {1, 0, 0}), eu = rotated(tilt, {0, 0, 1});
+        require(dot(Vec{tf[0], tf[1], tf[2]}, ef) > 0.999f && dot(Vec{tu[0], tu[1], tu[2]}, eu) > 0.999f,
+                "wolf: the frame rides the posed carry");
+        require(rig.face.calibration.jaw_max_deg == 28.0f, "wolf: a 28 degree jaw");
+        require(!has_face_presets(rig.features), "wolf: no dead expression presets");
+        // The jaw opens downward about the face's own left.
+        Pose open;
+        open.set_detail(Detail::Jaw, 100);
+        const auto deltas = character_deltas(h.s, RigMap{}, &rig, open, nullptr);
+        std::vector<BoneTransform> posed;
+        require(solve_model(h.s, deltas, posed), "wolf jaw solve");
+        const int end = find(h.s, "jaw_0");
+        require(finite_pose(posed) && end >= 0, "wolf jaw finite");
+    }
+    // Jaw + tongue (Ivy, Vyper): a snake-like forward neck, no eyes.
+    {
+        HeadSkeleton h({1.0f, 0.0f, 0.03f});
+        const int jaw = h.add("jaw_0", h.head, at(1.0f, 0, -0.6f));
+        h.add("jaw_end", jaw, at(3.0f, 0, 0));
+        int t = h.add("tongue_0", jaw, at(0.8f, 0, 0.1f));
+        t = h.add("tongue_1", t, at(0.8f, 0, 0));
+        t = h.add("tongue_2", t, at(0.8f, 0, 0));
+        h.add("tongue_end", t, at(0.6f, 0, 0));
+        h.add("head_end", h.head, at(0, 0, 4));
+        const ExpressionRig rig = h.rig("models/heroes_staging/viper/viper.vmdl_c");
+        require(rig.features == (kFeatureJaw | kFeatureTongue), "Vyper: jaw and tongue only");
+        require(!has_face_presets(rig.features), "Vyper: no expression presets");
+        const std::uint32_t mask = detail_mask(rig.features);
+        require((mask & (1u << std::uint32_t(Detail::Tongue))) &&
+                    (mask & (1u << std::uint32_t(Detail::JawSide))) &&
+                    !(mask & (1u << std::uint32_t(Detail::FacePreset))),
+                "Vyper: Tongue and Jaw side, no preset");
+        require(rig.face.calibration.jaw_max_deg == 24.0f, "Vyper: a 24 degree jaw");
+        // Tongue: out of the mouth, forward and down.
+        Pose out;
+        out.set_detail(Detail::Tongue, 100);
+        Skeleton shaped;
+        require(shape_skeleton(h.s, h.s, rig, out, shaped), "Tongue shifts the tongue root");
+        std::vector<BoneTransform> rest, posed;
+        require(solve_model(h.s, {}, rest) &&
+                    solve_model(shaped, character_deltas(shaped, RigMap{}, &rig, out, nullptr), posed),
+                "tongue solve");
+        const int tip = find(h.s, "tongue_end");
+        require(posed[std::size_t(tip)].position[0] > rest[std::size_t(tip)].position[0] + 0.15f &&
+                    posed[std::size_t(tip)].position[2] < rest[std::size_t(tip)].position[2] - 0.3f,
+                "Tongue reaches forward and droops");
+        // Jaw side turns the jaw toward the character's left.
+        Pose side;
+        side.set_detail(Detail::JawSide, 100);
+        std::vector<BoneTransform> sided;
+        require(solve_model(h.s, character_deltas(h.s, RigMap{}, &rig, side, nullptr), sided),
+                "jaw side solve");
+        const int jaw_end = find(h.s, "jaw_end");
+        require(sided[std::size_t(jaw_end)].position[1] > rest[std::size_t(jaw_end)].position[1] + 0.3f,
+                "Jaw side +100 swings the jaw to the left");
+    }
+    // Eyes + jaw (Lash, Mina, Paige, Billy, Victor): no expression presets.
+    {
+        HeadSkeleton h;
+        add_eyes(h, false);
+        h.add("jaw_0", h.head, at(1.0f, 0, -1.0f));
+        const ExpressionRig lash = h.rig("models/heroes_wip/lash/lash.vmdl_c");
+        require(lash.features == (kFeatureEyes | kFeatureJaw), "Lash: eyes and a jaw");
+        require(!has_face_presets(lash.features), "Lash: no dead preset pills");
+        require(lash.face.calibration.max_pitch_up == 10.0f && lash.face.calibration.max_yaw_in == 15.0f &&
+                    lash.face.calibration.jaw_max_deg == 20.0f,
+                "Lash: u10 d10 i15 o15, jaw 20");
+        const ExpressionRig mina = h.rig("MODELS\\HEROES_WIP\\VAMPIREBAT\\vampirebat.vmdl");
+        require(mina.face.calibration.max_pitch_up == 10.0f &&
+                    mina.face.calibration.max_pitch_down == 14.0f &&
+                    mina.face.calibration.max_yaw_out == 18.0f,
+                "Mina: u10 d14 i18 o18 (any case, backslashes, no _c)");
+    }
+    // Eyes only (Lady Geist, Silver, Nurse Harrow).
+    {
+        HeadSkeleton h;
+        add_eyes(h, false);
+        const ExpressionRig geist = h.rig("models/heroes_wip/geist/geist.vmdl_c");
+        require(geist.features == kFeatureEyes, "Geist: eyes only");
+        require(!has_face_presets(geist.features), "Geist: no presets");
+        require(geist.face.calibration.max_pitch_up == 12.0f &&
+                    geist.face.calibration.jaw_max_deg == FaceCalibration{}.jaw_max_deg,
+                "Geist: u12, the default jaw");
+    }
+    // Mid-boss: "eyelid_0_L" / "eyelid_0_R" read as upper lids.
+    {
+        HeadSkeleton h;
+        add_eyes(h, true);
+        const ExpressionRig rig = h.rig();
+        require((rig.features & (kFeatureEyes | kFeatureBlink | kFeatureSquint)) ==
+                    (kFeatureEyes | kFeatureBlink | kFeatureSquint),
+                "Mid-boss: eyelid_0 blinks");
+        require(has_face_presets(rig.features) &&
+                    face_preset_supported(FacePreset::Wink, rig.features) &&
+                    !face_preset_supported(FacePreset::Smirk, rig.features),
+                "Mid-boss: Wink, no Smirk");
+        int lids = 0;
+        for (const FaceBone& fb : rig.face.bones)
+            lids += fb.part == FacePart::LidUpper && fb.tip >= 0;
+        require(lids == 2, "Mid-boss: two upper lids with their edges");
+    }
+    // Boneless face (Haze): nothing.
+    {
+        HeadSkeleton h;
+        h.add("head_end", h.head, at(0, 0, 6));
+        const ExpressionRig rig = h.rig("models/heroes_staging/haze/haze.vmdl_c");
+        require(rig.features == 0 && !has_face_presets(rig.features), "Haze: no face");
+        require(detail_mask(rig.features) == 0, "Haze: no face controls");
+    }
+    // Calibration table.
+    {
+        const FaceCalibration def;
+        const FaceCalibration none = face_calibration("");
+        const FaceCalibration unknown = face_calibration("models/props/crate.vmdl_c");
+        require(none.max_yaw_in == def.max_yaw_in && unknown.max_pitch_down == def.max_pitch_down &&
+                    def.max_yaw_in == 24.0f && def.max_pitch_up == 16.0f &&
+                    def.max_pitch_down == 18.0f && def.jaw_max_deg == 25.0f,
+                "unknown models keep the defaults");
+        const FaceCalibration abrams = face_calibration("models/heroes_wip/abrams/abrams.vmdl_c");
+        const FaceCalibration lash = face_calibration("models/heroes_wip/lash/lash.vmdl");
+        require(abrams.max_yaw_out == 22.0f && abrams.lid_track_up == 0.15f &&
+                    abrams.lid_track_down == 0.30f && lash.max_yaw_out == 15.0f &&
+                    face_calibration("models/heroes_wip/ivy/ivy.vmdl_c").jaw_max_deg == 22.0f &&
+                    face_calibration("models/heroes_wip/ratking/ratking.vmdl_c").jaw_max_deg == 20.0f,
+                "per-hero limits");
+    }
+}
+
+// The fixture's per-hero limits steer Look at camera: Lash's eyes stop
+// sooner than the default.
+void test_calibrated_look() {
+    Fixture f;
+    f.rig.face.calibration = face_calibration("models/heroes_wip/lash/lash.vmdl_c");
+    const auto& s = f.skeleton;
+    const auto rest = solve(f, Pose{});
+    const int eye = find(s, "eye_L");
+    Pose looking;
+    looking.set_detail(Detail::LookAt, 1);
+    LookTarget far_left{true, {rest[std::size_t(eye)].position[0], 300,
+                               rest[std::size_t(eye)].position[2]}};
+    const auto posed = solve(f, looking, &far_left);
+    const auto gaze_yaw = [&](const std::vector<BoneTransform>& m, int bone) {
+        const Quat q = quat_multiply(m[std::size_t(bone)].rotation,
+                                     quat_conjugate(rest[std::size_t(bone)].rotation));
+        const Vec g = rotated(q, {1, 0, 0});
+        return std::atan2(g.y, g.x) * kRad;
+    };
+    require(std::abs(gaze_yaw(posed, eye) - 15.0f) < 0.5f, "Lash: the eyes stop at 15 degrees");
+
+    // Asymmetric in/out yaw limits: left eye turns out (+yaw) by max_yaw_out
+    // and in (-yaw) by max_yaw_in; right eye mirrors both signs.
+    f.rig.face.calibration.max_yaw_in = 12.0f;
+    f.rig.face.calibration.max_yaw_out = 22.0f;
+    const int eye_r = find(s, "eye_R");
+    const auto posed_l = solve(f, looking, &far_left);
+    LookTarget far_right{true, {rest[std::size_t(eye_r)].position[0], -300,
+                                rest[std::size_t(eye_r)].position[2]}};
+    const auto posed_r = solve(f, looking, &far_right);
+    require(std::abs(gaze_yaw(posed_l, eye) - 22.0f) < 0.5f,
+            "left eye looking left stops at max_yaw_out");
+    require(std::abs(gaze_yaw(posed_l, eye_r) - 12.0f) < 0.5f,
+            "right eye looking left stops at max_yaw_in");
+    require(std::abs(gaze_yaw(posed_r, eye) - (-12.0f)) < 0.5f,
+            "left eye looking right stops at -max_yaw_in");
+    require(std::abs(gaze_yaw(posed_r, eye_r) - (-22.0f)) < 0.5f,
+            "right eye looking right stops at -max_yaw_out");
+
+    // Clip rotating the head bone itself >90 degrees relative to its neck:
+    // the head's own carry keeps the eyes aiming forward instead of flipping.
+    Skeleton turned = s;
+    const int head = find(s, "head");
+    const float z_axis[3]{0, 0, 1};
+    turned.bind_local[std::size_t(head)].rotation =
+        quat_multiply(quat_axis_angle(z_axis, 120.0f / kRad),
+                      turned.bind_local[std::size_t(head)].rotation);
+    std::vector<BoneTransform> turned_rest;
+    require(solve_model(turned, {}, turned_rest), "turned head solves");
+    const Quat head_rot = quat_multiply(
+        quat_normalize(turned_rest[std::size_t(head)].rotation),
+        quat_conjugate(quat_normalize(rest[std::size_t(head)].rotation)));
+    float tf[3], tu[3];
+    require(head_frame(turned_rest, turned, f.rig.face, tf, tu, &head_rot),
+            "turned head frame succeeds");
+    const Vec expected_fwd = rotated(head_rot, {1, 0, 0});
+    require(tf[0] * expected_fwd.x + tf[1] * expected_fwd.y + tf[2] * expected_fwd.z > 0.99f &&
+                tu[2] > 0.99f,
+            "head rotated 120 deg relative to neck keeps forward unflipped");
+
+    // Invariant across single-feature & pair masks: has_face_presets iff at
+    // least one non-None preset is supported.
+    const std::uint32_t single_bits[] = {kFeatureEyes,  kFeatureBlink,  kFeatureSmile,
+                                         kFeatureBrows, kFeatureJaw,    kFeatureLips,
+                                         kFeatureNose,  kFeatureTongue, kFeatureSquint};
+    for (std::uint32_t a : single_bits) {
+        for (std::uint32_t b : single_bits) {
+            const std::uint32_t mask = a | b;
+            bool any_preset = false;
+            for (int id = 1; id < int(FacePreset::Count); ++id)
+                any_preset |= face_preset_supported(FacePreset(id), mask);
+            require(has_face_presets(mask) == any_preset,
+                    "has_face_presets agrees with face_preset_supported");
+        }
+    }
+}
+
+void test_lid_tracking() {
+    const Fixture f;
+    const auto& s = f.skeleton;
+    const auto rest = solve(f, Pose{});
+    const auto z = [](const std::vector<BoneTransform>& m, int b) {
+        return m[std::size_t(b)].position[2];
+    };
+    for (const char* sfx : {"_L", "_R"}) {
+        const int up = find(s, (std::string("lid_upper_mid") + sfx).c_str());
+        const int low = find(s, (std::string("lid_lower_mid") + sfx).c_str());
+        Pose down;
+        down.set_detail(Detail::EyePitch, -30);
+        const auto d = solve(f, down);
+        require(z(d, up) < z(rest, up) - 0.1f && z(d, low) < z(rest, low) - 0.05f,
+                "looking down lowers both lids");
+        Pose upward;
+        upward.set_detail(Detail::EyePitch, 30);
+        const auto u = solve(f, upward);
+        require(z(u, up) > z(rest, up) + 0.05f, "looking up lifts the upper lid");
+        require(z(rest, up) - z(d, up) > z(u, up) - z(rest, up),
+                "the lids follow a downward look more than an upward one");
+        // Blink with the eyes down: the lids still meet, never cross.
+        Pose closed = down;
+        closed.set_detail(Detail::Blink, 100);
+        const auto c = solve(f, closed);
+        require(std::abs(z(c, up) - z(c, low)) < 0.25f, "closed lids still meet looking down");
+        // Without Blink bones nothing tracks: no lids on an eyes-only face.
+    }
+}
+
+void test_face_presets() {
+    const Fixture f;
+    const auto& s = f.skeleton;
+    const auto rest = solve(f, Pose{});
+    const auto z = [](const std::vector<BoneTransform>& m, int b) {
+        return m[std::size_t(b)].position[2];
+    };
+    const auto y = [](const std::vector<BoneTransform>& m, int b) {
+        return m[std::size_t(b)].position[1];
+    };
+    const auto preset = [](FacePreset p, int strength = 100) {
+        Pose pose;
+        pose.set_detail(Detail::FacePreset, float(int(p)));
+        pose.set_detail(Detail::ExprStrength, float(strength));
+        return pose;
+    };
+    const int corner_l = find(s, "lip_corner_L"), corner_r = find(s, "lip_corner_R");
+    const int cheek_l = find(s, "cheek_mid_L");
+    const int lid_up_l = find(s, "lid_upper_mid_L"), lid_up_r = find(s, "lid_upper_mid_R");
+    const int lid_low_l = find(s, "lid_lower_mid_L");
+    const int inner_l = find(s, "brow_inner_L"), outer_l = find(s, "brow_outer_L");
+    const int chin = find(s, "chin"), nostril = find(s, "nostril_L"),
+              upper_lip = find(s, "lip_upper_mid"), lower_lip = find(s, "lip_lower_mid");
+    // Happy: both corners and the cheeks up.
+    const auto happy = solve(f, preset(FacePreset::Happy));
+    require(z(happy, corner_l) > z(rest, corner_l) + 0.3f &&
+                z(happy, corner_r) > z(rest, corner_r) + 0.3f &&
+                z(happy, cheek_l) > z(rest, cheek_l) + 0.1f,
+            "Happy: corners and cheeks up");
+    // Angry: inner brows down and in, nostrils flare up, lower lids up.
+    const auto angry = solve(f, preset(FacePreset::Angry));
+    require(z(angry, inner_l) < z(rest, inner_l) - 0.3f && y(angry, inner_l) < y(rest, inner_l) &&
+                z(angry, nostril) > z(rest, nostril) + 0.1f &&
+                z(angry, lid_low_l) > z(rest, lid_low_l) + 0.05f,
+            "Angry: furrow, sneer, squint");
+    // Sad: inner brow UP, outer brow down, corners down.
+    const auto sad = solve(f, preset(FacePreset::Sad));
+    require(z(sad, inner_l) > z(rest, inner_l) + 0.2f && z(sad, outer_l) < z(rest, outer_l) - 0.1f &&
+                z(sad, corner_l) < z(rest, corner_l) - 0.2f,
+            "Sad: inner brows up, outer down, a frown");
+    // Surprised: eyes wide (upper lids up), brows high, the jaw open.
+    const auto surprised = solve(f, preset(FacePreset::Surprised));
+    require(z(surprised, lid_up_l) > z(rest, lid_up_l) + 0.05f &&
+                z(surprised, inner_l) > z(rest, inner_l) + 0.3f &&
+                z(surprised, chin) < z(rest, chin) - 0.3f,
+            "Surprised: wide eyes, high brows, an open jaw");
+    // Smirk: only the left corner rises.
+    const auto smirk = solve(f, preset(FacePreset::Smirk));
+    require(z(smirk, corner_l) > z(rest, corner_l) + 0.3f &&
+                z(smirk, corner_r) < z(rest, corner_r) + 0.02f,
+            "Smirk: the left corner up, the right one pressed");
+    // Focused: narrowed lids, a light furrow.
+    const auto focused = solve(f, preset(FacePreset::Focused));
+    require(z(focused, lid_up_l) < z(rest, lid_up_l) - 0.05f &&
+                z(focused, lid_low_l) > z(rest, lid_low_l) + 0.02f &&
+                z(focused, inner_l) < z(rest, inner_l) - 0.1f,
+            "Focused: narrowed lids, brows down");
+    // Shout: the jaw wide open (wider than Surprised), the upper lip up,
+    // the lower lip down, the corners stretched wide.
+    const auto shout = solve(f, preset(FacePreset::Shout));
+    require(z(shout, chin) < z(surprised, chin) - 0.1f &&
+                z(shout, upper_lip) > z(rest, upper_lip) + 0.15f &&
+                z(shout, lower_lip) < z(rest, lower_lip) - 0.5f &&
+                y(shout, corner_l) > y(rest, corner_l) + 0.1f,
+            "Shout: jaw wide, lips apart, corners stretched");
+    // Wink: the left eye closes, the right one stays open.
+    const auto wink = solve(f, preset(FacePreset::Wink));
+    require(z(rest, lid_up_l) - z(wink, lid_up_l) > 0.5f &&
+                std::abs(z(wink, lid_up_r) - z(rest, lid_up_r)) < 0.05f,
+            "Wink: only the left eye closes");
+    // Strength scales the recipe; 0 (or no preset) is rest.
+    const auto half = solve(f, preset(FacePreset::Happy, 50));
+    const float full_rise = z(happy, corner_l) - z(rest, corner_l);
+    const float half_rise = z(half, corner_l) - z(rest, corner_l);
+    require(std::abs(half_rise - 0.5f * full_rise) < 0.05f * full_rise + 1e-3f,
+            "Strength 50 % is half the expression");
+    const auto none = solve(f, preset(FacePreset::Happy, 0));
+    for (std::size_t b = 0; b < rest.size(); ++b)
+        for (int a = 0; a < 3; ++a)
+            require(std::abs(none[b].position[a] - rest[b].position[a]) < 1e-4f,
+                    "Strength 0 leaves the face at rest");
+    // The manual sliders add on top: Happy with Smile -100 smiles less.
+    Pose mixed = preset(FacePreset::Happy);
+    mixed.set_detail(Detail::Smile, -100);
+    const auto m = solve(f, mixed);
+    require(z(m, corner_l) < z(happy, corner_l) - 0.3f, "Smile composes with the preset");
+    Pose blink_wide = preset(FacePreset::Surprised);
+    blink_wide.set_detail(Detail::Blink, 100);
+    const auto bw = solve(f, blink_wide);
+    require(z(bw, lid_up_l) < z(surprised, lid_up_l) - 0.3f, "Blink composes with Surprised");
+    // Look at camera stays independent of the expression.
+    Pose look = preset(FacePreset::Angry);
+    look.set_detail(Detail::LookAt, 1);
+    const int eye = find(s, "eye_L");
+    const Vec mid{rest[std::size_t(eye)].position[0], 0, rest[std::size_t(eye)].position[2]};
+    LookTarget target{true, {mid.x + 200, 50, mid.z + 20}};
+    const auto looked = solve(f, look, &target);
+    const Quat q = quat_multiply(looked[std::size_t(eye)].rotation,
+                                 quat_conjugate(rest[std::size_t(eye)].rotation));
+    const Vec to = minus(Vec{target.position[0], target.position[1], target.position[2]},
+                         pos(looked, eye));
+    require(angle_between(rotated(q, {1, 0, 0}), to) < 0.5f, "an expression keeps Look at camera");
+    // face_live marks what moves.
+    const FaceLive live = face_live(preset(FacePreset::Happy), f.rig);
+    require(live.parts[std::size_t(FacePart::CornerUpper)] && live.parts[std::size_t(FacePart::Cheek)] &&
+                live.jaw && !live.tongue && !live.eyes,
+            "face_live: Happy moves corners, cheeks and the jaw");
+    Pose tongue;
+    tongue.set_detail(Detail::Tongue, 40);
+    require(face_live(tongue, f.rig).tongue && !face_live(tongue, f.rig).jaw,
+            "face_live: Tongue alone");
+    require(!face_live(preset(FacePreset::Happy, 0), f.rig).jaw, "face_live: Strength 0 is idle");
+    // Every preset at every strength stays finite.
+    for (int p = 1; p < int(FacePreset::Count); ++p)
+        for (int strength : {1, 37, 100})
+            require(finite_pose(solve(f, preset(FacePreset(p), strength))), "presets finite");
+}
+
+void test_face_wire() {
+    // The first three groups keep their exact wire bytes.
+    Pose hands;
+    hands.set_detail(Detail::HandPresetR, 2);
+    hands.set_detail(Detail::HandCurlR, 100);
+    float row[3];
+    require(encode_detail_row(hands, DetailGroup::Hands, row) &&
+                row[0] == float(0 | 128 << 8 | 128 << 16) &&
+                row[1] == float(128 | 128 << 8 | (128 + 2) << 16) &&
+                row[2] == float((128 + 100) | 128 << 8 | 128 << 16),
+            "the Hands row is byte-for-byte unchanged");
+    require(std::size_t(Detail::Jaw) == 15 && std::size_t(Detail::TailSway) == 23 &&
+                std::size_t(Detail::FacePreset) == 24 && std::size_t(Detail::Tongue) == 31 &&
+                kDetailGroups == 4 && kDetailCount == 32,
+            "four groups of eight, the old indices unchanged");
+    Pose p;
+    p.set_detail(Detail::FacePreset, float(int(FacePreset::Wink)));
+    p.set_detail(Detail::ExprStrength, 80);
+    p.set_detail(Detail::Squint, -40);
+    p.set_detail(Detail::Sneer, 30);
+    p.set_detail(Detail::MouthPucker, -100);
+    p.set_detail(Detail::BrowTilt, 55);
+    p.set_detail(Detail::JawSide, -12);
+    p.set_detail(Detail::Tongue, 100);
+    require(p.group_default(DetailGroup::Face) && !p.group_default(DetailGroup::FaceExpr),
+            "FaceExpr is its own group");
+    require(encode_detail_row(p, DetailGroup::FaceExpr, row) && (std::uint32_t(row[0]) & 0xFF) == 3,
+            "FaceExpr encodes as group 3");
+    Pose back;
+    DetailGroup g{};
+    require(decode_detail_row(row, back, &g) && g == DetailGroup::FaceExpr && back.details == p.details,
+            "FaceExpr round trip");
+    const float over[3] = {float(3 | (128 + 9) << 8 | 128 << 16), float(128 | 128 << 8 | 128 << 16),
+                           float(128 | 128 << 8 | 128 << 16)};
+    require(!decode_detail_row(over, back), "face preset 9 rejected");
+    require(clamp_detail(Detail::Sneer, -20.0f) == 0 && clamp_detail(Detail::FacePreset, 12.0f) == 8,
+            "FaceExpr ranges clamp");
+    // A DLYRIG01 block carrying all four groups for one character.
+    p.set_detail(Detail::HandCurlL, 30);
+    p.set_detail(Detail::Blink, 20);
+    p.set_detail(Detail::TailCurl, -10);
+    RigWireBlock block{};
+    std::memcpy(block.header.magic, kWireMagic, sizeof(kWireMagic));
+    block.header.abi = kWireAbi;
+    block.header.sequence = 4;
+    std::uint32_t n = 0;
+    for (DetailGroup group : {DetailGroup::Hands, DetailGroup::Face, DetailGroup::Extras,
+                              DetailGroup::FaceExpr}) {
+        float v[3];
+        require(encode_detail_row(p, group, v), "encode each group");
+        block.rows[n++] = RigWireRow{5, kDetailKey, {v[0], v[1], v[2]}};
+    }
+    float again[3];
+    encode_detail_row(p, DetailGroup::FaceExpr, again);
+    block.rows[n++] = RigWireRow{5, kDetailKey, {again[0], again[1], again[2]}};  // repeat
+    block.header.count = n;
+    PoseConfig config;
+    require(decode(block, config), "four-group block decodes");
+    const Pose* five = config.find(5);
+    require(five && five->details == p.details && config.rejected == 1,
+            "all four groups land, the repeated FaceExpr row is rejected");
+    // Presets and their supports.
+    require(!has_face_presets(kFeatureEyes | kFeatureJaw) && !has_face_presets(kFeatureJaw) &&
+                !has_face_presets(kFeatureEyes) && has_face_presets(kFeatureBlink) &&
+                has_face_presets(kFeatureLips),
+            "presets need a facial feature beyond eyes and jaw");
+    require(face_preset_supported(FacePreset::Wink, kFeatureBlink) &&
+                !face_preset_supported(FacePreset::Wink, kFeatureSmile | kFeatureBrows) &&
+                face_preset_supported(FacePreset::Smirk, kFeatureSmile) &&
+                !face_preset_supported(FacePreset::Smirk, kFeatureLips) &&
+                !face_preset_supported(FacePreset::Smirk, kFeatureBlink) &&
+                face_preset_supported(FacePreset::Shout, kFeatureBrows) &&
+                face_preset_supported(FacePreset::Shout, kFeatureLips) &&
+                face_preset_supported(FacePreset::Angry, kFeatureNose) &&
+                !face_preset_supported(FacePreset::Happy, kFeatureJaw) &&
+                face_preset_supported(FacePreset::None, 0),
+            "per-preset supports");
+}
+
 // ----- wire and pose -----------------------------------------------------------------
 
 void test_wire() {
@@ -725,9 +1357,9 @@ void test_wire() {
     }
     // Bad rows: a group out of range, a byte out of its control's range, NaN.
     {
-        float bad[3] = {3, 0, 0};
+        float bad[3] = {4, 0, 0};
         Pose out;
-        require(!decode_detail_row(bad, out), "group 3 rejected");
+        require(!decode_detail_row(bad, out), "group 4 rejected");
         const float over[3] = {float(0 | (128 + 9) << 8 | 128 << 16), float(128 | 128 << 8 | 128 << 16),
                                float(128 | 128 << 8 | 128 << 16)};
         require(!decode_detail_row(over, out), "hand preset 9 rejected");
@@ -848,8 +1480,10 @@ Skeleton turned(const Skeleton& s, const Quat& q) {
 std::vector<BoneTransform> posed_on(const Skeleton& base, const Skeleton& bind, const RigMap& map,
                                     const ExpressionRig& rig, const Pose& pose,
                                     const Skeleton* reference) {
+    // The reference rides into the shaping too, as in the runtime.
     Skeleton shaped;
-    const Skeleton& shown = shape_skeleton(base, bind, rig, pose, shaped) ? shaped : base;
+    const Skeleton& shown =
+        shape_skeleton(base, bind, rig, pose, shaped, reference) ? shaped : base;
     std::vector<BoneTransform> model;
     require(solve_model(shown, character_deltas(shown, map, &rig, pose, nullptr, reference), model),
             "posed solve");
@@ -1039,7 +1673,7 @@ void test_installed() {
         const Skeleton& bind = model.skeleton;
         const auto classes = classify(bind);
         const RigMap map = build_rig_map(bind, classes);
-        const ExpressionRig rig = build_expression_rig(bind, classes, map);
+        const ExpressionRig rig = build_expression_rig(bind, classes, map, entry.model);
         require(rig.fits(bind), slug + ": fits");
         Skeleton idle;
         const bool has_idle = apply_preset(bind, preset_bones(entry), entry.count, idle) > 0;
@@ -1284,6 +1918,72 @@ void test_installed() {
         require((rig.features & kFeatureTail) && (rig.features & kFeatureJaw), "Ivy: tail and jaw");
         require(!(rig.features & kFeatureKrill), "Ivy: no Krill");
     }
+    // Build 6895 faces: the full facial rigs, the tongues, the jaw-only and
+    // eyes-only heroes, and the forward necks that once twisted the face.
+    for (const char* slug : {"abrams", "mcginnis"}) {
+        const auto [rig, s] = check(slug);
+        const std::string who = slug;
+        require((rig.features & (kFeatureLips | kFeatureNose | kFeatureTongue | kFeatureSquint)) ==
+                    (kFeatureLips | kFeatureNose | kFeatureTongue | kFeatureSquint),
+                who + ": lips, nose, tongue and squint");
+        require(rig.face.tongue.size() == 3 && name_of(s, rig.face.tongue[0]) == "tongue_0" &&
+                    name_of(s, rig.face.tongue[2]) == "tongue_2",
+                who + ": tongue_0..2");
+        int parts[kFacePartCount]{};
+        for (const FaceBone& fb : rig.face.bones)
+            ++parts[std::size_t(fb.part)];
+        for (FacePart p : {FacePart::LipUpper, FacePart::LipLower, FacePart::Squint,
+                           FacePart::AboveEye, FacePart::Forehead, FacePart::Nose,
+                           FacePart::Cheekbone, FacePart::Chin})
+            require(parts[std::size_t(p)] >= 2, who + ": every FACS region maps");
+        require(rig.face.calibration.max_yaw_in == 22.0f, who + ": calibrated");
+        for (int p = 1; p < int(FacePreset::Count); ++p)
+            require(face_preset_supported(FacePreset(p), rig.features),
+                    who + ": every preset offered");
+        // Wink closes the left eye only, on the real lids.
+        std::vector<BoneTransform> rest, posed;
+        Pose wink;
+        wink.set_detail(Detail::FacePreset, float(int(FacePreset::Wink)));
+        wink.set_detail(Detail::ExprStrength, 100);
+        const RigMap map = build_rig_map(s, classify(s));
+        Skeleton shaped;
+        const Skeleton& b = shape_skeleton(s, s, rig, wink, shaped) ? shaped : s;
+        require(solve_model(s, {}, rest) &&
+                    solve_model(b, character_deltas(b, map, &rig, wink, nullptr), posed) &&
+                    finite_pose(posed),
+                who + ": Wink solves");
+        const auto lid_drop = [&](const char* name) {
+            const int bone = find(s, name);
+            require(bone >= 0, who + ": " + name);
+            return rest[std::size_t(bone)].position[2] - posed[std::size_t(bone)].position[2];
+        };
+        require(lid_drop("lid_upper_mid_L") > 0.2f && std::abs(lid_drop("lid_upper_mid_R")) < 0.02f,
+                who + ": Wink closes only the left eye");
+    }
+    for (const char* slug : {"silver_wolf", "vyper", "rat_king", "ivy"}) {
+        const auto [rig, s] = check(slug);
+        std::vector<BoneTransform> rest;
+        require(solve_model(s, {}, rest), std::string(slug) + ": bind solve");
+        float fwd[3], up[3];
+        require(head_frame(rest, s, rig.face, fwd, up), std::string(slug) + ": head frame");
+        require(fwd[0] > 0.8f && up[2] > 0.8f,
+                std::string(slug) + ": a forward neck keeps the face upright and forward");
+        require(!has_face_presets(rig.features), std::string(slug) + ": no expression presets");
+    }
+    for (const char* slug : {"ivy", "vyper"}) {
+        const auto [rig, s] = check(slug);
+        require((rig.features & kFeatureTongue) && rig.face.tongue.size() == 3,
+                std::string(slug) + ": a three-joint tongue");
+    }
+    for (const char* slug : {"lash", "mina", "paige", "billy", "victor", "lady_geist", "silver",
+                             "nurse_harrow", "rem", "haze"}) {
+        const auto [rig, s] = check(slug);
+        require(!has_face_presets(rig.features),
+                std::string(slug) + ": eyes / jaw only, no dead preset pills");
+    }
+    require(check("lash").first.face.calibration.max_pitch_up == 10.0f &&
+                check("silver_wolf").first.face.calibration.jaw_max_deg == 28.0f,
+            "installed heroes pick their calibration from the model path");
     test_ivy_installed(*library, check("ivy").second, check("ivy").first);
     std::printf("posed frame: worst %.2e u over every control on 56 pitched heroes; %zu Extras "
                 "bones\n",
@@ -1476,7 +2176,13 @@ int main() {
         test_hands();
         test_look_at();
         test_expressions();
+        test_face_names();
+        test_face_archetypes();
+        test_calibrated_look();
+        test_lid_tracking();
+        test_face_presets();
         test_wire();
+        test_face_wire();
         test_bad_input();
         test_installed();
     } catch (const std::exception& e) {

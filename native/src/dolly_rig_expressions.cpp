@@ -157,10 +157,101 @@ bool has_lid_below(const Skeleton& skeleton, int bone) {
         if (!below(skeleton, int(i), bone))
             continue;
         Tokens t;
-        if (tokenize(skeleton.names[i], t) && t.has("lid"))
+        if (tokenize(skeleton.names[i], t) && (t.has("lid") || t.has("eyelid")))
             return true;
     }
     return false;
+}
+
+// Where a face bone sits across its feature (brows, forehead, lips, ...).
+enum Zone : std::uint8_t { kZoneMid = 0, kZoneInner = 1, kZoneOuter = 2 };
+
+// The face part of a tokenized bone name (see face_part_name).
+bool face_part_tokens(const Tokens& t, FacePart& part, std::uint8_t& zone) noexcept {
+    const Side named = name_side(t);
+    zone = t.has("inner") ? kZoneInner : t.has("outer") ? kZoneOuter : kZoneMid;
+    // Eyelids: "lid_upper_mid_pivot_L", Mid-boss' "eyelid_0_L" (an upper lid).
+    if (t.has("end"))
+        return false;
+    const bool eyelid = t.has("eyelid");
+    if (t.has("lid") || eyelid) {
+        if (named == Side::Center || t.has("corner") || t.has("main"))
+            return false;
+        if (t.has("upper"))
+            part = FacePart::LidUpper;
+        else if (t.has("lower"))
+            part = FacePart::LidLower;
+        else if (eyelid)
+            part = FacePart::LidUpper;
+        else
+            return false;
+        return true;
+    }
+    if (t.has("brow") || t.has("brows") || t.has("eyebrow")) {
+        part = t.has("inner")   ? FacePart::BrowInner
+               : t.has("outer") ? FacePart::BrowOuter
+                                : FacePart::BrowMid;
+        return true;
+    }
+    if (named != Side::Center &&
+        (((t.has("lip") || t.has("mouth")) && t.has("corner")) || t.has("smile"))) {
+        part = t.has("lower") ? FacePart::CornerLower : FacePart::CornerUpper;
+        return true;
+    }
+    if (t.has("philtrum")) {
+        part = FacePart::LipUpper;
+        zone = t.has("corner") ? kZoneOuter : kZoneMid;
+        return true;
+    }
+    if (t.has("lip") && (t.has("upper") || t.has("lower"))) {
+        part = t.has("upper") ? FacePart::LipUpper : FacePart::LipLower;
+        return true;
+    }
+    if (t.has("squint")) {
+        part = FacePart::Squint;
+        return true;
+    }
+    if (t.has("aboveeye")) {
+        part = FacePart::AboveEye;
+        return true;
+    }
+    if (t.has("forehead")) {
+        part = FacePart::Forehead;
+        return true;
+    }
+    // A nose: its corners, nostrils, bridge, tip and the nasolabial folds
+    // (Rat King's bare "nose_0" snout is no expression bone).
+    if (t.has("nostril") || t.has("nosebridge") || t.has("nasolabial") ||
+        (t.has("nose") && (t.has("corner") || t.has("upper") || t.has("lower")))) {
+        part = FacePart::Nose;
+        zone = named == Side::Center ? kZoneMid : kZoneOuter;
+        return true;
+    }
+    if (t.has("cheekbone") || (t.has("cheek") && t.has("lower") && named != Side::Center)) {
+        part = FacePart::Cheekbone;
+        return true;
+    }
+    if (named != Side::Center && t.has("cheek")) {
+        part = FacePart::Cheek;
+        return true;
+    }
+    if (t.has("chin") && t.count <= 3) {
+        part = FacePart::Chin;
+        return true;
+    }
+    return false;
+}
+
+std::string normalized_model(std::string_view path) {
+    std::string text(path.begin(), path.end());
+    for (char& c : text)
+        c = c == '\\' ? '/' : lower(c);
+    const std::size_t at = text.rfind("models/");
+    if (at != std::string::npos)
+        text.erase(0, at);
+    if (text.size() > 2 && text.compare(text.size() - 2, 2, "_c") == 0)
+        text.resize(text.size() - 2);
+    return text;
 }
 
 // Joint order inside one finger / wing chain.
@@ -215,6 +306,78 @@ bool finger_name(std::string_view name, Finger& finger, int& joint, Side& side,
     return true;
 }
 
+bool face_part_name(std::string_view name, FacePart& part) noexcept {
+    Tokens t;
+    try {
+        if (!tokenize(name, t))
+            return false;
+    } catch (...) {
+        return false;
+    }
+    std::uint8_t zone = 0;
+    return face_part_tokens(t, part, zone);
+}
+
+FaceCalibration face_calibration(std::string_view model_path) noexcept {
+    FaceCalibration c;
+    if (model_path.empty())
+        return c;
+    std::string path;
+    try {
+        path = normalized_model(model_path);
+    } catch (...) {
+        return c;
+    }
+    // Eye limits from DeadlockRigs' per-hero face files (up / down / in /
+    // out), the jaw from each hero's mouth range.
+    struct Entry {
+        const char* model;
+        float up, down, in, out, jaw;
+    };
+    static constexpr float kKeep = -1.0f;
+    static constexpr Entry kHeroes[] = {
+        {"models/heroes_wip/lash/lash.vmdl", 10, 10, 15, 15, 20},
+        {"models/heroes_wip/vampirebat/vampirebat.vmdl", 10, 14, 18, 18, 22},
+        {"models/heroes_wip/necro/necro.vmdl", 10, 14, 18, 18, 22},
+        {"models/heroes_wip/bookworm/bookworm.vmdl", 10, 14, 18, 18, 22},
+        {"models/heroes_wip/nurse/nurse.vmdl", 10, 14, 18, 18, 22},
+        {"models/heroes_wip/geist/geist.vmdl", 12, 14, 18, 18, kKeep},
+        {"models/heroes_wip/fencer/fencer.vmdl", 14, 14, 18, 18, 22},
+        {"models/heroes_wip/unicorn/unicorn.vmdl", 14, 14, 18, 18, 22},
+        {"models/heroes_wip/drifter/drifter.vmdl", 14, 14, 18, 18, 22},
+        {"models/heroes_wip/werewolf/werewolf.vmdl", 14, 14, 18, 18, 22},
+        {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", 12, 12, 16, 16, 28},
+        {"models/heroes_wip/abrams/abrams.vmdl", 15, 15, 22, 22, 22},
+        {"models/heroes_wip/mcginnis/mcginnis.vmdl", 15, 15, 22, 22, 22},
+        {"models/heroes_wip/punkgoat/punkgoat.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/frank/frank.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/doorman_v2/doorman.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/priest/priest.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/artist/artist.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/wraith/wraith.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/deadpack/deadpack.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/ivy/ivy.vmdl", kKeep, kKeep, kKeep, kKeep, 22},
+        {"models/heroes_staging/viper/viper.vmdl", kKeep, kKeep, kKeep, kKeep, 24},
+        {"models/heroes_wip/ratking/ratking.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
+        {"models/heroes_wip/familiar/familiar_wip.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
+    };
+    for (const Entry& e : kHeroes) {
+        if (path != e.model)
+            continue;
+        const auto set = [](float& field, float value) {
+            if (value >= 0.0f)
+                field = value;
+        };
+        set(c.max_pitch_up, e.up);
+        set(c.max_pitch_down, e.down);
+        set(c.max_yaw_in, e.in);
+        set(c.max_yaw_out, e.out);
+        set(c.jaw_max_deg, e.jaw);
+        break;
+    }
+    return c;
+}
+
 bool eye_name(std::string_view name, Side& side) noexcept {
     Tokens t;
     try {
@@ -267,8 +430,9 @@ bool HandRig::usable() const noexcept {
 }
 
 ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
-                                   const RigMap& map) {
+                                   const RigMap& map, std::string_view model_path) {
     ExpressionRig rig;
+    rig.face.calibration = face_calibration(model_path);
     if (!valid_skeleton(bind) || classes.size() != bind.size())
         return rig;
     rig.bone_count = bind.size();
@@ -322,6 +486,7 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
         face.head = map.head;
         if (face.head >= 0) {
             std::vector<int> eyes[2];
+            std::vector<std::pair<int, int>> tongue;
             for (std::size_t i = 0; i < count; ++i) {
                 const int bone = int(i);
                 if (!below(bind, bone, face.head))
@@ -334,7 +499,6 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                 Tokens t;
                 if (!tokenize(bind.names[i], t))
                     continue;
-                const Side named = name_side(t);
                 int n = 0;
                 if ((t.count == 1 && (t.items[0] == "jaw" || t.items[0] == "jawbone")) ||
                     (t.count == 2 && t.items[0] == "jaw" && number(t.items[1], n))) {
@@ -342,37 +506,25 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                         face.jaw = bone;
                     continue;
                 }
-                if (t.has("lid") && named != Side::Center && !t.has("corner") &&
-                    !t.has("main") && (t.has("upper") || t.has("lower"))) {
-                    FaceBone fb;
-                    fb.bone = bone;
-                    fb.part = t.has("upper") ? FacePart::LidUpper : FacePart::LidLower;
-                    face.bones.push_back(fb);
+                // The tongue: "tongue_<n>" (its "tongue_end" tip excluded).
+                if (t.count == 2 && t.items[0] == "tongue" && number(t.items[1], n)) {
+                    tongue.emplace_back(n, bone);
                     continue;
                 }
-                if (t.has("brow") || t.has("brows") || t.has("eyebrow")) {
-                    FaceBone fb;
-                    fb.bone = bone;
-                    fb.part = t.has("inner")   ? FacePart::BrowInner
-                              : t.has("outer") ? FacePart::BrowOuter
-                                               : FacePart::BrowMid;
+                FaceBone fb;
+                fb.bone = bone;
+                if (face_part_tokens(t, fb.part, fb.zone))
                     face.bones.push_back(fb);
-                    continue;
-                }
-                if (named != Side::Center &&
-                    (((t.has("lip") || t.has("mouth")) && t.has("corner")) || t.has("smile"))) {
-                    FaceBone fb;
-                    fb.bone = bone;
-                    fb.part = t.has("lower") ? FacePart::CornerLower : FacePart::CornerUpper;
-                    face.bones.push_back(fb);
-                    continue;
-                }
-                if (named != Side::Center && t.has("cheek") && !t.has("lower")) {
-                    FaceBone fb;
-                    fb.bone = bone;
-                    fb.part = FacePart::Cheek;
-                    face.bones.push_back(fb);
-                }
+            }
+            // tongue_0, tongue_1, ... each under the one before.
+            sort_chain(tongue);
+            for (std::size_t j = 0; j < tongue.size() && face.tongue.size() < kMaxTongueJoints; ++j) {
+                if (tongue[j].first != int(j))
+                    break;
+                if (!face.tongue.empty() &&
+                    bind.parents[std::size_t(tongue[j].second)] != face.tongue.back())
+                    break;
+                face.tongue.push_back(tongue[j].second);
             }
             // The eyeball: the candidate without eyelids under it (Abrams'
             // "eye_0_L" carries his lids; "eye_L" is the ball).
@@ -409,13 +561,21 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                 kept.push_back(lid);
             }
             face.bones.swap(kept);
-            bool lid = false, corners[2]{}, brow = false;
+            bool lid = false, corners[2]{}, brow = false, lips = false, nose = false,
+                 squint = false;
             for (const FaceBone& fb : face.bones) {
                 Tokens t;
                 tokenize(bind.names[std::size_t(fb.bone)], t);
                 const Side side = name_side(t);
                 if (fb.part == FacePart::LidUpper)
                     lid = true;
+                if (fb.part == FacePart::LipUpper || fb.part == FacePart::LipLower)
+                    lips = true;
+                if (fb.part == FacePart::Nose)
+                    nose = true;
+                if (fb.part == FacePart::Squint || fb.part == FacePart::LidUpper ||
+                    fb.part == FacePart::LidLower)
+                    squint = true;
                 if (fb.part == FacePart::CornerUpper || fb.part == FacePart::CornerLower)
                     corners[side == Side::Right ? 1 : 0] = true;
                 if (fb.part == FacePart::BrowInner || fb.part == FacePart::BrowMid ||
@@ -432,6 +592,14 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                 rig.features |= kFeatureBrows;
             if (face.jaw >= 0)
                 rig.features |= kFeatureJaw;
+            if (lips)
+                rig.features |= kFeatureLips;
+            if (nose)
+                rig.features |= kFeatureNose;
+            if (!face.tongue.empty())
+                rig.features |= kFeatureTongue;
+            if (squint)
+                rig.features |= kFeatureSquint;
         }
 
         // Krill: Mo & Krill's rider body ("rider_head", "rider_neck_0", ...).
@@ -594,7 +762,245 @@ std::uint32_t detail_mask(std::uint32_t features) noexcept {
     if (features & kFeatureTail)
         for (Detail d : {Detail::TailCurl, Detail::TailSway})
             set(d);
+    if (has_face_presets(features)) {
+        set(Detail::FacePreset);
+        set(Detail::ExprStrength);
+    }
+    if (features & kFeatureSquint)
+        set(Detail::Squint);
+    if (features & kFeatureNose)
+        set(Detail::Sneer);
+    if (features & kFeatureLips)
+        set(Detail::MouthPucker);
+    if (features & kFeatureBrows)
+        set(Detail::BrowTilt);
+    if (features & kFeatureJaw)
+        set(Detail::JawSide);
+    if (features & kFeatureTongue)
+        set(Detail::Tongue);
     return mask;
+}
+
+bool face_preset_supported(FacePreset preset, std::uint32_t features) noexcept {
+    switch (preset) {
+    case FacePreset::None:
+        return true;
+    case FacePreset::Wink:
+        return (features & kFeatureBlink) != 0;
+    case FacePreset::Smirk:
+        return (features & kFeatureSmile) != 0;
+    case FacePreset::Happy:
+    case FacePreset::Sad:
+    case FacePreset::Focused:
+        return (features & (kFeatureBrows | kFeatureSmile | kFeatureBlink)) != 0;
+    case FacePreset::Angry:
+        return (features & (kFeatureBrows | kFeatureSmile | kFeatureBlink | kFeatureNose)) != 0;
+    case FacePreset::Surprised:
+    case FacePreset::Shout:
+        return (features & (kFeatureBrows | kFeatureBlink | kFeatureLips)) != 0;
+    default:
+        return false;
+    }
+}
+
+bool has_face_presets(std::uint32_t features) noexcept {
+    for (int id = 1; id < int(FacePreset::Count); ++id)
+        if (face_preset_supported(FacePreset(id), features))
+            return true;
+    return false;
+}
+
+// ----- expression channels ------------------------------------------------------------
+
+namespace {
+
+// One preset's channels at full Strength, grounded in the facial action
+// units each expression reads by.
+FaceChannels preset_recipe(FacePreset preset) noexcept {
+    FaceChannels c;
+    const auto both = [](float (&v)[2], float a) { v[0] = v[1] = a; };
+    switch (preset) {
+    case FacePreset::Happy:  // AU6 + AU12: a smile that reaches the eyes
+        both(c.smile, 0.8f);
+        both(c.cheek, 0.5f);
+        both(c.squint, 0.3f);
+        both(c.brows, 0.1f);
+        c.upper_lip = 0.1f;
+        c.jaw = 0.08f;
+        break;
+    case FacePreset::Angry:  // AU4 + AU7 + AU9 + AU23/24: furrow, glare, press
+        both(c.brows, -0.8f);
+        c.tilt = -0.5f;
+        both(c.squint, 0.45f);
+        c.sneer = 0.5f;
+        c.press = 0.6f;
+        both(c.smile, -0.25f);
+        c.chin = 0.2f;
+        break;
+    case FacePreset::Sad:  // AU1 + AU4 + AU15 + AU17: inner brows up, frown, pout
+        c.tilt = 0.8f;
+        both(c.brows, 0.05f);
+        both(c.smile, -0.6f);
+        c.chin = 0.5f;
+        c.lower_lip = -0.25f;
+        both(c.blink, 0.15f);
+        both(c.squint, 0.05f);
+        break;
+    case FacePreset::Surprised:  // AU1 + AU2 + AU5 + AU26: brows high, eyes wide, jaw drop
+        both(c.blink, -0.6f);
+        both(c.brows, 0.9f);
+        c.tilt = 0.1f;
+        c.forehead = 0.8f;
+        c.jaw = 0.45f;
+        c.pucker = 0.3f;
+        break;
+    case FacePreset::Smirk:  // one-sided AU12 (left), a slight press on the right
+        c.smile[0] = 0.75f;
+        c.smile[1] = -0.1f;
+        c.cheek[0] = 0.4f;
+        c.squint[0] = 0.15f;
+        c.brows[0] = 0.1f;
+        c.press = 0.15f;
+        break;
+    case FacePreset::Focused:  // mild AU4 + AU7: a light furrow, narrowed lids
+        both(c.brows, -0.35f);
+        c.tilt = -0.15f;
+        both(c.squint, 0.35f);
+        both(c.blink, 0.2f);
+        c.press = 0.25f;
+        break;
+    case FacePreset::Shout:  // AU4 + AU10 + AU20 + AU27: brows down, mouth stretched wide open
+        both(c.brows, -0.6f);
+        c.tilt = -0.3f;
+        both(c.squint, 0.3f);
+        c.jaw = 0.75f;
+        c.upper_lip = 0.6f;
+        c.lower_lip = 0.6f;
+        c.pucker = -0.5f;
+        c.sneer = 0.4f;
+        break;
+    case FacePreset::Wink:  // left AU46 with the cheek and corner of that side
+        c.blink[0] = 1.0f;
+        c.squint[0] = 0.2f;
+        c.cheek[0] = 0.5f;
+        c.smile[0] = 0.35f;
+        c.smile[1] = 0.1f;
+        c.brows[0] = -0.2f;
+        break;
+    default:
+        break;
+    }
+    return c;
+}
+
+}  // namespace
+
+bool FaceChannels::any_translation() const noexcept {
+    for (int s = 0; s < 2; ++s)
+        if (squint[s] != 0.0f || smile[s] != 0.0f || cheek[s] != 0.0f || brows[s] != 0.0f ||
+            blink[s] < 0.0f)
+            return true;
+    return tilt != 0.0f || sneer != 0.0f || pucker != 0.0f || upper_lip != 0.0f ||
+           lower_lip != 0.0f || press != 0.0f || chin != 0.0f || forehead != 0.0f ||
+           tongue != 0.0f;
+}
+
+bool FaceChannels::any_rotation() const noexcept {
+    for (int s = 0; s < 2; ++s)
+        if (blink[s] != 0.0f || squint[s] != 0.0f)
+            return true;
+    return jaw != 0.0f || jaw_side != 0.0f || tongue != 0.0f;
+}
+
+FaceChannels face_channels(const Pose& pose) noexcept {
+    const auto amount = [&pose](Detail d) { return float(pose.detail(d)) / 100.0f; };
+    const int id = std::clamp(pose.detail(Detail::FacePreset), 0, int(FacePreset::Count) - 1);
+    const float strength = std::clamp(amount(Detail::ExprStrength), 0.0f, 1.0f);
+    FaceChannels c;
+    if (id != 0 && strength > 0.0f) {
+        const FaceChannels r = preset_recipe(FacePreset(id));
+        for (int s = 0; s < 2; ++s) {
+            c.blink[s] = r.blink[s] * strength;
+            c.squint[s] = r.squint[s] * strength;
+            c.smile[s] = r.smile[s] * strength;
+            c.cheek[s] = r.cheek[s] * strength;
+            c.brows[s] = r.brows[s] * strength;
+        }
+        c.tilt = r.tilt * strength;
+        c.sneer = r.sneer * strength;
+        c.pucker = r.pucker * strength;
+        c.upper_lip = r.upper_lip * strength;
+        c.lower_lip = r.lower_lip * strength;
+        c.press = r.press * strength;
+        c.chin = r.chin * strength;
+        c.forehead = r.forehead * strength;
+        c.jaw = r.jaw * strength;
+    }
+    // The manual sliders add on top of the preset.
+    const float blink = amount(Detail::Blink), squint = amount(Detail::Squint),
+                smile = amount(Detail::Smile), brows = amount(Detail::Brows);
+    for (int s = 0; s < 2; ++s) {
+        c.blink[s] = std::clamp(c.blink[s] + blink, -1.0f, 1.0f);
+        c.squint[s] = std::clamp(c.squint[s] + squint, -1.0f, 1.0f);
+        c.smile[s] = std::clamp(c.smile[s] + smile, -1.0f, 1.0f);
+        c.cheek[s] = std::clamp(c.cheek[s], 0.0f, 1.0f);
+        c.brows[s] = std::clamp(c.brows[s] + brows, -1.0f, 1.0f);
+    }
+    c.tilt = std::clamp(c.tilt + amount(Detail::BrowTilt), -1.0f, 1.0f);
+    c.sneer = std::clamp(c.sneer + amount(Detail::Sneer), 0.0f, 1.0f);
+    c.pucker = std::clamp(c.pucker + amount(Detail::MouthPucker), -1.0f, 1.0f);
+    c.upper_lip = std::clamp(c.upper_lip, -1.0f, 1.0f);
+    c.lower_lip = std::clamp(c.lower_lip, -1.0f, 1.0f);
+    c.press = std::clamp(c.press, 0.0f, 1.0f);
+    c.chin = std::clamp(c.chin, 0.0f, 1.0f);
+    c.forehead = std::clamp(c.forehead, 0.0f, 1.0f);
+    c.jaw = std::clamp(c.jaw + amount(Detail::Jaw), 0.0f, 1.0f);
+    c.jaw_side = std::clamp(amount(Detail::JawSide), -1.0f, 1.0f);
+    c.tongue = std::clamp(amount(Detail::Tongue), 0.0f, 1.0f);
+    return c;
+}
+
+FaceLive face_live(const Pose& pose, const ExpressionRig& rig) noexcept {
+    FaceLive live;
+    const std::uint32_t f = rig.features;
+    live.eyes = (f & kFeatureEyes) &&
+                (pose.looking() || pose.detail(Detail::EyeYaw) != 0 ||
+                 pose.detail(Detail::EyePitch) != 0);
+    const FaceChannels c = face_channels(pose);
+    bool lids = false, smile = false, cheek = false, brows = false, squint = false;
+    for (int s = 0; s < 2; ++s) {
+        lids |= c.blink[s] != 0.0f || c.squint[s] != 0.0f;
+        smile |= (f & kFeatureSmile) && c.smile[s] != 0.0f;
+        cheek |= c.cheek[s] != 0.0f || ((f & kFeatureSmile) && c.smile[s] > 0.0f) ||
+                 c.squint[s] > 0.0f;
+        brows |= (f & kFeatureBrows) && c.brows[s] != 0.0f;
+        squint |= c.squint[s] != 0.0f || c.blink[s] < 0.0f;
+    }
+    // The eyelids also follow the eyes' pitch.
+    lids = ((f & (kFeatureBlink | kFeatureSquint)) != 0) &&
+           (lids || (live.eyes && (f & kFeatureEyes) && (f & kFeatureBlink)));
+    const bool tilt = (f & kFeatureBrows) && c.tilt != 0.0f;
+    const bool mouth = c.pucker != 0.0f || c.upper_lip != 0.0f || c.lower_lip != 0.0f ||
+                       c.press != 0.0f || c.sneer != 0.0f;
+    auto& p = live.parts;
+    p[std::size_t(FacePart::LidUpper)] = p[std::size_t(FacePart::LidLower)] = lids;
+    p[std::size_t(FacePart::BrowInner)] = p[std::size_t(FacePart::BrowMid)] =
+        p[std::size_t(FacePart::BrowOuter)] = brows || tilt;
+    p[std::size_t(FacePart::CornerUpper)] = p[std::size_t(FacePart::CornerLower)] =
+        smile || mouth;
+    p[std::size_t(FacePart::Cheek)] = cheek;
+    p[std::size_t(FacePart::LipUpper)] = p[std::size_t(FacePart::LipLower)] =
+        smile || mouth || c.chin != 0.0f;
+    p[std::size_t(FacePart::Squint)] = squint;
+    p[std::size_t(FacePart::AboveEye)] = squint || brows || tilt || c.blink[0] < 0.0f ||
+                                         c.blink[1] < 0.0f;
+    p[std::size_t(FacePart::Forehead)] = c.forehead != 0.0f || brows || tilt;
+    p[std::size_t(FacePart::Nose)] = c.sneer != 0.0f;
+    p[std::size_t(FacePart::Cheekbone)] = cheek;
+    p[std::size_t(FacePart::Chin)] = c.chin != 0.0f || c.pucker > 0.0f;
+    live.jaw = (f & kFeatureJaw) && (c.jaw != 0.0f || c.jaw_side != 0.0f);
+    live.tongue = (f & kFeatureTongue) && c.tongue != 0.0f;
+    return live;
 }
 
 // ----- kernels ----------------------------------------------------------------------
@@ -663,21 +1069,51 @@ bool palm_normal(const std::vector<BoneTransform>& model, const HandRig& hand, i
 bool head_frame(const std::vector<BoneTransform>& model, const Skeleton& skeleton,
                 const FaceRig& face, float forward[3], float up[3], const Quat* carry) noexcept {
     if (face.head < 0 || std::size_t(face.head) >= model.size() ||
-        model.size() != skeleton.size())
+        model.size() != skeleton.size() || skeleton.parents.size() != model.size())
         return false;
     const V3 head = position(model, face.head);
-    V3 u{0, 0, 1};
+    // The model axes in the head's posed frame when the pose carries one (a
+    // clip pitching the body).
+    const Quat frame = carry ? quat_normalize(*carry) : Quat{};
+    const V3 carried_up = rotate(frame, {0, 0, 1});
+    const V3 carried_fwd = rotate(frame, {1, 0, 0});
+    // Up along the neck only while the neck stands up: a forward-leaning or
+    // quadruped neck (neck -> head mostly forward) keeps the carried up.
+    V3 u = carried_up;
     const int parent = skeleton.parents[std::size_t(face.head)];
-    if (parent >= 0) {
+    if (parent >= 0 && std::size_t(parent) < model.size()) {
         V3 candidate;
-        if (unit(head - position(model, parent), candidate, 1e-3f))
+        if (unit(head - position(model, parent), candidate, 1e-3f) &&
+            dot(candidate, carried_up) >= 0.7f)
             u = candidate;
     }
-    // Without eyes: the model forward, in the head's posed frame when the
-    // pose carries one (a clip pitching the body).
-    const Quat frame = carry ? *carry : Quat{};
-    V3 f = rotate(frame, {1, 0, 0});
-    if (face.eyes[0] >= 0 && face.eyes[1] >= 0) {
+    const bool eyes = face.eyes[0] >= 0 && face.eyes[1] >= 0 &&
+                      std::size_t(face.eyes[0]) < model.size() &&
+                      std::size_t(face.eyes[1]) < model.size();
+    if (eyes) {
+        // Square to the line between the eyes, facing the way they sit.
+        const V3 eye_l = position(model, face.eyes[0]), eye_r = position(model, face.eyes[1]);
+        V3 left, toward = carried_fwd, aim, uu, ff;
+        if (unit(eye_l - eye_r, left, 1e-4f)) {
+            if (unit((eye_l + eye_r) * 0.5f - head, aim, 1e-4f) && dot(aim, carried_fwd) > 0.2f)
+                toward = aim;
+            if (unit(u - left * dot(u, left), uu, 1e-4f) && unit(cross(left, uu), ff, 1e-4f)) {
+                if (dot(ff, toward) < 0.0f)
+                    ff = ff * -1.0f;  // eyes named the other way round
+                if (dot(uu, carried_up) < 0.0f)
+                    uu = uu * -1.0f;
+                forward[0] = ff.x;
+                forward[1] = ff.y;
+                forward[2] = ff.z;
+                up[0] = uu.x;
+                up[1] = uu.y;
+                up[2] = uu.z;
+                return true;
+            }
+        }
+    }
+    V3 f = carried_fwd;
+    if (eyes) {
         const V3 mid = (position(model, face.eyes[0]) + position(model, face.eyes[1])) * 0.5f;
         f = mid - head;
     }
@@ -917,25 +1353,69 @@ FaceFrame face_frame(const std::vector<BoneTransform>& rest, const Skeleton& bas
     return frame;
 }
 
-constexpr float kJawDeg = 25.0f;
+// Degrees at 100 %: Jaw side, the lids opening wide (upper up, lower down)
+// and each tongue joint's droop.
+constexpr float kJawSideDeg = 12.0f;
+constexpr float kLidWideUpperDeg = 12.0f;
+constexpr float kLidWideLowerDeg = 6.0f;
+constexpr float kTongueDeg[kMaxTongueJoints] = {10.0f, 8.0f, 7.0f, 6.0f, 5.0f, 4.0f};
+
+// 0 for a bone on the character's left of the head, 1 on its right.
+int face_side(const std::vector<BoneTransform>& rest, const FaceRig& face, V3 left,
+              int bone) noexcept {
+    return dot(position(rest, bone) - position(rest, face.head), left) >= 0.0f ? 0 : 1;
+}
+
+// The head bone's own rotation over `reference` (not its parent neck's):
+// every face bone under `head` already rides `head`'s clip orientation.
+bool head_carry_quat(const Skeleton& base, const std::vector<BoneTransform>& rest,
+                     const Skeleton* reference, int head, Quat& out) {
+    if (!reference || reference == &base || reference->size() != base.size() || head < 0 ||
+        std::size_t(head) >= rest.size())
+        return false;
+    std::vector<BoneTransform> upright;
+    if (!solve_model(*reference, {}, upright) || std::size_t(head) >= upright.size())
+        return false;
+    const Quat& posed = rest[std::size_t(head)].rotation;
+    const Quat& ref = upright[std::size_t(head)].rotation;
+    if (posed.x == ref.x && posed.y == ref.y && posed.z == ref.z && posed.w == ref.w)
+        return false;
+    out = quat_normalize(
+        quat_multiply(quat_normalize(posed), quat_conjugate(quat_normalize(ref))));
+    return true;
+}
 
 void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
-                const ExpressionRig& rig, const Pose& pose, const std::vector<Quat>& carry,
+                const ExpressionRig& rig, const Pose& pose, const Quat* head_carry,
                 std::vector<Quat>& deltas) {
-    const float blink = float(pose.detail(Detail::Blink)) / 100.0f;
-    const float jaw = float(pose.detail(Detail::Jaw)) / 100.0f;
-    if (blink == 0.0f && jaw == 0.0f)
+    const FaceChannels c = face_channels(pose);
+    if (!c.any_rotation())
         return;
     const FaceRig& face = rig.face;
-    const Quat* head_carry = face.head >= 0 && std::size_t(face.head) < carry.size()
-                                 ? &carry[std::size_t(face.head)]
-                                 : nullptr;
     const FaceFrame frame = face_frame(rest, base, face, head_carry);
     if (!frame.valid)
         return;
-    if (jaw != 0.0f && (rig.features & kFeatureJaw))
-        turn_axis(deltas, face.jaw, frame.left, jaw * kJawDeg);
-    if (blink == 0.0f || !(rig.features & kFeatureBlink))
+    if (rig.features & kFeatureJaw) {
+        const float jaw_deg = std::clamp(face.calibration.jaw_max_deg, 0.0f, 45.0f);
+        turn_axis(deltas, face.jaw, frame.left, c.jaw * jaw_deg);
+        turn_axis(deltas, face.jaw, frame.up, c.jaw_side * kJawSideDeg);
+    }
+    if ((rig.features & kFeatureTongue) && c.tongue != 0.0f)
+        for (std::size_t j = 0; j < face.tongue.size() && j < kMaxTongueJoints; ++j)
+            turn_axis(deltas, face.tongue[j], frame.left, c.tongue * kTongueDeg[j]);
+    // Per side: how far each lid closes (1 meets the other lid, below 0
+    // opens wide). Squint lifts the lower lid most; a wide squint opens both.
+    float upper_amount[2], lower_amount[2];
+    bool lids_move = false;
+    for (int s = 0; s < 2; ++s) {
+        const float squint = c.squint[s];
+        upper_amount[s] =
+            std::clamp(c.blink[s] + (squint > 0.0f ? 0.15f : 0.5f) * squint, -1.0f, 1.0f);
+        lower_amount[s] =
+            std::clamp(c.blink[s] + (squint > 0.0f ? 0.6f : 0.5f) * squint, -1.0f, 1.0f);
+        lids_move |= upper_amount[s] != 0.0f || lower_amount[s] != 0.0f;
+    }
+    if (!lids_move || !(rig.features & (kFeatureBlink | kFeatureSquint)))
         return;
     // Lid elevations (degrees above the eye's horizontal) per side: the
     // upper lid closes most of the gap, the lower lid rises to meet it.
@@ -950,8 +1430,7 @@ void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
         return true;
     };
     const auto side_of = [&](const FaceBone& fb) {
-        return dot(position(rest, fb.bone) - position(rest, face.head), frame.left) >= 0.0f ? 0
-                                                                                           : 1;
+        return face_side(rest, face, frame.left, fb.bone);
     };
     for (const FaceBone& fb : face.bones) {
         if (fb.part != FacePart::LidUpper && fb.part != FacePart::LidLower)
@@ -978,10 +1457,16 @@ void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
         }
         upper = std::clamp(upper, 5.0f, 80.0f);
         lower = std::clamp(lower, 0.0f, 30.0f);
-        if (fb.part == FacePart::LidUpper)
-            turn_axis(deltas, fb.bone, frame.left, blink * upper);
-        else
-            turn_axis(deltas, fb.bone, frame.left, -blink * lower);
+        // Closing never carries a lid past where the two lids meet; opening
+        // wide lifts the upper lid and drops the lower one a little.
+        if (fb.part == FacePart::LidUpper) {
+            const float a = upper_amount[s];
+            turn_axis(deltas, fb.bone, frame.left, a > 0.0f ? a * upper : a * kLidWideUpperDeg);
+        } else {
+            const float a = lower_amount[s];
+            turn_axis(deltas, fb.bone, frame.left,
+                      a > 0.0f ? -a * lower : -a * kLidWideLowerDeg);
+        }
     }
 }
 
@@ -1177,7 +1662,7 @@ void turn_inside(std::vector<Quat>& deltas, int bone, const Quat& q) {
 
 void apply_eyes(const Skeleton& base, const std::vector<BoneTransform>& rest,
                 const ExpressionRig& rig, const Pose& pose, const LookTarget* look,
-                const std::vector<Quat>& carry_in, std::vector<Quat>& deltas) {
+                const Quat* head_carry, std::vector<Quat>& deltas) {
     if (!(rig.features & kFeatureEyes))
         return;
     const FaceRig& face = rig.face;
@@ -1186,9 +1671,6 @@ void apply_eyes(const Skeleton& base, const std::vector<BoneTransform>& rest,
     const float manual_pitch = float(pose.detail(Detail::EyePitch));
     if (!looking && manual_yaw == 0.0f && manual_pitch == 0.0f)
         return;
-    const Quat* head_carry = face.head >= 0 && std::size_t(face.head) < carry_in.size()
-                                 ? &carry_in[std::size_t(face.head)]
-                                 : nullptr;
     float f[3], u[3];
     if (!head_frame(rest, base, face, f, u, head_carry))
         return;
@@ -1217,6 +1699,15 @@ void apply_eyes(const Skeleton& base, const std::vector<BoneTransform>& rest,
     }
     if (looking && !solve_model(base, deltas, posed))
         return;
+    // This hero's own limits: an eye turns "in" toward the nose and "out"
+    // toward its own side (the left eye's out is +yaw, the right eye's -yaw).
+    const FaceCalibration& cal = face.calibration;
+    const float yaw_in = std::clamp(cal.max_yaw_in, 0.0f, kEyeMaxYaw);
+    const float yaw_out = std::clamp(cal.max_yaw_out, 0.0f, kEyeMaxYaw);
+    const float pitch_up = std::clamp(cal.max_pitch_up, 0.0f, kEyeMaxPitch);
+    const float pitch_down = std::clamp(cal.max_pitch_down, 0.0f, kEyeMaxPitch);
+    const bool track_lids = (rig.features & kFeatureBlink) != 0;
+    const V3 left_axis = cross(v3(u), v3(f));
     for (int s = 0; s < 2; ++s) {
         const int eye = face.eyes[s];
         if (eye < 0)
@@ -1227,13 +1718,29 @@ void apply_eyes(const Skeleton& base, const std::vector<BoneTransform>& rest,
                 quat_multiply(carry(base, rest, posed, eye), quat_normalize(deltas[std::size_t(eye)]));
             const V3 v = rotate(quat_conjugate(frame), target - position(posed, eye));
             const float dir[3] = {v.x, v.y, v.z};
-            const EyeAim aim = aim_angles(dir, f, u, kEyeMaxYaw, kEyeMaxPitch);
-            yaw = aim.yaw * aim.weight;
-            pitch = aim.pitch * aim.weight;
+            const EyeAim aim = aim_angles(dir, f, u, 180.0f, 90.0f);
+            const float low = s == 0 ? -yaw_in : -yaw_out;
+            const float high = s == 0 ? yaw_out : yaw_in;
+            yaw = std::clamp(aim.yaw, low, high) * aim.weight;
+            pitch = std::clamp(aim.pitch, -pitch_down, pitch_up) * aim.weight;
         }
+        // The manual angles on top, never past the eye's total range.
         yaw = std::clamp(yaw + manual_yaw, -kEyeTotalYaw, kEyeTotalYaw);
         pitch = std::clamp(pitch + manual_pitch, -kEyeTotalPitch, kEyeTotalPitch);
         turn_inside(deltas, eye, aim_quat(f, u, yaw, pitch));
+        // The eyelids follow the eye's pitch: both lids of the side turn
+        // together (so they never cross, closed or open), a little looking
+        // up and more looking down. Lids under the eyeball already ride it.
+        if (!track_lids || pitch == 0.0f)
+            continue;
+        const float share = std::clamp(pitch > 0.0f ? cal.lid_track_up : cal.lid_track_down,
+                                       0.0f, 1.0f);
+        for (const FaceBone& fb : face.bones) {
+            if ((fb.part != FacePart::LidUpper && fb.part != FacePart::LidLower) ||
+                below(base, fb.bone, eye) || face_side(rest, face, left_axis, fb.bone) != s)
+                continue;
+            turn_axis(deltas, fb.bone, left_axis, -pitch * share);
+        }
     }
 }
 
@@ -1247,17 +1754,32 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
     for (int s = 0; s < 2; ++s)
         hands |= (rig.features & (s == 0 ? kFeatureHandL : kFeatureHandR)) &&
                  pose.detail(hand_detail(s, 0)) != 0;
-    const float smile = (rig.features & kFeatureSmile) ? float(pose.detail(Detail::Smile)) / 100.0f
-                                                       : 0.0f;
-    const float brows = (rig.features & kFeatureBrows) ? float(pose.detail(Detail::Brows)) / 100.0f
-                                                       : 0.0f;
-    if (!hands && smile == 0.0f && brows == 0.0f)
+    FaceChannels c = face_channels(pose);
+    // Smile and Brows move only a face that has both corners / a brow.
+    if (!(rig.features & kFeatureSmile))
+        c.smile[0] = c.smile[1] = 0.0f;
+    if (!(rig.features & kFeatureBrows)) {
+        c.brows[0] = c.brows[1] = 0.0f;
+        c.tilt = 0.0f;
+    }
+    if (!(rig.features & kFeatureTongue))
+        c.tongue = 0.0f;
+    bool has_shift_bone = c.tongue != 0.0f && !rig.face.tongue.empty();
+    if (!has_shift_bone)
+        for (const FaceBone& fb : rig.face.bones)
+            if (fb.part != FacePart::LidUpper && fb.part != FacePart::LidLower) {
+                has_shift_bone = true;
+                break;
+            }
+    const bool face = rig.face.head >= 0 && has_shift_bone && c.any_translation();
+    if (!hands && !face)
         return false;
     try {
         Skeleton shaped;
         shaped.names = base.names;
         shaped.parents = base.parents;
         shaped.bind_local = base.bind_local;
+        bool changed = false;
         // A preset hand starts from the bind hand (straight fingers).
         for (int s = 0; s < 2; ++s) {
             if (!(rig.features & (s == 0 ? kFeatureHandL : kFeatureHandR)) ||
@@ -1269,80 +1791,154 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
                     shaped.bind_local[b].rotation = bind.bind_local[b].rotation;
                     for (int axis = 0; axis < 3; ++axis)
                         shaped.bind_local[b].position[axis] = bind.bind_local[b].position[axis];
+                    changed = true;
                 }
         }
-        if (smile != 0.0f || brows != 0.0f) {
+        if (face) {
             std::vector<BoneTransform> rest;
             if (!solve_model(shaped, {}, rest))
                 return false;
-            const std::vector<Quat> carry = posed_carry(shaped, reference);
-            const Quat* head_carry = rig.face.head >= 0 && std::size_t(rig.face.head) < carry.size()
-                                         ? &carry[std::size_t(rig.face.head)]
-                                         : nullptr;
+            Quat head_q;
+            const Quat* head_carry =
+                head_carry_quat(shaped, rest, reference, rig.face.head, head_q) ? &head_q
+                                                                                : nullptr;
             const FaceFrame frame = face_frame(rest, shaped, rig.face, head_carry);
+            // A model-space shift -> the bone's parent-local position.
+            const auto shift = [&](int bone, V3 offset) {
+                if (bone < 0 || std::size_t(bone) >= shaped.size() || !(length(offset) > 0.0f))
+                    return;
+                const int parent = shaped.parents[std::size_t(bone)];
+                V3 local = offset;
+                if (parent >= 0) {
+                    const BoneTransform& p = rest[std::size_t(parent)];
+                    local = rotate(quat_conjugate(quat_normalize(p.rotation)), offset) *
+                            (1.0f / p.scale);
+                }
+                if (!finite3(local))
+                    return;
+                BoneTransform& t = shaped.bind_local[std::size_t(bone)];
+                t.position[0] += local.x;
+                t.position[1] += local.y;
+                t.position[2] += local.z;
+                changed = true;
+            };
             if (frame.valid) {
                 const V3 u = frame.up, f = frame.forward, l = frame.left;
                 const float k = frame.scale;
                 const V3 head = position(rest, rig.face.head);
                 for (const FaceBone& fb : rig.face.bones) {
                     const float side = dot(position(rest, fb.bone) - head, l);
-                    const V3 out_dir = std::abs(side) < 0.05f * k ? V3{} : l * (side > 0 ? 1.0f : -1.0f);
+                    const bool centre = std::abs(side) < 0.05f * k;
+                    const V3 out_dir = centre ? V3{} : l * (side > 0 ? 1.0f : -1.0f);
+                    // This side's channels; a centre bone takes both sides' mean.
+                    const int s = side >= 0.0f ? 0 : 1;
+                    const auto per_side = [&](const float(&v)[2]) {
+                        return centre ? 0.5f * (v[0] + v[1]) : v[s];
+                    };
+                    const float smile = per_side(c.smile), cheek = per_side(c.cheek),
+                                brows = per_side(c.brows), squint = per_side(c.squint),
+                                blink = per_side(c.blink);
+                    const bool inner = fb.zone == kZoneInner, outer = fb.zone == kZoneOuter;
                     V3 offset{};
                     switch (fb.part) {
                     case FacePart::CornerUpper:
                     case FacePart::CornerLower: {
-                        const float share = fb.part == FacePart::CornerLower ? 0.7f : 1.0f;
+                        const bool lower = fb.part == FacePart::CornerLower;
+                        const float share = lower ? 0.7f : 1.0f;
                         if (smile > 0)
                             offset = (u * 0.20f - f * 0.10f + out_dir * 0.07f) * (k * smile * share);
                         else if (smile < 0)
                             offset = (u * -0.16f + out_dir * 0.02f) * (k * -smile * share);
+                        // Pucker draws the corners in and forward; below 0
+                        // stretches them wide.
+                        if (c.pucker > 0)
+                            offset = offset + (out_dir * -0.12f + f * 0.06f) * (k * c.pucker);
+                        else if (c.pucker < 0)
+                            offset = offset + (out_dir * 0.12f - f * 0.03f) * (k * -c.pucker);
+                        offset = offset + u * (k * (lower ? -0.05f * c.lower_lip
+                                                          : 0.03f * c.upper_lip + 0.03f * c.sneer));
                         break;
                     }
                     case FacePart::Cheek:
-                        if (smile > 0)
-                            offset = (u * 0.08f - f * 0.02f) * (k * smile);
+                        offset = (u * 0.08f - f * 0.02f) *
+                                     (k * std::min(1.5f, std::max(smile, 0.0f) + cheek)) +
+                                 u * (0.04f * k * std::max(squint, 0.0f));
+                        break;
+                    case FacePart::Cheekbone:
+                        offset = u * (0.05f * k *
+                                      (0.5f * std::max(smile, 0.0f) + cheek +
+                                       0.6f * std::max(squint, 0.0f)));
                         break;
                     case FacePart::BrowInner:
                         if (brows > 0)
                             offset = (u * 0.14f + f * 0.01f) * (k * brows);
                         else if (brows < 0)
                             offset = (u * -0.12f - out_dir * 0.07f + f * 0.03f) * (k * -brows);
+                        offset = offset + u * (0.12f * k * c.tilt);
                         break;
                     case FacePart::BrowMid:
                         if (brows > 0)
                             offset = (u * 0.14f + f * 0.01f) * (k * brows);
                         else if (brows < 0)
                             offset = (u * -0.09f - out_dir * 0.03f) * (k * -brows);
+                        offset = offset + u * (0.03f * k * c.tilt);
                         break;
                     case FacePart::BrowOuter:
                         if (brows > 0)
                             offset = (u * 0.11f) * (k * brows);
                         else if (brows < 0)
                             offset = (u * -0.05f) * (k * -brows);
+                        offset = offset + u * (-0.08f * k * c.tilt);
+                        break;
+                    case FacePart::LipUpper:
+                        offset = u * (k * (0.10f * c.upper_lip - 0.04f * c.press +
+                                           (outer ? 0.06f : 0.03f) * c.sneer +
+                                           (centre ? 0.0f : 0.04f) * smile));
+                        if (c.pucker > 0)
+                            offset = offset + (f * 0.08f - out_dir * 0.05f) * (k * c.pucker);
+                        else if (c.pucker < 0)
+                            offset = offset + out_dir * (0.05f * k * -c.pucker);
+                        break;
+                    case FacePart::LipLower:
+                        offset = u * (k * (-0.10f * c.lower_lip + 0.04f * c.press +
+                                           0.05f * c.chin + (centre ? 0.0f : 0.03f) * smile)) +
+                                 f * (0.02f * k * c.chin);
+                        if (c.pucker > 0)
+                            offset = offset + (f * 0.08f - out_dir * 0.05f) * (k * c.pucker);
+                        else if (c.pucker < 0)
+                            offset = offset + out_dir * (0.05f * k * -c.pucker);
+                        break;
+                    case FacePart::Squint:
+                        offset = u * (k * (squint > 0 ? 0.06f : 0.04f) * squint);
+                        break;
+                    case FacePart::AboveEye:
+                        offset = u * (k * (0.08f * brows - 0.03f * std::max(squint, 0.0f) -
+                                           0.04f * std::min(blink, 0.0f) +
+                                           (inner ? 0.05f : outer ? -0.04f : 0.0f) * c.tilt));
+                        break;
+                    case FacePart::Forehead:
+                        offset = u * (k * (0.10f * c.forehead + 0.05f * std::max(brows, 0.0f) +
+                                           (inner ? 0.05f : 0.0f) * c.tilt));
+                        break;
+                    case FacePart::Nose:
+                        offset = centre ? u * (0.03f * k * c.sneer)
+                                        : (u * 0.08f + out_dir * 0.02f) * (k * c.sneer);
+                        break;
+                    case FacePart::Chin:
+                        offset = (u * 0.08f + f * 0.03f) * (k * c.chin) +
+                                 f * (0.03f * k * std::max(c.pucker, 0.0f));
                         break;
                     default:
                         break;
                     }
-                    if (length(offset) == 0.0f)
-                        continue;
-                    // Model-space shift -> the bone's parent-local position.
-                    const int parent = shaped.parents[std::size_t(fb.bone)];
-                    V3 local = offset;
-                    if (parent >= 0) {
-                        const BoneTransform& p = rest[std::size_t(parent)];
-                        local = rotate(quat_conjugate(quat_normalize(p.rotation)), offset) *
-                                (1.0f / p.scale);
-                    }
-                    if (!finite3(local))
-                        continue;
-                    BoneTransform& t = shaped.bind_local[std::size_t(fb.bone)];
-                    t.position[0] += local.x;
-                    t.position[1] += local.y;
-                    t.position[2] += local.z;
+                    shift(fb.bone, offset);
                 }
+                // The tongue slides out of the mouth (its joints droop in apply_face).
+                if (c.tongue != 0.0f && !rig.face.tongue.empty())
+                    shift(rig.face.tongue.front(), (f * 0.50f - u * 0.04f) * (k * c.tongue));
             }
         }
-        if (!valid_skeleton(shaped))
+        if (!changed || !valid_skeleton(shaped))
             return false;
         out = std::move(shaped);
         return true;
@@ -1366,12 +1962,16 @@ std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
     }
     try {
         apply_hands(base, rest, *rig, pose, deltas);
-        const std::vector<Quat> carry = posed_carry(base, reference);
-        apply_face(base, rest, *rig, pose, carry, deltas);
-        if (!pose.group_default(DetailGroup::Extras))
+        Quat head_q;
+        const Quat* head_carry =
+            head_carry_quat(base, rest, reference, rig->face.head, head_q) ? &head_q : nullptr;
+        apply_face(base, rest, *rig, pose, head_carry, deltas);
+        if (!pose.group_default(DetailGroup::Extras)) {
+            const std::vector<Quat> carry = posed_carry(base, reference);
             apply_extras(rest, *rig, pose, carry, deltas);
+        }
         apply_overrides(base, pose, deltas);
-        apply_eyes(base, rest, *rig, pose, look, carry, deltas);
+        apply_eyes(base, rest, *rig, pose, look, head_carry, deltas);
     } catch (...) {
         return pose_deltas(base, map, pose, reference);
     }

@@ -577,8 +577,11 @@ rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
             rig::Control(control), lerp(a.controls[control], b.controls[control], u));
     for (std::size_t index = 0; index < rig::kDetailCount; ++index) {
         const auto detail = rig::Detail(index);
+        // Ids and toggles step half way; every amount (Strength and the
+        // expression sliders included) eases between the keys.
         const bool stepped = detail == rig::Detail::HandPresetL ||
-                             detail == rig::Detail::HandPresetR || detail == rig::Detail::LookAt;
+                             detail == rig::Detail::HandPresetR || detail == rig::Detail::LookAt ||
+                             detail == rig::Detail::FacePreset;
         if (stepped)
             result.details[index] = u < 0.5f ? a.details[index] : b.details[index];
         else
