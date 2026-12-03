@@ -256,7 +256,13 @@ if(WIN32)
     target_link_libraries(DollyNative PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_vmdl_thumb dolly_overlay minhook bcrypt shell32)
     if(MSVC)
         # The renderer lives in a static library; force its C ABI into the DLL.
-        target_link_options(DollyNative PRIVATE "/INCLUDE:dolly_render_vmdl_thumbnail")
+        target_link_options(DollyNative PRIVATE
+            "/INCLUDE:dolly_render_vmdl_thumbnail"
+            "/INCLUDE:dolly_extract_vmdl_materials"
+            "/INCLUDE:dolly_extract_vmat_color"
+            "/INCLUDE:dolly_decode_vtex_mip"
+            "/INCLUDE:dolly_render_vmdl_thumbnail_textured"
+            "/INCLUDE:dolly_render_vtex_card")
     endif()
     target_compile_definitions(DollyNative PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     set_target_properties(DollyNative PROPERTIES
@@ -624,7 +630,7 @@ endif()
 # Self-contained compiled-model thumbnail renderer: Source 2 resource blocks,
 # binary KV3, LZ4, MeshOptimizer codecs and a shaded software rasterizer.
 # Engine-free, so it builds and tests anywhere; DollyNative exports its C ABI.
-add_library(dolly_vmdl_thumb STATIC src/dolly_vmdl_thumb.cpp)
+add_library(dolly_vmdl_thumb STATIC src/dolly_vmdl_thumb.cpp src/dolly_vtex_decode.cpp)
 target_include_directories(dolly_vmdl_thumb PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_vmdl_thumb PRIVATE /W4 /EHsc /permissive-)

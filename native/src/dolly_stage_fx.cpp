@@ -251,9 +251,12 @@ void Reconciler::forget_all() noexcept {
     counts_.active_count = 0;
 }
 
-void Reconciler::release(Backend& backend, Slot& slot) noexcept {
+void Reconciler::release(Backend& backend, Slot& slot, bool soft) noexcept {
     if (slot.handle >= 0) {
-        backend.release(slot.handle);
+        if (soft)
+            backend.release_soft(slot.handle);
+        else
+            backend.release(slot.handle);
         ++counts_.stops;
     }
     slot = Slot{};
@@ -332,10 +335,13 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         std::uint32_t index = 0;
         if (now)
             index = std::uint32_t(now - config->cues);
-        if (!now || !now->same_identity(slot.cue) || !(mask & (1u << index)))
-            release(backend, slot);
-        else
+        if (!now || !now->same_identity(slot.cue) || !(mask & (1u << index))) {
+            const bool natural_end =
+                now && now->same_identity(slot.cue) && t >= now->end();
+            release(backend, slot, natural_end);
+        } else {
             slot.cue = *now;  // timing and look follow the publication
+        }
     }
     const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCues));
     for (std::uint32_t i = 0; i < n; ++i) {

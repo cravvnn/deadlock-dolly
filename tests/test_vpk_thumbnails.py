@@ -315,6 +315,26 @@ class ThumbnailCacheTests(unittest.TestCase):
             self.assertFalse(queue.submit("models/props_street/after_close.vmdl_c", "Street"))
             self.assertFalse(queue.submit_light("omni"))
 
+    def test_hero_card_candidates_match_only_hero_character_models(self):
+        self.assertEqual(
+            vpk_thumbnails._hero_portrait_candidates("models/heroes_wip/abrams/abrams.vmdl_c")[0],
+            "panorama/images/heroes/bull_card_psd.vtex_c")
+        self.assertEqual(
+            vpk_thumbnails._hero_portrait_candidates("models/heroes_wip/ivy/ivy.vmdl_c")[0],
+            "panorama/images/heroes/tengu_card_psd.vtex_c")
+        self.assertEqual(
+            vpk_thumbnails._hero_portrait_candidates(
+                "models/heroes_wip/werewolf/transform/werewolf_transform.vmdl_c")[0],
+            "panorama/images/heroes/werewolf_wolf_card_psd.vtex_c")
+        # Hero weapons, turrets and props must render as textured 3D models, not hero cards.
+        for non_hero in (
+            "models/heroes_wip/abrams/abrams_gun.vmdl_c",
+            "models/heroes_wip/mcginnis/turret/turret.vmdl_c",
+            "models/heroes_wip/baba/baba_pigeon.vmdl_c",
+            "models/props_street/citi_crate_01.vmdl_c",
+        ):
+            self.assertEqual(vpk_thumbnails._hero_portrait_candidates(non_hero), ())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -173,6 +173,8 @@ struct Recorder final : Backend {
     bool refuse = false;
     int next = 10;
     std::vector<std::string> log;
+    std::vector<int> soft_releases;
+    std::vector<int> hard_releases;
     bool ready() noexcept override { return is_ready; }
     std::uintptr_t manager_token() noexcept override { return is_ready ? token : 0; }
     int create(const char* path) noexcept override {
@@ -189,7 +191,14 @@ struct Recorder final : Backend {
         std::snprintf(text, sizeof(text), "cp%d %d %.0f %.1f", point, handle, value[0], value[1]);
         log.push_back(text);
     }
-    void release(int handle) noexcept override { log.push_back("release " + std::to_string(handle)); }
+    void release(int handle) noexcept override {
+        hard_releases.push_back(handle);
+        log.push_back("release " + std::to_string(handle));
+    }
+    void release_soft(int handle) noexcept override {
+        soft_releases.push_back(handle);
+        log.push_back("release " + std::to_string(handle));
+    }
     std::size_t count(const std::string& prefix) const {
         std::size_t n = 0;
         for (const auto& line : log)
@@ -330,15 +339,31 @@ void test_reconciler() {
     require(gone.count("release") == 0 && map_change.live_handles() == 0,
             "stop_all without a manager forgets handles");
 
+    // Natural cue end soft-stops so live particles fade out cleanly, while
+    // rewind / seek / pause / stop_all still cut off immediately.
+    {
+        Recorder soft_rec;
+        Reconciler soft_fx;
+        soft_fx.frame(soft_rec, &config, 1.5, true, false, place, &target);
+        soft_fx.frame(soft_rec, &config, 3.05, true, false, place, &target);
+        require(soft_rec.soft_releases.size() == 1 && soft_rec.hard_releases.empty(),
+                "natural cue end uses release_soft for fade-out tail");
+        soft_fx.frame(soft_rec, &config, 1.5, true, false, place, &target);
+        soft_fx.frame(soft_rec, &config, 1.5, true, true, place, &target);
+        require(soft_rec.hard_releases.size() == 1 && soft_rec.soft_releases.size() == 1,
+                "seeking uses immediate release");
+    }
+
     // Teardown.
     Recorder last;
     Reconciler session;
     session.frame(last, &config, 2.1, true, false, place, &target);
     session.stop_all(last);
     const Diagnostics counts = session.diagnostics();
-    require(last.count("release") == 2 && counts.starts == 2 && counts.stops == 2 &&
+    require(last.count("release") == 2 && last.hard_releases.size() == 2 &&
+                last.soft_releases.empty() && counts.starts == 2 && counts.stops == 2 &&
                 counts.active_count == 0,
-            "stop_all releases every owned effect");
+            "stop_all releases every owned effect immediately");
 }
 
 }  // namespace

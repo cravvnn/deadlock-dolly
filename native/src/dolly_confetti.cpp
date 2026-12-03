@@ -1011,14 +1011,14 @@ void api_set_transform(int handle, const Camera::Vec3& origin,
         return;
     setTransform(handle, origin, angles);
 }
-void api_destroy_and_release(int handle) noexcept {
+void api_destroy_and_release(int handle, bool immediate) noexcept {
     using Destroy = void(__fastcall*)(void*, int, bool);
     using Release = void(__fastcall*)(void*, int);
     std::scoped_lock lock(mutex);
     // Without a particle manager the engine already dropped every effect.
     if (!client || handle < 0 || !manager())
         return;
-    reinterpret_cast<Destroy>(client + destroy_offset)(nullptr, handle, true);
+    reinterpret_cast<Destroy>(client + destroy_offset)(nullptr, handle, immediate);
     reinterpret_cast<Release>(client + release_offset)(nullptr, handle);
 }
 Diagnostics diagnostics() noexcept {

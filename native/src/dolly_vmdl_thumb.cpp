@@ -1,4 +1,5 @@
 #include "dolly_vmdl_thumb.hpp"
+#include "dolly_vtex_decode.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <string>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -1909,11 +1911,34 @@ struct VertexBuffer {
     std::uint32_t position_offset = 0;
     NormalFormat normal = NormalFormat::Unsupported;
     std::uint32_t normal_offset = 0;
+    PositionFormat uv = PositionFormat::Unsupported;
+    std::uint32_t uv_offset = 0;
     bool meshopt = false;
+
+    static std::uint32_t format_byte_width(PositionFormat fmt) noexcept {
+        switch (fmt) {
+            case PositionFormat::Float3:
+                return 12;
+            case PositionFormat::Float4:
+                return 16;
+            case PositionFormat::Half4:
+            case PositionFormat::Unorm4:
+            case PositionFormat::Snorm4:
+            case PositionFormat::Float2:
+                return 8;
+            case PositionFormat::Half2:
+            case PositionFormat::Unorm2:
+            case PositionFormat::Snorm2:
+                return 4;
+            default:
+                return 0;
+        }
+    }
 
     bool finish_layout() noexcept {
         position = PositionFormat::Unsupported;
         normal = NormalFormat::Unsupported;
+        uv = PositionFormat::Unsupported;
         for (const Attribute& attribute : attributes) {
             if (attribute.semantic != 0) {
                 continue;
@@ -1924,32 +1949,14 @@ struct VertexBuffer {
             } else if (iequals(attribute.name, "NORMAL")) {
                 normal = normal_format(attribute.format);
                 normal_offset = attribute.offset;
+            } else if (iequals(attribute.name, "TEXCOORD")) {
+                uv = position_format(attribute.format);
+                uv_offset = attribute.offset;
             }
         }
-        if (position == PositionFormat::Unsupported) {
+        const std::uint32_t width = format_byte_width(position);
+        if (width == 0) {
             return false;
-        }
-        std::uint32_t width = 0;
-        switch (position) {
-            case PositionFormat::Float3:
-                width = 12;
-                break;
-            case PositionFormat::Float4:
-                width = 16;
-                break;
-            case PositionFormat::Half4:
-            case PositionFormat::Unorm4:
-            case PositionFormat::Snorm4:
-            case PositionFormat::Float2:
-                width = 8;
-                break;
-            case PositionFormat::Half2:
-            case PositionFormat::Unorm2:
-            case PositionFormat::Snorm2:
-                width = 4;
-                break;
-            default:
-                return false;
         }
         if (position_offset > stride || width > stride - position_offset) {
             return false;
@@ -1959,6 +1966,12 @@ struct VertexBuffer {
                 normal == NormalFormat::Float3 ? 12u : 4u;
             if (normal_offset > stride || normal_width > stride - normal_offset) {
                 normal = NormalFormat::Unsupported;
+            }
+        }
+        if (uv != PositionFormat::Unsupported) {
+            const std::uint32_t uv_width = format_byte_width(uv);
+            if (uv_width == 0 || uv_offset > stride || uv_width > stride - uv_offset) {
+                uv = PositionFormat::Unsupported;
             }
         }
         return true;
@@ -1976,29 +1989,10 @@ std::uint64_t needed_vertex_mask(const VertexBuffer& buffer) noexcept {
             mask |= 1ull << (byte / 4);
         }
     };
-    std::uint32_t position_width = 12;
-    switch (buffer.position) {
-        case PositionFormat::Float3:
-            position_width = 12;
-            break;
-        case PositionFormat::Float4:
-            position_width = 16;
-            break;
-        case PositionFormat::Half4:
-        case PositionFormat::Unorm4:
-        case PositionFormat::Snorm4:
-        case PositionFormat::Float2:
-            position_width = 8;
-            break;
-        case PositionFormat::Half2:
-        case PositionFormat::Unorm2:
-        case PositionFormat::Snorm2:
-            position_width = 4;
-            break;
-        default:
-            break;
+    add(buffer.position_offset, VertexBuffer::format_byte_width(buffer.position));
+    if (buffer.uv != PositionFormat::Unsupported) {
+        add(buffer.uv_offset, VertexBuffer::format_byte_width(buffer.uv));
     }
-    add(buffer.position_offset, position_width);
     if (mask == 0) {
         const std::uint32_t groups = buffer.stride / 4;
         mask = groups >= 64 ? ~0ull : ((1ull << groups) - 1ull);
@@ -2032,7 +2026,7 @@ struct DrawCall {
     std::uint32_t index_count = 0;
     std::uint32_t vertex_buffer = 0;
     std::uint32_t index_buffer = 0;
-    std::string_view material;
+    std::string material;
     bool transparent = false;
 };
 
@@ -3133,8 +3127,8 @@ void draw_ground_shadow(std::vector<std::uint8_t>& color, std::uint32_t width,
     }
 }
 
-void shade(const Vec3& normal, const Vec3& view, float height_t,
-           std::uint8_t out[3]) noexcept {
+void shade_light(const Vec3& normal, const Vec3& view, float height_t,
+                 float out_light[3]) noexcept {
     // Camera-facing normal: warm upper-front-left key, cool right-front fill,
     // hemisphere sky/ground ambient and a subtle Kara-blue Fresnel rim.
     constexpr float key_x = 0.549f;
@@ -3154,7 +3148,6 @@ void shade(const Vec3& normal, const Vec3& view, float height_t,
     const float height = std::clamp(height_t, 0.0f, 1.0f);
     const float sky[3] = {0.36f, 0.39f, 0.44f};
     const float ground[3] = {0.20f, 0.21f, 0.24f};
-    const float albedo[3] = {0.82f, 0.82f, 0.80f};
     const float key_color[3] = {1.0f, 0.94f, 0.86f};
     const float fill_color[3] = {0.66f, 0.76f, 0.94f};
     const float rim_color[3] = {0.28f, 0.62f, 1.0f};
@@ -3163,19 +3156,100 @@ void shade(const Vec3& normal, const Vec3& view, float height_t,
             (ground[channel] + (sky[channel] - ground[channel])
                                    * (normal.z * 0.5f + 0.5f))
             * (0.88f + height * 0.12f);
-        const float value = albedo[channel]
-                            * (ambient + key * 0.68f * key_color[channel]
-                               + fill * 0.24f * fill_color[channel]
-                               + rim * rim_color[channel]);
+        out_light[channel] = ambient + key * 0.68f * key_color[channel]
+                             + fill * 0.24f * fill_color[channel]
+                             + rim * rim_color[channel];
+    }
+}
+
+void shade(const Vec3& normal, const Vec3& view, float height_t,
+           std::uint8_t out[3]) noexcept {
+    float light[3] = {};
+    shade_light(normal, view, height_t, light);
+    const float albedo[3] = {0.82f, 0.82f, 0.80f};
+    for (int channel = 0; channel < 3; ++channel) {
         out[channel] = static_cast<std::uint8_t>(
-            std::clamp(value * 255.0f, 0.0f, 255.0f));
+            std::clamp(albedo[channel] * light[channel] * 255.0f, 0.0f, 255.0f));
     }
 }
 
 struct Triangle {
     float position[3][3];
     float normal[3][3];
+    float uv[3][2];
+    std::int16_t tex_index = -1;
 };
+
+std::string normalize_mat_key(std::string_view raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (char ch : raw) {
+        if (ch == '\\')
+            ch = '/';
+        else if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+        out.push_back(ch);
+    }
+    if (out.size() > 2 && out.compare(out.size() - 2, 2, "_c") == 0)
+        out.resize(out.size() - 2);
+    if (out.size() > 5 && out.compare(out.size() - 5, 5, ".vmat") == 0)
+        out.resize(out.size() - 5);
+    return out;
+}
+
+bool sample_uv(const VertexBuffer& buffer, std::uint32_t index,
+               float out[2]) noexcept {
+    if (!buffer.data || index >= buffer.count
+        || buffer.uv == PositionFormat::Unsupported) {
+        return false;
+    }
+    const std::size_t base =
+        static_cast<std::size_t>(index) * buffer.stride + buffer.uv_offset;
+    if (base >= buffer.data_size) {
+        return false;
+    }
+    const std::uint8_t* source = buffer.data.get() + base;
+    const std::size_t remaining = buffer.data_size - base;
+    float u = 0.0f, v = 0.0f;
+    switch (buffer.uv) {
+        case PositionFormat::Float2:
+        case PositionFormat::Float3:
+        case PositionFormat::Float4:
+            if (remaining < 8)
+                return false;
+            std::memcpy(&u, source, sizeof(float));
+            std::memcpy(&v, source + 4, sizeof(float));
+            break;
+        case PositionFormat::Half2:
+        case PositionFormat::Half4:
+            if (remaining < 4)
+                return false;
+            u = half_to_float(read_u16_at(source, 4, 0));
+            v = half_to_float(read_u16_at(source, 4, 2));
+            break;
+        case PositionFormat::Unorm2:
+        case PositionFormat::Unorm4:
+            if (remaining < 4)
+                return false;
+            u = static_cast<float>(read_u16_at(source, 4, 0)) / 65535.0f;
+            v = static_cast<float>(read_u16_at(source, 4, 2)) / 65535.0f;
+            break;
+        case PositionFormat::Snorm2:
+        case PositionFormat::Snorm4:
+            if (remaining < 4)
+                return false;
+            u = static_cast<float>(static_cast<std::int16_t>(read_u16_at(source, 4, 0))) / 32767.0f;
+            v = static_cast<float>(static_cast<std::int16_t>(read_u16_at(source, 4, 2))) / 32767.0f;
+            break;
+        default:
+            return false;
+    }
+    if (!std::isfinite(u) || !std::isfinite(v))
+        return false;
+    out[0] = u;
+    out[1] = v;
+    return true;
+}
 
 bool sample_position(const VertexBuffer& buffer, std::uint32_t index,
                      const Bounds& bounds, float out[3]) noexcept {
@@ -3281,9 +3355,15 @@ bool sample_position(const VertexBuffer& buffer, std::uint32_t index,
 bool collect_triangles(const MeshData& mesh,
                        const std::vector<DrawCall>& draw_calls,
                        std::vector<Triangle>& triangles,
-                       Bounds& bounds) noexcept {
+                       Bounds& bounds,
+                       const MaterialTexture* textures = nullptr,
+                       std::size_t texture_count = 0,
+                       bool* any_textured = nullptr) noexcept {
     triangles.clear();
     bounds = {};
+    if (any_textured) {
+        *any_textured = false;
+    }
     std::uint64_t total = 0;
     for (const DrawCall& draw : draw_calls) {
         if (draw.index_buffer >= mesh.index_buffers.size()
@@ -3305,7 +3385,29 @@ bool collect_triangles(const MeshData& mesh,
     triangles.reserve(static_cast<std::size_t>(
         std::min<std::uint64_t>(total, kMaxTriangles)));
 
+    std::vector<std::string> tex_keys;
+    if (textures && texture_count > 0) {
+        tex_keys.reserve(texture_count);
+        for (std::size_t t = 0; t < texture_count; ++t) {
+            tex_keys.push_back(textures[t].material ? normalize_mat_key(textures[t].material)
+                                                    : std::string{});
+        }
+    }
+    auto match_texture = [&](std::string_view material) -> std::int16_t {
+        if (tex_keys.empty() || material.empty())
+            return -1;
+        const std::string key = normalize_mat_key(material);
+        for (std::size_t t = 0; t < tex_keys.size(); ++t) {
+            if (!tex_keys[t].empty() && tex_keys[t] == key) {
+                return static_cast<std::int16_t>(t);
+            }
+        }
+        return -1;
+    };
+
     std::vector<std::vector<float>> positions(mesh.vertex_buffers.size());
+    std::vector<std::vector<float>> uvs(mesh.vertex_buffers.size());
+    std::vector<char> has_uvs(mesh.vertex_buffers.size(), 0);
     std::vector<char> needed(mesh.vertex_buffers.size(), 0);
     for (const DrawCall& draw : draw_calls) {
         if (draw.vertex_buffer < mesh.vertex_buffers.size()) {
@@ -3327,12 +3429,24 @@ bool collect_triangles(const MeshData& mesh,
         }
         positions[i].assign(static_cast<std::size_t>(decoded) * 3,
                             std::numeric_limits<float>::quiet_NaN());
+        const bool want_uv = !tex_keys.empty() && buffer.uv != PositionFormat::Unsupported;
+        if (want_uv) {
+            uvs[i].assign(static_cast<std::size_t>(decoded) * 2, 0.0f);
+            has_uvs[i] = 1;
+        }
         for (std::uint32_t vertex = 0; vertex < decoded; ++vertex) {
             float point[3] = {};
             if (sample_position(buffer, vertex, mesh.bounds, point)) {
                 positions[i][static_cast<std::size_t>(vertex) * 3] = point[0];
                 positions[i][static_cast<std::size_t>(vertex) * 3 + 1] = point[1];
                 positions[i][static_cast<std::size_t>(vertex) * 3 + 2] = point[2];
+            }
+            if (want_uv) {
+                float tc[2] = {};
+                if (sample_uv(buffer, vertex, tc)) {
+                    uvs[i][static_cast<std::size_t>(vertex) * 2] = tc[0];
+                    uvs[i][static_cast<std::size_t>(vertex) * 2 + 1] = tc[1];
+                }
             }
         }
     }
@@ -3357,6 +3471,13 @@ bool collect_triangles(const MeshData& mesh,
         if (count == 0) {
             continue;
         }
+        std::int16_t draw_tex = match_texture(draw.material);
+        if (draw_tex >= 0 && textures[draw_tex].rgba != nullptr && has_uvs[draw.vertex_buffer] == 0) {
+            draw_tex = -1;
+        }
+        if (draw_tex >= 0 && any_textured) {
+            *any_textured = true;
+        }
         const std::size_t budget =
             total <= kMaxTriangles
                 ? count
@@ -3372,6 +3493,7 @@ bool collect_triangles(const MeshData& mesh,
                     : static_cast<std::size_t>(
                           (static_cast<std::uint64_t>(step) * count) / samples);
             Triangle out{};
+            out.tex_index = draw_tex;
             bool okay = true;
             for (int corner = 0; corner < 3 && okay; ++corner) {
                 const std::size_t at = draw.start_index + triangle * 3
@@ -3393,6 +3515,13 @@ bool collect_triangles(const MeshData& mesh,
                 out.position[corner][0] = point[0];
                 out.position[corner][1] = point[1];
                 out.position[corner][2] = point[2];
+                if (has_uvs[draw.vertex_buffer]) {
+                    const float* tc =
+                        uvs[draw.vertex_buffer].data()
+                        + static_cast<std::size_t>(vertex) * 2;
+                    out.uv[corner][0] = tc[0];
+                    out.uv[corner][1] = tc[1];
+                }
             }
             if (!okay) {
                 continue;
@@ -3431,11 +3560,42 @@ struct Projected {
     float inverse_depth = 0.0f;
 };
 
+inline void sample_texture_bilinear(const MaterialTexture& tex, float u, float v,
+                                    float out_rgba[4]) noexcept {
+    const float wu = u - std::floor(u);
+    const float wv = v - std::floor(v);
+    const float fx = wu * static_cast<float>(tex.width) - 0.5f;
+    const float fy = wv * static_cast<float>(tex.height) - 0.5f;
+    const int w = static_cast<int>(tex.width);
+    const int h = static_cast<int>(tex.height);
+    int x0 = static_cast<int>(std::floor(fx));
+    int y0 = static_cast<int>(std::floor(fy));
+    const float tx = fx - static_cast<float>(x0);
+    const float ty = fy - static_cast<float>(y0);
+    x0 = ((x0 % w) + w) % w;
+    y0 = ((y0 % h) + h) % h;
+    const int x1 = (x0 + 1) % w;
+    const int y1 = (y0 + 1) % h;
+    const std::uint8_t* p00 = tex.rgba + (static_cast<std::size_t>(y0) * tex.width + x0) * 4u;
+    const std::uint8_t* p10 = tex.rgba + (static_cast<std::size_t>(y0) * tex.width + x1) * 4u;
+    const std::uint8_t* p01 = tex.rgba + (static_cast<std::size_t>(y1) * tex.width + x0) * 4u;
+    const std::uint8_t* p11 = tex.rgba + (static_cast<std::size_t>(y1) * tex.width + x1) * 4u;
+    const float w00 = (1.0f - tx) * (1.0f - ty);
+    const float w10 = tx * (1.0f - ty);
+    const float w01 = (1.0f - tx) * ty;
+    const float w11 = tx * ty;
+    for (int ch = 0; ch < 4; ++ch) {
+        out_rgba[ch] = (w00 * p00[ch] + w10 * p10[ch] + w01 * p01[ch] + w11 * p11[ch]) * (1.0f / 255.0f);
+    }
+}
+
 void rasterize(const std::vector<Triangle>& triangles, std::size_t begin,
                std::size_t end, std::uint32_t width, std::uint32_t height,
                const Camera& camera, const Bounds& bounds,
                std::vector<float>& depth,
-               std::vector<std::uint8_t>& color) noexcept {
+               std::vector<std::uint8_t>& color,
+               const MaterialTexture* textures = nullptr,
+               std::size_t texture_count = 0) noexcept {
     const float max_wf = static_cast<float>(width) - 1.0f;
     const float max_hf = static_cast<float>(height) - 1.0f;
     const float z_span = std::max(1e-3f, bounds.max[2] - bounds.min[2]);
@@ -3498,8 +3658,39 @@ void rasterize(const std::vector<Triangle>& triangles, std::size_t begin,
             (triangle.position[0][2] + triangle.position[1][2]
              + triangle.position[2][2]) / 3.0f;
         const float height_t = (centroid_z - bounds.min[2]) / z_span;
+
+        const MaterialTexture* tex =
+            (textures && triangle.tex_index >= 0
+             && static_cast<std::size_t>(triangle.tex_index) < texture_count)
+                ? &textures[triangle.tex_index]
+                : nullptr;
+        const bool has_map = tex && tex->rgba != nullptr && tex->width > 0 && tex->height > 0;
+        float light[3] = {};
         std::uint8_t shaded[3] = {};
-        shade(normal, camera.forward, height_t, shaded);
+        if (tex) {
+            shade_light(normal, camera.forward, height_t, light);
+            // Slightly lift lighting floor for textured albedo so dark metals
+            // and wood props remain clearly legible at 96x96.
+            for (int c = 0; c < 3; ++c) {
+                light[c] = std::min(1.45f, 0.22f + light[c] * 0.96f);
+            }
+            if (!has_map) {
+                for (int c = 0; c < 3; ++c) {
+                    shaded[c] = static_cast<std::uint8_t>(
+                        std::clamp(0.82f * tex->tint[c] * light[c] * 255.0f, 0.0f, 255.0f));
+                }
+            }
+        } else {
+            shade(normal, camera.forward, height_t, shaded);
+        }
+
+        const float u0z = triangle.uv[0][0] * projected[0].inverse_depth;
+        const float v0z = triangle.uv[0][1] * projected[0].inverse_depth;
+        const float u1z = triangle.uv[1][0] * projected[1].inverse_depth;
+        const float v1z = triangle.uv[1][1] * projected[1].inverse_depth;
+        const float u2z = triangle.uv[2][0] * projected[2].inverse_depth;
+        const float v2z = triangle.uv[2][1] * projected[2].inverse_depth;
+
         for (int y = min_y; y <= max_y; ++y) {
             const float py = static_cast<float>(y) + 0.5f;
             for (int x = min_x; x <= max_x; ++x) {
@@ -3522,11 +3713,25 @@ void rasterize(const std::vector<Triangle>& triangles, std::size_t begin,
                 if (inv_depth <= depth[pixel]) {
                     continue;
                 }
-                depth[pixel] = inv_depth;
-                std::uint8_t* output = color.data() + pixel * 3;
-                output[0] = shaded[0];
-                output[1] = shaded[1];
-                output[2] = shaded[2];
+                if (has_map && inv_depth > 1e-8f) {
+                    const float z = 1.0f / inv_depth;
+                    const float u = (w0 * u0z + w1 * u1z + w2 * u2z) * z;
+                    const float v = (w0 * v0z + w1 * v1z + w2 * v2z) * z;
+                    float sample[4] = {};
+                    sample_texture_bilinear(*tex, u, v, sample);
+                    depth[pixel] = inv_depth;
+                    std::uint8_t* output = color.data() + pixel * 3;
+                    for (int c = 0; c < 3; ++c) {
+                        output[c] = static_cast<std::uint8_t>(
+                            std::clamp(sample[c] * tex->tint[c] * light[c] * 255.0f, 0.0f, 255.0f));
+                    }
+                } else {
+                    depth[pixel] = inv_depth;
+                    std::uint8_t* output = color.data() + pixel * 3;
+                    output[0] = shaded[0];
+                    output[1] = shaded[1];
+                    output[2] = shaded[2];
+                }
             }
         }
     }
@@ -3534,7 +3739,9 @@ void rasterize(const std::vector<Triangle>& triangles, std::size_t begin,
 
 bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
                  std::uint32_t width, std::uint32_t height,
-                 std::uint8_t* out_rgba) noexcept {
+                 std::uint8_t* out_rgba,
+                 const MaterialTexture* textures = nullptr,
+                 std::size_t texture_count = 0) noexcept {
     if (width < 8 || height < 8 || out_rgba == nullptr || triangles.empty()) {
         return false;
     }
@@ -3643,7 +3850,7 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
     }
     if (parts <= 1) {
         rasterize(triangles, 0, triangles.size(), render_width, render_height,
-                  camera, bounds, depth, color);
+                  camera, bounds, depth, color, textures, texture_count);
     } else {
         std::vector<std::vector<std::uint8_t>> part_colors(
             parts - 1, color);
@@ -3655,7 +3862,7 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
             const std::size_t finish = triangles.size() * (part + 1) / parts;
             rasterize(triangles, begin, finish, render_width, render_height,
                       camera, bounds, part_depths[part - 1],
-                      part_colors[part - 1]);
+                      part_colors[part - 1], textures, texture_count);
         };
         try {
             for (std::size_t part = 1; part < parts; ++part) {
@@ -3667,7 +3874,7 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
         const std::size_t begin = 0;
         const std::size_t finish = triangles.size() / parts;
         rasterize(triangles, begin, finish, render_width, render_height, camera,
-                  bounds, depth, color);
+                  bounds, depth, color, textures, texture_count);
         for (std::thread& thread : pool) {
             if (thread.joinable()) {
                 thread.join();
@@ -3745,9 +3952,12 @@ bool render_mesh(const std::vector<Triangle>& triangles, const Bounds& bounds,
 
 }  // namespace
 
-bool render_thumbnail(const std::uint8_t* data, std::size_t size,
-                      std::uint32_t width, std::uint32_t height,
-                      std::uint8_t* out_rgba, RenderStats* stats) noexcept {
+bool render_thumbnail_textured(const std::uint8_t* data, std::size_t size,
+                               const MaterialTexture* textures,
+                               std::size_t texture_count,
+                               std::uint32_t width, std::uint32_t height,
+                               std::uint8_t* out_rgba,
+                               RenderStats* stats) noexcept {
     if (data == nullptr || size == 0 || out_rgba == nullptr || width < 8
         || height < 8 || width > 1024 || height > 1024) {
         return false;
@@ -3786,20 +3996,26 @@ bool render_thumbnail(const std::uint8_t* data, std::size_t size,
         }
         std::vector<Triangle> triangles;
         Bounds bounds;
+        bool any_textured = false;
         bool collected =
-            collect_triangles(mesh, mesh.draw_calls, triangles, bounds);
+            collect_triangles(mesh, mesh.draw_calls, triangles, bounds,
+                              textures, texture_count, &any_textured);
         if (!collected && mesh.unfiltered_draw_calls.size() > mesh.draw_calls.size()) {
             collected = collect_triangles(mesh, mesh.unfiltered_draw_calls,
-                                          triangles, bounds);
+                                          triangles, bounds,
+                                          textures, texture_count, &any_textured);
         }
         if (!collected) {
             return false;
         }
-        if (!render_mesh(triangles, bounds, width, height, out_rgba)) {
+        if (!render_mesh(triangles, bounds, width, height, out_rgba,
+                         textures, texture_count)) {
             if (mesh.unfiltered_draw_calls.size() > mesh.draw_calls.size()
                 && collect_triangles(mesh, mesh.unfiltered_draw_calls,
-                                     triangles, bounds)) {
-                if (!render_mesh(triangles, bounds, width, height, out_rgba)) {
+                                     triangles, bounds,
+                                     textures, texture_count, &any_textured)) {
+                if (!render_mesh(triangles, bounds, width, height, out_rgba,
+                                 textures, texture_count)) {
                     return false;
                 }
             } else {
@@ -3816,6 +4032,7 @@ bool render_thumbnail(const std::uint8_t* data, std::size_t size,
             stats->triangles = static_cast<std::uint32_t>(triangles.size());
             stats->drawn_triangles = static_cast<std::uint32_t>(triangles.size());
             stats->meshopt = false;
+            stats->textured = any_textured;
             for (const VertexBuffer& buffer : mesh.vertex_buffers) {
                 stats->meshopt = stats->meshopt || buffer.meshopt;
             }
@@ -3824,6 +4041,212 @@ bool render_thumbnail(const std::uint8_t* data, std::size_t size,
             }
         }
         return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool render_thumbnail(const std::uint8_t* data, std::size_t size,
+                      std::uint32_t width, std::uint32_t height,
+                      std::uint8_t* out_rgba, RenderStats* stats) noexcept {
+    return render_thumbnail_textured(data, size, nullptr, 0, width, height,
+                                     out_rgba, stats);
+}
+
+std::size_t extract_vmdl_materials(const std::uint8_t* data, std::size_t size,
+                                   char* out_buf, std::size_t out_cap) noexcept {
+    if (!data || size < 16 || !out_buf || out_cap < 2) {
+        return 0;
+    }
+    out_buf[0] = '\0';
+    try {
+        std::vector<Block> blocks;
+        if (!parse_resource(data, size, blocks)) {
+            return 0;
+        }
+        std::vector<std::string> unique;
+        auto push_unique = [&](const std::string& mat) {
+            if (mat.empty() || helper_material(mat) || unique.size() >= 16)
+                return;
+            const std::string key = normalize_mat_key(mat);
+            for (const std::string& existing : unique) {
+                if (normalize_mat_key(existing) == key)
+                    return;
+            }
+            unique.push_back(mat);
+        };
+        auto scan_mesh_kv = [&](const Kv3Value& root) {
+            MeshData tmp;
+            read_draw_calls(root, tmp);
+            for (const DrawCall& call : tmp.draw_calls) {
+                if (!call.transparent)
+                    push_unique(call.material);
+            }
+            if (unique.empty()) {
+                for (const DrawCall& call : tmp.draw_calls)
+                    push_unique(call.material);
+            }
+        };
+        if (const Block* ctrl_block = find_block(blocks, kTag('C', 'T', 'R', 'L'))) {
+            Kv3Parser ctrl_parser;
+            if (decode_kv3_block(data, size, *ctrl_block, ctrl_parser)) {
+                const Kv3Value* entries = kv_member(ctrl_parser.root(), "embedded_meshes");
+                if (entries && entries->type == Kv3Value::Type::Array) {
+                    for (const Kv3Value& entry : entries->items) {
+                        std::int64_t data_block = -1;
+                        if (const Kv3Value* db = kv_first_member(entry, {"m_nDataBlock", "data_block"})) {
+                            kv_int(db, data_block);
+                        }
+                        if (data_block >= 0 && static_cast<std::size_t>(data_block) < blocks.size()) {
+                            Kv3Parser mp;
+                            if (decode_kv3_block(data, size, blocks[static_cast<std::size_t>(data_block)], mp)) {
+                                scan_mesh_kv(mp.root());
+                            }
+                        }
+                        if (unique.size() >= 16)
+                            break;
+                    }
+                }
+            }
+        }
+        if (unique.empty()) {
+            if (const Block* data_block = find_block(blocks, kTag('D', 'A', 'T', 'A'))) {
+                Kv3Parser dp;
+                if (decode_kv3_block(data, size, *data_block, dp)) {
+                    scan_mesh_kv(dp.root());
+                }
+            }
+        }
+        std::size_t written = 0;
+        for (const std::string& mat : unique) {
+            const std::size_t need = mat.size() + (written > 0 ? 1u : 0u);
+            if (written + need >= out_cap)
+                break;
+            if (written > 0)
+                out_buf[written++] = '\n';
+            std::memcpy(out_buf + written, mat.data(), mat.size());
+            written += mat.size();
+        }
+        out_buf[written] = '\0';
+        return written;
+    } catch (...) {
+        out_buf[0] = '\0';
+        return 0;
+    }
+}
+
+bool extract_vmat_color(const std::uint8_t* vmat_data, std::size_t vmat_size,
+                        char* out_path, std::size_t out_cap,
+                        float out_tint[3]) noexcept {
+    if (out_tint) {
+        out_tint[0] = out_tint[1] = out_tint[2] = 1.0f;
+    }
+    if (out_path && out_cap > 0) {
+        out_path[0] = '\0';
+    }
+    if (!vmat_data || vmat_size < 16) {
+        return false;
+    }
+    try {
+        std::vector<Block> blocks;
+        if (!parse_resource(vmat_data, vmat_size, blocks)) {
+            return false;
+        }
+        std::string color_path;
+        bool has_tint = false;
+        if (const Block* data_block = find_block(blocks, kTag('D', 'A', 'T', 'A'))) {
+            Kv3Parser dp;
+            if (decode_kv3_block(vmat_data, vmat_size, *data_block, dp)) {
+                const Kv3Value& root = dp.root();
+                if (const Kv3Value* texs = kv_member(root, "m_textureParams")) {
+                    if (texs->type == Kv3Value::Type::Array) {
+                        std::string fallback;
+                        for (const Kv3Value& param : texs->items) {
+                            const std::string_view name = kv_string(kv_member(param, "m_name"));
+                            const std::string_view val = kv_string(kv_first_member(param, {"m_pValue", "m_value"}));
+                            if (name.empty() || val.empty())
+                                continue;
+                            if (iequals(name, "g_tColor") || iequals(name, "g_tColorA")
+                                || iequals(name, "g_tColor0") || iequals(name, "g_tAlbedo")) {
+                                color_path = std::string(val);
+                                break;
+                            }
+                            if (fallback.empty()
+                                && (icontains(name, "color") || icontains(name, "albedo"))
+                                && !icontains(val, "default_color")) {
+                                fallback = std::string(val);
+                            }
+                        }
+                        if (color_path.empty() && !fallback.empty()) {
+                            color_path = std::move(fallback);
+                        }
+                    }
+                }
+                if (out_tint) {
+                    if (const Kv3Value* vecs = kv_member(root, "m_vectorParams")) {
+                        if (vecs->type == Kv3Value::Type::Array) {
+                            for (const Kv3Value& param : vecs->items) {
+                                const std::string_view name = kv_string(kv_member(param, "m_name"));
+                                if (!iequals(name, "g_vColorTint"))
+                                    continue;
+                                const Kv3Value* val = kv_first_member(param, {"m_value", "m_vValue"});
+                                if (val && val->type == Kv3Value::Type::Array && val->items.size() >= 3) {
+                                    double rgb[3]{1.0, 1.0, 1.0};
+                                    if (kv_number(&val->items[0], rgb[0])
+                                        && kv_number(&val->items[1], rgb[1])
+                                        && kv_number(&val->items[2], rgb[2])) {
+                                        for (int c = 0; c < 3; ++c) {
+                                            out_tint[c] = std::clamp(static_cast<float>(rgb[c]), 0.0f, 2.0f);
+                                        }
+                                        has_tint = true;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback: inspect RERL external resource references for a `_color_` / `_albedo_` `.vtex`.
+        if (color_path.empty()) {
+            if (const Block* rerl = find_block(blocks, kTag('R', 'E', 'R', 'L'))) {
+                if (rerl->offset <= vmat_size && rerl->size <= vmat_size - rerl->offset
+                    && rerl->size >= 8) {
+                    const std::size_t base = rerl->offset;
+                    const std::uint32_t arr_rel = read_u32_at(vmat_data, vmat_size, base);
+                    const std::uint32_t arr_cnt = read_u32_at(vmat_data, vmat_size, base + 4);
+                    const std::size_t arr = base + arr_rel;
+                    if (arr_cnt <= 128 && arr <= base + rerl->size
+                        && static_cast<std::size_t>(arr_cnt) * 16u <= (base + rerl->size) - arr) {
+                        for (std::uint32_t i = 0; i < arr_cnt; ++i) {
+                            const std::size_t row = arr + static_cast<std::size_t>(i) * 16u;
+                            const std::uint32_t srel = read_u32_at(vmat_data, vmat_size, row + 8);
+                            const std::size_t spos = row + 8 + srel;
+                            if (spos >= base + rerl->size)
+                                continue;
+                            const char* s = reinterpret_cast<const char*>(vmat_data + spos);
+                            const std::size_t max_len = (base + rerl->size) - spos;
+                            const std::size_t len = strnlen(s, std::min<std::size_t>(max_len, 256));
+                            const std::string_view sv(s, len);
+                            if (icontains(sv, ".vtex")
+                                && (icontains(sv, "_color") || icontains(sv, "_albedo")
+                                    || icontains(sv, "basecolor"))
+                                && !icontains(sv, "default_")) {
+                                color_path = std::string(sv);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (!color_path.empty() && out_path && out_cap > 0) {
+            const std::size_t copy_len = std::min(color_path.size(), out_cap - 1);
+            std::memcpy(out_path, color_path.data(), copy_len);
+            out_path[copy_len] = '\0';
+        }
+        return !color_path.empty() || has_tint;
     } catch (...) {
         return false;
     }
@@ -3868,6 +4291,59 @@ DOLLY_VMDL_THUMB_EXPORT int dolly_render_vmdl_thumbnail(
     std::uint32_t height, std::uint8_t* out_rgba) noexcept {
     return dolly::vmdl::render_thumbnail(vmdl_data, vmdl_size, width, height,
                                          out_rgba)
+               ? 1
+               : 0;
+}
+
+DOLLY_VMDL_THUMB_EXPORT int dolly_extract_vmdl_materials(
+    const std::uint8_t* vmdl_data, std::size_t vmdl_size,
+    char* out_buf, std::size_t out_cap) noexcept {
+    return static_cast<int>(
+        dolly::vmdl::extract_vmdl_materials(vmdl_data, vmdl_size, out_buf, out_cap));
+}
+
+DOLLY_VMDL_THUMB_EXPORT int dolly_extract_vmat_color(
+    const std::uint8_t* vmat_data, std::size_t vmat_size,
+    char* out_path, std::size_t out_cap, float* out_tint_rgb3) noexcept {
+    return dolly::vmdl::extract_vmat_color(vmat_data, vmat_size, out_path, out_cap,
+                                           out_tint_rgb3)
+               ? 1
+               : 0;
+}
+
+DOLLY_VMDL_THUMB_EXPORT int dolly_decode_vtex_mip(
+    const std::uint8_t* vtex_data, std::size_t vtex_size,
+    std::uint32_t max_dim, std::uint32_t* out_width, std::uint32_t* out_height,
+    std::uint8_t* out_rgba, std::size_t out_cap) noexcept {
+    if (!out_width || !out_height || !out_rgba)
+        return 0;
+    dolly::vtex::DecodedImage img;
+    if (!dolly::vtex::decode_vtex_mip(vtex_data, vtex_size, max_dim, img))
+        return 0;
+    if (img.rgba.size() > out_cap)
+        return 0;
+    *out_width = img.width;
+    *out_height = img.height;
+    std::memcpy(out_rgba, img.rgba.data(), img.rgba.size());
+    return 1;
+}
+
+DOLLY_VMDL_THUMB_EXPORT int dolly_render_vmdl_thumbnail_textured(
+    const std::uint8_t* vmdl_data, std::size_t vmdl_size,
+    const dolly::vmdl::MaterialTexture* textures, std::size_t texture_count,
+    std::uint32_t width, std::uint32_t height, std::uint8_t* out_rgba) noexcept {
+    return dolly::vmdl::render_thumbnail_textured(vmdl_data, vmdl_size, textures,
+                                                  texture_count, width, height,
+                                                  out_rgba)
+               ? 1
+               : 0;
+}
+
+DOLLY_VMDL_THUMB_EXPORT int dolly_render_vtex_card(
+    const std::uint8_t* vtex_data, std::size_t vtex_size,
+    std::uint32_t width, std::uint32_t height, std::uint8_t* out_rgba) noexcept {
+    return dolly::vtex::render_portrait_card(vtex_data, vtex_size, width, height,
+                                             out_rgba)
                ? 1
                : 0;
 }

@@ -147,6 +147,9 @@ struct Backend {
     virtual void transform(int handle, const float origin[3], const float angles[3]) noexcept = 0;
     virtual void control(int handle, int point, const float value[3]) noexcept = 0;
     virtual void release(int handle) noexcept = 0;
+    // Soft stop at a cue's natural end: stop emission so live particles fade
+    // out cleanly (defaults to immediate release for test backends).
+    virtual void release_soft(int handle) noexcept { release(handle); }
 };
 // Where one live cue sits at `t` (world origin and angles); false while its
 // target is missing, which holds the effect where it was (or delays a spawn).
@@ -189,7 +192,7 @@ private:
     std::uintptr_t manager_token_ = 0;
     Diagnostics counts_{};
     void forget_all() noexcept;
-    void release(Backend& backend, Slot& slot) noexcept;
+    void release(Backend& backend, Slot& slot, bool soft = false) noexcept;
 };
 
 }  // namespace dolly::stage_fx

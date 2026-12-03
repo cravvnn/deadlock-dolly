@@ -61,7 +61,8 @@ void api_set_control(int handle, int cp, const Camera::Vec3& value) noexcept;
 // Control point 0 (origin and orientation) of `handle`.
 void api_set_transform(int handle, const Camera::Vec3& origin,
                        const Camera::Angles& angles) noexcept;
-// Destroy (immediately) then release `handle`.
-void api_destroy_and_release(int handle) noexcept;
+// Destroy (`immediate` false lets live particles fade out / play their endcap)
+// then release `handle`.
+void api_destroy_and_release(int handle, bool immediate = true) noexcept;
 
 } // namespace dolly::confetti

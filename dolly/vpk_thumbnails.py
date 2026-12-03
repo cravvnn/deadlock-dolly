@@ -17,13 +17,14 @@ thread, drops duplicate requests and is bounded.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Iterable
 import ctypes
 import hashlib
 import logging
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import queue
 import re
 import struct
@@ -73,15 +74,109 @@ _NUMBER = re.compile(rb"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
 # Bump when the model renderer changes; ensure_model_thumbnail_version clears
 # the old model tiles (never thumbs/lights/*.png) before the first new render.
-THUMB_VERSION = "v2-mesh-2"
+THUMB_VERSION = "v3-textured-1"
 THUMB_VERSION_NAME = ".thumb_version"
 _VERSION_GUARD = threading.Lock()
 _MAX_NATIVE_PAYLOAD_BYTES = 96 * 1024 * 1024
+_VMAT_PREFIX_BYTES = 32 * 1024
+_VTEX_MIP_PREFIX_BYTES = 48 * 1024
+_VTEX_CARD_PREFIX_BYTES = 200 * 1024
+_VTEX_TARGET_MIP = 128
+_VMAT_CACHE_LIMIT = 1024
+_VTEX_CACHE_LIMIT = 256
 
 _NATIVE_RENDERER = None
+_NATIVE_FUNCS: dict[str, object] = {}
 _NATIVE_LIBRARY = None
 _NATIVE_LOADED = False
 _NATIVE_GUARD = threading.Lock()
+
+_TEX_CACHE_GUARD = threading.Lock()
+_VMAT_COLOR_CACHE: OrderedDict[tuple[str, str], tuple[str, tuple[float, float, float]] | None] = OrderedDict()
+_VTEX_MIP_CACHE: OrderedDict[tuple[str, str], tuple[int, int, bytes] | None] = OrderedDict()
+
+# Exact hero character model stem -> Panorama hero portrait card stem
+# (`panorama/images/heroes/<stem>_card_psd.vtex_c` or `*_sm_psd.vtex_c`).
+# Weapons, turrets, pigeons and other sub-props under models/heroes_* are
+# deliberately excluded so they render as textured 3D models.
+_HERO_CARD_STEMS = {
+    "abrams": "bull",
+    "archer": "archer",
+    "archer_v2": "archer",
+    "artist": "artist",
+    "astro": "astro",
+    "atlas_detective": "bull",
+    "baba": "baba",
+    "bebop": "bebop",
+    "boho": "hornet",
+    "bookworm": "bookworm",
+    "chessmaster": "chessmaster",
+    "chrono": "chrono",
+    "deadpack": "deadpack",
+    "digger": "digger",
+    "doorman": "doorman",
+    "drifter": "drifter",
+    "dynamo": "sumo",
+    "engineer": "engineer",
+    "familiar": "familiar",
+    "familiar_wip": "familiar",
+    "fencer": "fencer",
+    "fortuna": "fortuna",
+    "frank": "frank",
+    "geist": "spectre",
+    "gen_man": "trapper",
+    "ghost": "spectre",
+    "gigawatt_prisoner": "gigawatt",
+    "graffiti_girl": "graf",
+    "haze": "haze",
+    "hornet": "hornet",
+    "inferno": "inferno",
+    "ivy": "tengu",
+    "kelvin": "kelvin",
+    "lash": "lash",
+    "magician": "magician",
+    "mcginnis": "engineer",
+    "mirage": "mirage",
+    "nano": "nano",
+    "necro": "necro",
+    "nurse": "nurse",
+    "operative": "operative",
+    "pocket": "synth",
+    "priest": "priest",
+    "prof_dynamo": "sumo",
+    "punkgoat": "punkgoat",
+    "ratking": "ratking",
+    "shiv": "shiv",
+    "synth": "synth",
+    "tengu": "tengu",
+    "unicorn": "unicorn",
+    "vampirebat": "vampirebat",
+    "viper": "kali",
+    "viscous": "viscous",
+    "warden": "warden",
+    "werewolf": "werewolf",
+    "werewolf_transform": "werewolf_wolf",
+    "wraith": "wraith",
+    "wrecker": "wrecker",
+    "yamato": "yamato",
+}
+
+
+class _MaterialTextureC(ctypes.Structure):
+    _fields_ = [
+        ("material", ctypes.c_char_p),
+        ("rgba", ctypes.POINTER(ctypes.c_uint8)),
+        ("width", ctypes.c_uint32),
+        ("height", ctypes.c_uint32),
+        ("tint", ctypes.c_float * 3),
+    ]
+
+
+def clear_texture_caches() -> None:
+    """Clear the in-memory material and low-mip texture LRU caches (tests)."""
+    with _TEX_CACHE_GUARD:
+        _VMAT_COLOR_CACHE.clear()
+        _VTEX_MIP_CACHE.clear()
 
 
 def _native_dll_candidates() -> tuple[Path, ...]:
@@ -121,20 +216,225 @@ def _native_renderer():
             function.restype = ctypes.c_int
             _NATIVE_LIBRARY = library
             _NATIVE_RENDERER = function
+            # Optional textured-thumbnail & hero-card exports (graceful if older DLL).
+            try:
+                fn_mats = library.dolly_extract_vmdl_materials
+                fn_mats.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+                                    ctypes.c_char_p, ctypes.c_size_t]
+                fn_mats.restype = ctypes.c_int
+
+                fn_vmat = library.dolly_extract_vmat_color
+                fn_vmat.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+                                    ctypes.c_char_p, ctypes.c_size_t,
+                                    ctypes.POINTER(ctypes.c_float)]
+                fn_vmat.restype = ctypes.c_int
+
+                fn_vtex = library.dolly_decode_vtex_mip
+                fn_vtex.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+                                    ctypes.c_uint32,
+                                    ctypes.POINTER(ctypes.c_uint32),
+                                    ctypes.POINTER(ctypes.c_uint32),
+                                    ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t]
+                fn_vtex.restype = ctypes.c_int
+
+                fn_tex = library.dolly_render_vmdl_thumbnail_textured
+                fn_tex.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+                                   ctypes.POINTER(_MaterialTextureC), ctypes.c_size_t,
+                                   ctypes.c_uint32, ctypes.c_uint32,
+                                   ctypes.POINTER(ctypes.c_uint8)]
+                fn_tex.restype = ctypes.c_int
+
+                fn_card = library.dolly_render_vtex_card
+                fn_card.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t,
+                                    ctypes.c_uint32, ctypes.c_uint32,
+                                    ctypes.POINTER(ctypes.c_uint8)]
+                fn_card.restype = ctypes.c_int
+
+                _NATIVE_FUNCS["materials"] = fn_mats
+                _NATIVE_FUNCS["vmat"] = fn_vmat
+                _NATIVE_FUNCS["vtex"] = fn_vtex
+                _NATIVE_FUNCS["textured"] = fn_tex
+                _NATIVE_FUNCS["card"] = fn_card
+            except AttributeError:
+                pass
         except (OSError, AttributeError, ImportError, ValueError):
             LOG.debug("The native model thumbnail renderer is unavailable",
                       exc_info=True)
         return _NATIVE_RENDERER
 
 
-def _render_native(payload: bytes) -> bytes | None:
-    """RGBA pixels from the native mesh renderer, or ``None`` for the fallback."""
+def _lru_get(cache: OrderedDict, key):
+    with _TEX_CACHE_GUARD:
+        if key in cache:
+            cache.move_to_end(key)
+            return True, cache[key]
+    return False, None
+
+
+def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
+    with _TEX_CACHE_GUARD:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > limit:
+            cache.popitem(last=False)
+
+
+def _hero_portrait_candidates(model: str) -> tuple[str, ...]:
+    """Stock Panorama portrait `.vtex_c` candidates for a playable hero model."""
+    lower = model.replace("\\", "/").casefold()
+    if not (lower.startswith("models/heroes_wip/") or lower.startswith("models/heroes_staging/")):
+        return ()
+    stem = PurePosixPath(lower).name
+    for suffix in (".vmdl_c", ".vmdl"):
+        if stem.endswith(suffix):
+            stem = stem[:-len(suffix)]
+            break
+    card = _HERO_CARD_STEMS.get(stem)
+    if not card:
+        return ()
+    return (
+        f"panorama/images/heroes/{card}_card_psd.vtex_c",
+        f"panorama/images/heroes/{card}_sm_psd.vtex_c",
+        f"panorama/images/heroes/{card}_sm_png.vtex_c",
+    )
+
+
+def _render_hero_card(model: str, vpk_path) -> bytes | None:
+    """RGBA pixels from a stock Panorama hero portrait card, or ``None``."""
+    if vpk_path is None:
+        return None
+    _native_renderer()
+    fn_card = _NATIVE_FUNCS.get("card")
+    if fn_card is None:
+        return None
+    candidates = _hero_portrait_candidates(model)
+    if not candidates:
+        return None
+    from . import vpk_models
+    for resource in candidates:
+        raw = vpk_models.read_vpk_asset_prefix(
+            vpk_path, resource, max_bytes=_VTEX_CARD_PREFIX_BYTES)
+        if not raw or len(raw) < 64:
+            continue
+        try:
+            src = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+            out = (ctypes.c_uint8 * (THUMB_SIZE * THUMB_SIZE * 4))()
+            if fn_card(src, len(raw), THUMB_SIZE, THUMB_SIZE, out) == 1:
+                pixels = bytes(out)
+                if any(pixels[3::4]):
+                    return pixels
+        except (OSError, ValueError, TypeError):
+            LOG.debug("Hero portrait card render failed for %s", resource, exc_info=True)
+    return None
+
+
+def _resolve_vmat_color(vpk_path, vpk_key: str, mat_path: str):
+    """Cached ``(vtex_path, (r, g, b))`` for one compiled material, or ``None``."""
+    fn_vmat = _NATIVE_FUNCS.get("vmat")
+    if fn_vmat is None or not mat_path:
+        return None
+    cache_key = (vpk_key, mat_path.replace("\\", "/").casefold())
+    hit, cached = _lru_get(_VMAT_COLOR_CACHE, cache_key)
+    if hit:
+        return cached
+    from . import vpk_models
+    raw = vpk_models.read_vpk_asset_prefix(vpk_path, mat_path, max_bytes=_VMAT_PREFIX_BYTES)
+    result = None
+    if raw and len(raw) >= 16:
+        try:
+            src = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+            path_buf = ctypes.create_string_buffer(256)
+            tint = (ctypes.c_float * 3)(1.0, 1.0, 1.0)
+            if fn_vmat(src, len(raw), path_buf, 256, tint) == 1:
+                tex_path = path_buf.value.decode("ascii", "ignore").strip()
+                tint_rgb = (float(tint[0]), float(tint[1]), float(tint[2]))
+                if tex_path or tint_rgb != (1.0, 1.0, 1.0):
+                    result = (tex_path, tint_rgb)
+        except (OSError, ValueError, TypeError):
+            pass
+    _lru_put(_VMAT_COLOR_CACHE, cache_key, result, _VMAT_CACHE_LIMIT)
+    return result
+
+
+def _decode_vtex_low_mip(vpk_path, vpk_key: str, vtex_path: str):
+    """Cached ``(width, height, rgba_bytes)`` decoded from one low mip, or ``None``."""
+    fn_vtex = _NATIVE_FUNCS.get("vtex")
+    if fn_vtex is None or not vtex_path:
+        return None
+    cache_key = (vpk_key, vtex_path.replace("\\", "/").casefold())
+    hit, cached = _lru_get(_VTEX_MIP_CACHE, cache_key)
+    if hit:
+        return cached
+    from . import vpk_models
+    raw = vpk_models.read_vpk_asset_prefix(
+        vpk_path, vtex_path, max_bytes=_VTEX_MIP_PREFIX_BYTES)
+    result = None
+    if raw and len(raw) >= 64:
+        try:
+            src = (ctypes.c_uint8 * len(raw)).from_buffer_copy(raw)
+            out_w = ctypes.c_uint32(0)
+            out_h = ctypes.c_uint32(0)
+            cap = _VTEX_TARGET_MIP * _VTEX_TARGET_MIP * 4
+            out_buf = (ctypes.c_uint8 * cap)()
+            if fn_vtex(src, len(raw), _VTEX_TARGET_MIP,
+                       ctypes.byref(out_w), ctypes.byref(out_h),
+                       out_buf, cap) == 1 and out_w.value > 0 and out_h.value > 0:
+                nbytes = int(out_w.value) * int(out_h.value) * 4
+                result = (int(out_w.value), int(out_h.value), bytes(out_buf[:nbytes]))
+        except (OSError, ValueError, TypeError):
+            pass
+    _lru_put(_VTEX_MIP_CACHE, cache_key, result, _VTEX_CACHE_LIMIT)
+    return result
+
+
+def _render_native(payload: bytes, *, vpk_path=None) -> bytes | None:
+    """RGBA pixels from the native textured (or clay) mesh renderer, or ``None``."""
     function = _native_renderer()
     if function is None or not payload or len(payload) > _MAX_NATIVE_PAYLOAD_BYTES:
         return None
     try:
         source = (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload)
         output = (ctypes.c_uint8 * (THUMB_SIZE * THUMB_SIZE * 4))()
+        fn_mats = _NATIVE_FUNCS.get("materials")
+        fn_tex = _NATIVE_FUNCS.get("textured")
+        if vpk_path is not None and fn_mats is not None and fn_tex is not None:
+            mat_buf = ctypes.create_string_buffer(4096)
+            written = fn_mats(source, len(payload), mat_buf, 4096)
+            if written > 0:
+                materials = [m for m in mat_buf.value.decode("ascii", "ignore").splitlines() if m]
+                vpk_key = str(Path(vpk_path)).casefold()
+                c_entries = []
+                keep_alive = []
+                for mat in materials[:16]:
+                    resolved = _resolve_vmat_color(vpk_path, vpk_key, mat)
+                    if resolved is None:
+                        continue
+                    vtex_path, tint_rgb = resolved
+                    mip = _decode_vtex_low_mip(vpk_path, vpk_key, vtex_path) if vtex_path else None
+                    entry = _MaterialTextureC()
+                    mat_bytes = mat.encode("ascii", "ignore")
+                    keep_alive.append(mat_bytes)
+                    entry.material = mat_bytes
+                    entry.tint[0], entry.tint[1], entry.tint[2] = tint_rgb
+                    if mip is not None:
+                        mw, mh, rgba = mip
+                        rgba_arr = (ctypes.c_uint8 * len(rgba)).from_buffer_copy(rgba)
+                        keep_alive.append(rgba_arr)
+                        entry.rgba = rgba_arr
+                        entry.width = mw
+                        entry.height = mh
+                    else:
+                        entry.rgba = None
+                        entry.width = 0
+                        entry.height = 0
+                    c_entries.append(entry)
+                if c_entries:
+                    arr = (_MaterialTextureC * len(c_entries))(*c_entries)
+                    if fn_tex(source, len(payload), arr, len(c_entries),
+                              THUMB_SIZE, THUMB_SIZE, output) == 1:
+                        pixels = bytes(output)
+                        if any(pixels[3::4]):
+                            return pixels
         if function(source, len(payload), THUMB_SIZE, THUMB_SIZE, output) != 1:
             return None
         pixels = bytes(output)
@@ -519,13 +819,16 @@ def _finish(raster: _Raster) -> bytes:
 def render_model_thumbnail(model: str, category: str = "Misc", *,
                            payload: bytes | None = None,
                            vpk_path=None) -> bytes:
-    """PNG bytes for a model; the native mesh renderer wins over the fallback."""
+    """PNG bytes for a model; hero portrait cards and textured 3D win over fallback."""
     if not isinstance(model, str) or not model:
         raise ValueError("A thumbnail needs a model path")
     if payload is None and vpk_path is not None:
+        card_pixels = _render_hero_card(model, vpk_path)
+        if card_pixels is not None:
+            return _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(card_pixels))
         payload = _read_payload(vpk_path, model)
     if payload:
-        pixels = _render_native(payload)
+        pixels = _render_native(payload, vpk_path=vpk_path)
         if pixels is not None:
             return _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(pixels))
     extent = model_bounds(payload) if payload else None
@@ -627,6 +930,12 @@ def ensure_thumbnail(model: str, category: str = "Misc", *, cache_dir=None,
                 return path
         except OSError:
             pass
+        if payload is None and vpk_path is not None:
+            card_pixels = _render_hero_card(model, vpk_path)
+            if card_pixels is not None:
+                _atomic_write(path, _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(card_pixels)))
+                _prune_thumbs(path.parent.parent)
+                return path
         data = payload if payload is not None else _read_payload(vpk_path, model)
         _atomic_write(path, render_model_thumbnail(
             model, category, payload=data, vpk_path=vpk_path))

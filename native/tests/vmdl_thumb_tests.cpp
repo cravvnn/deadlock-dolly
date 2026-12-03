@@ -2,6 +2,7 @@
 // decoders against pinned fixtures, a synthetic MBUF cube/pyramid, malformed
 // and fuzzed buffers and the exported C ABI. No game file is required.
 #include "dolly_vmdl_thumb.hpp"
+#include "dolly_vtex_decode.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -467,6 +468,81 @@ void test_double_sided_and_zero_pixel_rejection() {
             "NaN vertex mesh must fail closed");
 }
 
+void test_vtex_block_decoders_and_card() {
+    // BC1 solid red block: RGB565 red = 0xF800, c0 = c1 = 0xF800, all indices 0.
+    {
+        const std::uint8_t blk[8] = {0x00, 0xF8, 0x00, 0xF8, 0, 0, 0, 0};
+        std::uint8_t out[64]{};
+        dolly::vtex::detail::decode_bc1_block(blk, out);
+        require(out[0] == 255 && out[1] == 0 && out[2] == 0 && out[3] == 255,
+                "BC1 solid red block");
+    }
+    // BC3 solid alpha=128 + green block (RGB565 green = 0x07E0).
+    {
+        const std::uint8_t blk[16] = {128, 128, 0, 0, 0, 0, 0, 0,
+                                      0xE0, 0x07, 0xE0, 0x07, 0, 0, 0, 0};
+        std::uint8_t out[64]{};
+        dolly::vtex::detail::decode_bc3_block(blk, out);
+        require(out[0] == 0 && out[1] == 255 && out[2] == 0 && out[3] == 128,
+                "BC3 solid green semi-transparent block");
+    }
+    // BC7 invalid mode (0x00) fails safe to zeros; mode 6 solid white (all 1s
+    // in endpoints + p-bits, all indices 0) decodes to pure white (255,255,255,255).
+    {
+        const std::uint8_t zero[16]{};
+        std::uint8_t out[64];
+        std::fill(std::begin(out), std::end(out), std::uint8_t(77));
+        dolly::vtex::detail::decode_bc7_block(zero, out);
+        require(out[0] == 0 && out[3] == 0, "BC7 reserved mode 0x00 outputs zeros");
+
+        // Mode 6: bit 6 set (0x40), then 56 bits of 7-bit endpoints + 2 p-bits = all 1s.
+        std::uint8_t white[16]{};
+        white[0] = 0x40;
+        for (int b = 7; b < 65; ++b)
+            white[b >> 3] |= static_cast<std::uint8_t>(1u << (b & 7));
+        dolly::vtex::detail::decode_bc7_block(white, out);
+        require(out[0] == 255 && out[1] == 255 && out[2] == 255 && out[3] == 255,
+                "BC7 mode 6 solid white block");
+    }
+    // Synthetic BGRA8888 .vtex_c portrait card (32x48, 1 mip) -> 96x96 rounded card.
+    {
+        constexpr std::uint32_t w = 32, h = 48;
+        std::vector<std::uint8_t> data_blk(40, 0);
+        data_blk[0] = 1;  // vtex version 1
+        data_blk[20] = static_cast<std::uint8_t>(w & 0xFF);
+        data_blk[21] = static_cast<std::uint8_t>(w >> 8);
+        data_blk[22] = static_cast<std::uint8_t>(h & 0xFF);
+        data_blk[23] = static_cast<std::uint8_t>(h >> 8);
+        data_blk[24] = 1;   // depth
+        data_blk[26] = 28;  // BGRA8888
+        data_blk[27] = 1;   // 1 mip
+        std::vector<std::uint8_t> vtex = build_resource({{tag('D', 'A', 'T', 'A'), data_blk}});
+        // Append 32x48 BGRA blue-orange gradient payload.
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) {
+                vtex.push_back(40);   // B
+                vtex.push_back(120);  // G
+                vtex.push_back(230);  // R
+                vtex.push_back(255);  // A
+            }
+        }
+        dolly::vtex::DecodedImage decoded;
+        require(dolly::vtex::decode_vtex_mip(vtex.data(), vtex.size(), 128, decoded)
+                    && decoded.width == w && decoded.height == h
+                    && decoded.rgba[0] == 230 && decoded.rgba[1] == 120 && decoded.rgba[2] == 40,
+                "BGRA8888 vtex_c decodes to RGBA");
+        std::vector<std::uint8_t> card(96 * 96 * 4, 0);
+        require(dolly_render_vtex_card(vtex.data(), vtex.size(), 96, 96, card.data()) == 1,
+                "C ABI renders portrait card");
+        const std::size_t center = (48 * 96 + 48) * 4;
+        require(card[center + 0] > 210 && card[center + 1] > 100 && card[center + 2] < 60
+                    && card[center + 3] == 255 && card[3] == 0,
+                "portrait card keeps orange RGB at center and rounded transparent corners");
+        require(dolly_render_vtex_card(vtex.data(), 32, 96, 96, card.data()) == 0,
+                "truncated vtex_c fails closed");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -476,6 +552,7 @@ int main() {
         test_meshopt_index();
         test_render_cube_and_pyramid();
         test_double_sided_and_zero_pixel_rejection();
+        test_vtex_block_decoders_and_card();
         test_malformed_and_fuzz();
         std::puts("vmdl thumbnail tests passed");
         return 0;

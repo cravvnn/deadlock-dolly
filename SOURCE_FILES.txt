@@ -1526,6 +1526,8 @@ docs/internal/SCENE_SANDBOX_WIRE.md
 tests/test_scene_sandbox_ui.py
 native/include/dolly_vmdl_thumb.hpp
 native/src/dolly_vmdl_thumb.cpp
+native/include/dolly_vtex_decode.hpp
+native/src/dolly_vtex_decode.cpp
 native/tests/vmdl_thumb_tests.cpp
 native/profiles/deadlock-2026-11-29-6889-complete.json
 third_party/cvar_unlocker/unlocker-build-6889.patch

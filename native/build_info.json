@@ -1,9 +1,9 @@
 {
   "abi": 4,
   "version": "0.7.76-beta",
-  "sha256": "0b0e5975622519c75ad0818ac2d183b89059bd19a760cc28e6698163790df288",
+  "sha256": "55c93003f21bc46595b2421c5f5a0ddd06375e1582b53ac6d15660cafc1df4e7",
   "game_audio_sha256": "dbd427896c3d297d2dfd7d809def64c042a6959cce61f9353518c935fe537707",
-  "built_utc": "2026-12-03T20:55:28.654356+00:00",
+  "built_utc": "2026-12-03T21:44:48.271877+00:00",
   "compiler": "Visual Studio 17 2022",
   "configuration": "Release",
   "runtime": "static",
@@ -30,7 +30,12 @@
       "DollyAtomicExchange32",
       "DollyAtomicExchange64",
       "DollyNativeProtocolVersion",
-      "dolly_render_vmdl_thumbnail"
+      "dolly_decode_vtex_mip",
+      "dolly_extract_vmat_color",
+      "dolly_extract_vmdl_materials",
+      "dolly_render_vmdl_thumbnail",
+      "dolly_render_vmdl_thumbnail_textured",
+      "dolly_render_vtex_card"
     ],
     "import_libraries": [
       "D3DCOMPILER_47.dll",

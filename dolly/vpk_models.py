@@ -220,16 +220,17 @@ MAX_MODEL_BYTES = 64 * 1024 * 1024
 
 
 class _StockIndex:
-    """A parsed stock model entry map, cached by the VPK fingerprint."""
+    """A parsed stock model/material/texture entry map, cached by VPK fingerprint."""
 
-    __slots__ = ("fingerprint", "header_size", "tree_size", "entries", "casefold")
+    __slots__ = ("fingerprint", "header_size", "tree_size", "entries", "casefold", "assets")
 
-    def __init__(self, fingerprint, header_size, tree_size, entries):
+    def __init__(self, fingerprint, header_size, tree_size, entries, assets=None):
         self.fingerprint = fingerprint
         self.header_size = header_size
         self.tree_size = tree_size
         self.entries = entries
         self.casefold = {name.casefold(): name for name in entries}
+        self.assets = assets if assets is not None else {}
 
 
 _ENTRY_CACHE: dict[str, _StockIndex] = {}
@@ -250,11 +251,15 @@ def _stock_index(vpk_path) -> _StockIndex:
     header_size, tree_size, tree = panorama_assets._read_vpk_tree(
         index, _MAX_TREE_BYTES)
     entries = {}
+    assets = {}
     for name, crc, preload, archive, offset, length in \
             panorama_assets._iter_vpk_tree(tree):
-        if name.casefold().endswith(".vmdl_c"):
+        lowered = name.casefold()
+        if lowered.endswith(".vmdl_c"):
             entries[name] = (archive, offset, length, preload, crc)
-    parsed = _StockIndex(fingerprint, header_size, tree_size, entries)
+        elif lowered.endswith(".vmat_c") or lowered.endswith(".vtex_c"):
+            assets[lowered] = (archive, offset, length, preload)
+    parsed = _StockIndex(fingerprint, header_size, tree_size, entries, assets)
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE[key] = parsed
     return parsed
@@ -357,6 +362,54 @@ def read_vpk_entry(vpk_path, model: str, *,
     if binascii.crc32(payload) & 0xFFFFFFFF != crc:
         raise ValueError("VPK payload CRC mismatch")
     return payload
+
+
+def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
+                          max_bytes: int = 65536) -> bytes | None:
+    """Read up to ``max_bytes`` of a compiled ``.vmat_c`` or ``.vtex_c`` from ``pak01_dir.vpk``.
+
+    Source 2 stores texture mips smallest-to-largest, so reading only a 32-48 KB
+    prefix gives the full header plus all low mips up to 128x128 without touching
+    multi-megabyte full-resolution mips on disk.
+    """
+    if not isinstance(resource_path, str) or not resource_path or max_bytes <= 0:
+        return None
+    normalized = resource_path.replace("\\", "/").strip()
+    pure = PurePosixPath(normalized)
+    if pure.is_absolute() or ".." in pure.parts:
+        return None
+    lowered = str(pure).casefold()
+    if lowered.endswith(".vmat"):
+        lowered += "_c"
+    elif lowered.endswith(".vtex"):
+        lowered += "_c"
+    if not (lowered.endswith(".vmat_c") or lowered.endswith(".vtex_c")):
+        return None
+    try:
+        stock = _stock_index(vpk_path)
+    except (OSError, ValueError):
+        return None
+    entry = stock.assets.get(lowered)
+    if entry is None:
+        return None
+    archive, offset, length, preload = entry
+    if len(preload) >= max_bytes:
+        return preload[:max_bytes]
+    want_tail = min(length, max_bytes - len(preload))
+    if want_tail <= 0:
+        return preload
+    index = Path(vpk_path)
+    source = (index if archive == 0x7FFF
+              else index.with_name(index.name[:-8] + "_" + f"{archive:03d}.vpk"))
+    start = (offset + stock.header_size + stock.tree_size
+             if archive == 0x7FFF else offset)
+    try:
+        with source.open("rb") as stream:
+            stream.seek(start)
+            tail = stream.read(want_tail)
+    except OSError:
+        return None
+    return preload + tail
 
 
 def display_name(model: str) -> str:

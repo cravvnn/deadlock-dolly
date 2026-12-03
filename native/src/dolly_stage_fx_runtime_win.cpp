@@ -29,7 +29,10 @@ struct ParticleBackend final : stage_fx::Backend {
     void control(int handle, int point, const float value[3]) noexcept override {
         confetti::api_set_control(handle, point, {value[0], value[1], value[2]});
     }
-    void release(int handle) noexcept override { confetti::api_destroy_and_release(handle); }
+    void release(int handle) noexcept override { confetti::api_destroy_and_release(handle, true); }
+    void release_soft(int handle) noexcept override {
+        confetti::api_destroy_and_release(handle, false);
+    }
 };
 
 std::mutex gMutex;
