@@ -50,6 +50,7 @@ std::shared_ptr<const EditorCitadelDofConfig> gCitadelDofConfig;
 std::shared_ptr<const EditorFollowConfig> gFollowConfig;
 std::shared_ptr<const EditorFramingGridConfig> gFramingGridConfig;
 std::shared_ptr<const EditorLevelViewConfig> gLevelViewConfig;
+std::shared_ptr<const EditorCinemaConfig> gCinemaConfig;
 // One-shot live reset armed by the level-view key; consumed on the next
 // rendered manual frame, so no project action, event or Undo step is created.
 std::atomic<bool> gLevelViewRequest{false};
@@ -1058,8 +1059,15 @@ bool editor_anim_camera_lock() noexcept {
     return gAnimCameraLock.load(std::memory_order_acquire);
 }
 bool editor_framing_grid_enabled() noexcept {
+    return cinema::decode_framing_flags(editor_framing_grid_flags()).active();
+}
+std::uint32_t editor_framing_grid_flags() noexcept {
     auto grid = std::atomic_load(&gFramingGridConfig);
-    return grid && gConnected.load() && (grid->flags & 1u) != 0;
+    return grid && gConnected.load() ? grid->flags : 0u;
+}
+bool editor_cinema_config(cinema::Settings& out) noexcept {
+    auto config = std::atomic_load(&gCinemaConfig);
+    return config && gConnected.load() && cinema::decode(*config, out);
 }
 bool editor_object_config(EditorObjectConfig& out) noexcept {
     auto objects = std::atomic_load(&gObjectConfig);
@@ -1419,6 +1427,43 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !anim::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimTimeline), value,
                              pose_override->data())))
         return false;
+    // Cinematography pack (188..191): every payload rides in the pose; the
+    // desktop validates the target uid against the shot before committing.
+    if (action == EditorAction::SetFramingGuide || action == EditorAction::SetCameraLookAt ||
+        action == EditorAction::SetDofFocusTarget || action == EditorAction::SetCameraShake) {
+        if (!pose_override || value < 0 || value != std::floor(value) || value > 4294967295.0)
+            return false;
+        const auto& p = *pose_override;
+        for (unsigned i = 0; i < 7; ++i)
+            if (!std::isfinite(p[i]))
+                return false;
+        auto whole = [](double v, double high) { return v >= 0 && v <= high && v == std::floor(v); };
+        unsigned used = 3;
+        if (action == EditorAction::SetFramingGuide) {
+            if (value != 0 || !whole(p[0], cinema::kAspectPresetCount - 1) || !whole(p[1], 100) ||
+                !whole(p[2], cinema::kGuideBits))
+                return false;
+        } else if (action == EditorAction::SetCameraLookAt) {
+            used = 5;
+            if (!whole(p[0], cinema::kAnchorCount - 1) || p[1] < 0 || p[1] > cinema::kWeightMax ||
+                std::abs(p[2]) > cinema::kOffsetLimit || std::abs(p[3]) > cinema::kOffsetLimit ||
+                std::abs(p[4]) > cinema::kOffsetLimit)
+                return false;
+        } else if (action == EditorAction::SetDofFocusTarget) {
+            if (!whole(p[0], cinema::kAnchorCount - 1) ||
+                std::abs(p[1]) > cinema::kFocusOffsetLimit || p[2] < 0 ||
+                p[2] > cinema::kSmoothingMax)
+                return false;
+        } else {
+            if (value >= cinema::kShakeCount || p[0] < 0 || p[0] > cinema::kIntensityMax ||
+                p[1] < cinema::kSpeedMin || p[1] > cinema::kSpeedMax ||
+                p[2] != std::floor(p[2]) || p[2] < cinema::kSeedMin || p[2] > cinema::kSeedMax)
+                return false;
+        }
+        for (unsigned i = used; i < 7; ++i)
+            if (p[i] != 0.0)
+                return false;
+    }
     if (sandbox_pose_action) {
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
@@ -2240,8 +2285,13 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                          [](const EditorFramingGridConfig& grid) {
                              const auto binding = packed_binding(grid.reserved);
                              return std::memcmp(grid.magic, "DLYGRID1", 8) == 0 &&
-                                    grid.abi == 1 && !(grid.flags & ~1u) && binding.vk <= 0xff &&
-                                    binding.modifiers <= 7;
+                                    grid.abi == 1 && cinema::valid_framing_flags(grid.flags) &&
+                                    binding.vk <= 0xff && binding.modifiers <= 7;
+                         });
+        accept_seqlocked(memory + kEditorCinemaOffset, gCinemaConfig,
+                         [](const EditorCinemaConfig& config) {
+                             cinema::Settings settings;
+                             return cinema::decode(config, settings);
                          });
         accept_seqlocked(memory + kEditorLevelViewOffset, gLevelViewConfig,
                          [](const EditorLevelViewConfig& level) {
@@ -2561,6 +2611,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         std::atomic_store(&gFollowConfig, std::shared_ptr<const EditorFollowConfig>{});
         std::atomic_store(&gFramingGridConfig, std::shared_ptr<const EditorFramingGridConfig>{});
         std::atomic_store(&gLevelViewConfig, std::shared_ptr<const EditorLevelViewConfig>{});
+        std::atomic_store(&gCinemaConfig, std::shared_ptr<const EditorCinemaConfig>{});
         gLevelViewRequest.store(false, std::memory_order_release);
         {
             std::lock_guard<std::mutex> lock(gOrbitMutex);

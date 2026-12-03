@@ -227,10 +227,30 @@ SANDBOX_LIGHT_ACTIONS = ("scene_sandbox_set_softness",)
 # Exact ids: 185 add_three_point_rig, 186 rig_mirror, 187 rig_pose_lib.
 SANDBOX_FILMMAKER_ACTIONS = ("scene_sandbox_add_three_point_rig", "scene_sandbox_rig_mirror",
                              "scene_sandbox_rig_pose_lib")
+# Cinematography pack (Camera drawer and the Effects drawer's Citadel DOF),
+# appended strictly after 187:
+#   set_framing_guide: value = 0, pose[0] = aspect matte preset 0..5 (Off,
+#                      2.39, 2.00, 1.85, 16:9, 9:16), pose[1] = matte opacity
+#                      0..100 %, pose[2] = guide bits 0..7 (1 thirds, 2 centre
+#                      cross, 4 safe frames), pose[3..6] = 0; session state
+#   set_camera_look_at: value = PlacedObject.uid (0 off), pose[0] = anchor 0..3
+#                       (origin, pelvis, chest, head), pose[1] = blend 0..1,
+#                       pose[2..4] = world offset, pose[5..6] = 0; one Undo step
+#   set_camera_focus_target: value = PlacedObject.uid (0 manual), pose[0] = anchor
+#                         0..3, pose[1] = focus offset -500..500 in, pose[2] =
+#                         pull smoothing 0..2 s, pose[3..6] = 0; one Undo step
+#   set_camera_shake: value = preset 0..4 (off, handheld, breath, walk,
+#                     impact), pose[0] = intensity 0..3, pose[1] = speed
+#                     0.25..4, pose[2] = seed 1..9999, pose[3..6] = 0
+# Exact ids: 188 set_framing_guide, 189 set_camera_look_at,
+# 190 set_camera_focus_target, 191 set_camera_shake.
+CINEMA_ACTIONS = ("set_framing_guide", "set_camera_look_at", "set_camera_focus_target",
+                  "set_camera_shake")
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
                   + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
-                  + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS)
+                  + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
+                  + CINEMA_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -341,10 +361,23 @@ def pack_scene_keys(sequence, bindings):
                            *values)
 
 
-def pack_framing_grid(sequence, enabled, binding=None):
-    """Guide switch plus its binding in the reserved field (vk | mods << 16)."""
+def pack_framing_grid(sequence, enabled, binding=None, guide=None):
+    """Guide flags plus the binding in the reserved field (vk | mods << 16).
+
+    ``guide`` is a ``cinema.FramingGuide``; the untouched default (thirds and
+    centre cross, no matte) publishes the legacy flags ``1``, any other
+    choice the extended word (``cinema.framing_flags``).
+    """
     if type(enabled) is not bool:
         raise ValueError("Framing guide switch must be a boolean")
+    from . import cinema
+    if guide is None:
+        guide = cinema.FramingGuide()
+    if not isinstance(guide, cinema.FramingGuide):
+        raise ValueError("Framing guide must be a FramingGuide")
+    flags = cinema.framing_flags(enabled, guide)
+    if not cinema.valid_framing_flags(flags):
+        raise ValueError("Framing guide settings are out of range")
     if binding is None:
         reserved = 0
     else:
@@ -353,7 +386,7 @@ def pack_framing_grid(sequence, enabled, binding=None):
             raise ValueError("Framing guide binding must be an EditorBinding or None")
         reserved = binding.vk | binding.modifiers << 16
     return FRAMING_GRID.pack(FRAMING_GRID_MAGIC, _uint(sequence, "sequence"), FRAMING_GRID_ABI,
-                             int(enabled), reserved)
+                             flags, reserved)
 
 
 def pack_level_view(sequence, binding=None, standard_aspect=None):

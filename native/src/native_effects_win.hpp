@@ -199,6 +199,11 @@ struct NativeEffectState {
     unsigned count = 0, error = 0;
     std::uint64_t frames = 0;
     double phase = 0;
+    // Rack focus (cinema::RackFocusFilter): a focus distance in inches that
+    // replaces the Citadel focus distance on frames where Citadel DOF is on;
+    // below 1 leaves the authored distance in charge. Set by the playback
+    // owner right before apply().
+    double focus_override = -1;
     // Exact refused cvar/reason for the editor's fault message. Empty on the
     // frames that applied normally.
     char detail[192]{};
@@ -273,6 +278,35 @@ struct NativeEffectState {
                 if (track.restore_override)
                     candidate[index].restore[track.component] = track.restore;
             }
+            // A rack-focus shot drives the Citadel focus distance even when no
+            // focus key was authored: bind it (and hold its original) whenever
+            // the shot binds the Citadel switch.
+            bool citadel_bound = false, focus_bound = false;
+            for (unsigned i = 0; i < candidate_count; ++i) {
+                citadel_bound |= candidate[i].id == 0;
+                focus_bound |= candidate[i].id == 1;
+            }
+            if (((next->has_cinema && next->cinema.focus_enabled()) || focus_override >= 1.0) &&
+                citadel_bound && !focus_bound && candidate_count < candidate.size()) {
+                auto& b = candidate[candidate_count];
+                b.id = 1;
+                gFindCvar(reinterpret_cast<void*>(gCvar), &b.ref.id, kEffects[1].name, 0);
+                if ((b.ref.id & 0xffff) == 0xffff) {
+                    std::snprintf(detail, sizeof(detail), "%s: cvar not registered",
+                                  kEffects[1].name);
+                    error = 1;
+                    return false;
+                }
+                b.ref.data = gGetCvarData(reinterpret_cast<void*>(gCvar), b.ref.id);
+                if (!b.read(b.restore, detail, sizeof(detail))) {
+                    if (!detail[0])
+                        std::snprintf(detail, sizeof(detail), "%s: cvar value is unreadable",
+                                      kEffects[1].name);
+                    error = 1;
+                    return false;
+                }
+                ++candidate_count;
+            }
             bindings = candidate;
             count = candidate_count;
             shot = next;
@@ -281,6 +315,9 @@ struct NativeEffectState {
         if (!count)
             return true;
         std::array<EffectValue, kEffects.size()> values{};
+        // A binding without a track (the rack-focus distance) holds its original.
+        for (unsigned i = 0; i < count; ++i)
+            values[i] = bindings[i].restore;
         for (const auto& track : shot->effects) {
             unsigned index = 0;
             for (; index < count && bindings[index].id != track.id; ++index) {
@@ -310,6 +347,10 @@ struct NativeEffectState {
         if (range_index < count)
             values[range_index] =
                 effective_dof_ranges(values[range_index], citadel, range_override);
+        if (citadel && focus_override >= 1.0 && std::isfinite(focus_override))
+            for (unsigned i = 0; i < count; ++i)
+                if (bindings[i].id == 1)
+                    values[i][0] = std::min(focus_override, kEffects[1].maximum);
         for (unsigned i = 0; i < count; ++i)
             if (!bindings[i].write(values[i])) {
                 std::snprintf(detail, sizeof(detail), "%s: write failed or clamped",

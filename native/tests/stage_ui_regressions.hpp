@@ -139,10 +139,14 @@ static void stage_ui_captures(const char* output) {
     ID3D11Texture2D* target = nullptr;
     ID3D11RenderTargetView* view = nullptr;
     D3D11_TEXTURE2D_DESC desc{};
+    // The viewport guides draw under the rail, as in the overlay.
+    bool show_guides = false;
     auto frame = [&] {
         if (device)
             ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
+        if (show_guides)
+            panel.draw_framing_grid(snapshot);
         panel.draw_sandbox_scene(snapshot);
         panel.draw_rail(snapshot, background);
         ImGui::Render();
@@ -188,6 +192,8 @@ static void stage_ui_captures(const char* output) {
         frame();
         ImGui_ImplDX11_NewFrame();
         ImGui::NewFrame();
+        if (show_guides)
+            panel.draw_framing_grid(snapshot);
         panel.draw_sandbox_scene(snapshot);
         panel.draw_rail(snapshot, background);
         ImGui::Render();
@@ -382,6 +388,104 @@ static void stage_ui_captures(const char* output) {
         require(activate(7, "Reset##sandbox-rig-reset").empty(),
                 "Stage UI: Reset stayed live on a pose with no edits");
     }
+    // 6. Cinematography pack: viewport guides, Look-At + shake, rack focus.
+    {
+        namespace cn = dolly::cinema;
+        const auto saved_flags = dolly::framing_grid_flags_stub;
+        const auto saved_cinema = dolly::cinema_stub;
+        const auto saved_published = dolly::cinema_stub_published;
+        const auto action_of = [](const std::vector<ObservedAction>& actions,
+                                  dolly::EditorAction action) -> const ObservedAction* {
+            for (const auto& observed : actions)
+                if (observed.action == action)
+                    return &observed;
+            return nullptr;
+        };
+        panel.close_rail_drawers();
+        settle(10);
+        // The disclosures start collapsed, so the default Camera drawer is
+        // unchanged until one is opened.
+        open_tab(0);
+        require(activate(0, "Center cross##guide-cross").empty(),
+                "Stage UI: Viewport guides is not collapsed by default");
+        require(!activate(0, "Viewport guides").size(),
+                "Stage UI: opening Viewport guides queued an action");
+        settle(4);
+        // A 2.39:1 matte with safe frames and thirds at 60 % opacity.
+        dolly::framing_grid_flags_stub =
+            cn::encode_framing_flags(cn::FramingGuide{cn::kGuideThirds | cn::kGuideSafe, 1, 60});
+        snapshot.view_width = 1920;
+        snapshot.view_height = 1080;
+        require(panel.framing_grid_visible(snapshot),
+                "Stage UI: a matte-only or safe-frame guide is hidden");
+        show_guides = true;
+        settle(4);
+        const auto cross = activate(0, "Center cross##guide-cross");
+        const auto* guide = action_of(cross, dolly::EditorAction::SetFramingGuide);
+        require(guide && guide->value == 0 && guide->pose[0] == 1 && guide->pose[1] == 60 &&
+                    guide->pose[2] == double(cn::kGuideBits),
+                "Stage UI: Center cross did not send the whole guide (188)");
+        const auto safe = activate(0, "Safe frames##guide-safe");
+        guide = action_of(safe, dolly::EditorAction::SetFramingGuide);
+        require(guide && guide->pose[0] == 1 && guide->pose[2] == double(cn::kGuideThirds),
+                "Stage UI: Safe frames did not toggle its bit (188)");
+        settle(4);
+        capture("stage_cinema_guides");
+        show_guides = false;
+        dolly::framing_grid_flags_stub = saved_flags;
+
+        // Look-At on Haze with a handheld shake.
+        dolly::cinema_stub = cn::Settings{};
+        dolly::cinema_stub.look_at_uid = hero.uid;
+        dolly::cinema_stub.look_at_weight = 0.8;
+        dolly::cinema_stub.shake = cn::Shake::Handheld;
+        dolly::cinema_stub_published = true;
+        settle(4);
+        require(activate(0, "Head##look-anchor-0").empty(),
+                "Stage UI: Cinematography is not collapsed by default");
+        activate(0, "Cinematography");
+        settle(4);
+        const auto chest = activate(0, "Chest##look-anchor-1");
+        const auto* look = action_of(chest, dolly::EditorAction::SetCameraLookAt);
+        require(look && look->value == hero.uid && look->pose[0] == double(cn::Anchor::Chest) &&
+                    look->pose[1] == 0.8,
+                "Stage UI: the Look-At anchor did not send SetCameraLookAt (189)");
+        const auto walk = activate(0, "Walk##cam-shake-3");
+        const auto* shake = action_of(walk, dolly::EditorAction::SetCameraShake);
+        require(shake && shake->value == double(cn::Shake::Walk) && shake->pose[0] == 1 &&
+                    shake->pose[1] == 1 && shake->pose[2] == 1,
+                "Stage UI: the shake preset did not send SetCameraShake (191)");
+        require(activate(0, "Handheld##cam-shake-1").empty(),
+                "Stage UI: re-picking the current shake preset queued an action");
+        settle(4);
+        capture("stage_cinema_camera");
+        activate(0, "Cinematography");
+        activate(0, "Viewport guides");
+        settle(4);
+
+        // Rack focus on Haze from the Effects drawer's Citadel DOF.
+        snapshot.citadel_dof_available = true;
+        snapshot.citadel_dof_enabled = true;
+        dolly::cinema_stub = cn::Settings{};
+        dolly::cinema_stub.focus_uid = hero.uid;
+        dolly::cinema_stub.focus_smoothing = 0.5;
+        settle(4);
+        open_tab(3);
+        const auto origin = activate(3, "Origin##focus-anchor-3");
+        const auto* focus = action_of(origin, dolly::EditorAction::SetDofFocusTarget);
+        require(focus && focus->value == hero.uid &&
+                    focus->pose[0] == double(cn::Anchor::Origin) && focus->pose[1] == 0 &&
+                    focus->pose[2] == 0.5,
+                "Stage UI: the focus anchor did not send SetDofFocusTarget (190)");
+        settle(4);
+        capture("stage_cinema_dof");
+        panel.close_rail_drawers();
+        settle(10);
+        dolly::cinema_stub = saved_cinema;
+        dolly::cinema_stub_published = saved_published;
+        snapshot.citadel_dof_available = saved_snapshot.citadel_dof_available;
+        snapshot.citadel_dof_enabled = saved_snapshot.citadel_dof_enabled;
+    }
     io.AddMousePosEvent(-100, -100);
     settle(2);
 
@@ -402,6 +506,6 @@ static void stage_ui_captures(const char* output) {
     dolly::anim_timeline_stub = saved_timeline;
     sr::clip_catalog_stub = saved_catalog;
     sr::anim_clock_stub = saved_clock;
-    std::printf("Stage UI: Camera, Follow, Bone camera, Export and Rig drawers passed on a "
-                "live stage.\n");
+    std::printf("Stage UI: Camera, Follow, Bone camera, Export, Rig and cinematography "
+                "drawers passed on a live stage.\n");
 }

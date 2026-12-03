@@ -904,8 +904,20 @@ bool editor_cinematic_status(EditorCinematicStatus& out) noexcept {
 EditorSnapshot editor_snapshot() noexcept {
     return snapshot;
 }
+// Extended guide flags (cinema::encode_framing_flags); 0 keeps the legacy
+// stub switch in charge.
+std::uint32_t framing_grid_flags_stub = 0;
+std::uint32_t editor_framing_grid_flags() noexcept {
+    return framing_grid_flags_stub ? framing_grid_flags_stub : (framing_grid_enabled_stub ? 1u : 0u);
+}
 bool editor_framing_grid_enabled() noexcept {
-    return framing_grid_enabled_stub;
+    return cinema::decode_framing_flags(editor_framing_grid_flags()).active();
+}
+cinema::Settings cinema_stub{};
+bool cinema_stub_published = false;
+bool editor_cinema_config(cinema::Settings& out) noexcept {
+    out = cinema_stub;
+    return cinema_stub_published;
 }
 bool editor_request_framing_factor(double factor) noexcept {
     observed_framing_factor=factor;

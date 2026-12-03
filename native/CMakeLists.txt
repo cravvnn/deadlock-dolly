@@ -12,7 +12,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 add_library(dolly_path STATIC src/dolly_path.cpp src/dolly_effects.cpp src/dolly_attach.cpp
     src/dolly_visualization.cpp src/dolly_bone_picker.cpp src/dolly_hero_portrait.cpp
-    src/dolly_object_picker.cpp src/dolly_object_runtime.cpp)
+    src/dolly_object_picker.cpp src/dolly_object_runtime.cpp src/dolly_cinema.cpp)
 target_include_directories(dolly_path PUBLIC include)
 if(WIN32)
     target_link_libraries(dolly_path PUBLIC windowscodecs ole32)
@@ -407,6 +407,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_weather_state_tests COMMAND weather_state_tests)
     set_tests_properties(native_weather_state_tests PROPERTIES TIMEOUT 10)
+endif()
+
+# Cinematography pack (Look-At, rack focus, shake, viewport guide flags); pure
+# math compiled into dolly_path, tested on its own like the weather model.
+if(BUILD_TESTING)
+    add_executable(cinema_tests tests/cinema_tests.cpp)
+    target_link_libraries(cinema_tests PRIVATE dolly_path)
+    if(MSVC)
+        target_compile_options(cinema_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_cinema_tests COMMAND cinema_tests)
+    set_tests_properties(native_cinema_tests PROPERTIES TIMEOUT 10)
 endif()
 
 # Lens rain simulation and editor block; engine-free, so it builds and tests anywhere.

@@ -3040,6 +3040,299 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     sandbox.rig_rects[2] = last_item_rect();
     k::EndRow();
 }
+namespace {
+// ---- Cinematography pack (Camera drawer and Citadel DOF) ---------------------
+constexpr const char* kAspectLabels[cinema::kAspectPresetCount]{
+    "Off", "2.39:1 Scope", "2.00:1", "1.85:1", "16:9", "9:16"};
+constexpr const char* kShakeLabels[cinema::kShakeCount]{"Off", "Handheld", "Breath", "Walk",
+                                                        "Impact"};
+// Anchor pills in reading order (Head first); ids are cinema::Anchor.
+constexpr cinema::Anchor kAnchorPills[]{cinema::Anchor::Head, cinema::Anchor::Chest,
+                                        cinema::Anchor::Pelvis, cinema::Anchor::Origin};
+constexpr const char* kAnchorPillLabels[]{"Head", "Chest", "Pelvis", "Origin"};
+
+// Placed objects as a dropdown: `first` ("Off" / "Manual") then every placed
+// row by name; `index` lands on `uid` (0 when it is gone).
+struct TargetList {
+    std::vector<std::string> names;
+    std::vector<const char*> items;
+    std::vector<std::uint32_t> uids;
+    int index = 0;
+};
+TargetList cinema_targets(const char* first, std::uint32_t uid) {
+    TargetList list;
+    list.names.emplace_back(first);
+    list.uids.push_back(0);
+    std::map<std::string, unsigned> seen;
+    if (const auto scene = editor_scene_sandbox_snapshot()) {
+        for (std::uint32_t i = 0; i < scene->count && i < scene->items.size(); ++i) {
+            const auto& item = scene->items[i];
+            if (!item.uid)
+                continue;
+            std::string name(item.name, strnlen(item.name, sizeof(item.name)));
+            if (name.empty())
+                name = item.is_light ? "Light" : "Object";
+            const unsigned count = ++seen[name];
+            if (count > 1)
+                name += " #" + std::to_string(count);
+            list.names.push_back(std::move(name));
+            list.uids.push_back(item.uid);
+            if (item.uid == uid)
+                list.index = int(list.uids.size() - 1);
+        }
+    }
+    for (const auto& name : list.names)
+        list.items.push_back(name.c_str());
+    return list;
+}
+
+// One labelled slider that calls `send(value)` on release.
+template <class Send>
+void cinema_slider(RailDesignState& d, const char* label, double published, float low,
+                   float high, const char* fmt, float reset, Send&& send) {
+    auto& n = d.number(label, published);
+    float value = float(n.value);
+    const auto e = f::SliderLine(label, &value, low, high, fmt, 96, 0, f::Resets(reset));
+    n.value = value;
+    n.active = e.active;
+    if (e.released && send(double(value)))
+        n.pending_until = ImGui::GetTime() + 1;
+}
+
+bool anchor_pills(const char* id, cinema::Anchor current, cinema::Anchor& chosen,
+                  bool disabled = false) {
+    k::BeginRow(30, 6);
+    k::Label("Anchor", 90);
+    bool pressed = false;
+    for (std::size_t i = 0; i < 4; ++i) {
+        char label[48];
+        std::snprintf(label, sizeof(label), "%s##%s-%zu", kAnchorPillLabels[i], id, i);
+        if (k::Tab(label, current == kAnchorPills[i], 62, disabled)) {
+            chosen = kAnchorPills[i];
+            pressed = true;
+        }
+    }
+    k::EndRow();
+    return pressed;
+}
+
+bool send_look_at(RailDesignState& d, const cinema::Settings& c) {
+    CameraPose p{};
+    p[0] = double(c.look_at_anchor);
+    p[1] = std::clamp(std::round(c.look_at_weight * 10000.0) / 10000.0, 0.0, 1.0);
+    for (std::size_t i = 0; i < 3; ++i)
+        p[2 + i] = c.look_at_offset[i];
+    return d.send(EditorAction::SetCameraLookAt, double(c.look_at_uid), &p);
+}
+bool send_focus(RailDesignState& d, const cinema::Settings& c) {
+    CameraPose p{};
+    p[0] = double(c.focus_anchor);
+    p[1] = std::clamp(std::round(c.focus_offset * 10.0) / 10.0, -cinema::kFocusOffsetLimit,
+                      cinema::kFocusOffsetLimit);
+    p[2] = std::clamp(std::round(c.focus_smoothing * 100.0) / 100.0, 0.0, cinema::kSmoothingMax);
+    return d.send(EditorAction::SetDofFocusTarget, double(c.focus_uid), &p);
+}
+bool send_shake(RailDesignState& d, const cinema::Settings& c) {
+    CameraPose p{};
+    p[0] = std::clamp(std::round(c.shake_intensity * 100.0) / 100.0, 0.0, cinema::kIntensityMax);
+    p[1] = std::clamp(std::round(c.shake_speed * 100.0) / 100.0, cinema::kSpeedMin,
+                      cinema::kSpeedMax);
+    p[2] = double(std::clamp(c.shake_seed, cinema::kSeedMin, cinema::kSeedMax));
+    return d.send(EditorAction::SetCameraShake, double(c.shake), &p);
+}
+
+// Camera drawer: "Viewport guides" and "Cinematography" disclosures right
+// under the Rule of thirds switch. Both start collapsed, so the drawer keeps
+// its height until one is opened.
+void draw_camera_cinema(RailDesignState& d, bool locked) {
+    auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
+    if (guide.active()) {
+        d.guide_aspect = guide.aspect;
+        d.guide_opacity = guide.opacity;
+    } else {
+        // Hidden: every guide reads off; the last matte opacity is kept.
+        guide = cinema::FramingGuide{0, 0, d.guide_opacity};
+    }
+    auto send_guide = [&](const cinema::FramingGuide& g) {
+        CameraPose p{};
+        p[0] = double(g.aspect);
+        p[1] = double(std::min(g.opacity, 100u));
+        p[2] = double(g.guides & cinema::kGuideBits);
+        return d.send(EditorAction::SetFramingGuide, 0, &p);
+    };
+    k::VGap(10);
+    k::Disclosure("Viewport guides", &d.viewport_guides);
+    if (d.viewport_guides) {
+        k::VGap(10);
+        int aspect = int(std::min(guide.aspect, cinema::kAspectPresetCount - 1));
+        k::BeginRow(30, 10);
+        k::Label("Aspect matte", 90);
+        if (k::Dropdown("##cam-matte", &aspect, kAspectLabels, int(cinema::kAspectPresetCount), 0,
+                        locked)) {
+            auto g = guide;
+            g.aspect = std::uint32_t(aspect);
+            send_guide(g);
+        }
+        k::EndRow();
+        k::VGap(10);
+        {
+            f::Greyed off(locked || guide.aspect == 0);
+            cinema_slider(d, "Matte opacity###cam-matte-opacity", double(guide.opacity), 0, 100,
+                          "%.0f %%", 75, [&](double v) {
+                              auto g = guide;
+                              g.opacity = std::uint32_t(std::clamp(std::lround(v), 0L, 100L));
+                              return send_guide(g);
+                          });
+        }
+        k::VGap(10);
+        const struct {
+            const char* label;
+            std::uint32_t bit;
+        } toggles[]{{"Rule of thirds##guide-thirds", cinema::kGuideThirds},
+                    {"Center cross##guide-cross", cinema::kGuideCross},
+                    {"Safe frames##guide-safe", cinema::kGuideSafe}};
+        k::BeginRow(18, 16);
+        for (const auto& toggle : toggles) {
+            bool on = (guide.guides & toggle.bit) != 0;
+            if (k::Checkbox(toggle.label, &on, locked)) {
+                auto g = guide;
+                g.guides = on ? (g.guides | toggle.bit) : (g.guides & ~toggle.bit);
+                send_guide(g);
+            }
+        }
+        k::EndRow();
+    }
+    cinema::Settings c{};
+    editor_cinema_config(c);
+    char badge[48];
+    if (c.look_at_uid && c.shake != cinema::Shake::Off)
+        std::snprintf(badge, sizeof(badge), "Look-At \xC2\xB7 %s", kShakeLabels[unsigned(c.shake)]);
+    else if (c.look_at_uid)
+        std::snprintf(badge, sizeof(badge), "Look-At");
+    else if (c.shake != cinema::Shake::Off)
+        std::snprintf(badge, sizeof(badge), "%s", kShakeLabels[unsigned(c.shake)]);
+    else
+        std::snprintf(badge, sizeof(badge), "Off");
+    k::VGap(10);
+    k::BeginRow(18, 8);
+    k::Disclosure("Cinematography", &d.cinematography);
+    const float badge_w = std::ceil(k::TextWidth(badge, k::Role::Small));
+    k::Spring(badge_w);
+    k::Text(badge, t::text_dim, k::Role::Small, 18, badge_w, k::Align::Right);
+    k::EndRow();
+    if (!d.cinematography)
+        return;
+    k::VGap(10);
+    auto look = cinema_targets("Off", c.look_at_uid);
+    int look_index = look.index;
+    k::BeginRow(30, 10);
+    k::Label("Look-At target", 90);
+    if (k::Dropdown("##cam-look-at", &look_index, look.items.data(), int(look.items.size()), 0,
+                    locked)) {
+        auto next = c;
+        next.look_at_uid = look.uids[std::size_t(look_index)];
+        send_look_at(d, next);
+    }
+    k::EndRow();
+    if (c.look_at_uid) {
+        f::Greyed off(locked);
+        k::VGap(10);
+        cinema::Anchor anchor = c.look_at_anchor;
+        if (anchor_pills("look-anchor", c.look_at_anchor, anchor, locked)) {
+            auto next = c;
+            next.look_at_anchor = anchor;
+            send_look_at(d, next);
+        }
+        k::VGap(10);
+        cinema_slider(d, "Blend###cam-look-blend", c.look_at_weight * 100.0, 0, 100, "%.0f %%",
+                      100, [&](double v) {
+                          auto next = c;
+                          next.look_at_weight = std::clamp(v / 100.0, 0.0, 1.0);
+                          return send_look_at(d, next);
+                      });
+    }
+    k::VGap(10);
+    k::Label("Camera shake");
+    k::VGap(8);
+    k::BeginRow(30, 6);
+    for (std::uint32_t preset = 0; preset < cinema::kShakeCount; ++preset) {
+        char label[40];
+        std::snprintf(label, sizeof(label), "%s##cam-shake-%u", kShakeLabels[preset], preset);
+        if (k::Tab(label, unsigned(c.shake) == preset, 70, locked) &&
+            unsigned(c.shake) != preset) {
+            auto next = c;
+            next.shake = cinema::Shake(preset);
+            send_shake(d, next);
+        }
+    }
+    k::EndRow();
+    if (c.shake != cinema::Shake::Off) {
+        f::Greyed off(locked);
+        k::VGap(10);
+        cinema_slider(d, "Intensity###cam-shake-intensity", c.shake_intensity * 100.0, 0, 300,
+                      "%.0f %%", 100, [&](double v) {
+                          auto next = c;
+                          next.shake_intensity = std::clamp(v / 100.0, 0.0, cinema::kIntensityMax);
+                          return send_shake(d, next);
+                      });
+        k::VGap(10);
+        cinema_slider(d, "Speed###cam-shake-speed", c.shake_speed, float(cinema::kSpeedMin),
+                      float(cinema::kSpeedMax), "%.2f x", 1, [&](double v) {
+                          auto next = c;
+                          next.shake_speed = std::clamp(v, cinema::kSpeedMin, cinema::kSpeedMax);
+                          return send_shake(d, next);
+                      });
+        k::VGap(10);
+        cinema_slider(d, "Seed###cam-shake-seed", double(c.shake_seed), 1, 9999, "%.0f", 1,
+                      [&](double v) {
+                          auto next = c;
+                          next.shake_seed = std::uint32_t(std::clamp(
+                              std::lround(v), long(cinema::kSeedMin), long(cinema::kSeedMax)));
+                          return send_shake(d, next);
+                      });
+    }
+}
+
+// Effects drawer, Citadel DOF: the rack-focus target right under Focus distance.
+void draw_focus_target(RailDesignState& d) {
+    cinema::Settings c{};
+    editor_cinema_config(c);
+    k::VGap(10);
+    auto list = cinema_targets("Manual", c.focus_uid);
+    int index = list.index;
+    k::BeginRow(30, 10);
+    k::Label("Focus target", 90);
+    if (k::Dropdown("##dof-focus-target", &index, list.items.data(), int(list.items.size()))) {
+        auto next = c;
+        next.focus_uid = list.uids[std::size_t(index)];
+        send_focus(d, next);
+    }
+    k::EndRow();
+    if (!c.focus_uid)
+        return;
+    k::VGap(10);
+    cinema::Anchor anchor = c.focus_anchor;
+    if (anchor_pills("focus-anchor", c.focus_anchor, anchor)) {
+        auto next = c;
+        next.focus_anchor = anchor;
+        send_focus(d, next);
+    }
+    k::VGap(10);
+    cinema_slider(d, "Focus offset###dof-focus-offset", c.focus_offset, -200, 200, "%+.0f in", 0,
+                  [&](double v) {
+                      auto next = c;
+                      next.focus_offset = v;
+                      return send_focus(d, next);
+                  });
+    k::VGap(10);
+    cinema_slider(d, "Pull smoothing###dof-focus-smoothing", c.focus_smoothing, 0, 2, "%.2f s", 0,
+                  [&](double v) {
+                      auto next = c;
+                      next.focus_smoothing = std::clamp(v, 0.0, cinema::kSmoothingMax);
+                      return send_focus(d, next);
+                  });
+}
+} // namespace
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
     d.measuring = measuring;
@@ -3159,6 +3452,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             if (k::Checkbox("Rule of thirds", &grid))
                 d.send(EditorAction::FramingGrid);
             k::EndRow();
+            draw_camera_cinema(d, locked);
         }
         split();
         {
@@ -3479,6 +3773,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 scalar("Focus distance###focus", s.citadel_dof_focus, 0, 10000, "%.0f in",
                        EditorAction::SetCitadelDofFocusDistance, true,
                        f::Resets(200, f::Map::Log1p));
+                draw_focus_target(d);
             };
             k::SectionTitle(
                 "Depth of field",

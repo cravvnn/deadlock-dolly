@@ -1025,6 +1025,111 @@ def _scene_rig_pose_lib(app, event, publish):
     publish()
 
 
+# -- Cinematography pack (editor_wire.CINEMA_ACTIONS) -------------------------
+
+def _cinema_uid(event, label):
+    value = event.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float))             or not math.isfinite(value) or value != int(value) or not 0 <= value <= 0xFFFFFFFF:
+        raise ValueError(f"Choose a {label} target")
+    return int(value)
+
+
+def _cinema_target(app, event, label):
+    """``value`` as a placed object's uid (0 turns the target off)."""
+    from . import object_picker as picks
+    uid = _cinema_uid(event, label)
+    if uid and not any(obj.uid == uid for obj in picks.objects(app.project)):
+        raise ValueError(f"The {label} target is not in the scene")
+    return uid
+
+
+def _cinema_anchor(value):
+    from . import cinema
+    if value != int(value) or not 0 <= value < len(cinema.ANCHORS):
+        raise ValueError("Choose an anchor: Origin, Pelvis, Chest or Head")
+    return cinema.ANCHORS[int(value)]
+
+
+def _cinema_commit(app, publish, updated, message, gesture):
+    from . import cinema
+    current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
+    updated.validate()
+    if updated == current:
+        publish()
+        return
+    app.project = replace(app.project, cinema=updated)
+    _scene_changed(app, publish, message, merge_key=f"cinema:{gesture}")
+
+
+def _set_framing_guide(app, event, publish):
+    """Viewport guides: session state, never a shot edit or an Undo step."""
+    from . import cinema
+    aspect, opacity, guides, *rest = _scene_pose_values(event, 7)
+    if event.get("value") not in (0, 0.0) or any(rest)             or aspect != int(aspect) or not 0 <= aspect < len(cinema.ASPECT_PRESETS)             or opacity != int(opacity) or not 0 <= opacity <= 100             or guides != int(guides) or not 0 <= guides <= cinema.GUIDE_BITS:
+        raise ValueError("The viewport guide request is invalid")
+    guide = cinema.FramingGuide(int(guides), int(aspect), int(opacity))
+    app.framing_guide = guide
+    enabled = guide.active
+    label = cinema.ASPECT_PRESETS[guide.aspect][0]
+    app.status_text.set(("Viewport guides on" + (f" ({label} matte)." if guide.aspect else "."))
+                        if enabled else "Viewport guides off.")
+    if bool(app.app_settings.framing_grid_enabled) == enabled:
+        publish()
+        return
+    app._submit("Saving framing guide",
+                lambda: app._commit_settings(framing_grid_enabled=enabled),
+                lambda _settings: publish())
+
+
+def _set_camera_look_at(app, event, publish):
+    from . import cinema
+    anchor, weight, ox, oy, oz, *rest = _scene_pose_values(event, 7)
+    if any(rest) or not cinema.WEIGHT_MIN <= weight <= cinema.WEIGHT_MAX             or any(abs(v) > cinema.OFFSET_LIMIT for v in (ox, oy, oz)):
+        raise ValueError("The Look-At request is invalid")
+    uid = _cinema_target(app, event, "Look-At")
+    current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
+    updated = replace(current, look_at_uid=uid, look_at_anchor=_cinema_anchor(anchor),
+                      look_at_weight=round(weight, 4) + 0.0,
+                      look_at_offset=(ox + 0.0, oy + 0.0, oz + 0.0))
+    message = "Camera Look-At off." if not uid else "Camera looks at " + _cinema_name(app, uid) + "."
+    _cinema_commit(app, publish, updated, message, "look_at")
+
+
+def _set_camera_focus_target(app, event, publish):
+    from . import cinema
+    anchor, offset, smoothing, *rest = _scene_pose_values(event, 7)
+    if any(rest) or not cinema.FOCUS_OFFSET_MIN <= offset <= cinema.FOCUS_OFFSET_MAX             or not cinema.SMOOTHING_MIN <= smoothing <= cinema.SMOOTHING_MAX:
+        raise ValueError("The focus target request is invalid")
+    uid = _cinema_target(app, event, "focus")
+    current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
+    updated = replace(current, focus_uid=uid, focus_anchor=_cinema_anchor(anchor),
+                      focus_offset=round(offset, 3) + 0.0,
+                      focus_smoothing=round(smoothing, 3) + 0.0)
+    message = "Manual focus." if not uid else "Focus follows " + _cinema_name(app, uid) + "."
+    _cinema_commit(app, publish, updated, message, "focus")
+
+
+def _set_camera_shake(app, event, publish):
+    from . import cinema
+    value = event.get("value")
+    intensity, speed, seed, *rest = _scene_pose_values(event, 7)
+    if isinstance(value, bool) or not isinstance(value, (int, float))             or not math.isfinite(value) or value != int(value)             or not 0 <= value < len(cinema.SHAKE_PRESETS) or any(rest)             or not cinema.INTENSITY_MIN <= intensity <= cinema.INTENSITY_MAX             or not cinema.SPEED_MIN <= speed <= cinema.SPEED_MAX             or seed != int(seed) or not cinema.SEED_MIN <= seed <= cinema.SEED_MAX:
+        raise ValueError("The camera shake request is invalid")
+    preset = cinema.SHAKE_PRESETS[int(value)]
+    current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
+    updated = replace(current, shake_preset=preset, shake_intensity=round(intensity, 4) + 0.0,
+                      shake_speed=round(speed, 4) + 0.0, shake_seed=int(seed))
+    message = ("Camera shake off." if preset == "off"
+               else f"Camera shake: {cinema.SHAKE_LABELS[preset]}.")
+    _cinema_commit(app, publish, updated, message, "shake")
+
+
+def _cinema_name(app, uid):
+    from . import object_picker as picks
+    obj = next((obj for obj in picks.objects(app.project) if obj.uid == uid), None)
+    return (obj.name if obj is not None and obj.name else "the object")
+
+
 # -- Animation timeline (editor_wire.SANDBOX_ANIM_ACTIONS) ---------------------
 
 def _anim_of(app):
@@ -1813,6 +1918,14 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_rig_mirror(app, event, publish)
     elif action == "scene_sandbox_rig_pose_lib":
         _scene_rig_pose_lib(app, event, publish)
+    elif action == "set_framing_guide":
+        _set_framing_guide(app, event, publish)
+    elif action == "set_camera_look_at":
+        _set_camera_look_at(app, event, publish)
+    elif action == "set_camera_focus_target":
+        _set_camera_focus_target(app, event, publish)
+    elif action == "set_camera_shake":
+        _set_camera_shake(app, event, publish)
     elif action == "scene_sandbox_set_cone":
         _scene_set_cone(app, event, publish)
     elif action == "scene_sandbox_set_flags":
@@ -1864,6 +1977,12 @@ def _dispatch(app, event, bridge, *, publish):
                         "poses" if action == "scene_anim_pose_key" else "moves")
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
+        from .cinema import FramingGuide
+        guide = getattr(app, "framing_guide", None)
+        if enabled and isinstance(guide, FramingGuide) and not guide.active:
+            # Every guide was switched off in the drawer: the key brings back
+            # the standard thirds and cross, keeping the chosen matte opacity.
+            app.framing_guide = FramingGuide(opacity=guide.opacity)
         app.status_text.set("Framing guide " + ("on." if enabled else "off."))
         app._submit("Saving framing guide",
                     lambda: app._commit_settings(framing_grid_enabled=enabled),

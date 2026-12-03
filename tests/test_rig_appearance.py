@@ -228,15 +228,15 @@ class AppearanceDispatchTests(unittest.TestCase):
     def test_actions_are_appended_after_limb_ik(self):
         self.assertEqual(editor_wire.SANDBOX_APPEARANCE_ACTIONS,
                          ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-10:-8], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14:-12], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
         self.assertIn("SceneSandboxRigProp) == 179", header)
         # The Anim timeline (180..183) follows the appearance actions.
-        self.assertIn("kEditorActionLast) == 187", header)
+        self.assertIn("kEditorActionLast) == 191", header)
         wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
             encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 187", wire_doc)
+        self.assertIn("kEditorActionLast) == 191", wire_doc)
 
     def test_bodygroups_set_and_reset_with_undo(self):
         app = self.make_app()

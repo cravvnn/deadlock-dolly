@@ -508,7 +508,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 187` (184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 191` (187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -552,6 +552,10 @@ preset action, 168 before the stage 3 rig actions).
 | 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |
 | 186 | `scene_sandbox_rig_mirror` | placed character index | zeros |
 | 187 | `scene_sandbox_rig_pose_lib` | placed character index | op in `pose[0]` (`0` apply, `1` save current, `2` delete saved), pose id 0..65535 in `pose[1]` (`0` for a save), then zeros |
+| 188 | `set_framing_guide` | 0 | aspect matte `0..5` in `pose[0]`, opacity `0..100` in `pose[1]`, guide bits `0..7` in `pose[2]`, then zeros |
+| 189 | `set_camera_look_at` | `PlacedObject.uid` (`0` off) | anchor `0..3` in `pose[0]`, blend `0..1` in `pose[1]`, world offset in `pose[2..4]`, then zeros |
+| 190 | `set_camera_focus_target` | `PlacedObject.uid` (`0` manual) | anchor `0..3` in `pose[0]`, offset `-500..500` in in `pose[1]`, pull smoothing `0..2` s in `pose[2]`, then zeros |
+| 191 | `set_camera_shake` | preset `0..4` | intensity `0..3` in `pose[0]`, speed `0.25..4` in `pose[1]`, seed `1..9999` in `pose[2]`, then zeros |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -586,6 +590,71 @@ Actions 185-187 (the filmmaker pack) are appended strictly after 184:
   UTF-8, LF, built-ins first. Native re-reads it on an mtime change (at most
   once a second) and shows the six built-in names when it does not exist
   yet. `DOLLY_POSE_LIBRARY_DIR` overrides the folder on both sides.
+
+Actions 188-191 (the cinematography pack, `dolly/cinema.py` and
+`native/include/dolly_cinema.hpp`) are appended strictly after 187:
+
+- **188 set_framing_guide**: session state only (`app.framing_guide`, never a
+  shot edit or an Undo step). The desktop republishes `DLYGRID1` and switches
+  the guide on when anything is chosen. The Framing guide key (97) still
+  toggles the guide on / off and keeps the chosen matte and opacity.
+- **189 set_camera_look_at**, **190 set_camera_focus_target**, **191
+  set_camera_shake**: one undoable `Project.cinema` edit each (a slider drag
+  merges into one step). A target uid must name a placed object; deleting
+  that object (`object_picker.remove` / `clear_objects`) resets the target to
+  `0` in the same Undo step. Anchors are `0` origin, `1` pelvis, `2` chest,
+  `3` head; presets are `0` off, `1` handheld, `2` breath, `3` walk,
+  `4` impact.
+
+### Framing guide flags (`DLYGRID1`, 2 MiB + 24424, unchanged 24-byte layout)
+
+`flags` without bit 15 keeps its legacy meaning: `0` hidden, `1` rule of
+thirds plus a centre cross with no matte and no safe frames. The untouched
+default guide still publishes `1`, so older editors and helpers agree. With
+bit 15 (`kFramingExtended`, `0x8000`) set:
+
+| bits | meaning |
+| --- | --- |
+| 0 (`0x1`) | rule of thirds |
+| 1 (`0x2`) | centre cross |
+| 2 (`0x4`) | action safe (90 %) and title safe (80 %) |
+| 4..6 | aspect matte: `0` off, `1` 2.39:1, `2` 2.00:1, `3` 1.85:1, `4` 16:9, `5` 9:16 |
+| 8..14 | matte opacity percent `0..100` |
+
+Every other bit is zero. The guide shows while any guide bit or a matte is on.
+
+### Cinematography block (`DLYCINE1`, 76 bytes)
+
+Published at `kEditorCinemaOffset = 2 MiB + 60128` (the unused tail after the
+Scene Builder keys block, which ends at 2 MiB + 60104; `2 MiB + 24480` is the
+weather block), seqlocked like the other editor blocks, and embedded in a
+`DLYSHOT4` native shot. Packed little-endian:
+
+```text
+char     magic[8]          "DLYCINE1"
+uint32   sequence, abi (1), flags (0), look_at_uid, look_at_anchor
+float32  look_at_weight, look_at_offset[3]
+uint32   focus_uid, focus_anchor
+float32  focus_offset, focus_smoothing
+uint32   shake_preset
+float32  shake_intensity, shake_speed
+uint32   shake_seed
+```
+
+The magic differs from the cinematic completion block (`DLYCIN01`, 2 MiB +
+60000). `DLYSHOT4` (`<8s6I>`: magic, version 1, camera, effect, attach and
+cinema byte counts, reserved) is written only while `Project.cinema` differs
+from `CINEMA_DEFAULT`; the attach block may then be empty and the cinema
+block is always 76 bytes. Every other shot keeps its `DLYSHOT2` / `DLYSHOT3`
+bytes, and the project JSON keeps its older version (18 only with
+cinematography).
+
+Playback applies Look-At after the path and attach, then the shake (camera
+local basis), and drives the Citadel focus distance from the smoothed camera
+to target distance while Citadel DOF is on. A character target uses its live
+posed head / top spine / pelvis bone when the runtime has one, else the
+default anchor height (`0`, `36`, `52`, `66` units, times the scale) above its
+animated position; the AE / USD exports use the default heights.
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets

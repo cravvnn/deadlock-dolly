@@ -240,11 +240,28 @@ def configure(app):
             app._replay_events_cache, app._replay_events_bridge = index, bridge
     if callable(publish_grid):
         grid_binding = settings.action_bindings.get("framing_grid")
-        grid = (active, bool(settings.framing_grid_enabled), grid_binding)
+        from .cinema import FramingGuide
+        guide = getattr(app, "framing_guide", None)
+        if not isinstance(guide, FramingGuide):
+            guide = FramingGuide()
+        grid = (active, bool(settings.framing_grid_enabled), grid_binding, guide)
         if (getattr(app, "_native_grid_bridge", None) is not bridge
                 or getattr(app, "_native_grid_cache", None) != grid):
-            publish_grid(enabled=active and grid[1], binding=grid_binding)
+            if guide == FramingGuide():
+                publish_grid(enabled=active and grid[1], binding=grid_binding)
+            else:
+                publish_grid(enabled=active and grid[1], binding=grid_binding, guide=guide)
             app._native_grid_bridge, app._native_grid_cache = bridge, grid
+    publish_cinema = getattr(bridge, "configure_cinema", None)
+    if callable(publish_cinema):
+        from .cinema import CINEMA_DEFAULT, CinemaSettings
+        cinema_settings = getattr(app.project, "cinema", CINEMA_DEFAULT)
+        if not isinstance(cinema_settings, CinemaSettings):
+            cinema_settings = CINEMA_DEFAULT
+        if (getattr(app, "_native_cinema_bridge", None) is not bridge
+                or getattr(app, "_native_cinema_cache", None) != cinema_settings):
+            publish_cinema(cinema_settings)
+            app._native_cinema_bridge, app._native_cinema_cache = bridge, cinema_settings
     publish_level = getattr(bridge, "configure_level_view", None)
     if callable(publish_level):
         level = (active, settings.action_bindings.get("level_view"),

@@ -942,6 +942,63 @@ static bool pose_valid(const CameraPose& p) noexcept {
     return p[6] >= .25 && p[6] <= 8;
 }
 
+// Cinematography target: the world anchor of placed object `uid` at shot time
+// `phase`. The animated move position wins over the placed one; a character
+// aims at its live posed bone (head, upper spine or pelvis) when the runtime
+// published one, else at the default anchor height scaled by its scale. Reads
+// only the already-decoded editor snapshots (atomic loads, no IPC).
+static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase,
+                          double out[3]) noexcept {
+    const auto scene = editor_scene_sandbox_snapshot();
+    const auto* item = scene && uid ? scene->find(uid) : nullptr;
+    if (!item)
+        return false;
+    double position[3]{item->position[0], item->position[1], item->position[2]};
+    double scale = item->scale;
+    if (const auto timeline = editor_scene_anim_snapshot()) {
+        anim::MoveSample moved{};
+        if (anim::evaluate_move(*timeline, uid, phase, moved)) {
+            for (int i = 0; i < 3; ++i)
+                position[i] = moved.position[i];
+            scale = moved.scale;
+        }
+    }
+    if (item->rig() && anchor != cinema::Anchor::Origin) {
+        if (const auto info = scene_sandbox_runtime::rig_info(uid);
+            info && !info->classes.empty() &&
+            info->world_origins.size() >= info->classes.size() * 3) {
+            const auto role = anchor == cinema::Anchor::Head    ? rig::Role::Head
+                              : anchor == cinema::Anchor::Chest ? rig::Role::Spine
+                                                                : rig::Role::Pelvis;
+            std::size_t best = info->classes.size();
+            for (std::size_t i = 0; i < info->classes.size(); ++i) {
+                const auto& c = info->classes[i];
+                if (c.role != role || c.helper || c.rank != 0)
+                    continue;
+                // The chest is the top of the spine chain; head and pelvis
+                // take the root-most bone of their role.
+                if (best == info->classes.size() ||
+                    (role == rig::Role::Spine ? c.chain > info->classes[best].chain
+                                              : c.chain < info->classes[best].chain))
+                    best = i;
+            }
+            if (best < info->classes.size()) {
+                bool finite = true;
+                for (int i = 0; i < 3; ++i) {
+                    out[i] = info->world_origins[best * 3 + std::size_t(i)];
+                    finite = finite && std::isfinite(out[i]);
+                }
+                if (finite)
+                    return true;
+            }
+        }
+        position[2] += cinema::anchor_offset_z(anchor) * scale;
+    }
+    for (int i = 0; i < 3; ++i)
+        out[i] = position[i];
+    return true;
+}
+
 // Called only after the game's complete SetUpView and before its matrices.
 // No IPC reads, disk work, parser, sleeps or blocking request is allowed here.
 static void on_view(void* self, std::uintptr_t caller) noexcept {
@@ -1840,6 +1897,61 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             hidden_arriving = (arriving->flags & 2) ? sample.target.handle : 0;
         }
         applied = blend_attach_poses(applied, destination, blend_weight);
+    }
+    // Cinematography, after the path and attach: Look-At turns the camera
+    // toward its target (roll kept), then the procedural shake breathes on
+    // top in the camera's own basis. The shot's compiled DLYSHOT4 settings
+    // win; a shot without them follows the published editor settings.
+    cinema::Settings cine{};
+    const bool cine_on = command->shot && command->shot->has_cinema
+                             ? (cine = command->shot->cinema, true)
+                             : editor_cinema_config(cine);
+    static cinema::RackFocusFilter rack_focus;
+    static std::uint32_t rack_command = 0;
+    static double rack_phase = 0;
+    // The pull runs on rendered shot time (phase / playback speed), the same
+    // clock the AE / USD export filters on, so a slow capture matches.
+    double rack_dt = 0;
+    if (rack_command != c.command || phase < rack_phase) {
+        rack_focus.reset();
+        rack_command = c.command;
+    } else if (c.speed > 0) {
+        rack_dt = (phase - rack_phase) / double(c.speed);
+    }
+    rack_phase = phase;
+    gEffects.focus_override = -1;
+    if (cine_on) {
+        double xyz_d[3]{applied[0], applied[1], applied[2]};
+        double pyr[3]{applied[3], applied[4], applied[5]};
+        double target[3]{};
+        if (cine.look_at_enabled() &&
+            cinema_anchor(cine.look_at_uid, cine.look_at_anchor, phase, target)) {
+            for (int i = 0; i < 3; ++i)
+                target[i] += cine.look_at_offset[std::size_t(i)];
+            cinema::apply_look_at(xyz_d, pyr, target, cine.look_at_weight);
+        }
+        if (cine.shake_enabled())
+            cinema::apply_shake(xyz_d, pyr,
+                                cinema::evaluate_shake(cine.shake, cine.shake_intensity,
+                                                       cine.shake_speed, cine.shake_seed, phase));
+        CameraPose shaped = applied;
+        for (int i = 0; i < 3; ++i) {
+            shaped[std::size_t(i)] = xyz_d[i];
+            shaped[std::size_t(i) + 3] = pyr[i];
+        }
+        if (pose_valid(shaped))
+            applied = shaped;
+        // Rack focus: camera -> target distance, pulled with the shot's
+        // smoothing on rendered time, drives the Citadel focus distance.
+        if (cine.focus_enabled() &&
+            cinema_anchor(cine.focus_uid, cine.focus_anchor, phase, target)) {
+            const double camera[3]{applied[0], applied[1], applied[2]};
+            gEffects.focus_override =
+                rack_focus.sample(cinema::rack_focus_distance(camera, target, cine.focus_offset),
+                                  rack_dt, cine.focus_smoothing);
+        } else {
+            rack_focus.reset();
+        }
     }
     player_capture::set_hidden_handles(hidden_current, hidden_arriving, 5);
     if (authored_lens > 0) {

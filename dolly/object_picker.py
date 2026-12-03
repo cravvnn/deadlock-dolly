@@ -135,6 +135,15 @@ def _model_label(model: str) -> str:
     return display_name(model)
 
 
+def _prune_cinema(project):
+    """Clear a camera Look-At or rack-focus target whose object is gone, in the
+    same edit (and so the same Undo step) as the removal."""
+    from . import cinema
+    current = getattr(project, "cinema", None)
+    if isinstance(current, cinema.CinemaSettings):
+        project.cinema = cinema.prune(current, project.objects)
+
+
 def remove(project, index):
     """Return a new project without the object at ``index``; a character
     takes the hero props riding on it along."""
@@ -145,6 +154,7 @@ def remove(project, index):
     candidate = deepcopy(project)
     candidate.objects = [obj for i, obj in enumerate(current)
                          if i != index and not (gone and obj.attach_uid == gone)]
+    _prune_cinema(candidate)
     candidate.validate()
     return candidate
 
@@ -213,6 +223,7 @@ def clear_objects(project):
         return deepcopy(project)
     candidate = deepcopy(project)
     candidate.objects = []
+    _prune_cinema(candidate)
     candidate.validate()
     return candidate
 

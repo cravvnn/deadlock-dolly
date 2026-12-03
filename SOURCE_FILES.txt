@@ -1590,3 +1590,8 @@ tests/test_controls_scene_builder.py
 tests/test_scene_anim_integration.py
 dolly/pose_library.py
 tests/test_pose_library.py
+dolly/cinema.py
+native/include/dolly_cinema.hpp
+native/src/dolly_cinema.cpp
+native/tests/cinema_tests.cpp
+tests/test_cinema.py

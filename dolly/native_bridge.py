@@ -278,6 +278,7 @@ class NativeBridge(MediaTransport):
         self._cinematic_sequence = 0
         self._replay_events_sequence = 0
         self._editor_framing_grid_sequence = 0
+        self._editor_cinema_sequence = 0
         self._editor_level_view_sequence = 0
         self._editor_debug_view_sequence = 0
         self._editor_scene_keys_sequence = 0
@@ -1039,13 +1040,24 @@ class NativeBridge(MediaTransport):
             self._publish_block(wire.OFFSET, "_replay_events_sequence",
                                 lambda odd: wire.pack(odd, index))
 
-    def configure_framing_grid(self, *, enabled=False, binding=None):
-        """Optional framing-guide block; enabled state and its bindable action."""
+    def configure_framing_grid(self, *, enabled=False, binding=None, guide=None):
+        """Optional framing-guide block: the guide flags (thirds, centre cross,
+        safe frames, aspect matte and its opacity) and the bindable action."""
         from . import editor_wire as wire
         with self._lock:
             self._check_open()
             self._publish_block(wire.FRAMING_GRID_OFFSET, "_editor_framing_grid_sequence",
-                                lambda odd: wire.pack_framing_grid(odd, enabled, binding))
+                                lambda odd: wire.pack_framing_grid(odd, enabled, binding, guide))
+
+    def configure_cinema(self, settings):
+        """Optional cinematography block: the shot's Look-At, rack-focus and
+        shake settings for the native drawers (playback reads the shot's own
+        compiled copy)."""
+        from . import cinema
+        with self._lock:
+            self._check_open()
+            self._publish_block(cinema.CINEMA_OFFSET, "_editor_cinema_sequence",
+                                lambda odd: cinema.pack(odd, settings))
 
     def configure_level_view(self, *, binding=None, standard_aspect=None):
         """Optional level-view block: the key binding and the normal framing.

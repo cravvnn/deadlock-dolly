@@ -72,19 +72,24 @@ bool NativeShot::load(const void* data, std::size_t size, std::string& error) {
         return fail("Invalid native shot length");
     auto p = static_cast<const unsigned char*>(data);
     // DLYSHOT3 appends an attach block after the effect tracks; DLYSHOT2 stays
-    // accepted for shots authored before attach keys existed.
-    const bool attach_capable = !std::memcmp(p, "DLYSHOT3", 8);
+    // accepted for shots authored before attach keys existed. DLYSHOT4 adds a
+    // cinematography block after the (possibly empty) attach block.
+    const bool cinema_capable = !std::memcmp(p, "DLYSHOT4", 8);
+    const bool attach_capable = cinema_capable || !std::memcmp(p, "DLYSHOT3", 8);
     if (!attach_capable && std::memcmp(p, "DLYSHOT2", 8))
         return fail("Native shot protocol differs");
     Reader r{p + 8, size - 8};
     auto version = r.u32(), camera_bytes = r.u32(), effect_bytes = r.u32();
-    std::uint32_t attach_bytes = 0;
+    std::uint32_t attach_bytes = 0, cinema_bytes = 0;
     if (attach_capable)
         attach_bytes = r.u32();
+    if (cinema_capable)
+        cinema_bytes = r.u32();
     auto reserved = r.u32();
     if (version != 1 || reserved ||
-        std::size_t(camera_bytes) + effect_bytes + attach_bytes != r.remaining ||
-        effect_bytes < 16 || attach_bytes > AttachTrack::max_bytes3)
+        std::size_t(camera_bytes) + effect_bytes + attach_bytes + cinema_bytes != r.remaining ||
+        effect_bytes < 16 || attach_bytes > AttachTrack::max_bytes3 ||
+        (cinema_capable && cinema_bytes != sizeof(cinema::Wire)))
         return fail("Invalid native shot envelope");
     NativeShot candidate;
     if (!candidate.camera.load(r.p, camera_bytes, error))
@@ -170,6 +175,13 @@ bool NativeShot::load(const void* data, std::size_t size, std::string& error) {
             return false;
         r.p += attach_bytes;
         r.remaining -= attach_bytes;
+    }
+    if (cinema_bytes) {
+        if (!cinema::decode(r.p, cinema_bytes, candidate.cinema))
+            return fail("Invalid native shot cinematography");
+        candidate.has_cinema = true;
+        r.p += cinema_bytes;
+        r.remaining -= cinema_bytes;
     }
     if (r.remaining)
         return fail("Trailing native shot bytes");

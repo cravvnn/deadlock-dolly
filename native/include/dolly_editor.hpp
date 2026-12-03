@@ -11,6 +11,7 @@
 #include "dolly_protocol.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_anim_timeline.hpp"
+#include "dolly_cinema.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -266,7 +267,18 @@ enum class EditorAction : std::uint32_t {
     // Pose Library (pose[0] op 0 apply / 1 save / 2 delete, pose[1] pose id).
     SceneSandboxAddThreePointRig,
     SceneSandboxRigMirror,
-    SceneSandboxRigPoseLib
+    SceneSandboxRigPoseLib,
+    // Cinematography pack, appended strictly after 187 (editor_wire.
+    // CINEMA_ACTIONS). SetFramingGuide: pose[0] aspect matte 0..5, pose[1]
+    // opacity 0..100, pose[2] guide bits 0..7 (session state). SetCameraLookAt:
+    // value uid (0 off), pose[0] anchor 0..3, pose[1] blend 0..1, pose[2..4]
+    // offset. SetDofFocusTarget: value uid (0 manual), pose[0] anchor, pose[1]
+    // offset -500..500 in, pose[2] smoothing 0..2 s. SetCameraShake: value
+    // preset 0..4, pose[0] intensity 0..3, pose[1] speed 0.25..4, pose[2] seed.
+    SetFramingGuide,
+    SetCameraLookAt,
+    SetDofFocusTarget,
+    SetCameraShake
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -353,8 +365,13 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxAddThreePoint
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigMirror) == 186 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigPoseLib) == 187,
               "Stable filmmaker pack action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigPoseLib;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 187, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetFramingGuide) == 188 &&
+                  static_cast<std::uint32_t>(EditorAction::SetCameraLookAt) == 189 &&
+                  static_cast<std::uint32_t>(EditorAction::SetDofFocusTarget) == 190 &&
+                  static_cast<std::uint32_t>(EditorAction::SetCameraShake) == 191,
+              "Stable cinematography action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetCameraShake;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 191, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
@@ -652,6 +669,16 @@ static_assert(kEditorLevelViewOffset + sizeof(EditorLevelViewConfig) <=
               "Level view config fits the mapping");
 static_assert(static_cast<std::uint32_t>(EditorAction::FramingGrid) == 97,
               "Stable framing guide action ID");
+// Optional cinematography block (DLYCINE1, cinema::Wire) in the unused tail
+// after the Scene Builder keys: the shot's Look-At, rack-focus and shake
+// settings for the drawers. Playback prefers the shot's own DLYSHOT4 copy.
+using EditorCinemaConfig = cinema::Wire;
+constexpr std::size_t kEditorCinemaOffset = cinema::kEditorCinemaOffset;
+static_assert(sizeof(EditorCinemaConfig) == 76, "Python cinema config layout");
+static_assert(kEditorCinemaOffset >= kEditorSceneKeysOffset + sizeof(EditorSceneKeysConfig),
+              "Cinema config follows the Scene Builder keys");
+static_assert(kEditorCinemaOffset + sizeof(EditorCinemaConfig) <= 2 * 1024 * 1024 + 61440,
+              "Cinema config fits the existing mapping");
 // Object Picker config: its own 4 KiB page appended after the legacy tail
 // (2 MiB + 24576), so every existing offset is unchanged. This block owns the
 // wire layout and validation, exactly like the other editor blocks; the desktop
@@ -961,7 +988,12 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept;
 bool editor_attach_config(EditorAttachConfig& out) noexcept;
 bool editor_follow_config(EditorFollowConfig& out) noexcept;
 // Published framing-guide switch; false while no valid block has arrived.
+// True whenever any guide (thirds, centre cross, safe frames) or a matte shows.
 bool editor_framing_grid_enabled() noexcept;
+// The published guide flags (cinema::decode_framing_flags), 0 while hidden.
+std::uint32_t editor_framing_grid_flags() noexcept;
+// Published cinematography settings; false while no valid block has arrived.
+bool editor_cinema_config(cinema::Settings& out) noexcept;
 // Live level-view request: levels the paused camera and restores the published
 // normal framing. Consumed once per rendered manual frame; false when no
 // request was pending or the editor does not own the live manual camera.

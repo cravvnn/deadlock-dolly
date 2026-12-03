@@ -23,6 +23,7 @@ from .object_model import PlacedObject, assign_uids, validate_objects
 from . import anim_timeline
 from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
+from .cinema import CINEMA_DEFAULT, CinemaSettings
 from .file_ops import replace_retrying
 
 
@@ -51,7 +52,10 @@ SANDBOX_FORMAT_VERSION = 16
 # Animation timeline (clip strips, pose keys and move keys of placed objects).
 # Written only while the timeline holds a track, so other shots keep version 16.
 ANIM_FORMAT_VERSION = 17
-LATEST_FORMAT_VERSION = ANIM_FORMAT_VERSION
+# Cinematography (camera Look-At, rack focus and shake). Written only while the
+# settings differ from the defaults, so other shots keep their older version.
+CINEMA_FORMAT_VERSION = 18
+LATEST_FORMAT_VERSION = CINEMA_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -621,6 +625,8 @@ class Project:
     weather: WeatherSettings = WEATHER_OFF
     # dolly.anim_timeline JSON; {} while the timeline holds no track.
     anim_timeline: dict = field(default_factory=dict)
+    # dolly.cinema settings; CINEMA_DEFAULT keeps the saved file unchanged.
+    cinema: CinemaSettings = CINEMA_DEFAULT
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -739,6 +745,11 @@ class Project:
             raise ValueError(f"A shot can hold at most {MAX_OBJECTS} placed objects")
         validate_objects(self.objects, "Placed objects")
         anim_timeline.validate(self.anim_timeline)
+        if not isinstance(self.cinema, CinemaSettings):
+            raise ValueError("Cinematography settings are invalid")
+        # A target uid whose object is gone simply resolves to nothing; deleting
+        # an object clears it in the same Undo step (object_picker.remove).
+        self.cinema.validate()
 
     @property
     def duration(self) -> float:
@@ -999,6 +1010,10 @@ class Project:
         if anim:
             version = ANIM_FORMAT_VERSION
             particles_used = True
+        cinema_used = self.cinema != CINEMA_DEFAULT
+        if cinema_used:
+            version = CINEMA_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1016,6 +1031,7 @@ class Project:
             **({"objects": [obj.to_dict() for obj in self.objects]} if self.objects else {}),
             **({"weather": self.weather.to_dict()} if weather_used else {}),
             **({"anim_timeline": anim} if anim else {}),
+            **({"cinema": self.cinema.to_dict()} if cinema_used else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
             "setup_values": {name: _json_cvar_value(value) for name, value in self.setup_values.items()},
@@ -1061,6 +1077,8 @@ class Project:
             allowed += ("weather",)
         if version >= ANIM_FORMAT_VERSION:
             allowed += ("anim_timeline",)
+        if version >= CINEMA_FORMAT_VERSION:
+            allowed += ("cinema",)
         _members(obj, allowed, "project")
         keyframes: list[Keyframe] = []
         for i, raw in enumerate(_array(obj.get("keyframes", []), "Camera keyframes")):
@@ -1171,7 +1189,9 @@ class Project:
                                                   PARTICLE_INTENSITY_DEFAULT),
                       weather=(WeatherSettings.from_dict(obj["weather"])
                                if "weather" in obj else WEATHER_OFF),
-                      anim_timeline=anim_timeline.validate(obj.get("anim_timeline")))
+                      anim_timeline=anim_timeline.validate(obj.get("anim_timeline")),
+                      cinema=(CinemaSettings.from_dict(obj["cinema"])
+                              if "cinema" in obj else CINEMA_DEFAULT))
         project.validate()
         if version < TRACK_FORMAT_VERSION and project.interpolation == "track":
             raise ValueError("Track interpolation requires project version 15")

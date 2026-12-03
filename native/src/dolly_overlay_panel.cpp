@@ -764,34 +764,79 @@ bool OverlayPanel::preview_guides_visible(const EditorSnapshot& state,const Visu
 bool OverlayPanel::framing_grid_visible(const EditorSnapshot& state) noexcept {
     // Same paused-editing policy as the path guides, but independent of the
     // path-guides checkbox and available with the panel open or closed.
-    return editor_framing_grid_enabled() && state.enabled && state.focused && state.ready &&
-           state.paused && state.manual_active && !state.playing && !state.busy &&
-           state.view_width > 0 && state.view_height > 0 &&
+    return editor_framing_grid_enabled() && !camera_preview_clean() &&
+           !editor_recording_locks_cameras(editor_recording_status().state) && state.enabled &&
+           state.focused && state.ready && state.paused && state.manual_active &&
+           !state.playing && !state.busy && state.view_width > 0 && state.view_height > 0 &&
            (state.owner == EditorOwner::Flight || state.owner == EditorOwner::Panel);
 }
 void OverlayPanel::draw_framing_grid(const EditorSnapshot& state) {
     if (!framing_grid_visible(state))
         return;
     const auto size = ImGui::GetIO().DisplaySize;
-    // Fixed After Effects-style standard guide: rule of thirds plus a centre
-    // cross, one thin light line at the panel's guide opacity.
+    const auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
+    // After Effects-style guides: thin light lines at the panel's guide
+    // opacity. Legacy flags 1 are rule of thirds plus a centre cross.
     const unsigned grid_color = 0xffffff;
     const ImU32 color = ImGui::GetColorU32(panel_color(grid_color, .35f));
     const float width = panel_scale;
     auto* draw = ImGui::GetBackgroundDrawList();
     draw->PushClipRect(ImVec2(0, 0), size, true);
-    for (const float fraction : {1.0f / 3.0f, 2.0f / 3.0f}) {
-        draw->AddLine(ImVec2(size.x * fraction, 0), ImVec2(size.x * fraction, size.y), color,
+    // Aspect matte: the centred active frame, black bars outside it at the
+    // chosen opacity and a crisp 1 px border around it.
+    const auto frame = cinema::matte_rect(size.x, size.y, guide.aspect);
+    const ImVec2 a(std::round(frame.x0), std::round(frame.y0));
+    const ImVec2 b(std::round(frame.x1), std::round(frame.y1));
+    if (guide.aspect != 0) {
+        const ImU32 matte =
+            ImGui::GetColorU32(ImVec4(0, 0, 0, float(std::min(guide.opacity, 100u)) / 100.0f));
+        if (a.y > 0)
+            draw->AddRectFilled(ImVec2(0, 0), ImVec2(size.x, a.y), matte);
+        if (b.y < size.y)
+            draw->AddRectFilled(ImVec2(0, b.y), ImVec2(size.x, size.y), matte);
+        if (a.x > 0)
+            draw->AddRectFilled(ImVec2(0, a.y), ImVec2(a.x, b.y), matte);
+        if (b.x < size.x)
+            draw->AddRectFilled(ImVec2(b.x, a.y), ImVec2(size.x, b.y), matte);
+        draw->AddRect(ImVec2(a.x + .5f, a.y + .5f), ImVec2(b.x - .5f, b.y - .5f),
+                      ImGui::GetColorU32(ImVec4(1, 1, 1, .25f)), 0, 0, 1.0f);
+    }
+    const float w = b.x - a.x, h = b.y - a.y;
+    if (guide.guides & cinema::kGuideThirds) {
+        for (const float fraction : {1.0f / 3.0f, 2.0f / 3.0f}) {
+            draw->AddLine(ImVec2(a.x + w * fraction, a.y), ImVec2(a.x + w * fraction, b.y), color,
+                          width);
+            draw->AddLine(ImVec2(a.x, a.y + h * fraction), ImVec2(b.x, a.y + h * fraction), color,
+                          width);
+        }
+    }
+    if (guide.guides & cinema::kGuideCross) {
+        const float arm = 12 * panel_scale;
+        const ImVec2 center(a.x + w * .5f, a.y + h * .5f);
+        draw->AddLine(ImVec2(center.x - arm, center.y), ImVec2(center.x + arm, center.y), color,
                       width);
-        draw->AddLine(ImVec2(0, size.y * fraction), ImVec2(size.x, size.y * fraction), color,
+        draw->AddLine(ImVec2(center.x, center.y - arm), ImVec2(center.x, center.y + arm), color,
                       width);
     }
-    const float arm = 12 * panel_scale;
-    const ImVec2 center(size.x * .5f, size.y * .5f);
-    draw->AddLine(ImVec2(center.x - arm, center.y), ImVec2(center.x + arm, center.y), color,
-                  width);
-    draw->AddLine(ImVec2(center.x, center.y - arm), ImVec2(center.x, center.y + arm), color,
-                  width);
+    if (guide.guides & cinema::kGuideSafe) {
+        // Action safe (90 %) and the slightly dimmer title safe (80 %), each
+        // with a tiny corner mark when the frame has room for it.
+        const struct {
+            float inset;
+            float alpha;
+            const char* mark;
+        } safe[]{{.05f, .35f, "90%"}, {.10f, .22f, "80%"}};
+        for (const auto& area : safe) {
+            const ImVec2 p0(a.x + w * area.inset, a.y + h * area.inset);
+            const ImVec2 p1(b.x - w * area.inset, b.y - h * area.inset);
+            const ImU32 line = ImGui::GetColorU32(panel_color(grid_color, area.alpha));
+            draw->AddRect(p0, p1, line, 0, 0, width);
+            const auto text = ImGui::CalcTextSize(area.mark);
+            if (p1.x - p0.x > 8 * text.x && p1.y - p0.y > 6 * text.y)
+                draw->AddText(ImVec2(p1.x - text.x - 4 * panel_scale, p0.y + 2 * panel_scale),
+                              line, area.mark);
+        }
+    }
     draw->PopClipRect();
 }
 void OverlayPanel::draw_path_guides(const EditorSnapshot& state,

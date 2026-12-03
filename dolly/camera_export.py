@@ -124,13 +124,22 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
     aspect = project._camera_channel_samples("aspect_ratio")
     lens = project._camera_channel_samples("lens_scale") if has_lens else None
     frames = []
+    # Look-At and handheld shake apply after the path at each frame's shot
+    # time, exactly like native playback (dolly.cinema / dolly_cinema.hpp).
+    from . import cinema
+    settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
+    shaped = settings.look_at_enabled or settings.shake_enabled
 
     for index in range(count):
         time = index / fps
         phase = time * speed
         lens_scale = lens.evaluate(phase) if lens is not None else DEFAULT_LENS
-        frames.append(Frame(index, time, tuple(channel.evaluate(phase) for channel in position),
-                            tuple(channel.evaluate(phase) for channel in angles),
+        xyz = tuple(channel.evaluate(phase) for channel in position)
+        pitch_yaw_roll = tuple(channel.evaluate(phase) for channel in angles)
+        if shaped:
+            xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, phase, xyz,
+                                                      pitch_yaw_roll)
+        frames.append(Frame(index, time, xyz, pitch_yaw_roll,
                             horizontal_fov(lens_scale, aspect.evaluate(phase)), phase))
 
     warnings = []
@@ -355,6 +364,29 @@ def native_lens(ranges, fov: float):
     return focus, rate * 2 * math.tan(math.radians(fov) / 2)
 
 
+def _rack_focus(project: Project, frames: list[Frame]):
+    """Per-frame rack-focus distance (None where the target is missing), or
+    None when the shot has no focus target. Frames are filtered in order with
+    ``dt`` = the rendered time between them, like the native focus pull."""
+    from . import cinema
+    settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
+    if not settings.focus_enabled             or cinema.find_object(project.objects, settings.focus_uid) is None:
+        return None
+    pull, previous, result = cinema.RackFocusFilter(), None, []
+    for frame in frames:
+        target = cinema.focus_target(project, settings, frame.phase)
+        if target is None:
+            pull.reset()
+            result.append(None)
+            previous = None
+            continue
+        raw = cinema.rack_focus_distance(frame.position, target, settings.focus_offset)
+        dt = frame.time - previous.time if previous is not None else 0.0
+        result.append(pull.sample(raw, dt, settings.focus_smoothing))
+        previous = frame
+    return result
+
+
 def depth_of_field(project: Project, frames: list[Frame]):
     """Depth of field for every frame, or None when no frame uses it.
 
@@ -367,11 +399,18 @@ def depth_of_field(project: Project, frames: list[Frame]):
         return None, []
 
     project.validate()
+    rack = _rack_focus(project, frames)
     lenses, notes = [], set()
-    for frame in frames:
+    for index, frame in enumerate(frames):
         cvars = project._evaluate_cvars(_finite(max(0.0, frame.phase), "Evaluation time"))
         aperture = float(cvars.get(CITADEL_APERTURE, 0))  # The game's default aperture has no blur.
         if all(cvars.get(name, 0) for name in CITADEL_SWITCHES) and aperture > 0:
+            if rack is not None and rack[index] is not None:
+                # Rack focus drives the Citadel focus distance, as in playback.
+                lenses.append((rack[index], aperture))
+                if cvars.get("r_citadel_depthoffield_mode", 0):
+                    notes.add("Citadel near-only and far-only modes are exported as normal depth of field.")
+                continue
             if CITADEL_FOCUS not in cvars:
                 notes.add(f"No Citadel focus distance is authored - exported at {CITADEL_FOCUS_DEFAULT:g} inches.")
             if cvars.get("r_citadel_depthoffield_mode", 0):

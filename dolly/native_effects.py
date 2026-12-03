@@ -4,6 +4,8 @@ No console text is shipped: IDs map to a fixed native allowlist. Camera path
 format and coefficients remain unchanged inside the versioned shot envelope.
 Shots without attach keys compile to the original DLYSHOT2 bytes; an attached
 key switches to DLYSHOT3 with one DLYATT01 segment per keyframe interval.
+Non-default cinematography switches to DLYSHOT4, which appends one DLYCINE1
+block after the (possibly empty) attach block.
 """
 import math
 import struct
@@ -30,6 +32,10 @@ EFFECTS = {
 }
 SHOT_HEADER = struct.Struct("<8s4I")
 SHOT_HEADER3 = struct.Struct("<8s5I")
+# DLYSHOT4 appends the cinematography block (dolly.cinema) after the attach
+# block (which may be empty); used only while the shot's cinema differs from
+# the defaults, so every other shot keeps its DLYSHOT2 / DLYSHOT3 bytes.
+SHOT_HEADER4 = struct.Struct("<8s6I")
 EFFECT_HEADER = struct.Struct("<8s2I")
 TRACK_HEADER = struct.Struct("<4I5d")
 ATTACH_HEADER = struct.Struct("<8s3I")
@@ -185,10 +191,24 @@ def compile_effects(project):
     return bytes(result)
 
 
+def compile_cinema(project):
+    """The shot's DLYCINE1 cinematography block, or ``b""`` at the defaults."""
+    from . import cinema
+    settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
+    if settings == cinema.CINEMA_DEFAULT:
+        return b""
+    return cinema.pack(0, settings)
+
+
 def compile_shot(project):
     camera, effects, attach = (compile_project(project), compile_effects(project),
                                compile_attach(project))
-    if attach:
+    cinema_block = compile_cinema(project)
+    if cinema_block:
+        result = (SHOT_HEADER4.pack(b"DLYSHOT4", 1, len(camera), len(effects), len(attach),
+                                    len(cinema_block), 0)
+                  + camera + effects + attach + cinema_block)
+    elif attach:
         result = (SHOT_HEADER3.pack(b"DLYSHOT3", 1, len(camera), len(effects), len(attach), 0)
                   + camera + effects + attach)
     else:

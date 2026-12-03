@@ -1,4 +1,5 @@
 #pragma once
+#include "dolly_cinema.hpp"
 #include "dolly_attach.hpp"
 #include "dolly_path.hpp"
 #include <array>
@@ -73,6 +74,10 @@ public:
     NativePath camera;
     std::vector<EffectTrack> effects;
     AttachTrack attach;
+    // DLYSHOT4 only: the shot's compiled cinematography (Look-At, rack focus,
+    // shake). Older envelopes leave has_cinema false.
+    bool has_cinema = false;
+    cinema::Settings cinema;
     bool load(const void* data, std::size_t size, std::string& error);
 };
 }
