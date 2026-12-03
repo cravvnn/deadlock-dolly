@@ -3,6 +3,7 @@ middle-mouse orbit / pan / dolly and Flight keep working right after it."""
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 import unittest
 
 from dolly.path import Keyframe, Project
@@ -71,6 +72,51 @@ class FocusManualTests(unittest.TestCase):
         self.assertEqual(seen, [(1, 0.5)])
         self.assertFalse([call for call in bridge.calls
                           if isinstance(call, tuple) and call[0] == "start_flight"])
+
+    def test_focus_in_replay_mode_pauses_demo_and_enters_panel_manual(self):
+        bridge = FakeBridge("match.dem")
+        controller, console = stage_controller(bridge=bridge)
+        controller._probe()
+        controller._stage_map = None
+        controller._demo = Path("match.dem")
+        controller._require_demo = lambda: {"tick": 1200, "playing": True}
+        bridge.calls.clear()
+        console.requests.clear()
+        captured_playback = []
+        orig_start = bridge.start_flight
+
+        def spy_start(session, pose=None, cancelled=None, owner="flight", playback=None):
+            captured_playback.append(playback)
+            return orig_start(session, pose=pose, cancelled=cancelled, owner=owner,
+                              playback=playback)
+
+        bridge.start_flight = spy_start
+        pose = {"x": 12.0, "y": 34.0, "z": 56.0, "pitch": 5.0, "yaw": -45.0, "roll": 0.0}
+        controller.focus_paused_camera(focus_project(), 0.5, pose)
+        self.assertIn("demo_pause", console.requests)
+        self.assertEqual(captured_playback, [False])
+        self.assertTrue(controller._native_active)
+        self.assertTrue(controller._native_manual)
+
+    def test_focus_releases_native_camera_if_start_flight_fails_after_prepare(self):
+        bridge = FakeBridge()
+        controller, _ = stage_controller(bridge=bridge)
+        controller._probe()
+        bridge.calls.clear()
+        released = []
+        controller._release_native_camera = lambda: released.append(True)
+
+        def fail_flight(*_args, **_kwargs):
+            raise ValueError("bad pose")
+
+        bridge.start_flight = fail_flight
+        with self.assertRaises(ValueError):
+            controller.focus_paused_camera(
+                focus_project(), 0.5,
+                {"x": 1, "y": 2, "z": 3, "pitch": 0, "yaw": 0, "roll": 0})
+        self.assertEqual(released, [True])
+        self.assertFalse(controller._native_active)
+        self.assertFalse(controller._native_manual)
 
 
 if __name__ == "__main__":

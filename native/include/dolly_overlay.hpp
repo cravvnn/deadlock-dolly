@@ -44,9 +44,9 @@ bool overlay_close_drawers_on_escape() noexcept;
 // consults this first, so a gesture is cancelled instead of closing drawers or
 // handing the camera back to flight.
 bool overlay_sandbox_interaction_active() noexcept;
-// True while the Scene viewport owns the Scene Builder transform chords
-// (an object is selected and the pointer is over the stage, or a modal
-// G / R / S transform is running). Level view then leaves those keys alone.
+// Bitmask of Scene Builder chords (bit i = SceneKey(i)) owned by the Scene
+// viewport this frame. Level view / Replay shortcuts leave only those keys alone.
+std::uint32_t overlay_scene_transform_keys_mask() noexcept;
 bool overlay_scene_transform_keys_active() noexcept;
 // True while the drawn panel's bottom dock shows the Anim timeline. Backspace
 // then belongs to the timeline (it deletes the selected clip or key) and is

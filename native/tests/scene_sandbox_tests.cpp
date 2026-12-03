@@ -1180,6 +1180,21 @@ void test_light_softness() {
         unsigned char no_shadow[kMaxBarnFrusta][kBarnDescBytes]{};
         require(generate_omni2_descs(white, false, 640, 42, 0, kBarnSkirt, no_shadow, 8.0f) == 1,
                 "an unshadowed soft spot keeps its single box");
+        // Narrow shadowed soft spots at minimum range: reach can be <= kBarnNear (1.0),
+        // including the exact 1.0 boundary, and must still build five finite frusta.
+        for (const float outer : {1.0f, 2.0f, 3.583f, 4.0f}) {
+            for (const float softness : {0.01f, 0.382f, 0.5f, 1.0f}) {
+                const float size = luminaire_size(softness, kRadiusMin);
+                unsigned char narrow[kMaxBarnFrusta][kBarnDescBytes]{};
+                require(generate_omni2_descs(white, true, kRadiusMin, outer, 0.0f,
+                                             barn_skirt(softness), narrow, size) == 5,
+                        "narrow soft spot at min range builds five frusta");
+                for (std::uint32_t face = 0; face < 5; ++face)
+                    require(finite_desc(narrow[face], 0xC4) &&
+                                finite_desc(narrow[face] + 0xC8, 0x24),
+                            "narrow soft spot frusta stay finite");
+            }
+        }
     }
     require(generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, 600.0f) == 0 &&
                 generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, -1.0f) == 0 &&

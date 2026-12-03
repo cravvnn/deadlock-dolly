@@ -975,10 +975,16 @@ EditorBinding scene_keys_stub[kSceneKeyCount]{{'G', 0}, {'R', 0}, {'S', 0},
 EditorBinding editor_scene_key(SceneKey key) noexcept {
     return unsigned(key) < kSceneKeyCount ? scene_keys_stub[unsigned(key)] : EditorBinding{};
 }
-bool editor_scene_key_matches(unsigned vk, unsigned modifiers) noexcept {
-    for (const auto& binding : scene_keys_stub)
-        if (binding.vk && binding.vk == vk && binding.modifiers == modifiers)
+bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mask) noexcept {
+    for (unsigned index = 0; index < kSceneKeyCount; ++index) {
+        if (!(mask & (1u << index)))
+            continue;
+        const auto& binding = scene_keys_stub[index];
+        if (!binding.vk || binding.vk != vk)
+            continue;
+        if (binding.modifiers == modifiers || (index >= 3 && binding.modifiers == 0))
             return true;
+    }
     return false;
 }
 bool editor_roster_snapshot(EditorRoster& out) noexcept {

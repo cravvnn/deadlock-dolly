@@ -54,7 +54,7 @@ std::atomic<bool> sandbox_interaction_active{false}, sandbox_cancel_requested{fa
 // The Scene viewport owns the Scene Builder chords (G / R / S / X / Y / Z):
 // an object is selected and the pointer is over the stage, or a modal
 // transform runs. The key dispatcher then skips Level view for those keys.
-std::atomic<bool> scene_transform_keys_active{false};
+std::atomic<std::uint32_t> scene_transform_keys_mask{0};
 // The bottom dock shows the Anim timeline in the drawn panel this frame, so
 // Backspace belongs to it (delete the selected clip or key) and never to Stop.
 std::atomic<bool> anim_dock_open{false};
@@ -294,7 +294,7 @@ void release_device() noexcept {
     // drop every gesture it owned so nothing fades or drags invisibly.
     panel_ui.cancel_sandbox_interaction();
     sandbox_interaction_active.store(false, std::memory_order_release);
-    scene_transform_keys_active.store(false, std::memory_order_release);
+    scene_transform_keys_mask.store(0, std::memory_order_release);
     sandbox_cancel_requested.store(false, std::memory_order_release);
     rail_background_attempted = false;
     release(rail_background_view);
@@ -625,7 +625,7 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.cancel_sandbox_interaction();
         // Escape must keep its ordinary meaning while no gesture can exist.
         sandbox_interaction_active.store(false, std::memory_order_release);
-        scene_transform_keys_active.store(false, std::memory_order_release);
+        scene_transform_keys_mask.store(0, std::memory_order_release);
     }
     if (!state.enabled || !state.focused || state.owner != EditorOwner::Panel ||
         state.bone_picker || state.object_picker || renderer_pressure.load()) {
@@ -904,8 +904,8 @@ void render_overlay(IDXGISwapChain* chain) {
     sandbox_interaction_active.store(
         panel && sandbox_drawn && panel_ui.sandbox_interaction_active(),
         std::memory_order_release);
-    scene_transform_keys_active.store(
-        panel && sandbox_drawn && !state.playing && panel_ui.sandbox_transform_keys_live(),
+    scene_transform_keys_mask.store(
+        panel && sandbox_drawn && !state.playing ? panel_ui.sandbox_transform_keys_mask() : 0u,
         std::memory_order_release);
     anim_dock_open.store(panel && !state.bone_picker && !state.object_picker &&
                              panel_ui.rail_enabled() && panel_ui.timeline_mode() == 3,
@@ -1216,8 +1216,11 @@ bool overlay_anim_dock_open() noexcept {
 bool overlay_sandbox_interaction_active() noexcept {
     return sandbox_interaction_active.load(std::memory_order_acquire);
 }
+std::uint32_t overlay_scene_transform_keys_mask() noexcept {
+    return scene_transform_keys_mask.load(std::memory_order_acquire);
+}
 bool overlay_scene_transform_keys_active() noexcept {
-    return scene_transform_keys_active.load(std::memory_order_acquire);
+    return overlay_scene_transform_keys_mask() != 0;
 }
 bool overlay_request_sandbox_cancel() noexcept {
     if (!sandbox_interaction_active.load(std::memory_order_acquire))

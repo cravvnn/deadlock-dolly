@@ -3819,13 +3819,16 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 self._request("demo_pause")
             self._snapshot(view)
             bridge = self._native_bridge()
-            bridge.prepare(view, shot_time, 1.0, True, self._session_name())
-            aspect = getattr(view.keyframes[0], "aspect_ratio", None)
-            if isinstance(aspect, bool) or not isinstance(aspect, (int, float))                     or not math.isfinite(aspect) or not 0.25 <= aspect <= 8:
-                aspect = self._native_pose(bridge.status())["aspect_ratio"]
-            pose = tuple(values) + (float(aspect),)
+            prepared = False
             armed = None
             try:
+                bridge.prepare(view, shot_time, 1.0, True, self._session_name())
+                prepared = True
+                aspect = getattr(view.keyframes[0], "aspect_ratio", None)
+                if (isinstance(aspect, bool) or not isinstance(aspect, (int, float))
+                        or not math.isfinite(aspect) or not 0.25 <= aspect <= 8):
+                    aspect = self._native_pose(bridge.status())["aspect_ratio"]
+                pose = tuple(values) + (float(aspect),)
                 armed = bridge.start_flight(self._session_name(), pose=pose, cancelled=cancelled,
                                             owner="panel", playback=None if stage else False)
                 self._native_active = self._native_manual = True
@@ -3833,7 +3836,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 status = bridge.status()
                 self._require_native_demo(status)
             except Exception:
-                if armed is not None:
+                if prepared or armed is not None:
                     self._release_native_camera()
                 self._native_active = self._native_manual = False
                 self._invalidate_paused_camera()

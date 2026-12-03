@@ -544,8 +544,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     // and lights is the active page.
     if (state.ready && state.paused && !state.busy && !state.playing && !state.attach_preview &&
         !state.bone_picker && !editor_recording_locks_cameras(editor_recording_status().state) &&
-        !io.WantTextInput && !ImGui::IsAnyItemActive() && editor_camera_list(history) &&
-        history.total == state.camera_count) {
+        !io.WantTextInput && !ImGui::IsAnyItemActive() && !sandbox_interaction_active() &&
+        editor_camera_list(history) && history.total == state.camera_count) {
         CameraPose p{};
         p[0] = history.revision;
         if ((history.flags & 1u) &&

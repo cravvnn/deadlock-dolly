@@ -1433,8 +1433,12 @@ static void sandbox_regressions() {
         const ImVec2 at(marker.x + 60, marker.y + 30);
         io.AddMousePosEvent(at.x, at.y);
         frame();
-        require(panel.sandbox_transform_keys_live(),
-                "The Scene viewport did not claim the transform keys over the stage");
+        require(panel.sandbox_transform_keys_live() &&
+                    (panel.sandbox_transform_keys_mask() &
+                     ((1u << unsigned(dolly::SceneKey::AxisX)) |
+                      (1u << unsigned(dolly::SceneKey::AxisY)) |
+                      (1u << unsigned(dolly::SceneKey::AxisZ)))) == 0,
+                "Idle Scene viewport claimed axis keys or missed transform keys");
         // G: free Move follows the pointer with no button held.
         observed_actions.clear();
         key(ImGuiKey_G);
@@ -1500,8 +1504,14 @@ static void sandbox_regressions() {
         key(ImGuiKey_R);
         require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 1,
                 "R did not start a modal Rotate");
+        // Holding Ctrl (Fine) while locking Z must lock the Z axis and NEVER
+        // trigger UndoShot mid-modal transform.
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
         key(ImGuiKey_Z);
-        require(panel.sandbox_gizmo_axis() == 2, "Z did not lock the modal Rotate");
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        require(panel.sandbox_gizmo_axis() == 2, "Ctrl+Z did not lock the modal Rotate Z axis");
+        require(!action_seen(dolly::EditorAction::UndoShot),
+                "Ctrl+Z mid-modal Rotate leaked to UndoShot");
         io.AddMousePosEvent(marker.x - 20, marker.y + 70);
         frame();
         io.AddMousePosEvent(marker.x - 70, marker.y + 10);

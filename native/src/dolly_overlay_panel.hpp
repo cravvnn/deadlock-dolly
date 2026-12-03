@@ -174,9 +174,9 @@ public:
     ImVec4 sandbox_modal_hud_rect() const noexcept;
     int sandbox_modal_hud_frame() const noexcept;
     int sandbox_modal_guide_frame() const noexcept;
-    // True while the Scene viewport owns the Scene Builder chords: an object
-    // is selected and the pointer is over the stage, or a modal transform runs.
-    bool sandbox_transform_keys_live() const noexcept { return sandbox_keys_live_; }
+    // Bitmask of Scene Builder chords (bit i = SceneKey(i)) live this frame.
+    std::uint32_t sandbox_transform_keys_mask() const noexcept { return sandbox_keys_mask_; }
+    bool sandbox_transform_keys_live() const noexcept { return sandbox_keys_mask_ != 0; }
     // Rig drawer: the viewport rotate ring under the pointer (0 Pitch, 1 Yaw,
     // 2 Roll, -1 none), whether a ring drag is live and its live angles, and
     // the Quick pose group disclosures (0 Head & spine, 1 Arms, 2 Legs).
@@ -338,7 +338,7 @@ private:
     ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;
     bool sandbox_pointer_consumed_ = false;
-    bool sandbox_keys_live_ = false;
+    std::uint32_t sandbox_keys_mask_ = 0;
     bool sandbox_color_popup_ = false;
     ImVec2 rail_paths_position_{}, rail_paths_size_{};
     ImVec2 rail_bar_offset_{};

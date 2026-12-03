@@ -526,9 +526,9 @@ void dispatch_key_press(unsigned vk) noexcept {
     // and the pointer is over the stage (or a modal transform runs). There
     // the overlay starts the transform, so the same key must not also level
     // the view or fire a Replay shortcut. Elsewhere they act as usual.
-    const bool scene_key = owner == EditorOwner::Panel && !gTextInput.load() &&
-                           overlay_scene_transform_keys_active() &&
-                           editor_scene_key_matches(vk, modifiers()) &&
+    const std::uint32_t scene_mask =
+        owner == EditorOwner::Panel && !gTextInput.load() ? overlay_scene_transform_keys_mask() : 0;
+    const bool scene_key = scene_mask && editor_scene_key_matches(vk, modifiers(), scene_mask) &&
                            std::none_of(std::begin(c->bindings) + 9, std::begin(c->bindings) + 12,
                                         [&](const EditorBinding& core) {
                                             return core.vk == vk &&
@@ -969,10 +969,14 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
     constexpr std::uint16_t kDefaults[kSceneKeyCount]{'G', 'R', 'S', 'X', 'Y', 'Z'};
     return EditorBinding{kDefaults[index], 0};
 }
-bool editor_scene_key_matches(unsigned vk, unsigned modifiers) noexcept {
+bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mask) noexcept {
     for (unsigned index = 0; index < kSceneKeyCount; ++index) {
+        if (!(mask & (1u << index)))
+            continue;
         const EditorBinding binding = editor_scene_key(SceneKey(index));
-        if (binding.vk && binding.vk == vk && binding.modifiers == modifiers)
+        if (!binding.vk || binding.vk != vk)
+            continue;
+        if (binding.modifiers == modifiers || (index >= 3 && binding.modifiers == 0))
             return true;
     }
     return false;

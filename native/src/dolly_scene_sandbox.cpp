@@ -857,7 +857,8 @@ Mat4 face_projection(const float r0[3], const float r1[3], const float r2[3],
         view[2][axis] = r2[axis];
     }
     view[0][3] = -kBarnNear;
-    const float depth = 1.0f / kBarnNear + std::max(1.0f / (far_plane - kBarnNear), 0.0f);
+    const float span = far_plane - kBarnNear;
+    const float depth = 1.0f / kBarnNear + (span > 0.0f ? 1.0f / span : 0.0f);
     Mat4 projection{};
     projection[0][1] = -1.0f;
     projection[1][2] = 1.0f;
@@ -962,7 +963,8 @@ std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, floa
         {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}}, {{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}},
     };
     for (std::uint32_t face = 0; face < count; ++face) {
-        const float far_plane = face == 0 ? range : face == 5 ? back : reach;
+        const float far_plane =
+            face == 0 ? range : face == 5 ? back : std::max(reach, kBarnNear + 1.0f);
         Mat4 scale = identity4();
         if (face == 0) {
             scale[0][0] = front;

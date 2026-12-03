@@ -213,6 +213,8 @@ ImGuiKey imgui_key_for_vk(unsigned vk) noexcept {
     if (vk >= 0x70 && vk <= 0x87)
         return ImGuiKey(int(ImGuiKey_F1) + int(vk - 0x70));
     switch (vk) {
+    case 0x05: return ImGuiKey_MouseX1;
+    case 0x06: return ImGuiKey_MouseX2;
     case 0x20: return ImGuiKey_Space;
     case 0x09: return ImGuiKey_Tab;
     case 0x08: return ImGuiKey_Backspace;
@@ -249,16 +251,54 @@ bool scene_chord_pressed(SceneKey key, bool loose) {
     return held == binding.modifiers || (loose && binding.modifiers == 0);
 }
 
-// Short label of a chord's key for the modal HUD ("X", "F3"); "" when it has
-// no plain printable name.
+// Human-readable label of a Scene Builder chord for the modal HUD ("X",
+// "Shift+X", "Mouse4", "Comma"); "" when unbound.
 void scene_key_label(SceneKey key, char* out, std::size_t size) {
-    const unsigned vk = editor_scene_key(key).vk;
+    if (!size)
+        return;
+    out[0] = 0;
+    const EditorBinding binding = editor_scene_key(key);
+    if (!binding.vk)
+        return;
+    char base[16]{};
+    const unsigned vk = binding.vk;
     if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))
-        std::snprintf(out, size, "%c", char(vk));
+        std::snprintf(base, sizeof(base), "%c", char(vk));
     else if (vk >= 0x70 && vk <= 0x87)
-        std::snprintf(out, size, "F%u", vk - 0x6F);
-    else if (size)
-        out[0] = 0;
+        std::snprintf(base, sizeof(base), "F%u", vk - 0x6F);
+    else {
+        const char* name = nullptr;
+        switch (vk) {
+        case 0x05: name = "Mouse4"; break;
+        case 0x06: name = "Mouse5"; break;
+        case 0x20: name = "Space"; break;
+        case 0x09: name = "Tab"; break;
+        case 0x08: name = "Bksp"; break;
+        case 0x2D: name = "Ins"; break;
+        case 0x2E: name = "Del"; break;
+        case 0x24: name = "Home"; break;
+        case 0x23: name = "End"; break;
+        case 0x21: name = "PgUp"; break;
+        case 0x22: name = "PgDn"; break;
+        case 0x25: name = "Left"; break;
+        case 0x26: name = "Up"; break;
+        case 0x27: name = "Right"; break;
+        case 0x28: name = "Down"; break;
+        case 0xBC: name = ","; break;
+        case 0xBE: name = "."; break;
+        case 0xBD: name = "-"; break;
+        case 0xBB: name = "="; break;
+        case 0xDB: name = "["; break;
+        case 0xDD: name = "]"; break;
+        default: break;
+        }
+        if (!name)
+            return;
+        std::snprintf(base, sizeof(base), "%s", name);
+    }
+    std::snprintf(out, size, "%s%s%s%s", (binding.modifiers & 1u) ? "Ctrl+" : "",
+                  (binding.modifiers & 2u) ? "Alt+" : "",
+                  (binding.modifiers & 4u) ? "Shift+" : "", base);
 }
 
 // Small camera-facing quad, used for the object marker and axis tips.
@@ -1040,7 +1080,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
     sandbox_pointer_consumed_ = false;
-    sandbox_keys_live_ = false;
+    sandbox_keys_mask_ = 0;
     const auto scene_ptr = editor_scene_sandbox_snapshot();
     static const SceneSandboxConfig kEmptyScene{};
     const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
@@ -1366,7 +1406,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
         };
+        const ImGuiID hit_id = ImGui::GetID("##sandbox-scene-hit");
         if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            ImGui::SetKeyOwner(ImGuiKey_Escape, hit_id, ImGuiInputFlags_LockThisFrame);
             cancel();
         } else if (index >= scene_count) {
             cancel();
@@ -1379,12 +1421,25 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (mods.snap)
                 ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
                                    ImGuiInputFlags_LockUntilRelease);
-            // The confirm / cancel click belongs to the transform: a drawer
-            // widget under the pointer never also takes it.
-            const ImGuiID hit_id = ImGui::GetID("##sandbox-scene-hit");
-            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, hit_id);
-            ImGui::SetKeyOwner(ImGuiKey_MouseRight, hit_id);
-            if (ImGui::IsMouseClicked(1)) {
+            // Lock confirm/cancel buttons and Enter for this frame (and until
+            // release on click) so downstream drawers, Kara fields, Anim dock
+            // or keyboard-nav buttons under the pointer never also consume them.
+            const bool rmb_clicked =
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right, ImGuiInputFlags_None, hit_id);
+            const bool lmb_clicked =
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_None, hit_id);
+            const bool enter_pressed =
+                ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, hit_id) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, hit_id);
+            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, hit_id,
+                               lmb_clicked ? ImGuiInputFlags_LockUntilRelease
+                                           : ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_MouseRight, hit_id,
+                               rmb_clicked ? ImGuiInputFlags_LockUntilRelease
+                                           : ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_Enter, hit_id, ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, hit_id, ImGuiInputFlags_LockThisFrame);
+            if (rmb_clicked) {
                 cancel();
                 modal_click = true;
             } else {
@@ -1395,6 +1450,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                 SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), true))
                             pressed_axis = axis;
                 if (pressed_axis >= 0) {
+                    const ImGuiKey axis_key = imgui_key_for_vk(
+                        editor_scene_key(SceneKey(unsigned(SceneKey::AxisX) +
+                                                  unsigned(pressed_axis)))
+                            .vk);
+                    if (axis_key != ImGuiKey_None)
+                        ImGui::SetKeyOwner(axis_key, hit_id, ImGuiInputFlags_LockThisFrame);
                     // Lock (or, pressed again, free) the axis and re-anchor
                     // from the start: earlier off-axis travel snaps back onto
                     // the chosen axis.
@@ -1461,9 +1522,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                             gizmo.live[6], double(ss::kScaleMin), double(ss::kScaleMax));
                 }
                 push_live();
-                const bool clicked = ImGui::IsMouseClicked(0);
-                if (clicked || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                    ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+                if (lmb_clicked || enter_pressed) {
                     bool changed = false;
                     for (int axis = 0; axis < 7; ++axis)
                         changed |= std::abs(gizmo.live[axis] - gizmo.start[axis]) > 1e-6;
@@ -1471,7 +1530,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         commit();
                     else
                         cancel();
-                    modal_click = clicked;
+                    modal_click = lmb_clicked;
                 }
             }
             if (modal_click)
@@ -2599,14 +2658,29 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // chords are the viewport's (so R starts Rotate instead of Level view).
     {
         const bool keys_ready =
-            object_gizmo && sandbox.selected < scene_count && in_scene && !modal_click &&
+            object_gizmo && sandbox.selected < scene_count &&
+            markers[sandbox.selected].on_screen && in_scene && !modal_click &&
+            !ImGui::IsMouseDown(0) && !ImGui::IsMouseDown(1) && !ImGui::IsMouseDown(2) &&
             !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
             !sandbox.busy() && !sandbox.orbit.active && !ImGui::IsAnyItemActive() &&
             state.owner == EditorOwner::Panel && !state.busy && anim_.drag == 0 &&
             anim_.pan_button < 0 && anim_.bar_drag == 0 && !anim_.vbar_drag;
-        sandbox_keys_live_ = keys_ready || (sandbox.gizmo.active && sandbox.gizmo.modal);
-        if (keys_ready && markers[sandbox.selected].on_screen && !ImGui::IsMouseDown(0) &&
-            !ImGui::IsMouseDown(1) && !ImGui::IsMouseDown(2)) {
+        constexpr std::uint32_t kMoveRotateMask =
+            (1u << unsigned(SceneKey::Move)) | (1u << unsigned(SceneKey::Rotate));
+        constexpr std::uint32_t kScaleBit = 1u << unsigned(SceneKey::Scale);
+        constexpr std::uint32_t kAxisMask = (1u << unsigned(SceneKey::AxisX)) |
+                                            (1u << unsigned(SceneKey::AxisY)) |
+                                            (1u << unsigned(SceneKey::AxisZ));
+        std::uint32_t active_mask = 0;
+        if (keys_ready) {
+            active_mask |= kMoveRotateMask;
+            if (!scene.items[sandbox.selected].is_light)
+                active_mask |= kScaleBit;
+        }
+        if (sandbox.gizmo.active && sandbox.gizmo.modal && sandbox.gizmo.mode != 2)
+            active_mask |= kAxisMask;
+        sandbox_keys_mask_ = active_mask;
+        if (keys_ready) {
             const ss::Item& item = scene.items[sandbox.selected];
             int mode = -1;
             if (scene_chord_pressed(SceneKey::Move, false))
@@ -2642,7 +2716,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.turn = 0;
                 gizmo.prev_angle = std::atan2(-from_y, from_x);
                 gizmo.start_distance = std::sqrt(from_x * from_x + from_y * from_y);
-                sandbox_keys_live_ = true;
+                sandbox_keys_mask_ = mode != 2 ? kAxisMask : 0u;
             }
         }
     }
@@ -2770,11 +2844,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             std::snprintf(value, sizeof(value), "%.2fx%s%s", gizmo.live[6], pace,
                           (held & 4u) ? " Snap" : "");
         }
-        char keys[3][8];
+        char keys[3][24];
         for (int axis = 0; axis < 3; ++axis)
             scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis],
                             sizeof(keys[axis]));
-        char hint[112];
+        char hint[160];
         if (mode == 2)
             std::snprintf(hint, sizeof(hint),
                           "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel");

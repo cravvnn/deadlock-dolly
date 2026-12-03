@@ -966,8 +966,10 @@ bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
 // The Scene Builder viewport chord for `key` (the published block, else the
 // G / R / S / X / Y / Z default). vk 0: the action is cleared.
 EditorBinding editor_scene_key(SceneKey key) noexcept;
-// True when `vk` with the held modifiers is one of the Scene Builder chords.
-bool editor_scene_key_matches(unsigned vk, unsigned modifiers) noexcept;
+// True when `vk` with the held modifiers matches one of the active Scene
+// Builder chords selected by `mask` (bit i = SceneKey(i)).
+bool editor_scene_key_matches(unsigned vk, unsigned modifiers,
+                              std::uint32_t mask = (1u << kSceneKeyCount) - 1u) noexcept;
 // Published Object Picker config; false while no valid block has arrived.
 bool editor_object_config(EditorObjectConfig& out) noexcept;
 // Scene sandbox v2: the decoded and validated DLYSCN01 snapshot (normalized
