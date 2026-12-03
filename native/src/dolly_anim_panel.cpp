@@ -50,7 +50,8 @@ constexpr float kVBarGutter = 14, kVBarGap = 4, kVThumbMin = 20;
 constexpr float kGripX0 = 542, kGripX1 = 578, kGripY0 = 3, kGripY1 = 6;
 // The (i) help card: short sections of "gesture  action" rows.
 constexpr k::HelpRow kHelpPlayback[]{{"Space", "Play / pause"},
-                                     {"Drag playhead", "Scrub time"}};
+                                     {"Drag playhead", "Scrub time"},
+                                     {"Shift + Drag playhead", "Snap to clips & keys"}};
 constexpr k::HelpRow kHelpNavigate[]{{"Wheel", "Scroll lanes (or zoom)"},
                                      {"Shift + Wheel", "Pan timeline"},
                                      {"Ctrl / Alt + Wheel", "Zoom at cursor"},
@@ -256,6 +257,7 @@ void OverlayPanel::cancel_anim_interaction() noexcept {
     anim_.vbar_drag = false;
     anim_.drag = DragNone;
     anim_.drag_index = -1;
+    anim_.scrub_snapped = false;
     anim_.time_editing = false;
     anim_.pan_button = -1;
     anim_.pan_active = false;
@@ -292,6 +294,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                 graph->project_revision() == camera_list.revision;
     const float duration = timeline ? timeline->duration : anim::kDurationDefault;
     const bool loop = timeline ? timeline->loop : true;
+    // Play repeats (Loop on) or stops at the end of the longest animation,
+    // not the duration's empty tail; the playhead still scrubs the whole
+    // duration.
+    const double play_end = timeline ? anim::playback_end(*timeline) : double(duration);
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
                           !state.attach_preview;
     // Camera keys edit the shot itself: the panel must own the paused camera.
@@ -353,7 +359,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 send_playhead(clock.time);
                 return;
             }
-            if (!loop && now >= double(duration) - 1e-3)
+            if (!loop && now >= play_end - 1e-3)
                 send_playhead(0.0);
             sr::set_anim_playing(true);
         };
@@ -438,12 +444,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                   ImVec2(tip.x + .6f * s, tip.y + 2.2f * s), t::U32(mark));
             k::PaintText(dl, k::Role::Body, "Loop", ImVec2(r.Min.x + 20 * s, r.Min.y + 6 * s), 18,
                          t::U32(ink));
-            if (hovered)
-                k::ShowTooltip(!has_tracks
-                                   ? "Add a clip or keyframe first to play or loop the Anim timeline."
-                               : loop ? "Loop on: Play repeats from 0.00 s at the end. Click to stop "
-                                        "at the end."
-                                      : "Loop off: Play stops at the end. Click to repeat from 0.00 s.");
+            if (hovered) {
+                char tip[160];
+                if (!has_tracks)
+                    std::snprintf(tip, sizeof(tip), "%s",
+                                  "Add a clip or keyframe first to play or loop the Anim timeline.");
+                else if (loop)
+                    std::snprintf(tip, sizeof(tip),
+                                  "Loop on: Play repeats 0.00 s to %.2f s (end of longest "
+                                  "animation). Click to stop at the end.",
+                                  play_end);
+                else
+                    std::snprintf(tip, sizeof(tip),
+                                  "Loop off: Play stops at %.2f s. Click to loop from 0.00 s.",
+                                  play_end);
+                k::ShowTooltip(tip);
+            }
             anim_.loop_shown = on;
             anim_.rects[2] = ImVec4(r.Min.x, r.Min.y, r.Max.x, r.Max.y);
         }
@@ -752,6 +768,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         return anim_.view_start + double(design - kTrackX) / track_w * span;
     };
     auto lane_top = [&](const Lane& lane) { return lane.y - anim_.scroll; };
+    // The playhead under the pointer; with Shift it snaps to the nearest clip
+    // edge, key, camera key, 0, the playback end or the duration within
+    // kSnapRadiusPx design px.
+    auto scrub_at = [&](float screen_x) {
+        const double raw = std::clamp(time_of(screen_x), 0.0, double(duration));
+        anim_.scrub_snapped = false;
+        if (!io.KeyShift || !timeline)
+            return raw;
+        std::vector<double> marks = anim::snap_landmarks(*timeline);
+        if (graph)
+            for (const auto& key : graph->graph_keys())
+                marks.push_back(key.time);
+        double snapped = raw;
+        if (anim::snap_time(marks, time_of(screen_x), 1.0 / px_time, anim::kSnapRadiusPx,
+                            double(duration), snapped))
+            anim_.scrub_snapped = true;
+        return snapped;
+    };
     auto thumb_of = [&](float& x0, float& x1) {
         x0 = kTrackX + float(anim_.view_start / full) * track_w;
         x1 = kTrackX + float(anim_.view_end / full) * track_w;
@@ -1053,7 +1087,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (lane_hit && !in_ruler)
                     anim_.sel_kind = 0, anim_.sel_index = -1;
                 anim_.drag = DragScrub;
-                anim_.scrub_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
+                anim_.scrub_time = scrub_at(mouse.x);
                 sr::set_anim_scrub(anim_.scrub_time);
             }
         }
@@ -1068,7 +1102,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         };
         switch (anim_.drag) {
         case DragScrub:
-            anim_.scrub_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
+            anim_.scrub_time = scrub_at(mouse.x);
             now = anim_.scrub_time;
             sr::set_anim_scrub(anim_.scrub_time);
             if (!held) {
@@ -1076,6 +1110,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 sr::clear_anim_scrub();
                 send_playhead(anim_.scrub_time);
                 anim_.drag = DragNone;
+                anim_.scrub_snapped = false;
             }
             break;
         case DragStripMove:
@@ -1424,6 +1459,29 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (duration < anim_.view_end)
         dl->AddRectFilled(screen(x_of(duration), kRulerY), screen(track_end, lanes_bottom),
                           ImGui::GetColorU32(ImVec4(0, 0, 0, .18f)));
+    // The loop end: where Play repeats or stops, when the animation ends
+    // before the duration. A small accent bracket on the ruler, a quiet
+    // hairline through the lanes and, with Loop on, a faint veil past it.
+    anim_.loop_end_x = 0;
+    if (has_tracks && play_end < double(duration) - 1e-3) {
+        const float x = x_of(play_end);
+        if (x >= kTrackX - 1 && x <= track_end + 1) {
+            const float px = std::round(o.x + x * s) + .5f;
+            if (loop)
+                dl->AddRectFilled(ImVec2(px, o.y + kLanesY * s),
+                                  screen(std::min(x_of(double(duration)), track_end), lanes_bottom),
+                                  ImGui::GetColorU32(ImVec4(0, 0, 0, .10f)));
+            dl->AddLine(ImVec2(px, o.y + kLanesY * s), ImVec2(px, o.y + lanes_bottom * s),
+                        t::U32(t::Mix(t::border_default, t::accent_default, .45f)), s);
+            const ImU32 mark = t::U32(loop ? t::accent_default : t::text_muted);
+            const float top = o.y + (kRulerY + 3) * s, foot = o.y + (kRulerY + kRulerH) * s;
+            dl->AddLine(ImVec2(px, top), ImVec2(px, foot), mark, 1.5f * s);
+            dl->AddLine(ImVec2(px - 5 * s, top), ImVec2(px + .75f * s, top), mark, 1.5f * s);
+            dl->AddLine(ImVec2(px - 5 * s, foot - .75f * s), ImVec2(px + .75f * s, foot - .75f * s),
+                        mark, 1.5f * s);
+            anim_.loop_end_x = px;
+        }
+    }
     dl->PopClipRect();
 
     // Lane bodies.
@@ -1812,11 +1870,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         k::PaintText(dl, k::Role::Body, hint, screen(kTrackX + 12, kLanesY + kCameraLane + 14),
                      16, t::U32(t::text_dim));
     }
-    // Playhead: a crisp accent line through the ruler and every lane.
+    // Playhead: a crisp accent line through the ruler and every lane. A
+    // Shift snap adds a soft accent glow and a ring on the head.
     {
         const float x = x_of(now);
+        const bool snapped = anim_.drag == DragScrub && anim_.scrub_snapped;
+        anim_.snap_shown = false;
         if (x >= kTrackX - 1 && x <= track_end + 1) {
             const ImVec2 top = screen(x, kRulerY), bottom = screen(x, lanes_bottom);
+            if (snapped) {
+                const float cx = std::round(top.x) + .5f;
+                dl->AddRectFilled(ImVec2(cx - 3 * s, top.y), ImVec2(cx + 3 * s, bottom.y),
+                                  t::U32(ImVec4(t::accent_default.x, t::accent_default.y,
+                                                t::accent_default.z, .16f)),
+                                  2 * s);
+                dl->AddCircle(ImVec2(cx, top.y + 3 * s), 6.5f * s, t::U32(t::accent_hover), 16,
+                              1.25f * s);
+                anim_.snap_shown = true;
+            }
             dl->AddLine(ImVec2(std::round(top.x) + .5f, top.y),
                         ImVec2(std::round(bottom.x) + .5f, bottom.y), accent, 1.5f * s);
             const ImVec2 head(std::round(top.x) + .5f, top.y);

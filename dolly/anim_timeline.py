@@ -314,6 +314,32 @@ def settings(timeline) -> tuple[float, bool]:
             bool(timeline.get("loop", True)))
 
 
+PLAYBACK_END_MIN = 1e-3
+
+
+def content_end(timeline) -> float:
+    """Where the animation ends: the latest clip end, pose or move key, in
+    ``[0, duration_s]`` (0 for an empty timeline). Mirrors
+    ``anim::content_end``."""
+    timeline = timeline or {}
+    duration, _ = settings(timeline)
+    end = 0.0
+    for clip in timeline.get("clips", ()):
+        end = max(end, float(clip["start_s"]) + float(clip["duration_s"]))
+    for name in ("poses", "moves"):
+        for key in timeline.get(name, ()):
+            end = max(end, float(key["time_s"]))
+    return min(max(end, 0.0), duration)
+
+
+def playback_end(timeline) -> float:
+    """The span Play repeats (Loop on) or stops at (Loop off): the content
+    end, or the whole duration while the content ends at 0 s. Mirrors
+    ``anim::playback_end``."""
+    end = content_end(timeline)
+    return end if end > PLAYBACK_END_MIN else settings(timeline)[0]
+
+
 # -- editing --------------------------------------------------------------------
 
 def _base(timeline, duration=None, loop=None):
@@ -622,10 +648,6 @@ def prune(timeline, objects) -> dict:
 
 
 # -- DLYANM01 -------------------------------------------------------------------
-
-def _f32(value):
-    return struct.unpack("<f", struct.pack("<f", value))[0]
-
 
 def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
          autokey=False) -> bytes:

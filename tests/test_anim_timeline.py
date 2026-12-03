@@ -185,6 +185,22 @@ class EditingTests(unittest.TestCase):
         value, _ = anim.capture_move(value, 4, 2.0, prop)
         self.assertNotIn("intensity", value["moves"][1])
 
+    def test_playback_ends_at_the_longest_animation(self):
+        self.assertEqual(anim.content_end({}), 0.0)
+        self.assertEqual(anim.playback_end({}), anim.DURATION_DEFAULT)
+        value, _ = anim.add_strip({}, 7, 0x1001, 0.2, 1.6)
+        self.assertTrue(math.isclose(anim.content_end(value), 1.8))
+        self.assertTrue(math.isclose(anim.playback_end(value), 1.8))
+        value, _ = anim.capture_pose(value, 7, 2.4, {"controls": {"head_yaw": 10.0}})
+        value, _ = anim.capture_move(value, 4, 0.9, {"uid": 4})
+        self.assertTrue(math.isclose(anim.playback_end(value), 2.4))
+        value, _ = anim.capture_move(value, 4, 3.25, {"uid": 4})
+        self.assertTrue(math.isclose(anim.playback_end(value), 3.25))
+        # A lone key at 0.00 s plays the whole duration.
+        lone, _ = anim.capture_move({}, 4, 0.0, {"uid": 4})
+        self.assertEqual(anim.content_end(lone), 0.0)
+        self.assertEqual(anim.playback_end(anim.set_duration(lone, 6.0)), 6.0)
+
     def test_retime_refuses_a_twin_and_prune_drops_gone_objects(self):
         value, _ = anim.capture_move({}, 4, 0.0, {"uid": 4})
         value, second = anim.capture_move(value, 4, 2.0, {"uid": 4})

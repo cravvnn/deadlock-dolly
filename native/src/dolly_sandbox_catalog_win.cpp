@@ -16,11 +16,8 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <wincodec.h>
-#include <algorithm>
-#include <cstring>
 #include <string>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 namespace dolly::sandbox_catalog::textures {

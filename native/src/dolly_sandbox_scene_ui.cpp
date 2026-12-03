@@ -962,7 +962,14 @@ ImVec4 OverlayPanel::clip_popup_widget_rect(unsigned which) const noexcept {
         return p.badge_rect[which - 20];
     if (which == 40)
         return p.chain_rect;  // + Chain
+    if (which == 41)
+        return p.preview_rect;  // the title bar's 3D Preview toggle
+    if (which == 42)
+        return p.deck_rect;  // the bottom playback and action deck
     return ImVec4();
+}
+bool OverlayPanel::clip_popup_preview_open() const noexcept {
+    return rail_design_ && rail_design_->sandbox.clip_popup.preview_open;
 }
 unsigned OverlayPanel::clip_popup_visible() const noexcept {
     return rail_design_ ? unsigned(rail_design_->sandbox.clip_popup.filtered.visible.size()) : 0u;

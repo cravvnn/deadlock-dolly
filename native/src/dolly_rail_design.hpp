@@ -379,6 +379,12 @@ struct SandboxUiState {
         bool placed = false;
         float placed_scale = 0;
         float x = 0, y = 0, w = 0, h = 0;
+        // The title bar's 3D Preview toggle (off by default, kept for the
+        // session): on widens the popup by the stick-figure column, and
+        // preview_shift is how far left that pushed it to stay on screen
+        // (turning it off moves it back).
+        bool preview_open = false;
+        float preview_shift = 0;
         // 1 move (title bar), 2 resize (corner grip), 3 orbit (canvas).
         int gesture = 0;
         // Facets: scope, favorites, category (clip_browse category facet in
@@ -444,7 +450,8 @@ struct SandboxUiState {
         double escape_at = -1;
         // Rects last drawn (tests click through the same hit tests).
         ImVec4 rect{}, title_rect{}, close_rect{}, list_rect{}, first_row_rect{},
-            first_star_rect{}, canvas_rect{}, search_rect{}, resize_rect{}, chain_rect{};
+            first_star_rect{}, canvas_rect{}, search_rect{}, resize_rect{}, chain_rect{},
+            preview_rect{}, deck_rect{};
         ImVec4 scope_rect[2]{}, favorites_rect{}, category_rect[clip_browse::kCategoryFacets]{},
             badge_rect[clip_browse::kBadgeFacets]{};
     } clip_popup;

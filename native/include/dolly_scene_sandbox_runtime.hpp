@@ -152,7 +152,6 @@ struct RigInfo {
 // Bridge worker: the editor's last accepted block (already decoded). An empty
 // config removes every spawned object on the next game-thread tick.
 void submit_desired(const SceneSandboxConfig& config) noexcept;
-void clear_desired() noexcept;
 // Bridge worker: the editor's last accepted DLYRIG01 pose block. Rigged rows
 // with no entry rest in their bind pose.
 void submit_pose(const rig::PoseConfig& config) noexcept;

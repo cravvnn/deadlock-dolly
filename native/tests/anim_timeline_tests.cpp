@@ -831,6 +831,87 @@ void test_playhead_adoption() {
             "playhead_epoch survives wire decode");
 }
 
+// Loop repeats at the end of the longest animation, not the 10 s duration,
+// and Shift + drag playhead snaps to clip edges and keys.
+void test_playback_end_and_snap() {
+    anim::Timeline timeline;
+    require(anim::content_end(timeline) == 0.0, "an empty timeline has no content");
+    require(near(anim::playback_end(timeline), anim::kDurationDefault),
+            "an empty timeline plays its duration");
+    anim::Strip strip;
+    strip.uid = 3;
+    strip.clip_id = 9;
+    strip.start = 0.3f;
+    strip.length = 1.5f;
+    timeline.strips.push_back(strip);
+    require(near(anim::content_end(timeline), 1.8) && near(anim::playback_end(timeline), 1.8),
+            "a 1.8 s clip ends playback at 1.8 s");
+    anim::PoseKey pose;
+    pose.uid = 3;
+    pose.time = 2.25f;
+    timeline.poses.push_back(pose);
+    anim::MoveKey move;
+    move.uid = 5;
+    move.time = 1.0f;
+    timeline.moves.push_back(move);
+    require(near(anim::playback_end(timeline), 2.25), "a later pose key extends playback");
+    timeline.moves[0].time = 4.5f;
+    require(near(anim::playback_end(timeline), 4.5), "a later move key extends playback");
+    timeline.duration = 3.0f;
+    require(near(anim::content_end(timeline), 3.0), "content end clamps to the duration");
+    // A lone key at 0.00 s falls back to the whole duration.
+    anim::Timeline lone;
+    lone.duration = 6.0f;
+    lone.moves.push_back(anim::MoveKey{});
+    lone.moves[0].uid = 5;
+    require(anim::content_end(lone) == 0.0 && near(anim::playback_end(lone), 6.0),
+            "a single key at 0.00 s plays the duration");
+
+    // The clock: Loop on wraps at the playback end, Loop off stops there.
+    bool ended = true;
+    require(near(anim::advance_playback(1.7, 0.2, 1.8, 10.0, true, ended), 0.1) && !ended,
+            "Loop wraps at the longest clip, not the duration");
+    require(near(anim::advance_playback(5.0, 0.0, 1.8, 10.0, true, ended), std::fmod(5.0, 1.8)),
+            "a clock past the end wraps into the loop range");
+    require(near(anim::advance_playback(1.0, 0.5, 1.8, 10.0, true, ended), 1.5),
+            "inside the loop range the clock advances");
+    require(near(anim::advance_playback(1.7, 0.2, 1.8, 10.0, false, ended), 1.8) && ended,
+            "Loop off stops at the longest clip");
+    require(near(anim::advance_playback(1.8, 0.1, 1.8, 10.0, false, ended), 1.8) && ended,
+            "Loop off holds at the end");
+    require(near(anim::advance_playback(5.0, 0.1, 1.8, 10.0, false, ended), 5.1) && !ended,
+            "a clock scrubbed past the end runs on");
+    require(near(anim::advance_playback(9.95, 0.1, 1.8, 10.0, false, ended), 10.0) && ended,
+            "past the end Loop off stops at the duration");
+    require(near(anim::wrap_time(7.5, 10.0, true), 7.5),
+            "scrubbing past the playback end stays where it was put");
+
+    // Shift snap: 100 px per second, 10 px radius (0.1 s).
+    timeline.duration = 10.0f;
+    const auto marks = anim::snap_landmarks(timeline);
+    double out = -1.0;
+    require(anim::snap_time(marks, 0.36, 100.0, anim::kSnapRadiusPx, 10.0, out) && near(out, 0.3),
+            "snaps to a clip start");
+    require(anim::snap_time(marks, 1.75, 100.0, anim::kSnapRadiusPx, 10.0, out) && near(out, 1.8),
+            "snaps to a clip end");
+    require(anim::snap_time(marks, 2.3, 100.0, anim::kSnapRadiusPx, 10.0, out) && near(out, 2.25),
+            "snaps to a pose key");
+    require(anim::snap_time(marks, 4.42, 100.0, anim::kSnapRadiusPx, 10.0, out) && near(out, 4.5),
+            "snaps to a move key");
+    require(anim::snap_time(marks, 9.95, 100.0, anim::kSnapRadiusPx, 10.0, out) && near(out, 10.0),
+            "snaps to the duration");
+    out = -1.0;
+    require(!anim::snap_time(marks, 3.2, 100.0, anim::kSnapRadiusPx, 10.0, out) && out == -1.0,
+            "nothing near: no snap");
+    auto with_camera = marks;
+    with_camera.push_back(3.25);
+    require(anim::snap_time(with_camera, 3.2, 100.0, anim::kSnapRadiusPx, 10.0, out) &&
+                near(out, 3.25),
+            "snaps to a camera key");
+    require(anim::snap_time(marks, 0.5, 10.0, anim::kSnapRadiusPx, 10.0, out) && near(out, 0.3),
+            "zoomed out, the radius covers more time and the nearest mark wins");
+}
+
 // ----- installed game -----------------------------------------------------------------
 
 std::filesystem::path pak_path() {
@@ -1041,6 +1122,7 @@ int main() {
         test_light_softness_keys();
         test_cloth_keys();
         test_playhead_adoption();
+        test_playback_end_and_snap();
         test_installed_crossfade();
     } catch (const std::exception& e) {
         std::cerr << "anim_timeline_tests FAILED: " << e.what() << "\n";

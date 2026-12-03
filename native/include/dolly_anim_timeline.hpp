@@ -16,7 +16,6 @@
 //     lights, intensity, color, radius, cone angles and softness.
 // Everything here is engine-free and allocation-light; the Windows runtime
 // samples clips and writes palettes, this file only says what to show.
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -207,6 +206,34 @@ bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std:
 // The timeline clock: `time` wrapped into [0, duration) when looping, else
 // clamped to [0, duration]. Non-finite time is 0.
 double wrap_time(double time, double duration, bool loop) noexcept;
+
+// Where the animation ends: the latest clip strip end, pose key or move key,
+// clamped to [0, duration]. 0 for an empty timeline.
+double content_end(const Timeline& timeline) noexcept;
+// The span Play repeats (Loop on) or stops at (Loop off): content_end, or the
+// whole duration while the content ends at 0 s (say, a lone key at 0.00 s),
+// so playback always has a positive span. The playhead still scrubs the whole
+// duration, past this end, to place clips and keys further right.
+inline constexpr double kPlaybackEndMin = 1e-3;
+double playback_end(const Timeline& timeline) noexcept;
+// One Play (or replay) step of the clock: `time` advanced by `step`. Loop on
+// wraps into [0, play_end), a clock already past play_end included. Loop off
+// stops at play_end when it crosses it (`ended`); a clock already past
+// play_end (scrubbed there) runs on to the duration and ends there; one at
+// play_end holds there.
+double advance_playback(double time, double step, double play_end, double duration, bool loop,
+                        bool& ended) noexcept;
+
+// Shift + drag playhead: the times the playhead snaps to (0, the playback
+// end, the duration, every strip's start and end and every pose and move
+// key), unsorted, duplicates kept. The dock adds its camera keys.
+std::vector<double> snap_landmarks(const Timeline& timeline);
+// The playhead snap radius, in design px.
+inline constexpr double kSnapRadiusPx = 10.0;
+// The landmark nearest `time` within `radius_px` at `px_per_second`, clamped
+// to [0, duration]; false (and `out` untouched) when none is that close.
+bool snap_time(const std::vector<double>& landmarks, double time, double px_per_second,
+               double radius_px, double duration, double& out) noexcept;
 
 // Whether a newly published timeline sets the clock from its playhead: the
 // first publication does, one with a new playhead epoch (an explicit seek or

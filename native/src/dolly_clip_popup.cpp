@@ -1,10 +1,13 @@
 // The floating Browse clips popup, opened from the Rig drawer's Clips page.
 //
-// Three panes in Kara's dark design system: the scope, favorites, category and
-// status facets with live counts; the search and the virtualized clip list
-// (ImGuiListClipper) with a one-word status badge on every row; and an
-// ImDrawList stick-figure preview of the focused clip with its details and
-// playback controls. Hovering or selecting a row previews it live on the
+// A compact two-column layout in Kara's dark design system: a left rail of
+// scope, favorites, category and status facets with live counts; a main
+// column with the search, the virtualized clip list (ImGuiListClipper, a
+// one-word status badge on every row) and a bottom deck holding the focused
+// clip's details, playback controls and actions. The title bar's 3D Preview
+// toggle (off by default) widens the popup by one column for an ImDrawList
+// stick-figure preview, and narrows it back so the viewport stays open.
+// Hovering or selecting a row previews it live on the
 // character in the game (scene_sandbox_runtime::set_clip_preview, no editor
 // action) and on the stick figure, both on the popup's own clock; Apply
 // (action 173), + Chain (an Anim strip, action 181) and Freeze to pose
@@ -39,10 +42,17 @@ using Popup = SandboxUiState::ClipPopup;
 namespace {
 
 // Design px (Kara 1920 x 1080 frame).
-constexpr float kDefaultWidth = 900, kDefaultHeight = 580;
-constexpr float kMinWidth = 760, kMinHeight = 480;
-constexpr float kPad = 20, kGap = 20, kTitle = 46;
-constexpr float kLeftWidth = 196, kRightWidth = 288;
+// The compact popup (3D Preview off); the preview column adds kPreviewGrow.
+constexpr float kDefaultWidth = 588, kDefaultHeight = 568;
+constexpr float kMinWidth = 520, kMinHeight = 480;
+constexpr float kPad = 20, kGap = 16, kTitle = 46;
+constexpr float kLeftWidth = 172;
+constexpr float kPreviewWidth = 252;
+constexpr float kPreviewGrow = kPreviewWidth + kGap;
+// The bottom deck: its padding, the gap above it and the width below which
+// the actions wrap onto two rows.
+constexpr float kDeckPad = 12, kDeckGap = 12, kDeckOneRow = 330;
+constexpr float kToggleWidth = 98;
 constexpr float kRowHeight = 28, kFacetHeight = 24;
 constexpr double kHoverDelay = 0.08;
 // Facet display order: All, Idle, Move, Combat, Melee, Ability, Hideout / UI,
@@ -512,8 +522,12 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     // Geometry: placed beside the character on first draw, then the user's;
     // always inside the display.
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
+    // The layout this frame: a 3D Preview click lands on the next frame.
+    const bool preview = popup.preview_open;
+    const float grow = preview ? kPreviewGrow : 0.0f;
     if (!popup.placed || popup.placed_scale != sc) {
-        popup.w = std::round(std::min(kDefaultWidth * sc, display_w - 32 * sc));
+        popup.w = std::round(std::min((kDefaultWidth + grow) * sc, display_w - 32 * sc));
+        popup.preview_shift = 0;
         popup.h = std::round(std::min(kDefaultHeight * sc, display_h - 32 * sc));
         // Opposite the character when it is on screen: its pelvis projected
         // through the live camera.
@@ -542,7 +556,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         popup.placed = true;
         popup.placed_scale = sc;
     }
-    const float min_w = std::min(kMinWidth * sc, display_w), min_h = std::min(kMinHeight * sc, display_h);
+    const float min_w = std::min((kMinWidth + grow) * sc, display_w), min_h = std::min(kMinHeight * sc, display_h);
     popup.w = std::round(std::clamp(popup.w, min_w, std::max(min_w, display_w)));
     popup.h = std::round(std::clamp(popup.h, min_h, std::max(min_h, display_h)));
     popup.x = std::round(std::clamp(popup.x, 0.f, std::max(0.f, display_w - popup.w)));
@@ -612,12 +626,16 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     popup.close_rect = rect4(close);
     bool close_now = false;
     {
-        // Kara's (i) left of the close button: the popup's keys and gestures.
+        // Kara's (i) left of the close button: the popup's keys and gestures;
+        // the 3D Preview toggle left of it.
         const float info_size = k::kInfoButtonSize * sc;
         const ImVec2 info_at(std::round(close.Min.x - 8 * sc - info_size),
                              std::round((close.Min.y + close.Max.y - info_size) * .5f));
+        const ImRect toggle(ImVec2(std::round(info_at.x - (8 + kToggleWidth) * sc), close.Min.y),
+                            ImVec2(std::round(info_at.x - 8 * sc), close.Max.y));
+        popup.preview_rect = rect4(toggle);
         ImGui::SetCursorScreenPos(title.Min);
-        ImGui::InvisibleButton("##clip-popup-title", ImVec2(info_at.x - title.Min.x - 4 * sc,
+        ImGui::InvisibleButton("##clip-popup-title", ImVec2(toggle.Min.x - title.Min.x - 4 * sc,
                                                             title.GetHeight()));
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
             popup.gesture = 1;
@@ -638,6 +656,54 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         dl->AddLine(ImVec2(c.x - arm, c.y + arm), ImVec2(c.x + arm, c.y - arm), ink, 1.5f * sc);
         if (close_hover)
             k::ShowTooltip("Close (Esc)");
+        // 3D Preview: Dolly Blue while on, a quiet field while off. It widens
+        // the popup by the preview column (kept on screen) and narrows it
+        // back by the same amount.
+        {
+            ImGui::SetCursorScreenPos(toggle.Min);
+            const bool pressed = ImGui::InvisibleButton("##clip-popup-preview", toggle.GetSize());
+            const bool hot = ImGui::IsItemHovered();
+            ImVec4 fill = hot ? t::button_hover : t::bg_field, edge = t::border_default,
+                   ink = hot ? t::text_primary : t::text_muted;
+            if (preview) {
+                fill = t::Mix(t::bg_field, t::accent_default, hot ? .34f : .24f);
+                edge = t::accent_default;
+                ink = t::text_primary;
+            }
+            dl->AddRectFilled(toggle.Min, toggle.Max, t::U32(fill), 4 * sc);
+            dl->AddRect(ImVec2(toggle.Min.x + .5f, toggle.Min.y + .5f),
+                        ImVec2(toggle.Max.x - .5f, toggle.Max.y - .5f), t::U32(edge), 4 * sc, 0,
+                        sc);
+            const ImVec2 dot(std::round(toggle.Min.x + 13 * sc), (toggle.Min.y + toggle.Max.y) * .5f);
+            if (preview)
+                dl->AddCircleFilled(dot, 3.0f * sc, t::U32(t::accent_hover), 12);
+            else
+                dl->AddCircle(dot, 3.0f * sc, t::U32(t::text_dim), 12, 1.2f * sc);
+            k::PaintText(dl, k::Role::Body, "3D Preview",
+                         ImVec2(std::round(toggle.Min.x + 23 * sc), toggle.Min.y + 5 * sc), 18,
+                         t::U32(ink));
+            if (hot)
+                k::ShowTooltip(preview ? "3D Preview on: the stick figure plays the focused clip. "
+                                         "Click to hide it and keep the viewport open."
+                                       : "Show a 3D stick-figure preview of the focused clip "
+                                         "beside the list.");
+            if (pressed) {
+                popup.preview_open = !preview;
+                if (popup.preview_open) {
+                    const float wide = std::round(popup.w + kPreviewGrow * sc);
+                    const float x = std::round(
+                        std::clamp(popup.x, 0.f, std::max(0.f, display_w - wide)));
+                    popup.preview_shift = popup.x - x;
+                    popup.x = x;
+                    popup.w = wide;
+                } else {
+                    popup.w = std::round(popup.w - kPreviewGrow * sc);
+                    popup.x = std::round(popup.x + popup.preview_shift);
+                    popup.preview_shift = 0;
+                }
+                popup.gesture = 0;
+            }
+        }
         ImGui::SetCursorScreenPos(info_at);
         ImGui::InvisibleButton("##clip-popup-info", ImVec2(info_size, info_size));
         const bool info_hover = ImGui::IsItemHovered();
@@ -645,34 +711,48 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         if (info_hover)
             k::ShowTooltip(timeline_first
                                ? "Up/Down browse, Enter or double-click adds the clip to the Anim "
-                                 "timeline, Esc closes. Drag the 3D preview to orbit, wheel zooms."
-                               : "Up/Down browse, Enter or double-click applies, Esc closes. Drag "
-                                 "the 3D preview to orbit, wheel zooms.");
+                                 "timeline, Esc closes. 3D Preview shows the stick figure: drag "
+                                 "to orbit, wheel zooms."
+                               : "Up/Down browse, Enter or double-click applies, Esc closes. 3D "
+                                 "Preview shows the stick figure: drag to orbit, wheel zooms.");
         // "Browse clips · Abrams".
         const float ty = title.Min.y + 14 * sc;
         k::PaintText(dl, k::Role::Title, "Browse clips", ImVec2(title.Min.x + kPad * sc, ty), 18,
                      t::U32(t::text_primary));
         float x = title.Min.x + (kPad + k::TextWidth("Browse clips", k::Role::Title) + 10) * sc;
         std::string who = std::string("\xC2\xB7  ") + (item.name[0] ? item.name : "Character");
-        who = clip_ui::fit(who, 220, k::Role::Body);
+        who = clip_ui::fit(who, std::max(0.0f, (toggle.Min.x - x) / sc - 12), k::Role::Body);
         k::PaintText(dl, k::Role::Body, who.c_str(), ImVec2(std::round(x), ty), 18,
                      t::U32(t::text_muted));
         dl->AddRectFilled(ImVec2(win.Min.x + 1, title.Max.y), ImVec2(win.Max.x - 1, title.Max.y + 1),
                           t::U32(t::border_soft));
     }
 
-    // Panes.
+    // Columns: the facet rail, the main column (list and deck) and, with 3D
+    // Preview on, the stick-figure column.
     const float body_top = std::round(title.Max.y + 16 * sc);
     const float body_bottom = std::round(win.Max.y - 18 * sc);
     const float left_x = std::round(win.Min.x + kPad * sc);
-    const float right_w = kRightWidth;
-    const float right_x = std::round(win.Max.x - (kPad + right_w) * sc);
+    const float preview_x = std::round(win.Max.x - (kPad + kPreviewWidth) * sc);
+    const float main_right =
+        preview ? std::round(preview_x - kGap * sc) : std::round(win.Max.x - kPad * sc);
     const float mid_x = std::round(left_x + (kLeftWidth + kGap) * sc);
-    const float mid_w = std::max(200.f, (right_x - mid_x) / sc - kGap);
+    const float mid_w = std::max(200.f, (main_right - mid_x) / sc);
     const float body_h = (body_bottom - body_top) / sc;
-    // Pane separators.
-    for (float x : {mid_x - std::round(kGap * .5f * sc), right_x - std::round(kGap * .5f * sc)})
-        dl->AddRectFilled(ImVec2(x, body_top), ImVec2(x + 1, body_bottom), t::U32(t::border_soft));
+    // The deck under the list: header, details, Time, playback, Speed and
+    // the actions (one row, or two in a narrow popup).
+    const float deck_inner = mid_w - 2 * kDeckPad;
+    const bool actions_one_row = deck_inner >= kDeckOneRow;
+    const float deck_h = 2 * kDeckPad + 18 + 4 + 18 + 10 + 18 + 10 + 30 + 8 + 18 + 12 + 30 +
+                         (actions_one_row ? 0.0f : 8 + 30);
+    // Column separators.
+    dl->AddRectFilled(ImVec2(mid_x - std::round(kGap * .5f * sc), body_top),
+                      ImVec2(mid_x - std::round(kGap * .5f * sc) + 1, body_bottom),
+                      t::U32(t::border_soft));
+    if (preview)
+        dl->AddRectFilled(ImVec2(preview_x - std::round(kGap * .5f * sc), body_top),
+                          ImVec2(preview_x - std::round(kGap * .5f * sc) + 1, body_bottom),
+                          t::U32(t::border_soft));
 
     // ----- Left pane: scope, favorites, category tree, status -----
     {
@@ -681,7 +761,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                           ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
         k::BeginRegion(ImGui::GetCursorScreenPos(), kLeftWidth);
         k::SectionTitle("Scope");
-        k::VGap(8);
+        k::VGap(6);
         const std::size_t own = popup.catalog ? popup.catalog->own_count : 0;
         const bool own_known = popup.catalog && (popup.catalog->ready || own);
         if (facet_row("##clip-popup-scope-hero", "This hero", int(own), own_known, !popup.shared,
@@ -699,9 +779,9 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         if (facet_row("##clip-popup-favorites", "Favorites", popup.filtered.favorites, true,
                       popup.favorites, -1, true, popup.favorites_rect))
             popup.favorites = !popup.favorites;
-        k::VGap(16);
+        k::VGap(12);
         k::SectionTitle("Category");
-        k::VGap(8);
+        k::VGap(6);
         for (int at = 0; at < cb::kCategoryFacets; ++at) {
             const int facet = kCategoryOrder[at];
             const char* label =
@@ -712,9 +792,9 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                           popup.category == facet, -1, false, popup.category_rect[facet]))
                 popup.category = facet;
         }
-        k::VGap(16);
+        k::VGap(12);
         k::SectionTitle("Status");
-        k::VGap(8);
+        k::VGap(6);
         for (int facet = 0; facet < cb::kBadgeFacets; ++facet) {
             char id[48];
             std::snprintf(id, sizeof(id), "##clip-popup-badge-%d", facet);
@@ -792,7 +872,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         }
         k::EndRow();
         k::VGap(10);
-        const float list_h = std::max(60.f, body_h - k::CursorY());
+        const float list_h = std::max(60.f, body_h - k::CursorY() - kDeckGap - deck_h);
         const ImRect box = snap(k::Place(0, list_h));
         k::EndRegion();
         popup.list_rect = rect4(box);
@@ -1004,19 +1084,14 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
         }
     }
 
-    // ----- Right pane: stick figure, details, controls -----
-    bool apply = apply_index && !timeline_first;
-    bool chain = apply_index && timeline_first;
-    bool freeze = false;
-    {
-        k::BeginRegion(ImVec2(right_x, body_top), right_w);
-        constexpr float details =
-            18 + 6 + 18 + 4 + 18 + 14 + 30 + 6 + 30 + 6 + 30 + 14 + 30 + 8 + 30;
-        const float canvas_h = std::max(120.f, body_h - details - 14);
-        const ImRect canvas = snap(k::Place(0, canvas_h));
+    // ----- 3D Preview column: the stick-figure stage alone -----
+    const bool fresh =
+        popup.pose_id == popup.focus && popup.pose_state == int(sr::ClipPoseState::Ready);
+    popup.canvas_rect = ImVec4();
+    if (preview) {
+        const ImRect canvas = snap(ImRect(ImVec2(preview_x, body_top),
+                                          ImVec2(preview_x + kPreviewWidth * sc, body_bottom)));
         popup.canvas_rect = rect4(canvas);
-        const bool fresh = popup.pose_id == popup.focus &&
-                           popup.pose_state == int(sr::ClipPoseState::Ready);
         draw_stage(dl, canvas, popup, fresh || popup.pose_state == int(sr::ClipPoseState::Loading));
         dl->AddRect(ImVec2(canvas.Min.x + .5f, canvas.Min.y + .5f),
                     ImVec2(canvas.Max.x - .5f, canvas.Max.y - .5f), t::U32(t::border_default),
@@ -1037,7 +1112,7 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             cb::orbit_wheel(popup.orbit, io.MouseWheel);
             io.MouseWheel = 0.0f;
         }
-        // Canvas captions.
+        // Captions live inside the stage: its state, or the orbit hint.
         {
             const char* state = nullptr;
             if (!sr::rig_info(uid))
@@ -1050,17 +1125,41 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 state = "Decoding...";
             if (state) {
                 const float w = k::TextWidth(state, k::Role::Small);
-                const bool centred = !popup.focus || popup.pose_state ==
-                                                         int(sr::ClipPoseState::Failed);
-                const ImVec2 at = centred ? ImVec2(std::round(canvas.Min.x +
-                                                              (canvas.GetWidth() / sc - w) * .5f * sc),
-                                                   std::round(canvas.Min.y + canvas.GetHeight() * .5f - 9 * sc))
-                                          : ImVec2(canvas.Min.x + 10 * sc, canvas.Min.y + 8 * sc);
+                const bool centred =
+                    !popup.focus || popup.pose_state == int(sr::ClipPoseState::Failed);
+                const ImVec2 at =
+                    centred ? ImVec2(std::round(canvas.Min.x +
+                                                (canvas.GetWidth() / sc - w) * .5f * sc),
+                                     std::round(canvas.Min.y + canvas.GetHeight() * .5f - 9 * sc))
+                            : ImVec2(canvas.Min.x + 10 * sc, canvas.Min.y + 8 * sc);
                 k::PaintText(dl, k::Role::Small, state, at, 18, t::U32(t::text_muted));
+            } else {
+                const char* hint = "Drag to orbit \xC2\xB7 Wheel to zoom";
+                const float w = k::TextWidth(hint, k::Role::Small);
+                k::PaintText(dl, k::Role::Small, hint,
+                             ImVec2(std::round(canvas.Min.x + (canvas.GetWidth() / sc - w) * .5f * sc),
+                                    std::round(canvas.Max.y - 26 * sc)),
+                             18, t::U32(t::text_dim));
             }
         }
-        k::VGap(14);
-        // Details: title + badge, owner / frames / duration, bone match.
+    }
+
+    // ----- The deck: details, Time, playback, Speed and the actions -----
+    bool apply = apply_index && !timeline_first;
+    bool chain = apply_index && timeline_first;
+    bool freeze = false;
+    {
+        const ImRect deck = snap(ImRect(ImVec2(mid_x, body_bottom - deck_h * sc),
+                                        ImVec2(mid_x + mid_w * sc, body_bottom)));
+        popup.deck_rect = rect4(deck);
+        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_field), 6 * sc);
+        dl->AddRect(ImVec2(deck.Min.x + .5f, deck.Min.y + .5f),
+                    ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_soft), 6 * sc, 0,
+                    1.0f);
+        k::BeginRegion(ImVec2(std::round(deck.Min.x + kDeckPad * sc),
+                              std::round(deck.Min.y + kDeckPad * sc)),
+                       deck_inner);
+        // Header: the clip's name and its status badge.
         {
             const cb::Badge badge = focus_row ? cb::classify(*focus_row) : cb::Badge::Ok;
             const float bw = focus_row ? badge_width(badge) : 0.0f;
@@ -1077,49 +1176,42 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                 paint_badge(dl, r.Min, badge);
             }
             k::EndRow();
-            k::VGap(6);
-            char line[160];
+        }
+        k::VGap(4);
+        // Details: owner, frames, duration and the bone match.
+        {
+            char line[192];
             if (focus_row) {
                 const std::uint32_t frames =
                     fresh && popup.pose.frames ? popup.pose.frames : focus_row->frames;
-                std::snprintf(line, sizeof(line), "%s  \xC2\xB7  %u frame%s  \xC2\xB7  %.2f s%s",
+                char bones[64];
+                if (fresh && popup.pose.bones)
+                    std::snprintf(bones, sizeof(bones), "%u / %u bones%s", popup.pose.matched,
+                                  popup.pose.bones, popup.pose.retargeted ? " (retargeted)" : "");
+                else
+                    std::snprintf(bones, sizeof(bones), "Bones -");
+                std::snprintf(line, sizeof(line),
+                              "%s  \xC2\xB7  %u frame%s  \xC2\xB7  %.2f s  \xC2\xB7  %s",
                               focus_row->owner.empty() ? (item.name[0] ? item.name : "Own")
                                                        : focus_row->owner.c_str(),
-                              frames, frames == 1 ? "" : "s", double(duration),
-                              focus_row->looping ? "  \xC2\xB7  Loop" : "");
+                              frames, frames == 1 ? "" : "s", double(duration), bones);
             } else {
                 std::snprintf(line, sizeof(line), "%s",
                               building ? "Indexing this character's clips..."
-                                       : "Nothing selected");
+                                       : "Hover or select a clip to preview it.");
             }
             k::BeginRow(18, 8);
-            {
-                const std::string fitted_line = clip_ui::fit(line, k::Avail(), k::Role::Small);
-                k::Text(fitted_line.c_str(), t::text_muted, k::Role::Small, 18, k::HUG);
-                if (focus_row)
-                    k::ItemTooltip(focus_row->path.c_str());
-            }
-            k::EndRow();
-            k::VGap(4);
-            if (fresh && popup.pose.bones)
-                std::snprintf(line, sizeof(line), "%u / %u bones%s", popup.pose.matched,
-                              popup.pose.bones,
-                              popup.pose.retargeted ? "  \xC2\xB7  retargeted by name" : "");
-            else if (focus_row)
-                std::snprintf(line, sizeof(line), "Bones -");
-            else
-                line[0] = 0;
-            k::BeginRow(18, 8);
-            k::Text(line[0] ? line : " ", t::text_dim, k::Role::Small, 18, k::HUG);
+            const std::string fitted_line = clip_ui::fit(line, k::Avail(), k::Role::Small);
+            k::Text(fitted_line.c_str(), t::text_muted, k::Role::Small, 18, k::HUG);
+            if (focus_row)
+                k::ItemTooltip(focus_row->path.c_str());
             k::EndRow();
         }
-        k::VGap(14);
+        k::VGap(10);
         const bool active = popup.focus != 0;
-        // Time scrub.
+        // Time: the Kara slider line (drag the track or the readout, double-
+        // click the readout to type a time).
         {
-            k::BeginRow(30, 10);
-            k::Label("Time", 40);
-            constexpr float readout_width = 92;
             const float shown_max = std::max(duration, 0.01f);
             float shown = duration > 0 ? float(std::fmod(popup.clock, double(shown_max))) : 0.0f;
             if (!popup.loop)
@@ -1128,36 +1220,31 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             const std::uint32_t frames = focus_row ? focus_row->frames : 0u;
             opts.snapStep = frames > 1 && duration > 0 ? duration / float(frames - 1) : 0.0f;
             opts.disabled = !active || duration <= 0 || popup.focus_source == 3;
-            auto e = f::Slider("##clip-popup-time", &shown, 0.0f, shown_max,
-                               k::Avail() - readout_width - 10, opts);
-            char readout[40];
-            std::snprintf(readout, sizeof(readout), "%.2f / %.2f s", double(shown),
-                          double(duration));
-            k::Text(readout, t::text_muted, k::Role::Small, 18, readout_width, k::Align::Right);
-            k::EndRow();
-            if (e.active && !opts.disabled) {
-                popup.scrubbing = true;
+            const f::Edit e = f::SliderLine("Time##clip-popup-time", &shown, 0.0f, shown_max,
+                                            "%.2f s", 40, 0, opts);
+            if ((e.active || e.changed) && !opts.disabled) {
+                popup.scrubbing = e.active;
                 popup.clock = double(std::clamp(shown, 0.0f, duration));
             } else if (popup.scrubbing && !e.active) {
                 popup.scrubbing = false;
             }
         }
-        k::VGap(6);
+        k::VGap(10);
         // Play / Pause, Loop, In place.
         {
             k::BeginRow(30, 10);
             const bool play = !popup.playing;
-            if (k::Button(play ? "Play##clip-popup-play" : "Pause##clip-popup-play", 72,
+            if (k::Button(play ? "Play##clip-popup-play" : "Pause##clip-popup-play", 64,
                           k::Btn::Secondary, !active || popup.focus_source == 3))
                 popup.playing = !popup.playing;
             k::Checkbox("Loop##clip-popup-loop", &popup.loop, !active);
-            k::HGap(6);
+            k::HGap(4);
             k::Checkbox("In place##clip-popup-in-place", &popup.in_place, !active);
             k::ItemTooltip("Locks the root's ground position so a run or walk plays on the "
                            "spot; height and the body's sway stay.");
             k::EndRow();
         }
-        k::VGap(6);
+        k::VGap(8);
         {
             f::SliderOpts opts = f::Resets(1.0f, f::Map::Log);
             opts.disabled = !active;
@@ -1165,51 +1252,71 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
                           rig::kClipSpeedMax, "%.2fx", 40, 0, opts);
             popup.speed = std::clamp(popup.speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
         }
-        k::VGap(14);
-        // Apply / + Chain, then Freeze to pose / Close.
+        k::VGap(12);
+        // The actions: + Add to timeline / Apply first by context, then Freeze
+        // to pose and Close; one row, or two in a narrow popup.
         {
-            k::BeginRow(30, 8);
             const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
-            const float half = (k::Avail() - 8) / 2;
-            const auto apply_button = [&] {
-                if (k::Button("Apply##clip-popup-apply", half,
+            const auto apply_button = [&](float w) {
+                if (k::Button("Apply##clip-popup-apply", w,
                               timeline_first ? k::Btn::Secondary : k::Btn::Primary, !target))
                     apply = true;
                 k::ItemTooltip("Plays this clip on the character with these Loop, In place and "
                                "Speed settings, as one undo step.");
             };
-            const auto chain_button = [&] {
+            const auto chain_button = [&](float w) {
                 if (k::Button(timeline_first ? "+ Add to timeline###clip-popup-chain"
                                              : "+ Chain###clip-popup-chain",
-                              half, timeline_first ? k::Btn::Primary : k::Btn::Secondary,
-                              !target))
+                              w, timeline_first ? k::Btn::Primary : k::Btn::Secondary, !target))
                     chain = true;
                 popup.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                           ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
                 k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
             };
-            if (timeline_first) {
-                chain_button();
-                apply_button();
+            const auto freeze_button = [&](float w) {
+                if (k::Button(freezing ? "Freezing...##clip-popup-freezing"
+                              : actions_one_row ? "Freeze###clip-popup-freeze"
+                                                : "Freeze to pose###clip-popup-freeze",
+                              w, k::Btn::Secondary, !popup.focus || freezing))
+                    freeze = true;
+                k::ItemTooltip("Freeze to pose: bakes the frame on screen into bone overrides "
+                               "(at most 64) on the Idle or Bind base, as one undo step.");
+            };
+            const auto close_button = [&](float w) {
+                if (k::Button("Close##clip-popup-close-button", w, k::Btn::Secondary))
+                    close_now = true;
+            };
+            constexpr float close_w = 58, freeze_w = 64;
+            const float second_w = timeline_first ? 62.0f : 74.0f;
+            k::BeginRow(30, 6);
+            if (actions_one_row) {
+                const float first_w = k::Avail() - second_w - freeze_w - close_w - 18;
+                if (timeline_first) {
+                    chain_button(first_w);
+                    apply_button(second_w);
+                } else {
+                    apply_button(first_w);
+                    chain_button(second_w);
+                }
+                freeze_button(freeze_w);
+                close_button(close_w);
+                k::EndRow();
             } else {
-                apply_button();
-                chain_button();
+                const float half = (k::Avail() - 6) / 2;
+                if (timeline_first) {
+                    chain_button(half);
+                    apply_button(half);
+                } else {
+                    apply_button(half);
+                    chain_button(half);
+                }
+                k::EndRow();
+                k::VGap(8);
+                k::BeginRow(30, 6);
+                freeze_button(k::Avail() - close_w - 6);
+                close_button(close_w);
+                k::EndRow();
             }
-            k::EndRow();
-        }
-        k::VGap(8);
-        {
-            k::BeginRow(30, 8);
-            const float close_w = 66;
-            if (k::Button(freezing ? "Freezing...##clip-popup-freeze"
-                                   : "Freeze to pose##clip-popup-freeze",
-                          k::Avail() - close_w - 8, k::Btn::Secondary, !popup.focus || freezing))
-                freeze = true;
-            k::ItemTooltip("Bakes the frame on screen into bone overrides (at most 64) on the "
-                           "Idle or Bind base, as one undo step.");
-            if (k::Button("Close##clip-popup-close-button", close_w, k::Btn::Secondary))
-                close_now = true;
-            k::EndRow();
         }
         k::EndRegion();
     }

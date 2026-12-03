@@ -797,11 +797,6 @@ def request_thumbnails(rows: Iterable, *, cache_dir=None, vpk_path=None) -> int:
     return shared_queue(cache_dir=cache_dir, vpk_path=vpk_path).request(rows)
 
 
-def request_bounds(payload: bytes | None) -> tuple[float, float, float] | None:
-    """Public alias used by tests and callers that already hold a payload."""
-    return model_bounds(payload)
-
-
 __all__ = [
     "LIGHT_LABELS", "LIGHT_TYPE_INDEX", "LIGHT_TYPE_LABELS", "LIGHT_TYPES",
     "PNG_SIGNATURE", "THUMB_SIZE", "THUMB_VERSION", "ThumbnailQueue",

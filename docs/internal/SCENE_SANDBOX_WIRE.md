@@ -455,8 +455,15 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 
 - **Clock.** While a campath plays or a capture runs, the shot clock drives
   the timeline; else the dock's scrub override, then a moving replay, then the
-  dock's own Play (wall clock); a new publication adopts its playhead. Loop
-  wraps into [0, duration), otherwise the clock holds at the end.
+  dock's own Play (wall clock); a new publication adopts its playhead. Play
+  and a moving replay run to the playback end: the latest strip end, pose
+  key or move key (`anim::playback_end`, the whole duration while that is
+  0 s). Loop wraps into [0, playback end), otherwise the clock stops there
+  and Play at (or past) it starts again from 0 s. A shot and a scrub keep the
+  whole duration, so the playhead still scrubs past the playback end; the
+  dock marks the playback end on its ruler, and Shift + drag playhead snaps
+  to strip edges, pose / move / camera keys, 0 s, the playback end and the
+  duration within 10 px.
 - **Clips.** Per character, the covering strips with the two latest starts:
   the later one fades in across the overlap (smoothstep of the overlap
   fraction), rotations slerp and positions lerp bone by bone. Clip time is

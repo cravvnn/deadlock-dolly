@@ -8,7 +8,6 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -2756,30 +2755,39 @@ void advance_anim_clock(const StageStep& step) noexcept {
         if (adopt && !shot_live && !scrubbing && !step.moving && !playing)
             gAnimTime = gAnim->playhead;
     }
+    // Play and a moving replay loop (or stop) at the end of the longest
+    // animation, not the duration's empty tail; a camera shot and a scrub keep
+    // the whole duration.
+    const double play_end = anim::playback_end(*gAnim);
     if (shot_live) {
-        gAnimTime = shot;
+        gAnimTime = anim::wrap_time(shot, duration, gAnim->loop);
     } else if (scrubbing) {
-        gAnimTime = scrub;
+        gAnimTime = anim::wrap_time(scrub, duration, gAnim->loop);
     } else if (step.moving) {
-        gAnimTime += step.replay;
+        bool ended = false;
+        gAnimTime = anim::advance_playback(gAnimTime, step.replay, play_end, duration,
+                                           gAnim->loop, ended);
     } else if (playing) {
         if (restart) {
             {
                 std::lock_guard<std::mutex> lock(gAnimMutex);
                 gAnimRestart = false;
             }
-            // Play at the end of a timeline that does not loop replays it.
-            if (!gAnim->loop && gAnimTime >= duration - 1e-3)
+            // Play at (or past) the end of a timeline that does not loop
+            // replays it.
+            if (!gAnim->loop && gAnimTime >= play_end - 1e-3)
                 gAnimTime = 0.0;
         }
-        gAnimTime += step.wall;
-        if (!gAnim->loop && gAnimTime >= duration) {
-            gAnimTime = duration;
+        bool ended = false;
+        gAnimTime = anim::advance_playback(gAnimTime, step.wall, play_end, duration, gAnim->loop,
+                                           ended);
+        if (ended) {
             std::lock_guard<std::mutex> lock(gAnimMutex);
             gAnimPlaying = playing = false;
         }
+    } else {
+        gAnimTime = anim::wrap_time(gAnimTime, duration, gAnim->loop);
     }
-    gAnimTime = anim::wrap_time(gAnimTime, duration, gAnim->loop);
     publish_anim_clock(playing, scrubbing, shot_live);
 }
 
@@ -3763,10 +3771,6 @@ void submit_desired(const Config& config) noexcept {
     } catch (...) {
     }
     gRejectedRows.store(config.rejected, std::memory_order_relaxed);
-}
-
-void clear_desired() noexcept {
-    submit_desired(Config{});
 }
 
 void submit_pose(const rig::PoseConfig& config) noexcept {

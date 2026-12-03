@@ -1586,3 +1586,4 @@ tests/test_light_softness.py
 tests/test_focus_manual.py
 tests/test_scene_builder_keys.py
 tests/test_controls_scene_builder.py
+tests/test_scene_anim_integration.py

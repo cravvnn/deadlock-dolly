@@ -6,7 +6,9 @@
 //    cinematic;
 //  - the Anim toolbar fits the dock in one row with no overlaps;
 //  - a ruler drag scrubs through the runtime override (no action) and the
-//    release commits the playhead once;
+//    release commits the playhead once; Shift + drag snaps it to clip edges,
+//    pose / move / camera keys and the ends, and the ruler marks where Loop
+//    repeats (the end of the longest animation);
 //  - a diamond click selects the key and jumps the playhead; a diamond drag
 //    and a clip-bar drag each send exactly one retime / edit action;
 //  - + Key Pose captures the selected character at the playhead, Delete
@@ -443,6 +445,84 @@ static void anim_dock_regressions(const char* output) {
                     observed_actions[0].pose[0] == 1 &&
                     std::abs(observed_actions[0].pose[1] - 2.0) < 0.02,
                 "Anim dock: the release did not commit the playhead once");
+
+        // 3b. Loop repeats at the end of the longest animation: Hideout Stand
+        //     Idle ends at 3.85 s of the 4 s timeline, and the ruler marks it
+        //     with a quiet loop-end bracket. The playhead still scrubs past it.
+        {
+            const float mid_ruler = (ruler.y + ruler.w) * .5f;
+            require(std::abs(an::playback_end(*dolly::anim_timeline_stub) - 3.85) < 1e-4,
+                    "Anim dock: the playback end is not the longest clip's end");
+            require(std::abs(panel.anim_loop_end_x() - x_at(3.85)) <= 1.5f,
+                    "Anim dock: the loop-end marker is not at the end of the longest clip");
+            move(ImVec2(x_at(3.95), mid_ruler));
+            button(0, true);
+            require(std::abs(sr::anim_clock_stub.time - 3.95) < 0.02 && !panel.anim_scrub_snapped(),
+                    "Anim dock: the playhead does not scrub past the loop end");
+            button(0, false);
+            observed_actions.clear();
+            // Shift + drag playhead snaps to clip edges, keys and the ends
+            // within 10 px, with a snap mark on the playhead.
+            auto snaps_to = [&](double time) {
+                return panel.anim_scrub_snapped() &&
+                       std::abs(sr::anim_clock_stub.time - time) < 1e-4 &&
+                       std::abs(panel.anim_scrub_time() - time) < 1e-4;
+            };
+            io.AddKeyEvent(ImGuiMod_Shift, true);
+            move(ImVec2(x_at(0.6) + 6.0f * s, mid_ruler));
+            button(0, true);
+            require(panel.anim_drag() == 1 && snaps_to(0.6) && panel.anim_snap_shown(),
+                    "Anim dock: Shift + press did not snap to the clip start");
+            move(ImVec2(x_at(1.0) - 7.0f * s, mid_ruler));
+            require(snaps_to(1.0), "Anim dock: Shift + drag did not snap to the clip end");
+            move(ImVec2(x_at(1.4) + 5.0f * s, mid_ruler));
+            require(snaps_to(1.4) && panel.anim_snap_shown(),
+                    "Anim dock: Shift + drag did not snap to the pose key");
+            if (output && config.size.x == 1920)
+                capture("stage40_anim_loop_marker_snap_warp");
+            move(ImVec2(x_at(3.85) + 5.0f * s, mid_ruler));
+            require(snaps_to(3.85), "Anim dock: Shift + drag did not snap to the loop end");
+            move(ImVec2(x_at(3.2), mid_ruler));
+            require(!panel.anim_scrub_snapped() && !panel.anim_snap_shown() &&
+                        std::abs(sr::anim_clock_stub.time - 3.2) < 0.02,
+                    "Anim dock: Shift + drag snapped with nothing near");
+            move(ImVec2(x_at(2.2) - 6.0f * s, mid_ruler));
+            require(snaps_to(2.2), "Anim dock: Shift + drag did not snap to the clip / move key");
+            button(0, false);
+            require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 1 &&
+                        std::abs(observed_actions[0].pose[1] - 2.2) < 1e-4 &&
+                        !panel.anim_scrub_snapped(),
+                    "Anim dock: the release did not commit the snapped playhead once");
+            // A lone move key snaps too.
+            {
+                const auto saved = dolly::anim_timeline_stub;
+                auto keyed = std::make_shared<an::Timeline>(*saved);
+                an::MoveKey extra = keyed->moves[1];
+                extra.time = 2.7f;
+                keyed->moves.push_back(extra);
+                keyed->sequence += 1;
+                dolly::anim_timeline_stub = keyed;
+                settle(2);
+                move(ImVec2(x_at(2.7) + 6.0f * s, mid_ruler));
+                button(0, true);
+                require(snaps_to(2.7), "Anim dock: Shift + press did not snap to the move key");
+                button(0, false);
+                dolly::anim_timeline_stub = saved;
+                settle(2);
+            }
+            io.AddKeyEvent(ImGuiMod_Shift, false);
+            // Without Shift nothing snaps.
+            move(ImVec2(x_at(0.6) + 6.0f * s, mid_ruler));
+            button(0, true);
+            require(!panel.anim_scrub_snapped() && !panel.anim_snap_shown() &&
+                        std::abs(sr::anim_clock_stub.time - 0.6) > 1e-3,
+                    "Anim dock: a plain scrub snapped");
+            button(0, false);
+            move(ImVec2(-100, -100));
+            observed_actions.clear();
+            sr::anim_clock_stub.time = 2.0;
+            settle(2);
+        }
         sr::anim_clock_stub.time = 2.0;
         settle(2);
 
@@ -1257,6 +1337,11 @@ static void anim_dock_regressions(const char* output) {
         settle(4);
         require(panel.clip_popup_open(), "Anim dock: + Add Clip did not open Browse clips");
         const ImVec4 popup_rect = panel.clip_popup_widget_rect(0);
+        require(!panel.clip_popup_preview_open() && empty(panel.clip_popup_widget_rect(6)) &&
+                    std::abs((popup_rect.z - popup_rect.x) -
+                             std::round(std::min(588 * s, config.size.x - 32 * s))) <= 1.0f &&
+                    popup_rect.x >= 0 && popup_rect.z <= config.size.x,
+                "Browse clips: + Add Clip did not open the compact popup on screen");
         const ImVec4 chain_rect = panel.clip_popup_widget_rect(40);
         require(!empty(chain_rect) && chain_rect.x >= popup_rect.x && chain_rect.z <= popup_rect.z &&
                     chain_rect.w <= popup_rect.w,
@@ -1346,6 +1431,23 @@ static void anim_dock_regressions(const char* output) {
                         std::abs(center(pill).y - camera_y) <= 2.0f * s,
                     "Camera lane: the Cam / Free pill collides with the 0 s diamond or gutter");
             require(!panel.anim_camera_lock_shown(), "Camera lane: the lock starts on");
+            // Shift + drag playhead snaps to a camera diamond (3.00 s).
+            {
+                const double saved_time = sr::anim_clock_stub.time;
+                const ImVec4 ruler_now = panel.anim_rect(9);
+                io.AddKeyEvent(ImGuiMod_Shift, true);
+                move(ImVec2(x_at(3.0) + 6.0f * s, (ruler_now.y + ruler_now.w) * .5f));
+                button(0, true);
+                require(panel.anim_scrub_snapped() &&
+                            std::abs(sr::anim_clock_stub.time - 3.0) < 1e-4,
+                        "Camera lane: Shift + drag playhead did not snap to the camera key");
+                button(0, false);
+                io.AddKeyEvent(ImGuiMod_Shift, false);
+                move(ImVec2(-100, -100));
+                observed_actions.clear();
+                sr::anim_clock_stub.time = saved_time;
+                settle(20);  // out of the double-click window
+            }
             auto click = [&](ImVec2 at) {
                 move(at);
                 button(0, true);

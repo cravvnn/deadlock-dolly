@@ -2573,9 +2573,24 @@ static void rail_left_captures(const char* output) {
         };
         require(panel.sandbox_rig_region() == int(dolly::rig::Region::Count),
                 "Selected bone does not open on All");
+        // Open Rig picks the region's first bone (the pelvis), and its
+        // rotate rings take the pointer over any dot they cross (a ring beats
+        // a dot): from this camera the Yaw ring runs over hand_L. Hover the
+        // dot on a side clear of every ring stroke, still inside its 9 px
+        // pick radius.
         const ImVec2 hand = dot(11);
-        io.AddMousePosEvent(hand.x + 3, hand.y - 2);
-        settle(4);
+        ImVec2 hand_at(-1, -1);
+        for (const ImVec2 offset : {ImVec2(3, -2), ImVec2(-4, 4), ImVec2(4, 4), ImVec2(-4, -4),
+                                    ImVec2(0, 6), ImVec2(0, -6), ImVec2(6, 0), ImVec2(-6, 0)}) {
+            io.AddMousePosEvent(hand.x + offset.x, hand.y + offset.y);
+            settle(2);
+            if (panel.sandbox_ring_hover() < 0) {
+                hand_at = ImVec2(hand.x + offset.x, hand.y + offset.y);
+                break;
+            }
+        }
+        require(hand_at.x >= 0, "Rig capture: every side of the hand dot sits under a ring");
+        settle(2);
         require(panel.sandbox_rig_hover_bone() == 11, "Hovering a bone dot did not highlight it");
         capture("left_scene_rig_viewport_hover");
         observed_actions.clear();
@@ -4151,11 +4166,12 @@ static void rig_tab_regressions(const char* output) {
         }
         capture("left_rig_clips_all_heroes");
 
-        // 9c. Browse clips: the floating three-pane popup. Facet counts and
+        // 9c. Browse clips: the compact floating popup (facet rail, list and
+        //     the bottom deck) and its 3D Preview column. Facet counts and
         //     status badges, live hover / selection / keyboard previews with
         //     no editor action, the stick figure, orbit, Apply, Freeze to pose
         //     and every way it closes (X, Escape, deselection, a cancel with
-        //     no ImGui context).
+        //     no ImGui context), at 720p, 1080p, 1440p and 4K.
         {
             auto click_at = [&](float x, float y) {
                 io.AddMousePosEvent(x, y);
@@ -4182,16 +4198,46 @@ static void rig_tab_regressions(const char* output) {
             open_popup();
             require(panel.clip_popup_open() && panel.rail_drawers_open(),
                     "Browse clips: the button did not open the popup");
-            const ImVec4 win = panel.clip_popup_widget_rect(0);
+            const ImVec4 compact = panel.clip_popup_widget_rect(0);
             const ImVec4 rig_drawer = panel.rail_drawer_rect(7);
-            require(!empty(win) && win.x >= 0 && win.y >= 0 && win.z <= 1920 && win.w <= 1080,
+            require(!empty(compact) && compact.x >= 0 && compact.y >= 0 && compact.z <= 1920 &&
+                        compact.w <= 1080,
                     "Browse clips: the popup is off screen");
-            require(std::abs((win.z - win.x) - std::round(900 * s)) <= 1.0f &&
-                        std::abs((win.w - win.y) - std::round(580 * s)) <= 1.0f &&
-                        whole(win.x) && whole(win.y) && whole(win.z) && whole(win.w),
-                    "Browse clips: the popup is not 900 x 580 on whole pixels");
-            require(win.x >= rig_drawer.z || win.z <= rig_drawer.x,
+            require(!panel.clip_popup_preview_open() &&
+                        std::abs((compact.z - compact.x) - std::round(588 * s)) <= 1.0f &&
+                        std::abs((compact.w - compact.y) - std::round(568 * s)) <= 1.0f &&
+                        whole(compact.x) && whole(compact.y) && whole(compact.z) &&
+                        whole(compact.w),
+                    "Browse clips: the popup does not open compact, 588 x 568 on whole pixels");
+            require(compact.x >= rig_drawer.z || compact.z <= rig_drawer.x,
                     "Browse clips: the popup covers the Rig drawer");
+            // Compact: no stick-figure canvas, the deck under the list, every
+            // action inside the popup.
+            {
+                const ImVec4 list_rect = panel.clip_popup_widget_rect(3);
+                const ImVec4 deck = panel.clip_popup_widget_rect(42);
+                const ImVec4 toggle = panel.clip_popup_widget_rect(41);
+                const ImVec4 title_bar = panel.clip_popup_widget_rect(1);
+                require(empty(panel.clip_popup_widget_rect(6)),
+                        "Browse clips: the compact popup shows the 3D canvas");
+                require(!empty(deck) && deck.y > list_rect.w && deck.x == list_rect.x &&
+                            deck.z <= compact.z && deck.w < compact.w,
+                        "Browse clips: the deck does not sit under the list");
+                require(!empty(toggle) && toggle.y >= title_bar.y && toggle.w <= title_bar.w &&
+                            toggle.z < panel.clip_popup_widget_rect(2).x,
+                        "Browse clips: the 3D Preview toggle is not in the title bar");
+                capture("stage40_browse_clips_compact_warp");
+            }
+            // 3D Preview on: the popup widens by one 268 px column holding
+            // the stick-figure stage only, still on screen.
+            click(panel.clip_popup_widget_rect(41));
+            settle(2);
+            const ImVec4 win = panel.clip_popup_widget_rect(0);
+            require(panel.clip_popup_preview_open() &&
+                        std::abs((win.z - win.x) - std::round((588 + 268) * s)) <= 1.0f &&
+                        win.y == compact.y && win.x >= 0 && win.z <= 1920 && whole(win.x) &&
+                        whole(win.z),
+                    "Browse clips: 3D Preview did not widen the popup by its column");
             require(panel.clip_popup_rect().z > panel.clip_popup_rect().x,
                     "Browse clips: the scene overlay does not know the popup rect");
             // All heroes & shared carried over from the drawer: every row,
@@ -4213,8 +4259,9 @@ static void rig_tab_regressions(const char* output) {
             const ImVec4 first_row = panel.clip_popup_widget_rect(4);
             require(!empty(list_rect) && !empty(canvas) && list_rect.x > win.x &&
                         canvas.z < win.z && canvas.x > list_rect.z && list_rect.w < win.w &&
-                        canvas.w < win.w,
-                    "Browse clips: a pane spills out of the popup");
+                        canvas.w < win.w && canvas.y < list_rect.y + 1.0f &&
+                        canvas.w > panel.clip_popup_widget_rect(42).w - 1.0f,
+                    "Browse clips: a pane spills out of the popup or the stage is short");
             require(std::abs((first_row.w - first_row.y) - std::round(28 * s)) <= 0.5f &&
                         whole(first_row.x) && whole(first_row.y),
                     "Browse clips: list rows are not 28 px on whole pixels");
@@ -4421,6 +4468,7 @@ static void rig_tab_regressions(const char* output) {
                             sr::clip_preview_id == abrams_melee,
                         "Browse clips: the retargeted clip is not previewed");
                 capture("clip_popup_warp");
+                capture("stage40_browse_clips_preview_on_warp");
             }
 
             // Freeze to pose: holds the shown frame, asks the runtime, streams
@@ -4429,7 +4477,7 @@ static void rig_tab_regressions(const char* output) {
             sr::clip_freeze_requested = 0;
             {
                 auto* popup_window = find("##clip-popup");
-                ctx->NavNextActivateId = popup_window->GetID("Freeze to pose##clip-popup-freeze");
+                ctx->NavNextActivateId = popup_window->GetID("###clip-popup-freeze");
                 frame();
                 frame();
             }
@@ -4553,8 +4601,66 @@ static void rig_tab_regressions(const char* output) {
             open_popup();
             panel.cancel_sandbox_interaction();
             require(!panel.clip_popup_open(), "Browse clips: a cancel left the popup open");
-            // Closing the Rig drawer closes it as well.
+            // 3D Preview stays on for the session; off narrows the popup back
+            // to compact (and moves it back if widening pushed it left).
             open_popup();
+            require(panel.clip_popup_open() && panel.clip_popup_preview_open(),
+                    "Browse clips: 3D Preview was not remembered");
+            {
+                const ImVec4 wide = panel.clip_popup_widget_rect(0);
+                click(panel.clip_popup_widget_rect(41));
+                settle(2);
+                const ImVec4 narrow = panel.clip_popup_widget_rect(0);
+                require(!panel.clip_popup_preview_open() &&
+                            std::abs((narrow.z - narrow.x) - std::round(588 * s)) <= 1.0f &&
+                            narrow.x >= wide.x && narrow.z <= wide.z &&
+                            empty(panel.clip_popup_widget_rect(6)),
+                        "Browse clips: 3D Preview off did not narrow the popup back");
+                require(observed_actions.empty(),
+                        "Browse clips: the 3D Preview toggle sent an editor action");
+            }
+            // Every resolution: compact opens on screen with its deck and
+            // actions inside, 3D Preview widens and narrows it on screen.
+            for (const ImVec2 display :
+                 {ImVec2(1280, 720), ImVec2(2560, 1440), ImVec2(3840, 2160), ImVec2(1920, 1080)}) {
+                io.DisplaySize = display;
+                settle(6);
+                const float ds = dolly::rail_layout_scale(display);
+                const auto inside = [&](const ImVec4& r, const ImVec4& in) {
+                    return !empty(r) && r.x >= in.x - .5f && r.y >= in.y - .5f &&
+                           r.z <= in.z + .5f && r.w <= in.w + .5f;
+                };
+                const ImVec4 screen(0, 0, display.x, display.y);
+                const ImVec4 tight = panel.clip_popup_widget_rect(0);
+                require(panel.clip_popup_open() && inside(tight, screen) &&
+                            std::abs((tight.z - tight.x) -
+                                     std::round(std::min(588 * ds, display.x - 32 * ds))) <= 1.0f,
+                        "Browse clips: the compact popup is off screen or the wrong width");
+                for (unsigned part : {1u, 2u, 3u, 7u, 40u, 41u, 42u})
+                    require(inside(panel.clip_popup_widget_rect(part), tight),
+                            "Browse clips: a compact part leaves the popup");
+                require(inside(panel.clip_popup_widget_rect(40), panel.clip_popup_widget_rect(42)),
+                        "Browse clips: + Add to timeline leaves the deck");
+                click(panel.clip_popup_widget_rect(41));
+                settle(3);
+                const ImVec4 roomy = panel.clip_popup_widget_rect(0);
+                const ImVec4 stage = panel.clip_popup_widget_rect(6);
+                require(panel.clip_popup_preview_open() && inside(roomy, screen) &&
+                            std::abs((roomy.z - roomy.x) - (tight.z - tight.x) - std::round(268 * ds)) <=
+                                1.0f &&
+                            inside(stage, roomy) && stage.x > panel.clip_popup_widget_rect(3).z,
+                        "Browse clips: 3D Preview did not widen on screen at this resolution");
+                click(panel.clip_popup_widget_rect(41));
+                settle(3);
+                const ImVec4 back = panel.clip_popup_widget_rect(0);
+                require(!panel.clip_popup_preview_open() &&
+                            std::abs((back.z - back.x) - (tight.z - tight.x)) <= 1.0f &&
+                            empty(panel.clip_popup_widget_rect(6)),
+                        "Browse clips: 3D Preview off did not narrow back at this resolution");
+            }
+            require(observed_actions.empty(),
+                    "Browse clips: resizing across resolutions sent an editor action");
+            // Closing the Rig drawer closes it as well.
             require(panel.clip_popup_open(), "Browse clips: did not reopen");
             press("##rail-tab7");
             settle(3);

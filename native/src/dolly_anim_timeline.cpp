@@ -276,6 +276,86 @@ double wrap_time(double time, double duration, bool loop) noexcept {
     return wrapped;
 }
 
+double content_end(const Timeline& timeline) noexcept {
+    double end = 0.0;
+    for (const Strip& strip : timeline.strips)
+        end = std::max(end, double(strip.end()));
+    for (const PoseKey& key : timeline.poses)
+        end = std::max(end, double(key.time));
+    for (const MoveKey& key : timeline.moves)
+        end = std::max(end, double(key.time));
+    const double duration = std::isfinite(timeline.duration) ? double(timeline.duration) : 0.0;
+    return std::isfinite(end) ? std::clamp(end, 0.0, std::max(0.0, duration)) : 0.0;
+}
+
+double playback_end(const Timeline& timeline) noexcept {
+    const double end = content_end(timeline);
+    return end > kPlaybackEndMin ? end : double(timeline.duration);
+}
+
+double advance_playback(double time, double step, double play_end, double duration, bool loop,
+                        bool& ended) noexcept {
+    ended = false;
+    if (!std::isfinite(duration) || duration <= 0.0)
+        return 0.0;
+    if (!std::isfinite(play_end) || play_end <= 0.0 || play_end > duration)
+        play_end = duration;
+    if (!std::isfinite(time))
+        time = 0.0;
+    const double next = time + (std::isfinite(step) ? std::max(0.0, step) : 0.0);
+    if (loop)
+        return next >= play_end || next < 0.0 ? wrap_time(next, play_end, true) : next;
+    if (time <= play_end && next >= play_end) {
+        ended = true;
+        return play_end;
+    }
+    if (next >= duration) {
+        ended = true;
+        return duration;
+    }
+    return std::max(0.0, next);
+}
+
+std::vector<double> snap_landmarks(const Timeline& timeline) {
+    std::vector<double> marks;
+    marks.reserve(3 + timeline.strips.size() * 2 + timeline.poses.size() + timeline.moves.size());
+    marks.push_back(0.0);
+    marks.push_back(playback_end(timeline));
+    marks.push_back(double(timeline.duration));
+    for (const Strip& strip : timeline.strips) {
+        marks.push_back(double(strip.start));
+        marks.push_back(double(strip.end()));
+    }
+    for (const PoseKey& key : timeline.poses)
+        marks.push_back(double(key.time));
+    for (const MoveKey& key : timeline.moves)
+        marks.push_back(double(key.time));
+    return marks;
+}
+
+bool snap_time(const std::vector<double>& landmarks, double time, double px_per_second,
+               double radius_px, double duration, double& out) noexcept {
+    if (!std::isfinite(time) || !std::isfinite(px_per_second) || px_per_second <= 0.0 ||
+        !(radius_px >= 0.0))
+        return false;
+    double best = radius_px;
+    bool found = false;
+    double pick = 0.0;
+    for (const double mark : landmarks) {
+        if (!std::isfinite(mark))
+            continue;
+        const double distance = std::abs(mark - time) * px_per_second;
+        if (distance <= best) {
+            best = distance;
+            pick = mark;
+            found = true;
+        }
+    }
+    if (found)
+        out = std::clamp(pick, 0.0, std::max(0.0, duration));
+    return found;
+}
+
 double strip_clip_time(const Strip& strip, double t) noexcept {
     return double(strip.trim_in) + std::max(0.0, t - double(strip.start)) * double(strip.speed);
 }

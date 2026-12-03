@@ -1,4 +1,4 @@
-"""Overnight Audit 3: desktop publication keeps the Anim timeline, project
+"""Scene Anim integration: desktop publication keeps the Anim timeline, project
 refresh and selection clamps, the Stage fixed-step lock, atomic auto-key,
 pruning, strip trim floor, intermediate key capture, dead-session recovery,
 attach signature, model path bytes and retiming the timeline."""
@@ -449,7 +449,7 @@ class RetimeTests(unittest.TestCase):
 
 
 class MidbossPresetTests(unittest.TestCase):
-    """Audit 3B Part D: the Midboss idle keeps its tongue in the mouth (the
+    """The Midboss idle keeps its tongue in the mouth (the
     head subtree carries it; bind sticks it straight out)."""
 
     def test_idle_preset_carries_the_tongue_chains(self):

@@ -231,12 +231,14 @@ public:
     bool sandbox_clip_freezing() const noexcept;
     void set_sandbox_clip_category(int category) noexcept;
     // Browse clips popup (tests): rects last drawn (0 window, 1 title bar, 2
-    // close X, 3 list, 4 first row, 5 its star, 6 stick-figure canvas, 7
-    // search field, 8 resize grip, 9 / 10 the two scopes, 11 Favorites,
-    // 12 + n category facet n, 20 + n status facet n, 40 + Chain), the filtered rows and
-    // facet counts, the focused and selected clip, the orbit and the last
-    // projected stick figure.
+    // close X, 3 list, 4 first row, 5 its star, 6 stick-figure canvas (empty
+    // while 3D Preview is off), 7 search field, 8 resize grip, 9 / 10 the two
+    // scopes, 11 Favorites, 12 + n category facet n, 20 + n status facet n,
+    // 40 + Chain, 41 the 3D Preview toggle, 42 the playback and action deck),
+    // the filtered rows and facet counts, the focused and selected clip, the
+    // orbit and the last projected stick figure.
     ImVec4 clip_popup_widget_rect(unsigned which) const noexcept;
+    bool clip_popup_preview_open() const noexcept;
     unsigned clip_popup_visible() const noexcept;
     int clip_popup_badge_count(unsigned facet) const noexcept;
     int clip_popup_category_count(unsigned facet) const noexcept;
@@ -298,6 +300,12 @@ public:
     int anim_crossfades_drawn() const noexcept { return anim_.crossfades_drawn; }
     ImVec4 dock_mode_rect(unsigned index) const noexcept { return index < 4 ? dock_mode_rects_[index] : ImVec4(); }
     float anim_playhead_x() const noexcept { return anim_.playhead_x; }
+    // The ruler's loop-end marker (screen px; 0 while not drawn), whether the
+    // live scrub is Shift-snapped and whether the playhead drew its snap mark.
+    float anim_loop_end_x() const noexcept { return anim_.loop_end_x; }
+    bool anim_scrub_snapped() const noexcept { return anim_.scrub_snapped; }
+    bool anim_snap_shown() const noexcept { return anim_.snap_shown; }
+    double anim_scrub_time() const noexcept { return anim_.scrub_time; }
     int anim_drag() const noexcept { return anim_.drag; }
     int anim_selection_kind() const noexcept { return anim_.sel_kind; }
     int anim_selection_index() const noexcept { return anim_.sel_index; }
@@ -576,6 +584,8 @@ private:
         float press_x = 0;
         bool moved = false;
         double scrub_time = 0;
+        bool scrub_snapped = false, snap_shown = false;
+        float loop_end_x = 0;
         float origin_time = 0, draft_time = 0;
         anim::Strip origin_strip{}, draft_strip{};
         bool time_editing = false, time_focus = false;
