@@ -830,12 +830,40 @@ static void sandbox_regressions() {
                     "The eye toggle lost the row's shadow flag");
         }
     require(visibility, "The outliner eye did not emit action 160");
+    // Scene objects header: Save sits beside Clear inside the drawer, and it
+    // saves the shot and its scene (one .json) through SaveShot.
+    {
+        const ImVec4 save = panel.sandbox_header_rect(0);
+        const ImVec4 clear = panel.sandbox_header_rect(1);
+        const ImVec4 body = panel.rail_drawer_rect(6);
+        require(save.z > save.x && clear.z > clear.x, "Scene objects header buttons missing");
+        require(save.z + 4 * scale <= clear.x, "Scene Save collides with Clear");
+        require(save.x >= body.x && clear.z <= body.z && std::abs(save.y - clear.y) < 1.f,
+                "Scene Save / Clear leave the drawer or their row");
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Save##sandbox-save");
+        frame();
+        require(action_seen(dolly::EditorAction::SaveShot),
+                "The Scene drawer Save did not emit SaveShot");
+        require(!action_seen(dolly::EditorAction::SceneSandboxClearAll),
+                "The Scene drawer Save also cleared the scene");
+    }
     // Two-click Clear.
     observed_actions.clear();
     ctx->NavNextActivateId = drawer()->GetID("Clear##sandbox-clear");
     frame();
     require(!action_seen(dolly::EditorAction::SceneSandboxClearAll),
             "Clear emitted on the first press");
+    {
+        // "Confirm clear" is the widest header: Save still clears the title.
+        frame();
+        const ImVec4 save = panel.sandbox_header_rect(0);
+        const ImVec4 clear = panel.sandbox_header_rect(1);
+        const ImVec4 body = panel.rail_drawer_rect(6);
+        require(save.z + 4 * scale <= clear.x && clear.z <= body.z &&
+                    save.x >= body.x + 160 * scale,
+                "Confirm clear crowds the Scene objects header");
+    }
     frame();
     ctx->NavNextActivateId = drawer()->GetID("Confirm clear##sandbox-clear");
     frame();
@@ -1381,6 +1409,217 @@ static void sandbox_regressions() {
             "Undo left the held gizmo pose behind");
     snapshot.camera_count = 2;
     settle();
+    // Blender-style modal transforms: G / R / S start a transform of the
+    // selected object with no button held, X / Y / Z lock an axis, a left
+    // click or Enter commits one SceneSandboxTransform, a right click or
+    // Escape restores the start and sends nothing.
+    {
+        auto key = [&](ImGuiKey which) {
+            io.AddKeyEvent(which, true);
+            frame();
+            io.AddKeyEvent(which, false);
+            frame();
+        };
+        auto count_of = [&](dolly::EditorAction action) {
+            int count = 0;
+            for (const auto& event : observed_actions)
+                count += event.action == action;
+            return count;
+        };
+        stub.selected = 0;
+        stub.sequence += 2;
+        settle();
+        require(panel.sandbox_selection() == 0, "The modal check lost the crate selection");
+        const ImVec2 at(marker.x + 60, marker.y + 30);
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        require(panel.sandbox_transform_keys_live(),
+                "The Scene viewport did not claim the transform keys over the stage");
+        // G: free Move follows the pointer with no button held.
+        observed_actions.clear();
+        key(ImGuiKey_G);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 0 &&
+                    panel.sandbox_gizmo_axis() == -1,
+                "G did not start a modal Move");
+        require(panel.sandbox_interaction_active(),
+                "A modal Move does not own Escape (sandbox_interaction_active)");
+        io.AddMousePosEvent(at.x + 48, at.y + 40);
+        frame();
+        require(dolly::scene_sandbox_runtime::drag_override_uid == 1,
+                "The modal Move did not stream the live override");
+        require(panel.sandbox_gizmo_live(1) != -150.0 || panel.sandbox_gizmo_live(2) != -20.0,
+                "The free modal Move stayed on one axis");
+        require(panel.sandbox_modal_hud_frame() == ImGui::GetFrameCount(),
+                "The modal HUD pill did not draw");
+        {
+            const ImVec4 hud = panel.sandbox_modal_hud_rect();
+            require(hud.y >= 74 && hud.w <= 140 && hud.x >= 4 && hud.z <= 1916 &&
+                        std::abs((hud.x + hud.z) * .5f - 960) <= 1.5f,
+                    "The modal HUD pill is not centred under the top rail");
+        }
+        // X locks world X and re-anchors from the start: Y and Z snap back.
+        key(ImGuiKey_X);
+        require(panel.sandbox_gizmo_axis() == 0, "X did not lock the modal Move");
+        io.AddMousePosEvent(at.x + 70, at.y + 44);
+        frame();
+        require(panel.sandbox_gizmo_live(1) == -150.0 && panel.sandbox_gizmo_live(2) == -20.0,
+                "The X lock kept off-axis travel");
+        require(panel.sandbox_gizmo_live(0) != 300.0, "The X lock did not move along X");
+        require(panel.sandbox_modal_guide_frame() == ImGui::GetFrameCount(),
+                "The X axis guide line did not draw");
+        // X again frees the axis; X once more locks it again.
+        key(ImGuiKey_X);
+        require(panel.sandbox_gizmo_axis() == -1, "X pressed again did not free the axis");
+        key(ImGuiKey_X);
+        require(panel.sandbox_gizmo_axis() == 0, "X did not lock the axis again");
+        const double moved_x = panel.sandbox_gizmo_live(0);
+        // A left click commits once and never also picks.
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        require(panel.sandbox_pointer_consumed(), "The confirm click was not consumed");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(!panel.sandbox_gizmo_modal(), "The left click did not end the modal Move");
+        require(count_of(dolly::EditorAction::SceneSandboxTransform) == 1,
+                "The modal Move did not commit exactly once");
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxTransform)
+                require(event.value == 0 && event.pose[0] == moved_x &&
+                            event.pose[1] == -150.0 && event.pose[2] == -20.0 &&
+                            event.pose[4] == 90.0 && event.pose[6] == 1.0,
+                        "The modal Move committed more than its X delta");
+        require(!action_seen(dolly::EditorAction::SceneSandboxSelect) &&
+                    panel.sandbox_selection() == 0,
+                "The confirm click also picked an object");
+        stub.sequence += 2;
+        settle();
+        // R, Z, then a right click: the turn is dropped and nothing commits.
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_R);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 1,
+                "R did not start a modal Rotate");
+        key(ImGuiKey_Z);
+        require(panel.sandbox_gizmo_axis() == 2, "Z did not lock the modal Rotate");
+        io.AddMousePosEvent(marker.x - 20, marker.y + 70);
+        frame();
+        io.AddMousePosEvent(marker.x - 70, marker.y + 10);
+        frame();
+        require(std::abs(std::remainder(panel.sandbox_gizmo_live(4) - 90.0, 360.0)) >= 15.0,
+                "The modal Rotate did not turn the yaw");
+        require(panel.sandbox_gizmo_live(3) == 0.0 && panel.sandbox_gizmo_live(5) == 0.0,
+                "The Z-locked Rotate tilted the object");
+        require(panel.sandbox_modal_guide_frame() == ImGui::GetFrameCount(),
+                "The Z axis guide line did not draw");
+        io.AddMouseButtonEvent(1, true);
+        frame();
+        io.AddMouseButtonEvent(1, false);
+        frame();
+        require(!panel.sandbox_gizmo_modal() && !panel.sandbox_override_active() &&
+                    dolly::scene_sandbox_runtime::drag_override_uid == 0,
+                "The right click did not restore the pose");
+        require(count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
+                "The cancelled Rotate sent a transform");
+        // S, travel, Enter: one Scale commit.
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_S);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 2,
+                "S did not start a modal Scale");
+        io.AddMousePosEvent(marker.x + 120, marker.y + 60);
+        frame();
+        require(panel.sandbox_gizmo_live(6) > 1.5, "The modal Scale did not follow the pointer");
+        key(ImGuiKey_Enter);
+        require(!panel.sandbox_gizmo_modal(), "Enter did not confirm the modal Scale");
+        require(count_of(dolly::EditorAction::SceneSandboxTransform) == 1,
+                "The modal Scale did not commit once");
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxTransform)
+                require(event.pose[6] > 1.5 && event.pose[0] == 300.0,
+                        "The modal Scale committed the wrong pose");
+        stub.sequence += 2;
+        settle();
+        // Escape cancels a modal transform and keeps the drawer open.
+        ctx->NavNextActivateId = scene->GetID("##rail-button");
+        frame();
+        settle();
+        require(panel.rail_drawers_open(), "The Escape check could not open the Scene drawer");
+        // The viewport draws over the Library / Scene pages (not Weather).
+        ctx->NavNextActivateId = drawer()->GetID("Library##scene-page");
+        frame();
+        stub.flags |= dolly::scene_sandbox::kHeaderActive;
+        settle();
+        require(panel.sandbox_page() == 1, "The Escape check could not open the Library");
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_G);
+        require(panel.sandbox_gizmo_modal(), "G did not start a Move with the drawer open");
+        io.AddMousePosEvent(at.x + 30, at.y - 20);
+        frame();
+        key(ImGuiKey_Escape);
+        require(!panel.sandbox_gizmo_modal() && dolly::scene_sandbox_runtime::drag_override_uid == 0,
+                "Escape did not cancel the modal Move");
+        require(panel.rail_drawers_open(), "Escape on a modal Move closed the drawer");
+        require(count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
+                "The Escape cancel sent a transform");
+        panel.close_rail_drawers();
+        stub.flags &= ~dolly::scene_sandbox::kHeaderActive;
+        settle();
+        // A light has no scale: S is ignored; G still moves it.
+        stub.selected = 2;
+        stub.sequence += 2;
+        settle();
+        dolly::VisualizationPoint lamp{};
+        require(dolly::project_visualization_point(
+                    view, std::array<double, 3>{240, -120, 80}, lamp),
+                "The modal light did not project");
+        io.AddMousePosEvent(lamp.x + 40, lamp.y + 20);
+        frame();
+        key(ImGuiKey_S);
+        require(!panel.sandbox_gizmo_modal(), "S started a Scale on a light");
+        key(ImGuiKey_G);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 0,
+                "G did not move the selected light");
+        key(ImGuiKey_Escape);
+        require(!panel.sandbox_gizmo_modal(), "Escape did not cancel the light Move");
+        // Over chrome (the top rail) the keys stay Replay's: no transform.
+        io.AddMousePosEvent(960, 20);
+        frame();
+        require(!panel.sandbox_transform_keys_live(),
+                "The transform keys stayed claimed over the top rail");
+        key(ImGuiKey_G);
+        require(!panel.sandbox_gizmo_modal(), "G started a transform over the top rail");
+        stub.selected = 0;
+        stub.sequence += 2;
+        settle();
+        // Ctrl+S saves once per press, even with the key held.
+        observed_actions.clear();
+        io.AddMousePosEvent(at.x, at.y);
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_S, true);
+        for (int held = 0; held < 40; ++held)
+            frame();
+        io.AddKeyEvent(ImGuiKey_S, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        frame();
+        require(count_of(dolly::EditorAction::SaveShot) == 1,
+                "Ctrl+S did not save exactly once");
+        require(!panel.sandbox_gizmo_modal(), "Ctrl+S started a modal Scale");
+        snapshot.busy = true;
+        observed_actions.clear();
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_S, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_S, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        frame();
+        require(count_of(dolly::EditorAction::SaveShot) == 0, "Ctrl+S saved while busy");
+        snapshot.busy = false;
+        settle();
+    }
     // The Scene drawer keeps its page open through the Weather switch.
     ctx->NavNextActivateId = scene->GetID("##rail-button");
     frame();
@@ -1698,6 +1937,68 @@ static void rail_left_captures(const char* output) {
         sb.items[1].softness = 0.0f;
         sb.sequence += 2;
         settle(4);
+    }
+    // 3c. Stage 38: Blender-style modal transforms on the selected crate,
+    //     G then X (red X guide through the start pose, HUD pill under the
+    //     top rail), then R then Z (blue Z guide). Escape cancels each.
+    {
+        sb.selected = 0;
+        sb.sequence += 2;
+        settle(6);
+        dolly::VisualizationView mview{};
+        mview.pose = snapshot.pose;
+        mview.horizontal_fov = snapshot.horizontal_fov;
+        mview.width = 1920;
+        mview.height = 1080;
+        mview.near_plane = 1;
+        dolly::VisualizationPoint crate{};
+        require(dolly::project_visualization_point(
+                    mview,
+                    std::array<double, 3>{sb.items[0].position[0], sb.items[0].position[1],
+                                          sb.items[0].position[2]},
+                    crate) &&
+                    crate.x > 500,
+                "Left rail capture: the modal crate is not on the free stage");
+        auto tap = [&](ImGuiKey key) {
+            io.AddKeyEvent(key, true);
+            frame();
+            io.AddKeyEvent(key, false);
+            frame();
+        };
+        io.AddMousePosEvent(crate.x + 60, crate.y + 30);
+        settle(4);
+        tap(ImGuiKey_G);
+        require(panel.sandbox_gizmo_modal(), "Left rail capture: G did not start a modal Move");
+        io.AddMousePosEvent(crate.x + 190, crate.y + 70);
+        frame();
+        tap(ImGuiKey_X);
+        settle(2);
+        require(panel.sandbox_gizmo_axis() == 0, "Left rail capture: X did not lock");
+        capture("stage38_modal_move_x");
+        tap(ImGuiKey_Escape);
+        settle(10);
+        io.AddMousePosEvent(crate.x + 60, crate.y + 30);
+        settle(2);
+        tap(ImGuiKey_R);
+        tap(ImGuiKey_Z);
+        io.AddMousePosEvent(crate.x + 10, crate.y + 80);
+        frame();
+        io.AddMousePosEvent(crate.x - 60, crate.y + 40);
+        settle(2);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_axis() == 2,
+                "Left rail capture: R then Z did not lock the Rotate");
+        capture("stage38_modal_rotate_z");
+        tap(ImGuiKey_Escape);
+        // Back to the Move tool (a cancelled G) for the captures that follow.
+        io.AddMousePosEvent(crate.x + 60, crate.y + 30);
+        settle(2);
+        tap(ImGuiKey_G);
+        tap(ImGuiKey_Escape);
+        io.AddMousePosEvent(-100, -100);
+        sb.selected = 1;
+        sb.sequence += 2;
+        settle(10);
+        require(!panel.sandbox_gizmo_modal(), "Left rail capture: the modal Rotate stayed live");
     }
     // 3b. A slider value: the hover pill, then the inline entry typing over it.
     {

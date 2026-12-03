@@ -201,6 +201,48 @@ int main() {
         require(object_scale_from_drag(1.0, -100000, 0.05, 20) == 20.0, "Scale clamps high");
         require(object_scale_from_drag(1.0, 100000, 0.05, 20) == 0.05, "Scale clamps low");
 
+        // Modal world-axis rotation: Z adds to yaw only; X / Y turn the
+        // orientation and round-trip through Source angles.
+        {
+            const auto close = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+            double out[3]{};
+            const double level[3]{0, 30, 0};
+            require(object_rotate_about_world_axis(level, {0, 0, 1}, 45, out) &&
+                        close(out[0], 0) && close(out[1], 75) && close(out[2], 0),
+                    "World Z turns the yaw only");
+            require(object_rotate_about_world_axis(level, {0, 0, -1}, 45, out) &&
+                        close(out[1], -15),
+                    "A downward axis turns the other way");
+            const double ahead[3]{0, 0, 0};
+            require(object_rotate_about_world_axis(ahead, {1, 0, 0}, 30, out) &&
+                        close(out[0], 0) && close(out[1], 0) && close(std::abs(out[2]), 30),
+                    "World X rolls an object facing +X");
+            require(object_rotate_about_world_axis(ahead, {0, 1, 0}, 20, out) &&
+                        close(std::abs(out[0]), 20) && close(out[1], 0) && close(out[2], 0),
+                    "World Y pitches an object facing +X");
+            double back[3]{};
+            const double tilted[3]{10, 40, -5};
+            require(object_rotate_about_world_axis(tilted, {1, 0, 0}, 25, out) &&
+                        object_rotate_about_world_axis(out, {1, 0, 0}, -25, back) &&
+                        close(back[0], 10) && close(back[1], 40) && close(back[2], -5),
+                    "A world-axis turn and its inverse round-trip");
+            require(!object_rotate_about_world_axis(level, {0, 0, 0}, 10, out) &&
+                        out[1] == 30,
+                    "A zero axis is rejected and keeps the angles");
+            // Scale from pointer distance.
+            require(close(object_scale_from_distance(1, 100, 200, 48, 1, 0.05, 20), 2.0),
+                    "Twice the distance doubles the scale");
+            require(close(object_scale_from_distance(1, 100, 100, 48, 1, 0.05, 20), 1.0),
+                    "No pointer travel keeps the scale");
+            require(close(object_scale_from_distance(1, 0, 48, 48, 1, 0.05, 20), 2.0),
+                    "A start on the centre uses the reference length");
+            require(object_scale_from_distance(1, 100, 0, 48, 1, 0.05, 20) == 0.05,
+                    "The scale clamps low");
+            require(close(object_scale_from_distance(1, 100, 200, 48, 0.2, 0.05, 20),
+                          std::pow(2.0, 0.2)),
+                    "Fine scales by the rate");
+        }
+
         // --- Wheel push / pull ---
         const auto near = [](double a, double b) { return std::abs(a - b) < 1e-9; };
         // The per-notch step grows with distance between 16 and 200 u.

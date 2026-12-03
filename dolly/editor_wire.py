@@ -230,6 +230,14 @@ DEBUG_VIEW_ABI = 1
 DEBUG_VIEW_MAGIC = b"DLYDBGV1"
 DEBUG_VIEW_CONFIG = struct.Struct("<8s4I")
 
+# Optional Scene Builder viewport keys after the debug view block: the six
+# rebindable Move / Rotate / Scale / X / Y / Z chords as (vk, modifiers)
+# pairs. Unpublished, native falls back to G / R / S / X / Y / Z.
+SCENE_KEYS_OFFSET = 2 * 1024 * 1024 + 60064
+SCENE_KEYS_ABI = 1
+SCENE_KEYS_MAGIC = b"DLYSCNK1"
+SCENE_KEYS = struct.Struct("<8s2I12H")
+
 CAMERA_LIST_OFFSET = 2 * 1024 * 1024 + 23360
 CAMERA_LIST_COUNT = 32
 CAMERA_LIST_HEADER = struct.Struct("<8s8I")
@@ -300,6 +308,24 @@ def pack_debug_view(sequence, view_index, *, available=False):
         raise ValueError("Unknown native editor debug view")
     return DEBUG_VIEW_CONFIG.pack(DEBUG_VIEW_MAGIC, _uint(sequence, "sequence"),
                                   DEBUG_VIEW_ABI, index, int(available))
+
+
+def pack_scene_keys(sequence, bindings):
+    """The Scene Builder viewport chords; a cleared action publishes vk 0."""
+    from .editor_actions import SCENE_BUILDER_ACTIONS, EditorBinding
+    if not isinstance(bindings, dict):
+        raise ValueError("Scene Builder bindings must be a mapping")
+    values = []
+    for name in SCENE_BUILDER_ACTIONS:
+        binding = bindings.get(name)
+        if binding is None:
+            values += [0, 0]
+            continue
+        if not isinstance(binding, EditorBinding):
+            raise ValueError("Scene Builder bindings must be EditorBinding values or None")
+        values += [binding.vk, binding.modifiers]
+    return SCENE_KEYS.pack(SCENE_KEYS_MAGIC, _uint(sequence, "sequence"), SCENE_KEYS_ABI,
+                           *values)
 
 
 def pack_framing_grid(sequence, enabled, binding=None):

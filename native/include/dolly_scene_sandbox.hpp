@@ -521,7 +521,7 @@ bool generate_barn_projector_desc(const float color[3], float range, float half_
 inline constexpr float kSoftSkirtMax = 0.90f;          // range fade skirt at 1
 inline constexpr float kSoftLuminaireShare = 0.12f;    // of the range
 inline constexpr float kSoftLuminaireMax = 32.0f;      // units
-inline constexpr float kSoftSpotBlend = 0.85f;         // inner cone shrink at 1
+inline constexpr float kSoftSpotBlend = 1.0f;          // inner cone shrink at 1
 inline constexpr float kSoftBarnEdgeMin = 0.02f;
 inline constexpr float kSoftBarnEdgeMax = 0.9999999f;
 inline float clamp_softness(float softness) noexcept {

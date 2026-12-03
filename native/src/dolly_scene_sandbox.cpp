@@ -899,6 +899,11 @@ std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, floa
     float back = 0.0f;
     if (angle > kHalfPi)
         back = std::cos(kPi - angle) * range;
+    // A luminaire with a radius never uses the single tight front frustum:
+    // the cone widens to at least a hemisphere so the soft edge is not
+    // clipped by the face walls (client 0x22DEA2D..0x22DEA3B).
+    if (size_y > 0.0f)
+        angle = std::max(kHalfPi, angle);
     std::uint32_t count = 1;
     if (cast_shadows) {
         count = 6;

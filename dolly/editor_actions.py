@@ -21,7 +21,17 @@ ACTION_ORDER = (
 # Actions that are bindable but are not part of the 26-entry wire action table.
 # Their bindings travel in dedicated trailing config fields, so the stable
 # ACTION_ORDER/ID ABI and every extra action ID stay untouched.
-BINDABLE_EXTRA = ("framing_grid", "object_picker", "level_view")
+# Scene Builder viewport transforms (Blender-style G / R / S, then X / Y / Z
+# to lock an axis). They only act in the Scene viewport while an object is
+# selected, so they form their own duplicate-chord scope and may reuse keys
+# from Replay / Flight (plain R is Level view elsewhere, S is Move backward).
+# They travel in the dedicated DLYSCNK1 block (editor_wire.SCENE_KEYS_OFFSET).
+SCENE_BUILDER_ACTIONS = ("scene_move", "scene_rotate", "scene_scale",
+                         "scene_axis_x", "scene_axis_y", "scene_axis_z")
+SCENE_BUILDER_DEFAULTS = dict(zip(SCENE_BUILDER_ACTIONS, ("G", "R", "S", "X", "Y", "Z")))
+# Confirm / cancel own these keys during a viewport transform.
+SCENE_BUILDER_RESERVED = frozenset(("Enter", "Escape", "MiddleMouse"))
+BINDABLE_EXTRA = ("framing_grid", "object_picker", "level_view") + SCENE_BUILDER_ACTIONS
 BINDABLE_ORDER = ACTION_ORDER + BINDABLE_EXTRA
 # The Object Picker is a work-in-progress integration and must not be reachable
 # in a published build. While this is False the action stays in BINDABLE_ORDER
@@ -41,6 +51,9 @@ ACTION_LABELS = dict(zip(ACTION_ORDER, (
 ACTION_LABELS["framing_grid"] = "Toggle framing guide"
 ACTION_LABELS["object_picker"] = "Toggle Object Picker"
 ACTION_LABELS["level_view"] = "Level view and normal framing"
+ACTION_LABELS.update(zip(SCENE_BUILDER_ACTIONS, (
+    "Move object", "Rotate object", "Scale object", "Lock X axis", "Lock Y axis", "Lock Z axis",
+)))
 MOVEMENT_ACTIONS = frozenset(ACTION_ORDER[12:])
 MODIFIER_KEYS = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10}
 _EXTRA_KEYS = {**MODIFIER_KEYS, "Comma": 0xBC, "Period": 0xBE,
@@ -120,6 +133,8 @@ def default_action_bindings(capture_binding: CaptureBinding = DEFAULT_BINDING) -
     # Re-enable it only with a free key, or the duplicate-chord check below
     # rejects the whole binding set.
     result["object_picker"] = EditorBinding("B") if OBJECT_PICKER_ENABLED else None
+    for name, key in SCENE_BUILDER_DEFAULTS.items():
+        result[name] = EditorBinding(key)
     return result
 
 
@@ -128,7 +143,9 @@ def validate_action_bindings(bindings: Mapping[str, EditorBinding | CaptureBindi
 
     Missing actions use defaults. ``None`` explicitly unbinds an action. Movement
     keys use their own flight-only input context, but exact duplicates remain
-    invalid because editor shortcuts are also available during flight.
+    invalid because editor shortcuts are also available during flight. Scene
+    Builder actions are viewport-scoped: they are checked for duplicates only
+    among themselves, never against the Replay / Flight shortcuts.
     """
     if not isinstance(bindings, Mapping):
         raise ValueError("Editor bindings must be an action-to-binding mapping.")
@@ -137,6 +154,7 @@ def validate_action_bindings(bindings: Mapping[str, EditorBinding | CaptureBindi
         raise ValueError("Unknown editor action: " + ", ".join(sorted(str(v) for v in unknown)))
     result = default_action_bindings()
     assigned: dict[tuple[int, int], str] = {}
+    scene_assigned: dict[tuple[int, int], str] = {}
     for name in BINDABLE_ORDER:
         # A WIP-disabled Object Picker never carries a binding, even when one was
         # saved earlier: drop it before the duplicate check so a legacy R cannot
@@ -157,11 +175,14 @@ def validate_action_bindings(bindings: Mapping[str, EditorBinding | CaptureBindi
             if name == "capture":
                 # The external compatibility listener still shares this value.
                 CaptureBinding.from_dict(value.to_dict())
+            if name in SCENE_BUILDER_ACTIONS and value.key in SCENE_BUILDER_RESERVED:
+                raise ValueError(f"{value.key} confirms, cancels or orbits a viewport transform. Choose another key for {ACTION_LABELS[name]}.")
             identity = (value.vk, value.modifiers)
-            if identity in assigned:
-                previous = assigned[identity]
+            scope = scene_assigned if name in SCENE_BUILDER_ACTIONS else assigned
+            if identity in scope:
+                previous = scope[identity]
                 raise ValueError(f"{value.label} is assigned to both {ACTION_LABELS[previous]} and {ACTION_LABELS[name]}. Choose a different binding or clear one.")
-            assigned[identity] = name
+            scope[identity] = name
         result[name] = value
     return result
 

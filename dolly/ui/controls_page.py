@@ -3,10 +3,18 @@
 A kit page that scrolls as one, in one column like Replay's (USER-ADDITIONS UPDATE 13).
 On the backdrop: the toolbar (the search field filling the column up to Reset all
 shortcuts at its right end) and the feedback line, whose info bubble holds the F7 note.
-Below them, top to bottom: the shortcut cards (Camera, Replay, Interface), Movement
-(its Move rows, then the Look & Roll rows under them: one list), Camera Feel and
-Camera Movement. Every binding row is its label, the keycap (a real ttk button that
-opens the Change-shortcut dialog) and the quiet Clear / Reset canvas buttons.
+Below them a small card holds the ``Replay | Scene Builder`` tabs (the Scene page's
+segmented tabs) and a dim hint.
+
+- **Replay**: the shortcut cards (Camera, Replay, Interface), Movement (its Move rows,
+  then the Look & Roll rows under them: one list), Camera Feel and Camera Movement.
+- **Scene Builder**: Object Transforms (the rebindable G / R / S and X / Y / Z rows)
+  and Viewport & Timeline, read-only reference rows for the fixed mouse and key
+  gestures of the Scene viewport and the Anim timeline.
+
+Every binding row is its label, the keycap (a real ttk button that opens the
+Change-shortcut dialog) and the quiet Clear / Reset canvas buttons. A search looks
+through the shortcut cards of both tabs; clearing it returns to the active tab.
 """
 from __future__ import annotations
 
@@ -17,11 +25,13 @@ import tkinter as tk
 from tkinter import ttk
 
 from .. import ui_theme
+from ..editor_actions import SCENE_BUILDER_ACTIONS
 from . import boil
 from .camera_feel import FEEL_INFO, CameraFeel
 from .kit_controls import boil_while
 from .kit_page import KitPage
 from .scale import px
+from .scene_page import CLUSTER_GAP   # the Scene page's spacing inside a cluster of tabs
 
 TITLE = "Controls"
 SUBTITLE = "Click a shortcut and press its replacement. Changes are saved across launches."
@@ -41,6 +51,40 @@ MOVEMENT = "Movement"
 LOOK_ACTIONS = ("look_", "roll_")   # the Movement card's Look & Roll rows, listed under the Move rows
 # Between the search field and Reset all shortcuts, design px.
 TOOLBAR_GAP = 10
+
+TAB_REPLAY = "replay"
+TAB_SCENE_BUILDER = "scene_builder"
+TAB_LABELS = {TAB_REPLAY: "Replay", TAB_SCENE_BUILDER: "Scene Builder"}
+TAB_HINTS = {
+    TAB_REPLAY: "Replay shortcuts also carry over into Scene Builder.",
+    TAB_SCENE_BUILDER: "Active in the Scene viewport while an object is selected. Replay shortcuts still apply.",
+}
+TAB_STYLE = "Kit.Tab.TButton"
+TAB_SELECTED_STYLE = "Kit.Tab.Selected.TButton"
+TAB_HINT_GAP = 14
+TAB_PAD = 20            # design px of room each side of a tab's label
+TAB_MIN_WIDTH = 90
+SCENE_BUILDER_GROUP = "Object Transforms"
+REFERENCE_GROUP = "Viewport & Timeline"
+# Fixed gestures of the Scene viewport and the Anim timeline: shown, never rebound here.
+REFERENCE_ROWS = (
+    ("Orbit camera", "Middle-drag"),
+    ("Pan camera", "Shift + Middle-drag"),
+    ("Dolly / zoom camera", "Scroll wheel"),
+    ("Fine / Fast / Snap transform", "Ctrl / Shift / Alt"),
+    ("Confirm transform", "Left-click / Enter"),
+    ("Cancel transform", "Right-click / Esc"),
+    ("Play / pause Anim timeline", "Space"),
+    ("Delete selected object or key", "Delete / Backspace"),
+    ("Save shot / scene", "Ctrl + S"),
+)
+# A reference tag: the keycap's plate with muted text, never focused and never a command.
+REFERENCE_TAG = "Reference.Kit.Keycap.TButton"
+
+
+def tab_of(action: str) -> str:
+    """The Controls tab that lists ``action``'s shortcut."""
+    return TAB_SCENE_BUILDER if action in SCENE_BUILDER_ACTIONS else TAB_REPLAY
 
 
 @dataclass(frozen=True)
@@ -108,13 +152,20 @@ class ControlsPage:
         self.feedback_text = feedback_line.text(textvariable=feedback, info=FEEDBACK_INFO)
         self.feedback_info = feedback_line.controls()[-1]
         self.empty_label = _EmptyState(page)
-        # Cards top to bottom (= Tab order): the shortcut groups in the records' order, Movement
-        # (comment #1: Look & Roll below the Move rows, one list), then Camera Feel and Camera Movement.
+        self._tab = TAB_REPLAY
+        self._build_tabs()
+        # Scene Builder shortcuts always sit on their own card, whatever group the caller gave them.
+        self.records = tuple((action, label, SCENE_BUILDER_GROUP if tab_of(action) == TAB_SCENE_BUILDER else group)
+                             for action, label, group in self.records)
+        # Cards top to bottom (= Tab order): the Replay shortcut groups in the records' order, Movement
+        # (comment #1: Look & Roll below the Move rows, one list), the Scene Builder cards, then
+        # Camera Feel and Camera Movement (Replay's).
         names = list(dict.fromkeys(group for _action, _label, group in self.records))
         grouped = {name: [record for record in self.records if record[2] == name] for name in names}
         self.groups = dict.fromkeys(names)
+        self.group_tabs = {name: tab_of(grouped[name][0][0]) for name in names}
         for name in names:
-            if name != MOVEMENT:
+            if name != MOVEMENT and self.group_tabs[name] == TAB_REPLAY:
                 card = self.groups[name] = page.add_card(name)
                 for record in grouped[name]:
                     self._binding_row(card, card, record)
@@ -129,9 +180,15 @@ class ControlsPage:
                     self._binding_row(section, card, record)
                 self._sections.append((section, tuple(action for action, _label, _group in records)))
                 section.set_visible(bool(records))
-        feel = page.add_card("Camera Feel", info=FEEL_INFO)
+        for name in names:
+            if self.group_tabs[name] == TAB_SCENE_BUILDER:
+                card = self.groups[name] = page.add_card(name)
+                for record in grouped[name]:
+                    self._binding_row(card, card, record)
+        self._build_reference()
+        feel = self.feel_card = page.add_card("Camera Feel", info=FEEL_INFO)
         self.camera_feel = CameraFeel(page, mouse_sensitivity, commands.save_sensitivity, card=feel)
-        motion = page.add_card("Camera Movement")
+        motion = self.movement_card = page.add_card("Camera Movement")
         row = motion.row()
         row.label("Move speed", width=105)
         row.gap(10)
@@ -143,6 +200,67 @@ class ControlsPage:
         # The search field sits on no card, so the page's focus script cannot find it to
         # scroll it into view (a Tab that wraps around to it): it reveals the toolbar instead.
         self.search_entry.configure(takefocus=page.register(self._search_takes_focus))
+        self._filter()   # only the active tab's cards from the start
+
+    # -- tabs ------------------------------------------------------------------------------------
+    def _build_tabs(self) -> None:
+        """``Replay | Scene Builder`` (the Scene page's segmented tabs), then the active tab's dim hint."""
+        page = self.page
+        self.tab_card = page.add_card(None)
+        row = self.tab_row = self.tab_card.row(height=30)
+        font = ttk.Style(page).lookup(TAB_STYLE, "font") or (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"])
+        self.tab_buttons = {}
+        for index, (name, text) in enumerate(TAB_LABELS.items()):
+            if index:
+                row.gap(CLUSTER_GAP)
+            width = math.ceil(int(page.tk.call("font", "measure", font, text)) / page.scale) + 2 * TAB_PAD
+            self.tab_buttons[name] = row.widget(
+                ttk.Button(row.host, text=text, style=TAB_SELECTED_STYLE if name == self._tab else TAB_STYLE,
+                           command=lambda tab=name: self.select_tab(tab)), width=max(TAB_MIN_WIDTH, width))
+        row.gap(TAB_HINT_GAP)
+        self.tab_hint = tk.StringVar(page, TAB_HINTS[self._tab])
+        self.tab_hint_label = row.label(textvariable=self.tab_hint, tone="dim", wrap=True)
+
+    @property
+    def active_tab(self) -> str:
+        """``"replay"`` or ``"scene_builder"``."""
+        return self._tab
+
+    def select_tab(self, name: str) -> None:
+        """Show ``name``'s cards (``"replay"`` or ``"scene_builder"``); a search still spans both tabs."""
+        if name not in TAB_LABELS:
+            raise ValueError(f"Unknown Controls tab: {name!r}")
+        if name != self._tab:
+            self._tab = name
+            self._filter_to_top = True
+        for tab, button in self.tab_buttons.items():
+            try:
+                button.configure(style=TAB_SELECTED_STYLE if tab == name else TAB_STYLE)
+            except tk.TclError:
+                pass
+        self.tab_hint.set(TAB_HINTS[name])
+        self._filter()
+
+    def _build_reference(self) -> None:
+        """Viewport & Timeline: per fixed gesture its label and a muted keycap-like tag (never rebound)."""
+        page = self.page
+        style = ttk.Style(page)
+        muted = ui_theme.TOKENS["muted"]
+        style.configure(REFERENCE_TAG, foreground=muted)
+        style.map(REFERENCE_TAG, foreground=[("disabled", muted)])
+        font = style.lookup(KEYCAP, "font") or (ui_theme.FONT_FAMILY, ui_theme.FONT_SIZES["body"])
+        # One width for the card's tags, its widest text + the keycap padding, like the keycaps.
+        widest = max(int(page.tk.call("font", "measure", font, keys)) for _label, keys in REFERENCE_ROWS)
+        width = max(KEYCAP_WIDTH, math.ceil(widest / page.scale) + KEYCAP_PAD)
+        card = self.reference_card = page.add_card(REFERENCE_GROUP)
+        self.reference_rows, self.reference_tags = {}, {}
+        for label, keys in REFERENCE_ROWS:
+            row = card.row()
+            row.label(label, wrap=True)
+            row.gap(10)
+            self.reference_tags[label] = row.widget(
+                ttk.Button(row.host, text=keys, style=REFERENCE_TAG, takefocus=0, cursor="arrow"), width=width)
+            self.reference_rows[label] = row
 
     def _search_width(self) -> int:
         page = self.page
@@ -213,23 +331,36 @@ class ControlsPage:
         self._filter()
 
     def _filter(self, *_args):
+        """No search: the active tab's cards. A search: the matches from the shortcut cards of both tabs."""
         query = self.search.get().strip().casefold()
         if query != self._filter_query:
             self._filter_query = query
             self._filter_to_top = True
+        tab = self._tab
         shown = set()
         for action, label, group in self.records:
             binding = self._bindings.get(action)
             text = " ".join((label, group, binding.label if binding else UNBOUND)).casefold()
-            matches = not query or query in text
+            matches = query in text if query else self.group_tabs[group] == tab
             self.rows[action].set_visible(matches)
             if matches:
                 shown.add(group)
+        reference = False
+        for label, keys in REFERENCE_ROWS:
+            matches = query in f"{label} {REFERENCE_GROUP} {keys}".casefold() if query else tab == TAB_SCENE_BUILDER
+            self.reference_rows[label].set_visible(matches)
+            reference = reference or matches
         for group, card in self.groups.items():
             card.set_visible(group in shown)
+        self.reference_card.set_visible(reference)
         for section, actions in self._sections:
             section.set_visible(any(self.rows[action].visible for action in actions))
-        self.empty_label.set_visible(not shown)
+        # A search's results span both tabs: the tabs come back when it clears.
+        self.tab_card.set_visible(not query)
+        replay = bool(query) or tab == TAB_REPLAY
+        self.feel_card.set_visible(replay)
+        self.movement_card.set_visible(replay)
+        self.empty_label.set_visible(bool(query) and not shown and not reference)
         if self._filter_after is None:
             self._filter_after = self.page.after_idle(self._refresh_filter_geometry)
 
@@ -284,8 +415,9 @@ class ControlsPage:
             self._stop_pulse = None
 
     def reveal_action(self, action):
-        """Clear the search, scroll ``action``'s keycap into view and give it the keyboard."""
+        """Clear the search, open ``action``'s tab, scroll its keycap into view and give it the keyboard."""
         self.search.set("")
+        self.select_tab(tab_of(action))
         self.page.update_idletasks()
         keycap = self.binding_buttons[action]
         self.page.reveal(keycap)

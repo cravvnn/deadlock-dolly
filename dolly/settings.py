@@ -17,7 +17,7 @@ import tempfile
 from .bindings import CaptureBinding, DEFAULT_BINDING
 from .editor_actions import (
     ACTION_LABELS, EditorBinding, bindings_from_dict, bindings_to_dict,
-    default_action_bindings, validate_action_bindings,
+    SCENE_BUILDER_ACTIONS, default_action_bindings, validate_action_bindings,
 )
 from .file_ops import publish_new, replace_retrying, retry_locked
 from .replays import DEFAULT_REPLAY_SORT_ID, REPLAY_SORT_IDS, parse_launch_options
@@ -135,6 +135,9 @@ def validate_reshade_binding(binding, bindings):
     if binding.key in ("Ctrl", "Alt", "Shift"):
         raise ValueError("ReShade menu needs a keyboard key or mouse button, not a modifier alone.")
     for name, other in bindings.items():
+        # Scene Builder keys are viewport-scoped and checked among themselves.
+        if name in SCENE_BUILDER_ACTIONS:
+            continue
         if other is not None and (binding.vk, binding.modifiers) == (other.vk, other.modifiers):
             raise ValueError(f"{binding.label} is assigned to both ReShade menu and {ACTION_LABELS[name]}. Choose a different binding or clear one.")
     return binding
@@ -292,7 +295,8 @@ def _decode_settings(data: bytes) -> AppSettings:
         # Preserve a user's old binding, explicitly clearing a newly introduced
         # conflicting default instead of silently assigning the key two actions.
         for name, binding in bindings.items():
-            if name != "capture" and binding == bindings["capture"]:
+            if (name != "capture" and name not in SCENE_BUILDER_ACTIONS
+                    and binding == bindings["capture"]):
                 bindings[name] = None
                 warnings.append(f"Your existing capture key {capture.label} was kept. {ACTION_LABELS[name]} is unbound because its new default conflicts; choose a replacement in Controls.")
         reshade_binding = _migrate_reshade_binding(bindings, warnings)

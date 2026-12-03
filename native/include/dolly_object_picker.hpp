@@ -90,6 +90,21 @@ double object_rotate_from_drag(double base_yaw, double screen_dx) noexcept;
 double object_scale_from_drag(double base_scale, double screen_dy, double min_scale,
                               double max_scale) noexcept;
 
+// --- Modal (Blender-style) transforms ----------------------------------------
+// Turn an orientation (Source pitch / yaw / roll degrees) by ``degrees`` about
+// a world ``axis`` (right-handed), writing the new angles to ``out``. A turn
+// about world Z adds straight to the yaw so the other two angles never wrap.
+// Returns false (``out`` = ``angles``) for non-finite input or a zero axis.
+bool object_rotate_about_world_axis(const double angles[3], const std::array<double, 3>& axis,
+                                    double degrees, double out[3]) noexcept;
+// Uniform scale following the pointer's distance from the object's projected
+// centre: ``distance`` against the gesture's ``start_distance`` over a
+// reference length (at least ``min_reference`` px, so a start on the centre
+// stays controllable), raised to ``rate`` and clamped to [min, max].
+double object_scale_from_distance(double base_scale, double start_distance, double distance,
+                                  double min_reference, double rate, double min_scale,
+                                  double max_scale) noexcept;
+
 // --- Wheel push / pull ------------------------------------------------------
 // Physics-gun style depth control while an object is held: every wheel notch
 // moves it along the camera -> object ray. The step grows with distance so a

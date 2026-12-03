@@ -214,6 +214,67 @@ double object_scale_from_drag(double base_scale, double screen_dy, double min_sc
     return std::clamp(result, min_scale, max_scale);
 }
 
+bool object_rotate_about_world_axis(const double angles[3], const std::array<double, 3>& axis,
+                                    double degrees, double out[3]) noexcept {
+    if (!angles || !out)
+        return false;
+    for (int index = 0; index < 3; ++index)
+        out[index] = angles[index];
+    const double length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    if (!std::isfinite(angles[0]) || !std::isfinite(angles[1]) || !std::isfinite(angles[2]) ||
+        !std::isfinite(degrees) || !std::isfinite(length) || length < 1e-9)
+        return false;
+    const Vec3 k{axis[0] / length, axis[1] / length, axis[2] / length};
+    if (std::abs(k[0]) < 1e-12 && std::abs(k[1]) < 1e-12) {
+        out[1] = std::remainder(angles[1] + (k[2] > 0 ? degrees : -degrees), 360.0);
+        return true;
+    }
+    const double theta = degrees * kPi / 180.0;
+    const double c = std::cos(theta), s = std::sin(theta);
+    const auto turn = [&](const Vec3& v) {
+        const Vec3 cross{k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2],
+                         k[0] * v[1] - k[1] * v[0]};
+        const double dot = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+        Vec3 r{};
+        for (int index = 0; index < 3; ++index)
+            r[std::size_t(index)] = v[std::size_t(index)] * c + cross[std::size_t(index)] * s +
+                                    k[std::size_t(index)] * dot * (1 - c);
+        return r;
+    };
+    const SourceAxes axes = source_axes(angles[0], angles[1], angles[2]);
+    const Vec3 forward = turn(axes.forward);
+    const Vec3 left = turn(Vec3{-axes.right[0], -axes.right[1], -axes.right[2]});
+    const Vec3 up = turn(axes.up);
+    const double planar = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1]);
+    double pitch = std::atan2(-forward[2], planar), yaw = 0, roll = 0;
+    if (planar > 1e-3) {
+        yaw = std::atan2(forward[1], forward[0]);
+        roll = std::atan2(left[2], up[2]);
+    } else {
+        yaw = std::atan2(-left[0], left[1]);
+    }
+    const double result[3]{pitch * 180.0 / kPi, yaw * 180.0 / kPi, roll * 180.0 / kPi};
+    if (!std::isfinite(result[0]) || !std::isfinite(result[1]) || !std::isfinite(result[2]))
+        return false;
+    for (int index = 0; index < 3; ++index)
+        out[index] = result[index];
+    return true;
+}
+
+double object_scale_from_distance(double base_scale, double start_distance, double distance,
+                                  double min_reference, double rate, double min_scale,
+                                  double max_scale) noexcept {
+    if (!std::isfinite(base_scale) || base_scale <= 0 || !std::isfinite(start_distance) ||
+        !std::isfinite(distance) || !std::isfinite(min_reference) || !std::isfinite(rate))
+        return base_scale;
+    const double reference = std::max({start_distance, min_reference, 1.0});
+    const double ratio = std::max(1.0 + (distance - start_distance) / reference, 0.01);
+    const double result = base_scale * std::pow(ratio, rate > 0 ? rate : 1.0);
+    if (!std::isfinite(result))
+        return base_scale;
+    return std::clamp(result, min_scale, max_scale);
+}
+
 double object_wheel_step(double distance, bool fine, bool snap) noexcept {
     return object_wheel_step_scaled(distance, fine ? kGizmoFineScale : 1.0, snap);
 }

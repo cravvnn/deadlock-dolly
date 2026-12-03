@@ -968,6 +968,19 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
     }
     return binding;
 }
+// Scene Builder viewport chords (DLYSCNK1): the editor's G / R / S / X / Y / Z
+// defaults unless a test rebinds them.
+EditorBinding scene_keys_stub[kSceneKeyCount]{{'G', 0}, {'R', 0}, {'S', 0},
+                                               {'X', 0}, {'Y', 0}, {'Z', 0}};
+EditorBinding editor_scene_key(SceneKey key) noexcept {
+    return unsigned(key) < kSceneKeyCount ? scene_keys_stub[unsigned(key)] : EditorBinding{};
+}
+bool editor_scene_key_matches(unsigned vk, unsigned modifiers) noexcept {
+    for (const auto& binding : scene_keys_stub)
+        if (binding.vk && binding.vk == vk && binding.modifiers == modifiers)
+            return true;
+    return false;
+}
 bool editor_roster_snapshot(EditorRoster& out) noexcept {
     out = EditorRoster{};
     if (!snapshot.attach_available)

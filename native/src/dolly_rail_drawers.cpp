@@ -3552,12 +3552,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const float clear_width =
                     std::ceil(k::TextWidth(sandbox.clear_confirm ? "Confirm clear" : "Clear")) +
                     26;
+                const float save_width = std::ceil(k::TextWidth("Save")) + 26;
                 k::BeginRow(30, 8);
                 k::Text("Scene objects", t::text_primary, k::Role::Title, 18);
                 k::InfoIcon("Saved with the shot. Lights and props stay out of Players matte "
                             "by default.");
-                k::Spring(clear_width + 8 + detail_width);
+                k::Spring(save_width + 8 + clear_width + 8 + detail_width);
                 k::Text(count_detail, t::text_dim, k::Role::Body, 18, detail_width);
+                // Scenes and shots are one .json file: this is the same Save as
+                // the desktop's File > Save and Ctrl+S.
+                if (k::Button("Save##sandbox-save", k::HUG, k::Btn::Secondary,
+                              s.busy || s.playing))
+                    d.send(EditorAction::SaveShot, 0);
+                sandbox.header_rects[0] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+                k::ItemTooltip("Save cameras, placed props, characters, lights, rig poses, Anim "
+                               "timeline, weather and DOF to one .json file (Ctrl+S).");
                 if (k::Button(clear_label, k::HUG, k::Btn::Secondary, scene_count == 0)) {
                     if (sandbox.clear_confirm) {
                         if (d.send(EditorAction::SceneSandboxClearAll, 0))
@@ -3568,6 +3578,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         sandbox.clear_confirm_until = now + 3.0;
                     }
                 }
+                sandbox.header_rects[1] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
                 k::ItemTooltip(
                     "Removes every placed light and prop as one Undo step. The second click "
                     "confirms.");
@@ -4950,6 +4962,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                    !s.camera_count || s.playing || locked);
             k::VGap(10);
             button("Save Path", EditorAction::SaveShot, 0, 0, !can, k::Btn::Primary);
+            k::ItemTooltip("Saves the camera path together with the full scene (placed props, "
+                           "characters, lights, rig poses, Anim timeline, weather and DOF) to "
+                           "the shot's .json file (Ctrl+S).");
             k::VGap(10);
             k::BeginRow(30, 8);
             if (k::Button("Delete", 197.5, k::Btn::Secondary,

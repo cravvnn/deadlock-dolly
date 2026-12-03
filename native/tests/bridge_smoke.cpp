@@ -2580,6 +2580,51 @@ void editor_framing_checks() {
     editor_update_view(true, false, true, pose);
     require(!editor_request_framing_factor(.8), "Typed FOV accepted during playback");
     editor_update_view(true, true, true, pose);
+    // Scene Builder viewport chords: G / R / S / X / Y / Z until DLYSCNK1
+    // publishes; a published block rebinds (vk 0 clears) and a block with
+    // unknown modifier bits never replaces the last good one.
+    {
+        require(editor_scene_key(SceneKey::Move).vk == 'G' &&
+                    editor_scene_key(SceneKey::Rotate).vk == 'R' &&
+                    editor_scene_key(SceneKey::AxisZ).vk == 'Z' &&
+                    editor_scene_key(SceneKey::Scale).modifiers == 0,
+                "Scene Builder keys did not default to G / R / S / X / Y / Z");
+        require(editor_scene_key_matches('R', 0) && !editor_scene_key_matches('R', 1),
+                "Scene Builder chord match ignored the modifiers");
+        std::vector<unsigned char> keys_memory(kMappingBytes);
+        EditorSceneKeysConfig keys{};
+        std::memcpy(keys.magic, "DLYSCNK1", 8);
+        keys.sequence = 2;
+        keys.abi = kEditorSceneKeysAbi;
+        const std::uint16_t chords[kSceneKeyCount][2]{{'T', 0}, {'R', 1}, {0, 0},
+                                                      {'X', 0}, {'Y', 0}, {'Z', 4}};
+        std::memcpy(keys.keys, chords, sizeof(chords));
+        std::memcpy(keys_memory.data() + kEditorSceneKeysOffset, &keys, sizeof(keys));
+        editor_worker_tick(keys_memory.data(), true);
+        require(editor_scene_key(SceneKey::Move).vk == 'T' &&
+                    editor_scene_key(SceneKey::Rotate).modifiers == 1 &&
+                    editor_scene_key(SceneKey::Scale).vk == 0 &&
+                    editor_scene_key(SceneKey::AxisZ).modifiers == 4,
+                "Scene Builder keys did not publish");
+        require(!editor_scene_key_matches('G', 0) && editor_scene_key_matches('R', 1) &&
+                    !editor_scene_key_matches('R', 0),
+                "Published Scene Builder chords did not replace the defaults");
+        keys.keys[0][1] = 8;
+        keys.sequence = 6;
+        std::memcpy(keys_memory.data() + kEditorSceneKeysOffset, &keys, sizeof(keys));
+        editor_worker_tick(keys_memory.data(), true);
+        require(editor_scene_key(SceneKey::Move).vk == 'T' &&
+                    editor_scene_key(SceneKey::Move).modifiers == 0,
+                "Invalid Scene Builder modifiers replaced the published block");
+        // Back to the defaults for the rest of the smoke.
+        const std::uint16_t defaults[kSceneKeyCount][2]{{'G', 0}, {'R', 0}, {'S', 0},
+                                                        {'X', 0}, {'Y', 0}, {'Z', 0}};
+        std::memcpy(keys.keys, defaults, sizeof(defaults));
+        keys.sequence = 8;
+        std::memcpy(keys_memory.data() + kEditorSceneKeysOffset, &keys, sizeof(keys));
+        editor_worker_tick(keys_memory.data(), true);
+        require(editor_scene_key(SceneKey::Move).vk == 'G', "Scene Builder keys did not restore");
+    }
     // Live level view: R levels the paused camera and returns the live framing
     // to the project's normal aspect without enqueueing any project edit.
     {

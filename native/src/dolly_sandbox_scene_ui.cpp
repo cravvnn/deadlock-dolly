@@ -201,6 +201,66 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
     return true;
 }
 
+constexpr double kModalPi = 3.14159265358979323846;
+
+// ImGui key for a Windows virtual key a Scene Builder chord may use (letters,
+// digits, function keys, navigation and the OEM punctuation Controls offers).
+ImGuiKey imgui_key_for_vk(unsigned vk) noexcept {
+    if (vk >= 'A' && vk <= 'Z')
+        return ImGuiKey(int(ImGuiKey_A) + int(vk - 'A'));
+    if (vk >= '0' && vk <= '9')
+        return ImGuiKey(int(ImGuiKey_0) + int(vk - '0'));
+    if (vk >= 0x70 && vk <= 0x87)
+        return ImGuiKey(int(ImGuiKey_F1) + int(vk - 0x70));
+    switch (vk) {
+    case 0x20: return ImGuiKey_Space;
+    case 0x09: return ImGuiKey_Tab;
+    case 0x08: return ImGuiKey_Backspace;
+    case 0x2D: return ImGuiKey_Insert;
+    case 0x2E: return ImGuiKey_Delete;
+    case 0x24: return ImGuiKey_Home;
+    case 0x23: return ImGuiKey_End;
+    case 0x21: return ImGuiKey_PageUp;
+    case 0x22: return ImGuiKey_PageDown;
+    case 0x25: return ImGuiKey_LeftArrow;
+    case 0x26: return ImGuiKey_UpArrow;
+    case 0x27: return ImGuiKey_RightArrow;
+    case 0x28: return ImGuiKey_DownArrow;
+    case 0xBC: return ImGuiKey_Comma;
+    case 0xBE: return ImGuiKey_Period;
+    case 0xBD: return ImGuiKey_Minus;
+    case 0xBB: return ImGuiKey_Equal;
+    case 0xDB: return ImGuiKey_LeftBracket;
+    case 0xDD: return ImGuiKey_RightBracket;
+    default: return ImGuiKey_None;
+    }
+}
+
+// A fresh press of the configured Scene Builder chord. `loose` ignores held
+// scrub keys for a chord without modifiers, so Ctrl / Shift / Alt shaping a
+// modal transform never block X / Y / Z.
+bool scene_chord_pressed(SceneKey key, bool loose) {
+    const EditorBinding binding = editor_scene_key(key);
+    const ImGuiKey imgui_key = imgui_key_for_vk(binding.vk);
+    if (imgui_key == ImGuiKey_None || !ImGui::IsKeyPressed(imgui_key, false))
+        return false;
+    const auto& io = ImGui::GetIO();
+    const unsigned held = (io.KeyCtrl ? 1u : 0u) | (io.KeyAlt ? 2u : 0u) | (io.KeyShift ? 4u : 0u);
+    return held == binding.modifiers || (loose && binding.modifiers == 0);
+}
+
+// Short label of a chord's key for the modal HUD ("X", "F3"); "" when it has
+// no plain printable name.
+void scene_key_label(SceneKey key, char* out, std::size_t size) {
+    const unsigned vk = editor_scene_key(key).vk;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))
+        std::snprintf(out, size, "%c", char(vk));
+    else if (vk >= 0x70 && vk <= 0x87)
+        std::snprintf(out, size, "F%u", vk - 0x6F);
+    else if (size)
+        out[0] = 0;
+}
+
 // Small camera-facing quad, used for the object marker and axis tips.
 void diamond(ImDrawList* dl, ImVec2 centre, float radius, ImU32 colour) {
     dl->AddQuadFilled(ImVec2(centre.x, centre.y - radius), ImVec2(centre.x + radius, centre.y),
@@ -616,6 +676,7 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     if (sandbox.gizmo.active || sandbox.gizmo.override_active)
         scene_sandbox_runtime::clear_drag_override();
     sandbox.gizmo.active = false;
+    sandbox.gizmo.modal = false;
     sandbox.gizmo.override_active = false;
     sandbox.gizmo.override_until = -1;
     sandbox.gizmo.override_seq = 0;
@@ -676,6 +737,30 @@ void OverlayPanel::set_sandbox_rig_show_bone(bool show) noexcept {
 }
 bool OverlayPanel::sandbox_gizmo_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active;
+}
+ImVec4 OverlayPanel::sandbox_header_rect(unsigned which) const noexcept {
+    return rail_design_ && which < 2 ? rail_design_->sandbox.header_rects[which] : ImVec4();
+}
+bool OverlayPanel::sandbox_gizmo_modal() const noexcept {
+    return rail_design_ && rail_design_->sandbox.gizmo.active && rail_design_->sandbox.gizmo.modal;
+}
+int OverlayPanel::sandbox_gizmo_mode() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.gizmo.mode : -1;
+}
+int OverlayPanel::sandbox_gizmo_axis() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.gizmo.axis : -1;
+}
+double OverlayPanel::sandbox_gizmo_live(unsigned index) const noexcept {
+    return rail_design_ && index < 7 ? rail_design_->sandbox.gizmo.live[index] : 0.0;
+}
+ImVec4 OverlayPanel::sandbox_modal_hud_rect() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.gizmo.hud_rect : ImVec4();
+}
+int OverlayPanel::sandbox_modal_hud_frame() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.gizmo.hud_frame : -1;
+}
+int OverlayPanel::sandbox_modal_guide_frame() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.gizmo.guide_frame : -1;
 }
 bool OverlayPanel::sandbox_rig_show_bone() const noexcept {
     return rail_design_ && rail_design_->sandbox.rig_show_bone;
@@ -955,6 +1040,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
     sandbox_pointer_consumed_ = false;
+    sandbox_keys_live_ = false;
     const auto scene_ptr = editor_scene_sandbox_snapshot();
     static const SceneSandboxConfig kEmptyScene{};
     const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
@@ -1037,6 +1123,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         if (sandbox.gizmo.active || sandbox.gizmo.override_active)
             scene_sandbox_runtime::clear_drag_override();
         sandbox.gizmo.active = false;
+        sandbox.gizmo.modal = false;
         sandbox.gizmo.override_active = false;
         sandbox.gizmo.override_until = -1;
         sandbox.gizmo.override_seq = 0;
@@ -1162,6 +1249,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         return preview;
     };
 
+    // A modal transform's confirm / cancel click: picking ignores it.
+    bool modal_click = false;
     // Gizmo drag: commit exactly once on release, while a live drag override
     // keeps the engine object under the cursor in real time. This runs before
     // the projection pass below so the marker, the axes and the light helper all
@@ -1177,104 +1266,24 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (gizmo.override_active)
                 scene_sandbox_runtime::clear_drag_override();
             gizmo.active = false;
+            gizmo.modal = false;
             gizmo.override_active = false;
             gizmo.override_until = -1;
             gizmo.override_seq = 0;
         };
-        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-            cancel();
-        } else if (index >= scene_count) {
-            cancel();
-        } else if (ImGui::IsMouseDown(0)) {
-            // The scrub keys are live (Ctrl fine 0.2x, Shift fast 2.5x, Alt snap):
-            // any change mid-drag restarts the gesture anchor at the current pose
-            // so there is never a jump.
-            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
-            // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
-            if (mods.snap)
-                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
-                                   ImGuiInputFlags_LockUntilRelease);
-            if (mods.bits() != gizmo.mods) {
-                gizmo.mods = mods.bits();
-                gizmo.base_mouse = io.MousePos;
-                for (int axis = 0; axis < 7; ++axis)
-                    gizmo.base[axis] = gizmo.live[axis];
-            }
-            // Alt snaps even while the persistent grid / angle toggles are off.
-            const bool snap_move = sandbox.snap_grid || mods.snap;
-            const bool snap_turn = sandbox.snap_angle || mods.snap;
-            // Wheel push / pull (Move only): slide the held object along the
-            // camera ray, then re-anchor the gesture at the new depth so the
-            // cursor keeps tracking from here with no jump or drift.
-            if (gizmo.mode == 0 && io.MouseWheel != 0.0f) {
-                const Vec3 camera{view.pose[0], view.pose[1], view.pose[2]};
-                Vec3 held{gizmo.live[0], gizmo.live[1], gizmo.live[2]};
-                if (object_push_pull_scaled(camera, held, double(io.MouseWheel),
-                                            scrub::GizmoRate(mods), snap_move,
-                                            double(ss::kPositionLimit))) {
-                    for (int axis = 0; axis < 3; ++axis)
-                        gizmo.live[axis] = held[axis];
-                    gizmo.base_mouse = io.MousePos;
-                    for (int axis = 0; axis < 7; ++axis)
-                        gizmo.base[axis] = gizmo.live[axis];
-                }
-                consume_wheel();
-            }
-            const double factor = scrub::GizmoRate(mods);
-            const double dx = (double(io.MousePos.x) - double(gizmo.base_mouse.x)) * factor;
-            const double dy = (double(io.MousePos.y) - double(gizmo.base_mouse.y)) * factor;
-            // Resolve Move from the gesture's own anchor pose. The published
-            // position trails the drag, so using it here would re-derive the
-            // pixel -> world rate whenever a modifier toggles and the object would
-            // drift in perspective instead of moving 1:1.
-            const Vec3 origin{gizmo.base[0], gizmo.base[1], gizmo.base[2]};
-            double* live = gizmo.live;
-            if (gizmo.mode == 0) {
-                if (gizmo.axis >= 0 && gizmo.axis < 3) {
-                    Vec3 axis{};
-                    axis[std::size_t(gizmo.axis)] = 1.0;
-                    Vec3 delta{};
-                    if (object_move_along_axis(view, origin, axis, dx, dy, delta)) {
-                        for (int component = 0; component < 3; ++component)
-                            live[component] = gizmo.base[component] + delta[component];
-                        if (snap_move)
-                            live[gizmo.axis] =
-                                scrub::Snap(live[gizmo.axis], scrub::kGizmoSnapMove);
-                    }
-                } else {
-                    Vec3 delta{};
-                    if (object_move_in_view_plane(view, origin, dx, dy, delta)) {
-                        for (int component = 0; component < 3; ++component)
-                            live[component] = gizmo.base[component] + delta[component];
-                        if (snap_move) {
-                            Vec3 snapped{live[0], live[1], live[2]};
-                            if (object_snap_point(snapped, scrub::kGizmoSnapMove))
-                                for (int component = 0; component < 3; ++component)
-                                    live[component] = snapped[component];
-                        }
-                    }
-                }
-            } else if (gizmo.mode == 1) {
-                live[4] = object_rotate_from_drag(gizmo.base[4], dx);
-                if (snap_turn)
-                    live[4] = object_snap_angle(live[4], scrub::kGizmoSnapAngle);
-            } else {
-                live[6] = object_scale_from_drag(gizmo.base[6], dy, double(ss::kScaleMin),
-                                                 double(ss::kScaleMax));
-                if (mods.snap)
-                    live[6] = scrub::GizmoSnapScale(live[6], double(ss::kScaleMin),
-                                                    double(ss::kScaleMax));
-            }
-            // Every frame of the gesture: push the live pose to the runtime
-            // (a held prop's offset on its bone).
+        // Every frame of a gesture: push the live pose to the runtime (a held
+        // prop's offset on its bone).
+        const auto push_live = [&] {
             double row[7];
-            row_of(gizmo.uid, live, row);
+            row_of(gizmo.uid, gizmo.live, row);
             const float position[3] = {float(row[0]), float(row[1]), float(row[2])};
             const float angles[3] = {float(row[3]), float(row[4]), float(row[5])};
             scene_sandbox_runtime::set_drag_override(gizmo.uid, position, angles,
                                                      float(row[6]));
             gizmo.override_active = true;
-        } else {
+        };
+        // Release / confirm: exactly one SceneSandboxTransform (one undo step).
+        const auto commit = [&] {
             double row[7];
             row_of(gizmo.uid, gizmo.live, row);
             CameraPose pose{};
@@ -1303,6 +1312,207 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.override_active = true;
             }
             gizmo.active = false;
+            gizmo.modal = false;
+        };
+        // Move from the gesture's own anchor pose. The published position
+        // trails the drag, so using it here would re-derive the pixel -> world
+        // rate whenever a modifier toggles and the object would drift in
+        // perspective instead of moving 1:1. The wheel pushes / pulls the held
+        // object along the camera ray, then re-anchors at the new depth so the
+        // pointer keeps tracking from there with no jump or drift.
+        const auto apply_move = [&](const scrub::Mods& mods) {
+            // Alt snaps even while the persistent grid toggle is off.
+            const bool snap_move = sandbox.snap_grid || mods.snap;
+            if (io.MouseWheel != 0.0f) {
+                const Vec3 camera{view.pose[0], view.pose[1], view.pose[2]};
+                Vec3 held{gizmo.live[0], gizmo.live[1], gizmo.live[2]};
+                if (object_push_pull_scaled(camera, held, double(io.MouseWheel),
+                                            scrub::GizmoRate(mods), snap_move,
+                                            double(ss::kPositionLimit))) {
+                    for (int axis = 0; axis < 3; ++axis)
+                        gizmo.live[axis] = held[axis];
+                    gizmo.base_mouse = io.MousePos;
+                    for (int axis = 0; axis < 7; ++axis)
+                        gizmo.base[axis] = gizmo.live[axis];
+                }
+                consume_wheel();
+            }
+            const double factor = scrub::GizmoRate(mods);
+            const double dx = (double(io.MousePos.x) - double(gizmo.base_mouse.x)) * factor;
+            const double dy = (double(io.MousePos.y) - double(gizmo.base_mouse.y)) * factor;
+            const Vec3 origin{gizmo.base[0], gizmo.base[1], gizmo.base[2]};
+            double* live = gizmo.live;
+            if (gizmo.axis >= 0 && gizmo.axis < 3) {
+                Vec3 axis{};
+                axis[std::size_t(gizmo.axis)] = 1.0;
+                Vec3 delta{};
+                if (object_move_along_axis(view, origin, axis, dx, dy, delta)) {
+                    for (int component = 0; component < 3; ++component)
+                        live[component] = gizmo.base[component] + delta[component];
+                    if (snap_move)
+                        live[gizmo.axis] = scrub::Snap(live[gizmo.axis], scrub::kGizmoSnapMove);
+                }
+            } else {
+                Vec3 delta{};
+                if (object_move_in_view_plane(view, origin, dx, dy, delta)) {
+                    for (int component = 0; component < 3; ++component)
+                        live[component] = gizmo.base[component] + delta[component];
+                    if (snap_move) {
+                        Vec3 snapped{live[0], live[1], live[2]};
+                        if (object_snap_point(snapped, scrub::kGizmoSnapMove))
+                            for (int component = 0; component < 3; ++component)
+                                live[component] = snapped[component];
+                    }
+                }
+            }
+        };
+        if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+            cancel();
+        } else if (index >= scene_count) {
+            cancel();
+        } else if (gizmo.modal) {
+            // Blender-style modal transform: no button is held. The pointer
+            // drives the live pose; X / Y / Z lock an axis (Move / Rotate), a
+            // left click or Enter commits once, a right click or Escape
+            // restores the start pose and sends nothing.
+            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            if (mods.snap)
+                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
+                                   ImGuiInputFlags_LockUntilRelease);
+            // The confirm / cancel click belongs to the transform: a drawer
+            // widget under the pointer never also takes it.
+            const ImGuiID hit_id = ImGui::GetID("##sandbox-scene-hit");
+            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, hit_id);
+            ImGui::SetKeyOwner(ImGuiKey_MouseRight, hit_id);
+            if (ImGui::IsMouseClicked(1)) {
+                cancel();
+                modal_click = true;
+            } else {
+                int pressed_axis = -1;
+                if (gizmo.mode != 2)
+                    for (int axis = 0; axis < 3; ++axis)
+                        if (scene_chord_pressed(
+                                SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), true))
+                            pressed_axis = axis;
+                if (pressed_axis >= 0) {
+                    // Lock (or, pressed again, free) the axis and re-anchor
+                    // from the start: earlier off-axis travel snaps back onto
+                    // the chosen axis.
+                    gizmo.axis = gizmo.axis == pressed_axis ? -1 : pressed_axis;
+                    for (int axis = 0; axis < 7; ++axis)
+                        gizmo.base[axis] = gizmo.live[axis] = gizmo.start[axis];
+                    gizmo.base_mouse = gizmo.start_mouse;
+                    gizmo.mods = mods.bits();
+                }
+                const Vec3 pivot{gizmo.start[0], gizmo.start[1], gizmo.start[2]};
+                ImVec2 centre = gizmo.start_mouse;
+                project_world(view, pivot, centre);
+                const double from_x = double(io.MousePos.x) - double(centre.x);
+                const double from_y = double(io.MousePos.y) - double(centre.y);
+                const double distance = std::sqrt(from_x * from_x + from_y * from_y);
+                if (mods.bits() != gizmo.mods) {
+                    // A scrub key restarts the anchor at the current pose.
+                    gizmo.mods = mods.bits();
+                    gizmo.base_mouse = io.MousePos;
+                    for (int axis = 0; axis < 7; ++axis)
+                        gizmo.base[axis] = gizmo.live[axis];
+                    gizmo.start_distance = distance;
+                }
+                if (gizmo.mode == 0) {
+                    apply_move(mods);
+                } else if (gizmo.mode == 1) {
+                    // Turn with the pointer around the object's projected
+                    // centre; the travel is unwrapped frame to frame so it can
+                    // pass a full turn. Right at the centre the angle is noise.
+                    const double angle = std::atan2(-from_y, from_x);
+                    const double step = std::remainder(angle - gizmo.prev_angle, 2 * kModalPi);
+                    gizmo.prev_angle = angle;
+                    if (distance >= 4.0 * double(scale) && std::isfinite(step))
+                        gizmo.turn += step * 180.0 / kModalPi * scrub::GizmoRate(mods);
+                    double shown = gizmo.turn;
+                    if (sandbox.snap_angle || mods.snap)
+                        shown = scrub::Snap(shown, scrub::kGizmoSnapAngle);
+                    Vec3 axis{0, 0, 1};
+                    if (gizmo.axis >= 0 && gizmo.axis < 3) {
+                        axis = Vec3{0, 0, 0};
+                        axis[std::size_t(gizmo.axis)] = 1.0;
+                    }
+                    // A world axis aimed at the camera turns counter-clockwise
+                    // on screen for a positive angle: follow the pointer.
+                    const double toward = (view.pose[0] - pivot[0]) * axis[0] +
+                                          (view.pose[1] - pivot[1]) * axis[1] +
+                                          (view.pose[2] - pivot[2]) * axis[2];
+                    const double start_angles[3]{gizmo.start[3], gizmo.start[4],
+                                                 gizmo.start[5]};
+                    double turned[3]{};
+                    if (object_rotate_about_world_axis(start_angles, axis,
+                                                       toward >= 0 ? shown : -shown, turned))
+                        for (int component = 0; component < 3; ++component)
+                            gizmo.live[component + 3] = turned[component];
+                    for (int component = 0; component < 3; ++component)
+                        gizmo.live[component] = gizmo.start[component];
+                    gizmo.live[6] = gizmo.start[6];
+                } else {
+                    gizmo.live[6] = object_scale_from_distance(
+                        gizmo.base[6], gizmo.start_distance, distance, 48.0 * double(scale),
+                        scrub::GizmoRate(mods), double(ss::kScaleMin), double(ss::kScaleMax));
+                    if (mods.snap)
+                        gizmo.live[6] = scrub::GizmoSnapScale(
+                            gizmo.live[6], double(ss::kScaleMin), double(ss::kScaleMax));
+                }
+                push_live();
+                const bool clicked = ImGui::IsMouseClicked(0);
+                if (clicked || ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+                    ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) {
+                    bool changed = false;
+                    for (int axis = 0; axis < 7; ++axis)
+                        changed |= std::abs(gizmo.live[axis] - gizmo.start[axis]) > 1e-6;
+                    if (changed)
+                        commit();
+                    else
+                        cancel();
+                    modal_click = clicked;
+                }
+            }
+            if (modal_click)
+                sandbox_pointer_consumed_ = true;
+        } else if (ImGui::IsMouseDown(0)) {
+            // The scrub keys are live (Ctrl fine 0.2x, Shift fast 2.5x, Alt snap):
+            // any change mid-drag restarts the gesture anchor at the current pose
+            // so there is never a jump.
+            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
+            if (mods.snap)
+                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
+                                   ImGuiInputFlags_LockUntilRelease);
+            if (mods.bits() != gizmo.mods) {
+                gizmo.mods = mods.bits();
+                gizmo.base_mouse = io.MousePos;
+                for (int axis = 0; axis < 7; ++axis)
+                    gizmo.base[axis] = gizmo.live[axis];
+            }
+            // Alt snaps even while the persistent angle toggle is off.
+            const bool snap_turn = sandbox.snap_angle || mods.snap;
+            const double factor = scrub::GizmoRate(mods);
+            const double dx = (double(io.MousePos.x) - double(gizmo.base_mouse.x)) * factor;
+            const double dy = (double(io.MousePos.y) - double(gizmo.base_mouse.y)) * factor;
+            double* live = gizmo.live;
+            if (gizmo.mode == 0) {
+                apply_move(mods);
+            } else if (gizmo.mode == 1) {
+                live[4] = object_rotate_from_drag(gizmo.base[4], dx);
+                if (snap_turn)
+                    live[4] = object_snap_angle(live[4], scrub::kGizmoSnapAngle);
+            } else {
+                live[6] = object_scale_from_drag(gizmo.base[6], dy, double(ss::kScaleMin),
+                                                 double(ss::kScaleMax));
+                if (mods.snap)
+                    live[6] = scrub::GizmoSnapScale(live[6], double(ss::kScaleMin),
+                                                    double(ss::kScaleMax));
+            }
+            push_live();
+        } else {
+            commit();
         }
     }
     if (!gizmo.active && gizmo.override_active) {
@@ -2187,7 +2397,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Mouse picking: the selected object's axis/centre handle wins over its
     // marker; another marker click selects it. Empty space is left alone so a
     // drag never accidentally re-places an object.
-    if (in_scene && ImGui::IsMouseClicked(0) && ik_hover >= 0 && ik_info && !sandbox.busy()) {
+    if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && ik_hover >= 0 && ik_info &&
+        !sandbox.busy()) {
         // Grab a Limb IK diamond (or one of its arms): select the limb, open
         // its section and drag the target from where it is shown now.
         sandbox_pointer_consumed_ = true;
@@ -2220,7 +2431,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         scene_sandbox_runtime::set_ik_drag_override(ik_drag.uid, rig::Limb(limb), ik_drag.live,
                                                     ik_drag.roll);
         ik_drag.override_active = true;
-    } else if (in_scene && ImGui::IsMouseClicked(0) && !sandbox.drag_active &&
+    } else if (in_scene && ImGui::IsMouseClicked(0) && !modal_click && !sandbox.drag_active &&
                !sandbox.gizmo.active && !ring.active && !ik_drag.active) {
         int hit = -1;
         float best = 28 * scale;
@@ -2324,6 +2535,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (gizmo.override_active && !same_override)
                 clear_sandbox_override();
             gizmo.active = true;
+            gizmo.modal = false;
             gizmo.mode = 0;
             gizmo.axis = axis_hit;
             gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
@@ -2359,6 +2571,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 if (gizmo.override_active && !same_override)
                     clear_sandbox_override();
                 gizmo.active = true;
+                gizmo.modal = false;
                 gizmo.mode = sandbox.tool;
                 gizmo.axis = -1;
                 gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
@@ -2374,6 +2587,62 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     gizmo.live[axis] = gizmo.base[axis];
                 for (int axis = 0; axis < 7; ++axis)
                     gizmo.start[axis] = gizmo.base[axis];
+            }
+        }
+    }
+
+    // Blender-style modal transforms: the Scene Move / Rotate / Scale chords
+    // (G / R / S by default) start a transform of the selected object with
+    // no button held. Only over the stage, with no text field, popup or other
+    // gesture live, while the panel owns input. A light has no scale, so its
+    // Scale chord is ignored. The flag below tells the key dispatcher these
+    // chords are the viewport's (so R starts Rotate instead of Level view).
+    {
+        const bool keys_ready =
+            object_gizmo && sandbox.selected < scene_count && in_scene && !modal_click &&
+            !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+            !sandbox.busy() && !sandbox.orbit.active && !ImGui::IsAnyItemActive() &&
+            state.owner == EditorOwner::Panel && !state.busy && anim_.drag == 0 &&
+            anim_.pan_button < 0 && anim_.bar_drag == 0 && !anim_.vbar_drag;
+        sandbox_keys_live_ = keys_ready || (sandbox.gizmo.active && sandbox.gizmo.modal);
+        if (keys_ready && markers[sandbox.selected].on_screen && !ImGui::IsMouseDown(0) &&
+            !ImGui::IsMouseDown(1) && !ImGui::IsMouseDown(2)) {
+            const ss::Item& item = scene.items[sandbox.selected];
+            int mode = -1;
+            if (scene_chord_pressed(SceneKey::Move, false))
+                mode = 0;
+            else if (scene_chord_pressed(SceneKey::Rotate, false))
+                mode = 1;
+            else if (scene_chord_pressed(SceneKey::Scale, false) && !item.is_light)
+                mode = 2;
+            if (mode >= 0) {
+                auto& gizmo = sandbox.gizmo;
+                const bool same_override = gizmo.override_active && gizmo.uid == item.uid;
+                if (gizmo.override_active && !same_override)
+                    clear_sandbox_override();
+                sandbox.tool = mode;
+                gizmo.active = true;
+                gizmo.modal = true;
+                gizmo.mode = mode;
+                gizmo.axis = -1;
+                gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
+                gizmo.uid = item.uid;
+                gizmo.base_mouse = gizmo.start_mouse = io.MousePos;
+                if (same_override) {
+                    for (int axis = 0; axis < 7; ++axis)
+                        gizmo.base[axis] = gizmo.override_pose[axis];
+                } else {
+                    world_of(item, gizmo.base);
+                }
+                for (int axis = 0; axis < 7; ++axis)
+                    gizmo.live[axis] = gizmo.start[axis] = gizmo.base[axis];
+                const ImVec2 centre = markers[sandbox.selected].screen;
+                const double from_x = double(io.MousePos.x) - double(centre.x);
+                const double from_y = double(io.MousePos.y) - double(centre.y);
+                gizmo.turn = 0;
+                gizmo.prev_angle = std::atan2(-from_y, from_x);
+                gizmo.start_distance = std::sqrt(from_x * from_x + from_y * from_y);
+                sandbox_keys_live_ = true;
             }
         }
     }
@@ -2443,8 +2712,111 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         pill(dl, io.MousePos, label, io.DisplaySize, scale);
     }
 
-    // Live numeric readout while a gizmo gesture is in flight.
-    if (sandbox.gizmo.active) {
+    // Modal transform: a Blender-style full-viewport axis line through the
+    // start pose while an axis is locked, and a calm HUD pill under the top
+    // rail with the mode, axis, live value and the confirm / cancel keys.
+    if (sandbox.gizmo.active && sandbox.gizmo.modal) {
+        auto& gizmo = sandbox.gizmo;
+        // The same X / Y / Z inks as the Move gizmo's arrows, so the guide
+        // reads as the arrow it extends.
+        const std::array<ImVec4, 3> axis_colours{t::curve_x, t::curve_y,
+                                                 t::camera_marker_selected};
+        if (gizmo.axis >= 0 && gizmo.axis < 3 && gizmo.mode != 2) {
+            Vec3 a{gizmo.start[0], gizmo.start[1], gizmo.start[2]};
+            Vec3 b = a;
+            const double reach = 2.0 * double(ss::kPositionLimit);
+            a[std::size_t(gizmo.axis)] -= reach;
+            b[std::size_t(gizmo.axis)] += reach;
+            VisualizationPoint pa{}, pb{};
+            if (project_visualization_line(view, a, b, pa, pb)) {
+                const ImVec4 colour = axis_colours[std::size_t(gizmo.axis)];
+                dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(colour, 0.28f),
+                            4.0f * scale);
+                dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(colour, 0.95f),
+                            1.4f * scale);
+                gizmo.guide_frame = ImGui::GetFrameCount();
+            }
+        }
+        static constexpr const char* kModeNames[3]{"Move", "Rotate", "Scale"};
+        static constexpr const char* kAxisNames[3]{"X", "Y", "Z"};
+        const int mode = std::clamp(gizmo.mode, 0, 2);
+        const bool locked = gizmo.axis >= 0 && gizmo.axis < 3;
+        char title[48];
+        if (mode == 2)
+            std::snprintf(title, sizeof(title), "Scale");
+        else
+            std::snprintf(title, sizeof(title), "%s \xC2\xB7 %s", kModeNames[mode],
+                          locked ? kAxisNames[gizmo.axis] : mode == 0 ? "Free" : "Yaw");
+        const unsigned held = gizmo.mods;
+        const char* const pace = (held & 1u) ? " Fine" : (held & 2u) ? " Fast" : "";
+        char value[64];
+        if (mode == 0 && locked) {
+            std::snprintf(value, sizeof(value), "%+.1f u%s%s",
+                          gizmo.live[gizmo.axis] - gizmo.start[gizmo.axis], pace,
+                          (held & 4u) ? " Snap" : "");
+        } else if (mode == 0) {
+            const double dx = gizmo.live[0] - gizmo.start[0];
+            const double dy = gizmo.live[1] - gizmo.start[1];
+            const double dz = gizmo.live[2] - gizmo.start[2];
+            std::snprintf(value, sizeof(value), "%.1f u%s%s", std::sqrt(dx * dx + dy * dy + dz * dz),
+                          pace, (held & 4u) ? " Snap" : "");
+        } else if (mode == 1) {
+            double shown = gizmo.turn;
+            if (sandbox.snap_angle || (held & 4u))
+                shown = scrub::Snap(shown, scrub::kGizmoSnapAngle);
+            std::snprintf(value, sizeof(value), "%+.1f\xC2\xB0%s%s", shown, pace,
+                          (held & 4u) ? " Snap" : "");
+        } else {
+            std::snprintf(value, sizeof(value), "%.2fx%s%s", gizmo.live[6], pace,
+                          (held & 4u) ? " Snap" : "");
+        }
+        char keys[3][8];
+        for (int axis = 0; axis < 3; ++axis)
+            scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis],
+                            sizeof(keys[axis]));
+        char hint[112];
+        if (mode == 2)
+            std::snprintf(hint, sizeof(hint),
+                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel");
+        else
+            std::snprintf(hint, sizeof(hint),
+                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis",
+                          keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
+                          keys[2][0] ? keys[2] : "-");
+        // Design px: dot, title, value, a divider, then the dim hint.
+        const float pad = 14, dot_gap = 16, gap = 10, divider_gap = 14;
+        const float title_w = std::ceil(k::TextWidth(title, k::Role::BodyMedium));
+        const float value_w = std::ceil(k::TextWidth(value, k::Role::Body));
+        const float hint_w = std::ceil(k::TextWidth(hint, k::Role::Small));
+        const float width_design =
+            pad + dot_gap + title_w + gap + value_w + divider_gap * 2 + hint_w + pad;
+        const float width = width_design * scale, height = 32 * scale;
+        const ImVec2 min(std::round(display_w * .5f - width * .5f), std::round(top + 14 * scale));
+        const ImVec2 max(min.x + width, min.y + height);
+        dl->AddRectFilled(min, max, tint(t::bg_surface, 0.94f), 16 * scale);
+        dl->AddRect(min, max, t::U32(t::border_default), 16 * scale, 0, scale);
+        const ImVec4 dot_colour =
+            locked && mode != 2 ? axis_colours[std::size_t(gizmo.axis)] : t::accent_default;
+        dl->AddCircleFilled(ImVec2(min.x + (pad + 4) * scale, min.y + height * .5f), 4 * scale,
+                            t::U32(dot_colour), 16);
+        float x = min.x + (pad + dot_gap) * scale;
+        k::PaintText(dl, k::Role::BodyMedium, title, ImVec2(x, min.y + 7 * scale), 18,
+                     t::U32(t::text_primary));
+        x += (title_w + gap) * scale;
+        k::PaintText(dl, k::Role::Body, value, ImVec2(x, min.y + 7 * scale), 18,
+                     t::U32(t::text_primary));
+        x += (value_w + divider_gap) * scale;
+        dl->AddLine(ImVec2(x, min.y + 9 * scale), ImVec2(x, max.y - 9 * scale),
+                    t::U32(t::border_default), scale);
+        x += divider_gap * scale;
+        k::PaintText(dl, k::Role::Small, hint, ImVec2(x, min.y + 8 * scale), 16,
+                     t::U32(t::text_muted));
+        gizmo.hud_rect = ImVec4(min.x, min.y, max.x, max.y);
+        gizmo.hud_frame = ImGui::GetFrameCount();
+    }
+
+    // Live numeric readout while a held gizmo gesture is in flight.
+    if (sandbox.gizmo.active && !sandbox.gizmo.modal) {
         const auto& gizmo = sandbox.gizmo;
         char label[112];
         // Which scrub keys shape this gesture.

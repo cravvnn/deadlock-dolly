@@ -179,6 +179,8 @@ class BlockPublishTests(unittest.TestCase):
         project = Project()
         events = SimpleNamespace(kills=[], players=[(3, "Ana")], status=1, total_ticks=900, message="ready")
         offsets = {name: 8 for name in editor_wire.ATTACH_FIELDS}
+        from dolly.editor_actions import SCENE_BUILDER_ACTIONS, default_action_bindings
+        scene_keys = {name: default_action_bindings()[name] for name in SCENE_BUILDER_ACTIONS}
 
         def loading(odd):
             values = list(lite_mode.REPLAY_INFO.unpack(lite_mode.pack_replay_info(odd, project, 1)))
@@ -208,6 +210,8 @@ class BlockPublishTests(unittest.TestCase):
              lambda odd: editor_wire.pack_framing_grid(odd, True)),
             ("level_view", lambda b: b.configure_level_view(), editor_wire.LEVEL_VIEW_OFFSET,
              lambda odd: editor_wire.pack_level_view(odd)),
+            ("scene_keys", lambda b: b.configure_scene_keys(scene_keys), editor_wire.SCENE_KEYS_OFFSET,
+             lambda odd: editor_wire.pack_scene_keys(odd, scene_keys)),
             ("object_picker", lambda b: b.configure_object_picker([], active=True), object_wire.OBJECT_CONFIG_OFFSET,
              lambda odd: object_wire.pack_config(odd, [], active=True, distance=object_wire.DISTANCE_DEFAULT)),
             ("scene_sandbox", lambda b: b.configure_scene_sandbox([], active=True),

@@ -571,6 +571,25 @@ static_assert(kEditorDebugViewOffset >= kEditorCinematicOffset + sizeof(EditorCi
               "Debug view config follows cinematic status");
 static_assert(kEditorDebugViewOffset + sizeof(EditorDebugViewConfig) <= 2 * 1024 * 1024 + 61440,
               "Debug view config fits the existing mapping");
+// Optional Scene Builder viewport keys after the debug view block: the six
+// rebindable Move / Rotate / Scale and X / Y / Z axis-lock chords, each as
+// (vk, modifiers) with Ctrl 1, Alt 2, Shift 4; vk 0 is a cleared action.
+// Unpublished (tests, standalone), the keys are G / R / S / X / Y / Z.
+constexpr std::size_t kEditorSceneKeysOffset = 2 * 1024 * 1024 + 60064;
+constexpr std::uint32_t kEditorSceneKeysAbi = 1;
+enum class SceneKey : unsigned { Move = 0, Rotate, Scale, AxisX, AxisY, AxisZ, Count };
+constexpr unsigned kSceneKeyCount = unsigned(SceneKey::Count);
+struct EditorSceneKeysConfig {
+    char magic[8];
+    std::uint32_t sequence, abi;
+    std::uint16_t keys[kSceneKeyCount][2];
+};
+static_assert(sizeof(EditorSceneKeysConfig) == 40, "Python scene keys layout");
+static_assert(offsetof(EditorSceneKeysConfig, sequence) == 8, "Seqlocked block layout");
+static_assert(kEditorSceneKeysOffset >= kEditorDebugViewOffset + sizeof(EditorDebugViewConfig),
+              "Scene keys follow the debug view config");
+static_assert(kEditorSceneKeysOffset + sizeof(EditorSceneKeysConfig) <= 2 * 1024 * 1024 + 61440,
+              "Scene keys fit the existing mapping");
 constexpr std::size_t kEditorCameraListCount = 32;
 struct EditorCameraRow {
     double time, aspect, roll;
@@ -944,6 +963,11 @@ bool editor_anim_camera_lock() noexcept;
 // Published level-view config (binding and normal framing); false while no
 // valid block has arrived.
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
+// The Scene Builder viewport chord for `key` (the published block, else the
+// G / R / S / X / Y / Z default). vk 0: the action is cleared.
+EditorBinding editor_scene_key(SceneKey key) noexcept;
+// True when `vk` with the held modifiers is one of the Scene Builder chords.
+bool editor_scene_key_matches(unsigned vk, unsigned modifiers) noexcept;
 // Published Object Picker config; false while no valid block has arrived.
 bool editor_object_config(EditorObjectConfig& out) noexcept;
 // Scene sandbox v2: the decoded and validated DLYSCN01 snapshot (normalized

@@ -3760,11 +3760,12 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
     def focus_paused_camera(self, project, shot_time, pose, *, cancelled=None):
         """Teleport the paused camera to one pose without changing the shot.
 
-        Reuses :meth:`select_paused_camera` (the reviewed paused-camera
-        handoff: halt playback, pause at the current tick, validate, verify and
-        store the applied pose) with a throwaway single-key view. The live
-        project, its camera list and Undo are untouched; only the paused camera
-        moves so a placed prop or light can be inspected.
+        Builds a throwaway single-key view. With the native editor it lands
+        in the panel-owned manual camera (:meth:`_focus_native_manual`) so
+        orbit / pan / dolly keep working; otherwise it reuses
+        :meth:`select_paused_camera`. The live project, its camera list and
+        Undo are untouched; only the paused camera moves so a placed prop or
+        light can be inspected.
         """
         if not isinstance(pose, dict):
             raise ValueError("Camera focus needs a pose")
@@ -3793,7 +3794,56 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         view.tracks = []
         view.objects = []
         view.validate()
+        if self._supports_native_flight():
+            return self._focus_native_manual(view, shot_time, values, cancelled=cancelled)
         return self.select_paused_camera(view, shot_time, cancelled=cancelled)
+
+    def _focus_native_manual(self, view, shot_time, values, *, cancelled=None):
+        """Land a Focus pose in the panel-owned native manual camera.
+
+        The throwaway one-key ``view`` is prepared first so the lens, aspect
+        and effects match the shot, then the camera enters manual mode seeded
+        at the focus pose with the panel keeping input. Orbit, pan, dolly and
+        Flight therefore keep working right after Focus; a held (Hold) camera
+        would ignore them. The live project and its keyframes are never touched.
+        """
+        with self._op_lock, self._paused_preparation(cancelled):
+            self._halt(native_action="native_hold")
+            self._require_probe()
+            self._require_demo()
+            self._require_native_dof_support(view)
+            stage = bool(self._stage_map)
+            if stage:
+                self._stage_enter_camera_view()
+            else:
+                self._request("demo_pause")
+            self._snapshot(view)
+            bridge = self._native_bridge()
+            bridge.prepare(view, shot_time, 1.0, True, self._session_name())
+            aspect = getattr(view.keyframes[0], "aspect_ratio", None)
+            if isinstance(aspect, bool) or not isinstance(aspect, (int, float))                     or not math.isfinite(aspect) or not 0.25 <= aspect <= 8:
+                aspect = self._native_pose(bridge.status())["aspect_ratio"]
+            pose = tuple(values) + (float(aspect),)
+            armed = None
+            try:
+                armed = bridge.start_flight(self._session_name(), pose=pose, cancelled=cancelled,
+                                            owner="panel", playback=None if stage else False)
+                self._native_active = self._native_manual = True
+                self._detach_spectator_view()
+                status = bridge.status()
+                self._require_native_demo(status)
+            except Exception:
+                if armed is not None:
+                    self._release_native_camera()
+                self._native_active = self._native_manual = False
+                self._invalidate_paused_camera()
+                raise
+            frame = self._native_pose(status)
+            frame.update(time=shot_time, cvars=dict(view.evaluate(shot_time)["cvars"]))
+            self._set_paused_pose(frame, int(status["tick"]))
+            self._message("Camera moved to the focus view. Orbit, pan and Flight stay live.",
+                          time=shot_time, paused_flight=False)
+            return deepcopy(frame)
 
     @staticmethod
     def _project_uses_native_dof(project):

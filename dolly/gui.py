@@ -36,7 +36,8 @@ from .ui.kit_page import KitPage
 from .ui.scale import chars, enable_dpi_awareness, even_px, px, ui_scale
 from .ui.stage_page import end_gap
 from .ui.sidebar import Sidebar
-from dolly.editor_actions import ACTION_LABELS, ACTION_ORDER, OBJECT_PICKER_ENABLED, default_action_bindings
+from dolly.editor_actions import (ACTION_LABELS, ACTION_ORDER, OBJECT_PICKER_ENABLED, SCENE_BUILDER_ACTIONS,
+                                   default_action_bindings)
 from dolly.replays import discover_replays, find_replay_folder, parse_launch_options
 from dolly.bindings import CaptureBinding, DEFAULT_BINDING
 from dolly.branding import apply_window_icon
@@ -893,11 +894,11 @@ class DollyApp:
     def _build_menu(self):
         """The File and Edit menus, opened from the title bar (USER-ADDITIONS UPDATE 20)."""
         file_menu = self.file_menu = tk.Menu(self.root, tearoff=False)
-        file_menu.add_command(label="New shot", accelerator="Ctrl+N", command=self.new)
-        file_menu.add_command(label="Open shot…", accelerator="Ctrl+O", command=self.open)
+        file_menu.add_command(label="New shot / scene", accelerator="Ctrl+N", command=self.new)
+        file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=self.open)
         file_menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
         file_menu.add_command(label="Save as…", command=lambda: self.save(save_as=True))
-        file_menu.add_command(label="Rename shot…", command=self.rename)
+        file_menu.add_command(label="Rename…", command=self.rename)
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=self._show_keybinds)
         file_menu.add_command(label="Export diagnostics…", command=self._diagnostics)
@@ -2940,6 +2941,8 @@ class DollyApp:
             "Replay": ("play_pause", "seek_back", "seek_forward"),
             "Interface": ("panel", "game_ui", "framing_grid", "object_picker", "reshade"),
             "Movement": ACTION_ORDER[12:],
+            # The Scene Builder tab's rebindable viewport transforms (G / R / S, X / Y / Z).
+            "Object Transforms": SCENE_BUILDER_ACTIONS,
         }
         records = [(action, "Toggle ReShade menu" if action == "reshade" else ACTION_LABELS[action], group)
                    for group, actions in groups.items() for action in actions

@@ -76,6 +76,7 @@ std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
 std::shared_ptr<const EditorCinematicStatus> gCinematicStatus;
 std::shared_ptr<const EditorDebugViewConfig> gDebugViewConfig;
+std::shared_ptr<const EditorSceneKeysConfig> gSceneKeysConfig;
 std::atomic<std::uint64_t> gCinematicRequest{0}, gCinematicCanceled{0};
 std::shared_ptr<const EditorAttachConfig> gAttachConfig;
 std::shared_ptr<const EditorRoster> gRoster;
@@ -520,6 +521,21 @@ void dispatch_key_press(unsigned vk) noexcept {
         return;
     }
     const bool sandbox_busy = owner == EditorOwner::Panel && overlay_sandbox_interaction_active();
+    // Scene Builder chords (G / R / S / X / Y / Z by default) belong to the
+    // Scene viewport while it publishes them as live: an object is selected
+    // and the pointer is over the stage (or a modal transform runs). There
+    // the overlay starts the transform, so the same key must not also level
+    // the view or fire a Replay shortcut. Elsewhere they act as usual.
+    const bool scene_key = owner == EditorOwner::Panel && !gTextInput.load() &&
+                           overlay_scene_transform_keys_active() &&
+                           editor_scene_key_matches(vk, modifiers()) &&
+                           std::none_of(std::begin(c->bindings) + 9, std::begin(c->bindings) + 12,
+                                        [&](const EditorBinding& core) {
+                                            return core.vk == vk &&
+                                                   core.modifiers == modifiers();
+                                        });
+    if (scene_key)
+        return;
     // The framing guide is a panel/flight toggle; its binding lives in the
     // optional block so the stable action table is untouched.
     if (auto grid = std::atomic_load(&gFramingGridConfig)) {
@@ -943,6 +959,23 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
         }
     }
     return result;
+}
+EditorBinding editor_scene_key(SceneKey key) noexcept {
+    const unsigned index = unsigned(key);
+    if (index >= kSceneKeyCount)
+        return EditorBinding{};
+    if (auto keys = std::atomic_load(&gSceneKeysConfig))
+        return EditorBinding{keys->keys[index][0], keys->keys[index][1]};
+    constexpr std::uint16_t kDefaults[kSceneKeyCount]{'G', 'R', 'S', 'X', 'Y', 'Z'};
+    return EditorBinding{kDefaults[index], 0};
+}
+bool editor_scene_key_matches(unsigned vk, unsigned modifiers) noexcept {
+    for (unsigned index = 0; index < kSceneKeyCount; ++index) {
+        const EditorBinding binding = editor_scene_key(SceneKey(index));
+        if (binding.vk && binding.vk == vk && binding.modifiers == modifiers)
+            return true;
+    }
+    return false;
 }
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept {
     auto level = std::atomic_load(&gLevelViewConfig);
@@ -2130,6 +2163,16 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                                     cfg.abi == kEditorDebugViewAbi &&
                                     cfg.view < kEditorDebugViewCount && (cfg.flags & ~1u) == 0;
                          });
+        accept_seqlocked(memory + kEditorSceneKeysOffset, gSceneKeysConfig,
+                         [](const EditorSceneKeysConfig& keys) {
+                             if (std::memcmp(keys.magic, "DLYSCNK1", 8) != 0 ||
+                                 keys.abi != kEditorSceneKeysAbi)
+                                 return false;
+                             for (const auto& key : keys.keys)
+                                 if (key[0] > 0xff || key[1] > 7)
+                                     return false;
+                             return true;
+                         });
         accept_seqlocked(memory + kEditorFollowOffset, gFollowConfig,
                          [](const EditorFollowConfig& follow) {
                              return std::memcmp(follow.magic, "DLYFOLL1", 8) == 0 &&
@@ -2491,6 +2534,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
     std::atomic_store(&gReplayEvents, std::shared_ptr<const EditorReplayEvents>{});
     std::atomic_store(&gCinematicStatus, std::shared_ptr<const EditorCinematicStatus>{});
     std::atomic_store(&gDebugViewConfig, std::shared_ptr<const EditorDebugViewConfig>{});
+    std::atomic_store(&gSceneKeysConfig, std::shared_ptr<const EditorSceneKeysConfig>{});
     gCinematicRequest = gCinematicCanceled = 0;
         std::atomic_store(&gAttachConfig, std::shared_ptr<const EditorAttachConfig>{});
         std::atomic_store(&gRoster, std::shared_ptr<const EditorRoster>{});

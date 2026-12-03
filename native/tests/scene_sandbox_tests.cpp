@@ -1137,7 +1137,8 @@ void test_light_softness() {
     require(barn_edge_softness(1.0f) == kSoftBarnEdgeMin, "full softness edge floor");
     close_to(barn_edge_softness(0.25f), 0.75, "barn edge is 1 - softness");
     require(spot_soft_inner(20.0f, 0.0f) == 20.0f, "softness 0 keeps the inner cone");
-    close_to(spot_soft_inner(20.0f, 1.0f), 20.0 * 0.15, "full softness inner cone");
+    require(spot_soft_inner(20.0f, 1.0f) == 0.0f, "full softness blends from the centre");
+    close_to(spot_soft_inner(20.0f, 0.5f), 10.0, "half softness halves the inner cone");
     require(directional_falloff(0.0f) == 1.0f, "softness 0 falloff");
     close_to(directional_falloff(1.0f), 3.0, "full softness falloff");
 
@@ -1157,6 +1158,29 @@ void test_light_softness() {
     std::uint32_t hard = 0;
     std::memcpy(&hard, legacy_barn + 0xA0, 4);
     require(hard == 0x3F7FFFFEu, "hard barn doors keep 0x3F7FFFFE");
+    // A luminaire widens a tight shadowed spot to a hemisphere: the single
+    // 42-degree frustum becomes five finite faces (client 0x22DEA2D).
+    {
+        unsigned char tight[kMaxBarnFrusta][kBarnDescBytes]{};
+        unsigned char tight_zero[kMaxBarnFrusta][kBarnDescBytes]{};
+        unsigned char soft_spot[kMaxBarnFrusta][kBarnDescBytes]{};
+        require(generate_omni2_descs(white, true, 640, 42, 20, kBarnSkirt, tight) == 1 &&
+                    generate_omni2_descs(white, true, 640, 42, 20, kBarnSkirt, tight_zero,
+                                         0.0f) == 1 &&
+                    std::memcmp(tight, tight_zero, sizeof(tight)) == 0,
+                "a hard 42-degree shadowed spot keeps one legacy frustum");
+        require(generate_omni2_descs(white, true, 640, 42, 0, kBarnSkirt, soft_spot, 8.0f) == 5,
+                "a luminaire widens a 42-degree spot to five frusta");
+        for (std::uint32_t face = 0; face < 5; ++face)
+            require(finite_desc(soft_spot[face], 0xC4) &&
+                        finite_desc(soft_spot[face] + 0xC8, 0x24),
+                    "widened spot frusta are finite");
+        require(std::memcmp(soft_spot[0], tight[0], 0xA0) != 0,
+                "the widened front face is not the tight 42-degree frustum");
+        unsigned char no_shadow[kMaxBarnFrusta][kBarnDescBytes]{};
+        require(generate_omni2_descs(white, false, 640, 42, 0, kBarnSkirt, no_shadow, 8.0f) == 1,
+                "an unshadowed soft spot keeps its single box");
+    }
     require(generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, 600.0f) == 0 &&
                 generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, -1.0f) == 0 &&
                 !generate_barn_projector_desc(white, 512, 40, 20, kBarnSkirt, zero_barn, 1.5f),
@@ -1202,7 +1226,7 @@ void test_light_softness() {
         if (type == kWireSpot) {
             const double pi = 3.14159265358979323846;
             const double outer = std::cos(50 * pi / 180);
-            const double inner = std::cos(20 * (1 - 0.6 * 0.85) * pi / 180);
+            const double inner = std::cos(20 * (1 - 0.6 * 1.0) * pi / 180);
             close_to(desc_f32(c.descs[0].data(), 0xE0), outer / (outer - inner),
                      "spot blend narrows the inner cone", 1e-3);
         }

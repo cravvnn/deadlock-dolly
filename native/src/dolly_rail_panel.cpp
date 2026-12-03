@@ -562,6 +562,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             d.send(EditorAction::RedoShot, 0, &p);
         }
     }
+    // Ctrl+S saves the shot and its scene (one .json), like File > Save on the
+    // desktop and the Scene drawer's Save. One press, one save: a held key
+    // never repeats, and it never fires while typing or over a popup.
+    if (state.ready && state.owner == EditorOwner::Panel && !state.busy && !state.playing &&
+        !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+        !sandbox_interaction_active() &&
+        ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, ImGuiInputFlags_RouteAlways))
+        d.send(EditorAction::SaveShot, 0);
     const char* status = !state.ready    ? (state.stage ? "Waiting for stage" : "Waiting for replay")
                          : state.busy    ? "Working"
                          : state.playing ? "Playing shot"

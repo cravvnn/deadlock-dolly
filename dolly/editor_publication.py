@@ -252,6 +252,15 @@ def configure(app):
             publish_level(binding=level[1] if active else None,
                           standard_aspect=level[2] if active else None)
             app._native_level_bridge, app._native_level_cache = bridge, level
+    publish_scene_keys = getattr(bridge, "configure_scene_keys", None)
+    if callable(publish_scene_keys):
+        from .editor_actions import SCENE_BUILDER_ACTIONS
+        scene_keys = {name: settings.action_bindings.get(name) for name in SCENE_BUILDER_ACTIONS}
+        cached = tuple(scene_keys[name] for name in SCENE_BUILDER_ACTIONS)
+        if (getattr(app, "_native_scene_keys_bridge", None) is not bridge
+                or getattr(app, "_native_scene_keys_cache", None) != cached):
+            publish_scene_keys(scene_keys)
+            app._native_scene_keys_bridge, app._native_scene_keys_cache = bridge, cached
     publish_debug_view = getattr(bridge, "configure_editor_debug_view", None)
     if callable(publish_debug_view):
         from .debug_view import DEBUG_VIEW_DEFAULT, DEBUG_VIEW_IDS

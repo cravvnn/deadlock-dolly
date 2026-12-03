@@ -41,6 +41,23 @@ struct SandboxGizmoDrag {
     double override_until = -1;
     double override_pose[7] = {0, 0, 0, 0, 0, 0, 1};
     std::uint32_t override_seq = 0;
+    // Blender-style modal transform (G / R / S in the viewport): no button is
+    // held; the pointer drives `live` until a left click / Enter commits one
+    // SceneSandboxTransform or a right click / Escape restores `start`.
+    // `axis` is the X / Y / Z lock (-1 free). `start_mouse` is the pointer at
+    // the key press; an axis change re-anchors from it and `start`.
+    bool modal = false;
+    ImVec2 start_mouse{};
+    // Modal Rotate: the accumulated screen turn (degrees, before snapping)
+    // and the last pointer angle around the object's projected centre.
+    double turn = 0;
+    double prev_angle = 0;
+    // Modal Scale: the pointer's start distance from the projected centre.
+    double start_distance = 0;
+    // The frame the modal HUD pill / axis guide was last drawn (tests).
+    int hud_frame = -1;
+    int guide_frame = -1;
+    ImVec4 hud_rect{};
 };
 struct SandboxUiState {
     // Left Scene drawer: 0 Weather, 1 Library, 2 Scene. `published_active` is
@@ -108,6 +125,8 @@ struct SandboxUiState {
     // Last hovered Move axis (-1 none, 0/1/2 world X/Y/Z). Recomputed each
     // frame from the pointer so the highlight tracks the arrows exactly.
     int hover_axis = -1;
+    // Scene objects header buttons last drawn (tests): 0 Save, 1 Clear.
+    ImVec4 header_rects[2]{};
     // Two-click Clear all confirmation (Kara's pattern); timed out by `now`.
     bool clear_confirm = false;
     double clear_confirm_until = -1;

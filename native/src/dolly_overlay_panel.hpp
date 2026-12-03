@@ -161,6 +161,22 @@ public:
     void set_sandbox_rig_show_bone(bool show) noexcept;
     bool sandbox_rig_show_bone() const noexcept;
     bool sandbox_gizmo_active() const noexcept;
+    // Modal G / R / S transform (tests): whether one runs, its mode (0 Move,
+    // 1 Rotate, 2 Scale), its axis lock (-1 free, 0..2 X / Y / Z), its live
+    // seven values, the HUD pill rect and the frames the HUD / axis guide
+    // were last drawn.
+    bool sandbox_gizmo_modal() const noexcept;
+    // Scene drawer `Scene objects` header buttons last drawn: 0 Save, 1 Clear.
+    ImVec4 sandbox_header_rect(unsigned which) const noexcept;
+    int sandbox_gizmo_mode() const noexcept;
+    int sandbox_gizmo_axis() const noexcept;
+    double sandbox_gizmo_live(unsigned index) const noexcept;
+    ImVec4 sandbox_modal_hud_rect() const noexcept;
+    int sandbox_modal_hud_frame() const noexcept;
+    int sandbox_modal_guide_frame() const noexcept;
+    // True while the Scene viewport owns the Scene Builder chords: an object
+    // is selected and the pointer is over the stage, or a modal transform runs.
+    bool sandbox_transform_keys_live() const noexcept { return sandbox_keys_live_; }
     // Rig drawer: the viewport rotate ring under the pointer (0 Pitch, 1 Yaw,
     // 2 Roll, -1 none), whether a ring drag is live and its live angles, and
     // the Quick pose group disclosures (0 Head & spine, 1 Arms, 2 Legs).
@@ -322,6 +338,7 @@ private:
     ImVec4 rail_drawer_rects_[kRailTabs]{};
     float rail_chrome_alpha_ = 1.f;
     bool sandbox_pointer_consumed_ = false;
+    bool sandbox_keys_live_ = false;
     bool sandbox_color_popup_ = false;
     ImVec2 rail_paths_position_{}, rail_paths_size_{};
     ImVec2 rail_bar_offset_{};
