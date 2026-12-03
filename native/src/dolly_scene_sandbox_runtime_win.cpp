@@ -637,6 +637,8 @@ bool gAnimMoves = false;  // the last reconcile applied move keys
 // The shot clock: shot seconds while a camera path plays (and records), so a
 // capture shows the timeline frame-accurately from the shot start.
 std::atomic<double> gShotTime{-1.0};
+std::atomic<std::uint32_t> gCinemaLookAtUid{0};
+std::atomic<std::uint32_t> gCinemaFocusUid{0};
 std::atomic<std::uint32_t> gShotStamp{0};
 // Game thread: this tick's clocks for secondary motion (cloth). A live shot
 // steps the drape by shot seconds, a moving replay by replay seconds; only
@@ -2649,10 +2651,12 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
         return false;
     }
     // A playing clip or a moving drape republishes the drawer's bone view at
-    // ~15 Hz; any other still pose publishes on every solve.
+    // ~15 Hz; any other still pose or active cinema target publishes every solve.
     const double now = wall_seconds();
     const bool moving = clip.active || (draping && !force);
-    const bool want_info = !moving || force || now - state.info_at >= 0.066;
+    const bool cinema_target = item.uid && (item.uid == gCinemaLookAtUid.load(std::memory_order_relaxed) ||
+                                            item.uid == gCinemaFocusUid.load(std::memory_order_relaxed));
+    const bool want_info = !moving || force || cinema_target || now - state.info_at >= 0.066;
     bool solved = false;
     auto info = solve_rig(state, item, &clip, want_info, solved);
     if (!solved)
@@ -4096,6 +4100,11 @@ void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept {
         }
     }
     gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void set_cinema_targets(std::uint32_t look_at_uid, std::uint32_t focus_uid) noexcept {
+    gCinemaLookAtUid.store(look_at_uid, std::memory_order_relaxed);
+    gCinemaFocusUid.store(focus_uid, std::memory_order_relaxed);
 }
 
 void set_shot_clock(double shot_time) noexcept {

@@ -3793,6 +3793,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         view.keyframes = [template]
         view.tracks = []
         view.objects = []
+        from .cinema import CINEMA_DEFAULT
+        view.cinema = CINEMA_DEFAULT
         view.validate()
         if self._supports_native_flight():
             return self._focus_native_manual(view, shot_time, values, cancelled=cancelled)

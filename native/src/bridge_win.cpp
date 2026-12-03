@@ -944,9 +944,11 @@ static bool pose_valid(const CameraPose& p) noexcept {
 
 // Cinematography target: the world anchor of placed object `uid` at shot time
 // `phase`. The animated move position wins over the placed one; a character
-// aims at its live posed bone (head, upper spine or pelvis) when the runtime
-// published one, else at the default anchor height scaled by its scale. Reads
-// only the already-decoded editor snapshots (atomic loads, no IPC).
+// aims at its live posed bone offset (head, upper spine or pelvis relative to
+// the published root) added to `position`, so posed bones stay exact when the
+// runtime clock matches `phase` and still follow `phase`-evaluated move keys
+// when the timeline is paused. Reads only decoded editor snapshots (atomic
+// loads) and `rig_info` (short non-nested mutex, no IPC).
 static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase,
                           double out[3]) noexcept {
     const auto scene = editor_scene_sandbox_snapshot();
@@ -985,8 +987,11 @@ static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase
             if (best < info->classes.size()) {
                 bool finite = true;
                 for (int i = 0; i < 3; ++i) {
-                    out[i] = info->world_origins[best * 3 + std::size_t(i)];
-                    finite = finite && std::isfinite(out[i]);
+                    const double bone = info->world_origins[best * 3 + std::size_t(i)];
+                    const double root = info->root_position[i];
+                    out[i] = position[i] + (bone - root);
+                    finite = finite && std::isfinite(bone) && std::isfinite(root) &&
+                             std::isfinite(out[i]);
                 }
                 if (finite)
                     return true;
@@ -1639,10 +1644,17 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             editor_integrate_flight(manual_pose, real_delta);
         }
         double lock_lens = 0.0;
+        double manual_focus_override = -1.0;
+        cinema::Settings manual_cine{};
+        const bool have_manual_cine = editor_cinema_config(manual_cine);
+        scene_sandbox_runtime::set_cinema_targets(
+            have_manual_cine && manual_cine.look_at_enabled() ? manual_cine.look_at_uid : 0u,
+            have_manual_cine && manual_cine.focus_enabled() ? manual_cine.focus_uid : 0u);
         // Anim dock Camera Lock: the live paused manual pose follows the
         // compiled camera path at the Anim clock while scrubbing or playing
-        // the dock. Only this rendered pose changes; no camera session, lease,
-        // recording or Replay playback state is touched.
+        // the dock (including Look-At, shake and rack focus). Only this
+        // rendered pose changes; no camera session, lease, recording or Replay
+        // playback state is touched.
         if (manual_mode && !picker_active && !preview_active && editor_anim_camera_lock() &&
             editor_owner() == EditorOwner::Panel && (demo.paused || stage_command)) {
             const auto clock = scene_sandbox_runtime::anim_clock();
@@ -1658,6 +1670,38 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             double lens = 0.0;
             if (viz && viz->camera_count() && viz->evaluate_pose(time, evaluated, &lens) &&
                 pose_valid(evaluated)) {
+                if (have_manual_cine) {
+                    double xyz_d[3]{evaluated[0], evaluated[1], evaluated[2]};
+                    double pyr[3]{evaluated[3], evaluated[4], evaluated[5]};
+                    double target[3]{};
+                    if (manual_cine.look_at_enabled() &&
+                        cinema_anchor(manual_cine.look_at_uid, manual_cine.look_at_anchor, time,
+                                      target)) {
+                        for (int i = 0; i < 3; ++i)
+                            target[i] += manual_cine.look_at_offset[std::size_t(i)];
+                        cinema::apply_look_at(xyz_d, pyr, target, manual_cine.look_at_weight);
+                    }
+                    if (manual_cine.shake_enabled())
+                        cinema::apply_shake(
+                            xyz_d, pyr,
+                            cinema::evaluate_shake(manual_cine.shake, manual_cine.shake_intensity,
+                                                   manual_cine.shake_speed, manual_cine.shake_seed,
+                                                   time));
+                    CameraPose shaped = evaluated;
+                    for (int i = 0; i < 3; ++i) {
+                        shaped[std::size_t(i)] = xyz_d[i];
+                        shaped[std::size_t(i) + 3] = pyr[i];
+                    }
+                    if (pose_valid(shaped))
+                        evaluated = shaped;
+                    if (manual_cine.focus_enabled() &&
+                        cinema_anchor(manual_cine.focus_uid, manual_cine.focus_anchor, time,
+                                      target)) {
+                        const double cam[3]{evaluated[0], evaluated[1], evaluated[2]};
+                        manual_focus_override =
+                            cinema::rack_focus_distance(cam, target, manual_cine.focus_offset);
+                    }
+                }
                 manual_pose = evaluated;
                 lock_lens = lens;
             }
@@ -1690,7 +1734,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             return;
         }
         // Preserve the selected preview lens/effects while manually reframing.
-        // The frozen effect phase stays owned until an explicit Stop/Release.
+        // Clear any playback rack-focus override unless Anim Camera Lock owns it.
+        gEffects.focus_override = manual_focus_override;
         if (!gEffects.apply(gEffects.shot, gEffects.phase)) {
             fault = 35;
             char effect_fault[192]{};
@@ -1906,6 +1951,9 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     const bool cine_on = command->shot && command->shot->has_cinema
                              ? (cine = command->shot->cinema, true)
                              : editor_cinema_config(cine);
+    scene_sandbox_runtime::set_cinema_targets(
+        cine_on && cine.look_at_enabled() ? cine.look_at_uid : 0u,
+        cine_on && cine.focus_enabled() ? cine.focus_uid : 0u);
     static cinema::RackFocusFilter rack_focus;
     static std::uint32_t rack_command = 0;
     static double rack_phase = 0;
@@ -1920,6 +1968,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     }
     rack_phase = phase;
     gEffects.focus_override = -1;
+    bool rack_sampled = false;
     if (cine_on) {
         double xyz_d[3]{applied[0], applied[1], applied[2]};
         double pyr[3]{applied[3], applied[4], applied[5]};
@@ -1949,10 +1998,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             gEffects.focus_override =
                 rack_focus.sample(cinema::rack_focus_distance(camera, target, cine.focus_offset),
                                   rack_dt, cine.focus_smoothing);
-        } else {
-            rack_focus.reset();
+            rack_sampled = true;
         }
     }
+    if (!rack_sampled)
+        rack_focus.reset();
     player_capture::set_hidden_handles(hidden_current, hidden_arriving, 5);
     if (authored_lens > 0) {
         // Captured lens metadata survives replay restarts and game-camera

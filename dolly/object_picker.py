@@ -430,6 +430,7 @@ def set_model(project, index, model, *, name=None):
             # A different model starts over without the previous model's held props.
             candidate.objects = [obj for obj in candidate.objects
                                  if obj.attach_uid != item.uid]
+            _prune_cinema(candidate)
     item.model = model
     item.name = str(name) if name is not None else _model_label(model)
     candidate.validate()

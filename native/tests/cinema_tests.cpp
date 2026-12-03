@@ -103,11 +103,11 @@ void test_look_at() {
           full[2] == 5.0);
     CHECK(near(part[0], 3.845590229341296) && near(part[1], 167.1985434379303) &&
           part[2] == 5.0);
-    // Positive pitch looks down; a target straight below aims at +90.
-    double down[3]{0, 0, 0};
+    // Positive pitch looks down; a target straight below aims at +90 and keeps yaw.
+    double down[3]{0, 42.0, 0};
     const double below[3]{100.0, -50.0, 0.0};
     apply_look_at(position, down, below, 1.0);
-    CHECK(near(down[0], 90.0));
+    CHECK(near(down[0], 90.0) && near(down[1], 42.0));
     // Shortest way round: from yaw 170 toward -170 turns +20, not -340.
     const double origin[3]{0, 0, 0};
     const double behind[3]{-100.0, -17.632698070846498, 0.0};
@@ -130,6 +130,8 @@ void test_rack_focus() {
     RackFocusFilter filter;
     CHECK(filter.sample(100, 0, 0.5) == 100);
     CHECK(near(filter.sample(200, 1.0 / 30, 0.5), 106.44930149683822));
+    // Duplicate-phase frames (dt == 0 while primed) preserve smoothed state.
+    CHECK(near(filter.sample(200, 0.0, 0.5), 106.44930149683822));
     CHECK(near(filter.sample(200, 1.0 / 30, 0.5), 112.48266809570524));
     CHECK(near(filter.sample(50, 0.25, 0.5), 87.89765390069361));
     // No smoothing or a backward step snaps; reset forgets the history.
@@ -137,6 +139,10 @@ void test_rack_focus() {
     CHECK(filter.sample(20, -1, 0.5) == 20);
     filter.reset();
     CHECK(filter.sample(500, 1, 0.5) == 500);
+    // Extreme timestamps do not overflow or produce NaN.
+    const auto huge = evaluate_shake(Shake::Handheld, 1.0, 4.0, 1, 1e308);
+    for (double v : huge)
+        CHECK(v == 0.0);
 }
 
 void test_wire_round_trip_and_rejects() {

@@ -1065,20 +1065,28 @@ def _set_framing_guide(app, event, publish):
     """Viewport guides: session state, never a shot edit or an Undo step."""
     from . import cinema
     aspect, opacity, guides, *rest = _scene_pose_values(event, 7)
-    if event.get("value") not in (0, 0.0) or any(rest)             or aspect != int(aspect) or not 0 <= aspect < len(cinema.ASPECT_PRESETS)             or opacity != int(opacity) or not 0 <= opacity <= 100             or guides != int(guides) or not 0 <= guides <= cinema.GUIDE_BITS:
+    raw_value = event.get("value")
+    if isinstance(raw_value, bool) or raw_value not in (0, 0.0) or any(rest)             or aspect != int(aspect) or not 0 <= aspect < len(cinema.ASPECT_PRESETS)             or opacity != int(opacity) or not 0 <= opacity <= 100             or guides != int(guides) or not 0 <= guides <= cinema.GUIDE_BITS:
         raise ValueError("The viewport guide request is invalid")
     guide = cinema.FramingGuide(int(guides), int(aspect), int(opacity))
-    app.framing_guide = guide
     enabled = guide.active
     label = cinema.ASPECT_PRESETS[guide.aspect][0]
-    app.status_text.set(("Viewport guides on" + (f" ({label} matte)." if guide.aspect else "."))
-                        if enabled else "Viewport guides off.")
+    message = (("Viewport guides on" + (f" ({label} matte)." if guide.aspect else "."))
+               if enabled else "Viewport guides off.")
     if bool(app.app_settings.framing_grid_enabled) == enabled:
+        app.framing_guide = guide
+        app.status_text.set(message)
         publish()
         return
+
+    def saved(_settings):
+        app.framing_guide = guide
+        app.status_text.set(message)
+        publish()
+
     app._submit("Saving framing guide",
                 lambda: app._commit_settings(framing_grid_enabled=enabled),
-                lambda _settings: publish())
+                saved)
 
 
 def _set_camera_look_at(app, event, publish):

@@ -128,6 +128,9 @@ std::uint32_t channel_salt(std::uint32_t channel, std::uint32_t octave) noexcept
 }
 
 double value_noise(double x, std::uint32_t salt, std::uint32_t seed_hash) noexcept {
+    // Guard against UB converting extreme doubles to int64_t.
+    if (!std::isfinite(x) || std::abs(x) >= 4503599627370496.0)
+        return 0.0;
     const double cell = std::floor(x);
     const double f = x - cell;
     const double u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -154,6 +157,8 @@ ShakeSample evaluate_shake(Shake preset, double intensity, double speed, std::ui
         return out;
     const Preset& p = kPresets[std::uint32_t(preset)];
     const double ts = t * speed;
+    if (!std::isfinite(ts))
+        return out;
     double values[6];
     for (std::uint32_t c = 0; c < 6; ++c)
         values[c] = fbm(ts, c, seed, p.base);
@@ -206,10 +211,12 @@ void apply_look_at(const double position[3], double angles[3], const double targ
     const double horiz = std::hypot(dx, dy);
     if (horiz < 1e-4 && std::abs(dz) < 1e-4)
         return;
-    const double aim_yaw = degrees(std::atan2(dy, dx));
     const double aim_pitch = degrees(std::atan2(-dz, horiz));
     angles[0] = angles[0] + wrap180(aim_pitch - angles[0]) * weight;
-    angles[1] = angles[1] + wrap180(aim_yaw - angles[1]) * weight;
+    if (horiz >= 1e-4) {
+        const double aim_yaw = degrees(std::atan2(dy, dx));
+        angles[1] = angles[1] + wrap180(aim_yaw - angles[1]) * weight;
+    }
 }
 
 double rack_focus_distance(const double camera[3], const double target[3],
@@ -221,9 +228,9 @@ double rack_focus_distance(const double camera[3], const double target[3],
 }
 
 double RackFocusFilter::sample(double raw, double dt, double smoothing) noexcept {
-    if (smoothing <= 0.0 || !primed || dt <= 0.0)
+    if (smoothing <= 0.0 || !primed || !std::isfinite(dt) || dt < 0.0)
         state = raw;
-    else
+    else if (dt > 0.0)
         state += (raw - state) * (1.0 - std::exp(-dt / smoothing));
     primed = true;
     return state;

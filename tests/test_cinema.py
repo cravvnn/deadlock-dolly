@@ -351,8 +351,9 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(app.history_keys), steps)
         for value, pose in ((0, [6, 60, 0, 0, 0, 0, 0]), (0, [1, 101, 0, 0, 0, 0, 0]),
                             (0, [1, 60, 8, 0, 0, 0, 0]), (1, [1, 60, 1, 0, 0, 0, 0]),
+                            (False, [1, 60, 1, 0, 0, 0, 0]),
                             (0, [1, 60, 1, 1, 0, 0, 0])):
-            with self.subTest(pose=pose), self.assertRaises(ValueError):
+            with self.subTest(value=value, pose=pose), self.assertRaises(ValueError):
                 self.dispatch(app, "set_framing_guide", value, pose)
         # Everything off hides the guide; the key brings back thirds + cross
         # with the chosen opacity.
@@ -361,3 +362,29 @@ class DispatchTests(unittest.TestCase):
         self.dispatch(app, "framing_grid", 0)
         self.assertTrue(app.app_settings.framing_grid_enabled)
         self.assertEqual(app.framing_guide, cinema.FramingGuide(opacity=60))
+
+    def test_audit_edge_cases(self):
+        # RackFocusFilter preserves smoothed state on duplicate-phase frames (dt == 0).
+        pull = cinema.RackFocusFilter()
+        self.assertEqual(pull.sample(100.0, 0.0, 0.5), 100.0)
+        step1 = pull.sample(200.0, 1.0 / 30.0, 0.5)
+        self.assertAlmostEqual(pull.sample(200.0, 0.0, 0.5), step1, delta=1e-12)
+        self.assertEqual(pull.sample(250.0, -0.1, 0.5), 250.0)
+        # Straight-down Look-At preserves yaw instead of snapping to 0.
+        pitch, yaw, roll = cinema.apply_look_at((100.0, -50.0, 64.0), (0.0, 42.0, 5.0),
+                                                (100.0, -50.0, 0.0), 1.0)
+        self.assertAlmostEqual(pitch, 90.0, delta=1e-9)
+        self.assertAlmostEqual(yaw, 42.0, delta=1e-9)
+        self.assertEqual(roll, 5.0)
+        # Invalid framing flags decode to None matching native; extreme/non-finite shake is zero.
+        self.assertIsNone(cinema.decode_framing_flags(cinema.FRAMING_EXTENDED | (6 << 4)))
+        self.assertEqual(cinema.evaluate_shake("handheld", 1.0, math.inf, 1, 1.0), (0.0,) * 6)
+        self.assertEqual(cinema.evaluate_shake("handheld", 1.0, 4.0, 1, 1e308), (0.0,) * 6)
+        # Swapping a character's model drops its held props and prunes cinema targets.
+        hero = _hero(uid=7)
+        held = PlacedObject(library_id="stock_prop", model="models/props/pigeon.vmdl_c",
+                            kind="prop", name="Pigeon", uid=11, attach_uid=7, attach_bone="hand_r")
+        project = Project(objects=[hero, held],
+                          cinema=cinema.CinemaSettings(look_at_uid=11, focus_uid=11))
+        swapped = picks.set_model(project, 0, "models/heroes_staging/abrams/abrams.vmdl_c")
+        self.assertEqual((swapped.cinema.look_at_uid, swapped.cinema.focus_uid), (0, 0))

@@ -3147,7 +3147,6 @@ bool send_shake(RailDesignState& d, const cinema::Settings& c) {
 void draw_camera_cinema(RailDesignState& d, bool locked) {
     auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
     if (guide.active()) {
-        d.guide_aspect = guide.aspect;
         d.guide_opacity = guide.opacity;
     } else {
         // Hidden: every guide reads off; the last matte opacity is kept.
@@ -3204,10 +3203,12 @@ void draw_camera_cinema(RailDesignState& d, bool locked) {
     }
     cinema::Settings c{};
     editor_cinema_config(c);
+    auto look = cinema_targets("Off", c.look_at_uid);
+    const bool look_active = look.index > 0;
     char badge[48];
-    if (c.look_at_uid && c.shake != cinema::Shake::Off)
+    if (look_active && c.shake != cinema::Shake::Off)
         std::snprintf(badge, sizeof(badge), "Look-At \xC2\xB7 %s", kShakeLabels[unsigned(c.shake)]);
-    else if (c.look_at_uid)
+    else if (look_active)
         std::snprintf(badge, sizeof(badge), "Look-At");
     else if (c.shake != cinema::Shake::Off)
         std::snprintf(badge, sizeof(badge), "%s", kShakeLabels[unsigned(c.shake)]);
@@ -3223,7 +3224,6 @@ void draw_camera_cinema(RailDesignState& d, bool locked) {
     if (!d.cinematography)
         return;
     k::VGap(10);
-    auto look = cinema_targets("Off", c.look_at_uid);
     int look_index = look.index;
     k::BeginRow(30, 10);
     k::Label("Look-At target", 90);
@@ -3234,7 +3234,7 @@ void draw_camera_cinema(RailDesignState& d, bool locked) {
         send_look_at(d, next);
     }
     k::EndRow();
-    if (c.look_at_uid) {
+    if (look_active) {
         f::Greyed off(locked);
         k::VGap(10);
         cinema::Anchor anchor = c.look_at_anchor;
@@ -3308,7 +3308,7 @@ void draw_focus_target(RailDesignState& d) {
         send_focus(d, next);
     }
     k::EndRow();
-    if (!c.focus_uid)
+    if (list.index <= 0)
         return;
     k::VGap(10);
     cinema::Anchor anchor = c.focus_anchor;
@@ -3318,8 +3318,9 @@ void draw_focus_target(RailDesignState& d) {
         send_focus(d, next);
     }
     k::VGap(10);
-    cinema_slider(d, "Focus offset###dof-focus-offset", c.focus_offset, -200, 200, "%+.0f in", 0,
-                  [&](double v) {
+    cinema_slider(d, "Focus offset###dof-focus-offset", c.focus_offset,
+                  -float(cinema::kFocusOffsetLimit), float(cinema::kFocusOffsetLimit), "%+.0f in",
+                  0, [&](double v) {
                       auto next = c;
                       next.focus_offset = v;
                       return send_focus(d, next);
@@ -3449,7 +3450,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::BeginRow(18, 12);
             k::Label("Framing guide", 81);
             bool grid = framing_grid_visible(s);
-            if (k::Checkbox("Rule of thirds", &grid))
+            if (k::Checkbox("Show guides", &grid, locked))
                 d.send(EditorAction::FramingGrid);
             k::EndRow();
             draw_camera_cinema(d, locked);

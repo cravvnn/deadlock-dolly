@@ -222,10 +222,41 @@ struct NativeEffectState {
         if (okay) {
             count = 0;
             shot.reset();
+            focus_override = -1;
             error = 0;
         } else
             error = 3;
         return okay;
+    }
+    bool ensure_focus_binding(std::array<EffectBinding, kEffects.size()>& table,
+                              unsigned& table_count) noexcept {
+        for (unsigned i = 0; i < table_count; ++i)
+            if (table[i].id == 1)
+                return true;
+        if (table_count >= table.size() || !gCvar || !gFindCvar || !gGetCvarData) {
+            std::snprintf(detail, sizeof(detail), "%s: cannot bind rack-focus distance",
+                          kEffects[1].name);
+            error = 1;
+            return false;
+        }
+        auto& b = table[table_count];
+        b.id = 1;
+        gFindCvar(reinterpret_cast<void*>(gCvar), &b.ref.id, kEffects[1].name, 0);
+        if ((b.ref.id & 0xffff) == 0xffff) {
+            std::snprintf(detail, sizeof(detail), "%s: cvar not registered", kEffects[1].name);
+            error = 1;
+            return false;
+        }
+        b.ref.data = gGetCvarData(reinterpret_cast<void*>(gCvar), b.ref.id);
+        if (!b.read(b.restore, detail, sizeof(detail))) {
+            if (!detail[0])
+                std::snprintf(detail, sizeof(detail), "%s: cvar value is unreadable",
+                              kEffects[1].name);
+            error = 1;
+            return false;
+        }
+        ++table_count;
+        return true;
     }
     bool apply(const std::shared_ptr<const NativeShot>& next, double at) noexcept {
         detail[0] = '\0';
@@ -281,32 +312,12 @@ struct NativeEffectState {
             // A rack-focus shot drives the Citadel focus distance even when no
             // focus key was authored: bind it (and hold its original) whenever
             // the shot binds the Citadel switch.
-            bool citadel_bound = false, focus_bound = false;
-            for (unsigned i = 0; i < candidate_count; ++i) {
+            bool citadel_bound = false;
+            for (unsigned i = 0; i < candidate_count; ++i)
                 citadel_bound |= candidate[i].id == 0;
-                focus_bound |= candidate[i].id == 1;
-            }
             if (((next->has_cinema && next->cinema.focus_enabled()) || focus_override >= 1.0) &&
-                citadel_bound && !focus_bound && candidate_count < candidate.size()) {
-                auto& b = candidate[candidate_count];
-                b.id = 1;
-                gFindCvar(reinterpret_cast<void*>(gCvar), &b.ref.id, kEffects[1].name, 0);
-                if ((b.ref.id & 0xffff) == 0xffff) {
-                    std::snprintf(detail, sizeof(detail), "%s: cvar not registered",
-                                  kEffects[1].name);
-                    error = 1;
-                    return false;
-                }
-                b.ref.data = gGetCvarData(reinterpret_cast<void*>(gCvar), b.ref.id);
-                if (!b.read(b.restore, detail, sizeof(detail))) {
-                    if (!detail[0])
-                        std::snprintf(detail, sizeof(detail), "%s: cvar value is unreadable",
-                                      kEffects[1].name);
-                    error = 1;
-                    return false;
-                }
-                ++candidate_count;
-            }
+                citadel_bound && !ensure_focus_binding(candidate, candidate_count))
+                return false;
             bindings = candidate;
             count = candidate_count;
             shot = next;
@@ -347,10 +358,16 @@ struct NativeEffectState {
         if (range_index < count)
             values[range_index] =
                 effective_dof_ranges(values[range_index], citadel, range_override);
-        if (citadel && focus_override >= 1.0 && std::isfinite(focus_override))
+        if (citadel && focus_override >= 1.0 && std::isfinite(focus_override)) {
+            const unsigned prior = count;
+            if (!ensure_focus_binding(bindings, count))
+                return false;
+            if (count > prior)
+                values[prior] = bindings[prior].restore;
             for (unsigned i = 0; i < count; ++i)
                 if (bindings[i].id == 1)
                     values[i][0] = std::min(focus_override, kEffects[1].maximum);
+        }
         for (unsigned i = 0; i < count; ++i)
             if (!bindings[i].write(values[i])) {
                 std::snprintf(detail, sizeof(detail), "%s: write failed or clamped",

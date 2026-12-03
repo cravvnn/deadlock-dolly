@@ -556,10 +556,10 @@ struct RailDesignState {
     std::map<ImGuiID, Number> numbers;
     bool rotation = false, visibility = false, overrides = false, encoder = false;
     // Camera drawer disclosures (collapsed by default, so the drawer keeps its
-    // height until one is opened) and the matte the Viewport guides remember
+    // height until one is opened) and the opacity Viewport guides remembers
     // while the guide is hidden.
     bool viewport_guides = false, cinematography = false;
-    std::uint32_t guide_aspect = 0, guide_opacity = 75;
+    std::uint32_t guide_opacity = 75;
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
     bool lens_open = false; // Weather: Lens folded shut by default so the footer stays visible
     bool reset = false, clear = false, remove = false;

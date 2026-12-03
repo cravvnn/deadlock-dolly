@@ -236,9 +236,12 @@ def evaluate_shake(preset: str, intensity: float, speed: float, seed: int,
     if preset not in SHAKE_TABLE:
         raise ValueError("Choose a camera shake preset")
     base, position, rotation = SHAKE_TABLE[preset]
-    if preset == "off" or not intensity > 0.0 or not math.isfinite(t):
+    if preset == "off" or not intensity > 0.0 or not math.isfinite(t) \
+            or not math.isfinite(speed):
         return (0.0,) * SHAKE_CHANNELS
     ts = t * speed
+    if not math.isfinite(ts):
+        return (0.0,) * SHAKE_CHANNELS
     amplitudes = position + rotation
     values = [fbm(ts, channel, seed, base) for channel in range(SHAKE_CHANNELS)]
     if preset == "walk":
@@ -282,11 +285,15 @@ def apply_look_at(position, angles, target, weight: float):
     horiz = math.hypot(dx, dy)
     if horiz < 1e-4 and abs(dz) < 1e-4:
         return tuple(angles)
-    aim_yaw = math.degrees(math.atan2(dy, dx))
-    aim_pitch = math.degrees(math.atan2(-dz, horiz))
     pitch, yaw, roll = angles
-    return (pitch + wrap180(aim_pitch - pitch) * weight,
-            yaw + wrap180(aim_yaw - yaw) * weight, roll)
+    aim_pitch = math.degrees(math.atan2(-dz, horiz))
+    out_pitch = pitch + wrap180(aim_pitch - pitch) * weight
+    if horiz >= 1e-4:
+        aim_yaw = math.degrees(math.atan2(dy, dx))
+        out_yaw = yaw + wrap180(aim_yaw - yaw) * weight
+    else:
+        out_yaw = yaw
+    return (out_pitch, out_yaw, roll)
 
 
 # -- Rack focus ------------------------------------------------------------------
@@ -306,9 +313,9 @@ class RackFocusFilter:
         self.state, self.primed = 0.0, False
 
     def sample(self, raw: float, dt: float, smoothing: float) -> float:
-        if smoothing <= 0.0 or not self.primed or dt <= 0.0:
+        if smoothing <= 0.0 or not self.primed or not math.isfinite(dt) or dt < 0.0:
             self.state = raw
-        else:
+        elif dt > 0.0:
             self.state += (raw - self.state) * (1.0 - math.exp(-dt / smoothing))
         self.primed = True
         return self.state
@@ -456,6 +463,8 @@ def framing_flags(enabled: bool, guide: FramingGuide = FramingGuide()) -> int:
 
 def decode_framing_flags(flags: int) -> FramingGuide | None:
     """The guide a DLYGRID1 ``flags`` word shows, or None while hidden."""
+    if not valid_framing_flags(flags):
+        return None
     if not flags & FRAMING_EXTENDED:
         return FramingGuide() if flags & 1 else None
     guide = FramingGuide(flags & GUIDE_BITS, flags >> ASPECT_SHIFT & ASPECT_MASK,
