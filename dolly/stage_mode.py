@@ -40,6 +40,18 @@ _MAP_NAME = re.compile(r"[a-z0-9_]{1,64}")
 # dormant pool (EF_NODRAW, LIFE_DEAD, Inert, no nav area), not walking units.
 NPC_OFF_CVARS = {"citadel_trooper_spawn_enabled": 0, "citadel_npc_spawn_enabled": 0,
                  "citadel_neutral_spawn_enabled": 0, "citadel_spawn_practice_bots": 0}
+# Midtown also runs periodic passive tick-gold (soul) payouts and soul-crate
+# spawns while the match clock advances. Silence them opportunistically (and
+# journal any present cvar for disconnect restoration) so the hidden playable
+# hero does not emit repeated soul-earn chimes while staging.
+STAGE_QUIET_CVARS = {
+    "citadel_tick_gold_payout_for_lowest": 0,
+    "citadel_tick_gold_payout_for_second_lowest": 0,
+    "citadel_tick_gold_comeback_redirect_payout": 0,
+    "citadel_tick_gold_start_time": 999999,
+    "citadel_bot_passive_gold_enabled": 0,
+    "citadel_crate_spawn_enabled": 0,
+}
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
 # The Native Camera hides the game HUD, its free cursor and the view model, and
 # the playable hero's own world-space health bar, which citadel_hud_visible 0
@@ -338,6 +350,24 @@ class StageModeMixin:
             journal = self._stage_restore = {}
         return journal
 
+    def _stage_silence_economy(self):
+        """Journal and silence Midtown's passive soul-drip and crate cvars."""
+        journal = self._stage_journal()
+        missing = [name for name in STAGE_QUIET_CVARS if name not in journal]
+        if missing:
+            output = str(self._request("; ".join(missing), allow_error=True))
+            for name in missing:
+                try:
+                    journal[name] = read_cvar_value(name, output)
+                except ValueError:
+                    pass
+        present = [name for name in STAGE_QUIET_CVARS if name in journal]
+        if present:
+            self._request(
+                "; ".join(name + " " + numeric(STAGE_QUIET_CVARS[name]) for name in present),
+                allow_error=True,
+            )
+
     def _stage_npc_preamble(self, clear=True):
         """Journal the NPC spawn switches once, turn them off, optionally clear."""
         journal = self._stage_journal()
@@ -347,6 +377,7 @@ class StageModeMixin:
             for name in missing:
                 journal[name] = read_cvar_value(name, output)
         self._request("; ".join(name + " " + numeric(value) for name, value in NPC_OFF_CVARS.items()))
+        self._stage_silence_economy()
         if clear:
             self._request(NPC_CLEAR_COMMAND, allow_error=True)
 

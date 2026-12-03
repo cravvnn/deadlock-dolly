@@ -277,6 +277,8 @@ struct SandboxUiState {
     // F8 middle-mouse orbit (pan with Shift) around `pivot`.
     struct Orbit {
         bool active = false;
+        bool pending = false;
+        bool handoff_sent = false;
         bool pan = false;
         double pivot[3]{};
         ImVec2 last{};

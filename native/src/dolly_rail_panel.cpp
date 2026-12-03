@@ -137,8 +137,11 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     bool hovered_ui = false;
     float next_x = origin + 59 * s;
     for (unsigned tab : order) {
-        if (rail_picker_mode_ && tab != 5)
+        if (rail_picker_mode_ && tab != 5) {
+            rail_drawer_rects_[tab] = ImVec4();
+            rail_tab_rects_[tab] = ImVec4();
             continue;
+        }
         bool selected = tab == 5 ? rail_paths_open_ : rail_selected_ == int(tab);
         if (tab == 5 && !selected)
             d.clear = false;

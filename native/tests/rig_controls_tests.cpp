@@ -941,6 +941,42 @@ void test_face_archetypes() {
         const int jaw_end = find(h.s, "jaw_end");
         require(sided[std::size_t(jaw_end)].position[1] > rest[std::size_t(jaw_end)].position[1] + 0.3f,
                 "Jaw side +100 swings the jaw to the left");
+        // Idle-turned head (Ivy / Vyper turn ~63 deg in Idle): passing the bind
+        // skeleton as face_reference keeps Jaw and Tongue aligned to the turned
+        // head and scales Tongue off the jaw span rather than the short head-jaw gap.
+        Skeleton turned = h.s;
+        const float z_axis[3] = {0, 0, 1};
+        turned.bind_local[std::size_t(h.head)].rotation = quat_axis_angle(z_axis, -60.0f / kRad);
+        std::vector<BoneTransform> turned_rest, turned_jaw, turned_tongue;
+        require(solve_model(turned, {}, turned_rest), "turned rest solve");
+        Pose jaw_open;
+        jaw_open.set_detail(Detail::Jaw, 100);
+        require(solve_model(turned,
+                            character_deltas(turned, RigMap{}, &rig, jaw_open, nullptr, nullptr,
+                                             &h.s),
+                            turned_jaw),
+                "turned jaw solve");
+        const float jaw_drop =
+            turned_rest[std::size_t(jaw_end)].position[2] - turned_jaw[std::size_t(jaw_end)].position[2];
+        require(jaw_drop > 1.0f, "Idle-turned jaw opens cleanly downward along the turned head");
+        Skeleton turned_shaped;
+        require(shape_skeleton(turned, h.s, rig, out, turned_shaped, &h.s),
+                "Idle-turned tongue shapes against the bind head reference");
+        require(solve_model(turned_shaped,
+                            character_deltas(turned_shaped, RigMap{}, &rig, out, nullptr, nullptr,
+                                             &h.s),
+                            turned_tongue),
+                "turned tongue solve");
+        const int tongue_root = find(h.s, "tongue_0");
+        const float dx = turned_tongue[std::size_t(tongue_root)].position[0] -
+                         turned_rest[std::size_t(tongue_root)].position[0];
+        const float dy = turned_tongue[std::size_t(tongue_root)].position[1] -
+                         turned_rest[std::size_t(tongue_root)].position[1];
+        const float fwd_x = std::cos(-60.0f / kRad), fwd_y = std::sin(-60.0f / kRad);
+        const float along_turned = dx * fwd_x + dy * fwd_y;
+        const float across_turned = std::abs(-dx * fwd_y + dy * fwd_x);
+        require(along_turned > 0.85f && across_turned < 0.05f,
+                "Idle-turned tongue slides forward along the turned head with full jaw-span scale");
     }
     // Eyes + jaw (Lash, Mina, Paige, Billy, Victor): no expression presets.
     {
@@ -1008,7 +1044,8 @@ void test_face_archetypes() {
         const FaceCalibration lash = face_calibration("models/heroes_wip/lash/lash.vmdl");
         require(abrams.max_yaw_out == 22.0f && abrams.lid_track_up == 0.15f &&
                     abrams.lid_track_down == 0.30f && lash.max_yaw_out == 15.0f &&
-                    face_calibration("models/heroes_wip/ivy/ivy.vmdl_c").jaw_max_deg == 22.0f &&
+                    face_calibration("models/heroes_wip/ivy/ivy.vmdl_c").jaw_max_deg == 28.0f &&
+                    face_calibration("models/heroes_staging/tengu/tengu_v2/tengu.vmdl_c").jaw_max_deg == 28.0f &&
                     face_calibration("models/heroes_wip/ratking/ratking.vmdl_c").jaw_max_deg == 20.0f,
                 "per-hero limits");
     }

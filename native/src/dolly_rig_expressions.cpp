@@ -356,7 +356,8 @@ FaceCalibration face_calibration(std::string_view model_path) noexcept {
         {"models/heroes_wip/artist/artist.vmdl", 12, 14, 18, 18, 22},
         {"models/heroes_wip/wraith/wraith.vmdl", 12, 14, 18, 18, 22},
         {"models/heroes_wip/deadpack/deadpack.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/ivy/ivy.vmdl", kKeep, kKeep, kKeep, kKeep, 22},
+        {"models/heroes_wip/ivy/ivy.vmdl", kKeep, kKeep, kKeep, kKeep, 28},
+        {"models/heroes_staging/tengu/tengu_v2/tengu.vmdl", kKeep, kKeep, kKeep, kKeep, 28},
         {"models/heroes_staging/viper/viper.vmdl", kKeep, kKeep, kKeep, kKeep, 24},
         {"models/heroes_wip/ratking/ratking.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
         {"models/heroes_wip/familiar/familiar_wip.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
@@ -1342,10 +1343,19 @@ FaceFrame face_frame(const std::vector<BoneTransform>& rest, const Skeleton& bas
     frame.forward = v3(f);
     frame.up = v3(u);
     frame.left = cross(frame.up, frame.forward);
-    if (face.eyes[0] >= 0 && face.eyes[1] >= 0)
+    if (face.eyes[0] >= 0 && face.eyes[1] >= 0) {
         frame.scale = length(position(rest, face.eyes[0]) - position(rest, face.eyes[1]));
-    else if (face.jaw >= 0)
-        frame.scale = 0.6f * length(position(rest, face.jaw) - position(rest, face.head));
+    } else if (face.jaw >= 0) {
+        const float head_to_jaw = length(position(rest, face.jaw) - position(rest, face.head));
+        const int jaw_tip = first_child(base, face.jaw);
+        const float jaw_span =
+            jaw_tip >= 0 && std::size_t(jaw_tip) < rest.size()
+                ? length(position(rest, jaw_tip) - position(rest, face.jaw))
+                : 0.0f;
+        frame.scale = 0.6f * std::max(head_to_jaw, jaw_span);
+        if (frame.scale > 0.2f && std::isfinite(frame.scale))
+            frame.scale = std::max(frame.scale, 2.0f);
+    }
     if (!(frame.scale > 0.2f) || !std::isfinite(frame.scale))
         frame.scale = 4.0f;
     frame.scale = std::min(frame.scale, 40.0f);
@@ -1949,7 +1959,8 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
 
 std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
                                    const ExpressionRig* rig, const Pose& pose,
-                                   const LookTarget* look, const Skeleton* reference) {
+                                   const LookTarget* look, const Skeleton* reference,
+                                   const Skeleton* face_reference) {
     if (!rig || !rig->fits(base) || pose.details_default())
         return pose_deltas(base, map, pose, reference);
     std::vector<Quat> deltas = quick_deltas(base, map, pose, reference);
@@ -1963,8 +1974,9 @@ std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
     try {
         apply_hands(base, rest, *rig, pose, deltas);
         Quat head_q;
+        const Skeleton* face_ref = face_reference ? face_reference : reference;
         const Quat* head_carry =
-            head_carry_quat(base, rest, reference, rig->face.head, head_q) ? &head_q : nullptr;
+            head_carry_quat(base, rest, face_ref, rig->face.head, head_q) ? &head_q : nullptr;
         apply_face(base, rest, *rig, pose, head_carry, deltas);
         if (!pose.group_default(DetailGroup::Extras)) {
             const std::vector<Quat> carry = posed_carry(base, reference);

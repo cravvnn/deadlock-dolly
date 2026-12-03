@@ -1827,7 +1827,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "ee9349b6829993f8421f51ab57ca9f00d8ca1c99813e7dd98053e1daa6a38b18",
+      "sha256": "e8c00b24f3efeb6412849e9d1ad86c0e71f2fdc2d501aee977f07650dea6b573",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2614,7 +2614,7 @@
     },
     {
       "path": "dolly/game_ui_handoff.py",
-      "sha256": "1257ad6f4590c1f99ec4d6910eb3025939def48c584217e9cb2c8cbc035d0478",
+      "sha256": "e96ec3d13668a991b7e94b1b9bf7249f9b089b5ec4b1efc1318666991ec4bdfc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -10940,7 +10940,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "bcadce2024d46a377c794cac571f17fa5e06d45ca15b467a5a20ae5f8c7f289e",
+      "sha256": "ad03797e36f21e2d858b8a02cfd8caf9f320e0d7bca7d125ebb405f6a066efdb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10990,7 +10990,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "53d7e68d65f67b79ed587dcba8faa78d063f76c658988d3321864f37539f572e",
+      "sha256": "539c37a8a6a1959e11a3a2b96fcfa5f53724149d01e6015d826bc569402324fa",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11080,7 +11080,7 @@
     },
     {
       "path": "native/src/dolly_clip_popup.cpp",
-      "sha256": "6b2f5763a2fa5813d6b380fe4c4f4fdaad38dd4c5eed28a2fd3420299db0ac87",
+      "sha256": "2f8da8957836721e29481103c0a6e617f4eed5b558853773536cdd0f1342a13b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11281,7 +11281,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "8439f68f16b3d141cff02de004150e2632297e90a6ee427d22d7e47fb2dfaf11",
+      "sha256": "90ce24e2647724b9454cdcfe528cb93f48670f585fec7a52a4254e54d9f6e412",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11628,7 +11628,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "066ad9aaae9bd0a7ca2dfb2cf3c1c94cb72572bb99fd240d24e55f51a814b38d",
+      "sha256": "523be46bfad647405a4baaf52511aed4eb896597aefad3232c61e6170b5d7b2b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11708,7 +11708,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "05943fd7ab0649ced379a436073dede51b289d2488303a65a997496d44ea4c56",
+      "sha256": "9a71822170cd75598350715e2b03e6651dc835a0bc9d3ace049da3820add4189",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13844,7 +13844,7 @@
     },
     {
       "path": "native/include/dolly_rig_expressions.hpp",
-      "sha256": "c52709daa526cb8f46fe88cf4655f83c075ba62b2fa11fc8470cff6192ecf968",
+      "sha256": "9f6045f6e50773a7325042849b3237538284652224db6b460672fa245f6ee3b0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13869,7 +13869,7 @@
     },
     {
       "path": "native/src/dolly_rig_expressions.cpp",
-      "sha256": "3d6fd972d224b814a46a0559212390d650198b22451bbb346288e1cdf1e310ed",
+      "sha256": "f2a9cf237ba43510b6f43ddbf9142da4d6b1a4c5adea506d2add7b82e7a0dae3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14138,7 +14138,7 @@
     },
     {
       "path": "dolly/stage_mode.py",
-      "sha256": "5359d9556c607875b71a97dccc119b603a46cf4dd48e617db4f10a0a1d9b9ab0",
+      "sha256": "e924d0a54a224b7a2a2c786d0a3277a403ea52da2e0e254440a20dd73d07fc8f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",

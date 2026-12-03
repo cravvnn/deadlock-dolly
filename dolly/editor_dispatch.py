@@ -2300,7 +2300,10 @@ def _dispatch(app, event, bridge, *, publish):
         _native_operation(app, "Entering free camera", app.controller.enter_native_flight, bridge)
     elif action == "panel":
         # Normal F8 is handled locally. From the game's own UI, first return
-        # camera ownership before displaying the editor panel.
+        # camera ownership before displaying the editor panel. Value 2 is a
+        # viewport-orbit handoff while the panel is already open on a held
+        # camera (saved view, Shot scrub or completed path): arm manual mode
+        # in-place without flashing Game UI.
         if event["value"] == 1:
             def return_to_editor():
                 # Both controller handoffs close the console themselves. Let
@@ -2313,6 +2316,9 @@ def _dispatch(app, event, bridge, *, publish):
                     app.controller.toggle_game_ui(enabled=False)
                 bridge.configure_editor(owner="panel")
             _native_operation(app, "Opening in-game editor", return_to_editor, bridge)
+        elif event["value"] == 2:
+            _native_operation(app, "Activating viewport orbit",
+                              lambda: app.controller.enter_native_flight(owner="panel"), bridge)
     elif action == "start_game_follow":
         from .follow_camera import FollowSettings
         settings = FollowSettings(distance=event['value'], shoulder=event['pose'][0],

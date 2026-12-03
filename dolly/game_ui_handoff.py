@@ -81,7 +81,13 @@ class GameUiHandoffMixin:
                               + (" Health panel restoration awaits a valid hero view." if health_pending else ""))
                 return self.status()
             camera_live = (bridge is not None and bridge.status().get("state") == "armed")
-            if self._game_ui_visible or not (self._native_active and self._native_manual and camera_live):
+            editor_status = getattr(bridge, "editor_status", None)
+            native_manual_live = (
+                bool(editor_status().get("manual_active", True))
+                if callable(editor_status) else True
+            )
+            if self._game_ui_visible or not (self._native_active and self._native_manual
+                                             and camera_live and native_manual_live):
                 self.enter_native_flight()
             else:
                 self._hide_game_ui()

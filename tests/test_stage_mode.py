@@ -225,6 +225,34 @@ class StageControllerTests(unittest.TestCase):
         self.assertEqual(console.values["citadel_trooper_spawn_enabled"], 1)
         self.assertEqual(controller._stage_restore, {})
 
+    def test_stage_npc_preamble_silences_and_restores_passive_souls(self):
+        controller, console = stage_controller()
+        originals = {
+            "citadel_tick_gold_payout_for_lowest": 60.0,
+            "citadel_tick_gold_payout_for_second_lowest": 30.0,
+            "citadel_tick_gold_comeback_redirect_payout": 15.0,
+            "citadel_tick_gold_start_time": 120.0,
+            "citadel_bot_passive_gold_enabled": 1.0,
+            "citadel_crate_spawn_enabled": 1.0,
+        }
+        console.values.update(originals)
+        controller._stage_npc_preamble()
+        for name, quiet in stage_mode.STAGE_QUIET_CVARS.items():
+            self.assertEqual(console.values[name], quiet, name)
+            self.assertEqual(controller._stage_restore[name], originals[name], name)
+        # Re-running the preamble after map load preserves the first originals.
+        controller._stage_npc_preamble()
+        for name, orig in originals.items():
+            self.assertEqual(controller._stage_restore[name], orig, name)
+        self.assertIsNone(controller._restore_stage_settings())
+        for name, orig in originals.items():
+            self.assertEqual(console.values[name], orig, name)
+        # Missing quiet cvars on another build are skipped without breaking startup.
+        controller2, console2 = stage_controller()
+        controller2._stage_npc_preamble()
+        for name in stage_mode.STAGE_QUIET_CVARS:
+            self.assertNotIn(name, controller2._stage_restore)
+
     def test_fixed_step_timing_has_no_replay_timescale(self):
         controller, console = stage_controller()
         console.values["demo_timescale"] = 0.5

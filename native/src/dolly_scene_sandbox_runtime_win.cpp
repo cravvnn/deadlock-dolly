@@ -2468,15 +2468,18 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         // Under a clip the quick controls and the Krill, wing and tail axes
         // ride from the upright bind pose onto the clip's posed frame, so a
         // pitched, diving or rolling clip keeps Arm raise lifting toward the
-        // head; Bind and Idle keep the model axes exactly.
+        // head; Bind and Idle keep the model axes exactly. Face controls carry
+        // the head's posed orientation on Idle as well, so heroes whose Idle
+        // turns the head (Ivy, Vyper, Rem) keep Jaw and Tongue aligned.
         const rig::Skeleton* upright = clipped ? &state.skeleton : nullptr;
+        const rig::Skeleton* face_reference = (clipped || idle) ? &state.skeleton : nullptr;
         // Hands, face and extras: a preset hand starts from the bind fingers
         // and Smile / Brows shift the face bones, on a scratch copy of the
         // base; Look at camera aims at the main view's camera.
         const bool details = pose && !pose->details_default() && state.expressions.fits(base);
         const rig::Skeleton& shown =
             details && rig::shape_skeleton(base, state.skeleton, state.expressions, *pose,
-                                           state.shaped, upright)
+                                           state.shaped, face_reference)
                 ? state.shaped
                 : base;
         rig::LookTarget look;
@@ -2492,7 +2495,8 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         auto deltas =
             pose && pose->edited()
                 ? rig::character_deltas(shown, state.map, details ? &state.expressions : nullptr,
-                                        *pose, look.valid ? &look : nullptr, upright)
+                                        *pose, look.valid ? &look : nullptr, upright,
+                                        face_reference)
                 : std::vector<rig::Quat>{};
         static const std::vector<rig::Attachment> kNone;
         const std::vector<rig::Attachment>& attach =

@@ -762,6 +762,10 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.ik_hover = sandbox.ik_hover_axis = -1;
     clear_drawer_drags(sandbox);
     sandbox.orbit.active = false;
+    sandbox.orbit.pending = false;
+    sandbox.orbit.handoff_sent = false;
+    sandbox.fx_browser.open = false;
+    sandbox.fx_browser.rect = ImVec4();
     clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
     weather_runtime::clear_surface_snapshot();
@@ -1039,15 +1043,17 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     auto& orbit = sandbox.orbit;
     auto& io = ImGui::GetIO();
     // Only the F8 editor drives the live paused manual camera this way.
-    const bool camera_live = state.enabled && state.ready && state.paused && state.manual_active &&
-                             !state.playing && !state.busy && !state.attach_preview &&
-                             !state.bone_picker && !state.object_picker &&
-                             state.owner == EditorOwner::Panel && state.horizontal_fov > 1 &&
-                             !rail_picker_mode_;
-    if (!camera_live) {
+    const bool panel_view = state.enabled && state.ready && state.paused && !state.playing &&
+                            !state.attach_preview && !state.bone_picker && !state.object_picker &&
+                            state.owner == EditorOwner::Panel && state.horizontal_fov > 1 &&
+                            !rail_picker_mode_;
+    if (!panel_view) {
         orbit.active = false;
+        orbit.pending = false;
+        orbit.handoff_sent = false;
         return;
     }
+    const bool camera_live = state.manual_active && !state.busy;
     const auto scene_ptr = editor_scene_sandbox_snapshot();
     static const SceneSandboxConfig kEmptyScene{};
     const SceneSandboxConfig& scene = scene_ptr ? *scene_ptr : kEmptyScene;
@@ -1055,10 +1061,27 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
         std::min<unsigned>(scene_ptr ? scene.count : 0u, unsigned(ss::kMaxItems));
     const float scale = rail_layout_scale(io.DisplaySize);
     const bool gesture = sandbox.busy();
-    if (orbit.active && (!ImGui::IsMouseDown(2) || gesture))
+    if (!ImGui::IsMouseDown(2) || gesture) {
         orbit.active = false;
-    if (!orbit.active && ImGui::IsMouseClicked(2) && !over_chrome && !gesture &&
-        !ImGui::IsAnyItemActive()) {
+        orbit.pending = false;
+        orbit.handoff_sent = false;
+    }
+    // Middle-clicking inside the 3D scene always takes over from a lingering
+    // text input (Dear ImGui only clears active inputs on left-click) and arms
+    // a pending orbit so a 1-frame busy window or held saved camera never drops
+    // the press.
+    if (!orbit.active && !orbit.pending && ImGui::IsMouseClicked(2) && !over_chrome && !gesture &&
+        !ImGui::IsMouseDown(0)) {
+        if (ImGui::IsAnyItemActive())
+            ImGui::ClearActiveID();
+        orbit.pending = true;
+        if (!state.manual_active && !state.busy && !orbit.handoff_sent &&
+            editor_enqueue(EditorAction::Panel, 2))
+            orbit.handoff_sent = true;
+    }
+    if (orbit.pending && camera_live) {
+        orbit.pending = false;
+        orbit.handoff_sent = false;
         orbit.active = true;
         orbit.last = io.MousePos;
         // Grabbing the viewport hands the camera back from the Anim lock.
@@ -1066,46 +1089,54 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
         orbit_pivot(state, sandbox, scene, scene_count, orbit.pivot);
     }
     if (orbit.active) {
-        orbit.pan = io.KeyShift;
-        const double dx = double(io.MousePos.x) - double(orbit.last.x);
-        const double dy = double(io.MousePos.y) - double(orbit.last.y);
-        orbit.last = io.MousePos;
-        if ((dx != 0.0 || dy != 0.0) && std::isfinite(dx) && std::isfinite(dy)) {
-            OrbitStep step{};
-            for (int axis = 0; axis < 3; ++axis)
-                step.pivot[axis] = orbit.pivot[axis];
-            step.has_pivot = true;
-            CameraPose pose = state.pose;
-            if (orbit.pan) {
-                // Grab-pan at the pivot depth: the pivot keeps its place under
-                // the pointer and travels with the camera.
-                const SourceAxes axes = source_axes(pose[3], pose[4], pose[5]);
-                double depth = 0;
+        if (!state.manual_active) {
+            orbit.active = false;
+        } else if (state.busy) {
+            // Keep the held drag alive across a brief busy tick without a jump.
+            orbit.last = io.MousePos;
+        } else {
+            orbit.pan = io.KeyShift;
+            const double dx = double(io.MousePos.x) - double(orbit.last.x);
+            const double dy = double(io.MousePos.y) - double(orbit.last.y);
+            orbit.last = io.MousePos;
+            if ((dx != 0.0 || dy != 0.0) && std::isfinite(dx) && std::isfinite(dy)) {
+                OrbitStep step{};
                 for (int axis = 0; axis < 3; ++axis)
-                    depth += (orbit.pivot[axis] - pose[std::size_t(axis)]) *
-                             axes.forward[std::size_t(axis)];
-                const double units =
-                    orbit_pan_units(depth, state.horizontal_fov, double(io.DisplaySize.x));
-                orbit_pan_vector(pose, dx, dy, units, step.pan);
-            } else {
-                // Turntable: horizontal turns about world Z, vertical tilts,
-                // clamped at +/-82 degrees; Ctrl is fine. The view eases onto
-                // the pivot while it turns.
-                const double rate =
-                    kOrbitDegreesPerPixel / double(std::max(scale, .25f)) * (io.KeyCtrl ? .25 : 1.);
-                step.yaw = -dx * rate;
-                step.pitch = dy * rate;
-                step.aim = 1. - std::exp(-double(std::clamp(io.DeltaTime, 0.f, .1f)) / .2);
+                    step.pivot[axis] = orbit.pivot[axis];
+                step.has_pivot = true;
+                CameraPose pose = state.pose;
+                if (orbit.pan) {
+                    // Grab-pan at the pivot depth: the pivot keeps its place under
+                    // the pointer and travels with the camera.
+                    const SourceAxes axes = source_axes(pose[3], pose[4], pose[5]);
+                    double depth = 0;
+                    for (int axis = 0; axis < 3; ++axis)
+                        depth += (orbit.pivot[axis] - pose[std::size_t(axis)]) *
+                                 axes.forward[std::size_t(axis)];
+                    const double units =
+                        orbit_pan_units(depth, state.horizontal_fov, double(io.DisplaySize.x));
+                    orbit_pan_vector(pose, dx, dy, units, step.pan);
+                } else {
+                    // Turntable: horizontal turns about world Z, vertical tilts,
+                    // clamped at +/-82 degrees; Ctrl is fine. The view eases onto
+                    // the pivot while it turns.
+                    const double rate = kOrbitDegreesPerPixel / double(std::max(scale, .25f)) *
+                                        (io.KeyCtrl ? .25 : 1.);
+                    step.yaw = -dx * rate;
+                    step.pitch = dy * rate;
+                    step.aim = 1. - std::exp(-double(std::clamp(io.DeltaTime, 0.f, .1f)) / .2);
+                }
+                if (editor_request_orbit(step))
+                    for (int axis = 0; axis < 3; ++axis)
+                        orbit.pivot[axis] += step.pan[axis];
             }
-            if (editor_request_orbit(step))
-                for (int axis = 0; axis < 3; ++axis)
-                    orbit.pivot[axis] += step.pan[axis];
         }
     }
     // Wheel dolly along the orbit arm while something is selected (or the Rig
     // drawer is open), never over chrome or a popup, during a held Move
     // gesture (its depth push / pull) or a Library tile drag.
-    if (io.MouseWheel != 0.0f && !over_chrome && !sandbox.busy() && (sandbox.selected < scene_count || rail_rig_drawer_open())) {
+    if (camera_live && io.MouseWheel != 0.0f && !over_chrome && !gesture &&
+        (sandbox.selected < scene_count || rail_rig_drawer_open())) {
         OrbitStep step{};
         if (orbit.active) {
             for (int axis = 0; axis < 3; ++axis)
@@ -1180,6 +1211,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // The floating Browse clips popup is chrome too.
     {
         const ImVec4 popup = clip_popup_rect();
+        if (popup.z > popup.x && io.MousePos.x >= popup.x - 4 * scale &&
+            io.MousePos.x <= popup.z + 4 * scale && io.MousePos.y >= popup.y - 4 * scale &&
+            io.MousePos.y <= popup.w + 4 * scale)
+            over_drawer = true;
+    }
+    // The floating Browse FX popup is chrome too: scrolling its list must
+    // never dolly or orbit the camera behind it.
+    if (fx_browser_open()) {
+        const ImVec4 popup = fx_browser_rect(0);
         if (popup.z > popup.x && io.MousePos.x >= popup.x - 4 * scale &&
             io.MousePos.x <= popup.z + 4 * scale && io.MousePos.y >= popup.y - 4 * scale &&
             io.MousePos.y <= popup.w + 4 * scale)

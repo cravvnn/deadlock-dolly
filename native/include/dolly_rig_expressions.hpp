@@ -285,10 +285,13 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
 // angles compose on top). Without a fitting rig this is pose_deltas.
 // `reference` is the upright pose a clip replaced (pose_deltas): the quick
 // controls and the Krill, wing and tail axes ride from it onto `base`.
+// `face_reference` (defaulting to `reference`) carries the head's posed frame
+// for face controls even on an Idle pose whose head turns away from bind.
 std::vector<Quat> character_deltas(const Skeleton& base, const RigMap& map,
                                    const ExpressionRig* rig, const Pose& pose,
                                    const LookTarget* look,
-                                   const Skeleton* reference = nullptr);
+                                   const Skeleton* reference = nullptr,
+                                   const Skeleton* face_reference = nullptr);
 
 // ----- Kernels (exposed for tests) ---------------------------------------------------
 

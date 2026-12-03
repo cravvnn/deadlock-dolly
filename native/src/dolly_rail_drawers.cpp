@@ -1844,6 +1844,15 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
                       "the way too.");
         sandbox.rig_rects[12] = last_item_rect();
         (void)looking_live;
+    } else {
+        const char* note =
+            (features & rig::kFeatureTongue)
+                ? "This hero's stock model exposes jaw and tongue bones only (no eyes, "
+                  "eyelids, brows or lips)."
+                : "This hero's stock model exposes jaw bones only (no eyes, eyelids, "
+                  "brows or lips).";
+        k::InfoButton("##rig-face-info", note);
+        sandbox.rig_rects[12] = last_item_rect();
     }
     // Reset clears the eyes and the expression together as one undo step.
     const bool face_edited = group_edited(value, rig::DetailGroup::Face);

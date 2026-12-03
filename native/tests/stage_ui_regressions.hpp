@@ -629,6 +629,14 @@ static void stage_ui_captures(const char* output) {
         settle(2);
         move(center(panel.fx_browser_rect(4)));
         settle(2);
+        // Scrolling inside Browse FX must never dolly the camera behind it.
+        dolly::orbit_steps.clear();
+        io.AddMouseWheelEvent(0.0f, -2.0f);
+        frame();
+        io.AddMouseWheelEvent(0.0f, 0.0f);
+        frame();
+        require(dolly::orbit_steps.empty(),
+                "Stage FX: scrolling inside Browse FX leaked a zoom step to the viewport camera");
         capture("stage_fx_browser");
         // A row click adds it at the playhead on the selected character (Haze)
         // and closes Browse FX.
@@ -643,6 +651,39 @@ static void stage_ui_captures(const char* output) {
                     observed_actions[0].pose[3] == double(fxw::kDurationDefault) &&
                     !panel.fx_browser_open(),
                 "Stage FX: a Browse FX row did not send one SceneAnimFxAdd (192) and close");
+        // Viewport MMB orbit resilience: a transient busy tick or a held
+        // non-manual camera (saved view / completed path) must not eat a held
+        // middle-mouse press in the 3D scene.
+        {
+            const ImVec2 scene_pt(960.0f, 360.0f);
+            move(scene_pt);
+            snapshot.busy = true;
+            io.AddMouseButtonEvent(2, true);
+            frame();
+            require(!panel.sandbox_orbit_active(), "orbit waits while busy");
+            snapshot.busy = false;
+            frame();
+            require(panel.sandbox_orbit_active(),
+                    "Stage UI: MMB pressed during a transient busy tick did not activate orbit");
+            io.AddMouseButtonEvent(2, false);
+            frame();
+            require(!panel.sandbox_orbit_active(), "orbit releases with MMB");
+
+            observed_actions.clear();
+            snapshot.manual_active = false;
+            io.AddMouseButtonEvent(2, true);
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::Panel &&
+                        observed_actions[0].value == 2.0,
+                    "Stage UI: MMB on a held non-manual view did not request in-place manual handoff");
+            snapshot.manual_active = true;
+            frame();
+            require(panel.sandbox_orbit_active(),
+                    "Stage UI: MMB orbit did not resume once manual_active arrived");
+            io.AddMouseButtonEvent(2, false);
+            frame();
+        }
         SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", nullptr);
         std::filesystem::remove_all(catalog_dir, error);
         dolly::stage_fx_stub = saved_fx;
