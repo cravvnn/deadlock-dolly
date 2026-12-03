@@ -21,7 +21,7 @@ the replay-event page:
 | replay event sideband | 2,125,824 | 32,768 |
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
-| **Anim timeline** (`DLYANM01` ABI 1) | **2,203,648** | **65,536** |
+| **Anim timeline** (`DLYANM01` ABI 3) | **2,203,648** | **65,536** |
 | total | | **2,269,184** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
@@ -49,7 +49,7 @@ then copy rows.
 | --- | --- | --- | --- |
 | 0 | `magic` | `char[8]` | `"DLYSCN01"` |
 | 8 | `sequence` | `uint32` | seqlock sequence |
-| 12 | `abi` | `uint32` | `1` |
+| 12 | `abi` | `uint32` | `2` (ABI 2 appends `softness` to each row) |
 | 16 | `flags` | `uint32` | bit0 sandbox open/active, bit1 favorite thumbnails pre-warmed |
 | 20 | `count` | `uint32` | rows in use, `0..64` |
 | 24 | `selected` | `uint32` | selected placed index, `0xFFFFFFFF` = none |
@@ -57,7 +57,7 @@ then copy rows.
 | 32 | `reserved` | `uint32` | `0` |
 | 36 | `cache_dir` | `char[260]` | UTF-8 NUL-terminated `%LOCALAPPDATA%\DeadlockDolly\cache\scene_sandbox` |
 
-### Row: `<4I14f256s64s>` — 392 bytes
+### Row: `<4I14f256s64sf>` — 396 bytes
 
 | byte | field | type | meaning |
 | --- | --- | --- | --- |
@@ -81,8 +81,19 @@ then copy rows.
 | 68 | `outer_cone` | `float` | 1 .. 89.5 degrees, >= inner_cone |
 | 72 | `model` | `char[256]` | UTF-8 NUL-terminated stock `models/.../*.vmdl_c`; empty for lights |
 | 328 | `name` | `char[64]` | UTF-8 NUL-terminated display label |
+| 392 | `softness` | `float` | light softness 0 .. 1 (0 on props; ABI 2) |
 
-Row block: `296 + 64 * 392 = 25,384` bytes, inside the 32,768-byte page.
+Row block: `296 + 64 * 396 = 25,640` bytes, inside the 32,768-byte page and
+before the status tail at page + 28,672. ABI 1 (392-byte rows, 25,384 bytes)
+is rejected whole by an ABI 2 reader.
+
+`softness` works like Blender's light radius and spot blend
+(`dolly_scene_sandbox.cpp`): a barn light's range fade skirt grows from 10 %
+to 90 %, a spot or omni light gets a luminaire radius of
+`softness * min(range * 0.12, 32)` units, barn doors feather (`+0xA0`/`+0xA4`
+become `clamp(1 - softness, 0.02, 0.9999999)`), a spot's inner cone narrows to
+`inner * (1 - 0.85 * softness)`, and a directional / ortho light's falloff
+becomes `1 + 2 * softness`. `0` reproduces every earlier descriptor bit for bit.
 
 ### Character poses: `DLYRIG01` in the rig page — 10,264 bytes
 
@@ -415,7 +426,7 @@ pivot distance inside 24-2048 u.
 A `stock_prop` row carries the real model path; the library index is only the
 editor's fallback proxy shape. Legacy ids never move.
 
-### Anim timeline: `DLYANM01` in the Anim page — 52,528 bytes
+### Anim timeline: `DLYANM01` in the Anim page — 56,624 bytes
 
 The bottom dock's Anim mode (`dolly/anim_timeline.py`,
 `native/include/dolly_anim_timeline.hpp`). One seqlocked block at the start of
@@ -424,10 +435,10 @@ even when complete). Little-endian, packed. Time is shot seconds.
 
 | part | struct | bytes | count | fields |
 | --- | --- | --- | --- | --- |
-| header | `<8s8I2f>` | 48 | 1 | magic `DLYANM01`, sequence, abi `1`, flags (bit 0 loop), strip count, pose key count, move key count, pose row count, reserved `0`, duration (1..300 s), playhead (0..duration) |
+| header | `<8s8I2f>` | 48 | 1 | magic `DLYANM01`, sequence, abi `3`, flags (bit 0 loop), strip count, pose key count, move key count, pose row count, reserved `0`, duration (1..300 s), playhead (0..duration) |
 | strip | `<3I4f>` | 28 | 64 | uid, clip id, flags (1 loop, 2 in place), start, length (>= 0.05 s), trim in (clip seconds), speed |
 | pose key | `<4If>` | 20 | 128 | uid, easing (0 Linear, 1 Smooth, 2 Step), first payload row, row count, time |
-| move key | `<3I12f>` | 60 | 256 | uid, easing, flags (1 light), time, position xyz, angles pitch / yaw / roll, scale, intensity, color rgb |
+| move key | `<3I16f>` | 76 | 256 | uid, easing, flags (1 light, 2 hidden), time, position xyz, angles pitch / yaw / roll, scale, intensity, color rgb, radius, inner cone, outer cone, softness (0..1, ABI 3) |
 | pose row | `<I3f>` | 16 | 2,048 | a `DLYRIG01` row without its uid: key, value[3] |
 
 A pose key's payload holds only the pose layers (quick controls, bone
@@ -481,7 +492,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 183` (179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 184` (183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -521,6 +532,7 @@ preset action, 168 before the stage 3 rig actions).
 | 181 | `scene_anim_clip` | placed index (add, chain) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros; op `3` chain: clip id, length, blend (0..1 s), speed, flags, promote length (0 or >= 0.05 s); op `4` duplicate after: blend, zeros |
 | 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete |
 | 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color) |
+| 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius) |
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets

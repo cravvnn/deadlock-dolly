@@ -234,6 +234,7 @@ def build_scene(app):
         focus_camera=app._scene_focus_camera,
         aim_from_camera=app._scene_aim_from_camera,
         object_changed=app._scene_object_changed,
+        key_object=app._scene_key_object,
         request_thumbnails=app._scene_request_thumbnails,
         thumbnail_file=app._scene_thumbnail_file,
     ))

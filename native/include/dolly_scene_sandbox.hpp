@@ -23,7 +23,8 @@
 namespace dolly::scene_sandbox {
 
 inline constexpr char kMagic[8] = {'D', 'L', 'Y', 'S', 'C', 'N', '0', '1'};
-inline constexpr std::uint32_t kAbi = 1;
+// ABI 2 appends a light `softness` (0..1) to every row (396-byte rows).
+inline constexpr std::uint32_t kAbi = 2;
 inline constexpr std::size_t kMaxItems = 64;
 inline constexpr std::size_t kModelBytes = 256;
 inline constexpr std::size_t kNameBytes = 64;
@@ -88,9 +89,11 @@ inline constexpr float kInnerConeMin = 0.0f;
 inline constexpr float kInnerConeMax = 89.0f;
 inline constexpr float kOuterConeMin = 1.0f;
 inline constexpr float kOuterConeMax = 89.5f;
+inline constexpr float kSoftnessMin = 0.0f;
+inline constexpr float kSoftnessMax = 1.0f;
 
 inline constexpr std::size_t kHeaderBytes = 296;
-inline constexpr std::size_t kRowBytes = 392;
+inline constexpr std::size_t kRowBytes = 396;
 inline constexpr std::size_t kBlockBytes = kHeaderBytes + kMaxItems * kRowBytes;
 
 // CLightObjectDesc (scenesystem, build 6883): 0x120 bytes, copied into the
@@ -113,7 +116,7 @@ struct SceneSandboxWireHeader {
     std::uint32_t reserved;
     char cache_dir[kCacheDirBytes];
 };
-// `<4I14f256s64s>` from the wire contract.
+// `<4I14f256s64sf>` from the wire contract (ABI 2 appends softness).
 struct SceneSandboxWireRow {
     std::uint32_t uid;
     std::uint32_t flags;
@@ -129,6 +132,7 @@ struct SceneSandboxWireRow {
     float outer_cone;
     char model[kModelBytes];
     char name[kNameBytes];
+    float softness;  // light softness 0..1 (0 on props)
 };
 struct SceneSandboxWireBlock {
     SceneSandboxWireHeader header;
@@ -137,8 +141,9 @@ struct SceneSandboxWireBlock {
 #pragma pack(pop)
 
 static_assert(sizeof(SceneSandboxWireHeader) == kHeaderBytes, "DLYSCN01 header is 296 bytes");
-static_assert(sizeof(SceneSandboxWireRow) == kRowBytes, "DLYSCN01 row is 392 bytes");
-static_assert(sizeof(SceneSandboxWireBlock) == kBlockBytes, "DLYSCN01 block is 25384 bytes");
+static_assert(sizeof(SceneSandboxWireRow) == kRowBytes, "DLYSCN01 row is 396 bytes");
+static_assert(sizeof(SceneSandboxWireBlock) == kBlockBytes && kBlockBytes == 25640,
+              "DLYSCN01 block is 25640 bytes");
 static_assert(offsetof(SceneSandboxWireHeader, sequence) == 8, "Seqlock sequence offset");
 static_assert(offsetof(SceneSandboxWireHeader, abi) == 12, "Header ABI offset");
 static_assert(offsetof(SceneSandboxWireHeader, flags) == 16, "Header flags offset");
@@ -161,6 +166,7 @@ static_assert(offsetof(SceneSandboxWireRow, inner_cone) == 64, "Row inner cone o
 static_assert(offsetof(SceneSandboxWireRow, outer_cone) == 68, "Row outer cone offset");
 static_assert(offsetof(SceneSandboxWireRow, model) == 72, "Row model offset");
 static_assert(offsetof(SceneSandboxWireRow, name) == 328, "Row name offset");
+static_assert(offsetof(SceneSandboxWireRow, softness) == 392, "Row softness offset");
 
 // One decoded, validated placed item. `model` is the normalized engine source
 // path (models/.../*.vmdl), empty for a light or a proxy-only prop row;
@@ -179,6 +185,9 @@ struct Item {
     float radius = 0;
     float inner_cone = 0;
     float outer_cone = 0;
+    // Blender-style light softness 0..1: a softer range fade, a luminaire
+    // radius, feathered barn doors and spot edges (0 = the legacy hard light).
+    float softness = 0;
     char model[kModelBytes]{};
     char wire_model[kModelBytes]{};
     char name[kNameBytes]{};
@@ -493,14 +502,60 @@ bool uses_barn_light(std::uint32_t wire_type) noexcept;
 // for an omni). With shadows a cone up to 45 degrees is one frustum, up to 135
 // five, else six cube faces; without shadows it is one bounding box. Returns
 // the desc count (0 on invalid input).
+// `size_y` is the luminaire (source) radius at +0xE8 (header.cone[2]); 0 is a
+// point source, the legacy output.
 std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, float range,
                                    float outer, float inner, float skirt,
-                                   unsigned char (*out)[kBarnDescBytes]) noexcept;
+                                   unsigned char (*out)[kBarnDescBytes],
+                                   float size_y = 0.0f) noexcept;
 // Rectangular projector: one light_omni2 face-0 frustum whose horizontal and
 // vertical half-angles are independent and whose cone falloff is flat.
+// `softness` > 0 feathers the barn doors (+0xA0/+0xA4); 0 keeps them hard.
 bool generate_barn_projector_desc(const float color[3], float range, float half_width,
                                   float half_height, float skirt,
-                                  unsigned char* out) noexcept;
+                                  unsigned char* out, float softness = 0.0f) noexcept;
+
+// ----- Light softness (Blender's light radius / spot blend) ------------------
+// Softness 0..1 (non-finite reads as 0). Every mapping returns the exact legacy
+// value at 0, so an unsoftened light's descriptors stay bit-identical.
+inline constexpr float kSoftSkirtMax = 0.90f;          // range fade skirt at 1
+inline constexpr float kSoftLuminaireShare = 0.12f;    // of the range
+inline constexpr float kSoftLuminaireMax = 32.0f;      // units
+inline constexpr float kSoftSpotBlend = 0.85f;         // inner cone shrink at 1
+inline constexpr float kSoftBarnEdgeMin = 0.02f;
+inline constexpr float kSoftBarnEdgeMax = 0.9999999f;
+inline float clamp_softness(float softness) noexcept {
+    // NaN fails both comparisons and reads as 0.
+    return softness > 0.0f ? (softness < 1.0f ? softness : 1.0f) : 0.0f;
+}
+// Range fade skirt: kBarnSkirt (a sharp 10 % cliff) up to 90 % feathering.
+inline float barn_skirt(float softness) noexcept {
+    const float s = clamp_softness(softness);
+    return s > 0.0f ? kBarnSkirt + s * (kSoftSkirtMax - kBarnSkirt) : kBarnSkirt;
+}
+// Luminaire radius for spot and omni lights (softer hotspots and highlights).
+inline float luminaire_size(float softness, float range) noexcept {
+    const float s = clamp_softness(softness);
+    if (!(s > 0.0f) || !(range > 0.0f))
+        return 0.0f;
+    const float reach = range * kSoftLuminaireShare;
+    return s * (reach < kSoftLuminaireMax ? reach : kSoftLuminaireMax);
+}
+// Barn-door feather written to +0xA0/+0xA4 while softness > 0.
+inline float barn_edge_softness(float softness) noexcept {
+    const float edge = 1.0f - clamp_softness(softness);
+    return edge < kSoftBarnEdgeMin ? kSoftBarnEdgeMin
+                                   : (edge > kSoftBarnEdgeMax ? kSoftBarnEdgeMax : edge);
+}
+// Spot blend: the inner cone narrows so the edge falls off over a wider band.
+inline float spot_soft_inner(float inner, float softness) noexcept {
+    const float s = clamp_softness(softness);
+    return s > 0.0f ? inner * (1.0f - s * kSoftSpotBlend) : inner;
+}
+// Directional / ortho CLightObjectDesc falloff (+0x20): 1 (legacy) .. 3.
+inline float directional_falloff(float softness) noexcept {
+    return 1.0f + clamp_softness(softness) * 2.0f;
+}
 
 struct BarnLight {
     std::uint32_t count = 0;
@@ -563,6 +618,7 @@ struct LiveItem {
     float radius = 0;
     float inner_cone = 0;
     float outer_cone = 0;
+    float softness = 0;
     char model[kModelBytes]{};
     bool is_light = false;
     LiveState state = LiveState::Pending;

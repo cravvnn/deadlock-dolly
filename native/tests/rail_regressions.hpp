@@ -904,11 +904,23 @@ static void sandbox_regressions() {
     require(panel.sandbox_disclosure(2), "Transform & layers did not open");
     settle();
     {
-        // Key diamonds: Transform & layers, Beam & shadows and Visible each
-        // carry a 14 px diamond inside the drawer, clear of one another.
-        const ImRect inner = drawer()->InnerRect;
-        ImVec4 keys[3];
-        for (unsigned at = 0; at < 3; ++at) {
+        // Key diamonds: Transform & layers, Beam & shadows, Visible and the
+        // light's Softness each carry a 14 px diamond inside the drawer, clear
+        // of one another. Scroll the drawer so the Transform diamond (below
+        // the Softness row) is in view before it is clicked.
+        ImRect inner = drawer()->InnerRect;
+        if (panel.sandbox_key_rect(0).w > inner.Max.y - 4.0f) {
+            ImGui::SetScrollY(drawer(), drawer()->Scroll.y + panel.sandbox_key_rect(0).w -
+                                            inner.Max.y + 24.0f);
+            frame();
+            settle();
+            inner = drawer()->InnerRect;
+        }
+        require(panel.sandbox_key_rect(0).w <= inner.Max.y &&
+                    panel.sandbox_key_rect(3).y >= inner.Min.y,
+                "Scene inspector: the key diamonds do not fit the scrolled drawer");
+        ImVec4 keys[4];
+        for (unsigned at = 0; at < 4; ++at) {
             keys[at] = panel.sandbox_key_rect(at);
             require(keys[at].z > keys[at].x && keys[at].w > keys[at].y,
                     "Scene inspector: a key diamond did not draw");
@@ -918,8 +930,8 @@ static void sandbox_regressions() {
                                                                     io.DisplaySize)) <= 1.0f,
                     "Scene inspector: a key diamond is not 14 px wide");
         }
-        for (unsigned a = 0; a < 3; ++a)
-            for (unsigned b = a + 1; b < 3; ++b)
+        for (unsigned a = 0; a < 4; ++a)
+            for (unsigned b = a + 1; b < 4; ++b)
                 require(!(std::min(keys[a].z, keys[b].z) > std::max(keys[a].x, keys[b].x) &&
                           std::min(keys[a].w, keys[b].w) > std::max(keys[a].y, keys[b].y)),
                         "Scene inspector: two key diamonds overlap");
@@ -1660,6 +1672,33 @@ static void rail_left_captures(const char* output) {
     frame();
     settle(40);
     capture("left_scene");
+    // 3a. Stage 37: the selected spot at 40 % softness, the drawer scrolled
+    //     so the Softness slider and its key diamond are in view.
+    {
+        sb.items[1].softness = 0.4f;
+        ++sb.sequence;
+        settle(4);
+        auto* body = drawer();
+        require(body != nullptr, "Left rail capture: Scene drawer missing");
+        const ImVec4 diamond = panel.sandbox_key_rect(3);
+        require(diamond.z > diamond.x, "Left rail capture: the Softness key diamond is missing");
+        if (diamond.w > body->InnerRect.Max.y - 40.0f) {
+            ImGui::SetScrollY(body, body->Scroll.y + diamond.w - body->InnerRect.Max.y + 120.0f);
+            settle(4);
+        }
+        dolly::rail_fields::ReadoutRects softness{};
+        require(dolly::rail_fields::FindReadout("Softness###sandbox-softness", &softness),
+                "Left rail capture: Softness readout missing");
+        const ImVec2 at = softness.value.GetCenter();
+        io.AddMousePosEvent(at.x, at.y);
+        settle(30);
+        capture("left_scene_light_softness");
+        io.AddMousePosEvent(-100, -100);
+        ImGui::SetScrollY(drawer(), 0.0f);
+        sb.items[1].softness = 0.0f;
+        ++sb.sequence;
+        settle(4);
+    }
     // 3b. A slider value: the hover pill, then the inline entry typing over it.
     {
         dolly::rail_fields::ReadoutRects intensity{};

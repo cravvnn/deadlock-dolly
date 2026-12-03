@@ -1535,6 +1535,25 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             // so releasing it leaves the camera exactly where it was dropped.
             editor_apply_orbit_view(manual_pose);
             editor_integrate_flight(manual_pose, real_delta);
+            // Anim dock Camera Lock: the live paused manual pose follows the
+            // compiled camera path at the Anim clock while scrubbing or
+            // playing the dock. Only this rendered pose changes; no camera
+            // session, lease, recording or Replay playback state is touched.
+            if (editor_anim_camera_lock() && editor_owner() == EditorOwner::Panel) {
+                const auto clock = scene_sandbox_runtime::anim_clock();
+                const auto viz = visualization_snapshot();
+                // A timeline with no track has no running clock: the dock's
+                // published playhead (a camera key click) is the time then.
+                double time = clock.time;
+                if (!clock.active) {
+                    const auto timeline = editor_scene_anim_snapshot();
+                    time = timeline ? double(timeline->playhead) : 0.0;
+                }
+                CameraPose evaluated{};
+                if (viz && viz->camera_count() && viz->evaluate_pose(time, evaluated) &&
+                    pose_valid(evaluated))
+                    manual_pose = evaluated;
+            }
         }
         if (!pose_valid(manual_pose)) {
             fault = 16;

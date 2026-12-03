@@ -169,7 +169,8 @@ bool decode(const WireBlock& block, Timeline& out) {
             ok = ok && finite(row.radius) && row.radius >= kRadiusMin && row.radius <= kRadiusMax &&
                  finite(row.inner_cone) && row.inner_cone >= 0.0f &&
                  row.inner_cone <= kInnerConeMax && finite(row.outer_cone) &&
-                 row.outer_cone >= kOuterConeMin && row.outer_cone <= kOuterConeMax;
+                 row.outer_cone >= kOuterConeMin && row.outer_cone <= kOuterConeMax &&
+                 finite(row.softness) && row.softness >= 0.0f && row.softness <= 1.0f;
         }
         if (!ok) {
             ++result.rejected;
@@ -191,6 +192,7 @@ bool decode(const WireBlock& block, Timeline& out) {
         key.radius = key.light ? row.radius : 0.0f;
         key.inner_cone = key.light ? row.inner_cone : 0.0f;
         key.outer_cone = key.light ? row.outer_cone : 0.0f;
+        key.softness = key.light ? row.softness : 0.0f;
         result.moves.push_back(key);
     }
     out = std::move(result);
@@ -576,7 +578,8 @@ bool MoveSample::same(const MoveSample& other) const noexcept {
             return false;
     return scale == other.scale && visible == other.visible && light == other.light &&
            intensity == other.intensity && radius == other.radius &&
-           inner_cone == other.inner_cone && outer_cone == other.outer_cone;
+           inner_cone == other.inner_cone && outer_cone == other.outer_cone &&
+           softness == other.softness;
 }
 
 bool move_row(const Timeline* timeline, std::uint32_t uid, double t, double row[7]) noexcept {
@@ -619,6 +622,7 @@ bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t,
     out.radius = lerp(a.radius, b.radius, u);
     out.inner_cone = lerp(a.inner_cone, b.inner_cone, u);
     out.outer_cone = lerp(a.outer_cone, b.outer_cone, u);
+    out.softness = lerp(a.softness, b.softness, u);
     return true;
 }
 

@@ -332,7 +332,25 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     } catch (const std::exception&) {
         return fail("Could not allocate bounded viewer geometry");
     }
+    candidate.path_ = std::move(path);
     *this = std::move(candidate);
+    return true;
+}
+
+bool VisualizationPath::evaluate_pose(double time, CameraPose& out) const noexcept {
+    if (!enabled_ || camera_count_ == 0 || graph_keys_.empty() || !std::isfinite(time))
+        return false;
+    CameraPose pose{};
+    if (camera_count_ == 1) {
+        pose = graph_keys_.front().pose;
+    } else {
+        const double first = graph_keys_.front().time, last = graph_keys_.back().time;
+        if (!path_.evaluate(std::clamp(time, first, last), pose))
+            return false;
+    }
+    if (!valid_pose(pose))
+        return false;
+    out = pose;
     return true;
 }
 

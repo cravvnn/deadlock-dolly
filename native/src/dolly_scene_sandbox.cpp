@@ -150,7 +150,8 @@ bool same_light(const LiveItem& live, const Item& item) noexcept {
         if (live.color[index] != item.color[index])
             return false;
     return live.intensity == item.intensity && live.radius == item.radius &&
-           live.inner_cone == item.inner_cone && live.outer_cone == item.outer_cone;
+           live.inner_cone == item.inner_cone && live.outer_cone == item.outer_cone &&
+           live.softness == item.softness;
 }
 
 bool same_model(const LiveItem& live, const Item& item) noexcept {
@@ -231,7 +232,7 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     }
     if (!finite3(row.position) || !finite3(row.angles) || !finite3(row.color) ||
         !finite(row.scale) || !finite(row.intensity) || !finite(row.radius) ||
-        !finite(row.inner_cone) || !finite(row.outer_cone)) {
+        !finite(row.inner_cone) || !finite(row.outer_cone) || !finite(row.softness)) {
         if (error)
             *error = "row contains a non-finite value";
         return false;
@@ -259,7 +260,8 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
         !in_range(row.radius, kRadiusMin, kRadiusMax) ||
         !in_range(row.inner_cone, kInnerConeMin, kInnerConeMax) ||
         !in_range(row.outer_cone, kOuterConeMin, kOuterConeMax) ||
-        row.outer_cone < row.inner_cone) {
+        row.outer_cone < row.inner_cone ||
+        !in_range(row.softness, kSoftnessMin, kSoftnessMax)) {
         if (error)
             *error = "row light parameters are outside the reviewed range";
         return false;
@@ -284,6 +286,7 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     item.radius = row.radius;
     item.inner_cone = row.inner_cone;
     item.outer_cone = row.outer_cone;
+    item.softness = light ? row.softness : 0.0f;
     item.is_light = light;
     std::memcpy(item.name, row.name, sizeof(item.name));
     if (!accept_model(row, item, error))
@@ -544,7 +547,9 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
         store_f32(out, offset + 8, blue);
     }
     store_f32(out, kDescRange, item.radius);
-    store_f32(out, kDescFalloff, 1.0f);
+    // Softness widens the parallel (directional / ortho) beam falloff; local
+    // lights soften through their barn-light path instead.
+    store_f32(out, kDescFalloff, parallel ? directional_falloff(item.softness) : 1.0f);
     store_f32(out, kDescAttenConst, atten_const);
     store_f32(out, kDescAttenLinear, atten_linear);
     store_f32(out, kDescAttenQuad, atten_quad);
@@ -796,6 +801,9 @@ struct BarnHeader {
     float fade[2]{};
     float cone[3]{};
     std::uint8_t flags = kBarnFlagLit;
+    // Barn-door edge feather at +0xA0/+0xA4: false keeps the hard edge bits.
+    bool feather = false;
+    float soft = 0.0f;
 };
 
 // Fill one desc from its projection: inverse, near plane and the shared fields
@@ -811,8 +819,13 @@ bool write_barn_desc(const Mat4& projection, const BarnHeader& header,
     std::memcpy(out + kBarnDescInverse, inverse.data(), 64);
     std::memcpy(out + kBarnDescNearPlane, plane, sizeof(plane));
     store_f32(out, kBarnDescLuminaireScale, 1.0f);
-    store_u32(out, kBarnDescSoftX, kBarnSoftHard);
-    store_u32(out, kBarnDescSoftY, kBarnSoftHard);
+    if (header.feather) {
+        store_f32(out, kBarnDescSoftX, header.soft);
+        store_f32(out, kBarnDescSoftY, header.soft);
+    } else {
+        store_u32(out, kBarnDescSoftX, kBarnSoftHard);
+        store_u32(out, kBarnDescSoftY, kBarnSoftHard);
+    }
     for (int axis = 0; axis < 3; ++axis) {
         store_f32(out, kBarnDescColor + std::size_t(axis) * 4, header.color[axis]);
         store_f32(out, kBarnDescCone + std::size_t(axis) * 4, header.cone[axis]);
@@ -866,12 +879,13 @@ bool uses_barn_light(std::uint32_t wire_type) noexcept {
 
 std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, float range,
                                    float outer, float inner, float skirt,
-                                   unsigned char (*out)[kBarnDescBytes]) noexcept {
+                                   unsigned char (*out)[kBarnDescBytes],
+                                   float size_y) noexcept {
     if (!out || !finite_color(color) || !std::isfinite(range) || !(range > kBarnNear) ||
         !std::isfinite(outer) || !std::isfinite(inner) || !std::isfinite(skirt) ||
-        skirt < 0.0f || skirt >= 1.0f)
+        skirt < 0.0f || skirt >= 1.0f || !std::isfinite(size_y) || size_y < 0.0f ||
+        size_y >= range)
         return 0;
-    const float size_y = 0.0f;
     const float clamped_outer = std::min(std::max(outer, 1.0f), 180.0f);
     const float outer_radians = clamped_outer * kDegreesToRadians;
     const float sin_outer = std::max(std::sin(outer_radians), 0.0f);
@@ -965,14 +979,19 @@ std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, floa
 
 bool generate_barn_projector_desc(const float color[3], float range, float half_width,
                                   float half_height, float skirt,
-                                  unsigned char* out) noexcept {
+                                  unsigned char* out, float softness) noexcept {
     if (!out || !finite_color(color) || !std::isfinite(range) || !(range > kBarnNear) ||
         !std::isfinite(half_width) || !std::isfinite(half_height) || !std::isfinite(skirt) ||
-        skirt < 0.0f || skirt >= 1.0f)
+        skirt < 0.0f || skirt >= 1.0f || !std::isfinite(softness) || softness < 0.0f ||
+        softness > 1.0f)
         return false;
     BarnHeader header{};
     for (int axis = 0; axis < 3; ++axis)
         header.color[axis] = color[axis];
+    if (softness > 0.0f) {
+        header.feather = true;
+        header.soft = barn_edge_softness(softness);
+    }
     range_fade(range, skirt, header.fade);
     header.cone[0] = 1.0f;  // flat: the frustum edges are the aperture
     const auto cotangent = [](float degrees) noexcept {
@@ -1008,20 +1027,26 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     const float range = std::clamp(item.radius, kRadiusMin, kRadiusMax);
     const float outer = std::clamp(item.outer_cone, kOuterConeMin, kOuterConeMax);
     const float inner = std::clamp(item.inner_cone, kInnerConeMin, outer);
+    // Softness 0 is exactly the legacy hard light (skirt 0.1, no luminaire,
+    // hard barn doors, the authored inner cone).
+    const float softness = clamp_softness(item.softness);
+    const float skirt = barn_skirt(softness);
+    const float size_y = luminaire_size(softness, range);
     unsigned char (*descs)[kBarnDescBytes] =
         reinterpret_cast<unsigned char (*)[kBarnDescBytes]>(result.descs.data());
     switch (item.light_type) {
     case kWireOmni:
-        result.count =
-            generate_omni2_descs(color, item.cast_shadows(), range, 180.0f, 180.0f, kBarnSkirt, descs);
+        result.count = generate_omni2_descs(color, item.cast_shadows(), range, 180.0f, 180.0f,
+                                            skirt, descs, size_y);
         break;
     case kWireSpot:
-        result.count =
-            generate_omni2_descs(color, item.cast_shadows(), range, outer, inner, kBarnSkirt, descs);
+        result.count = generate_omni2_descs(color, item.cast_shadows(), range, outer,
+                                            spot_soft_inner(inner, softness), skirt, descs,
+                                            size_y);
         break;
     case kWireBarn:
         result.count = generate_barn_projector_desc(color, range, outer, std::max(inner, 1.0f),
-                                                    kBarnSkirt, descs[0])
+                                                    skirt, descs[0], softness)
                            ? 1u
                            : 0u;
         break;

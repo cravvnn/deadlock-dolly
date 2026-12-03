@@ -319,7 +319,7 @@ def _shown_move_project(app, project, index):
         "visible": bool(shown.get("visible", obj.visible)),
     }
     if getattr(obj, "is_light", False):
-        for field in ("intensity", "radius", "inner_cone", "outer_cone"):
+        for field in ("intensity", "radius", "inner_cone", "outer_cone", "softness"):
             if field in shown:
                 updates[field] = float(shown[field])
         if "color" in shown:
@@ -359,7 +359,8 @@ def _scene_pose_values(event, count):
 def _scene_set(app, event, publish, *, kind, move=None, **changes):
     from . import object_picker as picks
     index = _scene_index(event)
-    key_move = kind in ("color", "intensity", "radius", "cone") if move is None else bool(move)
+    key_move = (kind in ("color", "intensity", "radius", "cone", "softness")
+                if move is None else bool(move))
     base = _shown_move_project(app, app.project, index) if key_move else app.project
     _commit_edit(app, picks.set_properties(base, index, **changes), index, move=key_move)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, kind))
@@ -386,6 +387,13 @@ def _scene_set_intensity(app, event, publish):
 
 def _scene_set_radius(app, event, publish):
     _scene_set(app, event, publish, kind="radius", radius=_scene_pose_values(event, 1)[0])
+
+
+def _scene_set_softness(app, event, publish):
+    value = _scene_pose_values(event, 1)[0]
+    if not 0.0 <= value <= 1.0:
+        raise ValueError("Light softness must be between 0 and 100 %")
+    _scene_set(app, event, publish, kind="softness", softness=round(value, 4) + 0.0)
 
 
 def _scene_set_cone(app, event, publish):
@@ -1456,6 +1464,7 @@ def _dispatch(app, event, bridge, *, publish):
         value = event["value"]
         if not math.isfinite(value) or value != int(value):
             raise ValueError("Invalid in-game camera selection")
+        _check_full_shot_target(app, action, value, event["pose"])
         if action in ("undo_shot", "redo_shot"):
             if value != 0:
                 raise ValueError("Invalid shot history action")
@@ -1680,6 +1689,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_set_intensity(app, event, publish)
     elif action == "scene_sandbox_set_radius":
         _scene_set_radius(app, event, publish)
+    elif action == "scene_sandbox_set_softness":
+        _scene_set_softness(app, event, publish)
     elif action == "scene_sandbox_set_cone":
         _scene_set_cone(app, event, publish)
     elif action == "scene_sandbox_set_flags":
@@ -2388,6 +2399,23 @@ def _edit_camera_curve(app, event, bridge, *, select=False):
     unit = " units" if channel < 3 else (" degrees" if channel < 6 else "")
     app.status_text.set(f"Camera {index + 1:02d} {name.replace('_', ' ')} set to {value:g}{unit}. Preview to check the move.")
     return True
+
+
+# The Anim dock's Camera lane targets any camera of the shot, not only the
+# 32-row camera-list page: pose[4] == 1 marks such a request and pose[3] holds
+# the camera's own time, so a stale index never edits the wrong camera.
+FULL_SHOT_CAMERA_TARGET = 1
+
+
+def _check_full_shot_target(app, action, value, pose):
+    if len(pose) < 5 or pose[4] != FULL_SHOT_CAMERA_TARGET:
+        return
+    if action not in ("select_camera", "delete_camera", "set_camera_time"):
+        raise ValueError("Invalid in-game camera selection")
+    keys = app.project.keyframes
+    if (not 0 <= value < len(keys) or not math.isfinite(pose[3])
+            or abs(keys[int(value)].time - pose[3]) > 1e-6):
+        raise ValueError("The camera list changed. Select the camera again.")
 
 
 def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):

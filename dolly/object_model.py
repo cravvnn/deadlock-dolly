@@ -33,18 +33,20 @@ INTENSITY_MIN, INTENSITY_MAX = 0.0, 100.0
 RADIUS_MIN, RADIUS_MAX = 16.0, 16384.0
 INNER_CONE_MIN, INNER_CONE_MAX = 0.0, 89.0
 OUTER_CONE_MIN, OUTER_CONE_MAX = 1.0, 89.5
+SOFTNESS_MIN, SOFTNESS_MAX = 0.0, 1.0
 DEFAULT_COLOR = (1.0, 0.85, 0.65)
 DEFAULT_INTENSITY = 3.0
 DEFAULT_RADIUS = 640.0
 DEFAULT_INNER_CONE = 22.0
 DEFAULT_OUTER_CONE = 42.0
+DEFAULT_SOFTNESS = 0.0
 KINDS = ("prop", "light")
 LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
 
 _LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
 _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
-                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone")
+                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness")
 # Stock model folders whose skinned models are posable characters (heroes, their
 # work-in-progress and staging variants, NPCs). A model here that turns out to
 # carry no character skeleton is spawned as an ordinary static prop.
@@ -74,6 +76,10 @@ class PlacedObject:
     radius: float = DEFAULT_RADIUS
     inner_cone: float = DEFAULT_INNER_CONE
     outer_cone: float = DEFAULT_OUTER_CONE
+    # Light softness 0..1 (Blender's light radius / spot blend): a softer
+    # range fade, a larger luminaire, feathered barn doors and spot edges.
+    # Omitted from the saved JSON while 0, so older shots stay byte-identical.
+    softness: float = DEFAULT_SOFTNESS
     cast_shadows: bool = True
     include_in_players: bool = False
     visible: bool = True
@@ -137,6 +143,7 @@ class PlacedObject:
         outer = _number(self.outer_cone, OUTER_CONE_MIN, OUTER_CONE_MAX, label + " outer cone")
         if outer < inner:
             raise ValueError(f"{label} outer cone must be at least its inner cone")
+        _number(self.softness, SOFTNESS_MIN, SOFTNESS_MAX, label + " softness")
         for name in ("cast_shadows", "include_in_players", "visible"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{label} {name.replace('_', ' ')} must be true or false")
@@ -195,6 +202,8 @@ class PlacedObject:
         if self.attach_uid:
             result["attach_uid"] = int(self.attach_uid)
             result["attach_bone"] = self.attach_bone
+        if self.softness:
+            result["softness"] = float(self.softness)
         return result
 
     @classmethod

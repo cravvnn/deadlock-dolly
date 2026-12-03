@@ -4,6 +4,7 @@ Desktop and native actions reach these through the same application adapters.
 The caller owns prompts, publication, UI refresh and controller capture.
 """
 import copy
+import math
 
 from ..path import NEW_SHOT_INTERPOLATION, TrackKey
 
@@ -67,6 +68,30 @@ def _rebase_track(track, offset, boundary_value):
     if boundary is not None:
         kept.insert(0, TrackKey(0.0, boundary_value))
     track.keys = kept
+
+
+# Stage + Anim: a capture within this many seconds of an existing camera
+# updates that camera in place instead of adding a twin beside it.
+ANIM_CAPTURE_TOLERANCE = 0.02
+
+
+def anim_capture_plan(keyframes, playhead, tolerance=ANIM_CAPTURE_TOLERANCE):
+    """Where a Stage + Anim capture at ``playhead`` lands: ``("replace",
+    index, time)`` for the nearest camera within ``tolerance`` (its time is
+    kept), else ``("append", None, playhead)`` (or ``"start"`` with no camera
+    yet); the key is then inserted sorted by time."""
+    if (isinstance(playhead, bool) or not isinstance(playhead, (int, float))
+            or not math.isfinite(playhead)):
+        raise ValueError("The Anim playhead is unavailable. Move the playhead and capture again.")
+    playhead = max(0.0, float(playhead))
+    nearest = None
+    for index, key in enumerate(keyframes):
+        distance = abs(key.time - playhead)
+        if distance <= tolerance + 1e-9 and (nearest is None or distance < nearest[1]):
+            nearest = (index, distance)
+    if nearest is not None:
+        return "replace", nearest[0], keyframes[nearest[0]].time
+    return ("append" if keyframes else "start"), None, playhead
 
 
 def finish_capture(candidate, action, key, tick, selected=None):

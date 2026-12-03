@@ -43,15 +43,15 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(anim.HEADER.size, 48)
         self.assertEqual(anim.STRIP.size, 28)
         self.assertEqual(anim.POSE_KEY.size, 20)
-        self.assertEqual(anim.MOVE_KEY.size, 72)
+        self.assertEqual(anim.MOVE_KEY.size, 76)
         self.assertEqual(anim.POSE_ROW.size, 16)
-        self.assertEqual(anim.BLOCK_BYTES, 55600)
-        self.assertEqual(anim.ROWS_OFFSET, 48 + 64 * 28 + 128 * 20 + 256 * 72)
+        self.assertEqual(anim.BLOCK_BYTES, 56624)
+        self.assertEqual(anim.ROWS_OFFSET, 48 + 64 * 28 + 128 * 20 + 256 * 76)
         header = (ROOT / "native" / "include" / "dolly_anim_timeline.hpp").read_text(
             encoding="utf-8")
-        self.assertIn('sizeof(WireBlock) == 55600', header)
-        self.assertIn('sizeof(WireMoveKey) == 72', header)
-        self.assertIn('kWireAbi = 2', header)
+        self.assertIn('sizeof(WireBlock) == 56624', header)
+        self.assertIn('sizeof(WireMoveKey) == 76', header)
+        self.assertIn('kWireAbi = 3', header)
         self.assertIn('kFlagAutoKey = 2', header)
         self.assertIn('kMoveHidden = 2', header)
         self.assertIn("kMaxStrips = 64", header)
@@ -75,12 +75,15 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
                          ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                           "scene_anim_move_key"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-4:], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-5:-1], editor_wire.SANDBOX_ANIM_ACTIONS)
+        # Light softness (184) follows the Anim actions.
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1:], editor_wire.SANDBOX_LIGHT_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
-                             ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183)):
+                             ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
+                             ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 183", header)
+        self.assertIn("kEditorActionLast) == 184", header)
 
 
 class ValidationTests(unittest.TestCase):
@@ -679,7 +682,7 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 183", doc)
+        self.assertIn("kEditorActionLast) == 184", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)

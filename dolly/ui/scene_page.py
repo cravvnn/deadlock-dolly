@@ -52,6 +52,9 @@ WIND_INFO = "Moves haze, flakes and drifts around the map. Direction is where th
 PRECIP_INFO = "Snow, rain, sand and ash flakes. Fog and haze presets have none."
 GROUND_INFO = "Coating settles where open sky is above; haze rises to the ceiling."
 BUILD_UP_INFO = "Seconds from the shot start for snow, sand or wetness to settle. 0 starts settled."
+SOFTNESS_INFO = ("Feathers the light, like Blender's light Radius and spot Blend: a softer cone "
+                 "edge, a larger source and a gentler fade toward its range. 0 % is the hard "
+                 "light. \u25c6 keys the light's look at the Anim playhead.")
 HERO_INFO = "Heroes part the wind, haze and flakes around them."
 EFFECTS_INFO = "Weather is always in Color and World, never in Players or Depth."
 LENS_INFO = ("Water drops land on the lens while the shot rains, run down and leave trails. "
@@ -129,6 +132,7 @@ class SceneActions:
     focus_camera: Callable[..., object] = lambda *_a: None
     aim_from_camera: Callable[..., object] = lambda *_a: None
     object_changed: Callable[..., object] = lambda *_a: None
+    key_object: Callable[..., object] = lambda *_a: None
     request_thumbnails: Callable[..., object] = lambda *_a: None
     thumbnail_file: Callable[..., object] = lambda *_a: ""
 
@@ -363,6 +367,7 @@ class ScenePage:
             ("color_b", tk.StringVar, "0.65"),
             ("intensity", tk.DoubleVar, 3.0), ("radius", tk.DoubleVar, 640.0),
             ("inner_cone", tk.DoubleVar, 22.0), ("outer_cone", tk.DoubleVar, 42.0),
+            ("softness", tk.DoubleVar, 0.0),
             ("cast_shadows", tk.BooleanVar, True),
             ("include_in_players", tk.BooleanVar, False),
             ("visible", tk.BooleanVar, True),
@@ -466,10 +471,27 @@ class ScenePage:
             slider.bind("<KeyRelease>",
                         lambda _event, name=key: commands.object_changed(name), add="+")
 
+        # Softness 0-100 % (Blender's light Radius / spot Blend), with a key
+        # diamond that keys the light's look at the Anim playhead.
+        row = inspector.row(top=ROW_GAP)
+        row.label("Softness", width=80, info=SOFTNESS_INFO)
+        row.gap(10)
+        self.softness_slider = row.widget(
+            KitSlider(row.host, from_=0.0, to=100.0, variable=variables["softness"],
+                      command=lambda _value: None), width="fill")
+        sliders.append(self.softness_slider)
+        self.softness_slider.bind("<ButtonRelease-1>",
+                                  lambda _event: commands.object_changed("softness"), add="+")
+        self.softness_slider.bind("<KeyRelease>",
+                                  lambda _event: commands.object_changed("softness"), add="+")
+        row.gap(CLUSTER_GAP)
+        self.softness_key_button = row.button("\u25c6", lambda: commands.key_object("softness"),
+                                              width=30)
+
         self._inspector_controls = [self.name_entry, self.light_combo, self.visible_checkbox,
                                     self.shadows_checkbox, self.players_checkbox,
                                     self.focus_camera_button, self.aim_from_camera_button,
-                                    *self._entries.values()]
+                                    self.softness_key_button, *self._entries.values()]
         self._inspector_sliders = sliders
         self.catalog_rows = []
         self._set_inspector_enabled(False)
@@ -750,6 +772,7 @@ class ScenePage:
             "radius": getattr(obj, "radius", 640.0),
             "inner_cone": getattr(obj, "inner_cone", 22.0),
             "outer_cone": getattr(obj, "outer_cone", 42.0),
+            "softness": round(float(getattr(obj, "softness", 0.0) or 0.0) * 100.0, 2),
             "cast_shadows": getattr(obj, "cast_shadows", True),
             "include_in_players": getattr(obj, "include_in_players", False),
             "visible": getattr(obj, "visible", True),

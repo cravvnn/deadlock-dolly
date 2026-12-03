@@ -14,7 +14,8 @@ track, so older projects load (and save) exactly as before::
      "moves": [{"uid": 5, "time_s": 0.0, "easing": "linear",
                 "position": [x, y, z], "angles": [p, y, r], "scale": 1.0,
                 "visible": true, "intensity": 4.0, "color": [1, 0.8, 0.6],
-                "radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0}]}
+                "radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0,
+                "softness": 0.35}]}
 
 * ``clips`` are clip strips on a character (``uid``). Two strips that
   overlap on one character crossfade across the overlap.
@@ -25,7 +26,10 @@ track, so older projects load (and save) exactly as before::
 * ``moves`` key any placed item's transform and visibility (``visible``,
   stepping at the middle); a light's key also carries its intensity and color
   and, optionally, radius and cone angles. Older keys without ``visible`` or a
-  radius take the object's current values when published.
+  radius take the object's current values when published. A light key carries
+  ``softness`` (0..1) only while it is non-zero: once any key of a light holds
+  it, a key without it means 0; a light none of whose keys hold it keeps its
+  own softness.
 
 ``pack`` writes the seqlocked DLYANM01 block of the 64 KiB Anim page
 (``object_wire.SCENE_ANIM_OFFSET``); ``unpack`` reads it back for tests and
@@ -42,7 +46,7 @@ import struct
 from . import rig_pose
 
 MAGIC = b"DLYANM01"
-ABI = 2
+ABI = 3
 PAGE_BYTES = 65536
 MAX_STRIPS = 64
 MAX_POSE_KEYS = 128
@@ -84,7 +88,7 @@ POSE_LAYERS = ("controls", "bones", "ik", *rig_pose.DETAIL_GROUPS)
 HEADER = struct.Struct("<8s8I2f")
 STRIP = struct.Struct("<3I4f")
 POSE_KEY = struct.Struct("<4If")
-MOVE_KEY = struct.Struct("<3I15f")
+MOVE_KEY = struct.Struct("<3I16f")
 POSE_ROW = struct.Struct("<I3f")
 STRIPS_OFFSET = HEADER.size
 POSES_OFFSET = STRIPS_OFFSET + MAX_STRIPS * STRIP.size
@@ -92,19 +96,20 @@ MOVES_OFFSET = POSES_OFFSET + MAX_POSE_KEYS * POSE_KEY.size
 ROWS_OFFSET = MOVES_OFFSET + MAX_MOVE_KEYS * MOVE_KEY.size
 BLOCK_BYTES = ROWS_OFFSET + MAX_POSE_ROWS * POSE_ROW.size
 assert HEADER.size == 48 and STRIP.size == 28 and POSE_KEY.size == 20
-assert MOVE_KEY.size == 72 and POSE_ROW.size == 16
-assert BLOCK_BYTES == 55600 and BLOCK_BYTES <= PAGE_BYTES
+assert MOVE_KEY.size == 76 and POSE_ROW.size == 16
+assert BLOCK_BYTES == 56624 and BLOCK_BYTES <= PAGE_BYTES
 
 _CLIP_FIELDS = ("uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed",
                 "loop", "in_place")
 _POSE_FIELDS = ("uid", "time_s", "easing", "pose", "cloth")
 _MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "visible", "intensity",
-                "color", "radius", "inner_cone", "outer_cone")
+                "color", "radius", "inner_cone", "outer_cone", "softness")
 _SHAPE_FIELDS = ("radius", "inner_cone", "outer_cone")
 RADIUS_RANGE = (16.0, 16384.0)
 INNER_CONE_RANGE = (0.0, 89.0)
 OUTER_CONE_RANGE = (1.0, 89.5)
 SHAPE_DEFAULTS = {"radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0}
+SOFTNESS_RANGE = (0.0, 1.0)
 
 
 # -- validation -----------------------------------------------------------------
@@ -242,6 +247,12 @@ def _move_key(value, label):
         for name, (low, high) in zip(_SHAPE_FIELDS, (RADIUS_RANGE, INNER_CONE_RANGE,
                                                      OUTER_CONE_RANGE)):
             result[name] = round(_ranged(value[name], low, high, f"{label} {name}"), 4) + 0.0
+    if value.get("softness") is not None:
+        if not has_intensity:
+            raise ValueError(f"{label} softness belongs on a light key")
+        softness = round(_ranged(value["softness"], *SOFTNESS_RANGE, f"{label} softness"), 4) + 0.0
+        if softness:
+            result["softness"] = softness
     return result
 
 
@@ -290,6 +301,14 @@ def validate(value, label: str = "Anim timeline") -> dict:
 
 def is_empty(timeline) -> bool:
     return not validate(timeline)
+
+
+def has_tracks(timeline) -> bool:
+    """Whether the timeline holds at least one clip strip, pose or move key."""
+    try:
+        return not is_empty(timeline)
+    except ValueError:
+        return False
 
 
 def settings(timeline) -> tuple[float, bool]:
@@ -513,7 +532,16 @@ def move_values(obj) -> dict:
         values["color"] = list(get("color", (1.0, 1.0, 1.0)))
         for name in _SHAPE_FIELDS:
             values[name] = float(get(name, SHAPE_DEFAULTS[name]))
+        softness = float(get("softness", 0.0) or 0.0)
+        if softness:
+            values["softness"] = softness
     return values
+
+
+def _softness_track(keys, uid) -> bool:
+    """Whether any move key of ``uid`` carries a softness (then a key
+    without one means 0; otherwise the light keeps its own softness)."""
+    return any(key["uid"] == uid and "softness" in key for key in keys)
 
 
 def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_EASING) -> tuple[dict, int]:
@@ -671,13 +699,17 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
         visible = key.get("visible", now.get("visible", True))
         shape = [key.get(name, now.get(name, SHAPE_DEFAULTS[name])) if light else 0.0
                  for name in _SHAPE_FIELDS]
+        softness = 0.0
+        if light:
+            softness = (key.get("softness", 0.0) if _softness_track(moves, key["uid"])
+                        else float(now.get("softness", 0.0)))
         MOVE_KEY.pack_into(data, MOVES_OFFSET + index * MOVE_KEY.size, key["uid"],
                            EASINGS.index(key["easing"]),
                            (MOVE_LIGHT if light else 0) | (0 if visible else MOVE_HIDDEN),
                            key["time_s"], *key["position"], *key["angles"], key["scale"],
                            key.get("intensity", 1.0) if light else 1.0,
                            *(key.get("color", (1.0, 1.0, 1.0)) if light else (1.0, 1.0, 1.0)),
-                           *shape)
+                           *shape, softness)
     flags = (FLAG_LOOP if loop else 0) | (FLAG_AUTOKEY if autokey else 0)
     HEADER.pack_into(data, 0, MAGIC, sequence, ABI, flags, len(clips),
                      len(poses), len(moves), len(rows), playhead_epoch, duration, playhead)
@@ -749,6 +781,8 @@ def unpack(data) -> dict | None:
             key["color"] = [round(v, 4) for v in values[12:15]]
             for name, value in zip(_SHAPE_FIELDS, values[15:18]):
                 key[name] = round(value, 4)
+            if values[18]:
+                key["softness"] = round(values[18], 4)
         moves.append(key)
     for name, items in (("clips", clips), ("poses", poses), ("moves", moves)):
         if items:
@@ -919,6 +953,9 @@ def evaluate_move(timeline, uid, t):
             va = a.get(name, b.get(name, SHAPE_DEFAULTS[name]))
             vb = b.get(name, va)
             result[name] = va + (vb - va) * u
+    if _softness_track((timeline or {}).get("moves", []), uid):
+        va, vb = a.get("softness", 0.0), b.get("softness", 0.0)
+        result["softness"] = va + (vb - va) * u
     return result
 
 

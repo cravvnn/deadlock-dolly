@@ -105,7 +105,8 @@ def place_stock_prop(project, model, position, *, name="", angles=None, scale=1.
 
 
 def place_light(project, light_type, position, *, name="", angles=None, scale=1.0,
-                color=None, intensity=None, radius=None, inner_cone=None, outer_cone=None):
+                color=None, intensity=None, radius=None, inner_cone=None, outer_cone=None,
+                softness=None):
     """Place one of the five sandbox light types at a world point."""
     if light_type not in LIGHT_TYPE_IDS:
         raise ValueError("Choose a light type from the library")
@@ -123,6 +124,8 @@ def place_light(project, light_type, position, *, name="", angles=None, scale=1.
         item.inner_cone = float(inner_cone)
     if outer_cone is not None:
         item.outer_cone = float(outer_cone)
+    if softness is not None:
+        item.softness = float(softness)
     candidate.validate()
     return candidate
 
@@ -345,7 +348,7 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
 
 _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
-                           "name"))
+                           "name", "softness"))
 
 
 def set_properties(project, index, **changes):
@@ -382,6 +385,10 @@ def set_properties(project, index, **changes):
             item.name = str(value)
         elif name in ("intensity", "radius", "inner_cone", "outer_cone"):
             setattr(item, name, float(value))
+        elif name == "softness":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            item.softness = float(value)
         else:
             raise ValueError(f"Unsupported object property: {name}")
     candidate.validate()

@@ -23,6 +23,12 @@
 //    them, Ctrl+Wheel / the ruler / the bottom bar zoom, right- and
 //    middle-drag pan both ways, and Escape cancels a scrollbar drag;
 //  - the top edge shows a centred resize grip pill;
+//  - the Camera lane: a Cam / Free lock pill that toggles the camera lock,
+//    the shot's cameras as gold diamonds; a click selects and jumps the
+//    playhead, a drag retimes with one full-shot SetCameraTime, a double
+//    click views the camera, Delete / Backspace delete the camera (never a
+//    Scene object), and the right-click menus view / replace / delete a
+//    camera or capture one at the clicked time;
 //  - cancelling with no ImGui context makes no ImGui call.
 // With `output`, writes the 1080p review capture (PPM) there.
 static void anim_dock_regressions(const char* output) {
@@ -1152,6 +1158,188 @@ static void anim_dock_regressions(const char* output) {
         capture("anim_crossfade_option_a_warp");
         move(ImVec2(-100, -100));
 
+        // 6e. The Camera lane: four cameras at 0, 1, 2 and 3 s.
+        {
+            SyntheticViewer viewer;
+            viewer.publish(curve_packet(4, camera_revision_stub, 0x12345678abcdef01ULL, 0, false,
+                                        0, 0, false, false, 1.0, 0.0));
+            viewer.tick();
+            const bool saved_stage = snapshot.stage;
+            snapshot.stage = true;
+            dolly::anim_camera_lock_stub = false;
+            move(ImVec2(-100, -100));
+            settle(20);
+            auto center = [](ImVec4 r) { return ImVec2((r.x + r.z) * .5f, (r.y + r.w) * .5f); };
+            require(panel.anim_camera_diamonds_drawn() == 4,
+                    "Camera lane: the four cameras are not drawn as diamonds");
+            const ImVec4 first = panel.anim_rect(20);
+            const float camera_y = center(first).y;
+            require(!empty(first) && std::abs(center(first).x - x_at(0.0)) <= 1.5f &&
+                        first.y >= lanes.y && first.w <= panel.anim_rect(10).w,
+                    "Camera lane: the first camera diamond is out of place");
+            const ImVec4 pill = panel.anim_rect(19);
+            require(!empty(pill) && pill.z <= x_at(0.0) && pill.x >= dock->Pos.x &&
+                        std::abs(center(pill).y - camera_y) <= 2.0f * s,
+                    "Camera lane: the Cam / Free pill is not in the lane's gutter");
+            require(!panel.anim_camera_lock_shown(), "Camera lane: the lock starts on");
+            auto click = [&](ImVec2 at) {
+                move(at);
+                button(0, true);
+                button(0, false);
+                settle(2);
+            };
+            // The pill toggles the lock: on (Cam), then off (Free).
+            click(center(pill));
+            require(dolly::anim_camera_lock_stub && panel.anim_camera_lock_shown(),
+                    "Camera lane: the pill did not turn the camera lock on");
+            move(ImVec2(-100, -100));
+            settle(2);
+            capture("anim_camera_lock_on_warp");
+            settle(20);
+            click(center(pill));
+            require(!dolly::anim_camera_lock_stub && !panel.anim_camera_lock_shown(),
+                    "Camera lane: the pill did not turn the camera lock off");
+            move(ImVec2(-100, -100));
+            settle(2);
+            capture("anim_camera_lock_off_warp");
+            // Not while flying: the pill is dim and inert.
+            snapshot.owner = dolly::EditorOwner::Flight;
+            settle(20);
+            click(center(pill));
+            require(!dolly::anim_camera_lock_stub, "Camera lane: the pill locked while flying");
+            snapshot.owner = dolly::EditorOwner::Panel;
+            settle(20);
+
+            // A click selects the camera and jumps the playhead to it.
+            observed_actions.clear();
+            click(ImVec2(x_at(2.0), camera_y));
+            require(panel.anim_selection_kind() == 4 && panel.anim_selection_index() == 2,
+                    "Camera lane: a diamond click did not select the camera");
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
+                        std::abs(observed_actions[0].pose[1] - 2.0) < 1e-6,
+                    "Camera lane: a diamond click did not jump the playhead once");
+            // A drag retimes in one full-shot SetCameraTime (0.01 s steps).
+            settle(20);
+            observed_actions.clear();
+            move(ImVec2(x_at(1.0), camera_y));
+            button(0, true);
+            move(ImVec2(x_at(1.2), camera_y));
+            move(ImVec2(x_at(1.5), camera_y));
+            require(panel.anim_drag() != 0 && observed_actions.empty(),
+                    "Camera lane: a diamond drag sent before its release");
+            button(0, false);
+            settle(2);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SetCameraTime &&
+                        observed_actions[0].value == 1 &&
+                        observed_actions[0].pose[0] == double(camera_revision_stub) &&
+                        std::abs(observed_actions[0].pose[1] - 1.5) < 0.011 &&
+                        std::abs(observed_actions[0].pose[1] * 100.0 -
+                                 std::round(observed_actions[0].pose[1] * 100.0)) < 1e-6 &&
+                        observed_actions[0].pose[2] == 0.0 && observed_actions[0].pose[3] == 1.0 &&
+                        observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget,
+                    "Camera lane: a diamond drag is not one full-shot SetCameraTime");
+            // A double click views the camera and moves the playhead there.
+            settle(20);
+            observed_actions.clear();
+            move(ImVec2(x_at(3.0), camera_y));
+            button(0, true);
+            button(0, false);
+            button(0, true);
+            button(0, false);
+            settle(2);
+            bool viewed = false, jumped = false;
+            for (const auto& event : observed_actions) {
+                viewed |= event.action == dolly::EditorAction::SelectView && event.value == 3;
+                jumped |= event.action == dolly::EditorAction::SceneAnimTimeline &&
+                          std::abs(event.pose[1] - 3.0) < 1e-6;
+                require(event.action == dolly::EditorAction::SelectView ||
+                            event.action == dolly::EditorAction::SceneAnimTimeline,
+                        "Camera lane: a double click sent an unrelated action");
+            }
+            require(viewed && jumped,
+                    "Camera lane: a double click did not view the camera at the playhead");
+            // Delete and Backspace delete the selected camera, never the
+            // selected Scene object, even with the pointer over the viewport.
+            const ImVec2 viewport(config.size.x * .5f, config.size.y * .35f);
+            for (const ImGuiKey key : {ImGuiKey_Delete, ImGuiKey_Backspace}) {
+                settle(20);
+                click(ImVec2(x_at(2.0), camera_y));
+                require(panel.anim_selection_kind() == 4, "Camera lane: the camera is not selected");
+                move(viewport);
+                observed_actions.clear();
+                io.AddKeyEvent(key, true);
+                frame();
+                io.AddKeyEvent(key, false);
+                settle(2);
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::DeleteCamera &&
+                            observed_actions[0].value == 2 && observed_actions[0].pose[3] == 2.0 &&
+                            observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget &&
+                            observed_actions[0].pose[0] == double(camera_revision_stub),
+                        key == ImGuiKey_Delete
+                            ? "Camera lane: Delete did not delete only the selected camera"
+                            : "Camera lane: Backspace did not delete only the selected camera");
+                require(panel.anim_selection_kind() == 0,
+                        "Camera lane: deleting the camera kept the selection");
+            }
+            // Right-click menus.
+            auto open_menu = [&](ImVec2 at) -> ImGuiWindow* {
+                settle(20);
+                move(at);
+                button(1, true);
+                button(1, false);
+                settle(2);
+                ImGuiWindow* menu = nullptr;
+                for (auto* window : ctx->Windows)
+                    if (window->Active && std::strstr(window->Name, "##Popup"))
+                        menu = window;
+                return menu;
+            };
+            auto choose = [&](ImGuiWindow* menu, const char* item) {
+                require(menu != nullptr, "Camera lane: right-click did not open a menu");
+                observed_actions.clear();
+                ctx->NavNextActivateId = menu->GetID(item);
+                settle(3);
+            };
+            choose(open_menu(ImVec2(x_at(1.0), camera_y)), "View camera");
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SelectView &&
+                        observed_actions[0].value == 1 &&
+                        observed_actions[1].action == dolly::EditorAction::SceneAnimTimeline &&
+                        std::abs(observed_actions[1].pose[1] - 1.0) < 1e-6,
+                    "Camera lane: View camera did not view camera 2 at its time");
+            choose(open_menu(ImVec2(x_at(1.0), camera_y)), "Replace with current view");
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SelectCamera &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[3] == 1.0 &&
+                        observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget &&
+                        observed_actions[1].action == dolly::EditorAction::Replace,
+                    "Camera lane: Replace did not select then replace exactly that camera");
+            choose(open_menu(ImVec2(x_at(1.0), camera_y)), "Delete camera");
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::DeleteCamera &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[3] == 1.0,
+                    "Camera lane: the menu's Delete camera is not one full-shot delete");
+            choose(open_menu(ImVec2(x_at(2.5), camera_y)), "Capture camera here (2.50 s)");
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        std::abs(observed_actions[0].pose[1] - 2.5) < 0.01 &&
+                        observed_actions[1].action == dolly::EditorAction::Capture,
+                    "Camera lane: Capture camera here did not capture at the clicked time");
+            for (const auto& event : observed_actions)
+                require(event.action != dolly::EditorAction::SceneSandboxDelete,
+                        "Camera lane: a camera gesture deleted a Scene object");
+            move(ImVec2(-100, -100));
+            settle(20);
+            snapshot.stage = saved_stage;
+            dolly::anim_camera_lock_stub = false;
+            viewer.close();
+            settle(2);
+        }
+
         // 7. Escape stops the dock's playback; a scrub left open is cleared
         //    with no ImGui context.
         sr::set_anim_playing(true);
@@ -1193,7 +1381,8 @@ static void anim_dock_regressions(const char* output) {
                     "one-row toolbar with Blend, Option A crossfades and hover-only trims, "
                     "scrub, diamond select / retime, clip drag, + Key Pose, Delete, Delete / "
                     "Backspace over a Scene selection, vertical lane scrollbar and NLE wheel, "
-                    "Duplicate after, Browse clips + Chain and Escape passed.\n",
+                    "Duplicate after, Browse clips + Chain, Camera lane lock / diamonds / "
+                    "retime / view / delete / capture-here and Escape passed.\n",
                     config.tag);
     }
 }

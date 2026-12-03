@@ -952,7 +952,7 @@ class DebugViewInGameWireTests(unittest.TestCase):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SetDebugView) == 147", header)
         # The Scene sandbox and the Anim timeline appended 149..183; the last action moved.
-        self.assertIn("kEditorActionLast) == 183", header)
+        self.assertIn("kEditorActionLast) == 184", header)
         self.assertIn("kEditorDebugViewOffset = 2 * 1024 * 1024 + 60032;", header)
         self.assertEqual(editor_wire.DEBUG_VIEW_OFFSET, 2 * 1024 * 1024 + 60032)
         self.assertIn(f"kEditorDebugViewCount = {len(DEBUG_VIEW_OPTIONS)};", header)

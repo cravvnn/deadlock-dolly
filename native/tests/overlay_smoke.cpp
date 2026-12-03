@@ -1009,9 +1009,19 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
 // would see it, so the rail regression can check orbit, pan and wheel dolly.
 std::vector<OrbitStep> orbit_steps;
 bool orbit_refused = false;
+// The Anim dock's Camera Lock, as dolly_editor_win.cpp keeps it: Panel only,
+// and an accepted orbit / pan / dolly step clears it.
+bool anim_camera_lock_stub = false;
+void editor_set_anim_camera_lock(bool locked) noexcept {
+    anim_camera_lock_stub = locked && snapshot.owner == EditorOwner::Panel;
+}
+bool editor_anim_camera_lock() noexcept {
+    return anim_camera_lock_stub;
+}
 bool editor_request_orbit(const OrbitStep& step) noexcept {
     if (orbit_refused || step.empty())
         return false;
+    anim_camera_lock_stub = false;
     try {
         orbit_steps.push_back(step);
     } catch (...) {

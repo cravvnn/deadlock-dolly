@@ -883,6 +883,8 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
         !ImGui::IsAnyItemActive()) {
         orbit.active = true;
         orbit.last = io.MousePos;
+        // Grabbing the viewport hands the camera back from the Anim lock.
+        editor_set_anim_camera_lock(false);
         orbit_pivot(state, sandbox, scene, scene_count, orbit.pivot);
     }
     if (orbit.active) {

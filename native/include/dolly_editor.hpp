@@ -256,7 +256,10 @@ enum class EditorAction : std::uint32_t {
     SceneAnimTimeline,
     SceneAnimClip,
     SceneAnimPoseKey,
-    SceneAnimMoveKey
+    SceneAnimMoveKey,
+    // Light softness (Scene drawer Light inspector), appended strictly after
+    // 183: value = placed index, pose[0] = softness 0..1, keyed like radius.
+    SceneSandboxSetSoftness
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -337,8 +340,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimTimeline) == 180
                   static_cast<std::uint32_t>(EditorAction::SceneAnimPoseKey) == 182 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimMoveKey) == 183,
               "Stable animation timeline action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimMoveKey;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 183, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxSetSoftness) == 184,
+              "Stable light softness action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxSetSoftness;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 184, "Last editor action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::TakeScreenshot) == 98,
               "Stable screenshot action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::ObjectPickerOpen) == 99 &&
@@ -656,7 +661,9 @@ static_assert(kEditorSceneRigOffset + sizeof(rig::RigWireBlock) <= kMappingBytes
 static_assert(sizeof(anim::WireBlock) <= kEditorSceneAnimPageBytes &&
                   kEditorSceneAnimOffset + sizeof(anim::WireBlock) <= kMappingBytes,
               "DLYANM01 fits its Anim page");
-static_assert(sizeof(SceneSandboxWireBlock) <= 25600, "DLYSCN01 ends before the old rig slot");
+// ABI 2 rows (396 bytes) run over the retired ABI 1 rig slot at page + 25,600,
+// which nothing reads; the block still ends before the status tail at 28,672.
+static_assert(sizeof(SceneSandboxWireBlock) <= 28672, "DLYSCN01 ends before the status tail");
 constexpr std::uint32_t kEditorSceneSandboxStatusAbi = 1;
 #pragma pack(push, 1)
 struct EditorSceneSandboxStatus {
@@ -758,6 +765,10 @@ inline bool valid_editor_camera_list(const EditorCameraList& list) noexcept {
     }
     return true;
 }
+// SelectCamera / DeleteCamera / SetCameraTime from the Anim dock's Camera lane:
+// pose[4] carries this marker and pose[3] the camera's own time, so any camera
+// of the shot (not only the 32-row page) is addressed without a race.
+constexpr double kEditorFullShotCameraTarget = 1;
 inline bool valid_editor_camera_action(const EditorCameraList& list, EditorAction action,
                                        double value, double revision) noexcept {
     if (!std::isfinite(value) || value != std::floor(value) || revision != list.revision)
@@ -923,6 +934,13 @@ bool editor_request_orbit(const OrbitStep& step) noexcept;
 // Camera owner: apply and clear the pending orbit step on the live manual pose
 // in the frame that renders it; false when none was pending.
 bool editor_apply_orbit_view(CameraPose& pose) noexcept;
+// Anim dock Camera Lock: while set, the camera owner replaces the live paused
+// manual pose with the camera path evaluated at the Anim clock. Lock-free and
+// default off. Flight, leaving the panel, an orbit/pan/dolly step, level view,
+// Stop, playback, attach preview or leaving the Anim dock clear it; it never
+// touches saved cameras, camera sessions, recording or Replay playback.
+void editor_set_anim_camera_lock(bool locked) noexcept;
+bool editor_anim_camera_lock() noexcept;
 // Published level-view config (binding and normal framing); false while no
 // valid block has arrived.
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;

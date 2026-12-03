@@ -12,18 +12,19 @@ existing offset is preserved:
 
 The Scene sandbox then appends its own 32 KiB page after the replay-event
 block (``2 MiB + 24576 + 4096 + 32768 = 2 MiB + 61440``). Its block is a
-seqlocked header plus up to 64 fixed 392-byte rows; every field is
+seqlocked header plus up to 64 fixed 396-byte rows; every field is
 little-endian and tightly packed (no struct alignment padding)::
 
     header  <8s7I260s>                       296 bytes
-      magic[8] "DLYSCN01", sequence, abi=1, flags, count, selected,
+      magic[8] "DLYSCN01", sequence, abi=2, flags, count, selected,
       capacity (=64), reserved, char cache_dir[260] (UTF-8, NUL-terminated)
-    row     <4I14f256s64s>                   392 bytes
+    row     <4I14f256s64sf>                  396 bytes
       uid, flags, library_index, light_type,
       position[3], angles[3], scale,
       color[3], intensity, radius, inner_cone, outer_cone,
-      char model[256], char name[64]
-    total   296 + 64 * 392 = 25,384 bytes (inside its 32,768-byte page)
+      char model[256], char name[64], softness (0..1, ABI 2)
+    total   296 + 64 * 396 = 25,640 bytes (inside its 32,768-byte page; it
+            runs over the retired ABI 1 rig slot, which nothing reads)
 
 Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light,
 16 rig (a character model path; the runtime spawns it as a posable animatable
@@ -125,7 +126,7 @@ SCENE_SANDBOX_OFFSET = OBJECT_MAPPING_BYTES + 32768    # 2 MiB + 61440
 SCENE_SANDBOX_PAGE_BYTES = 32768
 SCENE_SANDBOX_MAPPING_BYTES = SCENE_SANDBOX_OFFSET + SCENE_SANDBOX_PAGE_BYTES
 SCENE_SANDBOX_MAGIC = b"DLYSCN01"
-SCENE_SANDBOX_ABI = 1
+SCENE_SANDBOX_ABI = 2
 SCENE_SANDBOX_MODEL_BYTES = 256
 SCENE_SANDBOX_NAME_BYTES = 64
 SCENE_SANDBOX_CACHE_BYTES = 260
@@ -141,9 +142,9 @@ SCENE_SANDBOX_ROW_FLAG_RIG = 16
 SCENE_SANDBOX_ROW_FLAGS = 0b11111
 
 SCENE_SANDBOX_HEADER = struct.Struct("<8s7I260s")
-SCENE_SANDBOX_ROW = struct.Struct("<4I14f256s64s")
+SCENE_SANDBOX_ROW = struct.Struct("<4I14f256s64sf")
 SCENE_SANDBOX = struct.Struct(
-    "<8s7I260s" + "4I14f256s64s" * MAX_OBJECTS)
+    "<8s7I260s" + "4I14f256s64sf" * MAX_OBJECTS)
 # Native -> editor Scene sandbox runtime status in the unused tail of the
 # 32 KiB sandbox page (matches dolly_editor.hpp EditorSceneSandboxStatus).
 SCENE_SANDBOX_STATUS_OFFSET = SCENE_SANDBOX_OFFSET + 28672
@@ -152,7 +153,8 @@ SCENE_SANDBOX_STATUS_ABI = 1
 SCENE_SANDBOX_STATUS = struct.Struct("<8s16IQ192s")
 # Editor -> native riggable-character poses (dolly_rig_pose.hpp RigWireBlock):
 # ABI 2 lives in its own 12 KiB rig page after the sandbox page (512 rows);
-# the ABI 1 slot at sandbox page + 25,600 stays zero and unused.
+# the ABI 1 slot at sandbox page + 25,600 is unused (DLYSCN01 ABI 2 rows now
+# run over it; nothing reads it).
 SCENE_RIG_OFFSET = SCENE_SANDBOX_MAPPING_BYTES                # 2 MiB + 94208
 SCENE_RIG_PAGE_BYTES = 12288
 SCENE_RIG_MAPPING_BYTES = SCENE_RIG_OFFSET + SCENE_RIG_PAGE_BYTES
@@ -162,7 +164,8 @@ SCENE_RIG_MAX_ROWS = rig_pose.MAX_WIRE_ROWS
 SCENE_RIG_HEADER = struct.Struct("<8s4I")
 SCENE_RIG_ROW = struct.Struct("<2I3f")
 SCENE_RIG = struct.Struct("<8s4I" + "2I3f" * SCENE_RIG_MAX_ROWS)
-assert SCENE_SANDBOX.size <= 25600 and SCENE_RIG.size == 10264
+assert SCENE_SANDBOX.size == 25640 and SCENE_RIG.size == 10264
+assert SCENE_SANDBOX.size <= SCENE_SANDBOX_STATUS_OFFSET - SCENE_SANDBOX_OFFSET
 assert SCENE_RIG.size <= SCENE_RIG_PAGE_BYTES
 # Editor -> native animation timeline (dolly_anim_timeline.hpp anim::WireBlock):
 # its own 64 KiB Anim page right after the rig page (``anim_timeline.pack``).
@@ -370,6 +373,7 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
                         "outer cone")
         if outer < inner:
             raise ValueError("Object outer cone must be at least its inner cone")
+        softness = _finite(_attr(obj, "softness", 0.0), 0.0, 1.0, "softness")
         light_type = _attr(obj, "light_type", "spot")
         if light_type not in LIGHT_TYPE_IDS:
             raise ValueError("Object light type is unknown")
@@ -383,7 +387,7 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
             data, offset, uid, scene_row_flags(obj), _OBJECT_INDEX[library_id],
             LIGHT_TYPE_IDS[light_type], *position, *angles, scale, *color,
             intensity, radius, inner, outer, model.encode("utf-8"),
-            _text(name, SCENE_SANDBOX_NAME_BYTES, "name"))
+            _text(name, SCENE_SANDBOX_NAME_BYTES, "name"), softness if light else 0.0)
         offset += SCENE_SANDBOX_ROW.size
     return bytes(data)
 
@@ -415,15 +419,19 @@ def unpack_sandbox(data):
         intensity, radius, inner, outer = values[14:18]
         model = values[18].split(b"\0", 1)[0].decode("utf-8", errors="replace")
         name = values[19].split(b"\0", 1)[0].decode("utf-8", errors="replace")
+        softness = values[20]
         if not all(math.isfinite(value) for value in
-                   (*position, *angles, scale, *color, intensity, radius, inner, outer)):
+                   (*position, *angles, scale, *color, intensity, radius, inner, outer,
+                    softness)):
             raise ValueError("Scene sandbox row contains a non-finite value")
+        if not 0.0 <= softness <= 1.0:
+            raise ValueError("Scene sandbox row softness is out of range")
         rows.append({"uid": uid, "flags": row_flags, "library_index": library_index,
                      "library_id": OBJECT_IDS[library_index], "light_type": light_type,
                      "position": position, "angles": angles, "scale": scale,
                      "color": color, "intensity": intensity, "radius": radius,
                      "inner_cone": inner, "outer_cone": outer, "model": model,
-                     "name": name})
+                     "name": name, "softness": softness})
         offset += SCENE_SANDBOX_ROW.size
     return {"sequence": sequence, "abi": abi,
             "active": bool(flags & SCENE_SANDBOX_FLAG_ACTIVE),

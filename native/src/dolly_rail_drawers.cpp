@@ -33,6 +33,13 @@ namespace t = rail_theme;
 namespace sc = sandbox_catalog;
 namespace ss = scene_sandbox;
 namespace {
+// The Light inspector's Softness tooltip (Blender's light radius / spot blend).
+constexpr const char* kLightSoftnessTip =
+    "Softness feathers the light, like Blender's light Radius and spot Blend. "
+    "Spot: a softer cone edge and a larger source. Omni: a larger source for "
+    "softer hotspots and highlights. Barn: feathered barn doors. Spot, Omni and "
+    "Barn also fade out more gently toward their range. Directional and Ortho: "
+    "a wider beam falloff. 0 % is the original hard light.";
 // Frames of the take the current Export settings would record; 0 when its
 // length is unknown (a free-camera take). Same rule as the desktop estimate.
 std::uint64_t export_take_frames(const EditorSnapshot& s) noexcept {
@@ -4027,6 +4034,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     param("Radius###sandbox-radius", item->radius, ss::kRadiusMin,
                           ss::kRadiusMax, "%.0f u", EditorAction::SceneSandboxSetRadius,
                           f::Opts(f::Map::Log));
+                    k::VGap(10);
+                    // Softness 0..100 % (Blender's light radius / spot blend),
+                    // with its own Anim key diamond. `item` is the evaluated
+                    // light, so the slider follows the Anim clock while scrubbed.
+                    {
+                        constexpr const char* label = "Softness###sandbox-softness";
+                        auto& n = d.number(label, double(item->softness));
+                        float percent = float(std::clamp(n.value, 0.0, 1.0) * 100.0);
+                        k::BeginColumns(6, std::max(40.0f, k::Avail() - 20.0f));
+                        const auto e = f::SliderLine(label, &percent, 0.f, 100.f, "%.0f %%", 76, 0);
+                        n.value = std::clamp(double(percent) / 100.0, 0.0, 1.0);
+                        n.active = e.active;
+                        if (e.released) {
+                            CameraPose p{};
+                            p[0] = std::round(n.value * 10000.0) / 10000.0;
+                            if (d.send(EditorAction::SceneSandboxSetSoftness, selected_index, &p))
+                                n.pending_until = ImGui::GetTime() + 1;
+                        }
+                        if (e.hovered && !e.active)
+                            k::ShowTooltip(kLightSoftnessTip);
+                        k::NextColumn();
+                        key_diamond(d, "##sandbox-key-softness", move_key_state(item->uid),
+                                    EditorAction::SceneAnimMoveKey, selected_index,
+                                    sandbox.key_rects[3], 30);
+                        k::EndColumns();
+                    }
                     k::VGap(10);
                     // Beam and shadows: collapsed until the user needs the cones.
                     const bool cone = item->light_type == ss::kWireSpot ||

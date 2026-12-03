@@ -1,5 +1,6 @@
 #include "dolly_visualization.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -412,7 +413,49 @@ void test_split_camera_intervals() {
     change_u32(short_bytes, 64 + 3 * 8 + 12, 1);
     require(!path.load(short_bytes.data(), short_bytes.size(), error), "Short path accepted");
 }
+void test_evaluate_pose() {
+    std::string error;
+    dolly::CameraPose out{};
+    dolly::VisualizationPath empty;
+    require(!empty.evaluate_pose(0, out), "Empty viewer evaluated a camera pose");
+    auto cleared = packet(3);
+    change_u32(cleared, 16, 0); change_u32(cleared, 20, 0); change_u32(cleared, 24, 0);
+    change_u32(cleared, 28, 0); cleared.resize(64);
+    dolly::VisualizationPath disabled;
+    require(disabled.load(cleared.data(), cleared.size(), error) && !disabled.evaluate_pose(0, out),
+            "Cleared viewer evaluated a camera pose");
+    for (unsigned cameras : {1u, 2u, 3u, 5u}) for (unsigned split : {1u, 3u}) {
+        if (cameras == 1 && split != 1) continue;
+        auto bytes = packet(cameras, 2048, 64, false, false, split);
+        dolly::VisualizationPath path;
+        require(path.load(bytes.data(), bytes.size(), error), "Evaluate fixture rejected");
+        const std::size_t blob = 64 + std::size_t(cameras) * 8;
+        dolly::NativePath native;
+        require(native.load(bytes.data() + blob, bytes.size() - blob, error), "Evaluate native fixture rejected");
+        if (cameras == 1) {
+            for (double t : {-5.0, 0.0, 0.5, 12.0}) {
+                require(path.evaluate_pose(t, out) && out == path.graph_keys()[0].pose,
+                        "Single-key viewer did not return its key pose");
+            }
+            continue;
+        }
+        const double last = double(cameras - 1);
+        for (double t : {-3.0, 0.0, 0.25, 0.5, 1.0, 1.37, last - 0.01, last, last + 4.0}) {
+            dolly::CameraPose expected{};
+            require(native.evaluate(std::clamp(t, 0.0, last), expected), "Native path evaluate failed");
+            require(path.evaluate_pose(t, out) && out == expected,
+                    "Viewer evaluate_pose does not match NativePath::evaluate");
+            require(out[6] >= .25 && out[6] <= 8, "Viewer evaluate_pose returned invalid framing");
+        }
+        dolly::CameraPose before = out;
+        require(!path.evaluate_pose(std::numeric_limits<double>::quiet_NaN(), out) && out == before,
+                "Viewer evaluate_pose accepted a NaN time or changed output");
+        require(!path.evaluate_pose(std::numeric_limits<double>::infinity(), out) && out == before,
+                "Viewer evaluate_pose accepted an infinite time");
+    }
+}
 void self_test() {
+    test_evaluate_pose();
     test_split_camera_intervals();
     test_projection();
     test_world_camera_markers();

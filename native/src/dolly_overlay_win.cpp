@@ -284,6 +284,7 @@ void reset_depth_lifecycle() noexcept {
 void release_device() noexcept {
     rail_drawers_open.store(false);
     anim_dock_open.store(false, std::memory_order_release);
+    editor_set_anim_camera_lock(false);
     rail_escape_requested.store(false);
     // A device loss skips the scene overlay until the next successful frame;
     // drop every gesture it owned so nothing fades or drags invisibly.
@@ -897,6 +898,12 @@ void render_overlay(IDXGISwapChain* chain) {
     anim_dock_open.store(panel && !state.bone_picker && !state.object_picker &&
                              panel_ui.rail_enabled() && panel_ui.timeline_mode() == 3,
                          std::memory_order_release);
+    // The Anim Camera Lock only lives while its dock shows and the editor
+    // owns a paused, unattached camera with at least one camera key.
+    if (editor_anim_camera_lock() &&
+        (!anim_dock_open.load(std::memory_order_acquire) || state.playing ||
+         state.attach_preview || !state.camera_count || state.owner != EditorOwner::Panel))
+        editor_set_anim_camera_lock(false);
     if (!panel && panel_ui.rail_enabled()) panel_ui.cancel_position_graph();
     if (draw_campaths && !panel_ui.rail_enabled()) {
         panel_ui.draw_lite_campaths(state);

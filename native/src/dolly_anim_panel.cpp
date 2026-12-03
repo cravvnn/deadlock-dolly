@@ -9,6 +9,7 @@
 #include "dolly_visualization_runtime.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -55,8 +56,11 @@ constexpr const char* kAnimInfo =
     "and its ends to zoom; double-click the ruler or bar to fit all. Drag clip bars to move "
     "or trim edges; overlap two clips to crossfade. + Chain in Browse clips appends a clip "
     "with the Blend crossfade. Drag diamonds to retime; right-click for easing or strip "
-    "options. Delete or Backspace removes the selected clip or key. Drag the dock's top "
-    "edge to make it taller.";
+    "options. Delete or Backspace removes the selected clip or key. The Camera lane's gold "
+    "diamonds are the shot's cameras: click to jump there, drag to retime, double-click "
+    "to view, right-click to view, replace or delete one (or capture a camera on empty "
+    "lane space). Its Cam pill locks the view to the camera path while you scrub or "
+    "play. Drag the dock's top edge to make it taller.";
 static_assert(anim::kChainBlendDefault == 0.15f, "SandboxUiState::chain_blend starts at 0.15 s");
 
 enum DragKind : int {
@@ -68,6 +72,7 @@ enum DragKind : int {
     DragPoseKey,
     DragMoveKey,
     DragResize,
+    DragCameraKey,
 };
 enum LaneKind : int { LaneCamera = 0, LaneClip, LanePose, LaneMove };
 
@@ -132,6 +137,24 @@ std::vector<anim::Overlap> strip_overlaps(const std::vector<anim::Strip>& strips
         }
     return result;
 }
+
+// A playhead the dock committed that the publication has not echoed yet: the
+// left panel's playhead sync must not override it with the old clock.
+std::atomic<bool> gDockPlayheadPending{false};
+std::atomic<std::uint32_t> gDockPlayheadSequence{0};
+
+// The Camera lane's Camera Lock pill, left of the lane in the label gutter.
+constexpr float kLockX0 = kTrackX - 48, kLockX1 = kTrackX - 4;
+// Camera keys on the Camera lane: amber / gold diamonds.
+constexpr ImU32 kCameraGold = IM_COL32(0xE8, 0xB4, 0x4A, 0xFF);
+constexpr ImU32 kCameraGoldBright = IM_COL32(0xFF, 0xD7, 0x7A, 0xFF);
+constexpr const char* kCameraLockOffTip =
+    "Camera preview off (free staging). Click to preview the camera path while scrubbing "
+    "or playing Anim.";
+constexpr const char* kCameraLockOnTip =
+    "Camera preview on: scrubbing and Space play follow the camera path. Orbiting or "
+    "entering Flight unlocks it.";
+constexpr const char* kCameraLockEmptyTip = "Capture a camera (K) first.";
 
 double nice_step(double seconds_per_px) {
     static constexpr double steps[]{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60};
@@ -236,10 +259,21 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const auto scene = editor_scene_sandbox_snapshot();
     const auto clock = sr::anim_clock();
     const bool has_tracks = timeline && timeline->active();
+    // The shot's cameras (the full-shot guide, not the 32-row list page).
+    const auto graph = visualization_snapshot();
+    const std::size_t camera_count = graph ? graph->graph_keys().size() : 0;
+    EditorCameraList camera_list{};
+    const bool camera_list_ok = camera_count && editor_camera_list(camera_list) &&
+                                camera_list.total == camera_count &&
+                                camera_list.total == state.camera_count &&
+                                graph->project_revision() == camera_list.revision;
     const float duration = timeline ? timeline->duration : anim::kDurationDefault;
     const bool loop = timeline ? timeline->loop : true;
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
                           !state.attach_preview;
+    // Camera keys edit the shot itself: the panel must own the paused camera.
+    const bool camera_editable =
+        editable && camera_list_ok && state.owner == EditorOwner::Panel;
     double now = has_tracks ? clock.time : (timeline ? double(timeline->playhead) : 0.0);
     if (anim_.drag == DragScrub)
         now = anim_.scrub_time;
@@ -258,7 +292,26 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         CameraPose p{};
         p[0] = 1;
         p[1] = std::clamp(time, 0.0, limit > 0.0 ? limit : double(duration));
-        d.send(EditorAction::SceneAnimTimeline, 0, &p);
+        if (d.send(EditorAction::SceneAnimTimeline, 0, &p)) {
+            gDockPlayheadSequence.store(timeline ? timeline->sequence : 0u,
+                                        std::memory_order_release);
+            gDockPlayheadPending.store(true, std::memory_order_release);
+        }
+    };
+    // A camera request addressed by its full-shot index: the list revision in
+    // pose[0], the camera's own time in pose[3] and the full-shot marker in
+    // pose[4], so neither the 32-row page nor a stale index can misdirect it.
+    auto camera_request = [&](EditorAction action, int index, double arg = 0.0,
+                              double arg2 = 0.0) {
+        if (!camera_list_ok || index < 0 || std::size_t(index) >= camera_count)
+            return false;
+        CameraPose p{};
+        p[0] = double(camera_list.revision);
+        p[1] = arg;
+        p[2] = arg2;
+        p[3] = graph->graph_keys()[std::size_t(index)].time;
+        p[4] = kEditorFullShotCameraTarget;
+        return d.send(action, double(index), &p);
     };
 
     // ----- Toolbar -------------------------------------------------------------
@@ -515,7 +568,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.rects[6] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         k::At(921, 17);
-        const bool can_delete = editable && anim_.sel_kind != 0 && anim_.sel_index >= 0;
+        const bool can_delete = editable && anim_.sel_kind != 0 && anim_.sel_index >= 0 &&
+                                (anim_.sel_kind != 4 || camera_editable);
         // Delete or Backspace removes the selected clip or key, even when the
         // pointer drifted off the dock after clicking it, but never while
         // typing, mid-gesture or over a popup. While an item is selected (or
@@ -554,7 +608,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                         : anim_.sel_kind == 2 ? EditorAction::SceneAnimPoseKey
                                                               : EditorAction::SceneAnimMoveKey;
             p[0] = anim_.sel_kind == 1 ? 2 : 3;
-            if (d.send(action, double(anim_.sel_index), &p)) {
+            // A selected camera key deletes that camera of the shot, never a
+            // placed Scene object.
+            const bool sent = anim_.sel_kind == 4
+                                  ? camera_request(EditorAction::DeleteCamera, anim_.sel_index)
+                                  : d.send(action, double(anim_.sel_index), &p);
+            if (sent) {
                 anim_.sel_kind = 0;
                 anim_.sel_index = -1;
                 // The button greys out with nothing selected; let go of it.
@@ -815,8 +874,30 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 lane_hit = &lane;
 
     // What lies under the pointer: a key diamond, a clip edge or body.
-    int hit_kind = 0, hit_index = -1;  // 1 strip, 2 pose key, 3 move key
+    int hit_kind = 0, hit_index = -1;  // 1 strip, 2 pose key, 3 move key, 4 camera key
     int hit_edge = 0;                  // -1 left, 1 right (strips)
+    if (graph && lane_hit && lane_hit->kind == LaneCamera && mouse_x >= kTrackX - kDiamond &&
+        mouse_x <= track_end) {
+        float best = kDiamond + 2;
+        const auto& keys = graph->graph_keys();
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const float distance = std::abs(x_of(keys[i].time) - mouse_x);
+            if (distance <= best) {
+                best = distance;
+                hit_kind = 4;
+                hit_index = int(i);
+            }
+        }
+    }
+    // The Camera Lock pill in the Camera lane's label gutter.
+    const float lock_top = lane_top(lanes.front()) + 1;
+    const float lock_bottom = lane_top(lanes.front()) + kCameraLane - 1;
+    const bool lock_visible = lock_bottom > kLanesY && lock_top < lanes_bottom;
+    const bool lock_on = editor_anim_camera_lock();
+    const bool lock_live = camera_count > 0 && editable && state.owner == EditorOwner::Panel;
+    const bool lock_hovered = hovered && lock_visible && mouse_x >= kLockX0 &&
+                              mouse_x <= kLockX1 && mouse_y >= std::max(lock_top, kLanesY) &&
+                              mouse_y <= std::min(lock_bottom, lanes_bottom);
     if (timeline && lane_hit && mouse_x >= kTrackX - kDiamond && mouse_x <= track_end) {
         if (lane_hit->kind == LanePose || lane_hit->kind == LaneMove) {
             const bool poses = lane_hit->kind == LanePose;
@@ -865,6 +946,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (anim_.pan_button >= 0 && anim_.pan_hit_kind < 0) {
         anim_.pan_hit_kind = hit_kind;
         anim_.pan_hit_index = hit_index;
+        // Empty Camera lane space: a capture there (kind 5) at that time.
+        if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneCamera && mouse_x >= kTrackX) {
+            anim_.pan_hit_kind = 5;
+            anim_.pan_hit_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
+        }
     }
 
     const bool gestures = editable && has_tracks;
@@ -878,7 +964,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.pan_button < 0 && editable && !ruler_fit) {
         anim_.press_x = mouse_x;
         anim_.moved = false;
-        if (hit_kind == 1 && gestures) {
+        if (lock_hovered) {
+            // The Camera Lock pill: preview the camera path while scrubbing
+            // or playing, or stage freely again.
+            if (lock_live)
+                editor_set_anim_camera_lock(!lock_on);
+        } else if (hit_kind == 4) {
+            const auto& key = graph->graph_keys()[std::size_t(hit_index)];
+            anim_.sel_kind = 4;
+            anim_.sel_index = hit_index;
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                // Double-click: view that camera and move the playhead there.
+                if (camera_editable)
+                    d.send(EditorAction::SelectView, double(hit_index));
+                send_playhead(key.time);
+            } else {
+                anim_.drag = DragCameraKey;
+                anim_.drag_index = hit_index;
+                anim_.camera_origin = key.time;
+                anim_.camera_draft = key.time;
+            }
+        } else if (hit_kind == 1 && gestures) {
             anim_.sel_kind = 1;
             anim_.sel_index = hit_index;
             anim_.drag = hit_edge < 0 ? DragStripLeft : hit_edge > 0 ? DragStripRight : DragStripMove;
@@ -970,6 +1076,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             break;
         }
+        case DragCameraKey: {
+            // 0.01 s steps (Alt free); the release commits one SetCameraTime
+            // with the camera-list payload, a click only jumps the playhead.
+            anim_.camera_draft = std::clamp(snap(anim_.camera_origin + delta), 0.0, 1.0e6);
+            if (!held) {
+                const bool same_key =
+                    graph && anim_.drag_index >= 0 &&
+                    std::size_t(anim_.drag_index) < camera_count &&
+                    graph->graph_keys()[std::size_t(anim_.drag_index)].time == anim_.camera_origin;
+                if (anim_.moved) {
+                    if (camera_editable && same_key &&
+                        std::abs(anim_.camera_draft - anim_.camera_origin) > 1e-9)
+                        camera_request(EditorAction::SetCameraTime, anim_.drag_index,
+                                       anim_.camera_draft, state.stage ? 0.0 : 1.0);
+                } else {
+                    send_playhead(anim_.camera_origin);
+                }
+                anim_.drag = DragNone;
+            }
+            break;
+        }
         case DragPoseKey:
         case DragMoveKey: {
             anim_.draft_time = float(std::clamp(snap(anim_.origin_time + delta), 0.0,
@@ -998,11 +1125,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // Right click (released without a drag): easing for a key, loop / in
     // place for a strip.
     if (anim_.pan_button >= 0 && !ImGui::IsMouseDown(anim_.pan_button)) {
-        if (anim_.pan_button == 1 && !anim_.pan_active && gestures && anim_.pan_hit_kind > 0) {
-            anim_.sel_kind = anim_.pan_hit_kind;
-            anim_.sel_index = anim_.pan_hit_index;
-            anim_.menu_kind = anim_.pan_hit_kind;
+        const int kind = anim_.pan_hit_kind;
+        const bool allowed = kind == 4   ? camera_editable
+                             : kind == 5 ? editable && state.owner == EditorOwner::Panel
+                                         : gestures;
+        if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind > 0) {
+            if (kind != 5) {
+                anim_.sel_kind = kind;
+                anim_.sel_index = anim_.pan_hit_index;
+            }
+            anim_.menu_kind = kind;
             anim_.menu_index = anim_.pan_hit_index;
+            anim_.menu_time = anim_.pan_hit_time;
             ImGui::OpenPopup("##anim-menu");
         }
         anim_.pan_button = -1;
@@ -1021,7 +1155,47 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                          : timeline->moves.size());
         const EditorAction key_action = anim_.menu_kind == 2 ? EditorAction::SceneAnimPoseKey
                                                              : EditorAction::SceneAnimMoveKey;
-        if (key_menu) {
+        const bool camera_key_menu = camera_editable && anim_.menu_kind == 4 &&
+                                     anim_.menu_index >= 0 &&
+                                     std::size_t(anim_.menu_index) < camera_count;
+        const bool camera_lane_menu = editable && anim_.menu_kind == 5;
+        if (camera_key_menu) {
+            const int index = anim_.menu_index;
+            const double key_time = graph->graph_keys()[std::size_t(index)].time;
+            char title[48];
+            std::snprintf(title, sizeof(title), "Camera %02d \xC2\xB7 %.2f s", index + 1, key_time);
+            ImGui::TextDisabled("%s", title);
+            ImGui::Separator();
+            if (ImGui::MenuItem("View camera")) {
+                d.send(EditorAction::SelectView, double(index));
+                send_playhead(key_time);
+            }
+            // Select exactly this camera (ordered before the Replace in the
+            // event ring), then replace it with the live view.
+            if (ImGui::MenuItem("Replace with current view") &&
+                camera_request(EditorAction::SelectCamera, index))
+                d.send(EditorAction::Replace);
+            ImGui::Separator();
+            if (ImGui::MenuItem("Delete camera") &&
+                camera_request(EditorAction::DeleteCamera, index)) {
+                anim_.sel_kind = 0;
+                anim_.sel_index = -1;
+            }
+        } else if (camera_lane_menu) {
+            // Stage + Anim captures at the clicked time; elsewhere a capture
+            // keeps its own timing (replay moment or the next segment).
+            const bool at_time = state.stage && has_tracks;
+            char label[64];
+            if (at_time)
+                std::snprintf(label, sizeof(label), "Capture camera here (%.2f s)", anim_.menu_time);
+            else
+                std::snprintf(label, sizeof(label), "Capture camera");
+            if (ImGui::MenuItem(label)) {
+                if (at_time)
+                    send_playhead(anim_.menu_time);
+                d.send(EditorAction::Capture);
+            }
+        } else if (key_menu) {
             const anim::Easing current =
                 anim_.menu_kind == 2 ? timeline->poses[std::size_t(anim_.menu_index)].easing
                                      : timeline->moves[std::size_t(anim_.menu_index)].easing;
@@ -1079,7 +1253,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         ImGui::EndPopup();
     }
-    if (timeline) {
+    if (anim_.sel_kind == 4) {
+        // A camera key the shot no longer holds goes away.
+        if (anim_.sel_index >= int(camera_count))
+            anim_.sel_kind = 0, anim_.sel_index = -1;
+    } else if (timeline) {
         // A selection the publication no longer holds goes away.
         const std::size_t limit = anim_.sel_kind == 1   ? timeline->strips.size()
                                   : anim_.sel_kind == 2 ? timeline->poses.size()
@@ -1198,6 +1376,42 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (lane.kind == LaneClip)
                 k::PaintText(dl, k::Role::Small, "Clip", screen(kTrackX - 34, top + 5), 14,
                              t::U32(t::text_dim));
+            if (lane.kind == LaneCamera) {
+                // Camera Lock: an accent pill (Cam) while on, a quiet field
+                // (Free) while off, dim without a camera.
+                const bool on = lock_on && camera_count > 0;
+                const bool hot = lock_hovered && lock_live && anim_.drag == DragNone;
+                ImVec4 fill = t::bg_field, edge = t::border_default, ink = t::text_muted;
+                if (on) {
+                    fill = t::Mix(t::bg_field, t::accent_default, hot ? .34f : .24f);
+                    edge = t::accent_default;
+                    ink = t::text_primary;
+                } else if (hot) {
+                    fill = t::button_hover;
+                    ink = t::text_primary;
+                }
+                if (!lock_live) {
+                    fill.w *= .5f;
+                    edge.w *= .5f;
+                    ink = t::text_dim;
+                }
+                const ImVec2 lo = screen(kLockX0, top + 1), hi = screen(kLockX1, top + lane.h - 1);
+                dl->AddRectFilled(lo, hi, t::U32(fill), 3 * s);
+                dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
+                            t::U32(edge), 3 * s, 0, s);
+                const char* text = on ? "Cam" : "Free";
+                const float text_w = k::TextWidth(text, k::Role::Small);
+                k::PaintText(dl, k::Role::Small, text,
+                             screen(kLockX0 + (kLockX1 - kLockX0 - text_w) * .5f, top + 2), 14,
+                             t::U32(ink));
+                anim_.camera_lock_shown = on;
+                anim_.rects[19] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                if (lock_hovered && anim_.drag == DragNone &&
+                    !ImGui::IsPopupOpen("##anim-menu"))
+                    k::ShowTooltip(!camera_count ? kCameraLockEmptyTip
+                                   : on          ? kCameraLockOnTip
+                                                 : kCameraLockOffTip);
+            }
         } else {
             k::PaintText(dl, k::Role::Small, lane.label.c_str(),
                          screen(kTrackX - 34, top + (lane.h - 14) * .5f), 14,
@@ -1209,8 +1423,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // ----- Paint tracks ---------------------------------------------------------
     dl->PushClipRect(screen(kTrackX, kLanesY), screen(track_end, lanes_bottom), true);
     const ImU32 accent = t::U32(t::accent_default);
-    // The camera lane: the campath's camera times and the shot's extent.
-    if (const auto graph = visualization_snapshot()) {
+    // The camera lane: the shot's extent and its cameras as gold diamonds
+    // (a dragged one at its draft time), painted from this frame's view.
+    anim_.camera_diamonds_drawn = 0;
+    anim_.rects[20] = ImVec4();
+    if (graph) {
         const Lane& camera = lanes.front();
         const float top = lane_top(camera);
         if (state.duration > 0) {
@@ -1218,11 +1435,49 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             dl->AddRectFilled(screen(x_of(0), top + 7), screen(x1, top + 11),
                               t::U32(t::border_default), 2 * s);
         }
-        for (const auto& key : graph->graph_keys()) {
-            const float x = x_of(key.time);
-            dl->AddLine(screen(x, top + 3), screen(x, top + camera.h - 3), t::U32(t::text_muted),
-                        1.5f * s);
+        dl->PushClipRect(screen(kTrackX - kDiamond - 1, kLanesY),
+                         screen(track_end + kDiamond + 1, lanes_bottom), false);
+        const auto& keys = graph->graph_keys();
+        const bool pointer_free = hovered && anim_.drag == DragNone &&
+                                  !ImGui::IsPopupOpen("##anim-menu");
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            const bool dragging = anim_.drag == DragCameraKey && anim_.drag_index == int(i);
+            const double time = dragging ? anim_.camera_draft : keys[i].time;
+            const float x = x_of(time);
+            if (x < kTrackX - kDiamond - 1 || x > track_end + kDiamond + 1)
+                continue;
+            const bool chosen = anim_.sel_kind == 4 && anim_.sel_index == int(i);
+            const bool hot = pointer_free && hit_kind == 4 && hit_index == int(i);
+            const ImVec2 c = screen(x, top + camera.h * .5f);
+            const float r = (chosen || hot || dragging ? 6.0f : 5.0f) * s;
+            const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y), ImVec2(c.x, c.y + r),
+                                ImVec2(c.x - r, c.y)};
+            dl->AddConvexPolyFilled(pts, 4, chosen || dragging ? kCameraGoldBright : kCameraGold);
+            dl->AddPolyline(pts, 4, t::U32(t::bg_window), ImDrawFlags_Closed, s);
+            if (chosen) {
+                const float ring = r + 2.5f * s;
+                const ImVec2 outer[4]{ImVec2(c.x, c.y - ring), ImVec2(c.x + ring, c.y),
+                                      ImVec2(c.x, c.y + ring), ImVec2(c.x - ring, c.y)};
+                dl->AddPolyline(outer, 4, t::U32(t::text_primary), ImDrawFlags_Closed,
+                                1.25f * s);
+            }
+            if (!anim_.camera_diamonds_drawn)
+                anim_.rects[20] = ImVec4(c.x - r, c.y - r, c.x + r, c.y + r);
+            ++anim_.camera_diamonds_drawn;
+            if (hot || dragging) {
+                char tip[128];
+                if (dragging)
+                    std::snprintf(tip, sizeof(tip), "Camera %02u \xC2\xB7 %.2f s",
+                                  unsigned(i + 1), time);
+                else
+                    std::snprintf(tip, sizeof(tip),
+                                  "Camera %02u \xC2\xB7 %.2f s \xE2\x80\x94 drag to retime, "
+                                  "double-click to view, right-click for options",
+                                  unsigned(i + 1), time);
+                k::ShowTooltip(tip);
+            }
         }
+        dl->PopClipRect();
     }
     anim_.trims_drawn = 0;
     anim_.crossfades_drawn = 0;
@@ -1761,6 +2016,7 @@ const scene_sandbox::Item* anim_shown_item(const scene_sandbox::Item* item,
         shown.radius = sample.radius;
         shown.inner_cone = sample.inner_cone;
         shown.outer_cone = sample.outer_cone;
+        shown.softness = scene_sandbox::clamp_softness(sample.softness);
     }
     return &shown;
 }
@@ -1771,6 +2027,7 @@ void anim_sync_playhead(EditorAction action) noexcept {
     case EditorAction::SceneSandboxSetColor:
     case EditorAction::SceneSandboxSetIntensity:
     case EditorAction::SceneSandboxSetRadius:
+    case EditorAction::SceneSandboxSetSoftness:
     case EditorAction::SceneSandboxSetCone:
     case EditorAction::SceneSandboxSetFlags:
     case EditorAction::SceneSandboxAimFromCamera:
@@ -1781,13 +2038,24 @@ void anim_sync_playhead(EditorAction action) noexcept {
     case EditorAction::SceneSandboxRigCloth:
     case EditorAction::SceneSandboxRigDetail:
     case EditorAction::SceneSandboxRigIk:
+    case EditorAction::Capture:  // Stage + Anim: capture at the playhead
         break;
     default:
         return;
     }
+    // Capture syncs only on a Stage: Replay captures keep their own timing.
+    if (action == EditorAction::Capture && !editor_snapshot().stage)
+        return;
     const auto timeline = editor_scene_anim_snapshot();
     if (!timeline || !timeline->active())
         return;
+    // The dock just committed a playhead (a key click, a menu capture time)
+    // that this publication does not show yet: it is already the authority.
+    if (gDockPlayheadPending.load(std::memory_order_acquire)) {
+        if (gDockPlayheadSequence.load(std::memory_order_acquire) == timeline->sequence)
+            return;
+        gDockPlayheadPending.store(false, std::memory_order_release);
+    }
     const auto clock = sr::anim_clock();
     if (clock.scrubbing || !std::isfinite(clock.time))
         return;

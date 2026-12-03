@@ -97,16 +97,18 @@ anim::WirePoseRow bone_row(std::uint32_t bone_key, float pitch, float yaw, float
 // ----- wire --------------------------------------------------------------------------
 
 void test_layout() {
-    require(sizeof(anim::WireBlock) == 55600, "DLYANM01 is 55,600 bytes");
-    require(sizeof(anim::WireMoveKey) == 72, "a move key is 72 bytes");
+    require(sizeof(anim::WireBlock) == 56624, "DLYANM01 is 56,624 bytes");
+    require(sizeof(anim::WireMoveKey) == 76, "a move key is 76 bytes");
+    require(anim::kWireAbi == 3, "DLYANM01 ABI 3 carries light softness");
     require(offsetof(anim::WireMoveKey, radius) == 60 &&
-                offsetof(anim::WireMoveKey, outer_cone) == 68,
-            "radius and cones close the move key");
+                offsetof(anim::WireMoveKey, outer_cone) == 68 &&
+                offsetof(anim::WireMoveKey, softness) == 72,
+            "radius, cones and softness close the move key");
     require(offsetof(anim::WireBlock, strips) == 48, "strips after the 48-byte header");
     require(offsetof(anim::WireBlock, poses) == 48 + 64 * 28, "pose keys after 64 strips");
     require(offsetof(anim::WireBlock, moves) == 48 + 64 * 28 + 128 * 20,
             "move keys after 128 pose keys");
-    require(offsetof(anim::WireBlock, rows) == 48 + 64 * 28 + 128 * 20 + 256 * 72,
+    require(offsetof(anim::WireBlock, rows) == 48 + 64 * 28 + 128 * 20 + 256 * 76,
             "pose rows after 256 move keys");
 }
 
@@ -727,6 +729,40 @@ void test_visibility_and_light_shape() {
             "a hidden prop key; props carry no shape");
 }
 
+// Light softness keys: validated 0..1 on lights, zero on props, lerped and
+// part of the sample identity.
+void test_light_softness_keys() {
+    auto block = empty_block();
+    const float zero[3]{};
+    const float c[3]{1, 1, 1};
+    add_move(*block, 4, 0.0f, Easing::Linear, zero, zero, 1.0f, true, 2.0f, c);
+    add_move(*block, 4, 2.0f, Easing::Linear, zero, zero, 1.0f, true, 2.0f, c);
+    block->moves[1].softness = 0.8f;
+    const float p1[3]{5, 0, 0};
+    add_move(*block, 6, 1.0f, Easing::Linear, p1, zero);
+    block->moves[2].softness = 0.5f;  // a prop's softness is ignored
+    anim::Timeline timeline;
+    require(anim::decode(*block, timeline) && timeline.rejected == 0, "softness block decodes");
+    require(timeline.moves[0].softness == 0.0f && timeline.moves[1].softness == 0.8f &&
+                timeline.moves[2].softness == 0.0f,
+            "softness decodes on lights only");
+    anim::MoveSample sample;
+    require(anim::evaluate_move(timeline, 4, 0.5, sample) && near(sample.softness, 0.2),
+            "softness lerps between keys");
+    require(anim::evaluate_move(timeline, 4, 9.0, sample) && near(sample.softness, 0.8),
+            "softness holds after the last key");
+    anim::MoveSample other = sample;
+    other.softness = 0.1f;
+    require(!sample.same(other), "a softness change is a change");
+    for (const float bad : {-0.1f, 1.5f, std::numeric_limits<float>::quiet_NaN()}) {
+        auto copy = *block;
+        copy.moves[1].softness = bad;
+        anim::Timeline rejected;
+        require(!anim::decode(copy, rejected) || rejected.rejected > 0,
+                "an out-of-range softness key is rejected");
+    }
+}
+
 // Pose keys may carry the cloth settings; the keys that do form the cloth
 // track, sliders lerp and the switches step at the middle.
 void test_cloth_keys() {
@@ -1002,6 +1038,7 @@ int main() {
         test_pose_slerp();
         test_moves();
         test_visibility_and_light_shape();
+        test_light_softness_keys();
         test_cloth_keys();
         test_playhead_adoption();
         test_installed_crossfade();

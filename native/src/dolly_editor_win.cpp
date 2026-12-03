@@ -29,6 +29,9 @@
 #include "dolly_prop_runtime.hpp"
 #include "dolly_seqlock_win.hpp"
 namespace dolly {
+// dolly_anim_panel.cpp (dolly_anim_keys.hpp): commit the Anim clock as the
+// editor playhead before a keyable edit or a Stage capture.
+void anim_sync_playhead(EditorAction action) noexcept;
 namespace {
 std::atomic<HWND> gWindow{nullptr};
 std::atomic<bool> gConnected{false}, gOverlay{false}, gInput{false}, gFocused{false};
@@ -36,6 +39,7 @@ std::atomic<bool> gConnected{false}, gOverlay{false}, gInput{false}, gFocused{fa
 // disconnected, outside a Stage session or once the editor closes.
 std::atomic<std::uint32_t> gStageStepFps{0};
 std::atomic<EditorOwner> gOwner{EditorOwner::Disabled};
+std::atomic<bool> gAnimCameraLock{false};
 // Unfocused is never an assigned owner and marks an inactive menu handoff.
 std::atomic<EditorOwner> gReShadePriorOwner{EditorOwner::Unfocused};
 // Deferred F7/F8/F9 transitions run only after the actual ReShade menu closes.
@@ -368,6 +372,8 @@ void dispatch(EditorAction action) noexcept {
 // editor owns the live paused manual camera; anything else is a silent no-op,
 // matching the enabled state of the other live framing controls.
 void editor_request_level_view() noexcept {
+    // Level view is a free-camera gesture: it always ends the camera lock.
+    gAnimCameraLock.store(false, std::memory_order_release);
     const auto state = editor_snapshot();
     if (!state.enabled || !state.ready || !(state.paused || state.stage) || !state.manual_active ||
         state.playing || state.busy || state.attach_preview ||
@@ -974,6 +980,9 @@ bool editor_request_orbit(const OrbitStep& step) noexcept {
         state.object_picker || state.owner != EditorOwner::Panel ||
         editor_recording_locks_cameras(editor_recording_status().state))
         return false;
+    // Orbiting, panning or dollying the viewport takes the camera back from
+    // the Anim camera lock before the step lands.
+    gAnimCameraLock.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(gOrbitMutex);
     if (!gOrbitHas)
         gOrbitPending = OrbitStep{};
@@ -996,6 +1005,13 @@ bool editor_apply_orbit_view(CameraPose& pose) noexcept {
     if (!gConnected.load() || gOwner.load() != EditorOwner::Panel)
         return false;
     return orbit_apply(pose, step);
+}
+void editor_set_anim_camera_lock(bool locked) noexcept {
+    gAnimCameraLock.store(locked && gOwner.load() == EditorOwner::Panel,
+                          std::memory_order_release);
+}
+bool editor_anim_camera_lock() noexcept {
+    return gAnimCameraLock.load(std::memory_order_acquire);
 }
 bool editor_framing_grid_enabled() noexcept {
     auto grid = std::atomic_load(&gFramingGridConfig);
@@ -1109,6 +1125,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::ReShade)
         return configured() && !gReShadeDeferred.load() &&
                reshade_request_overlay(!reshade_overlay_open());
+    // Shot playback, Stop and Flight take the camera from the Anim lock.
+    if (action == EditorAction::Stop || action == EditorAction::PlayPause ||
+        action == EditorAction::Flight)
+        gAnimCameraLock.store(false, std::memory_order_release);
     // Appended UI actions retain the original action IDs.
     if (!std::isfinite(value) ||
         std::uint32_t(action) > std::uint32_t(kEditorActionLast))
@@ -1218,10 +1238,27 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     }
     if (camera_action) {
         EditorCameraList list{};
+        // The Anim dock's Camera lane may target any camera of the shot: pose[4]
+        // == kEditorFullShotCameraTarget, pose[3] the camera's own time, both
+        // checked against the full-shot guide and the list revision.
+        const bool full_shot =
+            pose_override && (*pose_override)[4] == kEditorFullShotCameraTarget &&
+            (action == EditorAction::SelectCamera || action == EditorAction::DeleteCamera ||
+             action == EditorAction::SetCameraTime);
         if (!pose_override || !state.ready || !state.paused || state.busy || state.playing ||
             state.attach_preview || state.owner != EditorOwner::Panel ||
-            !editor_camera_list(list) || list.total != state.camera_count ||
-            !valid_editor_camera_action(list, action, value, (*pose_override)[0]))
+            !editor_camera_list(list) || list.total != state.camera_count)
+            return false;
+        if (full_shot) {
+            const auto path = visualization_snapshot();
+            if (!path || !std::isfinite(value) || value < 0 || value != std::floor(value) ||
+                value >= list.total || (*pose_override)[0] != list.revision ||
+                path->camera_count() != list.total ||
+                path->project_revision() != list.revision ||
+                value >= double(path->graph_keys().size()) ||
+                path->graph_keys()[std::size_t(value)].time != (*pose_override)[3])
+                return false;
+        } else if (!valid_editor_camera_action(list, action, value, (*pose_override)[0]))
             return false;
         if (action == EditorAction::SeekCamera && value != state.selected_camera)
             return false;
@@ -1294,6 +1331,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxSetColor ||
         action == EditorAction::SceneSandboxSetIntensity ||
         action == EditorAction::SceneSandboxSetRadius ||
+        action == EditorAction::SceneSandboxSetSoftness ||
         action == EditorAction::SceneSandboxSetCone ||
         action == EditorAction::SceneSandboxSetFlags ||
         action == EditorAction::SceneSandboxSetModel ||
@@ -1336,6 +1374,13 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
             if ((*pose_override)[6] < 0.05 || (*pose_override)[6] > 20.0)
                 return false;
+        } else if (action == EditorAction::SceneSandboxSetSoftness) {
+            // pose[0] is the light softness 0..1; nothing else is carried.
+            if ((*pose_override)[0] < 0.0 || (*pose_override)[0] > 1.0)
+                return false;
+            for (unsigned i = 1; i < 7; ++i)
+                if ((*pose_override)[i] != 0.0)
+                    return false;
         } else if (action == EditorAction::SceneSandboxPlaceProp ||
                    action == EditorAction::SceneSandboxPlaceLight) {
             for (unsigned i = 0; i < 3; ++i)
@@ -1672,6 +1717,11 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if ((action == EditorAction::Capture || action == EditorAction::Replace) && !state.ready)
         return false;
+    // Stage + Anim: a capture lands at the Anim playhead, so commit the clock
+    // (Space play or a replay moved it) as the editor's playhead first. The
+    // ring keeps the order, so Python reads the synced playhead.
+    if (action == EditorAction::Capture && state.stage)
+        anim_sync_playhead(action);
     // The worker holds the ring only while it copies it. Wait that out rather
     // than drop a click or the end of a drag; give up only if it stays held.
     const auto lock_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(10);
@@ -1729,6 +1779,9 @@ void editor_set_owner(EditorOwner owner) noexcept {
         reshade_request_overlay(false);
     if (owner == EditorOwner::ReShade && !reshade_overlay_open() && !reshade_overlay_pending())
         return;
+    // Flight, game UI, console or ReShade own the camera or input now.
+    if (owner != EditorOwner::Panel)
+        gAnimCameraLock.store(false, std::memory_order_release);
     if (gOwner.exchange(owner) == owner)
         return;
     gGameMenu = false;  // any owner change ends the game-menu handoff

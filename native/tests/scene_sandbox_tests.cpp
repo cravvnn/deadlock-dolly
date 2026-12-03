@@ -84,8 +84,10 @@ Item decoded_item(const SceneSandboxWireRow& row) {
 
 void test_wire_layout() {
     require(sizeof(SceneSandboxWireHeader) == 296, "header is 296 bytes");
-    require(sizeof(SceneSandboxWireRow) == 392, "row is 392 bytes");
-    require(sizeof(SceneSandboxWireBlock) == 25384, "block is 25384 bytes");
+    require(sizeof(SceneSandboxWireRow) == 396, "row is 396 bytes");
+    require(sizeof(SceneSandboxWireBlock) == 25640, "block is 25640 bytes");
+    require(offsetof(SceneSandboxWireRow, softness) == 392, "softness at 392");
+    require(kAbi == 2, "DLYSCN01 ABI 2 carries softness");
     require(offsetof(SceneSandboxWireHeader, sequence) == 8, "sequence at 8");
     require(offsetof(SceneSandboxWireHeader, cache_dir) == 36, "cache dir at 36");
     require(offsetof(SceneSandboxWireRow, position) == 16, "position at 16");
@@ -122,7 +124,7 @@ void test_decode() {
     std::memcpy(broken.header.magic, "DLYSCN02", 8);
     require(!decode(broken, config), "magic is checked");
     broken = block;
-    broken.header.abi = 2;
+    broken.header.abi = 1;  // the pre-softness ABI
     require(!decode(broken, config), "ABI is checked");
     broken = block;
     broken.header.sequence = 3;
@@ -508,6 +510,7 @@ LiveItem applied(const Item& item) {
     live.radius = item.radius;
     live.inner_cone = item.inner_cone;
     live.outer_cone = item.outer_cone;
+    live.softness = item.softness;
     std::memcpy(live.model, item.model, sizeof(live.model));
     live.is_light = item.is_light;
     live.state = LiveState::Spawned;
@@ -1095,9 +1098,159 @@ void test_barn_lights() {
                   "barn type flags");
 }
 
+// Light softness: 0 keeps every descriptor bit of the legacy hard light; a
+// soft light widens the range fade, grows the luminaire, feathers barn doors,
+// narrows a spot's inner cone and widens a parallel light's falloff.
+bool same_barn(const BarnLight& a, const BarnLight& b) {
+    if (a.count != b.count || a.cast_shadows != b.cast_shadows ||
+        std::memcmp(a.matrix, b.matrix, sizeof(a.matrix)) != 0)
+        return false;
+    for (std::uint32_t face = 0; face < a.count; ++face)
+        if (std::memcmp(a.descs[face].data(), b.descs[face].data(), kBarnDescBytes) != 0)
+            return false;
+    return true;
+}
+bool finite_desc(const unsigned char* desc, std::size_t bytes) {
+    for (std::size_t offset = 0; offset + 4 <= bytes; offset += 4) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, desc + offset, 4);
+        // A float field is NaN/Inf only when its exponent is all ones; the
+        // integer fields here (cookie -1, flags, kBarnSoftHard) never are,
+        // except the cookie's 0xFFFFFFFF which is checked by offset below.
+        if ((bits & 0x7F800000u) == 0x7F800000u && bits != 0xFFFFFFFFu)
+            return false;
+    }
+    return true;
+}
+
+void test_light_softness() {
+    // Pure mappings.
+    require(clamp_softness(-1.0f) == 0.0f && clamp_softness(2.0f) == 1.0f &&
+                clamp_softness(std::numeric_limits<float>::quiet_NaN()) == 0.0f,
+            "softness clamps to 0..1 and NaN reads as 0");
+    require(barn_skirt(0.0f) == kBarnSkirt, "softness 0 keeps the 10 % skirt");
+    close_to(barn_skirt(1.0f), 0.90, "full softness feathers 90 % of the range");
+    close_to(barn_skirt(0.5f), 0.10 + 0.5 * 0.80, "half softness skirt");
+    require(luminaire_size(0.0f, 640.0f) == 0.0f, "softness 0 has no luminaire");
+    close_to(luminaire_size(1.0f, 100.0f), 12.0, "small range: 12 % of the range");
+    close_to(luminaire_size(0.5f, 4000.0f), 16.0, "large range: capped at 32 u");
+    require(barn_edge_softness(1.0f) == kSoftBarnEdgeMin, "full softness edge floor");
+    close_to(barn_edge_softness(0.25f), 0.75, "barn edge is 1 - softness");
+    require(spot_soft_inner(20.0f, 0.0f) == 20.0f, "softness 0 keeps the inner cone");
+    close_to(spot_soft_inner(20.0f, 1.0f), 20.0 * 0.15, "full softness inner cone");
+    require(directional_falloff(0.0f) == 1.0f, "softness 0 falloff");
+    close_to(directional_falloff(1.0f), 3.0, "full softness falloff");
+
+    // Softness 0 is bit-identical to the legacy generator calls.
+    const float white[3] = {1, 1, 1};
+    unsigned char legacy[kMaxBarnFrusta][kBarnDescBytes]{};
+    unsigned char zero[kMaxBarnFrusta][kBarnDescBytes]{};
+    require(generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, legacy) == 1 &&
+                generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, 0.0f) == 1 &&
+                std::memcmp(legacy, zero, sizeof(legacy)) == 0,
+            "size_y 0 is the legacy omni2 output");
+    unsigned char legacy_barn[kBarnDescBytes]{}, zero_barn[kBarnDescBytes]{};
+    require(generate_barn_projector_desc(white, 512, 40, 20, kBarnSkirt, legacy_barn) &&
+                generate_barn_projector_desc(white, 512, 40, 20, kBarnSkirt, zero_barn, 0.0f) &&
+                std::memcmp(legacy_barn, zero_barn, sizeof(legacy_barn)) == 0,
+            "softness 0 is the legacy barn projector");
+    std::uint32_t hard = 0;
+    std::memcpy(&hard, legacy_barn + 0xA0, 4);
+    require(hard == 0x3F7FFFFEu, "hard barn doors keep 0x3F7FFFFE");
+    require(generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, 600.0f) == 0 &&
+                generate_omni2_descs(white, true, 512, 40, 12, kBarnSkirt, zero, -1.0f) == 0 &&
+                !generate_barn_projector_desc(white, 512, 40, 20, kBarnSkirt, zero_barn, 1.5f),
+            "an out-of-range luminaire or softness is rejected");
+
+    for (std::uint32_t type : {kWireOmni, kWireSpot, kWireBarn}) {
+        Item hard_item = decoded_item(light_row(80 + type, type));
+        Item zero_item = hard_item;
+        zero_item.softness = 0.0f;
+        BarnLight a{}, b{};
+        require(build_barn_light(hard_item, a) && build_barn_light(zero_item, b) &&
+                    same_barn(a, b),
+                "softness 0 builds the legacy barn light");
+        auto soft_row = light_row(90 + type, type);
+        soft_row.softness = 0.6f;
+        Item soft = decoded_item(soft_row);
+        require(soft.softness == 0.6f, "decode keeps a light's softness");
+        BarnLight c{};
+        require(build_barn_light(soft, c) && c.count == a.count, "soft barn light builds");
+        for (std::uint32_t face = 0; face < c.count; ++face)
+            require(finite_desc(c.descs[face].data(), 0xC4) &&
+                        finite_desc(c.descs[face].data() + 0xC8, 0x24),
+                    "soft barn light has no NaN or Inf");
+        // Range fade: skirt 0.1 + 0.6 * 0.8 = 0.58 -> fade start 0.42 * range.
+        const float range = hard_item.radius;
+        const float start = (1.0f - barn_skirt(0.6f)) * range;
+        close_to(desc_f32(c.descs[0].data(), 0xCC), 1.0 / double(start - range),
+                 "softness widens the range fade skirt", 1e-6);
+        require(desc_f32(c.descs[0].data(), 0xCC) != desc_f32(a.descs[0].data(), 0xCC),
+                "the soft range fade differs from the hard one");
+        if (type == kWireBarn) {
+            close_to(desc_f32(c.descs[0].data(), 0xA0), 0.4, "barn doors feather (X)");
+            close_to(desc_f32(c.descs[0].data(), 0xA4), 0.4, "barn doors feather (Y)");
+            close_to(desc_f32(c.descs[0].data(), 0xE8), 0.0, "barn has no luminaire radius");
+        } else {
+            std::uint32_t edge = 0;
+            std::memcpy(&edge, c.descs[0].data() + 0xA0, 4);
+            require(edge == 0x3F7FFFFEu, "spot and omni keep hard edge bits");
+            close_to(desc_f32(c.descs[0].data(), 0xE8),
+                     0.6 * std::min(double(range) * 0.12, 32.0),
+                     "spot / omni luminaire radius at +0xE8");
+        }
+        if (type == kWireSpot) {
+            const double pi = 3.14159265358979323846;
+            const double outer = std::cos(50 * pi / 180);
+            const double inner = std::cos(20 * (1 - 0.6 * 0.85) * pi / 180);
+            close_to(desc_f32(c.descs[0].data(), 0xE0), outer / (outer - inner),
+                     "spot blend narrows the inner cone", 1e-3);
+        }
+    }
+    // Directional / ortho: the CLightObjectDesc falloff at +0x20.
+    for (std::uint32_t type : {kWireDirectional, kWireOrtho}) {
+        auto row = light_row(100 + type, type);
+        unsigned char hard_desc[kLightDescBytes]{}, soft_desc[kLightDescBytes]{};
+        require(build_light_desc(decoded_item(row), hard_desc), "hard parallel desc builds");
+        require(desc_f32(hard_desc, 0x20) == 1.0f, "softness 0 falloff is 1");
+        row.softness = 0.5f;
+        require(build_light_desc(decoded_item(row), soft_desc), "soft parallel desc builds");
+        close_to(desc_f32(soft_desc, 0x20), 2.0, "softness widens the parallel falloff");
+        require(std::memcmp(hard_desc, soft_desc, 0x20) == 0 &&
+                    std::memcmp(hard_desc + 0x24, soft_desc + 0x24, kLightDescBytes - 0x24) == 0,
+                "softness changes only the parallel falloff");
+    }
+    // Decode: an out-of-range or non-finite softness rejects the row; a prop
+    // row's softness is ignored.
+    auto bad = light_row(110, kWireSpot);
+    bad.softness = 1.5f;
+    Item out{};
+    require(!decode_row(bad, out), "softness above 1 is rejected");
+    bad.softness = std::numeric_limits<float>::quiet_NaN();
+    require(!decode_row(bad, out), "non-finite softness is rejected");
+    auto prop = prop_row(111, "models/props/crate.vmdl_c");
+    prop.softness = 0.5f;
+    require(decode_row(prop, out) && out.softness == 0.0f, "a prop carries no softness");
+    // Reconcile: a softness change is a light update.
+    Config desired{};
+    desired.active = true;
+    desired.count = 1;
+    desired.items[0] = decoded_item(light_row(120, kWireSpot));
+    LiveItem live = applied(desired.items[0]);
+    require(reconcile(desired, &live, 1, 1, 1).empty(), "same light, no update");
+    desired.items[0].softness = 0.3f;
+    const Plan plan = reconcile(desired, &live, 1, 1, 1);
+    require(plan.light_count == 1 && plan.lights[0] == 120 && plan.transform_count == 0 &&
+                plan.create_count == 0,
+            "a softness change updates the light in place");
+    live = applied(desired.items[0]);
+    require(reconcile(desired, &live, 1, 1, 1).empty(), "applied softness settles");
+}
+
 int main() {
     try {
         test_wire_layout();
+        test_light_softness();
         test_decode();
         test_model_paths();
         test_light_type_mapping();

@@ -209,9 +209,15 @@ SANDBOX_APPEARANCE_ACTIONS = ("scene_sandbox_rig_mesh_groups", "scene_sandbox_ri
 # 183 anim_move_key.
 SANDBOX_ANIM_ACTIONS = ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                         "scene_anim_move_key")
+# Light softness (Scene drawer Light inspector), appended strictly after 183:
+#   set_softness: value = placed index, pose[0] = softness 0..1 (Blender's
+#                 light radius / spot blend); keyed like radius and cones.
+# Exact id: 184 set_softness.
+SANDBOX_LIGHT_ACTIONS = ("scene_sandbox_set_softness",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
-                  + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS)
+                  + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
+                  + SANDBOX_LIGHT_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

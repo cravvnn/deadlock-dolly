@@ -246,7 +246,8 @@ public:
     // 5 + Key Move, 6 + Add Clip, 7 Delete, 8 info, 9 ruler, 10 lanes, 11 Blend,
     // 12 the first crossfade band, 13 Auto-Key, 14 the zoom / scroll bar's trough,
     // 15 its thumb, 16 the vertical lane scrollbar's trough and 17 its thumb (both
-    // empty while the lanes fit), 18 the top-edge resize grip pill; and what the
+    // empty while the lanes fit), 18 the top-edge resize grip pill, 19 the Camera
+    // lane's Camera Lock pill, 20 the first camera diamond drawn; and what the
     // last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
         return index == 12 ? anim_.overlap_rect : index < kAnimRects ? anim_.rects[index] : ImVec4();
@@ -270,6 +271,10 @@ public:
     int anim_drag() const noexcept { return anim_.drag; }
     int anim_selection_kind() const noexcept { return anim_.sel_kind; }
     int anim_selection_index() const noexcept { return anim_.sel_index; }
+    // The Camera lane: the Camera Lock pill as drawn and the camera diamonds
+    // painted last frame.
+    bool anim_camera_lock_shown() const noexcept { return anim_.camera_lock_shown; }
+    int anim_camera_diamonds_drawn() const noexcept { return anim_.camera_diamonds_drawn; }
     float anim_dock_height() const noexcept;
     // The bottom dock's rect the scene viewport refuses input over, at `scale`.
     ImVec4 scene_transport_guard(const EditorSnapshot& state, ImVec2 display, float scale) const;
@@ -512,12 +517,19 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 19;
+    static constexpr unsigned kAnimRects = 21;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
-        int sel_kind = 0, sel_index = -1;  // 1 strip, 2 pose key, 3 move key
+        int sel_kind = 0, sel_index = -1;  // 1 strip, 2 pose key, 3 move key, 4 camera key
+        // The right-click menu: kinds as sel_kind, plus 5 empty Camera lane
+        // space at menu_time (a capture there).
         int menu_kind = 0, menu_index = -1;
+        double menu_time = 0;
+        // A dragged camera key: its time at the press and the draft (shot s).
+        double camera_origin = 0, camera_draft = 0;
+        bool camera_lock_shown = false;
+        int camera_diamonds_drawn = 0;
         float press_x = 0;
         bool moved = false;
         double scrub_time = 0;
@@ -540,6 +552,7 @@ private:
         double pan_view_start = 0;
         float pan_scroll = 0;
         int pan_hit_kind = 0, pan_hit_index = -1;
+        double pan_hit_time = 0;
         // The bottom zoom / scroll bar: 0 none, 1 thumb body (pan), 2 left
         // edge, 3 right edge (zoom); where it pressed and the view then.
         int bar_drag = 0;

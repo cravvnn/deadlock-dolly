@@ -605,6 +605,7 @@ class DollyApp:
             "color_b": tk.StringVar(value="0.65"),
             "intensity": tk.DoubleVar(value=3.0), "radius": tk.DoubleVar(value=640.0),
             "inner_cone": tk.DoubleVar(value=22.0), "outer_cone": tk.DoubleVar(value=42.0),
+            "softness": tk.DoubleVar(value=0.0),
             "cast_shadows": tk.BooleanVar(value=True),
             "include_in_players": tk.BooleanVar(value=False),
             "visible": tk.BooleanVar(value=True),
@@ -4138,6 +4139,18 @@ class DollyApp:
             raise ValueError(f"{label} is outside the supported range")
         return value
 
+    def _scene_key_object(self, field=None):
+        """The Scene tab's \u25c6: key the selected object's move (a light's look,
+        softness included) at the Anim playhead, like the native drawer's."""
+        from .editor_dispatch import _anim_playhead, _scene_anim_key
+        def operation():
+            if self._scene_selected < 0:
+                raise ValueError("Choose a placed object first")
+            event = {"action": "scene_anim_move_key", "value": float(self._scene_selected),
+                     "pose": [0.0, float(_anim_playhead(self)), 0.0, 0.0, 0.0, 0.0, 0.0]}
+            _scene_anim_key(self, event, self._push_scene_sandbox, "moves")
+        self._guard("Keying object", operation)
+
     def _scene_object_changed(self, field):
         from . import object_picker as picks
         from .editor_dispatch import _commit_edit, _shown_move_project
@@ -4146,7 +4159,8 @@ class DollyApp:
                 raise ValueError("Choose a placed object first")
             index = self._scene_selected
             item = self.project.objects[index]
-            key_fields = ("transform", "color", "intensity", "radius", "inner_cone", "outer_cone")
+            key_fields = ("transform", "color", "intensity", "radius", "inner_cone", "outer_cone",
+                          "softness")
             base = _shown_move_project(self, self.project, index) if (
                 field in key_fields or field == "flags") else self.project
             candidate = base
@@ -4195,6 +4209,12 @@ class DollyApp:
                     candidate, index,
                     inner_cone=self._scene_number("inner_cone", "Inner cone", 0.0, 89.0),
                     outer_cone=self._scene_number("outer_cone", "Outer cone", 1.0, 89.5))
+            elif field == "softness":
+                if not item.is_light:
+                    return
+                percent = self._scene_number("softness", "Softness", 0.0, 100.0)
+                candidate = picks.set_properties(
+                    candidate, index, softness=round(percent / 100.0, 4) + 0.0)
             else:
                 raise ValueError(f"Unsupported object edit: {field}")
             if candidate is base and candidate is self.project:
@@ -5835,14 +5855,31 @@ class DollyApp:
             candidate = copy.deepcopy(original)
             stage_active = bool(self.controller.status().get("stage_map"))
             replay_timing = (not stage_active) and self.capture_mode.get() == "Replay timing"
+            # Stage + Anim: a new capture lands at the Anim playhead (the native
+            # dock commits its clock as the playhead before the capture event),
+            # updating a camera already within 0.02 s in place. Replay mode and
+            # Stage without Anim tracks keep their timing exactly.
+            anim_capture = None
+            # An explicit new path ("start" over existing cameras) still resets.
+            if stage_active and (action == "append" or (action == "start" and not candidate.keyframes)):
+                from . import anim_timeline
+                if anim_timeline.has_tracks(getattr(candidate, "anim_timeline", None)):
+                    from .editor_dispatch import _anim_playhead
+                    playhead = max(0.0, float(_anim_playhead(self)))
+                    anim_capture = shot_commands.anim_capture_plan(candidate.keyframes, playhead)
+            operation_action = anim_capture[0] if anim_capture else action
             selected = self._selection_index(self.camera_tree) if action == "replace" else None
+            if anim_capture and anim_capture[0] == "replace":
+                selected = anim_capture[1]
             if action == "replace" and selected is None:
                 raise ValueError("Select the view you want to replace, then frame its new position in the game.")
             capture_rate = candidate.tick_rate
             pause_after_capture = self.app_settings.pause_after_capture
             if replay_timing and action != "replace":
                 capture_rate = self._resolve_replay_tick_rate(candidate, adopt=(action == "start"))
-            if action == "start":
+            if anim_capture:
+                time = anim_capture[2]
+            elif action == "start":
                 time = 0.0
             elif action == "replace":
                 time = candidate.keyframes[selected].time
@@ -5869,7 +5906,7 @@ class DollyApp:
                 key, tick = result
                 if self.project is not original:
                     raise ValueError("The shot changed during capture. Capture again to add this view to the current shot.")
-                if action == "start":
+                if operation_action == "start":
                     if candidate.keyframes and not replacement_confirmed and not self._background_dialog(
                             messagebox.askyesno, "Start a new camera path?",
                             "Replace the current camera path with this captured view? Existing lens and depth-of-field tracks will be kept.",
@@ -5877,7 +5914,9 @@ class DollyApp:
                         if getattr(self, "_error_dialog_open", False):
                             self.status_text.set("Close the open dialog, then capture the view again.")
                         return
-                shot_commands.finish_capture(candidate, action, key, tick, selected)
+                if anim_capture:
+                    key.time = anim_capture[2]
+                shot_commands.finish_capture(candidate, operation_action, key, tick, selected)
                 self.project = candidate
                 self.start_tick.set(_number(candidate.start_tick))
                 self.tick_rate.set(_number(candidate.tick_rate))
@@ -5887,7 +5926,8 @@ class DollyApp:
                 self._set_time(key.time)
                 if not hasattr(self, "full_editor") or self.full_editor.get():
                     self._select_page(self.camera_tab)
-                verb = "Replaced" if action == "replace" else "Captured"
+                verb = ("Updated" if anim_capture and operation_action == "replace"
+                        else "Replaced" if action == "replace" else "Captured")
                 self.status_text.set(f"{verb} view {candidate.keyframes.index(key) + 1} at {key.time:g} seconds. "
                                      "Fly to the next position and use Add camera here.")
                 if action == "start" and tick is None:

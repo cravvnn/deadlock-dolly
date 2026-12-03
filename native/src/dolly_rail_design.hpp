@@ -136,9 +136,9 @@ struct SandboxUiState {
     // bone, Limb IK; empty when not drawn).
     ImVec4 rig_rects[34]{};
     // Scene inspector key diamonds last drawn (tests): 0 Transform & layers,
-    // 1 the light's Beam & shadows header, 2 the Visible row (empty when not
-    // drawn).
-    ImVec4 key_rects[3]{};
+    // 1 the light's Beam & shadows header, 2 the Visible row, 3 the light's
+    // Softness row (empty when not drawn).
+    ImVec4 key_rects[4]{};
     // Pose page: the one open section (0 Quick pose, 1 Hands, 2 Face,
     // 3 Extras, 4 Selected bone, 5 Limb IK, 6 Appearance, -1 none). Opening one closes the
     // others; a bone picked in the viewport opens Selected bone. It opens on

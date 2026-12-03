@@ -62,6 +62,7 @@ class SceneSandboxUiTests(unittest.TestCase):
             focus_camera=lambda: self.calls.append("focus"),
             aim_from_camera=lambda: self.calls.append("aim"),
             object_changed=lambda field: self.calls.append(("changed", field)),
+            key_object=lambda field: self.calls.append(("key", field)),
             request_thumbnails=lambda rows: self.calls.append(("thumbs", len(rows))),
             thumbnail_file=lambda _model, _category="": "",
         )
@@ -180,6 +181,26 @@ class SceneSandboxUiTests(unittest.TestCase):
         self.root.update()
         self.assertIn(("changed", "transform"), self.calls)
         self.assertEqual(str(self.view.name_entry.get()), "Renamed light")
+
+    def test_light_softness_slider_and_key_diamond(self):
+        self.view.set_mode("objects")
+        placed = PlacedObject(library_id="spot_light", kind="light", light_type="spot",
+                              name="Soft Spot", uid=4, softness=0.35)
+        self.view.refresh_objects([placed], 0)
+        self.root.update()
+        # The slider shows percent.
+        self.assertAlmostEqual(float(self.state.object_vars["softness"].get()), 35.0)
+        slider = self.view.softness_slider
+        self.assertEqual((float(slider.cget("from")), float(slider.cget("to"))), (0.0, 100.0))
+        self.assertIn(slider, self.view._inspector_sliders)
+        self.root.deiconify()
+        self.root.update()
+        slider.event_generate("<ButtonRelease-1>", when="now")
+        self.root.update()
+        self.assertIn(("changed", "softness"), self.calls)
+        self.assertEqual(self.view.softness_key_button.cget("text"), "\u25c6")
+        self.view.softness_key_button.invoke()
+        self.assertIn(("key", "softness"), self.calls)
 
 
 if __name__ == "__main__":

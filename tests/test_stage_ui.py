@@ -366,6 +366,62 @@ class StageSessionGuardTests(AppCase):
         self.assertEqual(captured_times, [2.5])
         self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
 
+    def test_stage_anim_capture_lands_at_the_anim_playhead(self):
+        # Stage + Anim: Add camera lands at the Anim playhead, sorted by time,
+        # and a capture within 0.02 s of a camera updates it in place.
+        from dolly import anim_timeline
+        from dolly.path import Keyframe, Project
+        app = self.app
+        tracks, _ = anim_timeline.add_strip({}, 7, 0x1001, 0.0, 1.0)
+        app.project = Project(name="Stage", anim_timeline=tracks, keyframes=[
+            Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+            Keyframe(time=5.0, x=5, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+        ])
+        app.capture_mode.set("Timed shot")
+        app.segment_seconds.set("2.5")
+        shots = iter(range(100, 200))
+
+        def fail_error(title, exc):
+            raise RuntimeError(f"{title}: {exc}") from exc
+
+        def fake_capture(t):
+            return Keyframe(time=t, x=next(shots), y=0, z=0, pitch=0, yaw=0, roll=0,
+                            aspect_ratio=1.0)
+
+        def capture(status, playhead):
+            app._anim_playhead = playhead
+            with patch.object(app.controller, "status", return_value=status), \
+                    patch.object(app, "_error", side_effect=fail_error), \
+                    patch.object(app.controller, "capture", side_effect=fake_capture), \
+                    patch.object(app, "_submit", side_effect=lambda _title, fn, done: done(fn())):
+                app._capture_view("append")
+
+        stage = {**self.stage_status(), "tick": 0}
+        capture(stage, 2.35)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.35, 5.0])
+        self.assertEqual(app.project.keyframes[1].x, 100)
+        self.assertIn("Captured view 2 at 2.35 seconds", app.status_text.get())
+        # Within 0.02 s of the 5 s camera: updated in place, its time kept.
+        capture(stage, 4.99)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.35, 5.0])
+        self.assertEqual(app.project.keyframes[2].x, 101)
+        self.assertIn("Updated view 3 at 5 seconds", app.status_text.get())
+        # Past the tolerance: a new camera at the playhead.
+        capture(stage, 5.03)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.35, 5.0, 5.03])
+        # Stage without Anim tracks keeps the segment spacing.
+        app.project = Project(name="Stage", keyframes=[
+            Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+        ])
+        capture(stage, 7.0)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
+        # Replay mode ignores the Anim playhead, tracks or not.
+        app.project = Project(name="Replay", anim_timeline=tracks, keyframes=[
+            Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+        ])
+        capture({**stage, "stage_map": None}, 7.0)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
+
     def test_replay_session_keeps_reconstructed_audio(self):
         app = self.app
         status = {**self.stage_status(), "stage_map": None}

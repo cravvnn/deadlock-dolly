@@ -37,15 +37,16 @@ def light(library_id="spot_light", **values):
 class WireLayoutTests(unittest.TestCase):
     def test_struct_sizes_and_offsets_are_pinned(self):
         self.assertEqual(object_wire.SCENE_SANDBOX_HEADER.size, 296)
-        self.assertEqual(object_wire.SCENE_SANDBOX_ROW.size, 392)
-        self.assertEqual(object_wire.SCENE_SANDBOX.size, 25384)
+        self.assertEqual(object_wire.SCENE_SANDBOX_ROW.size, 396)
+        self.assertEqual(object_wire.SCENE_SANDBOX.size, 25640)
+        self.assertEqual(object_wire.SCENE_SANDBOX_ABI, 2)
         self.assertEqual(object_wire.SCENE_SANDBOX_OFFSET, 2 * 1024 * 1024 + 61440)
         self.assertEqual(object_wire.SCENE_SANDBOX_MAPPING_BYTES,
                          2 * 1024 * 1024 + 61440 + 32768)
         self.assertLessEqual(object_wire.SCENE_SANDBOX.size,
                              object_wire.SCENE_SANDBOX_PAGE_BYTES)
         self.assertEqual(object_wire.SCENE_SANDBOX_HEADER.format, "<8s7I260s")
-        self.assertEqual(object_wire.SCENE_SANDBOX_ROW.format, "<4I14f256s64s")
+        self.assertEqual(object_wire.SCENE_SANDBOX_ROW.format, "<4I14f256s64sf")
 
     def test_no_offset_overlaps_weather_lens_trails_cinematic_or_replay_events(self):
         from dolly import replay_event_wire, weather
@@ -328,8 +329,10 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[176:177], editor_wire.SANDBOX_DETAIL_ACTIONS)
         self.assertEqual(names[177:178], editor_wire.SANDBOX_IK_ACTIONS)
         self.assertEqual(names[178:180], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
-        self.assertEqual(names[180:], editor_wire.SANDBOX_ANIM_ACTIONS)
-        self.assertEqual(len(names), 184)
+        self.assertEqual(names[180:184], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(names[184:], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(names[-1], "scene_sandbox_set_softness")
+        self.assertEqual(len(names), 185)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
                          [164, 165, 166, 167, 168])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_RIG_ACTIONS],
@@ -343,7 +346,7 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names.index("scene_sandbox_rig_prop"), 179)
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_ANIM_ACTIONS],
                          [180, 181, 182, 183])
-        self.assertEqual(names[-1], "scene_anim_move_key")
+        self.assertEqual(names[-2], "scene_anim_move_key")
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual(editor_wire.SANDBOX_WORKFLOW_ACTIONS,
                          ("scene_sandbox_duplicate", "scene_sandbox_clear_all",

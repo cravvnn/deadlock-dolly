@@ -1122,6 +1122,7 @@ void add_owned(void* object, const Item& item, LiveState state,
     owned.state.radius = item.radius;
     owned.state.inner_cone = item.inner_cone;
     owned.state.outer_cone = item.outer_cone;
+    owned.state.softness = item.softness;
     std::memcpy(owned.state.model, item.model, sizeof(owned.state.model));
     owned.state.is_light = item.is_light;
     owned.state.state = state;
@@ -2822,6 +2823,7 @@ bool apply_anim_moves(Config& config) noexcept {
                 std::clamp(sample.outer_cone, anim::kOuterConeMin, anim::kOuterConeMax);
             item.inner_cone = std::clamp(sample.inner_cone, 0.0f,
                                          std::min(anim::kInnerConeMax, item.outer_cone));
+            item.softness = scene_sandbox::clamp_softness(sample.softness);
         }
         any = true;
     }
@@ -3435,6 +3437,7 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             owned->state.radius = item->radius;
             owned->state.inner_cone = item->inner_cone;
             owned->state.outer_cone = item->outer_cone;
+            owned->state.softness = item->softness;
         }
     }
     for (std::size_t index = 0; index < plan.flags_count; ++index) {

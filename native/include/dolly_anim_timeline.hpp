@@ -13,7 +13,7 @@
 //     damping, gravity and wind lerp; on / freeze / tails step at the middle);
 //   * move keys per placed item (characters, props, lights): position, angles
 //     (shortest way round), scale, visibility (steps at the middle) and, for
-//     lights, intensity, color, radius and cone angles.
+//     lights, intensity, color, radius, cone angles and softness.
 // Everything here is engine-free and allocation-light; the Windows runtime
 // samples clips and writes palettes, this file only says what to show.
 #include <array>
@@ -25,7 +25,8 @@
 namespace dolly::anim {
 
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'A', 'N', 'M', '0', '1'};
-inline constexpr std::uint32_t kWireAbi = 2;
+// ABI 3 appends a light key's softness (76-byte move keys).
+inline constexpr std::uint32_t kWireAbi = 3;
 inline constexpr std::size_t kPageBytes = 65536;
 inline constexpr std::size_t kMaxStrips = 64;
 inline constexpr std::size_t kMaxPoseKeys = 128;
@@ -101,6 +102,7 @@ struct WireMoveKey {
     float radius;      // light range (model units)
     float inner_cone;  // spot inner / outer cone (degrees; outer_cone 1..89.5 on light keys)
     float outer_cone;
+    float softness;    // light softness 0..1 (ABI 3)
 };
 // A pose payload row: a DLYRIG01 row without its uid.
 struct WirePoseRow {
@@ -118,9 +120,9 @@ struct WireBlock {
 static_assert(sizeof(WireHeader) == 48, "DLYANM01 header is 48 bytes");
 static_assert(sizeof(WireStrip) == 28, "DLYANM01 strip is 28 bytes");
 static_assert(sizeof(WirePoseKey) == 20, "DLYANM01 pose key is 20 bytes");
-static_assert(sizeof(WireMoveKey) == 72, "DLYANM01 move key is 72 bytes");
+static_assert(sizeof(WireMoveKey) == 76, "DLYANM01 move key is 76 bytes");
 static_assert(sizeof(WirePoseRow) == 16, "DLYANM01 pose row is 16 bytes");
-static_assert(sizeof(WireBlock) == 55600, "DLYANM01 block is 55,600 bytes");
+static_assert(sizeof(WireBlock) == 56624, "DLYANM01 block is 56,624 bytes");
 static_assert(sizeof(WireBlock) <= kPageBytes, "DLYANM01 fits its 64 KiB page");
 
 struct Strip {
@@ -155,6 +157,7 @@ struct MoveKey {
     float radius = 0.0f;
     float inner_cone = 0.0f;
     float outer_cone = 0.0f;
+    float softness = 0.0f;
 };
 
 // The decoded timeline. Strips keep the editor's order (the dock's strip
@@ -321,6 +324,7 @@ struct MoveSample {
     float radius = 0.0f;
     float inner_cone = 0.0f;
     float outer_cone = 0.0f;
+    float softness = 0.0f;
     bool same(const MoveSample& other) const noexcept;
 };
 // The move keys of `uid` at `t` (held before the first and after the last);

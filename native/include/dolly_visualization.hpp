@@ -54,6 +54,11 @@ public:
     std::uint64_t session_id() const noexcept { return session_id_; }
     bool unwrapped_rotation() const noexcept { return unwrapped_rotation_; }
     bool smooth_position() const noexcept { return smooth_position_; }
+    // Evaluate the exact compiled camera path retained from load(). Zero keys
+    // fail; one key returns that pose; two or more keys clamp time to the
+    // authored [first, last] key range. The result is always finite with a
+    // supported aspect/framing channel. Lock-free and allocation-free.
+    bool evaluate_pose(double time, CameraPose& out) const noexcept;
     const std::vector<CameraPose>& points() const noexcept { return points_; }
     const std::vector<double>& point_times() const noexcept { return point_times_; }
     // Every authored key, independent of the world-guide marker budget.
@@ -80,6 +85,7 @@ private:
     std::vector<std::uint8_t> breaks_;
     std::vector<std::uint8_t> channel_breaks_;
     std::vector<VisualizationCamera> cameras_;
+    NativePath path_;
 };
 
 // Full-shot graph actions use viewer metadata rather than weakening the
