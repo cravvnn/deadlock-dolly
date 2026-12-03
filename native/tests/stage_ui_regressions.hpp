@@ -556,22 +556,20 @@ static void stage_ui_captures(const char* output) {
         require(panel.timeline_mode() == 3, "Stage FX: the Anim dock did not open");
         require(panel.anim_fx_lanes_drawn() == 2 && panel.anim_fx_strips_drawn() == 2,
                 "Stage FX: Haze's FX sub-lane, the Stage FX lane or a strip is missing");
-        // Adding an overlapping FX cue on Haze automatically stacks it onto a
-        // second sub-row so simultaneous effects remain individually visible.
+        // Adding an overlapping FX cue on Haze blends on the same single FX
+        // track with an Option A crossfade band (no extra stacked sub-row).
         {
-            const float prev_h = panel.anim_dock_height();
-            panel.set_anim_dock_height(300.0f);
-            auto stacked = std::make_shared<fxw::Config>(*cues);
-            stacked->sequence = 5;
-            stacked->cues[2] = cue(3, "particles/world/fire/fire_large.vpcf", 2.0f, 1.5f,
+            auto blended = std::make_shared<fxw::Config>(*cues);
+            blended->sequence = 5;
+            blended->cues[2] = cue(3, "particles/world/fire/fire_large.vpcf", 2.0f, 1.5f,
                                    hero.uid, fxw::Anchor::Head);
-            stacked->count = 3;
-            dolly::stage_fx_stub = stacked;
+            blended->count = 3;
+            dolly::stage_fx_stub = blended;
             settle(2);
-            require(panel.anim_fx_lanes_drawn() == 3 && panel.anim_fx_strips_drawn() == 3,
-                    "Stage FX: overlapping cues on one character did not stack onto sub-rows");
+            require(panel.anim_fx_lanes_drawn() == 2 && panel.anim_fx_strips_drawn() == 3 &&
+                        panel.anim_fx_crossfades_drawn() == 1,
+                    "Stage FX: overlapping cues on one character did not blend on a single FX lane");
             dolly::stage_fx_stub = cues;
-            panel.set_anim_dock_height(prev_h);
             settle(2);
         }
         const ImVec4 pill = panel.anim_rect(23), strip = panel.anim_rect(24);

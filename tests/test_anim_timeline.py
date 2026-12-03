@@ -705,6 +705,54 @@ class DispatchTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_anim_timeline", 1, [1, 1.0, 0, 0, 0, 0, 0])
 
+    def test_multi_select_poll_batch_merges_into_one_undo_step(self):
+        from types import SimpleNamespace
+        from dolly import editor_session
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_clip", hero, [0, 100, 1.0, 2.0, 1.0, 3, 0])
+        self.dispatch(app, "scene_anim_clip", hero, [0, 100, 2.8, 2.0, 1.0, 3, 0])
+        steps_before = len(app.history_keys)
+        # Simulate one native poll tick carrying a 2-clip multi-select move.
+        events = [
+            {"sequence": 41, "action": "scene_anim_clip", "value": 0.0,
+             "pose": [1, 0.25, 2.0, 0.0, 1.0, 3, 0]},
+            {"sequence": 42, "action": "scene_anim_clip", "value": 1.0,
+             "pose": [1, 2.05, 2.0, 0.0, 1.0, 3, 0]},
+        ]
+
+        class FakeBridge:
+            def __init__(self):
+                self.acked = []
+            def editor_status(self):
+                return {"enabled": True, "dropped_events": 0, "events": events}
+            def acknowledge_editor_event(self, seq):
+                self.acked.append(seq)
+
+        bridge = FakeBridge()
+        app.native_editor_active = True
+        app.busy = False
+        app.closed = False
+        app._editor_closed = False
+        app.controller = SimpleNamespace(status=lambda: {"connected": True})
+        original_bridge = editor_session._bridge
+        original_configure = editor_session.configure
+        editor_session._bridge = lambda _app: bridge
+        editor_session.configure = lambda _app: None
+        try:
+            editor_session.poll(app)
+        finally:
+            editor_session._bridge = original_bridge
+            editor_session.configure = original_configure
+        self.assertEqual(bridge.acked, [41, 42])
+        self.assertEqual(app.project.anim_timeline["clips"][0]["start_s"], 0.25)
+        self.assertEqual(app.project.anim_timeline["clips"][1]["start_s"], 2.05)
+        # Both clip moves landed under one shared batch merge key -> 1 undo step.
+        new_keys = app.history_keys[steps_before:]
+        self.assertEqual(len(new_keys), 2)
+        self.assertIsNotNone(new_keys[0])
+        self.assertEqual(new_keys[0], new_keys[1])
+
     def test_publication_carries_the_timeline_and_playhead(self):
         from dolly import editor_publication
         source = Path(editor_publication.__file__).read_text(encoding="utf-8")

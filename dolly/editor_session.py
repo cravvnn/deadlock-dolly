@@ -156,22 +156,33 @@ def poll(app):
         app._native_editor_dropped = (bridge, dropped)
         if dropped > seen or (seen_bridge is not bridge and 0 < dropped < seen):
             app.status_text.set("The editor was busy; an in-game action was ignored. Retry the action.")
-        for event in status.get("events", ()):
-            if app.busy and event.get("action") != "save_shot":
-                break
-            try:
-                accepted = dispatch(app, event, bridge)
-            except NativeStatusBusy:
-                # A torn native read happens before the handler changes
-                # anything. Keep the event queued and retry on the next tick.
-                break
-            except (RuntimeError, ValueError, OSError) as exc:
-                LOG.exception("Native editor action failed: %s", event["action"])
-                app._error("In-game editor", exc)
-                accepted = True  # Do not replay a failed action on every tick.
-            if not accepted:
-                break
-            bridge.acknowledge_editor_event(event["sequence"])
+        events = status.get("events", ())
+        _anim_batch_actions = {"scene_anim_clip", "scene_anim_pose_key",
+                               "scene_anim_move_key", "scene_anim_fx_edit"}
+        anim_batch_count = sum(1 for ev in events if ev.get("action") in _anim_batch_actions)
+        batch_key = (("anim:batch", events[0].get("sequence"))
+                     if anim_batch_count >= 2 else None)
+        previous_batch = getattr(app, "_anim_batch_merge_key", None)
+        app._anim_batch_merge_key = batch_key
+        try:
+            for event in events:
+                if app.busy and event.get("action") != "save_shot":
+                    break
+                try:
+                    accepted = dispatch(app, event, bridge)
+                except NativeStatusBusy:
+                    # A torn native read happens before the handler changes
+                    # anything. Keep the event queued and retry on the next tick.
+                    break
+                except (RuntimeError, ValueError, OSError) as exc:
+                    LOG.exception("Native editor action failed: %s", event["action"])
+                    app._error("In-game editor", exc)
+                    accepted = True  # Do not replay a failed action on every tick.
+                if not accepted:
+                    break
+                bridge.acknowledge_editor_event(event["sequence"])
+        finally:
+            app._anim_batch_merge_key = previous_batch
         app._native_editor_error = None
     except NativeEditorStatusBusy:
         return

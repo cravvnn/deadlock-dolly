@@ -210,8 +210,9 @@ def _scene_changed(app, publish, message=None, merge_key=None):
     object's stable ``uid``, so two different lights never merge.
     """
     _anim_prune(app)
+    effective_merge = merge_key if merge_key is not None else getattr(app, "_anim_batch_merge_key", None)
     previous = getattr(app, "_history_edit_group", None)
-    app._history_edit_group = merge_key
+    app._history_edit_group = effective_merge
     try:
         refresh = getattr(app, "_refresh_objects", None)
         if callable(refresh):

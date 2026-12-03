@@ -299,11 +299,19 @@ public:
     bool anim_autokey_shown() const noexcept { return anim_.autokey_shown; }
     int anim_trims_drawn() const noexcept { return anim_.trims_drawn; }
     int anim_crossfades_drawn() const noexcept { return anim_.crossfades_drawn; }
+    int anim_fx_crossfades_drawn() const noexcept { return anim_.fx_crossfades_drawn; }
     // Stage FX on the Anim dock: strips and FX lanes painted last frame (the
     // bottom Stage FX lane included), and the selected cue (-1 none).
     int anim_fx_strips_drawn() const noexcept { return anim_.fx_strips_drawn; }
     int anim_fx_lanes_drawn() const noexcept { return anim_.fx_lanes_drawn; }
     int anim_fx_selected() const noexcept { return anim_.sel_kind == 5 ? anim_.sel_index : -1; }
+    // Multi-selection and Shift-snap diagnostics for regression tests.
+    int anim_selection_count() const noexcept {
+        return !anim_.multi_sel.empty() ? int(anim_.multi_sel.size())
+                                        : (anim_.sel_kind != 0 && anim_.sel_index >= 0 ? 1 : 0);
+    }
+    bool anim_drag_snapped() const noexcept { return anim_.drag_snap_active; }
+    double anim_drag_snap_time() const noexcept { return anim_.drag_snap_time; }
     // Browse FX: open (the + FX pill and Browse FX... call this), and its
     // rects (screen px): 0 window, 1 close, 2 search, 3 list, 4 first row,
     // 5.. the category pills (All, Favorites, Abilities, Weapons,
@@ -640,13 +648,40 @@ private:
         int autokey_pending = -1;
         double autokey_until = -1;
         bool autokey_shown = false;
-        int trims_drawn = 0, crossfades_drawn = 0;
-        // Stage FX strips: a body drag moves the start, the right edge trims
-        // the length (a draft; the release sends one SceneAnimFxEdit).
+        int trims_drawn = 0, crossfades_drawn = 0, fx_crossfades_drawn = 0;
+        // Stage FX strips: a body drag moves the start, either edge trims the
+        // length (a draft; the release sends one SceneAnimFxEdit).
         std::uint32_t fx_drag_id = 0;
         float fx_origin_start = 0, fx_origin_length = 0;
         float fx_draft_start = 0, fx_draft_length = 0;
         int fx_strips_drawn = 0, fx_lanes_drawn = 0;
+        // Multi-selection (clips, FX, pose keys, move keys) + marquee box +
+        // Shift-snap guide while dragging or trimming.
+        struct AnimSelItem {
+            int kind = 0;  // 1 clip strip, 2 pose key, 3 move key, 5 Stage FX cue
+            int index = -1;
+            std::uint32_t fx_id = 0;
+            float origin_start = 0.0f;
+            float origin_length = 0.0f;
+            bool operator==(const AnimSelItem& other) const noexcept {
+                return kind == other.kind && index == other.index;
+            }
+        };
+        std::vector<AnimSelItem> multi_sel;
+        std::vector<AnimSelItem> marquee_base;
+        bool marquee_active = false;
+        bool marquee_additive = false;
+        ImVec2 marquee_start{};
+        ImVec2 marquee_end{};
+        int group_hit_kind = 0;
+        int group_hit_index = -1;
+        bool group_toggle_on_click = false;
+        bool group_shift_added = false;
+        double group_delta = 0.0;
+        double group_min_delta = 0.0;
+        double group_max_delta = 0.0;
+        bool drag_snap_active = false;
+        double drag_snap_time = 0.0;
         // The FX menu: its cue (index and id, so a stale index never edits
         // another cue) and the Scale / CP1 Radius sliders while they drag.
         int fx_menu_index = -1;

@@ -826,6 +826,72 @@ static void anim_dock_regressions(const char* output) {
         move(ImVec2(-100, -100));
         settle(2);
 
+        // 6c. After Effects Shift-snap while trimming + Marquee multi-select +
+        //     group move + multi-delete in descending index order.
+        {
+            // Seeded strips: 0=[0.00..1.00], 1=[0.60..2.20], 2=[2.05..3.85]; Pose key at 1.40 s.
+            // Hold Shift while dragging Strip 2's right edge near 2.20 s (Strip 1's end)
+            // -> snaps cleanly to 2.20 s (length = 0.15 s).
+            observed_actions.clear();
+            move(ImVec2(x_at(3.85) - 2.0f * s, lane_y));
+            button(0, true);
+            io.AddKeyEvent(ImGuiMod_Shift, true);
+            frame();
+            move(ImVec2(x_at(2.21), lane_y));
+            require(panel.anim_drag_snapped() && std::abs(panel.anim_drag_snap_time() - 2.20) < 1e-4,
+                    "Anim dock: Shift+trim did not snap the strip edge to the 2.20 s landmark");
+            button(0, false);
+            io.AddKeyEvent(ImGuiMod_Shift, false);
+            frame();
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                        observed_actions[0].value == 2 &&
+                        std::abs(observed_actions[0].pose[2] - 0.15) < 1e-4,
+                    "Anim dock: Shift+trim did not commit the snapped strip length");
+
+            // Marquee drag on empty space inside the clip lane from 3.93 s left to 1.20 s:
+            // selects Strip 1 [0.60..2.20] and Strip 2 [2.05..3.85] (not Strip 0 [0..1.00]).
+            observed_actions.clear();
+            move(ImVec2(x_at(3.93), lane_y - 6.0f * s));
+            button(0, true);
+            move(ImVec2(x_at(1.20), lane_y + 6.0f * s));
+            button(0, false);
+            frame();
+            require(panel.anim_selection_count() == 2,
+                    "Anim dock: marquee box-select did not select both right-hand strips");
+
+            // Drag Strip 2 left by -0.20 s -> both Strip 1 and Strip 2 move together!
+            observed_actions.clear();
+            move(ImVec2(x_at(2.80), lane_y));
+            button(0, true);
+            move(ImVec2(x_at(2.60), lane_y));
+            button(0, false);
+            frame();
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                        observed_actions[1].action == dolly::EditorAction::SceneAnimClip &&
+                        observed_actions[0].value == 1 && observed_actions[1].value == 2 &&
+                        std::abs(observed_actions[0].pose[1] - 0.40) < 0.03 &&
+                        std::abs(observed_actions[1].pose[1] - 1.85) < 0.03,
+                    "Anim dock: multi-select group drag did not shift both strips together");
+
+            // Delete removes both selected strips in descending index order (2 then 1).
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiKey_Delete, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Delete, false);
+            frame();
+            require(observed_actions.size() == 2 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                        observed_actions[0].value == 2 && observed_actions[0].pose[0] == 2 &&
+                        observed_actions[1].action == dolly::EditorAction::SceneAnimClip &&
+                        observed_actions[1].value == 1 && observed_actions[1].pose[0] == 2 &&
+                        panel.anim_selection_count() == 0,
+                    "Anim dock: multi-select Delete did not delete strips in descending order");
+            move(ImVec2(-100, -100));
+            settle(2);
+        }
+
         // 6d. Space plays and pauses (Pause commits the playhead); at the end
         //     of a timeline that does not loop, Play replays from 0.00 s. Not
         //     while flying.
