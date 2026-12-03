@@ -4113,6 +4113,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def set_native_weather(self, settings, start_tick=None):
         """Update the shot's weather without moving the camera."""
+        if getattr(self, "_stage_map", None):
+            # A Stage has no replay: its weather clock starts at the session.
+            start_tick = 0
         setter = getattr(self._native_bridge(), "set_weather", None)
         if callable(setter):
             setter(settings, start_tick)
@@ -5694,12 +5697,15 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def _native_bridge(self):
         bridge = getattr(self._session, "native", None) if self._session is not None else None
-        # The helper bakes the replay's map for weather; keep it told which map that is.
+        # The helper bakes the replay's map (a Stage session's own map) for
+        # weather; keep it told which map that is.
         header = self._replay_header if isinstance(self._replay_header, dict) else {}
+        stage_map = getattr(self, "_stage_map", None)
+        map_name = stage_map if isinstance(stage_map, str) and stage_map else header.get("map_name")
         setter = getattr(bridge, "set_weather_map", None)
-        if callable(setter) and isinstance(header.get("map_name"), str):
+        if callable(setter) and isinstance(map_name, str):
             try:
-                setter(header["map_name"])
+                setter(map_name)
             except Exception:  # a closed bridge reports itself on the caller's own use
                 LOG.debug("Weather map update skipped", exc_info=True)
         return bridge

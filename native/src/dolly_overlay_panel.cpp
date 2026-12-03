@@ -745,8 +745,11 @@ void OverlayPanel::replay_badge(const EditorSnapshot& state) {
         }
     }
 }
+bool OverlayPanel::camera_preview_clean() const noexcept {
+    return editor_anim_camera_lock() && !anim_.camera_preview_guides;
+}
 bool OverlayPanel::guides_visible(const EditorSnapshot& state,bool) noexcept {
-    return show_path_guides && state.enabled && state.ready && state.paused &&
+    return show_path_guides && !camera_preview_clean() && state.enabled && state.ready && state.paused &&
            state.manual_active && !state.playing && !state.busy && state.view_width > 0 &&
            state.view_height > 0 && !state.attach_preview && !state.bone_picker && !state.object_picker &&
            !editor_recording_locks_cameras(editor_recording_status().state) &&

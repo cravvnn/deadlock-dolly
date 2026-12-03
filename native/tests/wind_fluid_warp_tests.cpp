@@ -1748,6 +1748,42 @@ int main(int argc, char** argv) {
         CHECK(at30 == at120 && at30 == scrubbed);
     }
 
+    // 7h') The Stage clock hand-off: a Stage runs its weather on the session wall clock
+    //      (anchor 0) while editing, then Play restarts the time at shot phase 0. The jump
+    //      back resets the wind, and the state at 0.6 s is exactly a fresh Play's.
+    {
+        const auto stage_frame = [&]() {
+            dolly::weather::Resolved res = dolly::weather::resolve(
+                dolly::weather::preset_settings(dolly::weather::Preset::Sandstorm));
+            res.render.sim_time = 0.6f;
+            res.render.shot_start_time = 0.0f;
+            res.precipitation.time = 0.6;
+            CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                  res.render, solver, emitters, 0));
+            CHECK(precip.render(ctx.Get(), depth_srv.Get(), out_rtv.Get(), cam, res.precipitation,
+                                solver));
+            return readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+        };
+        const auto play_from_zero = [&]() {
+            int first = 0;
+            for (int f = 0; f <= 18; ++f) {
+                const int stepped = solver.step_replay_time(ctx.Get(), f / 30.0, fluid_params,
+                                                            nullptr, 0, emitters, 2, 0.0);
+                if (f == 0)
+                    first = stepped;
+            }
+            return std::make_pair(first, stage_frame());
+        };
+        const auto fresh = play_from_zero();
+        for (int f = 0; f <= 30; ++f)
+            solver.step_replay_time(ctx.Get(), 44.0 + f / 30.0, fluid_params, nullptr, 0,
+                                    emitters, 2, 0.0);
+        const auto handed = play_from_zero();
+        std::printf("WARP Stage clock: wall 45 s -> Play 0 s resets (%d ticks) and is %s\n",
+                    handed.first, handed.second == fresh.second ? "identical" : "DIFFERENT");
+        CHECK(handed.first > 0 && handed.second == fresh.second);
+    }
+
     // 7i) Half-resolution air (live above 1080p): forced on here at the test size. The
     //     half-resolution march with depth-aware rebuild and full-resolution re-march at
     //     edges must stay close to the full-resolution frame, match it exactly along every

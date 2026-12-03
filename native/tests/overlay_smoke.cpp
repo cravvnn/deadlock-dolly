@@ -4879,6 +4879,7 @@ int main(int argc, char** argv) {
         if (argc>=2 && std::strcmp(argv[1],"--rail-check")==0) {
             surface_snapshot_regressions();
             rail_regressions(argc==3 ? argv[2] : nullptr);
+            scene_gizmo_regressions(nullptr);
             stage_dock_regressions();
             return 0;
         }
@@ -4897,6 +4898,11 @@ int main(int argc, char** argv) {
         if (argc == 3 && std::strcmp(argv[1], "--rail-rig") == 0) {
             rig_tab_regressions(argv[2]);
             anim_dock_regressions(argv[2]);
+            scene_gizmo_regressions(argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-gizmo") == 0) {
+            scene_gizmo_regressions(argv[2]);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-anim") == 0) {

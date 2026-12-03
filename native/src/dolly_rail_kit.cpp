@@ -949,6 +949,129 @@ void ItemTooltip(const char* text) {
         ShowTooltip(text);
 }
 
+namespace {
+ImRect& HelpCardRect() {
+    static ImRect rect(0, 0, 0, 0);
+    return rect;
+}
+} // namespace
+
+bool LastHelpCard(ImRect* out) {
+    if (HelpCardRect().GetWidth() <= 0.0f)
+        return false;
+    if (out)
+        *out = HelpCardRect();
+    return true;
+}
+
+void ShowHelpCard(const char* title, const HelpSection* sections, int count,
+                  const ImRect& anchor) {
+    // Design px: 14 padding, a 18 px title line, 10 px under it, sections of a 14 px header + 4 px and 18 px rows,
+    // 12 px between sections, 16 px between the gesture and action columns, 28 px between the two card columns.
+    const float s = S();
+    constexpr float kPad = 14.0f, kTitle = 18.0f, kTitleGap = 10.0f, kHeader = 14.0f,
+                    kHeaderGap = 4.0f, kRow = 18.0f, kSectionGap = 12.0f, kKeyGap = 16.0f,
+                    kColumnGap = 28.0f;
+    float keysW[2]{}, actionW[2]{}, height[2]{};
+    bool used[2]{};
+    for (int i = 0; i < count; ++i) {
+        const HelpSection& section = sections[i];
+        const int c = section.column ? 1 : 0;
+        if (used[c])
+            height[c] += kSectionGap;
+        used[c] = true;
+        height[c] += kHeader + kHeaderGap + kRow * float(section.count);
+        keysW[c] = ImMax(keysW[c], TextWidth(section.title, Role::Small));
+        for (int r = 0; r < section.count; ++r) {
+            keysW[c] = ImMax(keysW[c], TextWidth(section.rows[r].keys, Role::BodyMedium));
+            actionW[c] = ImMax(actionW[c], TextWidth(section.rows[r].action, Role::Body));
+        }
+    }
+    const float colW[2]{used[0] ? std::ceil(keysW[0] + kKeyGap + actionW[0]) : 0.0f,
+                        used[1] ? std::ceil(keysW[1] + kKeyGap + actionW[1]) : 0.0f};
+    const float innerW =
+        ImMax(colW[0] + (used[0] && used[1] ? kColumnGap : 0.0f) + colW[1],
+              title ? TextWidth(title, Role::BodyMedium) : 0.0f);
+    const float innerH = (title ? kTitle + kTitleGap : 0.0f) + ImMax(height[0], height[1]);
+    const ImVec2 size(std::round((innerW + 2.0f * kPad) * s), std::round((innerH + 2.0f * kPad) * s));
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    const float margin = 8.0f * s, gap = 8.0f * s;
+    ImVec2 at(anchor.Max.x + 4.0f * s - size.x, anchor.Min.y - gap - size.y);
+    if (at.y < margin)
+        at.y = anchor.Max.y + gap;
+    at.x = ImClamp(at.x, margin, ImMax(margin, disp.x - margin - size.x));
+    at.y = ImClamp(at.y, margin, ImMax(margin, disp.y - margin - size.y));
+    at = ImVec2(std::round(at.x), std::round(at.y));
+    HelpCardRect() = ImRect(at, ImVec2(at.x + size.x, at.y + size.y));
+    ImGui::SetNextWindowPos(at);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0, 0, 0, 0));
+    if (ImGui::BeginTooltip()) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImRect box(p, ImVec2(p.x + size.x, p.y + size.y));
+        const TooltipLook& look = Tooltips();
+        if (look.shadow.w > 0.0f)
+            DropShadow(dl, box, 7.0f, look.shadow, look.shadowBlur, look.shadowY);
+        else
+            DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.45f), 18.0f, 4.0f);
+        dl->AddRectFilled(box.Min, box.Max, C(theme::bg_field), 7.0f * s);
+        const float t = ImMax(1.0f, std::round(s));
+        dl->AddRect(ImVec2(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f),
+                    ImVec2(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f), C(theme::border_default),
+                    7.0f * s - t * 0.5f, 0, t);
+        float top = kPad;
+        if (title) {
+            PaintText(dl, Role::BodyMedium, title, ImVec2(p.x + kPad * s, p.y + top * s), kTitle,
+                      C(theme::text_primary));
+            top += kTitle + kTitleGap * 0.5f;
+            dl->AddLine(ImVec2(p.x + kPad * s, std::round(p.y + top * s) + 0.5f),
+                        ImVec2(p.x + size.x - kPad * s, std::round(p.y + top * s) + 0.5f),
+                        C(theme::border_default), t);
+            top += kTitleGap * 0.5f;
+        }
+        float y[2]{top, top};
+        bool started[2]{};
+        for (int i = 0; i < count; ++i) {
+            const HelpSection& section = sections[i];
+            const int c = section.column ? 1 : 0;
+            const float x = kPad + (c ? colW[0] + kColumnGap : 0.0f);
+            if (started[c])
+                y[c] += kSectionGap;
+            started[c] = true;
+            PaintText(dl, Role::Small, section.title, ImVec2(p.x + x * s, p.y + y[c] * s), kHeader,
+                      C(theme::text_muted));
+            y[c] += kHeader + kHeaderGap;
+            for (int r = 0; r < section.count; ++r) {
+                PaintText(dl, Role::BodyMedium, section.rows[r].keys,
+                          ImVec2(p.x + x * s, p.y + y[c] * s), kRow, C(theme::text_primary));
+                PaintText(dl, Role::Body, section.rows[r].action,
+                          ImVec2(p.x + (x + keysW[c] + kKeyGap) * s, p.y + y[c] * s), kRow,
+                          C(theme::text_muted));
+                y[c] += kRow;
+            }
+        }
+        ImGui::Dummy(size);
+        ImGui::EndTooltip();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(3);
+}
+
+bool InfoButton(const char* id, const char* title, const HelpSection* sections, int count) {
+    ImRect r = Place(kInfoButtonSize, kInfoButtonSize);
+    const ImGuiID gid = ImGui::GetID(id ? id : "##info-button");
+    if (!ImGui::ItemAdd(r, gid))
+        return false;
+    const bool hov = ClaimHover(r, gid);
+    PaintInfoButton(DL(), r.Min, hov);
+    if (hov && sections && count > 0)
+        ShowHelpCard(title, sections, count, r);
+    return hov;
+}
+
 void ShowTooltip(const char* text) {
     // Figma Dolly / Info bubble: bg/field, radius 7, padding 6/10, Inter 12 / 16 line height, wraps at 300.
     const float s = S();

@@ -30,9 +30,14 @@ namespace ss = scene_sandbox;
 
 using Vec3 = std::array<double, 3>;
 
-// World length of each clickable Move axis. Short enough to hug the object,
-// long enough that a 10 px hit band is a comfortable grab.
-constexpr float kAxisWorldLength = 64.0f;
+// Screen length of each clickable Move axis (design px): the world length
+// follows the camera distance so the arrows keep this span at any distance,
+// clamped to kAxisWorldMin .. kAxisWorldMax world units.
+constexpr float kAxisScreenLength = 64.0f;
+constexpr double kAxisWorldMin = 8.0, kAxisWorldMax = 4096.0;
+// The selected object's centre handle radius and the axis hit band (design
+// px). Axes own everything past the centre: no dead ring between them.
+constexpr float kGizmoCentreRadius = 13.0f, kGizmoAxisBand = 11.0f;
 // The drag-start surface snapshot must reproject within this many screen
 // pixels of the cursor, otherwise a snapshot from another angle would place
 // the object somewhere the user is not pointing at.
@@ -371,6 +376,26 @@ bool project_world(const VisualizationView& view, const Vec3& world, ImVec2& out
     out = ImVec2(point.x, point.y);
     return true;
 }
+} // namespace
+
+// World length of the Move axes at `origin` so they span about
+// kAxisScreenLength design px at UI `scale`: the camera distance times the
+// world size of one screen px there.
+double gizmo_axis_world_length(const VisualizationView& view, const double origin[3],
+                               float scale) {
+    const double dx = origin[0] - view.pose[0], dy = origin[1] - view.pose[1],
+                 dz = origin[2] - view.pose[2];
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const double half_fov = std::clamp(view.horizontal_fov, 1.0, 170.0) * 0.5 * 3.14159265358979 /
+                            180.0;
+    const double width = view.width > 1.0 ? view.width : 1920.0;
+    double length = double(kAxisScreenLength) * double(std::max(scale, 0.01f)) * distance *
+                    std::tan(half_fov) / (width * 0.5);
+    if (!std::isfinite(length))
+        length = 64.0;
+    return std::clamp(length, kAxisWorldMin, kAxisWorldMax);
+}
+namespace {
 
 ImU32 tint(const ImVec4& colour, float alpha) {
     return ImGui::GetColorU32(ImVec4(colour.x, colour.y, colour.z, alpha));
@@ -784,6 +809,16 @@ ImVec4 OverlayPanel::sandbox_header_rect(unsigned which) const noexcept {
 bool OverlayPanel::sandbox_gizmo_modal() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active && rail_design_->sandbox.gizmo.modal;
 }
+int OverlayPanel::sandbox_hover_axis() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.hover_axis : -1;
+}
+int OverlayPanel::sandbox_tool() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.tool : 0;
+}
+void OverlayPanel::set_sandbox_tool(int tool) noexcept {
+    if (rail_design_)
+        rail_design_->sandbox.tool = std::clamp(tool, 0, 2);
+}
 int OverlayPanel::sandbox_gizmo_mode() const noexcept {
     return rail_design_ ? rail_design_->sandbox.gizmo.mode : -1;
 }
@@ -804,6 +839,13 @@ int OverlayPanel::sandbox_modal_guide_frame() const noexcept {
 }
 bool OverlayPanel::sandbox_rig_show_bone() const noexcept {
     return rail_design_ && rail_design_->sandbox.rig_show_bone;
+}
+ImVec4 OverlayPanel::sandbox_axis_tip(unsigned axis) const noexcept {
+    if (!rail_design_ || axis >= 3)
+        return {};
+    const auto& sandbox = rail_design_->sandbox;
+    return ImVec4(sandbox.axis_tips[axis].x, sandbox.axis_tips[axis].y, 0.0f,
+                  (sandbox.axis_tips_shown >> axis) & 1u ? 1.0f : 0.0f);
 }
 int OverlayPanel::sandbox_ring_hover() const noexcept {
     return rail_design_ ? rail_design_->sandbox.ring_hover : -1;
@@ -860,6 +902,9 @@ void OverlayPanel::set_sandbox_pose_section(int section) noexcept {
 }
 int OverlayPanel::sandbox_hand_side() const noexcept {
     return rail_design_ ? rail_design_->sandbox.hand_side : 0;
+}
+float OverlayPanel::anim_chain_blend() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.chain_blend : 0.0f;
 }
 int OverlayPanel::sandbox_ik_limb() const noexcept {
     return rail_design_ ? rail_design_->sandbox.ik_limb : -1;
@@ -1168,6 +1213,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.gizmo.override_until = -1;
         sandbox.gizmo.override_seq = 0;
         sandbox.hover_axis = -1;
+        sandbox.axis_tips_shown = 0;
         if (sandbox.ring.active || sandbox.ring.override_active)
             scene_sandbox_runtime::clear_bone_drag_override();
         sandbox.ring.active = false;
@@ -1192,7 +1238,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         // this; a drawn slider still held re-marks itself this frame).
         clear_drawer_drags(sandbox);
     }
-    if (!allowed) {
+    // Camera Preview (the Anim Camera lane's Cam lock) without Guides is a
+    // clean shot: no markers, gizmos, light helpers, bones or IK diamonds, and
+    // any held gesture ends. The orbit above still runs (and unlocks it).
+    if (!allowed || camera_preview_clean()) {
         abandon();
         return;
     }
@@ -2096,11 +2145,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                     rig::kRingRadiusPx * scale, ring_shape);
     }
 
-    // Markers, the selected object's clickable axis gizmo and its free handle.
-    // In the Rig drawer the object gizmo steps aside: the character's marker
-    // stays, but the bone rings and dots own the pointer.
+    // Markers, the selected object's clickable axis gizmo and its centre
+    // handle. The X / Y / Z arrows always move along their axis, whatever the
+    // drawer tool; the centre handle runs the tool (free Move, yaw Rotate,
+    // uniform Scale). In the Rig drawer the object gizmo steps aside: the
+    // character's marker stays, but the bone rings and dots own the pointer.
     const bool object_gizmo = !rig_mode;
-    const bool move_tool = sandbox.tool == 0;
     // Generous world hover pick: 28 px around an object marker, nearest wins.
     int hover_object = -1;
     if (in_scene && !sandbox.drag_active && !sandbox.gizmo.active) {
@@ -2136,80 +2186,68 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             dl->AddCircle(marker.screen, 10 * scale, ink, 24, 1.4f * scale);
             dl->AddCircle(marker.screen, 2.5f * scale, ink, 12);
             const ss::Item preview = live_item(scene.items[index]);
-            const Vec3 origin{preview.position[0], preview.position[1], preview.position[2]};
-            const std::array<Vec3, 3> axes{Vec3{kAxisWorldLength, 0, 0},
-                                           Vec3{0, kAxisWorldLength, 0},
-                                           Vec3{0, 0, kAxisWorldLength}};
+            const double origin_pos[3]{preview.position[0], preview.position[1],
+                                       preview.position[2]};
+            const Vec3 origin{origin_pos[0], origin_pos[1], origin_pos[2]};
+            const double length = gizmo_axis_world_length(view, origin_pos, scale);
+            const std::array<Vec3, 3> axes{Vec3{length, 0, 0}, Vec3{0, length, 0},
+                                           Vec3{0, 0, length}};
             const std::array<ImVec4, 3> colours{t::curve_x, t::curve_y,
                                                 t::camera_marker_selected};
             const int active_axis = sandbox.gizmo.active && sandbox.gizmo.mode == 0
                                         ? sandbox.gizmo.axis
-                                        : (in_scene && move_tool ? -2 : -1);
-            if (move_tool) {
-                origin_visible = true;
-                const float centre_dx = io.MousePos.x - marker.screen.x;
-                const float centre_dy = io.MousePos.y - marker.screen.y;
-                const float centre_distance =
-                    std::sqrt(centre_dx * centre_dx + centre_dy * centre_dy);
-                float best_axis_sq = (10 * scale) * (10 * scale);
-                for (int axis = 0; axis < 3; ++axis) {
-                    const Vec3 tip{origin[0] + axes[axis][0], origin[1] + axes[axis][1],
-                                   origin[2] + axes[axis][2]};
-                    ImVec2 projected{};
-                    if (!project_world(view, tip, projected))
-                        continue;
-                    axis_tips[std::size_t(axis)] = projected;
-                    axis_visible[std::size_t(axis)] = true;
-                    // The centre handle owns its 14 px dead zone; every axis
-                    // starts at the same screen point, so testing the segments
-                    // inside it would always pick X.
-                    if (!sandbox.gizmo.active && in_scene && !sandbox.drag_active &&
-                        centre_distance > 14 * scale && (active_axis == -2 || active_axis == axis)) {
-                        const float dist_sq =
-                            segment_distance_sq(io.MousePos, marker.screen, projected);
-                        if (dist_sq <= best_axis_sq) {
-                            best_axis_sq = dist_sq;
-                            hover_axis = axis;
-                        }
+                                        : (in_scene ? -2 : -1);
+            origin_visible = true;
+            const float centre_dx = io.MousePos.x - marker.screen.x;
+            const float centre_dy = io.MousePos.y - marker.screen.y;
+            const float centre_distance = std::sqrt(centre_dx * centre_dx + centre_dy * centre_dy);
+            float best_axis_sq = (kGizmoAxisBand * scale) * (kGizmoAxisBand * scale);
+            for (int axis = 0; axis < 3; ++axis) {
+                const Vec3 tip{origin[0] + axes[axis][0], origin[1] + axes[axis][1],
+                               origin[2] + axes[axis][2]};
+                ImVec2 projected{};
+                if (!project_world(view, tip, projected))
+                    continue;
+                axis_tips[std::size_t(axis)] = projected;
+                axis_visible[std::size_t(axis)] = true;
+                // The centre handle owns its 13 px core; every axis starts at
+                // the same screen point, so testing the segments inside it
+                // would always pick X.
+                if (!sandbox.gizmo.active && in_scene && !sandbox.drag_active &&
+                    centre_distance > kGizmoCentreRadius * scale &&
+                    (active_axis == -2 || active_axis == axis)) {
+                    const float dist_sq = segment_distance_sq(io.MousePos, marker.screen, projected);
+                    if (dist_sq <= best_axis_sq) {
+                        best_axis_sq = dist_sq;
+                        hover_axis = axis;
                     }
                 }
-                for (int axis = 0; axis < 3; ++axis) {
-                    if (!axis_visible[std::size_t(axis)])
-                        continue;
-                    const ImVec2 projected = axis_tips[std::size_t(axis)];
-                    const bool highlighted =
-                        axis == sandbox.gizmo.axis && sandbox.gizmo.active
-                            ? true
-                            : axis == hover_axis;
-                    const ImU32 colour =
-                        highlighted ? IM_COL32_WHITE : t::U32(colours[std::size_t(axis)]);
-                    const float thickness = (highlighted ? 2.4f : 1.4f) * scale;
-                    dl->AddLine(marker.screen, projected, colour, thickness);
-                    diamond(dl, projected, (highlighted ? 4.0f : 3.0f) * scale, colour);
-                }
-                if (!sandbox.gizmo.active && in_scene && !sandbox.drag_active &&
-                    centre_distance <= 13 * scale && hover_axis < 0)
-                    hover_center = true;
-                const ImU32 centre_ink = (hover_center || (sandbox.gizmo.active &&
-                                                           sandbox.gizmo.axis < 0))
-                                             ? t::U32(t::text_primary)
-                                             : t::U32(t::text_muted);
-                dl->AddCircleFilled(marker.screen, (hover_center ? 5.0f : 3.5f) * scale,
-                                    centre_ink, 16);
-                dl->AddCircle(marker.screen, 11 * scale, centre_ink, 24,
-                              (hover_center ? 1.4f : 1.0f) * scale);
-            } else {
-                for (int axis = 0; axis < 3; ++axis) {
-                    const Vec3 tip{origin[0] + axes[axis][0], origin[1] + axes[axis][1],
-                                   origin[2] + axes[axis][2]};
-                    ImVec2 projected{};
-                    if (!project_world(view, tip, projected))
-                        continue;
-                    const ImU32 colour = t::U32(colours[std::size_t(axis)]);
-                    dl->AddLine(marker.screen, projected, colour, 1.4f * scale);
-                    diamond(dl, projected, 3 * scale, colour);
-                }
             }
+            for (int axis = 0; axis < 3; ++axis) {
+                if (!axis_visible[std::size_t(axis)])
+                    continue;
+                const ImVec2 projected = axis_tips[std::size_t(axis)];
+                const bool highlighted =
+                    axis == sandbox.gizmo.axis && sandbox.gizmo.active && sandbox.gizmo.mode == 0
+                        ? true
+                        : axis == hover_axis;
+                const ImU32 colour =
+                    highlighted ? IM_COL32_WHITE : t::U32(colours[std::size_t(axis)]);
+                const float thickness = (highlighted ? 2.4f : 1.4f) * scale;
+                dl->AddLine(marker.screen, projected, colour, thickness);
+                diamond(dl, projected, (highlighted ? 4.0f : 3.0f) * scale, colour);
+            }
+            if (!sandbox.gizmo.active && in_scene && !sandbox.drag_active &&
+                centre_distance <= kGizmoCentreRadius * scale && hover_axis < 0)
+                hover_center = true;
+            const ImU32 centre_ink =
+                (hover_center || (sandbox.gizmo.active && sandbox.gizmo.axis < 0))
+                    ? t::U32(t::text_primary)
+                    : t::U32(t::text_muted);
+            dl->AddCircleFilled(marker.screen, (hover_center ? 5.0f : 3.5f) * scale, centre_ink,
+                                16);
+            dl->AddCircle(marker.screen, 11 * scale, centre_ink, 24,
+                          (hover_center ? 1.4f : 1.0f) * scale);
         } else {
             // Crisp Kara object marker: a subtle outer circle plus the inner
             // diamond, brightened while the pointer is over it.
@@ -2218,14 +2256,20 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     sandbox.hover_axis = hover_axis;
-    // Rotate / Scale start their gesture on the selected marker itself:
-    // its 13 px core is a gizmo handle too, so a bone dot never steals hover or click.
+    sandbox.axis_tips_shown = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        sandbox.axis_tips[axis] = axis_tips[std::size_t(axis)];
+        if (axis_visible[std::size_t(axis)])
+            sandbox.axis_tips_shown |= 1u << axis;
+    }
+    // The selected marker's 13 px core is a gizmo handle in every tool, so a
+    // bone dot never steals hover or click from it.
     bool marker_handle = false;
-    if (!move_tool && object_gizmo && sandbox.selected < scene_count &&
-        markers[sandbox.selected].on_screen) {
+    if (object_gizmo && sandbox.selected < scene_count && markers[sandbox.selected].on_screen) {
         const float mdx = io.MousePos.x - markers[sandbox.selected].screen.x;
         const float mdy = io.MousePos.y - markers[sandbox.selected].screen.y;
-        marker_handle = mdx * mdx + mdy * mdy <= (13 * scale) * (13 * scale);
+        marker_handle = mdx * mdx + mdy * mdy <=
+                        (kGizmoCentreRadius * scale) * (kGizmoCentreRadius * scale);
     }
     // Limb IK diamonds: one at each enabled limb's target (the live drag
     // target, then the commit until it publishes), a faint tether to where the
@@ -2400,7 +2444,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
     // Subtle axis label only while the handle is hovered or dragged; it never
     // adds floating text to an idle viewport.
-    if (move_tool && origin_visible) {
+    if (origin_visible) {
         for (int axis = 0; axis < 3; ++axis) {
             if (!axis_visible[std::size_t(axis)])
                 continue;
@@ -2505,16 +2549,18 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 hit = int(index);
             }
         }
+        // The selected object's own handles come first: a neighbour's 28 px
+        // marker pick never suppresses its arrows or centre.
         int axis_hit = -1;
         bool centre_hit = false;
-        if (move_tool && object_gizmo && sandbox.selected < scene_count &&
-            markers[sandbox.selected].on_screen && (hit < 0 || hit == int(sandbox.selected))) {
+        if (object_gizmo && sandbox.selected < scene_count && markers[sandbox.selected].on_screen) {
             const ImVec2 origin = markers[sandbox.selected].screen;
             const float origin_dx = io.MousePos.x - origin.x;
             const float origin_dy = io.MousePos.y - origin.y;
             const float origin_distance_sq = origin_dx * origin_dx + origin_dy * origin_dy;
-            if (origin_distance_sq > (14 * scale) * (14 * scale)) {
-                float best_axis_sq = (10 * scale) * (10 * scale);
+            const float centre_sq = (kGizmoCentreRadius * scale) * (kGizmoCentreRadius * scale);
+            if (origin_distance_sq > centre_sq) {
+                float best_axis_sq = (kGizmoAxisBand * scale) * (kGizmoAxisBand * scale);
                 for (int axis = 0; axis < 3; ++axis) {
                     if (!axis_visible[std::size_t(axis)])
                         continue;
@@ -2526,7 +2572,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     }
                 }
             }
-            centre_hit = axis_hit < 0 && origin_distance_sq <= (13 * scale) * (13 * scale);
+            centre_hit = axis_hit < 0 && origin_distance_sq <= centre_sq;
         }
         const int bone_hit =
             rig_live ? rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
@@ -2595,7 +2641,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 clear_sandbox_override();
             gizmo.active = true;
             gizmo.modal = false;
-            gizmo.mode = 0;
+            gizmo.mode = axis_hit >= 0 ? 0 : sandbox.tool;
             gizmo.axis = axis_hit;
             gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
             gizmo.uid = item.uid;
@@ -2694,7 +2740,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 const bool same_override = gizmo.override_active && gizmo.uid == item.uid;
                 if (gizmo.override_active && !same_override)
                     clear_sandbox_override();
-                sandbox.tool = mode;
+                // The drawer tool stays: the arrows move along their axis and
+                // the centre runs the drawer's tool after the modal ends.
                 gizmo.active = true;
                 gizmo.modal = true;
                 gizmo.mode = mode;

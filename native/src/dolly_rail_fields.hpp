@@ -80,27 +80,35 @@ inline SliderOpts Snaps(float step, Map m = Map::Linear) {
 // 12 tall, `w` as kit widths.
 Edit Slider(const char* id, float* v, float vmin, float vmax, float w,
             const SliderOpts& o = SliderOpts{});
-// Slider `w` wide plus its value readout (`valueW`, right-aligned) in the current row. Left-click the readout to
-// type a value (Enter or a click elsewhere applies, Esc cancels); right-click the track or readout resets.
+// Slider readouts (SliderValue / SliderRow / SliderLine): press and drag the number left / right to scrub it with
+// the scrub keys (Ctrl 0.1x, Shift 10x, Alt snaps); double-click it to type a value (Enter or a click elsewhere
+// applies, Esc cancels). A single click changes nothing; right-click the track or readout resets.
+// Readout drag speed in scrub units per design px (value units on linear sliders, track position on log ones).
+double ReadoutScrubSpeed(float vmin, float vmax, Map map);
+// One readout drag frame of `dx` screen px at UI scale `scale` (the widget and the unit tests share it).
+float ReadoutScrubStep(scrub::FieldScrub& sc, float current, float dx, float scale, float vmin,
+                       float vmax, const char* fmt, const SliderOpts& o, scrub::Mods mods);
+// Slider `w` wide plus its value readout (`valueW`, right-aligned) in the current row.
 Edit SliderValue(const char* id, float* v, float vmin, float vmax, float w, const char* fmt,
                  float valueW, const ImVec4& valueColor, const SliderOpts& o = SliderOpts{});
-// "Movement speed ... 400": label + value row, the slider 10 px below (kit::SliderRow's layout). Left-click the
-// value to type over it. fmt == nullptr: no value text (the label carries it).
+// "Movement speed ... 400": label + value row, the slider 10 px below (kit::SliderRow's layout). Drag the value to
+// scrub it, double-click it to type over it. fmt == nullptr: no value text (the label carries it).
 Edit SliderRow(const char* label, float* v, float vmin, float vmax, const char* fmt,
                const SliderOpts& o = SliderOpts{});
 // "Distance | slider | 135": label (labelW), 10, slider 275, 10, value right-aligned in 44 (Follow / Bone rows).
-// Left-click the value to type; the entry spans the track and the value.
+// Drag the value to scrub, double-click it to type; the entry spans the track and the value.
 Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char* fmt,
                 float labelW = 64.0f, float indent = 0.0f, const SliderOpts& o = SliderOpts{});
 
-// Field look (Dolly / Field): drag sideways with the scrub keys (Alt snaps to `snapStep`, 0 = speed x 10). A click
-// without dragging (under 3 px) or a double-click types, right-click resets to `reset`, applies when released.
+// Field look (Dolly / Field): drag sideways with the scrub keys (Alt snaps to `snapStep`, 0 = speed x 10). A
+// double-click (or keyboard activation) types; a single click changes nothing; right-click resets to `reset`,
+// applies when released.
 // 30 tall.
 Edit DragField(const char* id, double* v, double speed, double reset, float w = 0.0f,
                bool disabled = false, double snapStep = 0.0);
 
 // The real overlay's chrome-less DragFloat cells (Campaths Arrive / Bank) over the screen rect `r`: drag sideways
-// with the scrub keys, click without dragging or double-click to type in a field over the cell, clamped to
+// with the scrub keys, double-click to type in a field over the cell, clamped to
 // vmin .. vmax. The caller draws the value text unless e.typing. Call ImGui::SetNextItemAllowOverlap() on the
 // row item first.
 Edit DragCell(const char* id, const ImRect& r, float* v, float speed, float vmin, float vmax,

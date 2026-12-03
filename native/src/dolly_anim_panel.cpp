@@ -48,20 +48,32 @@ constexpr double kMinSpan = 0.25;  // the narrowest window, seconds
 constexpr float kVBarGutter = 14, kVBarGap = 4, kVThumbMin = 20;
 // The top-edge resize grip pill (design px from the dock's top left).
 constexpr float kGripX0 = 542, kGripX1 = 578, kGripY0 = 3, kGripY1 = 6;
-constexpr const char* kAnimInfo =
-    "Space plays and pauses. Drag playhead to scrub. Wheel over the lanes scrolls them up "
-    "and down when they overflow (the right-edge scrollbar drags too), and zooms when "
-    "everything fits; Ctrl+Wheel or Alt+Wheel, or the wheel over the ruler or the bottom "
-    "bar, always zooms around the pointer. Shift+Wheel scrolls lanes (or pans when they "
-    "fit). Right- or middle-drag pans time and lanes together. Drag the bottom bar to pan "
-    "and its ends to zoom; double-click the ruler or bar to fit all. Drag clip bars to move "
-    "or trim edges; overlap two clips to crossfade. + Chain in Browse clips appends a clip "
-    "with the Blend crossfade. Drag diamonds to retime; right-click for easing or strip "
-    "options. Delete or Backspace removes the selected clip or key. The Camera lane's gold "
-    "diamonds are the shot's cameras: click to jump there, drag to retime, double-click "
-    "to view, right-click to view, replace or delete one (or capture a camera on empty "
-    "lane space). Its Cam pill locks the view to the camera path while you scrub or "
-    "play. Drag the dock's top edge to make it taller.";
+// The (i) help card: short sections of "gesture  action" rows.
+constexpr k::HelpRow kHelpPlayback[]{{"Space", "Play / pause"},
+                                     {"Drag playhead", "Scrub time"}};
+constexpr k::HelpRow kHelpNavigate[]{{"Wheel", "Scroll lanes (or zoom)"},
+                                     {"Shift + Wheel", "Pan timeline"},
+                                     {"Ctrl / Alt + Wheel", "Zoom at cursor"},
+                                     {"Right / Middle drag", "Pan time & lanes"},
+                                     {"Double-click ruler", "Fit all"}};
+constexpr k::HelpRow kHelpDock[]{{"Drag top edge", "Resize height"}};
+constexpr k::HelpRow kHelpClips[]{{"Drag bar / edges", "Move or trim clip"},
+                                  {"Overlap clips", "Crossfade (+ Chain uses Blend)"},
+                                  {"Drag diamond", "Retime key"},
+                                  {"Right-click", "Easing / strip menu"},
+                                  {"Del / Backspace", "Delete selected"}};
+constexpr k::HelpRow kHelpCamera[]{{"Cam / Free", "Lock view to camera path"},
+                                   {"Guides", "Show / hide viewport overlays"},
+                                   {"Click / Drag gold", "Jump or retime camera"},
+                                   {"Double-click", "View camera"},
+                                   {"Right-click", "View, replace, capture, delete"}};
+constexpr k::HelpSection kAnimHelp[]{
+    {"Playback", kHelpPlayback, int(std::size(kHelpPlayback)), 0},
+    {"Navigate", kHelpNavigate, int(std::size(kHelpNavigate)), 0},
+    {"Dock", kHelpDock, int(std::size(kHelpDock)), 0},
+    {"Clips & Keys", kHelpClips, int(std::size(kHelpClips)), 1},
+    {"Camera Lane", kHelpCamera, int(std::size(kHelpCamera)), 1},
+};
 static_assert(anim::kChainBlendDefault == 0.15f, "SandboxUiState::chain_blend starts at 0.15 s");
 
 enum DragKind : int {
@@ -147,6 +159,13 @@ std::atomic<std::uint32_t> gDockPlayheadSequence{0};
 // The Camera lane's Camera Lock pill, left of the lane in the label gutter
 // with clear breathing room before a 0.00 s camera diamond at kTrackX.
 constexpr float kLockX0 = kTrackX - 49, kLockX1 = kTrackX - 13;
+// Camera Preview's Guides pill, just left of the Cam pill (only while Cam is
+// on), clear of the "Camera" label at x = 17.
+constexpr float kGuidesX1 = kLockX0 - 4, kGuidesX0 = kGuidesX1 - 42;
+constexpr const char* kGuidesOffTip =
+    "Viewport guides hidden in Camera preview. Click to show camera path and scene gizmos.";
+constexpr const char* kGuidesOnTip =
+    "Showing viewport guides in Camera preview. Click to hide for a clean preview.";
 // Camera keys on the Camera lane: amber / gold diamonds.
 constexpr ImU32 kCameraGold = IM_COL32(0xE8, 0xB4, 0x4A, 0xFF);
 constexpr ImU32 kCameraGoldBright = IM_COL32(0xFF, 0xD7, 0x7A, 0xFF);
@@ -639,16 +658,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             double blend = d.sandbox.chain_blend;
             const auto e = f::DragField("##anim-blend", &blend, 0.01, anim::kChainBlendDefault, 58,
                                         false, 0.05);
-            if (e.changed || e.released)
+            // Any difference applies: a drag, a typed value, a reset, and Esc
+            // restoring the value from before typing.
+            if (e.changed || e.released || float(blend) != d.sandbox.chain_blend)
                 d.sandbox.chain_blend = float(
                     std::clamp(std::round(blend * 100.0) / 100.0, 0.0, double(anim::kChainBlendMax)));
             k::ItemTooltip("+ Chain crossfade in seconds (0 to 1; at most 40 % of either clip). "
-                           "Drag, or click to type.");
+                           "Drag to adjust, double-click to type.");
         }
         anim_.rects[11] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                  ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         k::At(1087, 24);
-        k::InfoButton("##anim-info", kAnimInfo);
+        k::InfoButton("##anim-info", "Anim timeline", kAnimHelp, int(std::size(kAnimHelp)));
         anim_.rects[8] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
     }
@@ -804,8 +825,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // bar, or with Ctrl / Alt anywhere, it zooms around the time under the
     // pointer. Over overflowing lanes (or the vertical scrollbar) it scrolls
     // them; over lanes that fit it zooms, except over the lane names.
-    // Shift+Wheel scrolls overflowing lanes, or pans when they fit; a
-    // horizontal wheel pans. Suppressed mid-pan / mid-bar drag so the drag
+    // Shift+Wheel always pans time (over the vertical scrollbar it scrolls
+    // the lanes); a horizontal wheel pans. Suppressed mid-pan / mid-bar drag so the drag
     // anchor never jumps.
     const bool over_bar = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
                           mouse_x >= kTrackX && mouse_x <= track_end && mouse_y >= bar_top &&
@@ -831,11 +852,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool ruler = hovered && in_ruler;
             if (io.KeyCtrl || io.KeyAlt || ruler || over_bar) {
                 zoom();
-            } else if (vbar_hovered || (scroll_max > 0.0f)) {
-                scroll_lanes();
-            } else if (io.KeyShift) {
+            } else if (io.KeyShift && !vbar_hovered) {
                 const double shift = -double(io.MouseWheel) * span * 0.1;
                 set_view(anim_.view_start + shift, anim_.view_end + shift);
+            } else if (vbar_hovered || (scroll_max > 0.0f)) {
+                scroll_lanes();
             } else if (mouse_x >= kTrackX) {
                 zoom();
             }
@@ -910,6 +931,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool lock_hovered = hovered && lock_visible && mouse_x >= kLockX0 &&
                               mouse_x <= kLockX1 && mouse_y >= std::max(lock_top, kLanesY) &&
                               mouse_y <= std::min(lock_bottom, lanes_bottom);
+    // The Guides pill shows only while Camera Preview is on.
+    const bool guides_pill = lock_visible && lock_live && lock_on;
+    const bool guides_hovered = hovered && guides_pill && mouse_x >= kGuidesX0 &&
+                                mouse_x <= kGuidesX1 && mouse_y >= std::max(lock_top, kLanesY) &&
+                                mouse_y <= std::min(lock_bottom, lanes_bottom);
     if (timeline && lane_hit && mouse_x >= kTrackX - kDiamond && mouse_x <= track_end) {
         if (lane_hit->kind == LanePose || lane_hit->kind == LaneMove) {
             const bool poses = lane_hit->kind == LanePose;
@@ -984,6 +1010,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             // or playing, or stage freely again.
             if (lock_live)
                 editor_set_anim_camera_lock(!lock_on);
+        } else if (guides_hovered) {
+            // Camera Preview's Guides: show or hide the camera path guides
+            // and the scene's viewport overlays.
+            anim_.camera_preview_guides = !anim_.camera_preview_guides;
         } else if (hit_kind == 4) {
             const auto& key = graph->graph_keys()[std::size_t(hit_index)];
             anim_.sel_kind = 4;
@@ -1395,6 +1425,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     dl->PopClipRect();
 
     // Lane bodies.
+    anim_.rects[21] = anim_.rects[22] = ImVec4();
+    anim_.guides_shown = false;
     dl->PushClipRect(screen(17, kLanesY), screen(track_end, lanes_bottom), true);
     for (const Lane& lane : lanes) {
         const float top = lane_top(lane);
@@ -1446,6 +1478,46 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                    : !has_tracks ? kCameraLockNoTrackTip
                                    : on          ? kCameraLockOnTip
                                                  : kCameraLockOffTip);
+                {
+                    const float label_w = k::TextWidth(lane.label.c_str(), k::Role::BodyMedium);
+                    const ImVec2 label_lo = screen(17, top + (lane.h - 16) * .5f);
+                    anim_.rects[22] = ImVec4(label_lo.x, label_lo.y, label_lo.x + label_w * s,
+                                             label_lo.y + 16 * s);
+                }
+                // Camera Preview's Guides pill: accent while the guides show,
+                // a quiet field while the preview is clean.
+                if (guides_pill) {
+                    const bool guides_on = anim_.camera_preview_guides;
+                    const bool guides_hot = guides_hovered && anim_.drag == DragNone;
+                    ImVec4 g_fill = t::bg_field, g_edge = t::border_default,
+                           g_ink = t::text_muted;
+                    if (guides_on) {
+                        g_fill = t::Mix(t::bg_field, t::accent_default, guides_hot ? .34f : .24f);
+                        g_edge = t::accent_default;
+                        g_ink = t::text_primary;
+                    } else if (guides_hot) {
+                        g_fill = t::button_hover;
+                        g_ink = t::text_primary;
+                    }
+                    const ImVec2 g_lo = screen(kGuidesX0, top + 1),
+                                 g_hi = screen(kGuidesX1, top + lane.h - 1);
+                    dl->AddRectFilled(g_lo, g_hi, t::U32(g_fill), 3 * s);
+                    dl->AddRect(ImVec2(g_lo.x + .5f, g_lo.y + .5f),
+                                ImVec2(g_hi.x - .5f, g_hi.y - .5f), t::U32(g_edge), 3 * s, 0, s);
+                    const float g_text_w = k::TextWidth("Guides", k::Role::Small);
+                    k::PaintText(dl, k::Role::Small, "Guides",
+                                 screen(kGuidesX0 + (kGuidesX1 - kGuidesX0 - g_text_w) * .5f,
+                                        top + 2),
+                                 14, t::U32(g_ink));
+                    anim_.guides_shown = guides_on;
+                    anim_.rects[21] = ImVec4(g_lo.x, g_lo.y, g_hi.x, g_hi.y);
+                    if (guides_hovered && anim_.drag == DragNone &&
+                        !ImGui::IsPopupOpen("##anim-menu"))
+                        k::ShowTooltip(guides_on ? kGuidesOnTip : kGuidesOffTip);
+                } else {
+                    anim_.guides_shown = false;
+                    anim_.rects[21] = ImVec4();
+                }
             }
         } else {
             k::PaintText(dl, k::Role::Small, lane.label.c_str(),
@@ -1805,8 +1877,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.rects[16] = ImVec4(trough_min.x, trough_min.y, trough_max.x, trough_max.y);
         anim_.rects[17] = ImVec4(thumb_min.x, thumb_min.y, thumb_max.x, thumb_max.y);
         if (vbar_hovered && !anim_.vbar_drag)
-            k::ShowTooltip("Drag to scroll the lanes; click to jump. The wheel over the lanes "
-                           "scrolls too.");
+            k::ShowTooltip("Drag to scroll the lanes; click to jump. Wheel over the lanes "
+                           "scrolls them; Shift+Wheel pans the timeline instead.");
     } else {
         anim_.rects[16] = anim_.rects[17] = ImVec4();
     }

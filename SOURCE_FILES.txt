@@ -1576,6 +1576,7 @@ native/include/dolly_stage.hpp
 native/tests/stage_dock_regressions.hpp
 dolly/stage_mode.py
 tests/test_stage_mode.py
+tests/test_stage_weather.py
 tests/test_stage_ui.py
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch

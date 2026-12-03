@@ -100,4 +100,55 @@ struct Clock {
         return base + (elapsed > 0 ? elapsed : 0) * speed;
     }
 };
+
+// The Stage weather clock. A live map has no replay clock (its demo time stays
+// 0), so weather, lens rain and particles follow this session wall clock while
+// editing or walking the hero, and the shot phase while a shot plays or
+// exports, so fixed-step frames step them deterministically.
+inline constexpr double kWeatherTickInterval = 1.0 / 64.0;
+
+// Seconds since the Stage session began (QPC seconds in, finite, monotonic,
+// never negative). `session` names the Stage (a hash of "stage:<map>"); 0
+// keeps the current one (the frames before the first camera command). A new
+// session, or time running backwards, starts again from 0.
+struct WeatherClock {
+    double anchor = -1;
+    std::uint64_t session = 0;
+
+    void reset() noexcept {
+        anchor = -1;
+        session = 0;
+    }
+    double wall(double now, std::uint64_t next_session) noexcept {
+        if (!(now == now) || now > 1e300 || now < -1e300)
+            return 0;
+        if (next_session != 0 && next_session != session) {
+            if (session != 0)
+                anchor = -1;
+            session = next_session;
+        }
+        if (anchor < 0 || now < anchor)
+            anchor = now;
+        const double elapsed = now - anchor;
+        return elapsed > 0 ? elapsed : 0;
+    }
+};
+
+// The weather time of a Stage frame: the shot phase while a shot plays (or
+// exports), else the session wall clock.
+inline double weather_time(double shot_phase, double wall_time) noexcept {
+    if (shot_phase == shot_phase && shot_phase >= 0 && shot_phase < 1e300)
+        return shot_phase;
+    return wall_time == wall_time && wall_time > 0 && wall_time < 1e300 ? wall_time : 0;
+}
+
+// FNV-1a of a Stage name (0 for none).
+inline std::uint64_t session_key(const char* name) noexcept {
+    if (!name || !*name)
+        return 0;
+    std::uint64_t hash = 1469598103934665603ull;
+    for (const char* c = name; *c; ++c)
+        hash = (hash ^ std::uint8_t(*c)) * 1099511628211ull;
+    return hash ? hash : 1;
+}
 } // namespace dolly::stage

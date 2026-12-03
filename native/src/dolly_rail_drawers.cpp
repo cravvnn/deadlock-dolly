@@ -202,7 +202,7 @@ void scene_send_place(RailDesignState& d, const SandboxUiState& sandbox, const E
 }
 // Rig drawer pieces. Angles snap to 15 degrees with Alt, Ctrl is fine and
 // Shift fast (the kit's unified scrub keys); right-click resets a slider to
-// the rest pose and a click on its value types one.
+// the rest pose and a double-click on its value types one.
 f::SliderOpts rig_angle_opts() {
     f::SliderOpts opt = f::Resets(0);
     opt.snapStep = 15;
@@ -2895,7 +2895,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(15);
             k::Divider();
             k::NextColumn();
-            k::SectionTitle("Frame the camera", "Drag to adjust; click a value to type.",
+            k::SectionTitle("Frame the camera", "Drag to adjust; double-click a value to type.",
                             "Offsets");
             k::VGap(15);
             {
@@ -3036,7 +3036,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             };
             k::SectionTitle(
                 "Depth of field",
-                "Ctrl: fine | Shift: fast | Alt: snap | Click: type. Changes save to Effects at "
+                "Ctrl: fine | Shift: fast | Alt: snap | Double-click: type. Changes save to Effects at "
                 "the playhead.",
                 "Dolly lens");
             k::VGap(15);
@@ -4894,8 +4894,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  can ? color : t::text_dim);
                         }
                         if (e.hovered && !e.active)
-                            k::ShowTooltip(bank ? "Drag to rotate; click to type."
-                                                : "Drag to adjust arrival; click to type.");
+                            k::ShowTooltip(bank ? "Drag to rotate; double-click to type."
+                                                : "Drag to adjust arrival; double-click to type.");
                     }
                     ImGui::PopID();
                 }

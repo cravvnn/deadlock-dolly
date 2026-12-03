@@ -209,6 +209,9 @@ class StageModeMixin:
                     self._startup_evidence["stage_preload"] = str(exc)
                 self._check_startup_cancelled(cancel_event)
                 self._enter_stage_map(bridge, cancel_event)
+                # Weather bakes this map's collision grid; without its name
+                # every Stage weather block arrives with no map and never draws.
+                self._publish_stage_weather_map(bridge)
                 # The stage opens on the playable hero with its normal HUD. The
                 # game keeps input; only the configured Panel, Game UI and
                 # Flight shortcuts reach Dolly until the Native Camera opens.
@@ -228,6 +231,12 @@ class StageModeMixin:
                 if failure is not exc:
                     raise failure from exc
                 raise
+
+    def _publish_stage_weather_map(self, bridge):
+        """Tell the native weather which map the Stage stands on (start tick 0)."""
+        setter = getattr(bridge, "set_weather_map", None)
+        if callable(setter) and self._stage_map:
+            setter(self._stage_map)
 
     def _enter_stage_map(self, bridge, cancel_event):
         if self._stage_map == HIDEOUT_MAP:

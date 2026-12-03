@@ -1304,6 +1304,65 @@ void stage_identity() {
              1e-12);
     clock.start(0, 5);
     close_to(clock.advance(0, 4, 1, 0), 0, "A backwards QPC sample moved the stage clock", 0);
+    // The Stage weather clock: a live map's demo time never moves, so weather
+    // follows the session wall clock (from 0 at its first view) while editing or
+    // walking the hero, and the shot phase while a shot plays or exports.
+    {
+        stage::WeatherClock weather;
+        const std::uint64_t midtown = stage::session_key("stage:dl_midtown");
+        const std::uint64_t hideout = stage::session_key("stage:dl_hideout");
+        require(midtown != 0 && hideout != 0 && midtown != hideout &&
+                    stage::session_key(nullptr) == 0 && stage::session_key("") == 0,
+                "Stage weather session keys collide or name an empty Stage");
+        close_to(weather.wall(1000.0, 0), 0, "The Stage weather clock did not start at 0", 0);
+        close_to(weather.wall(1012.5, 0), 12.5, "The Stage weather clock does not follow QPC",
+                 1e-12);
+        // The first camera command names the Stage: same session, no restart.
+        close_to(weather.wall(1045.0, midtown), 45.0,
+                 "Naming the Stage restarted its weather clock", 1e-12);
+        close_to(weather.wall(1046.0, 0), 46.0, "A frame without a command restarted the clock",
+                 1e-12);
+        // Time never runs backwards: a backwards sample re-anchors at 0.
+        close_to(weather.wall(900.0, midtown), 0, "A backwards QPC sample made the clock negative",
+                 0);
+        close_to(weather.wall(901.0, midtown), 1.0, "The re-anchored clock does not run", 1e-12);
+        // Another Stage map, or leaving the Stage, starts again from 0.
+        close_to(weather.wall(950.0, hideout), 0, "A new Stage map kept the old weather clock", 0);
+        close_to(weather.wall(960.0, hideout), 10.0, "The new Stage clock does not run", 1e-12);
+        weather.reset();
+        close_to(weather.wall(2000.0, 0), 0, "Leaving the Stage kept its weather clock", 0);
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        close_to(weather.wall(nan, midtown), 0, "A non-finite QPC sample reached the weather", 0);
+        close_to(weather.wall(inf, midtown), 0, "An infinite QPC sample reached the weather", 0);
+        // Selection: shot phase while a shot plays (live, or fixed-step export),
+        // the wall clock otherwise; always finite and never negative.
+        close_to(stage::weather_time(-1.0, 45.0), 45.0,
+                 "Editing on a Stage does not run weather on the wall clock", 0);
+        close_to(stage::weather_time(0.0, 45.0), 0.0,
+                 "Stage Play does not restart weather at shot phase 0", 0);
+        close_to(stage::weather_time(2.5, 45.0), 2.5, "Stage Play weather left the shot phase", 0);
+        close_to(stage::weather_time(nan, 7.0), 7.0, "A NaN shot phase reached the weather", 0);
+        close_to(stage::weather_time(-1.0, nan), 0.0, "A NaN wall clock reached the weather", 0);
+        close_to(stage::weather_time(-1.0, -3.0), 0.0, "A negative wall clock reached the weather",
+                 0);
+        // A fixed-step Stage export: the weather steps exactly with the shot clock.
+        stage::Clock shot;
+        shot.start(0, 50);
+        double shot_phase = shot.advance(0, 50, 1, 60);
+        double previous = stage::weather_time(shot_phase, 123.0);
+        for (int view = 0; view < 120; ++view) {
+            shot_phase = shot.advance(shot_phase, 50 + view * .5, 1, 60);
+            const double now_time = stage::weather_time(shot_phase, 123.0 + view);
+            close_to(now_time - previous, 1.0 / 60.0,
+                     "Fixed-step Stage export weather did not step 1 / fps per view", 1e-9);
+            previous = now_time;
+        }
+        close_to(previous, 2.0, "Fixed-step Stage export weather drifted from the shot clock",
+                 1e-9);
+        require(stage::kWeatherTickInterval == 1.0 / 64.0,
+                "The Stage weather tick interval is not the replay's 1 / 64 s");
+    }
     // A standalone Players pass: the native recorder is idle (fps 0), so the
     // Stage rate Dolly published in EditorConfig.reserved bits 29..31 holds the
     // clock to one 1 / fps step per admitted view instead of QPC.

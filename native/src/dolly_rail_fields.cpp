@@ -186,30 +186,124 @@ PressResult Press(const ImRect& r, ImGuiID id, bool disabled, bool doubleClickTy
     return p;
 }
 
-// A slider's number readout is a click target of its own: left-click opens the number entry, right-click resets.
+// A slider's number readout is a scrub target of its own: press and drag left / right scrubs the value (the scrub
+// keys apply), a double-click or a keyboard activation opens the number entry, right-click resets. A single click
+// that never drags changes nothing.
 struct ReadoutHit {
-    bool left = false;
-    bool right = false;
+    ImGuiID id = 0;
+    bool type = false;  // open the number entry now
+    bool right = false; // right-click: reset
     bool hovered = false;
 };
 ReadoutHit ReadoutItem(const ImRect& r, ImGuiID id, bool disabled) {
     ImGuiContext& g = *GImGui;
     ReadoutHit h;
+    h.id = id;
     if (!ImGui::ItemAdd(r, id))
         return h;
-    if (disabled || (g.CurrentItemFlags & ImGuiItemFlags_Disabled))
+    if (disabled || (g.CurrentItemFlags & ImGuiItemFlags_Disabled)) {
+        if (g.ActiveId == id)
+            ImGui::ClearActiveID();
         return h;
-    h.hovered = ImGui::ItemHoverable(r, id, g.LastItemData.ItemFlags) && g.ActiveId == 0;
+    }
+    if (g.NavActivateId == id) {
+        h.type = true;
+        return h;
+    }
+    const bool over = ImGui::ItemHoverable(r, id, g.LastItemData.ItemFlags);
+    h.hovered = (over && g.ActiveId == 0) || g.ActiveId == id;
     if (!h.hovered)
         return h;
-    ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
-    h.left = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    h.right = ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    if (!over || g.ActiveId == id)
+        return h;
+    if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        h.right = true;
+    } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        if (g.IO.MouseClickedCount[ImGuiMouseButton_Left] == 2) {
+            h.type = true;
+        } else {
+            ImGui::SetActiveID(id, ImGui::GetCurrentWindow());
+            ImGui::SetFocusID(id, ImGui::GetCurrentWindow());
+            ImGui::FocusWindow(ImGui::GetCurrentWindow());
+        }
+    }
     return h;
 }
 
+// Readout scrub position: the value itself on a linear slider, the unclamped log position on a Log / Log1p slider
+// (so a value typed past vmax keeps scrubbing proportionally to its size).
+double ReadoutToU(double v, float vmin, float vmax, scrub::Map m) {
+    switch (m) {
+    case scrub::Map::Log:
+        if (vmin > 0.0f && vmax > vmin)
+            return std::log(std::max(v, double(vmin)) / vmin) / std::log(double(vmax) / vmin);
+        return 0.0;
+    case scrub::Map::Log1p:
+        return vmax > 0.0f ? std::log1p(std::max(v, 0.0)) / std::log1p(double(vmax)) : 0.0;
+    default:
+        return v;
+    }
+}
+double ReadoutFromU(double u, float vmin, float vmax, scrub::Map m) {
+    switch (m) {
+    case scrub::Map::Log:
+        if (vmin > 0.0f && vmax > vmin)
+            return vmin * std::pow(double(vmax) / vmin, u);
+        return vmin;
+    case scrub::Map::Log1p:
+        return std::expm1(u * std::log1p(std::max(double(vmax), 0.0)));
+    default:
+        return u;
+    }
+}
+} // namespace
+
+// Readout drag speed in scrub units per design px: a full linear range over 200 px, a whole log track over 200 px.
+double ReadoutScrubSpeed(float vmin, float vmax, scrub::Map map) {
+    if (map != scrub::Map::Linear)
+        return 1.0 / 200.0;
+    const double span = std::abs(double(vmax) - double(vmin));
+    return span > 0.0 && std::isfinite(span) ? span / 200.0 : 0.01;
+}
+
+// One readout drag frame: `dx` screen px at UI scale `scale`. Ctrl 0.1x, Shift 10x, Alt snaps to o.snapStep (or the
+// slider's automatic step); a modifier change re-anchors at the current value. Rounded to `fmt`, clamped to
+// vmin .. vmax unless o.unclamped_entry.
+float ReadoutScrubStep(scrub::FieldScrub& sc, float current, float dx, float scale, float vmin,
+                       float vmax, const char* fmt, const SliderOpts& o, scrub::Mods mods) {
+    if (mods.bits() != sc.mods) {
+        sc.mods = mods.bits();
+        sc.start = ReadoutToU(current, vmin, vmax, o.map);
+        sc.accum = 0.0;
+    }
+    sc.accum += double(dx) / double(std::max(scale, 1e-3f)) *
+                ReadoutScrubSpeed(vmin, vmax, o.map) * scrub::FieldRate(mods);
+    double v = ReadoutFromU(sc.start + sc.accum, vmin, vmax, o.map);
+    const double q = scrub::FormatQuantum(fmt);
+    if (mods.snap) {
+        const double step = o.snapStep > 0.0f
+                                ? double(o.snapStep)
+                                : scrub::AutoSnapStep(vmin, vmax, o.map, v,
+                                                      scrub::AngularFormat(fmt), q);
+        v = scrub::Snap(v, step);
+    } else if (q > 0.0) {
+        v = scrub::Snap(v, q);
+    }
+    if (!std::isfinite(v))
+        return current;
+    if (!o.unclamped_entry)
+        v = std::clamp(v, double(vmin), double(vmax));
+    else if (o.map == scrub::Map::Log)
+        v = std::max(v, double(vmin));
+    else if (o.map == scrub::Map::Log1p)
+        v = std::max(v, 0.0);
+    return v == 0.0 ? 0.0f : float(v);
+}
+namespace {
+
 // Readout text right-aligned in `r`. Hovered, a quiet pill in the track colour sits behind it and the text goes to
-// full white: a discoverable "click to type" cue that changes no row height or spacing.
+// full white: a discoverable "drag to scrub, double-click to type" cue that changes no row height or spacing.
 void PaintReadout(const ImRect& r, const char* text, const ImVec4& col, bool hovered) {
     const float s = S();
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -282,7 +376,7 @@ void FinishTypeIn(ImGuiID id, T* v, T before, Edit& e) {
     }
 }
 
-// One slider at `r` (12 tall); the number entry opens over `typeBox` when its `readout` is clicked.
+// One slider at `r` (12 tall); the number entry opens over `typeBox` when its `readout` is double-clicked.
 //   drag           the thumb follows the pointer
 //   Ctrl / Shift   0.1x / 2.5x relative to the press; Alt snaps to clean steps
 //   any modifier change mid-drag re-anchors at the current value and pointer: no jump
@@ -298,8 +392,10 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
     bool open = false;
     if (!typing) {
         const PressResult p = Press(r, id, o.disabled, false);
-        if (p.type || (readout && readout->left)) {
+        if (p.type || (readout && readout->type)) {
             typing = open = true;
+            if (readout && g.ActiveId == readout->id)
+                ImGui::ClearActiveID();
         } else if ((p.right || (readout && readout->right)) && o.hasReset) {
             *v = o.reset;
             e.changed = e.released = true;
@@ -314,6 +410,44 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
                open);
         FinishTypeIn(id, v, before, e);
         return e;
+    }
+    if (readout && readout->id != 0 && g.ActiveId == readout->id) {
+        // Readout scrub: horizontal travel past half the drag threshold moves the value; a release without travel
+        // is a plain click and changes nothing.
+        const ImGuiID rid = readout->id;
+        ImGuiStorage* st = ImGui::GetStateStorage();
+        const scrub::Mods mods = HeldMods(rid);
+        scrub::FieldScrub sc;
+        float pressValue;
+        if (g.ActiveIdIsJustActivated) {
+            sc = scrub::FieldBegin(ReadoutToU(*v, vmin, vmax, o.map), mods);
+            pressValue = *v;
+        } else {
+            sc.start = st->GetFloat(rid ^ 0x5d01u, float(ReadoutToU(*v, vmin, vmax, o.map)));
+            sc.accum = st->GetFloat(rid ^ 0x5d02u, 0.0f);
+            sc.mods = unsigned(st->GetInt(rid ^ 0x5d03u, int(mods.bits())));
+            pressValue = st->GetFloat(rid ^ 0x5d04u, *v);
+        }
+        if (g.IO.MouseDown[ImGuiMouseButton_Left] && !o.disabled) {
+            if (ImGui::IsMouseDragPastThreshold(ImGuiMouseButton_Left,
+                                                g.IO.MouseDragThreshold * 0.5f) &&
+                g.IO.MouseDelta.x != 0.0f) {
+                const float nv =
+                    ReadoutScrubStep(sc, *v, g.IO.MouseDelta.x, S(), vmin, vmax, fmt, o, mods);
+                if (nv != *v) {
+                    *v = nv;
+                    e.changed = true;
+                }
+            }
+            e.active = true;
+        } else {
+            ImGui::ClearActiveID();
+            e.released = *v != pressValue;
+        }
+        st->SetFloat(rid ^ 0x5d01u, float(sc.start));
+        st->SetFloat(rid ^ 0x5d02u, float(sc.accum));
+        st->SetInt(rid ^ 0x5d03u, int(sc.mods));
+        st->SetFloat(rid ^ 0x5d04u, pressValue);
     }
     if (g.ActiveId == id) {
         const float s = S();
@@ -353,7 +487,7 @@ Edit SliderAt(const ImRect& r, const ImRect& typeBox, ImGuiID id, const char* la
 
 // Drag scrub shared by DragField and DragCell. Each screen px past half the drag threshold moves the value by
 // `speed` (Ctrl 0.1x, Shift 10x, Alt snaps; a modifier change re-anchors), then `apply` rounds / clamps it.
-// Returns true when the press was released as a click (under 3 px of travel): the caller opens the number entry.
+// Returns true when the press was released as a click (under 3 px of travel); typing opens only on a double-click.
 template <typename Apply>
 bool Scrub(ImGuiID id, double* value, double speed, double snapStep, bool disabled, Edit& e,
            Apply apply) {
@@ -559,9 +693,11 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
             e.changed = e.released = true;
         }
     }
-    if (!typing && Scrub(id, v, speed, snapStep, disabled, e,
-                         [](double nv) { return std::round(nv * 100.0) / 100.0; })) {
-        typing = open = true;
+    if (!typing) {
+        Scrub(id, v, speed, snapStep, disabled, e,
+              [](double nv) { return std::round(nv * 100.0) / 100.0; });
+        if (!disabled && (GImGui->HoveredId == id || GImGui->ActiveId == id))
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
     if (typing) {
         const double before = *v;
@@ -598,12 +734,12 @@ Edit DragCell(const char* idStr, const ImRect& r, float* v, float speed, float v
     e.hovered = !disabled && g.HoveredId == id;
     if (!typing) {
         double value = *v;
-        const bool click = Scrub(id, &value, speed, snapStep, disabled, e, [&](double nv) {
+        Scrub(id, &value, speed, snapStep, disabled, e, [&](double nv) {
             return double(std::clamp(float(RoundToFormat(nv, fmt)), vmin, vmax));
         });
         *v = float(value);
-        if (click)
-            typing = open = true;
+        if (!disabled && (g.HoveredId == id || g.ActiveId == id))
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }
     if (typing) {
         const float before = *v;

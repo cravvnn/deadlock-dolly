@@ -780,14 +780,34 @@ struct DemoState {
 // shot wants hero wakes (a dozen guarded reads).
 // Set when this main view published the weather clock; reset at the start of each view.
 static bool gWeatherClockPublished = false;
+// The Stage session's wall clock (seconds since it began) for this view; 0
+// outside a Stage.
+static stage::WeatherClock gStageWeatherClock;
+static double gStageWeatherWall = 0;
+
+// The clock weather, lens rain and particles follow this view: the replay's,
+// or on a Stage (whose demo time never moves) the shot phase while a shot
+// plays, else the session wall clock, always running.
+struct WeatherFrameClock {
+    double time = 0, interval = 0;
+    bool playing = false, paused = false, seeking = false;
+};
+static WeatherFrameClock weather_frame_clock(const DemoState& demo, bool stage,
+                                             double shot_phase) noexcept {
+    if (!stage)
+        return {demo.time, demo.interval, demo.playing, demo.paused, demo.seeking};
+    return {stage::weather_time(shot_phase, gStageWeatherWall), stage::kWeatherTickInterval, true,
+            false, false};
+}
 
 static void publish_weather_clock(const DemoState& demo, const confetti::Camera& camera,
                                   double shot_phase = -1.0, bool stage = false) noexcept {
     gWeatherClockPublished = true;
+    const WeatherFrameClock clock = weather_frame_clock(demo, stage, shot_phase);
     // Lens rain reads the same clock and the camera this view rendered.
     const float origin[3]{camera.origin.x, camera.origin.y, camera.origin.z};
     const float angles[3]{camera.angles.pitch, camera.angles.yaw, camera.angles.roll};
-    lens_rain_runtime::publish_view(demo.time, demo.seeking, origin, angles, shot_phase);
+    lens_rain_runtime::publish_view(clock.time, clock.seeking, origin, angles, shot_phase);
     float origins[kEditorRosterPlayers][3];
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
@@ -804,9 +824,8 @@ static void publish_weather_clock(const DemoState& demo, const confetti::Camera&
             }
         }
     }
-    weather_runtime::publish_clock(demo.time, demo.interval, demo.playing, demo.paused,
-                                   demo.seeking, origins,
-                                   count, slots, demo.name);
+    weather_runtime::publish_clock(clock.time, clock.interval, clock.playing, clock.paused,
+                                   clock.seeking, origins, count, slots, demo.name);
     // Sandbox clips follow the replay while it plays (wall clock otherwise).
     // A Stage shot has no replay: its clips follow the shot phase while a path
     // plays, so fixed-step exports step them once per rendered frame.
@@ -1024,6 +1043,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     status.frame_count = ++frames;
     status.hook_calls = gHookCalls.load();
     double now = now_seconds();
+    // The Stage weather clock runs from the session's first view; leaving the
+    // Stage (or another Stage map) starts it again.
+    if (stage_session)
+        gStageWeatherWall = gStageWeatherClock.wall(
+            now, stage_command ? stage::session_key(command->wire.demo_name) : 0);
+    else {
+        gStageWeatherClock.reset();
+        gStageWeatherWall = 0;
+    }
     status.frame_interval_ms = last_real ? 1000 * (now - last_real) : 0;
     largest_interval = std::max(largest_interval, status.frame_interval_ms);
     status.max_frame_interval_ms = largest_interval;
@@ -1198,6 +1226,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             // immediately instead of letting the 3-tick freshness window linger.
             scene_sandbox_runtime::set_shot_clock(-1.0);
             scene_sandbox_runtime::set_session_clock(0.0, false);
+            // Walking the hero (no Dolly camera yet): weather and lens rain
+            // still run on the Stage wall clock through the game's camera.
+            if (view_ok) {
+                const confetti::Camera game{{original_xyz[0], original_xyz[1], original_xyz[2]},
+                                            {original_angles[0], original_angles[1],
+                                             original_angles[2]},
+                                            original_fov};
+                publish_weather_clock(demo, game, -1.0, true);
+            }
         }
     };
     // With the game's replay UI (F9) in charge, the classic particles follow its camera.
@@ -1617,7 +1654,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         confetti::Camera confetti_camera{
             {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
         publish_weather_clock(demo, confetti_camera, -1.0, stage_command);
-        confetti::on_frame(demo.time, demo.playing, demo.seeking, &confetti_camera,
+        const WeatherFrameClock particles = weather_frame_clock(demo, stage_command, -1.0);
+        confetti::on_frame(particles.time, particles.playing, particles.seeking, &confetti_camera,
                            confetti_enabled, confetti_height, confetti_despawn, confetti_preset,
                            confetti_intensity);
         finish(State::Armed, 0,
@@ -1682,8 +1720,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                                 original_fov};
         publish_weather_clock(demo, camera, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0,
                               stage_command);
-        confetti::on_frame(demo.time, demo.playing, demo.seeking, &camera, confetti_enabled,
-                           confetti_height, confetti_despawn, confetti_preset, confetti_intensity);
+        const WeatherFrameClock particles = weather_frame_clock(
+            demo, stage_command, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0);
+        confetti::on_frame(particles.time, particles.playing, particles.seeking, &camera,
+                           confetti_enabled, confetti_height, confetti_despawn, confetti_preset,
+                           confetti_intensity);
         player_capture::set_hidden_handles(0, 0, 5);
         if (c.mode == std::uint32_t(Mode::Play)) {
             const video::CameraSample rendered{
@@ -1850,8 +1891,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
     publish_weather_clock(demo, confetti_camera,
                           c.mode == std::uint32_t(Mode::Play) ? phase : -1.0, stage_command);
-    confetti::on_frame(demo.time, demo.playing, demo.seeking, &confetti_camera, confetti_enabled,
-                       confetti_height, confetti_despawn, confetti_preset, confetti_intensity);
+    const WeatherFrameClock particles = weather_frame_clock(
+        demo, stage_command, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0);
+    confetti::on_frame(particles.time, particles.playing, particles.seeking, &confetti_camera,
+                       confetti_enabled, confetti_height, confetti_despawn, confetti_preset,
+                       confetti_intensity);
     if (c.mode == std::uint32_t(Mode::Play)) {
         // The final camera: attach targets, smoothing and blends included.
         const video::CameraSample rendered{{applied[0], applied[1], applied[2]},

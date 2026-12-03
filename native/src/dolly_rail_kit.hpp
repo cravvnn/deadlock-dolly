@@ -138,6 +138,26 @@ constexpr float kInfoButtonSize = 16.0f;
 void ItemTooltip(const char* text); // call right after any item: Figma info-bubble tooltip on hover
 void ShowTooltip(const char* text); // shows the info-bubble tooltip now (at the mouse)
 
+// A structured help card: short sections (muted Small header) of "gesture  action" rows (BodyMedium gesture
+// column, Body action column), laid out in up to two columns on Kara's bubble (bg/field, border/default, radius 7,
+// drop shadow). It opens above `anchor` (screen px; below when there is no room), right-aligned to it, and always
+// stays inside the display.
+struct HelpRow {
+    const char* keys;
+    const char* action;
+};
+struct HelpSection {
+    const char* title;
+    const HelpRow* rows;
+    int count;
+    int column; // 0 left, 1 right
+};
+void ShowHelpCard(const char* title, const HelpSection* sections, int count, const ImRect& anchor);
+// Kara's (i) button that shows a help card on hover; returns whether it is hovered.
+bool InfoButton(const char* id, const char* title, const HelpSection* sections, int count);
+// The help card drawn last (screen px; rendered-UI regressions), false before any.
+bool LastHelpCard(ImRect* out);
+
 // Placeholder card used by the drawer stubs (dim outline + name) of the given content height.
 void Placeholder(const char* name, float height);
 

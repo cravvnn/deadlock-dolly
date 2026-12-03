@@ -203,7 +203,9 @@ static void anim_dock_regressions(const char* output) {
             frame();
         };
         settle(20);
-        if (output && config.size.x == 1920) {
+        // WARP captures at 1080p (and 720p for the help card proof; the 1080p
+        // run overwrites every shared name after it).
+        if (output && (config.size.x == 1920 || config.size.x == 1280)) {
             D3D_FEATURE_LEVEL level{};
             require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0,
                                                 nullptr, 0, D3D11_SDK_VERSION, &device, &level,
@@ -363,6 +365,26 @@ static void anim_dock_regressions(const char* output) {
         auto x_at = [&](double time) { return x0 + float(time / 4.0) * (x1 - x0); };
         auto y_at = [&](float design) { return dock->Pos.y + design * s; };
         capture("anim_dock_ui_warp");
+
+        // 2a. The (i) help card: Kara's structured card above the button,
+        //     right-aligned to it, fully on screen, with every section.
+        {
+            const ImVec4 info = panel.anim_rect(8);
+            move(ImVec2((info.x + info.z) * .5f, (info.y + info.w) * .5f));
+            settle(3);
+            ImRect card{};
+            require(dolly::rail_kit::LastHelpCard(&card), "Anim dock: the (i) help card is missing");
+            require(card.Min.x >= 0.0f && card.Min.y >= 0.0f && card.Max.x <= config.size.x &&
+                        card.Max.y <= config.size.y,
+                    "Anim dock: the (i) help card leaves the display");
+            require(card.Max.y <= info.y && card.Max.x >= info.z - 1.0f &&
+                        card.GetWidth() >= 400.0f * s && card.GetHeight() >= 200.0f * s &&
+                        card.GetHeight() <= 360.0f * s,
+                    "Anim dock: the (i) help card is not a compact card above the button");
+            capture((std::string("stage39_anim_help_card_") + config.tag + "_warp").c_str());
+            move(ImVec2(-100, -100));
+            settle(3);
+        }
 
         // 2b. Option A crossfades: two fused bands with an X, no trim handle
         //     at rest, handles only where the pointer is.
@@ -613,6 +635,94 @@ static void anim_dock_regressions(const char* output) {
             sr::anim_clock_stub = clock;
         }
 
+        // 6a. The Blend drag field: the horizontal scrub cursor on hover, a
+        //     drag scrubs (Ctrl finer), a single click never types, a
+        //     double-click types (Enter applies, Esc restores).
+        {
+            const ImVec4 field = panel.anim_rect(11);
+            const ImVec2 at((field.x + field.z) * .5f, (field.y + field.w) * .5f);
+            const auto typing = [&] {
+                return ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId;
+            };
+            const auto drag = [&](float dx) {
+                move(ImVec2(-100, -100));
+                settle(30);
+                move(at);
+                button(0, true);
+                for (int step = 1; step <= 5; ++step)
+                    move(ImVec2(at.x + dx * float(step) / 5.0f, at.y));
+                const bool held_typing = typing();
+                button(0, false);
+                settle(2);
+                return held_typing;
+            };
+            const float blend0 = panel.anim_chain_blend();
+            move(at);
+            frame();
+            require(ctx->MouseCursor == ImGuiMouseCursor_ResizeEW,
+                    "Anim dock: hovering Blend does not show the horizontal scrub cursor");
+            require(!drag(20.0f) && panel.anim_chain_blend() > blend0 + .05f,
+                    "Anim dock: dragging Blend did not scrub it up without typing");
+            const float plain = panel.anim_chain_blend() - blend0;
+            require(!drag(-20.0f) && std::abs(panel.anim_chain_blend() - blend0) < .015f,
+                    "Anim dock: dragging Blend back did not return it");
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            const bool fine_typed = drag(20.0f);
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            frame();
+            require(!fine_typed && panel.anim_chain_blend() - blend0 < plain * .5f,
+                    "Anim dock: Ctrl+dragging Blend did not scrub finely");
+            const float before = panel.anim_chain_blend();
+            move(ImVec2(-100, -100));
+            settle(30);
+            move(at);
+            button(0, true);
+            button(0, false);
+            settle(2);
+            require(!typing() && panel.anim_chain_blend() == before,
+                    "Anim dock: a single click on Blend opened typing or changed it");
+            button(0, true);
+            button(0, false);
+            settle(2);
+            require(typing(), "Anim dock: double-clicking Blend did not open typing");
+            io.AddInputCharactersUTF8("0.4");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            settle(2);
+            require(!typing() && std::abs(panel.anim_chain_blend() - .4f) < 1e-4f,
+                    "Anim dock: a typed Blend was not applied on Enter");
+            move(ImVec2(-100, -100));
+            settle(30);
+            move(at);
+            for (int click = 0; click < 2; ++click) {
+                button(0, true);
+                button(0, false);
+            }
+            settle(2);
+            require(typing(), "Anim dock: a second double-click on Blend did not open typing");
+            io.AddInputCharactersUTF8("0.9");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            settle(2);
+            require(!typing() && std::abs(panel.anim_chain_blend() - .4f) < 1e-4f,
+                    "Anim dock: Esc did not restore Blend");
+            // Back to the default for the chain checks below.
+            move(ImVec2(-100, -100));
+            settle(30);
+            move(at);
+            button(1, true);
+            button(1, false);
+            settle(2);
+            require(std::abs(panel.anim_chain_blend() - an::kChainBlendDefault) < 1e-6f,
+                    "Anim dock: right-clicking Blend did not reset it");
+            move(ImVec2(-100, -100));
+            settle(2);
+        }
+
         // 6b. Right-click a strip: Duplicate after chains a copy (op 4).
         observed_actions.clear();
         move(ImVec2(x_at(0.3), lane_y));
@@ -683,7 +793,7 @@ static void anim_dock_regressions(const char* output) {
         }
 
         // 6e. The view: wheel zooms around the pointer inside [0, duration]
-        //     (never past it), Shift+Wheel scrolls lanes, the bottom bar pans
+        //     (never past it), Shift+Wheel pans, the bottom bar pans
         //     and zooms, right / middle drag pans, double-clicks fit all.
         {
             const ImVec4 lanes_now = panel.anim_rect(10), bar = panel.anim_rect(14);
@@ -732,7 +842,7 @@ static void anim_dock_regressions(const char* output) {
             io.AddKeyEvent(ImGuiMod_Shift, false);
             frame();
             require(std::abs(span() - zoomed) < 1e-9 && panel.anim_scroll() == scroll,
-                    "Anim dock: Shift+Wheel zoomed instead of scrolling lanes");
+                    "Anim dock: Shift+Wheel zoomed or scrolled lanes instead of panning");
             // The thumb: at least 20 px, inside the trough.
             ImVec4 thumb = panel.anim_rect(15);
             require(thumb.z - thumb.x >= 20.0f * s - .5f && thumb.x >= bar.x - .5f &&
@@ -965,9 +1075,13 @@ static void anim_dock_regressions(const char* output) {
                     "Anim dock: the vertical thumb did not follow the scroll");
             wheel(1);
             require(panel.anim_scroll() == 0.0f, "Anim dock: the wheel did not scroll back up");
+            // Shift+Wheel pans time, never the lanes, even while they overflow
+            // (fitted, there is no time to pan: nothing moves).
             with_key(ImGuiMod_Shift, [&] { wheel(-1); });
-            require(panel.anim_scroll() > 20.0f && std::abs(span() - 4.0) < 1e-9,
-                    "Anim dock: Shift+Wheel over overflowing lanes did not scroll them");
+            require(panel.anim_scroll() == 0.0f && std::abs(span() - 4.0) < 1e-9,
+                    "Anim dock: Shift+Wheel over overflowing lanes scrolled them");
+            wheel(-1);
+            require(panel.anim_scroll() > 20.0f, "Anim dock: the wheel stopped scrolling lanes");
             // Ctrl+Wheel and Alt+Wheel over the lanes zoom around the pointer.
             {
                 const float scroll = panel.anim_scroll();
@@ -978,6 +1092,40 @@ static void anim_dock_regressions(const char* output) {
                 with_key(ImGuiMod_Alt, [&] { wheel(1); });
                 require(span() < after_ctrl - 1e-3 && panel.anim_scroll() == scroll,
                         "Anim dock: Alt+Wheel over the lanes did not zoom");
+            }
+            // Zoomed in with overflowing lanes: Shift+Wheel pans the window
+            // left / right at a fixed span with the scroll untouched; plain
+            // Wheel still scrolls the lanes; Shift+Wheel over the scrollbar
+            // scrolls them too.
+            {
+                const float scroll = panel.anim_scroll();
+                const double width = span();
+                require(!empty(panel.anim_rect(16)), "Anim dock: the lanes stopped overflowing");
+                const double start0 = panel.anim_view_start();
+                with_key(ImGuiMod_Shift, [&] { wheel(-1); });
+                const double start1 = panel.anim_view_start();
+                require(start1 > start0 + width * .05 && std::abs(span() - width) < 1e-9 &&
+                            panel.anim_scroll() == scroll,
+                        "Anim dock: Shift+Wheel over overflowing lanes did not pan time right");
+                with_key(ImGuiMod_Shift, [&] { wheel(1); });
+                require(panel.anim_view_start() < start1 - width * .05 &&
+                            std::abs(span() - width) < 1e-9 && panel.anim_scroll() == scroll,
+                        "Anim dock: Shift+Wheel over overflowing lanes did not pan time left");
+                const double start2 = panel.anim_view_start();
+                wheel(1);
+                require(panel.anim_scroll() < scroll - 1.0f &&
+                            std::abs(panel.anim_view_start() - start2) < 1e-9 &&
+                            std::abs(span() - width) < 1e-9,
+                        "Anim dock: plain Wheel over overflowing lanes did not scroll them");
+                wheel(-1);
+                const float scroll2 = panel.anim_scroll();
+                const ImVec4 vbar = panel.anim_rect(16);
+                move(ImVec2((vbar.x + vbar.z) * .5f, (vbar.y + vbar.w) * .5f));
+                with_key(ImGuiMod_Shift, [&] { wheel(-1); });
+                require(panel.anim_scroll() > scroll2 + 1.0f &&
+                            std::abs(panel.anim_view_start() - start2) < 1e-9,
+                        "Anim dock: Shift+Wheel over the scrollbar did not scroll the lanes");
+                move(ImVec2(x_v(2.0), lane_mid));
             }
             // The wheel over the ruler and over the bottom bar zooms too.
             {
@@ -1196,9 +1344,51 @@ static void anim_dock_regressions(const char* output) {
             settle(2);
             capture("anim_camera_lock_on_warp");
             settle(20);
+            // Camera Preview: a Guides pill beside Cam, clear of the Camera
+            // label, Cam and the 0 s diamond. Off by default: a clean preview
+            // with no path guides and no scene overlays (and no transform
+            // keys); on, both draw again.
+            {
+                const ImVec4 guides = panel.anim_rect(21), label = panel.anim_rect(22);
+                require(!empty(guides) && !empty(label),
+                        "Camera lane: the Guides pill or Camera label is missing under Cam");
+                require(guides.x >= label.z + 3.0f * s && guides.z <= pill.x - 2.0f * s &&
+                            pill.z < first.x - 2.0f * s && guides.x >= dock->Pos.x &&
+                            std::abs(center(guides).y - camera_y) <= 2.0f * s,
+                        "Camera lane: Camera, Guides, Cam and the 0 s diamond overlap");
+                require(!panel.anim_camera_preview_guides() && !panel.anim_guides_shown() &&
+                            panel.camera_preview_clean(),
+                        "Camera lane: Camera Preview does not start clean");
+                require(!find("##sandbox-scene") && panel.sandbox_transform_keys_mask() == 0,
+                        "Camera lane: the clean Camera Preview still draws scene overlays");
+                move(center(guides));
+                settle(30);
+                capture("stage39_camera_preview_guides_off_warp");
+                button(0, true);
+                button(0, false);
+                settle(2);
+                require(panel.anim_camera_preview_guides() && panel.anim_guides_shown() &&
+                            !panel.camera_preview_clean() && dolly::anim_camera_lock_stub,
+                        "Camera lane: the Guides pill did not show the viewport guides");
+                require(find("##sandbox-scene") != nullptr,
+                        "Camera lane: Guides on did not bring the scene overlays back");
+                settle(30);
+                capture("stage39_camera_preview_guides_on_warp");
+                button(0, true);
+                button(0, false);
+                settle(2);
+                require(!panel.anim_camera_preview_guides() && panel.camera_preview_clean() &&
+                            !find("##sandbox-scene"),
+                        "Camera lane: the Guides pill did not hide the viewport guides again");
+                move(ImVec2(-100, -100));
+                settle(2);
+            }
             click(center(pill));
             require(!dolly::anim_camera_lock_stub && !panel.anim_camera_lock_shown(),
                     "Camera lane: the pill did not turn the camera lock off");
+            require(empty(panel.anim_rect(21)) && !panel.camera_preview_clean() &&
+                        find("##sandbox-scene") != nullptr,
+                    "Camera lane: Free still shows Guides or hides the scene overlays");
             move(ImVec2(-100, -100));
             settle(2);
             capture("anim_camera_lock_off_warp");

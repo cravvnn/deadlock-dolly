@@ -1664,6 +1664,427 @@ static void sandbox_regressions() {
     std::printf("Scene sandbox rail: left-edge pill/slide-out, 3 pages, calm inspector, "
                 "HSV colour, drag fade, live override and closed-drawer picking passed.\n");
 }
+// Stage 39 Scene gizmo: the selected character's X / Y / Z arrows always move
+// it (no G needed, after a modal R, with the drawer tool on Rotate, with a
+// neighbour standing on the arrow, and 800 units away), the centre runs the
+// drawer tool, and there is no dead ring between the centre and the arrows.
+// With `output`, writes near / far WARP captures there.
+static void scene_gizmo_regressions(const char* output) {
+    namespace ss = dolly::scene_sandbox;
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_actions = observed_actions;
+    auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+    SetEnvironmentVariableA("DOLLY_UI_LAYOUT_FILE", "none");
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1920, 1080);
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.style_panel();
+    panel.load_panel_fonts(1.5f);
+    io.Fonts->Build();
+    const float s = dolly::rail_layout_scale(io.DisplaySize);
+    snapshot = {};
+    snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+    snapshot.manual_active = true;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 2;
+    snapshot.horizontal_fov = 90;
+    snapshot.duration = 3;
+    snapshot.speed = 400;
+    snapshot.pose = {0, 0, 140, 8, 0, 0, 1.0};
+    auto& sb = dolly::scene_sandbox_stub;
+    std::memset(&sb, 0, sizeof(sb));
+    sb.sequence = 4;
+    sb.flags = ss::kHeaderActive;
+    sb.count = 2;
+    sb.selected = 0;
+    // Haze 400 units ahead; Ivy 20 units to her left, on Haze's Y arrow.
+    for (unsigned index = 0; index < 2; ++index) {
+        auto& hero = sb.items[index];
+        hero.uid = index + 1;
+        hero.flags = ss::kRowVisible | ss::kRowShadows | ss::kRowRig;
+        hero.library_index = ss::kStockPropIndex;
+        hero.scale = 1.0f;
+        hero.position[0] = 400.0f;
+        hero.position[1] = index ? 20.0f : 0.0f;
+        hero.position[2] = 40.0f;
+        std::snprintf(hero.name, sizeof(hero.name), "%s", index ? "Ivy" : "Haze");
+        std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/%s/%s.vmdl",
+                      index ? "ivy" : "haze", index ? "ivy" : "haze");
+        std::snprintf(hero.wire_model, sizeof(hero.wire_model), "%s_c", hero.model);
+    }
+    ImTextureID background = 0;
+    bool backend = false;
+    auto frame = [&] {
+        if (backend)
+            ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+    };
+    auto settle = [&](int count) {
+        for (int index = 0; index < count; ++index)
+            frame();
+    };
+    auto view_now = [&] {
+        dolly::VisualizationView view{};
+        view.pose = snapshot.pose;
+        view.horizontal_fov = snapshot.horizontal_fov;
+        view.width = 1920;
+        view.height = 1080;
+        view.near_plane = 1;
+        return view;
+    };
+    auto screen_of = [&](double x, double y, double z) {
+        dolly::VisualizationPoint point{};
+        require(dolly::project_visualization_point(view_now(), std::array<double, 3>{x, y, z},
+                                                   point),
+                "Scene gizmo: a test point did not project");
+        return ImVec2(point.x, point.y);
+    };
+    // The selected hero's marker (its published or held pose).
+    auto marker = [&] {
+        const auto& hero = sb.items[sb.selected];
+        if (panel.sandbox_override_active())
+            return screen_of(panel.sandbox_gizmo_live(0), panel.sandbox_gizmo_live(1),
+                             panel.sandbox_gizmo_live(2));
+        return screen_of(hero.position[0], hero.position[1], hero.position[2]);
+    };
+    auto tip = [&](unsigned axis) {
+        const ImVec4 t = panel.sandbox_axis_tip(axis);
+        require(t.w == 1.0f, "Scene gizmo: an arrow is not on screen");
+        return ImVec2(t.x, t.y);
+    };
+    auto transform_of = [&](double* pose) {
+        bool seen = false;
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxTransform && event.value == 0) {
+                seen = true;
+                for (int i = 0; i < 7; ++i)
+                    pose[i] = event.pose[i];
+            }
+        return seen;
+    };
+    // Publish the held pose so the next gesture starts from the published row.
+    auto publish_held = [&] {
+        double pose[7]{};
+        if (!transform_of(pose))
+            return;
+        auto& hero = sb.items[sb.selected];
+        for (int i = 0; i < 3; ++i) {
+            hero.position[i] = float(pose[i]);
+            hero.angles[i] = float(pose[3 + i]);
+        }
+        hero.scale = float(pose[6]);
+        sb.sequence += 2;
+        settle(40);
+    };
+    // Press `frac` of the way along `axis`, drag by (dx, dy) in four steps,
+    // release; true when the press held that axis as a Move.
+    auto drag_axis = [&](unsigned axis, float frac, ImVec2 by) {
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+        const ImVec2 from = marker(), to = tip(axis);
+        const ImVec2 at(from.x + (to.x - from.x) * frac, from.y + (to.y - from.y) * frac);
+        io.AddMousePosEvent(at.x, at.y);
+        settle(2);
+        const bool hovered = panel.sandbox_hover_axis() == int(axis);
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        const bool held = panel.sandbox_gizmo_active() && panel.sandbox_gizmo_axis() == int(axis) &&
+                          panel.sandbox_gizmo_mode() == 0;
+        for (int step = 1; step <= 4; ++step) {
+            io.AddMousePosEvent(at.x + by.x * float(step) / 4.0f, at.y + by.y * float(step) / 4.0f);
+            frame();
+        }
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        return hovered && held;
+    };
+    auto key = [&](ImGuiKey which) {
+        io.AddKeyEvent(which, true);
+        frame();
+        io.AddKeyEvent(which, false);
+        frame();
+    };
+    settle(30);
+    require(panel.sandbox_selection() == 0 && panel.sandbox_tool() == 0,
+            "Scene gizmo: Haze is not selected with the Move tool");
+
+    // Arrow length on screen: about 64 design px at 400 units.
+    auto arrow_px = [&](unsigned axis) {
+        const ImVec2 from = marker(), to = tip(axis);
+        return std::sqrt((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y));
+    };
+    require(arrow_px(1) >= 54.0f * s && arrow_px(1) <= 76.0f * s && arrow_px(2) >= 50.0f * s,
+            "Scene gizmo: the arrows are not about 64 px long at 400 units");
+
+    // 1. Freshly selected: the Z arrow drags Haze up at once, no G.
+    require(drag_axis(2, .7f, ImVec2(0, -50)), "Scene gizmo: the fresh Z arrow did not grab");
+    double pose[7]{};
+    require(transform_of(pose) && pose[2] > 45.0 && std::abs(pose[0] - 400.0) < 1e-3 &&
+                std::abs(pose[1]) < 1e-3 && panel.sandbox_selection() == 0,
+            "Scene gizmo: the fresh Z arrow did not move Haze up along Z");
+    publish_held();
+
+    // 2. No dead ring: just past the 13 px centre the arrow owns the press.
+    {
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+        const ImVec2 from = marker(), to = tip(1);
+        const float length = arrow_px(1);
+        const float along = 13.5f * s / length;
+        io.AddMousePosEvent(from.x + (to.x - from.x) * along, from.y + (to.y - from.y) * along);
+        settle(2);
+        require(panel.sandbox_hover_axis() == 1, "Scene gizmo: a dead ring past the centre");
+        io.AddMousePosEvent(from.x + 12.0f * s, from.y);
+        settle(2);
+        require(panel.sandbox_hover_axis() < 0, "Scene gizmo: an arrow stole the centre handle");
+    }
+
+    // 3. After a modal R (cancelled, then confirmed), the arrows still move.
+    {
+        const ImVec2 m = marker();
+        io.AddMousePosEvent(m.x + 90.0f, m.y + 40.0f);
+        settle(2);
+        key(ImGuiKey_R);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 1,
+                "Scene gizmo: R did not start a modal Rotate");
+        key(ImGuiKey_Escape);
+        require(!panel.sandbox_gizmo_modal() && panel.sandbox_tool() == 0,
+                "Scene gizmo: Esc did not end the modal Rotate or it changed the tool");
+        require(drag_axis(1, .6f, ImVec2(-40, 0)),
+                "Scene gizmo: the Y arrow did not grab after a cancelled R");
+        require(transform_of(pose) && pose[1] > 5.0 && std::abs(pose[0] - 400.0) < 1e-3,
+                "Scene gizmo: the Y arrow did not move Haze after a cancelled R");
+        publish_held();
+        io.AddMousePosEvent(m.x + 90.0f, m.y + 40.0f);
+        settle(2);
+        key(ImGuiKey_R);
+        io.AddMousePosEvent(m.x + 40.0f, m.y + 100.0f);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_Enter);
+        require(!panel.sandbox_gizmo_modal() && transform_of(pose) && panel.sandbox_tool() == 0,
+                "Scene gizmo: Enter did not confirm the modal Rotate");
+        publish_held();
+        require(drag_axis(2, .7f, ImVec2(0, -30)),
+                "Scene gizmo: the Z arrow did not grab after a confirmed R");
+        const double z0 = sb.items[0].position[2];
+        require(transform_of(pose) && pose[2] > z0 + 3.0,
+                "Scene gizmo: the Z arrow did not move Haze after a confirmed R");
+        publish_held();
+    }
+
+    // 4. Drawer tool Rotate / Scale: arrows still Move, the centre runs the tool.
+    for (int tool : {1, 2}) {
+        panel.set_sandbox_tool(tool);
+        settle(2);
+        const double y0 = sb.items[0].position[1];
+        require(drag_axis(1, .7f, ImVec2(-30, 0)),
+                "Scene gizmo: an arrow is dead under the Rotate / Scale tool");
+        require(transform_of(pose) && pose[1] > y0 + 3.0,
+                "Scene gizmo: an arrow under the Rotate / Scale tool did not move Haze");
+        publish_held();
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+        const ImVec2 m = marker();
+        io.AddMousePosEvent(m.x + 3.0f * s, m.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        require(panel.sandbox_gizmo_active() && panel.sandbox_gizmo_mode() == tool &&
+                    panel.sandbox_gizmo_axis() == -1,
+                "Scene gizmo: the centre handle did not run the drawer tool");
+        key(ImGuiKey_Escape);
+        io.AddMouseButtonEvent(0, false);
+        settle(4);
+        require(!panel.sandbox_gizmo_active(), "Scene gizmo: Esc left the centre gesture live");
+    }
+    panel.set_sandbox_tool(0);
+    settle(2);
+
+    // 5. Ivy stands on Haze's Y arrow: the arrow still moves Haze.
+    {
+        for (int i = 0; i < 3; ++i)
+            sb.items[1].position[i] = sb.items[0].position[i];
+        sb.items[1].position[1] += 20.0f;
+        sb.sequence += 2;
+        settle(10);
+        const ImVec2 ivy = screen_of(sb.items[1].position[0], sb.items[1].position[1],
+                                     sb.items[1].position[2]);
+        const ImVec2 from = marker(), to = tip(1);
+        const float t = ((ivy.x - from.x) * (to.x - from.x) + (ivy.y - from.y) * (to.y - from.y)) /
+                        ((to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y));
+        require(t > .15f && t < 1.1f, "Scene gizmo: Ivy is not on Haze's Y arrow");
+        const float frac = std::clamp(t - .12f, .3f, .95f);
+        const ImVec2 at(from.x + (to.x - from.x) * frac, from.y + (to.y - from.y) * frac);
+        require(std::hypot(at.x - ivy.x, at.y - ivy.y) <= 28.0f * s,
+                "Scene gizmo: the press is not inside Ivy's marker pick");
+        const double y0 = sb.items[0].position[1];
+        require(drag_axis(1, frac, ImVec2(-30, 0)),
+                "Scene gizmo: Ivy's marker suppressed Haze's Y arrow");
+        require(panel.sandbox_selection() == 0 && transform_of(pose) && pose[1] > y0 + 3.0,
+                "Scene gizmo: the Y arrow selected Ivy instead of moving Haze");
+        publish_held();
+        // Off Haze's handles, Ivy's marker still selects her.
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+        const ImVec2 ivy_now = screen_of(sb.items[1].position[0], sb.items[1].position[1],
+                                         sb.items[1].position[2]);
+        const ImVec2 below(ivy_now.x, ivy_now.y + 16.0f * s);
+        io.AddMousePosEvent(below.x, below.y);
+        settle(2);
+        require(panel.sandbox_hover_axis() < 0,
+                "Scene gizmo: the Ivy check point is on a Haze arrow");
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        settle(2);
+        require(panel.sandbox_selection() == 1, "Scene gizmo: Ivy's marker no longer selects");
+        sb.selected = 1;
+        sb.items[1].position[1] += 60.0f;  // Ivy steps clear of Haze again
+        sb.sequence += 2;
+        settle(40);
+        const ImVec2 haze = screen_of(sb.items[0].position[0], sb.items[0].position[1],
+                                      sb.items[0].position[2]);
+        io.AddMousePosEvent(haze.x, haze.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        settle(2);
+        require(panel.sandbox_selection() == 0, "Scene gizmo: Haze could not be reselected");
+        sb.selected = 0;
+        sb.sequence += 2;
+        settle(40);
+    }
+
+    // Captures: near, the Z arrow hovered.
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    if (output) {
+        D3D_FEATURE_LEVEL level{};
+        require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                            D3D11_SDK_VERSION, &device, &level, &context)),
+                "Scene gizmo capture WARP device failed");
+        require(ImGui_ImplDX11_Init(device, context), "Scene gizmo capture renderer failed");
+        ImGui_ImplDX11_NewFrame();
+        background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+        desc.Width = 1920;
+        desc.Height = 1080;
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                    SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &rtv)),
+                "Scene gizmo capture target failed");
+        backend = true;
+        std::error_code error;
+        std::filesystem::create_directories(output, error);
+    }
+    auto capture = [&](const char* name) {
+        if (!device)
+            return;
+        frame();
+        ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+        const float clear[] = {.08f, .09f, .1f, 1};
+        context->ClearRenderTargetView(rtv, clear);
+        context->OMSetRenderTargets(1, &rtv, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        D3D11_TEXTURE2D_DESC staging = desc;
+        staging.BindFlags = 0;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)),
+                "Scene gizmo capture readback failed");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)),
+                "Scene gizmo capture map failed");
+        std::ofstream file(std::filesystem::path(output) / (std::string(name) + ".ppm"),
+                           std::ios::binary);
+        file << "P6\n" << 1920u << " " << 1080u << "\n255\n";
+        for (unsigned y = 0; y < 1080; ++y)
+            for (unsigned x = 0; x < 1920; ++x)
+                file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4,
+                           3);
+        context->Unmap(readback, 0);
+        readback->Release();
+    };
+    auto hover_tip = [&](unsigned axis) {
+        io.AddMousePosEvent(-100, -100);
+        settle(3);
+        const ImVec2 from = marker(), to = tip(axis);
+        io.AddMousePosEvent(from.x + (to.x - from.x) * .7f, from.y + (to.y - from.y) * .7f);
+        settle(3);
+    };
+    hover_tip(2);
+    capture("stage39_gizmo_character_near_warp");
+
+    // 6. 800 units away the arrows keep a comfortable span and still drag.
+    {
+        const auto& hero = sb.items[0];
+        snapshot.pose = {double(hero.position[0]) - 800.0, double(hero.position[1]),
+                         double(hero.position[2]) + 100.0, 7, 0, 0, 1.0};
+        settle(10);
+        require(arrow_px(1) >= 54.0f * s && arrow_px(1) <= 76.0f * s &&
+                    arrow_px(2) >= 50.0f * s,
+                "Scene gizmo: the arrows shrank at 800 units");
+        hover_tip(1);
+        capture("stage39_gizmo_character_far_warp");
+        const double z0 = hero.position[2];
+        require(drag_axis(2, .75f, ImVec2(0, -40)),
+                "Scene gizmo: the far Z arrow did not grab");
+        require(transform_of(pose) && pose[2] > z0 + 10.0,
+                "Scene gizmo: the far Z arrow did not move Haze");
+        publish_held();
+        // The world length grows with distance, inside its clamp.
+        const double origin[3]{0, 0, 0};
+        dolly::VisualizationView v = view_now();
+        v.pose = {-400, 0, 0, 0, 0, 0, 1};
+        const double near_len = dolly::gizmo_axis_world_length(v, origin, 1.0f);
+        v.pose = {-800, 0, 0, 0, 0, 0, 1};
+        const double far_len = dolly::gizmo_axis_world_length(v, origin, 1.0f);
+        v.pose = {-1, 0, 0, 0, 0, 0, 1};
+        const double touch_len = dolly::gizmo_axis_world_length(v, origin, 1.0f);
+        require(std::abs(far_len - 2.0 * near_len) < 1e-6 && std::abs(near_len - 64.0 * 400.0 / 960.0) < 1e-6 &&
+                    touch_len == 8.0,
+                "Scene gizmo: the arrow world length does not follow the camera distance");
+    }
+    if (rtv)
+        rtv->Release();
+    if (target)
+        target->Release();
+    if (device) {
+        ImGui_ImplDX11_Shutdown();
+        context->Release();
+        device->Release();
+    }
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    observed_actions = saved_actions;
+    dolly::scene_sandbox_stub = *saved_stub;
+    std::printf("Scene gizmo: always-live X / Y / Z arrows (fresh, after modal R, Rotate / Scale "
+                "tool, neighbour on the arrow, 800 units), centre runs the tool, no dead ring "
+                "passed.\n");
+}
 // Fresh WARP captures of the left-edge Scene slide-out for visual review:
 // the closed pill, Library, Scene with its 3D gizmo, the HSV popover, Weather
 // and a mid-drag fade with the drop reticle at full opacity.
@@ -2019,11 +2440,35 @@ static void rail_left_captures(const char* output) {
         io.AddMousePosEvent(at.x, at.y);
         settle(4);
         capture("left_scene_value_hover");
+        // Press and drag the number right: it scrubs (mid-drag proof), never types.
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        for (int step = 1; step <= 6; ++step) {
+            io.AddMousePosEvent(at.x + 8.0f * float(step), at.y);
+            frame();
+        }
+        require(ctx->TempInputId == 0 || ctx->TempInputId != ctx->ActiveId,
+                "Left rail capture: dragging the Intensity value opened typing");
+        capture("stage39_slider_scrub_drag_warp");
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        io.AddMousePosEvent(at.x, at.y);
+        settle(30);
+        // A single click never types; a double-click does.
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        require(ctx->TempInputId == 0 || ctx->TempInputId != ctx->ActiveId,
+                "Left rail capture: a single click on the Intensity value opened typing");
         io.AddMouseButtonEvent(0, true);
         frame();
         io.AddMouseButtonEvent(0, false);
         settle(3);
+        require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
+                "Left rail capture: double-clicking the Intensity value did not open typing");
         capture("left_scene_value_typing");
+        capture("stage39_slider_double_click_typing_warp");
         io.AddKeyEvent(ImGuiKey_Escape, true);
         frame();
         io.AddKeyEvent(ImGuiKey_Escape, false);
@@ -2608,12 +3053,14 @@ static void rail_ui_fix_regressions(const char* output) {
         const ImVec2 at = pitch.value.GetCenter();
         io.AddMousePosEvent(at.x, at.y);
         frame();
-        io.AddMouseButtonEvent(0, true);
-        frame();
-        io.AddMouseButtonEvent(0, false);
-        frame();
+        for (int click = 0; click < 2; ++click) {  // double-click types
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        }
         require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
-                "Clicking the Pitch value did not open typing");
+                "Double-clicking the Pitch value did not open typing");
         io.AddInputCharactersUTF8("-25");
         settle(3);
         rf::TypeInRects typed{};
@@ -4316,12 +4763,14 @@ static void rig_tab_regressions(const char* output) {
             const ImVec2 at = flap.value.GetCenter();
             io.AddMousePosEvent(at.x, at.y);
             frame();
-            io.AddMouseButtonEvent(0, true);
-            frame();
-            io.AddMouseButtonEvent(0, false);
-            frame();
+            for (int click = 0; click < 2; ++click) {  // double-click types
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+            }
             require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
-                    "Extras: clicking the Wing flap value did not open typing");
+                    "Extras: double-clicking the Wing flap value did not open typing");
             observed_actions.clear();
             io.AddInputCharactersUTF8("40");
             frame();
@@ -4453,12 +4902,14 @@ static void rig_tab_regressions(const char* output) {
             const ImVec2 at = pelvis.value.GetCenter();
             io.AddMousePosEvent(at.x, at.y);
             frame();
-            io.AddMouseButtonEvent(0, true);
-            frame();
-            io.AddMouseButtonEvent(0, false);
-            frame();
+            for (int click = 0; click < 2; ++click) {  // double-click types
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+            }
             require(ctx->ActiveId != 0 && ctx->TempInputId == ctx->ActiveId,
-                    "Limb IK: clicking the Pelvis height value did not open typing");
+                    "Limb IK: double-clicking the Pelvis height value did not open typing");
             observed_actions.clear();
             io.AddInputCharactersUTF8("-16");
             frame();
@@ -4975,6 +5426,30 @@ static void rail_regressions(const char* output, bool motion = false) {
                 io.AddMouseButtonEvent(button, false);
                 frame();
             };
+            const auto double_click = [&](ImVec2 at) {
+                click(at, 0);
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+            };
+            // A press on the readout, `dx` px of horizontal travel in `steps`, release.
+            const auto drag_readout = [&](ImVec2 at, float dx, int steps) {
+                io.AddMousePosEvent(-100, -100);
+                settle();  // well past the double-click window
+                io.AddMousePosEvent(at.x, at.y);
+                frame();
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                for (int step = 1; step <= steps; ++step) {
+                    io.AddMousePosEvent(at.x + dx * float(step) / float(steps), at.y);
+                    frame();
+                }
+                const bool held_typing = typing();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+                return held_typing;
+            };
             snapshot.speed = 400;
             activate_tab(0);
             rf::ReadoutRects speed{};
@@ -4985,8 +5460,22 @@ static void rail_regressions(const char* output, bool motion = false) {
                         speed.value.Max.y <= speed.track.Min.y,
                     "Movement speed readout left its label row");
             observed_actions.clear();
+            // A single click on the value never types and sends nothing.
+            // (The mouse moves onto it, as a user's does: keyboard navigation
+            // opened the drawer and suppresses hover until the mouse moves.)
+            io.AddMousePosEvent(-100, -100);
+            frame();
+            io.AddMousePosEvent(speed.value.GetCenter().x, speed.value.GetCenter().y);
+            frame();
+            require(ctx->MouseCursor == ImGuiMouseCursor_ResizeEW,
+                    "Hovering a slider value does not show the horizontal scrub cursor");
             click(speed.value.GetCenter(), 0);
-            require(typing(), "Left-clicking a slider value did not open typing");
+            require(!typing() && observed_actions.empty(),
+                    "A single click on a slider value opened typing or sent a value");
+            io.AddMousePosEvent(-100, -100);
+            settle();
+            double_click(speed.value.GetCenter());
+            require(typing(), "Double-clicking a slider value did not open typing");
             frame();
             require(io.WantTextInput, "Typing over a slider value does not own text input");
             io.AddKeyEvent(ImGuiKey_Escape, true);
@@ -4999,8 +5488,10 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(!sent(dolly::EditorAction::SetSpeed, &value),
                     "Esc in slider typing should cancel without emitting an action");
             observed_actions.clear();
-            click(speed.value.GetCenter(), 0);
-            require(typing(), "A second click on the value did not reopen typing");
+            io.AddMousePosEvent(-100, -100);
+            settle();
+            double_click(speed.value.GetCenter());
+            require(typing(), "A second double-click on the value did not reopen typing");
             io.AddInputCharactersUTF8("nan");
             frame();
             io.AddKeyEvent(ImGuiKey_Enter, true);
@@ -5010,8 +5501,10 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(!typing() && (!sent(dolly::EditorAction::SetSpeed, &value) || std::isfinite(value)),
                     "Typing nan into a slider emitted a non-finite value");
             observed_actions.clear();
-            click(speed.value.GetCenter(), 0);
-            require(typing(), "A third click on the value did not reopen typing");
+            io.AddMousePosEvent(-100, -100);
+            settle();
+            double_click(speed.value.GetCenter());
+            require(typing(), "A third double-click on the value did not reopen typing");
             io.AddInputCharactersUTF8("1234");
             frame();
             io.AddKeyEvent(ImGuiKey_Enter, true);
@@ -5042,6 +5535,51 @@ static void rail_regressions(const char* output, bool motion = false) {
                     "Ctrl+drag did not scrub finely from the current value");
             snapshot.speed = value;
             settle();
+            // Dragging the readout itself scrubs relative to the current value, never types;
+            // Ctrl is 10x finer; Alt snaps; leftward drags lower the value.
+            {
+                snapshot.speed = 1000;
+                settle();
+                require(rf::FindReadout("Movement speed", &speed), "Movement speed has no readout");
+                const ImVec2 at = speed.value.GetCenter();
+                observed_actions.clear();
+                require(!drag_readout(at, 60.0f, 6), "Dragging a slider value opened typing");
+                double plain = 0;
+                require(sent(dolly::EditorAction::SetSpeed, &plain) && plain > 1000.5,
+                        "Dragging a slider value right did not raise it");
+                snapshot.speed = 1000;
+                settle();
+                observed_actions.clear();
+                io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                require(!drag_readout(at, 60.0f, 6), "Ctrl+dragging a slider value opened typing");
+                io.AddKeyEvent(ImGuiMod_Ctrl, false);
+                frame();
+                double fine = 0;
+                require(sent(dolly::EditorAction::SetSpeed, &fine) && fine > 1000.0 &&
+                            fine - 1000.0 < (plain - 1000.0) * 0.2,
+                        "Ctrl+dragging a slider value did not scrub finely");
+                snapshot.speed = 1000;
+                settle();
+                observed_actions.clear();
+                require(!drag_readout(at, -60.0f, 6), "Dragging a slider value left opened typing");
+                double lower = 0;
+                require(sent(dolly::EditorAction::SetSpeed, &lower) && lower < 999.5,
+                        "Dragging a slider value left did not lower it");
+                snapshot.speed = 1000;
+                settle();
+                observed_actions.clear();
+                io.AddKeyEvent(ImGuiMod_Alt, true);
+                require(!drag_readout(at, 47.0f, 5), "Alt+dragging a slider value opened typing");
+                io.AddKeyEvent(ImGuiMod_Alt, false);
+                frame();
+                double snapped = 0;
+                require(sent(dolly::EditorAction::SetSpeed, &snapped) && snapped > 1000.0 &&
+                            std::fmod(snapped, 5.0) == 0.0,
+                        "Alt+dragging a slider value did not snap to a clean step");
+                snapshot.speed = value;
+                settle();
+                observed_actions.clear();
+            }
             // Right-click on the readout resets to the slider's default.
             snapshot.citadel_dof_sensor = 2;
             activate_tab(3);

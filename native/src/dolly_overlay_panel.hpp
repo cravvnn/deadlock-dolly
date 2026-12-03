@@ -19,6 +19,9 @@ bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
 // Rail layout scale against the 1920x1080 design, clamped so tiny displays
 // still lay out (the rail and both pickers share it).
 float rail_layout_scale(ImVec2 display) noexcept;
+// World length of the Scene gizmo's Move arrows at `origin` so they span about
+// 64 design px on screen at UI `scale` (clamped to 8 .. 4096 world units).
+double gizmo_axis_world_length(const VisualizationView& view, const double origin[3], float scale);
 // Borrowed renderer operations; the panel never creates/releases a GPU resource.
 struct PickerPortrait {
     void (*reset)() noexcept;
@@ -169,6 +172,11 @@ public:
     // Scene drawer `Scene objects` header buttons last drawn: 0 Save, 1 Clear.
     ImVec4 sandbox_header_rect(unsigned which) const noexcept;
     int sandbox_gizmo_mode() const noexcept;
+    // The Scene drawer's Move / Rotate / Scale tool (0 / 1 / 2).
+    int sandbox_tool() const noexcept;
+    // The selected object's Move arrow under the pointer (0 X, 1 Y, 2 Z, -1 none).
+    int sandbox_hover_axis() const noexcept;
+    void set_sandbox_tool(int tool) noexcept;
     int sandbox_gizmo_axis() const noexcept;
     double sandbox_gizmo_live(unsigned index) const noexcept;
     ImVec4 sandbox_modal_hud_rect() const noexcept;
@@ -181,6 +189,9 @@ public:
     // 2 Roll, -1 none), whether a ring drag is live and its live angles, and
     // the Quick pose group disclosures (0 Head & spine, 1 Arms, 2 Legs).
     int sandbox_ring_hover() const noexcept;
+    // The selected object's Move arrow tip `axis` (0 X, 1 Y, 2 Z) drawn last
+    // frame; w is 1 while that arrow was on screen.
+    ImVec4 sandbox_axis_tip(unsigned axis) const noexcept;
     bool sandbox_ring_active() const noexcept;
     ImVec4 sandbox_ring_angles() const noexcept;
     bool sandbox_quick_group(unsigned group) const noexcept;
@@ -202,6 +213,8 @@ public:
     int sandbox_pose_section() const noexcept;
     void set_sandbox_pose_section(int section) noexcept;
     int sandbox_hand_side() const noexcept;
+    // The Anim dock's Blend field (+ Chain crossfade, seconds).
+    float anim_chain_blend() const noexcept;
     int sandbox_detail_shown(unsigned detail) const noexcept;
     // Limb IK (tests): the selected limb (rig::Limb, -1 none), the viewport
     // diamond under the pointer (x limb, y axis; -1 none), whether a diamond
@@ -263,8 +276,9 @@ public:
     // 12 the first crossfade band, 13 Auto-Key, 14 the zoom / scroll bar's trough,
     // 15 its thumb, 16 the vertical lane scrollbar's trough and 17 its thumb (both
     // empty while the lanes fit), 18 the top-edge resize grip pill, 19 the Camera
-    // lane's Camera Lock pill, 20 the first camera diamond drawn; and what the
-    // last frame painted.
+    // lane's Camera Lock pill, 20 the first camera diamond drawn, 21 the
+    // Camera lane's Guides pill (empty unless the Cam lock is on), 22 the
+    // Camera lane's label text; and what the last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
         return index == 12 ? anim_.overlap_rect : index < kAnimRects ? anim_.rects[index] : ImVec4();
     }
@@ -290,6 +304,13 @@ public:
     // The Camera lane: the Camera Lock pill as drawn and the camera diamonds
     // painted last frame.
     bool anim_camera_lock_shown() const noexcept { return anim_.camera_lock_shown; }
+    // Camera Preview: whether its Guides pill shows the viewport guides, the
+    // pill as drawn, and whether the preview is clean (Cam lock on, Guides
+    // off: no camera path guides and no scene overlays).
+    bool anim_camera_preview_guides() const noexcept { return anim_.camera_preview_guides; }
+    void set_anim_camera_preview_guides(bool on) noexcept { anim_.camera_preview_guides = on; }
+    bool anim_guides_shown() const noexcept { return anim_.guides_shown; }
+    bool camera_preview_clean() const noexcept;
     int anim_camera_diamonds_drawn() const noexcept { return anim_.camera_diamonds_drawn; }
     float anim_dock_height() const noexcept;
     // The bottom dock's rect the scene viewport refuses input over, at `scale`.
@@ -534,7 +555,7 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 21;
+    static constexpr unsigned kAnimRects = 23;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
@@ -547,6 +568,10 @@ private:
         // A dragged camera key: its time at the press and the draft (shot s).
         double camera_origin = 0, camera_draft = 0;
         bool camera_lock_shown = false;
+        // Camera Preview guides: off hides the camera path guides and every
+        // scene viewport overlay while the Cam lock is on.
+        bool camera_preview_guides = false;
+        bool guides_shown = false;
         int camera_diamonds_drawn = 0;
         float press_x = 0;
         bool moved = false;

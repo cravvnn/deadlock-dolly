@@ -125,6 +125,10 @@ struct SandboxUiState {
     // Last hovered Move axis (-1 none, 0/1/2 world X/Y/Z). Recomputed each
     // frame from the pointer so the highlight tracks the arrows exactly.
     int hover_axis = -1;
+    // The selected object's Move arrow tips drawn last frame (screen px) and
+    // which of X / Y / Z were on screen (bits).
+    ImVec2 axis_tips[3]{};
+    unsigned axis_tips_shown = 0;
     // Scene objects header buttons last drawn (tests): 0 Save, 1 Clear.
     ImVec4 header_rects[2]{};
     // Two-click Clear all confirmation (Kara's pattern); timed out by `now`.
