@@ -82,23 +82,30 @@ class SandboxWireTests(unittest.TestCase):
 
 
 class AnimSoftnessTests(unittest.TestCase):
-    def test_keys_carry_softness_only_when_keyed(self):
+    def test_keys_carry_explicit_softness_including_zero(self):
         light = spot(softness=0.4)
         values = anim.move_values(light)
         self.assertEqual(values["softness"], 0.4)
-        self.assertNotIn("softness", anim.move_values(spot()))
+        self.assertEqual(anim.move_values(spot())["softness"], 0.0)
         timeline, _ = anim.capture_move({}, 5, 0.0, spot())
         timeline, _ = anim.capture_move(timeline, 5, 2.0, light)
         moves = anim.validate(timeline)["moves"]
-        self.assertNotIn("softness", moves[0])
+        self.assertEqual(moves[0]["softness"], 0.0)
         self.assertEqual(moves[1]["softness"], 0.4)
-        # One key carries softness: the track exists and an unkeyed one means 0.
         sample = anim.evaluate_move(timeline, 5, 1.0)
         self.assertAlmostEqual(sample["softness"], 0.2)
         self.assertAlmostEqual(anim.evaluate_move(timeline, 5, 9.0)["softness"], 0.4)
-        # A timeline whose keys never carry softness leaves the light's own.
-        plain, _ = anim.capture_move({}, 5, 0.0, spot())
-        self.assertNotIn("softness", anim.evaluate_move(plain, 5, 0.0))
+        # Deleting the 40% key leaves the explicit 0% key at 0%, never silently
+        # falling back to the light's base softness (0.4).
+        only_zero = anim.delete_key(timeline, "moves", 1)
+        self.assertEqual(anim.evaluate_move(only_zero, 5, 0.0)["softness"], 0.0)
+        packed = anim.pack(2, only_zero, [spot(softness=0.7)])
+        self.assertAlmostEqual(anim.MOVE_KEY.unpack_from(packed, anim.MOVES_OFFSET)[-1], 0.0,
+                               places=6)
+        # A legacy light move key without a softness field still keeps the light's own.
+        legacy = anim_cases.timeline(moves=[anim_cases.move_key(
+            uid=5, intensity=1.0, color=[1, 1, 1])])
+        self.assertNotIn("softness", anim.evaluate_move(legacy, 5, 0.0))
 
     def test_pack_and_unpack(self):
         self.assertEqual((anim.ABI, anim.MOVE_KEY.size, anim.BLOCK_BYTES), (3, 76, 56624))
@@ -109,9 +116,10 @@ class AnimSoftnessTests(unittest.TestCase):
         self.assertAlmostEqual(values[-1], 0.6, places=6)
         back = anim.unpack(data)["timeline"]["moves"][0]
         self.assertAlmostEqual(back["softness"], 0.6, places=6)
-        # A light with no softness track publishes its own softness.
-        plain, _ = anim.capture_move({}, 5, 1.0, spot())
-        data = anim.pack(2, plain, [spot(softness=0.3)])
+        # A legacy light key with no softness field publishes the light's own softness.
+        legacy = anim_cases.timeline(moves=[anim_cases.move_key(
+            uid=5, intensity=1.0, color=[1, 1, 1])])
+        data = anim.pack(2, legacy, [spot(softness=0.3)])
         self.assertAlmostEqual(anim.MOVE_KEY.unpack_from(data, anim.MOVES_OFFSET)[-1], 0.3,
                                places=6)
         # A prop key publishes 0.
@@ -130,7 +138,7 @@ class AnimSoftnessTests(unittest.TestCase):
         self.assertEqual(anim.validate(good)["moves"][0]["softness"], 0.5)
         zero = anim_cases.timeline(moves=[anim_cases.move_key(
             uid=5, intensity=1.0, color=[1, 1, 1], softness=0.0)])
-        self.assertNotIn("softness", anim.validate(zero)["moves"][0])
+        self.assertEqual(anim.validate(zero)["moves"][0]["softness"], 0.0)
         for value in (1.5, -0.1, math.nan):
             bad = anim_cases.timeline(moves=[anim_cases.move_key(
                 uid=5, intensity=1.0, color=[1, 1, 1], softness=value)])
@@ -214,6 +222,10 @@ class DesktopSceneTabTests(unittest.TestCase):
         moves = sorted(app.project.anim_timeline["moves"], key=lambda m: m["time_s"])
         self.assertEqual([(m["time_s"], m["softness"]) for m in moves],
                          [(1.25, 0.425), (3.0, 0.8)])
+        # Clicking the diamond again at the same playhead removes that key.
+        app._scene_key_object("softness")
+        moves = app.project.anim_timeline["moves"]
+        self.assertEqual([(m["time_s"], m["softness"]) for m in moves], [(1.25, 0.425)])
 
 
 class CapturePlanTests(unittest.TestCase):
@@ -269,6 +281,43 @@ class FullShotTargetTests(unittest.TestCase):
         self.assertEqual(editor_dispatch.FULL_SHOT_CAMERA_TARGET, 1)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("kEditorFullShotCameraTarget = 1", header)
+
+    def test_delete_camera_without_rebase_preserves_stage_anim_times(self):
+        project = Project(name="Stage", keyframes=[key(0.0, x=1), key(2.5, x=2), key(5.0, x=3)])
+        rebased = shot_commands.delete_camera(project, 0)
+        self.assertEqual([k.time for k in rebased.keyframes], [0.0, 2.5])
+        kept = shot_commands.delete_camera(project, 0, rebase=False)
+        self.assertEqual([k.time for k in kept.keyframes], [2.5, 5.0])
+        self.assertEqual(kept.start_tick, project.start_tick)
+
+    def test_stale_paired_select_camera_aborts_following_replace(self):
+        app = anim_cases.DispatchTests.make_app(self)
+        app.project = Project(name="Shot", keyframes=[key(0.0, x=1), key(2.0, x=2)])
+        app.shot_history.record(app.project)
+        replaced = []
+        app._capture_view = lambda op, **kw: replaced.append((op, kw))
+        app._shot_edit_ready = lambda: True
+        app._selection_index = lambda _tree: 0
+        app.camera_tree = SimpleNamespace(
+            get_children=lambda: ("0", "1"), selection_set=lambda _i: None,
+            focus=lambda _i: None, see=lambda _i: None)
+        app._select_key = lambda: None
+        publish = lambda: None
+        # Stale time on paired SelectCamera (pose[2] == 1) raises and marks the
+        # immediately following Replace to be dropped.
+        stale_select = {"action": "select_camera", "value": 1,
+                        "pose": [app.shot_history.revision, 0.0, 1.0, 9.5, 1.0, 0.0, 0.0]}
+        with self.assertRaises(ValueError):
+            editor_dispatch.dispatch(app, stale_select, SimpleNamespace(), publish=publish)
+        replace_event = {"action": "replace", "value": 90.0, "pose": [9, 9, 9, 0, 0, 0, 1]}
+        self.assertTrue(
+            editor_dispatch.dispatch(app, replace_event, SimpleNamespace(), publish=publish))
+        self.assertEqual(replaced, [])
+        # A subsequent standalone Replace still works normally.
+        self.assertTrue(
+            editor_dispatch.dispatch(app, replace_event, SimpleNamespace(), publish=publish))
+        self.assertEqual(len(replaced), 1)
+        self.assertEqual(replaced[0][0], "replace")
 
 
 if __name__ == "__main__":

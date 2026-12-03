@@ -58,7 +58,8 @@ public:
     // fail; one key returns that pose; two or more keys clamp time to the
     // authored [first, last] key range. The result is always finite with a
     // supported aspect/framing channel. Lock-free and allocation-free.
-    bool evaluate_pose(double time, CameraPose& out) const noexcept;
+    bool evaluate_pose(double time, CameraPose& out,
+                       double* lens_scale = nullptr) const noexcept;
     const std::vector<CameraPose>& points() const noexcept { return points_; }
     const std::vector<double>& point_times() const noexcept { return point_times_; }
     // Every authored key, independent of the world-guide marker budget.

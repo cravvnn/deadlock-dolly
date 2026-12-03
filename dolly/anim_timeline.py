@@ -24,12 +24,9 @@ track, so older projects load (and save) exactly as before::
   also carry the character's complete ``cloth`` settings; the keys that do
   form the cloth track (sliders lerp, switches step at the middle).
 * ``moves`` key any placed item's transform and visibility (``visible``,
-  stepping at the middle); a light's key also carries its intensity and color
-  and, optionally, radius and cone angles. Older keys without ``visible`` or a
-  radius take the object's current values when published. A light key carries
-  ``softness`` (0..1) only while it is non-zero: once any key of a light holds
-  it, a key without it means 0; a light none of whose keys hold it keeps its
-  own softness.
+  stepping at the middle); a light's key also carries its intensity, color,
+  radius, cone angles and ``softness`` (0..1). Older keys without ``visible``,
+  radius or ``softness`` take the object's current values when published.
 
 ``pack`` writes the seqlocked DLYANM01 block of the 64 KiB Anim page
 (``object_wire.SCENE_ANIM_OFFSET``); ``unpack`` reads it back for tests and
@@ -250,9 +247,8 @@ def _move_key(value, label):
     if value.get("softness") is not None:
         if not has_intensity:
             raise ValueError(f"{label} softness belongs on a light key")
-        softness = round(_ranged(value["softness"], *SOFTNESS_RANGE, f"{label} softness"), 4) + 0.0
-        if softness:
-            result["softness"] = softness
+        result["softness"] = round(_ranged(value["softness"], *SOFTNESS_RANGE,
+                                           f"{label} softness"), 4) + 0.0
     return result
 
 
@@ -532,16 +528,8 @@ def move_values(obj) -> dict:
         values["color"] = list(get("color", (1.0, 1.0, 1.0)))
         for name in _SHAPE_FIELDS:
             values[name] = float(get(name, SHAPE_DEFAULTS[name]))
-        softness = float(get("softness", 0.0) or 0.0)
-        if softness:
-            values["softness"] = softness
+        values["softness"] = float(get("softness", 0.0) or 0.0)
     return values
-
-
-def _softness_track(keys, uid) -> bool:
-    """Whether any move key of ``uid`` carries a softness (then a key
-    without one means 0; otherwise the light keeps its own softness)."""
-    return any(key["uid"] == uid and "softness" in key for key in keys)
 
 
 def capture_move(timeline, uid, time_s, obj, easing=DEFAULT_EASING) -> tuple[dict, int]:
@@ -701,7 +689,7 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
                  for name in _SHAPE_FIELDS]
         softness = 0.0
         if light:
-            softness = (key.get("softness", 0.0) if _softness_track(moves, key["uid"])
+            softness = (float(key["softness"]) if "softness" in key
                         else float(now.get("softness", 0.0)))
         MOVE_KEY.pack_into(data, MOVES_OFFSET + index * MOVE_KEY.size, key["uid"],
                            EASINGS.index(key["easing"]),
@@ -781,8 +769,7 @@ def unpack(data) -> dict | None:
             key["color"] = [round(v, 4) for v in values[12:15]]
             for name, value in zip(_SHAPE_FIELDS, values[15:18]):
                 key[name] = round(value, 4)
-            if values[18]:
-                key["softness"] = round(values[18], 4)
+            key["softness"] = round(values[18], 4)
         moves.append(key)
     for name, items in (("clips", clips), ("poses", poses), ("moves", moves)):
         if items:
@@ -953,8 +940,9 @@ def evaluate_move(timeline, uid, t):
             va = a.get(name, b.get(name, SHAPE_DEFAULTS[name]))
             vb = b.get(name, va)
             result[name] = va + (vb - va) * u
-    if _softness_track((timeline or {}).get("moves", []), uid):
-        va, vb = a.get("softness", 0.0), b.get("softness", 0.0)
+    if "softness" in a or "softness" in b:
+        va = a.get("softness", b.get("softness", 0.0))
+        vb = b.get("softness", va)
         result["softness"] = va + (vb - va) * u
     return result
 

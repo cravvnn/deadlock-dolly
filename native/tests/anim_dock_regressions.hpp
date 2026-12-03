@@ -1178,9 +1178,9 @@ static void anim_dock_regressions(const char* output) {
                         first.y >= lanes.y && first.w <= panel.anim_rect(10).w,
                     "Camera lane: the first camera diamond is out of place");
             const ImVec4 pill = panel.anim_rect(19);
-            require(!empty(pill) && pill.z <= x_at(0.0) && pill.x >= dock->Pos.x &&
+            require(!empty(pill) && pill.z < first.x && pill.x >= dock->Pos.x &&
                         std::abs(center(pill).y - camera_y) <= 2.0f * s,
-                    "Camera lane: the Cam / Free pill is not in the lane's gutter");
+                    "Camera lane: the Cam / Free pill collides with the 0 s diamond or gutter");
             require(!panel.anim_camera_lock_shown(), "Camera lane: the lock starts on");
             auto click = [&](ImVec2 at) {
                 move(at);
@@ -1314,7 +1314,8 @@ static void anim_dock_regressions(const char* output) {
             choose(open_menu(ImVec2(x_at(1.0), camera_y)), "Replace with current view");
             require(observed_actions.size() == 2 &&
                         observed_actions[0].action == dolly::EditorAction::SelectCamera &&
-                        observed_actions[0].value == 1 && observed_actions[0].pose[3] == 1.0 &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[2] == 1.0 &&
+                        observed_actions[0].pose[3] == 1.0 &&
                         observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget &&
                         observed_actions[1].action == dolly::EditorAction::Replace,
                     "Camera lane: Replace did not select then replace exactly that camera");

@@ -223,7 +223,7 @@ class WireTests(unittest.TestCase):
         # Unpacking spells out what the key left to the defaults.
         self.assertEqual(parsed["timeline"]["moves"],
                          [dict(value["moves"][0], visible=True, radius=640.0, inner_cone=22.0,
-                               outer_cone=42.0)])
+                               outer_cone=42.0, softness=0.0)])
         self.assertEqual(parsed["timeline"]["poses"][0]["pose"]["controls"], {"head_yaw": 30.0})
         self.assertNotIn("cloth", parsed["timeline"]["poses"][0])
         self.assertFalse(parsed["timeline"]["loop"])

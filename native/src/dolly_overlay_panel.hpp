@@ -522,6 +522,7 @@ private:
         float height = 230.0f;
         int drag = 0, drag_index = -1;
         int sel_kind = 0, sel_index = -1;  // 1 strip, 2 pose key, 3 move key, 4 camera key
+        double sel_camera_time = 0;        // time of the selected camera key (guards stale index)
         // The right-click menu: kinds as sel_kind, plus 5 empty Camera lane
         // space at menu_time (a capture there).
         int menu_kind = 0, menu_index = -1;

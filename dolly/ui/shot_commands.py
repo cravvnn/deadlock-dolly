@@ -17,15 +17,18 @@ def commit_camera(project, keys):
     return candidate
 
 
-def delete_camera(project, index):
-    """Delete one camera; deleting the leading camera rebases the shot start.
+def delete_camera(project, index, *, rebase: bool = True):
+    """Delete one camera; deleting the leading camera rebases the shot start
+    when ``rebase`` is true.
 
     Shot time zero is anchored to ``start_tick`` (``tick = start_tick + time *
     tick_rate``). Removing the leading camera would otherwise leave a dead
     lead-in ahead of the new first camera and keep the old anchor, so the user
     cannot re-start the shot there. Shift every authored time back by the
     removed offset and advance the anchor by the same number of ticks, so each
-    camera and effect keeps its replay tick.
+    camera and effect keeps its replay tick. In Stage + Anim mode the Anim
+    clock owns shot time zero, so callers pass ``rebase=False`` to keep the
+    remaining cameras aligned with clips and keys.
     """
     if not isinstance(index, int) or isinstance(index, bool) \
             or not 0 <= index < len(project.keyframes):
@@ -34,7 +37,7 @@ def delete_camera(project, index):
     candidate.keyframes = sorted(
         (key for i, key in enumerate(candidate.keyframes) if i != index),
         key=lambda key: key.time)
-    if index == 0 and candidate.keyframes:
+    if rebase and index == 0 and candidate.keyframes:
         # Shift by whole ticks; any sub-tick remainder stays on the new first
         # camera so no camera moves off its replay tick.
         ticks = round(candidate.keyframes[0].time * candidate.tick_rate)

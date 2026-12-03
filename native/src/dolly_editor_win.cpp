@@ -1125,9 +1125,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::ReShade)
         return configured() && !gReShadeDeferred.load() &&
                reshade_request_overlay(!reshade_overlay_open());
-    // Shot playback, Stop and Flight take the camera from the Anim lock.
+    // Shot playback, Stop, Flight and explicit camera jumps take the camera
+    // from the Anim lock.
     if (action == EditorAction::Stop || action == EditorAction::PlayPause ||
-        action == EditorAction::Flight)
+        action == EditorAction::Flight || action == EditorAction::SelectView ||
+        action == EditorAction::ViewCamera || action == EditorAction::PreviousView ||
+        action == EditorAction::NextView || action == EditorAction::SceneSandboxFocusCamera)
         gAnimCameraLock.store(false, std::memory_order_release);
     // Appended UI actions retain the original action IDs.
     if (!std::isfinite(value) ||

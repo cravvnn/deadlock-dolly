@@ -1240,6 +1240,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         first_fault_effect_error = 0;
         first_fault_message[0] = 0;
         if (c.mode == std::uint32_t(Mode::Manual)) {
+            if (command->has_manual_pose)
+                editor_set_anim_camera_lock(false);
             manual_pose = command->has_manual_pose ? command->manual_pose
                                                    : (displayed_valid ? displayed_pose : original);
             phase = gEffects.count ? gEffects.phase : 0;
@@ -1535,24 +1537,29 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             // so releasing it leaves the camera exactly where it was dropped.
             editor_apply_orbit_view(manual_pose);
             editor_integrate_flight(manual_pose, real_delta);
-            // Anim dock Camera Lock: the live paused manual pose follows the
-            // compiled camera path at the Anim clock while scrubbing or
-            // playing the dock. Only this rendered pose changes; no camera
-            // session, lease, recording or Replay playback state is touched.
-            if (editor_anim_camera_lock() && editor_owner() == EditorOwner::Panel) {
-                const auto clock = scene_sandbox_runtime::anim_clock();
-                const auto viz = visualization_snapshot();
-                // A timeline with no track has no running clock: the dock's
-                // published playhead (a camera key click) is the time then.
-                double time = clock.time;
-                if (!clock.active) {
-                    const auto timeline = editor_scene_anim_snapshot();
-                    time = timeline ? double(timeline->playhead) : 0.0;
-                }
-                CameraPose evaluated{};
-                if (viz && viz->camera_count() && viz->evaluate_pose(time, evaluated) &&
-                    pose_valid(evaluated))
-                    manual_pose = evaluated;
+        }
+        double lock_lens = 0.0;
+        // Anim dock Camera Lock: the live paused manual pose follows the
+        // compiled camera path at the Anim clock while scrubbing or playing
+        // the dock. Only this rendered pose changes; no camera session, lease,
+        // recording or Replay playback state is touched.
+        if (manual_mode && !picker_active && !preview_active && editor_anim_camera_lock() &&
+            editor_owner() == EditorOwner::Panel && (demo.paused || stage_command)) {
+            const auto clock = scene_sandbox_runtime::anim_clock();
+            const auto viz = visualization_snapshot();
+            // A timeline with no track has no running clock: the dock's
+            // published playhead (a camera key click) is the time then.
+            double time = clock.time;
+            if (!clock.active) {
+                const auto timeline = editor_scene_anim_snapshot();
+                time = timeline ? double(timeline->playhead) : 0.0;
+            }
+            CameraPose evaluated{};
+            double lens = 0.0;
+            if (viz && viz->camera_count() && viz->evaluate_pose(time, evaluated, &lens) &&
+                pose_valid(evaluated)) {
+                manual_pose = evaluated;
+                lock_lens = lens;
             }
         }
         if (!pose_valid(manual_pose)) {
@@ -1567,7 +1574,11 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             lens_pinned = true;
         }
         double fov = pinned_fov;
-        if (c.flags & kAspect) {
+        if (lock_lens > 0.0) {
+            constexpr double pi = 3.14159265358979323846;
+            fov = (c.flags & kAspect) ? (2 * 180 / pi * std::atan(lock_lens * manual_pose[6]))
+                                      : (360 / pi * std::atan(lock_lens));
+        } else if (c.flags & kAspect) {
             constexpr double pi = 3.14159265358979323846;
             fov =
                 2 * 180 / pi *

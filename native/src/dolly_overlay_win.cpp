@@ -805,6 +805,7 @@ void render_overlay(IDXGISwapChain* chain) {
         clear_pending_input();
         editor_text_input_active(false);
         anim_dock_open.store(false, std::memory_order_release);
+        editor_set_anim_camera_lock(false);
         return;
     }
     const bool draw_loading = panel_ui.shader_notice_visible(state);
@@ -812,6 +813,7 @@ void render_overlay(IDXGISwapChain* chain) {
         panel_ui.cancel_position_graph();
         clear_pending_input();
         editor_text_input_active(false);
+        editor_set_anim_camera_lock(false);
         return;
     }
     GuiContextScope gui_scope(imgui);
@@ -842,6 +844,7 @@ void render_overlay(IDXGISwapChain* chain) {
     // focus. Playback, game UI, console and capture still hide them.
     if (!panel) {
         anim_dock_open.store(false, std::memory_order_release);
+        editor_set_anim_camera_lock(false);
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
@@ -899,10 +902,11 @@ void render_overlay(IDXGISwapChain* chain) {
                              panel_ui.rail_enabled() && panel_ui.timeline_mode() == 3,
                          std::memory_order_release);
     // The Anim Camera Lock only lives while its dock shows and the editor
-    // owns a paused, unattached camera with at least one camera key.
+    // owns a paused (or Stage), unattached camera with at least one camera key.
     if (editor_anim_camera_lock() &&
         (!anim_dock_open.load(std::memory_order_acquire) || state.playing ||
-         state.attach_preview || !state.camera_count || state.owner != EditorOwner::Panel))
+         state.attach_preview || !state.camera_count || state.owner != EditorOwner::Panel ||
+         (!state.paused && !state.stage)))
         editor_set_anim_camera_lock(false);
     if (!panel && panel_ui.rail_enabled()) panel_ui.cancel_position_graph();
     if (draw_campaths && !panel_ui.rail_enabled()) {

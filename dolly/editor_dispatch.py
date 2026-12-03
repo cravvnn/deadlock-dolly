@@ -1401,6 +1401,14 @@ def _dispatch(app, event, bridge, *, publish):
         return True
     if app.busy:
         return False
+    # A paired SelectCamera from the Anim dock (pose[2] == 1) precedes Replace.
+    # If that SelectCamera failed (stale shot/time), drop the immediately
+    # following Replace so it never overwrites a different selected camera.
+    if action == "replace" and getattr(app, "_skip_next_replace", False):
+        app._skip_next_replace = False
+        return True
+    if action != "replace" and getattr(app, "_skip_next_replace", False):
+        app._skip_next_replace = False
     if action in ("open_bone_picker", "cancel_bone_picker", "finish_bone_picker"):
         from .bone_picker import dispatch as picker_dispatch
         return picker_dispatch(app, event, bridge, publish=publish)
@@ -1455,49 +1463,59 @@ def _dispatch(app, event, bridge, *, publish):
             publish()
     elif action in ("select_camera", "view_camera", "seek_camera", "delete_camera", "undo_shot", "redo_shot",
                     "camera_page", "set_camera_time", "set_camera_roll"):
-        history = getattr(app, "shot_history", None)
-        revision = event["pose"][0]
-        if history is None or revision != history.revision:
-            raise ValueError("The camera list changed. Select the camera again.")
-        if not app._shot_edit_ready():
-            return True
-        value = event["value"]
-        if not math.isfinite(value) or value != int(value):
-            raise ValueError("Invalid in-game camera selection")
-        _check_full_shot_target(app, action, value, event["pose"])
-        if action in ("undo_shot", "redo_shot"):
-            if value != 0:
-                raise ValueError("Invalid shot history action")
-            (app.redo_shot if action == "redo_shot" else app.undo_shot)()
-        elif action == "camera_page":
-            from .editor_wire import CAMERA_LIST_COUNT
-            total = len(app.project.keyframes)
-            if (value < 0 or value > max(0, total - 1)
-                    or value % CAMERA_LIST_COUNT and value != max(0, total - CAMERA_LIST_COUNT)):
-                raise ValueError("Invalid camera list page")
-            app._native_camera_page = int(value)
-            publish()
-        elif action in ("set_camera_time", "set_camera_roll"):
-            if not 0 <= value < len(app.project.keyframes):
-                raise ValueError("Selected in-game camera no longer exists")
-            _edit_camera_value(app, action, int(value), event["pose"][1],
-                               snap_to_tick=event["pose"][2] == 1)
-            publish()
-        else:
-            if not 0 <= value < len(app.project.keyframes):
-                raise ValueError("Selected in-game camera no longer exists")
-            if action == "seek_camera":
-                if app.controller.status().get("playing"):
-                    raise ValueError("Pause shot playback before seeking a saved camera.")
-                project = app._snapshot()
-                shot_time = project.keyframes[int(value)].time
-            _select(app, int(value), view=action == "view_camera")
-            if action == "seek_camera":
-                _native_operation(app, "Seeking saved camera",
-                                  lambda: app.controller.seek(project, shot_time), bridge)
-            elif action == "delete_camera":
-                app._delete_key()
-            publish()
+        pose = event.get("pose") or ()
+        paired_replace = (action == "select_camera" and len(pose) >= 5
+                          and pose[4] == FULL_SHOT_CAMERA_TARGET and pose[2] == 1)
+        try:
+            history = getattr(app, "shot_history", None)
+            revision = pose[0]
+            if history is None or revision != history.revision:
+                raise ValueError("The camera list changed. Select the camera again.")
+            if not app._shot_edit_ready():
+                if paired_replace:
+                    app._skip_next_replace = True
+                return True
+            value = event["value"]
+            if not math.isfinite(value) or value != int(value):
+                raise ValueError("Invalid in-game camera selection")
+            _check_full_shot_target(app, action, value, pose)
+            if action in ("undo_shot", "redo_shot"):
+                if value != 0:
+                    raise ValueError("Invalid shot history action")
+                (app.redo_shot if action == "redo_shot" else app.undo_shot)()
+            elif action == "camera_page":
+                from .editor_wire import CAMERA_LIST_COUNT
+                total = len(app.project.keyframes)
+                if (value < 0 or value > max(0, total - 1)
+                        or value % CAMERA_LIST_COUNT and value != max(0, total - CAMERA_LIST_COUNT)):
+                    raise ValueError("Invalid camera list page")
+                app._native_camera_page = int(value)
+                publish()
+            elif action in ("set_camera_time", "set_camera_roll"):
+                if not 0 <= value < len(app.project.keyframes):
+                    raise ValueError("Selected in-game camera no longer exists")
+                _edit_camera_value(app, action, int(value), pose[1],
+                                   snap_to_tick=pose[2] == 1)
+                publish()
+            else:
+                if not 0 <= value < len(app.project.keyframes):
+                    raise ValueError("Selected in-game camera no longer exists")
+                if action == "seek_camera":
+                    if app.controller.status().get("playing"):
+                        raise ValueError("Pause shot playback before seeking a saved camera.")
+                    project = app._snapshot()
+                    shot_time = project.keyframes[int(value)].time
+                _select(app, int(value), view=action == "view_camera")
+                if action == "seek_camera":
+                    _native_operation(app, "Seeking saved camera",
+                                      lambda: app.controller.seek(project, shot_time), bridge)
+                elif action == "delete_camera":
+                    app._delete_key()
+                publish()
+        except ValueError:
+            if paired_replace:
+                app._skip_next_replace = True
+            raise
     elif action in ("capture", "replace"):
         operation = "replace" if action == "replace" else ("append" if app.project.keyframes else "start")
         snapshot = dict(event)

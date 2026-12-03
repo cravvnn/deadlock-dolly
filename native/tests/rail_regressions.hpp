@@ -1676,7 +1676,7 @@ static void rail_left_captures(const char* output) {
     //     so the Softness slider and its key diamond are in view.
     {
         sb.items[1].softness = 0.4f;
-        ++sb.sequence;
+        sb.sequence += 2;
         settle(4);
         auto* body = drawer();
         require(body != nullptr, "Left rail capture: Scene drawer missing");
@@ -1696,7 +1696,7 @@ static void rail_left_captures(const char* output) {
         io.AddMousePosEvent(-100, -100);
         ImGui::SetScrollY(drawer(), 0.0f);
         sb.items[1].softness = 0.0f;
-        ++sb.sequence;
+        sb.sequence += 2;
         settle(4);
     }
     // 3b. A slider value: the hover pill, then the inline entry typing over it.

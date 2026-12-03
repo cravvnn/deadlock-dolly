@@ -4057,7 +4057,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::NextColumn();
                         key_diamond(d, "##sandbox-key-softness", move_key_state(item->uid),
                                     EditorAction::SceneAnimMoveKey, selected_index,
-                                    sandbox.key_rects[3], 30);
+                                    sandbox.key_rects[3], 18);
                         k::EndColumns();
                     }
                     k::VGap(10);

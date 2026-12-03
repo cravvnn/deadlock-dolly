@@ -98,7 +98,7 @@ class WireTests(unittest.TestCase):
         self.assertAlmostEqual(sample["outer_cone"], 30.0)
         self.assertFalse(anim.evaluate_move(value, 5, 1.0)["visible"])
         parsed = anim.unpack(anim.pack(2, value))["timeline"]["moves"]
-        self.assertEqual(parsed, value["moves"])
+        self.assertEqual(parsed, [dict(m, softness=0.0) for m in value["moves"]])
         for bad in (dict(lit, radius=4.0), dict(lit, inner_cone=None),
                     dict(lit, outer_cone=95.0), dict(lit, visible=1),
                     anim_cases.move_key(uid=5, radius=640.0, inner_cone=1.0, outer_cone=2.0)):

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -143,8 +144,9 @@ std::vector<anim::Overlap> strip_overlaps(const std::vector<anim::Strip>& strips
 std::atomic<bool> gDockPlayheadPending{false};
 std::atomic<std::uint32_t> gDockPlayheadSequence{0};
 
-// The Camera lane's Camera Lock pill, left of the lane in the label gutter.
-constexpr float kLockX0 = kTrackX - 48, kLockX1 = kTrackX - 4;
+// The Camera lane's Camera Lock pill, left of the lane in the label gutter
+// with clear breathing room before a 0.00 s camera diamond at kTrackX.
+constexpr float kLockX0 = kTrackX - 49, kLockX1 = kTrackX - 13;
 // Camera keys on the Camera lane: amber / gold diamonds.
 constexpr ImU32 kCameraGold = IM_COL32(0xE8, 0xB4, 0x4A, 0xFF);
 constexpr ImU32 kCameraGoldBright = IM_COL32(0xFF, 0xD7, 0x7A, 0xFF);
@@ -155,6 +157,8 @@ constexpr const char* kCameraLockOnTip =
     "Camera preview on: scrubbing and Space play follow the camera path. Orbiting or "
     "entering Flight unlocks it.";
 constexpr const char* kCameraLockEmptyTip = "Capture a camera (K) first.";
+constexpr const char* kCameraLockNoTrackTip =
+    "Add a clip or keyframe first to preview the camera with Anim.";
 
 double nice_step(double seconds_per_px) {
     static constexpr double steps[]{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60};
@@ -568,8 +572,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.rects[6] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         k::At(921, 17);
+        const bool sel_camera_valid =
+            anim_.sel_kind == 4 && camera_editable && anim_.sel_index >= 0 &&
+            std::size_t(anim_.sel_index) < camera_count &&
+            std::abs(graph->graph_keys()[std::size_t(anim_.sel_index)].time -
+                     anim_.sel_camera_time) <= 1e-6;
         const bool can_delete = editable && anim_.sel_kind != 0 && anim_.sel_index >= 0 &&
-                                (anim_.sel_kind != 4 || camera_editable);
+                                (anim_.sel_kind != 4 || sel_camera_valid);
         // Delete or Backspace removes the selected clip or key, even when the
         // pointer drifted off the dock after clicking it, but never while
         // typing, mid-gesture or over a popup. While an item is selected (or
@@ -893,8 +902,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float lock_top = lane_top(lanes.front()) + 1;
     const float lock_bottom = lane_top(lanes.front()) + kCameraLane - 1;
     const bool lock_visible = lock_bottom > kLanesY && lock_top < lanes_bottom;
+    const bool lock_live =
+        camera_count > 0 && has_tracks && editable && state.owner == EditorOwner::Panel;
+    if (!lock_live && editor_anim_camera_lock())
+        editor_set_anim_camera_lock(false);
     const bool lock_on = editor_anim_camera_lock();
-    const bool lock_live = camera_count > 0 && editable && state.owner == EditorOwner::Panel;
     const bool lock_hovered = hovered && lock_visible && mouse_x >= kLockX0 &&
                               mouse_x <= kLockX1 && mouse_y >= std::max(lock_top, kLanesY) &&
                               mouse_y <= std::min(lock_bottom, lanes_bottom);
@@ -946,6 +958,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (anim_.pan_button >= 0 && anim_.pan_hit_kind < 0) {
         anim_.pan_hit_kind = hit_kind;
         anim_.pan_hit_index = hit_index;
+        if (hit_kind == 4 && graph && hit_index >= 0 &&
+            std::size_t(hit_index) < graph->graph_keys().size())
+            anim_.pan_hit_time = graph->graph_keys()[std::size_t(hit_index)].time;
         // Empty Camera lane space: a capture there (kind 5) at that time.
         if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneCamera && mouse_x >= kTrackX) {
             anim_.pan_hit_kind = 5;
@@ -973,6 +988,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const auto& key = graph->graph_keys()[std::size_t(hit_index)];
             anim_.sel_kind = 4;
             anim_.sel_index = hit_index;
+            anim_.sel_camera_time = key.time;
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 // Double-click: view that camera and move the playhead there.
                 if (camera_editable)
@@ -1133,6 +1149,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (kind != 5) {
                 anim_.sel_kind = kind;
                 anim_.sel_index = anim_.pan_hit_index;
+                if (kind == 4)
+                    anim_.sel_camera_time = anim_.pan_hit_time;
             }
             anim_.menu_kind = kind;
             anim_.menu_index = anim_.pan_hit_index;
@@ -1142,6 +1160,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.pan_button = -1;
         anim_.pan_active = false;
     }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 8 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10 * s, 6 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, std::max(1.0f, s));
+    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, t::button_hover);
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, t::button_pressed);
+    ImGui::PushStyleColor(ImGuiCol_Separator, t::border_soft);
     if (ImGui::BeginPopup("##anim-menu")) {
         if (!editable)
             ImGui::CloseCurrentPopup();
@@ -1155,9 +1180,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                          : timeline->moves.size());
         const EditorAction key_action = anim_.menu_kind == 2 ? EditorAction::SceneAnimPoseKey
                                                              : EditorAction::SceneAnimMoveKey;
-        const bool camera_key_menu = camera_editable && anim_.menu_kind == 4 &&
-                                     anim_.menu_index >= 0 &&
-                                     std::size_t(anim_.menu_index) < camera_count;
+        const bool camera_key_menu =
+            camera_editable && anim_.menu_kind == 4 && anim_.menu_index >= 0 &&
+            std::size_t(anim_.menu_index) < camera_count &&
+            std::abs(graph->graph_keys()[std::size_t(anim_.menu_index)].time - anim_.menu_time) <=
+                1e-6;
         const bool camera_lane_menu = editable && anim_.menu_kind == 5;
         if (camera_key_menu) {
             const int index = anim_.menu_index;
@@ -1171,9 +1198,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 send_playhead(key_time);
             }
             // Select exactly this camera (ordered before the Replace in the
-            // event ring), then replace it with the live view.
+            // event ring; pose[2] == 1 ties the following Replace to it so a
+            // stale selection aborts the Replace), then replace it with the
+            // live view.
             if (ImGui::MenuItem("Replace with current view") &&
-                camera_request(EditorAction::SelectCamera, index))
+                camera_request(EditorAction::SelectCamera, index, 0.0, 1.0))
                 d.send(EditorAction::Replace);
             ImGui::Separator();
             if (ImGui::MenuItem("Delete camera") &&
@@ -1253,9 +1282,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         ImGui::EndPopup();
     }
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(3);
     if (anim_.sel_kind == 4) {
-        // A camera key the shot no longer holds goes away.
-        if (anim_.sel_index >= int(camera_count))
+        // A camera key the shot no longer holds (or that shifted under this
+        // index) goes away.
+        if (anim_.sel_index < 0 || anim_.sel_index >= int(camera_count) ||
+            std::abs(graph->graph_keys()[std::size_t(anim_.sel_index)].time -
+                     anim_.sel_camera_time) > 1e-6)
             anim_.sel_kind = 0, anim_.sel_index = -1;
     } else if (timeline) {
         // A selection the publication no longer holds goes away.
@@ -1409,6 +1443,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (lock_hovered && anim_.drag == DragNone &&
                     !ImGui::IsPopupOpen("##anim-menu"))
                     k::ShowTooltip(!camera_count ? kCameraLockEmptyTip
+                                   : !has_tracks ? kCameraLockNoTrackTip
                                    : on          ? kCameraLockOnTip
                                                  : kCameraLockOffTip);
             }
@@ -2062,15 +2097,21 @@ void anim_sync_playhead(EditorAction action) noexcept {
     const double time = std::clamp(clock.time, 0.0, double(timeline->duration));
     // One commit per clock position and publication: a slider drag streams
     // many edits before the editor's next publication.
+    static std::mutex sent_mutex;
     static double sent_time = -1.0;
     static std::uint32_t sent_sequence = 0;
-    if (std::abs(time - double(timeline->playhead)) <= 5e-4 ||
-        (time == sent_time && timeline->sequence == sent_sequence))
+    if (std::abs(time - double(timeline->playhead)) <= 5e-4)
         return;
+    {
+        std::lock_guard<std::mutex> lock(sent_mutex);
+        if (time == sent_time && timeline->sequence == sent_sequence)
+            return;
+    }
     CameraPose p{};
     p[0] = 1;
     p[1] = time;
     if (editor_enqueue(EditorAction::SceneAnimTimeline, 0, &p)) {
+        std::lock_guard<std::mutex> lock(sent_mutex);
         sent_time = time;
         sent_sequence = timeline->sequence;
     }

@@ -442,8 +442,11 @@ void test_evaluate_pose() {
         const double last = double(cameras - 1);
         for (double t : {-3.0, 0.0, 0.25, 0.5, 1.0, 1.37, last - 0.01, last, last + 4.0}) {
             dolly::CameraPose expected{};
-            require(native.evaluate(std::clamp(t, 0.0, last), expected), "Native path evaluate failed");
-            require(path.evaluate_pose(t, out) && out == expected,
+            double expected_lens = -1.0, actual_lens = -2.0;
+            require(native.evaluate(std::clamp(t, 0.0, last), expected, &expected_lens),
+                    "Native path evaluate failed");
+            require(path.evaluate_pose(t, out, &actual_lens) && out == expected &&
+                        actual_lens == expected_lens,
                     "Viewer evaluate_pose does not match NativePath::evaluate");
             require(out[6] >= .25 && out[6] <= 8, "Viewer evaluate_pose returned invalid framing");
         }

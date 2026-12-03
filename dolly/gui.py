@@ -4140,14 +4140,28 @@ class DollyApp:
         return value
 
     def _scene_key_object(self, field=None):
-        """The Scene tab's \u25c6: key the selected object's move (a light's look,
-        softness included) at the Anim playhead, like the native drawer's."""
-        from .editor_dispatch import _anim_playhead, _scene_anim_key
+        """The Scene tab's \u25c6: toggle the selected object's move key (a light's
+        look, softness included) at the Anim playhead, matching the native drawer."""
+        from .editor_dispatch import _anim_of, _anim_playhead, _scene_anim_key
         def operation():
-            if self._scene_selected < 0:
+            if self._scene_selected < 0 or self._scene_selected >= len(self.project.objects):
                 raise ValueError("Choose a placed object first")
-            event = {"action": "scene_anim_move_key", "value": float(self._scene_selected),
-                     "pose": [0.0, float(_anim_playhead(self)), 0.0, 0.0, 0.0, 0.0, 0.0]}
+            playhead = float(_anim_playhead(self))
+            uid = int(getattr(self.project.objects[self._scene_selected], "uid", 0) or 0)
+            moves = _anim_of(self).get("moves", ())
+            nearest, existing = 0.02 + 1e-9, None
+            for idx, key in enumerate(moves):
+                if key.get("uid") != uid:
+                    continue
+                gap = abs(float(key.get("time_s", 0.0)) - playhead)
+                if gap <= nearest:
+                    nearest, existing = gap, idx
+            if existing is not None:
+                event = {"action": "scene_anim_move_key", "value": float(existing),
+                         "pose": [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+            else:
+                event = {"action": "scene_anim_move_key", "value": float(self._scene_selected),
+                         "pose": [0.0, playhead, 0.0, 0.0, 0.0, 0.0, 0.0]}
             _scene_anim_key(self, event, self._push_scene_sandbox, "moves")
         self._guard("Keying object", operation)
 
@@ -5392,8 +5406,13 @@ class DollyApp:
         index = self._selection_index(self.camera_tree)
         if index is not None and 0 <= index < len(self.project.keyframes):
             def operation():
-                candidate = shot_commands.delete_camera(self.project, index)
-                rebased = index == 0 and bool(candidate.keyframes)
+                from . import anim_timeline
+                status_fn = getattr(getattr(self, "controller", None), "status", None)
+                stage_active = bool((status_fn() if callable(status_fn) else {}).get("stage_map"))
+                rebase = not (stage_active and anim_timeline.has_tracks(
+                    getattr(self.project, "anim_timeline", None)))
+                candidate = shot_commands.delete_camera(self.project, index, rebase=rebase)
+                rebased = rebase and index == 0 and bool(candidate.keyframes)
                 selected_time = (candidate.keyframes[min(index, len(candidate.keyframes) - 1)].time
                                  if candidate.keyframes else None)
                 self._commit_project(candidate, selected_time)
