@@ -792,6 +792,13 @@ bool editor_stage_mode() noexcept {
 std::uint32_t editor_stage_fixed_step_fps() noexcept {
     return gConnected.load() ? gStageStepFps.load(std::memory_order_acquire) : 0;
 }
+double editor_stage_playback_speed() noexcept {
+    auto c = std::atomic_load(&gConfig);
+    if (!c || !gConnected.load() || (c->reserved & kEditorConfigStage) == 0 ||
+        !std::isfinite(c->playback_speed) || c->playback_speed < .05 || c->playback_speed > 4.0)
+        return 1.0;
+    return c->playback_speed;
+}
 EditorSnapshot editor_snapshot() noexcept {
     EditorSnapshot result{};
     auto c = std::atomic_load(&gConfig);
@@ -1187,6 +1194,17 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          action == EditorAction::SeekForward || action == EditorAction::StepReplayTicks ||
          action == EditorAction::SeekReplayTick || action == EditorAction::FocusReplayPlayer))
         return false;
+    // Follow, the bone camera, Player POV, Replay HUD and RenderLock read a
+    // replay's players and ticks; a live stage has neither.
+    if (state.stage &&
+        (action == EditorAction::StartGameFollow || action == EditorAction::StopGameFollow ||
+         action == EditorAction::SetReplayHud ||
+         (action >= EditorAction::SetAttachTarget && action <= EditorAction::SetSourceBlend) ||
+         action == EditorAction::SetAttachVerticalAimLock ||
+         action == EditorAction::OpenBonePicker || action == EditorAction::SetPovDuration ||
+         action == EditorAction::ExportRenderLock ||
+         (action == EditorAction::SetVideoSource && value != 0)))
+        return false;
     if ((action == EditorAction::SetVideoAeCamera || action == EditorAction::SetVideoUsdCamera) &&
         (state.busy || pose_override || (value != 0 && value != 1)))
         return false;
@@ -1460,7 +1478,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             // pose[0] flags (rig::kClothFlag*), [1] stiffness, [2] damping
             // (0..1), [3] gravity, [4] wind (0..2), [5] 1 merges a slider drag.
             const auto& p = *pose_override;
-            if (p[0] < 0 || p[0] > 3 || p[0] != std::floor(p[0]) || p[1] < 0 || p[1] > 1 ||
+            if (p[0] < 0 || p[0] > 7 || p[0] != std::floor(p[0]) || p[1] < 0 || p[1] > 1 ||
                 p[2] < 0 || p[2] > 1 || p[3] < 0 || p[3] > double(rig::kClothStrengthMax) ||
                 p[4] < 0 || p[4] > double(rig::kClothStrengthMax) || (p[5] != 0 && p[5] != 1))
                 return false;

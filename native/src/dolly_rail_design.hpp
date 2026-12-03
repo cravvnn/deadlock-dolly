@@ -211,6 +211,14 @@ struct SandboxUiState {
     // (a pill, a field, a slider drag, a diamond drag), held until the
     // DLYRIG01 publication agrees or `until` passes.
     int ik_limb = -1;
+    // Rig drawer Reset: the pose edits show as reset from the click until the
+    // DLYRIG01 publication moves past `seq` (or `until` passes), so no slider,
+    // count or section shows a stale edit while the reset travels.
+    std::uint32_t rig_reset_uid = 0;
+    std::uint32_t rig_reset_seq = 0;
+    std::uint32_t rig_reset_anim_seq = 0;
+    bool rig_reset_had_poses = false;
+    double rig_reset_until = -1;
     struct IkEdit {
         std::uint32_t uid = 0;
         rig::LimbIk value{};
@@ -484,6 +492,39 @@ inline void clear_drawer_drags(SandboxUiState& sandbox) {
     sandbox.cloth_edit.dragging = false;
     sandbox.ik_edit.dragging = false;
 }
+// The pose the Rig drawer and 3D viewport show for `uid`: the Anim-keyed pose
+// when it has pose keys, else DLYRIG01, masked by an in-flight Reset until
+// the editor publishes the cleared pose (or `rig_reset_until` passes).
+inline const rig::Pose* rig_shown_pose(SandboxUiState& sandbox, std::uint32_t uid,
+                                       const rig::PoseConfig* rig_poses, double now,
+                                       rig::Pose& storage) {
+    const rig::Pose* pose =
+        anim_shown_pose(uid, rig_poses ? rig_poses->find(uid) : nullptr, storage);
+    if (sandbox.rig_reset_uid == uid) {
+        const std::uint32_t rig_seq = rig_poses ? rig_poses->sequence : 0u;
+        const auto timeline = editor_scene_anim_snapshot();
+        const std::uint32_t anim_seq = timeline ? timeline->sequence : 0u;
+        const bool waiting_pub =
+            rig_seq == sandbox.rig_reset_seq ||
+            (sandbox.rig_reset_had_poses && anim_seq == sandbox.rig_reset_anim_seq);
+        if (now < sandbox.rig_reset_until && waiting_pub) {
+            if (pose) {
+                rig::Pose cleared{};
+                cleared.preset = pose->preset;
+                cleared.cloth = pose->cloth;
+                cleared.mesh = pose->mesh;
+                cleared.attach = pose->attach;
+                storage = std::move(cleared);
+                return &storage;
+            }
+            return nullptr;
+        }
+        sandbox.rig_reset_uid = 0;
+        sandbox.rig_reset_until = -1;
+        sandbox.rig_reset_had_poses = false;
+    }
+    return pose;
+}
 // The Limb IK block the Rig drawer and the viewport diamonds show for the
 // character `uid`: the published pose, or an edit still travelling to the
 // editor (held until the publication agrees or the edit's `until` passes).
@@ -563,11 +604,28 @@ struct RailDesignState {
         float from = 0, to = 0;
         double started = 0;
     } heights[8];
-    bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) const {
+    bool send(EditorAction action, double value = 0, const CameraPose* pose = nullptr) {
         if (measuring || (GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
             return false;
         anim_sync_playhead(action);
-        return editor_enqueue(action, value, pose);
+        if (!editor_enqueue(action, value, pose))
+            return false;
+        switch (action) {
+        case EditorAction::SceneSandboxRigControl:
+        case EditorAction::SceneSandboxRigBone:
+        case EditorAction::SceneSandboxRigDetail:
+        case EditorAction::SceneSandboxRigIk:
+        case EditorAction::SceneSandboxRigClip:
+        case EditorAction::SceneSandboxRigFreeze:
+        case EditorAction::SceneSandboxRigPreset:
+            sandbox.rig_reset_uid = 0;
+            sandbox.rig_reset_until = -1;
+            sandbox.rig_reset_had_poses = false;
+            break;
+        default:
+            break;
+        }
+        return true;
     }
     Number& number(const char* id, double published) {
         auto& n = numbers[ImGui::GetID(id)];

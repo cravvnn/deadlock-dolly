@@ -1335,6 +1335,28 @@ void stage_identity() {
         const double inf = std::numeric_limits<double>::infinity();
         close_to(weather.wall(nan, midtown), 0, "A non-finite QPC sample reached the weather", 0);
         close_to(weather.wall(inf, midtown), 0, "An infinite QPC sample reached the weather", 0);
+        // The Stage timescale scales each frame's own step, so a change never
+        // jumps the weather: 0.25x, 1x and 2x, then an invalid speed runs 1x.
+        {
+            stage::WeatherClock scaled;
+            close_to(scaled.wall(10.0, midtown, .25), 0, "A timescaled clock did not start at 0",
+                     0);
+            close_to(scaled.wall(14.0, midtown, .25), 1.0, "0.25x weather did not run at 0.25x",
+                     1e-12);
+            close_to(scaled.wall(16.0, midtown, 1.0), 3.0, "1x weather did not run at 1x", 1e-12);
+            close_to(scaled.wall(17.5, midtown, 2.0), 6.0, "2x weather did not run at 2x", 1e-12);
+            close_to(scaled.wall(18.5, midtown, 4.0), 10.0, "4x weather did not run at 4x", 1e-12);
+            close_to(scaled.wall(19.5, midtown, nan), 11.0, "A NaN timescale did not run at 1x",
+                     1e-12);
+            close_to(scaled.wall(20.5, midtown, 0.0), 12.0, "A zero timescale froze the weather",
+                     1e-12);
+            close_to(scaled.wall(21.5, midtown, 9.0), 13.0,
+                     "An out-of-range timescale did not run at 1x", 1e-12);
+            close_to(scaled.wall(5.0, midtown, 2.0), 0,
+                     "A backwards sample on a timescaled clock did not re-anchor at 0", 0);
+            close_to(scaled.wall(6.0, midtown, .05), .05, "0.05x weather did not run at 0.05x",
+                     1e-12);
+        }
         // Selection: shot phase while a shot plays (live, or fixed-step export),
         // the wall clock otherwise; always finite and never negative.
         close_to(stage::weather_time(-1.0, 45.0), 45.0,
@@ -1435,6 +1457,39 @@ void stage_session_checks(Fixture& f) {
     std::memcpy(&published, f.mapping.data() + kEditorStatusOffset, sizeof(published));
     require((published.flags & kEditorStatusStage) != 0 && (published.flags & ~255u) == 0,
             "EditorStatus flags bit 7 did not report the Stage session");
+    // The Stage timescale is the published playback speed (clamped), and 1 on
+    // a replay.
+    const auto set_speed = [&](double speed) {
+        auto config = std::make_shared<EditorConfig>(*std::atomic_load(&dolly::gConfig));
+        config->sequence += 2;
+        config->playback_speed = speed;
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
+        editor_worker_tick(f.mapping.data(), true);
+    };
+    for (double speed : {.05, .25, 1.0, 2.0, 4.0}) {
+        set_speed(speed);
+        close_to(editor_stage_playback_speed(), speed,
+                 "The Stage timescale did not follow the published playback speed", 0);
+    }
+    // Non-finite or out-of-range published speeds fall back to 1.0.
+    for (double bad : {std::numeric_limits<double>::quiet_NaN(),
+                       std::numeric_limits<double>::infinity(), 0.0, 0.01, 10.0, -1.0}) {
+        set_speed(bad);
+        close_to(editor_stage_playback_speed(), 1.0,
+                 "An invalid playback speed leaked into the Stage timescale", 0);
+    }
+    set_speed(.25);
+    set_stage(false);
+    close_to(editor_stage_playback_speed(), 1.0, "A replay session ran at the Stage timescale",
+             0);
+    set_stage(true);
+    close_to(editor_stage_playback_speed(), .25, "The Stage timescale did not return", 0);
+    // Disconnected sessions fall back to 1.0 even with the Stage bit set.
+    editor_worker_tick(f.mapping.data(), false);
+    close_to(editor_stage_playback_speed(), 1.0,
+             "A disconnected session ran at the Stage timescale", 0);
+    editor_worker_tick(f.mapping.data(), true);
+    set_speed(1.0);
     playing = false;
     paused = false;
     seeking = false;
@@ -1451,6 +1506,67 @@ void stage_session_checks(Fixture& f) {
         require(!editor_enqueue(action, 1), "A replay-only action was queued in Stage");
     require(!editor_enqueue(EditorAction::SeekReplayTick, 128),
             "A replay tick seek was queued in Stage");
+    // Follow, the bone camera, Player POV, its duration and RenderLock read a
+    // replay's players and ticks: refused on a live stage.
+    {
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose zero{};
+        for (auto action :
+             {EditorAction::StopGameFollow, EditorAction::SetReplayHud,
+              EditorAction::SetAttachTarget,
+              EditorAction::SetAttachPoint, EditorAction::SetAttachSmoothing,
+              EditorAction::SetAttachHide, EditorAction::AttachCycleTarget,
+              EditorAction::AttachCyclePoint, EditorAction::AttachReset,
+              EditorAction::AttachPreview, EditorAction::AttachSnap,
+              EditorAction::SetAttachBone, EditorAction::SetSourceBlend,
+              EditorAction::OpenBonePicker, EditorAction::ExportRenderLock})
+            require(!editor_enqueue(action, 0), "A replay-only Follow / bone camera / RenderLock "
+                                                "action was queued in Stage");
+        require(!editor_enqueue(EditorAction::SetAttachOffsets, 0, &zero) &&
+                    !editor_enqueue(EditorAction::SetAttachVerticalAimLock, 1, &zero) &&
+                    !editor_enqueue(EditorAction::StartGameFollow, 200, &zero),
+                "A bone camera offset, aim lock or Follow start was queued in Stage");
+        require(!editor_enqueue(EditorAction::SetVideoSource, 1),
+                "Player POV was chosen as the Stage video source");
+        require(!editor_enqueue(EditorAction::SetPovDuration, 5),
+                "A Player POV duration was queued in Stage");
+        require(dolly::gLastEvent == dolly::gAcknowledged,
+                "A refused Stage action still reached the event ring");
+        // Stage keeps its timescale, the camera path source, the camera files,
+        // the Rig Reset and every cloth flag (Tails is bit 4).
+        const auto accepted = [&](EditorAction action, double value, const CameraPose* pose,
+                                  const char* message) {
+            require(editor_enqueue(action, value, pose), message);
+            dolly::gAcknowledged = dolly::gLastEvent;
+        };
+        accepted(EditorAction::SetPlaybackSpeed, .25, nullptr,
+                 "The Stage timescale (0.25x) was refused");
+        accepted(EditorAction::SetPlaybackSpeed, 4, nullptr, "The Stage timescale (4x) was refused");
+        require(!editor_enqueue(EditorAction::SetPlaybackSpeed, 5),
+                "An out-of-range Stage timescale was queued");
+        accepted(EditorAction::SetVideoSource, 0, nullptr,
+                 "The Stage camera path source was refused");
+        accepted(EditorAction::SetVideoAeCamera, 1, nullptr,
+                 "The After Effects camera export was refused in Stage");
+        accepted(EditorAction::SetVideoUsdCamera, 1, nullptr,
+                 "The USD camera export was refused in Stage");
+        accepted(EditorAction::SceneSandboxRigReset, 0, &zero,
+                 "The Rig drawer whole-pose Reset was refused in Stage");
+        for (double flags : {4.0, 5.0, 7.0}) {
+            CameraPose cloth{};
+            cloth[0] = flags;
+            cloth[1] = .5;
+            cloth[2] = .5;
+            cloth[3] = 1;
+            cloth[4] = 1;
+            accepted(EditorAction::SceneSandboxRigCloth, 0, &cloth,
+                     "A cloth edit with the Tails flag (bit 4) was refused");
+        }
+        CameraPose cloth{};
+        cloth[0] = 8;
+        require(!editor_enqueue(EditorAction::SceneSandboxRigCloth, 0, &cloth),
+                "A cloth edit with an unknown flag bit was queued");
+    }
     // Native flight with the stage identity: no replay, no pause, no fault 12.
     stage_command(Mode::Manual, 0, kAspect, true);
     status = f.frame();

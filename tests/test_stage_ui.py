@@ -365,6 +365,7 @@ class StageSessionGuardTests(AppCase):
             app._capture_view("append")
         self.assertEqual(captured_times, [2.5])
         self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
+        self.check_stage_export()
 
     def test_stage_anim_capture_lands_at_the_anim_playhead(self):
         # Stage + Anim: Add camera lands at the Anim playhead, sorted by time,
@@ -421,6 +422,59 @@ class StageSessionGuardTests(AppCase):
         ])
         capture({**stage, "stage_map": None}, 7.0)
         self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
+
+    def check_stage_export(self):
+        """Stage Export (shares the guard test's app: one more Tk app per run
+        exhausts the GDI budget of the whole suite)."""
+        app = self.app
+        app.video_source.set("Player POV")
+        app._video_source_changed()
+        app.video_reconstructed_audio.set(True)
+        app._refresh_video(self.stage_status())
+        state = lambda widget: str(widget.cget("state"))
+        # Player POV, its replay duration, Reconstructed audio and RenderLock
+        # read a replay: locked to the Camera path on a stage.
+        self.assertEqual(app.video_source.get(), "Camera path")
+        for widget in (app.video_source_combo, app.video_pov_duration_combo,
+                       app.video_reconstructed_audio_check, app.renderlock_export_button):
+            self.assertEqual(state(widget), "disabled")
+        self.assertEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
+        self.assertEqual(app.video_start_button.cget("text"), "Record video")
+        # The camera files and every other export setting stay available.
+        for widget in (app.video_ae_camera_check, app.video_usd_camera_check,
+                       app.video_game_audio_check, app.video_depth_checkbox,
+                       app.video_fixed_checkbox, *app.video_layer_checkboxes):
+            self.assertNotEqual(state(widget), "disabled")
+        for widget in (app.video_fps_combo, app.video_bitrate_combo, app.video_codec_combo,
+                       app.video_speed_combo):
+            self.assertEqual(state(widget), "readonly")
+        app.video_depth.set(True)
+        app._refresh_video(self.stage_status())
+        self.assertNotEqual(state(app.video_depth_exr_checkbox), "disabled")
+        # A real-time stage take is sized at Export speed (its shot plays at it).
+        from dolly.path import Keyframe, Project
+        app.project = Project(name="Stage", keyframes=[
+            Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+            Keyframe(time=2.0, x=5, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0)])
+        app.video_fps.set("30")
+        app.video_fixed_step.set(False)
+        app.video_export_speed.set("0.25")
+        self.assertIn("240 frames", self.gui.take_estimate_text(app))
+        # RenderLock refuses a stage even when asked directly.
+        with patch.object(app.controller, "status", return_value=self.stage_status()), \
+                patch.object(app, "_submit") as submit:
+            app._export_renderlock(destination="unused.crav")
+        submit.assert_not_called()
+        self.assertEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
+        # Back on a replay the source, its duration, audio and RenderLock return.
+        replay = {**self.stage_status(), "stage_map": None}
+        app._refresh_video(replay)
+        self.assertEqual(state(app.video_source_combo), "readonly")
+        self.assertEqual(state(app.video_pov_duration_combo), "readonly")
+        self.assertNotEqual(state(app.video_reconstructed_audio_check), "disabled")
+        self.assertNotEqual(state(app.renderlock_export_button), "disabled")
+        self.assertNotEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
+        self.assertIn("60 frames", self.gui.take_estimate_text(app))
 
     def test_replay_session_keeps_reconstructed_audio(self):
         app = self.app

@@ -322,6 +322,11 @@ bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) no
 // recorded clip stays in step with the footage. When it is paused the stage
 // keeps time with the wall clock.
 void set_session_clock(double replay_time, bool moving) noexcept;
+// View thread: the Stage timescale (0.05..4; 1 on a replay). While no replay
+// or shot moves the clock, the wall-clock steps of single clips, Anim Play
+// and cloth are scaled by it; a playing shot already runs at its own speed.
+void set_stage_timescale(double speed) noexcept;
+double stage_timescale() noexcept;
 // Game thread (the main view hook): the world position the main view
 // renders from this frame. Characters with Look at camera re-solve toward it
 // whenever it moves; a camera not published for a moment counts as unknown.

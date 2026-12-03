@@ -108,28 +108,38 @@ struct Clock {
 inline constexpr double kWeatherTickInterval = 1.0 / 64.0;
 
 // Seconds since the Stage session began (QPC seconds in, finite, monotonic,
-// never negative). `session` names the Stage (a hash of "stage:<map>"); 0
-// keeps the current one (the frames before the first camera command). A new
-// session, or time running backwards, starts again from 0.
+// never negative), scaled by the Stage timescale `speed` (0.05..4; anything
+// else counts as 1). Each frame adds its own QPC step times the speed it was
+// rendered at, so a timescale change never jumps the weather. `session` names
+// the Stage (a hash of "stage:<map>"); 0 keeps the current one (the frames
+// before the first camera command). A new session, or time running backwards,
+// starts again from 0.
 struct WeatherClock {
-    double anchor = -1;
+    double anchor = -1;    // the last QPC sample
+    double elapsed = 0;    // scaled seconds since the session began
     std::uint64_t session = 0;
 
     void reset() noexcept {
         anchor = -1;
+        elapsed = 0;
         session = 0;
     }
-    double wall(double now, std::uint64_t next_session) noexcept {
+    double wall(double now, std::uint64_t next_session, double speed = 1.0) noexcept {
         if (!(now == now) || now > 1e300 || now < -1e300)
             return 0;
+        if (!(speed >= 0.05 && speed <= 4.0))
+            speed = 1.0;
         if (next_session != 0 && next_session != session) {
             if (session != 0)
                 anchor = -1;
             session = next_session;
         }
-        if (anchor < 0 || now < anchor)
+        if (anchor < 0 || now < anchor) {
             anchor = now;
-        const double elapsed = now - anchor;
+            elapsed = 0;
+        }
+        elapsed += (now - anchor) * speed;
+        anchor = now;
         return elapsed > 0 ? elapsed : 0;
     }
 };

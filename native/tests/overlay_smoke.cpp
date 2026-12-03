@@ -4711,6 +4711,7 @@ static void shader_notice_regressions(float scale) {
 #include "rail_regressions.hpp"
 #include "anim_dock_regressions.hpp"
 #include "stage_dock_regressions.hpp"
+#include "stage_ui_regressions.hpp"
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -4881,6 +4882,11 @@ int main(int argc, char** argv) {
             rail_regressions(argc==3 ? argv[2] : nullptr);
             scene_gizmo_regressions(nullptr);
             stage_dock_regressions();
+            stage_ui_captures(nullptr);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {
+            stage_ui_captures(argv[2]);
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-motion") == 0) {

@@ -173,12 +173,26 @@ def follow_progress_in_footer(app, progress):
         app._footer_progress = None
 
 
+def stage_status_active(status) -> bool:
+    """True while ``status`` (controller.status()) describes a live stage."""
+    return bool(status and status.get("stage_map") and status.get("game_running") is not False)
+
+
+def stage_take_speed(fixed_step, speed, stage):
+    """The speed a take's shot plays at: Export speed for a fixed-step take,
+    and on a live stage also for a real-time take (the stage camera and its
+    animation follow the shot clock); a real-time replay take records 1x."""
+    return float(speed) if fixed_step or stage else 1.0
+
+
 def take_estimate_text(app):
     """Size of the next take from the current Export settings, or None."""
     try:
         keys = app.project.keyframes
-        pov = getattr(app, "video_source", None) is not None and app.video_source.get() == "Player POV"
-        if pov or (len(keys) == 1 and keys[0].source == "attach"):
+        stage = bool(getattr(app, "_stage_export", False))
+        pov = (not stage and getattr(app, "video_source", None) is not None
+               and app.video_source.get() == "Player POV")
+        if pov or (not stage and len(keys) == 1 and keys[0].source == "attach"):
             duration = float(app.video_pov_duration.get())
         elif len(keys) >= 2:
             duration = app.project.duration
@@ -186,7 +200,9 @@ def take_estimate_text(app):
             return None
         fixed = bool(app.video_fixed_step.get())
         speed = float(app.video_export_speed.get())
-        frames = capture_estimate.take_frames(duration, int(app.video_fps.get()), speed, fixed)
+        # A live stage plays a real-time take at Export speed too.
+        scaled = fixed or stage
+        frames = capture_estimate.take_frames(duration, int(app.video_fps.get()), speed, scaled)
         if frames is None:
             return None
         depth = bool(app.video_depth.get())
@@ -194,7 +210,7 @@ def take_estimate_text(app):
         layered = any(getattr(app, name, None) is not None and getattr(app, name).get()
                       for name in ("video_layer_world", "video_layer_players", "video_layer_effects"))
         return capture_estimate.estimate_line(
-            frames, capture_estimate.video_seconds(duration, speed, fixed), rate, per_pass=layered)
+            frames, capture_estimate.video_seconds(duration, speed, scaled), rate, per_pass=layered)
     except (AttributeError, ValueError, TypeError, tk.TclError):
         return None
 
@@ -332,6 +348,7 @@ def _finite(value: str, label: str) -> float:
 # The controller's message before any launch, and its Stage mode counterpart.
 IDLE_REPLAY_HINT = "Launch the hideout, connect and initialize the unlocker before loading your replay."
 IDLE_STAGE_HINT = "Choose a map and press START to open a live stage in Deadlock."
+STAGE_RENDERLOCK_HINT = "RenderLock (.crav) is for Replay mode."
 
 
 def _set_var(variable, value):
@@ -678,6 +695,8 @@ class DollyApp:
         self.clip_audio = None
         self._pending_auto_play = False
         self._take_play_speed = 1.0
+        self._take_stage_speed = None
+        self._stage_export = False
         # Layered takes capture exactly the authored path, so they finish
         # themselves when the shot completes instead of waiting for a manual
         # Finish press (post-shot frames carry no replay time anyway).
@@ -1360,6 +1379,10 @@ class DollyApp:
         if self.busy:
             self._renderlock_status("Finish the current operation before exporting the camera.")
             return
+        status_fn = getattr(getattr(self, "controller", None), "status", None)
+        if stage_status_active(status_fn() if callable(status_fn) else None):
+            self._renderlock_status(STAGE_RENDERLOCK_HINT)
+            return
         try:
             project = self._snapshot()
             validate_crav_project(project)
@@ -1682,10 +1705,15 @@ class DollyApp:
             return
         self._playback_failure_recovery_pending = False
         try:
-            pov = hasattr(self, "video_source") and self.video_source.get() == "Player POV"
+            controller = getattr(self, "controller", None)
+            status_fn = getattr(controller, "status", None)
+            stage = stage_status_active(status_fn() if callable(status_fn) else None)
+            # A live stage records its camera path; Player POV reads a replay.
+            pov = (not stage and hasattr(self, "video_source")
+                   and self.video_source.get() == "Player POV")
             self._pov_project = None
             bone_project = None
-            if not pov and len(self.project.keyframes) == 1 and self.project.keyframes[0].source == "attach":
+            if not stage and not pov and len(self.project.keyframes) == 1 and self.project.keyframes[0].source == "attach":
                 from .bone_picker import timed_attachment
                 bone_project = timed_attachment(self.project, self.video_pov_duration.get())
             if pov:
@@ -1769,14 +1797,18 @@ class DollyApp:
         frozen = False if pov else self.frozen.get()
         if frozen and project is not None:
             self._warn_frozen_tracks()
-        # Export speed only applies to fixed-step takes.
-        speed = options.speed if options.fixed_step else 1.0
+        # Export speed applies to fixed-step takes, and on a live stage also to
+        # a real-time take (its shot plays at that speed); a real-time replay
+        # take records at 1x.
+        speed = stage_take_speed(options.fixed_step, options.speed, stage)
         self._take_play_speed = speed
+        self._take_stage_speed = speed if stage and not options.fixed_step else None
         tracker = getattr(self, "_take_progress", None)
         if tracker is not None:
             tracker.begin(
                 capture_estimate.take_frames(project.duration, options.fps, options.speed,
-                                             options.fixed_step) if project is not None else None,
+                                             options.fixed_step or stage)
+                if project is not None else None,
                 depth=getattr(options, "depth", False), depth_exr=getattr(options, "depth_exr", False),
                 fixed_step=options.fixed_step)
         camera_project = project or Project.from_dict(self.project.to_dict())
@@ -1988,14 +2020,18 @@ class DollyApp:
                 elif getattr(self, "_bone_take_project", None) is not None:
                     self._play(project=self._bone_take_project, started=started)
                 else:
-                    self._play(started=started)
+                    stage_speed = getattr(self, "_take_stage_speed", None)
+                    self._take_stage_speed = None
+                    self._play(started=started, speed=stage_speed)
             elif state in ("failed", "cancelled", "completed", "idle"):
                 self._pending_auto_play = False
+                self._take_stage_speed = None
         self._advance_layer_pipeline()
         if state in ("failed", "cancelled") or (state == "completed" and not (
                 self._base_capture or self._layer_queue or self._active_layer_take or
                 self._pending_capture or self._pending_combine)):
             self._bone_take_project = None
+            self._take_stage_speed = None
 
     def _restore_scene_state(self, *, strict=False):
         errors = []
@@ -2379,6 +2415,7 @@ class DollyApp:
         return {"state": "completed", "layer": layer, "master": str(master)}
 
     def _refresh_video(self, controller_status):
+        self._stage_export = stage_status_active(controller_status)
         status = self.video_export.status()
         state = status.get("state", "idle")
         previous = getattr(self, "_last_video_state", "idle")
@@ -2554,10 +2591,34 @@ class DollyApp:
                        getattr(self, "video_usd_camera_check", None)):
             if widget is not None:
                 _set_widget_state(widget, check_state)
-        if controller_status.get("stage_map") and controller_status.get("game_running") is not False:
+        if self._stage_export:
             # Reconstructed audio rebuilds a replay's voices: a live stage has none.
             _set_var(self.video_reconstructed_audio, False)
             _set_widget_state(self.video_reconstructed_audio_check, "disabled")
+            # A live stage records its camera path: Player POV, its replay
+            # duration and RenderLock read a replay's players and ticks. The
+            # After Effects and USD camera files stay available.
+            source = getattr(self, "video_source", None)
+            if source is not None and source.get() != "Camera path":
+                source.set("Camera path")
+                self._video_source_changed()
+            for widget in (getattr(self, "video_source_combo", None),
+                           getattr(self, "video_pov_duration_combo", None)):
+                if widget is not None:
+                    _set_widget_state(widget, "disabled")
+            if getattr(self, "renderlock_card", None) is not None:
+                _set_widget_state(self.renderlock_export_button, "disabled")
+                if getattr(self, "_renderlock_cancel", None) is None:
+                    _set_var(self.renderlock_status_text, STAGE_RENDERLOCK_HINT)
+            self._stage_renderlock_hint = True
+        elif getattr(self, "_stage_renderlock_hint", False):
+            # Back on a replay: the RenderLock line returns to its own hint.
+            self._stage_renderlock_hint = False
+            if (getattr(self, "renderlock_card", None) is not None
+                    and self.renderlock_status_text.get() == STAGE_RENDERLOCK_HINT):
+                _set_var(self.renderlock_status_text,
+                         "Ready: exports the current shot's camera." if ready
+                         else export_page.LAUNCH_HINT)
         _set_widget_state(self.reshade_configure_button,
                           "normal" if ready and not active and not self.busy and not self.playing
                           else "disabled")
@@ -6054,7 +6115,9 @@ class DollyApp:
         self._submit("Applying playback speed",
                      lambda: self.controller.set_playback_speed(speed))
 
-    def _play(self, *, project=None, started=None):
+    def _play(self, *, project=None, started=None, speed=None):
+        chosen_speed = speed
+
         def operation():
             # One last chance to repair a shot authored at another replay rate
             # before the path runs; the controller only warns from here.
@@ -6065,7 +6128,9 @@ class DollyApp:
                 playback_project = copy.deepcopy(project)
             # Play shot always runs the complete shot, independently of the
             # selected key or the cursor used for single-frame previews.
-            speed = _finite(self.speed.get(), "Playback speed")
+            # A real-time stage take plays at its Export speed.
+            speed = (_finite(chosen_speed, "Export speed") if chosen_speed is not None
+                     else _finite(self.speed.get(), "Playback speed"))
             if not .05 <= speed <= 4:
                 raise ValueError("Playback speed must be between 0.05 and 4.")
             rate, frozen, hide_hud = int(self.rate.get()), self.frozen.get(), self.hide_hud.get()

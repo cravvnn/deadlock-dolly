@@ -4625,6 +4625,16 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 raise RuntimeError(
                     "Live speed changes require the native camera. Stop the shot and choose a speed before playing.")
             self._chosen_speed = speed
+            if self._demo is None and getattr(self, "_stage_map", None):
+                # Stage timescale: the native editor scales Stage Play shot, the
+                # Anim timeline, clips, cloth and weather by the published
+                # playback speed live. A fixed-step export slows the whole
+                # world through Export speed instead; no timescale cvar is used.
+                message = f"Stage timescale set to {numeric(speed)}x."
+                if playing and details is not None and details.get("stage"):
+                    message += " The playing shot keeps its speed until it plays again."
+                self._message(message)
+                return self.status()
             if self._demo is None:
                 self._message(f"Replay speed set to {numeric(speed)}x for the next replay.")
                 return self.status()

@@ -335,10 +335,12 @@ inline bool cloth_shot_cut(bool shot_live, double shot, bool last_from_shot,
 // The seconds one cloth step advances. A live shot steps by shot seconds
 // (zero on its first frame or a jump back), a moving replay by the replay's
 // own step (once per tick), and only paused interactive editing by the wall
-// clock. Always within [0, 0.25].
+// clock, scaled by `timescale` (the Stage timescale; 1 on a replay). Always
+// within [0, 0.25].
 inline float cloth_step_seconds(bool shot_live, double shot, bool replay_moving,
                                 double replay_step, double now, bool last_from_shot,
-                                double last_shot, double last_wall, bool same_tick) noexcept {
+                                double last_shot, double last_wall, bool same_tick,
+                                double timescale = 1.0) noexcept {
     auto clamp = [](double v) { return float(v < 0.0 ? 0.0 : (v > 0.25 ? 0.25 : v)); };
     if (shot_live)
         return cloth_shot_cut(shot_live, shot, last_from_shot, last_shot)
@@ -346,7 +348,9 @@ inline float cloth_step_seconds(bool shot_live, double shot, bool replay_moving,
                    : clamp(shot - last_shot);
     if (replay_moving)
         return same_tick ? 0.0f : clamp(replay_step);
-    return last_wall < 0.0 ? 0.0f : clamp(now - last_wall);
+    if (!(timescale > 0.0) || !(timescale < 1e9))
+        timescale = 1.0;
+    return last_wall < 0.0 ? 0.0f : clamp((now - last_wall) * timescale);
 }
 
 // Run the secondary pass on `model` (one model-space transform per bone, the

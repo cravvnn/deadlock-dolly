@@ -928,5 +928,202 @@ class StageSandboxTests(unittest.TestCase):
         self.assertTrue(restored.objects[0].include_in_players)
 
 
+class StageTimescaleTests(unittest.TestCase):
+    """Stage Timescale reuses the published playback speed (no demo, no cvar)."""
+
+    def test_stage_timescale_needs_no_replay_and_sends_no_timescale_cvar(self):
+        controller, console = stage_controller()
+        self.assertIsNone(controller._demo)
+        for speed in (.05, .25, 1, 2, 4):
+            status = controller.set_playback_speed(speed)
+            self.assertEqual(controller._chosen_speed, float(speed))
+            self.assertEqual(status["message"], f"Stage timescale set to {speed:g}x.")
+        self.assertFalse(any("demo_timescale" in sent or "host_timescale" in sent
+                             or "sv_cheats" in sent for sent in console.requests))
+
+    def test_stage_timescale_refuses_invalid_speeds(self):
+        controller, _ = stage_controller()
+        controller.set_playback_speed(.5)
+        for bad in (0, .01, 4.5, -1, float("nan"), float("inf"), True, "1"):
+            with self.assertRaises(ValueError):
+                controller.set_playback_speed(bad)
+        self.assertEqual(controller._chosen_speed, .5)
+
+    def test_a_playing_stage_shot_keeps_its_speed_until_it_plays_again(self):
+        controller, _ = stage_controller()
+        controller._playback_details = {"stage": "dl_midtown", "speed": 1.0,
+                                        "camera_backend": "native"}
+        controller._thread = SimpleNamespace(is_alive=lambda: True)
+        status = controller.set_playback_speed(.25)
+        self.assertEqual(controller._playback_details["speed"], 1.0)
+        self.assertIn("Stage timescale set to 0.25x.", status["message"])
+        self.assertIn("keeps its speed until it plays again", status["message"])
+
+    def test_replay_without_a_demo_keeps_its_message(self):
+        controller = Controller()
+        status = controller.set_playback_speed(.5)
+        self.assertEqual(status["message"], "Replay speed set to 0.5x for the next replay.")
+
+
+def _stage_camera_track(path, project, fps, speed, *, fixed_step=True):
+    """A complete v2 camera track as the native view hook writes it for a
+    Stage take: one row per encoded frame, the shot phase advancing
+    speed / fps per frame. Returns the matching recorder status."""
+    import json
+    from dolly import camera_export
+    duration = project.duration
+    frames = int(round(duration * fps / speed))
+    rows = []
+    for index in range(frames):
+        phase = min(duration, index * speed / fps)
+        pose = project.evaluate(phase)
+        rows.append([index, index / fps, phase, pose["x"], pose["y"], pose["z"], pose["pitch"],
+                     pose["yaw"], pose["roll"], 90.0, index / fps])
+    data = {"format": "deadlock-dolly-camera-track", "version": 2,
+            "fields": camera_export.CAMERA_FIELDS_V2, "fps": fps, "fixed_step": fixed_step,
+            "frames_written": frames, "frames": rows, "complete": True,
+            "width": 1920, "height": 1080, "first_qpc": 1000, "qpc_frequency": 10000000,
+            "source": "native-view-hook", "depth": False}
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return {"frames_written": frames, "video_first_qpc": 1000, "qpc_frequency": 10000000,
+            "width": 1920, "height": 1080, "fps": fps}
+
+
+class StageCameraExportTests(unittest.TestCase):
+    """After Effects (.jsx) and USD / Blender (.usda) camera files from a Stage take."""
+
+    def setUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.project = Project(name="Stage", start_tick=0, keyframes=[
+            Keyframe(time=0.0, x=0, y=0, z=100, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
+            Keyframe(time=2.0, x=200, y=50, z=120, pitch=10, yaw=45, roll=0, aspect_ratio=1.0)])
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def export(self, fps, speed, fixed_step):
+        from dolly import capture_estimate
+        from dolly.gui import DollyApp, stage_take_speed
+        # The speed _start_video_recording hands the camera exporters on a stage.
+        take_speed = stage_take_speed(fixed_step, speed, True)
+        self.assertEqual(take_speed, speed)
+        video = self.root / f"stage_{fps}_{speed:g}.mp4"
+        track = video.with_name(video.name + ".camera-track.json")
+        status = _stage_camera_track(track, self.project, fps, take_speed, fixed_step=fixed_step)
+        # The take's progress estimate (stage: Export speed applies) agrees
+        # with the recorded frame count.
+        self.assertEqual(capture_estimate.take_frames(self.project.duration, fps, speed, True),
+                         status["frames_written"])
+        logged = []
+        camera_take = (self.project, fps, take_speed, False)
+        stub = SimpleNamespace(_ae_camera_take=camera_take, _usd_camera_take=camera_take,
+                               _log=logged.append,
+                               status_text=SimpleNamespace(set=logged.append),
+                               _submit=lambda _title, work, done: done(work()))
+        DollyApp._export_camera(stub, video, status)
+        return video, logged, status
+
+    def check(self, video, logged, status):
+        jsx = video.with_name(video.stem + "_camera.jsx")
+        usda = video.with_name(video.stem + "_camera.usda")
+        self.assertTrue(jsx.is_file(), logged)
+        self.assertTrue(usda.is_file(), logged)
+        self.assertFalse([line for line in logged if "was not saved" in line], logged)
+        self.assertIn(f"After Effects camera saved to {jsx}", logged)
+        self.assertIn(f"USD camera saved to {usda}", logged)
+        text = usda.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("#usda 1.0"), text[:40])
+        self.assertIn(str(status["frames_written"] - 1), text)
+        self.assertIn(video.name, jsx.read_text(encoding="utf-8"))
+
+    def test_real_time_stage_take_at_1x(self):
+        video, logged, status = self.export(30, 1.0, False)
+        self.assertEqual(status["frames_written"], 60)
+        self.check(video, logged, status)
+
+    def test_real_time_stage_take_in_slow_motion(self):
+        video, logged, status = self.export(30, .25, False)
+        self.assertEqual(status["frames_written"], 240)
+        self.check(video, logged, status)
+
+    def test_fixed_step_stage_take_in_slow_motion(self):
+        video, logged, status = self.export(30, .25, True)
+        self.assertEqual(status["frames_written"], 240)
+        self.check(video, logged, status)
+
+    def test_a_replay_real_time_take_still_records_at_1x(self):
+        from dolly.gui import stage_status_active, stage_take_speed
+        self.assertEqual(stage_take_speed(False, .25, False), 1.0)
+        self.assertEqual(stage_take_speed(True, .25, False), .25)
+        self.assertEqual(stage_take_speed(False, .25, True), .25)
+        self.assertTrue(stage_status_active({"stage_map": "dl_midtown", "game_running": True}))
+        self.assertFalse(stage_status_active({"stage_map": "dl_midtown", "game_running": False}))
+        self.assertFalse(stage_status_active({"stage_map": None}))
+        self.assertFalse(stage_status_active(None))
+
+
+class StageRigResetTests(unittest.TestCase):
+    """The Rig drawer Reset ends every pose edit and keeps the Anim clips,
+    the cloth settings and the base pose."""
+
+    def test_reset_keeps_the_anim_clips_and_cloth(self):
+        import test_anim_timeline as anim_cases
+        import test_rig_pose as rig_cases
+        from dolly import rig_pose
+
+        case = anim_cases.DispatchTests()
+        app = case.make_app()
+        case.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        hero = len(app.project.objects) - 1
+        self.assertTrue(app.project.objects[hero].is_character)
+        case.dispatch(app, "scene_anim_clip", hero, [0, 0x1001, 0.0, 1.0, 1.0, 3, 0])
+        case.dispatch(app, "scene_anim_clip", hero, [0, 0x1002, 0.6, 1.6, 1.0, 2, 0])
+        clips = [dict(clip) for clip in app.project.anim_timeline["clips"]]
+        self.assertEqual(len(clips), 2)
+        # Quick pose, a bone, hands, limb IK and cloth (Tails is flag bit 4).
+        case.dispatch(app, "scene_sandbox_rig_control", hero, [1, 35, 0, 0, 0, 0, 0])
+        key = rig_pose.bone_key("head")
+        case.dispatch(app, "scene_sandbox_rig_bone", hero, [key, 10, 20, 30, 0, 0, 0])
+        case.dispatch(app, "scene_sandbox_rig_detail", hero,
+                      [0, *rig_cases.packed([0, 0, 0, 0, 2, 100, 0, 90]), 0, 0, 0, 0])
+        case.dispatch(app, "scene_sandbox_rig_ik", hero, [2, -10.8, 8.6, 8.8, -3.7, 1, 0])
+        case.dispatch(app, "scene_sandbox_rig_cloth", hero, [1 | 4, .5, .5, 1, 1, 0])
+        posed = app.project.objects[hero].rig_pose
+        for part in ("controls", "bones", "hands", "ik"):
+            self.assertIn(part, posed)
+        cloth = rig_pose.cloth_of(posed)
+        self.assertTrue(cloth["tails"] and cloth["enabled"])
+        case.dispatch(app, "scene_sandbox_rig_reset", hero, [0, 0, 0, 0, 0, 0, 0])
+        reset = app.project.objects[hero].rig_pose
+        for part in ("controls", "bones", "hands", "face", "extras", "ik", "clip"):
+            self.assertNotIn(part, reset)
+        self.assertEqual(rig_pose.cloth_of(reset), cloth)
+        self.assertEqual(rig_pose.preset_of(reset), rig_pose.preset_of(posed))
+        self.assertEqual([dict(clip) for clip in app.project.anim_timeline["clips"]], clips)
+
+    def test_reset_with_anim_pose_keys_keeps_clips_and_zeros_playhead_pose(self):
+        import test_anim_timeline as anim_cases
+        from dolly import anim_timeline, rig_pose
+
+        case = anim_cases.DispatchTests()
+        app = case.make_app()
+        case.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        hero = len(app.project.objects) - 1
+        uid = app.project.objects[hero].uid
+        case.dispatch(app, "scene_anim_clip", hero, [0, 0x1001, 0.0, 1.0, 1.0, 3, 0])
+        case.dispatch(app, "scene_sandbox_rig_control", hero, [1, 35, 0, 0, 0, 0, 0])
+        # Key the posed character at 0.0 s, then click Rig Reset.
+        case.dispatch(app, "scene_anim_pose_key", hero, [0, 0.0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.anim_timeline["poses"]), 1)
+        case.dispatch(app, "scene_sandbox_rig_reset", hero, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.anim_timeline["clips"]), 1)
+        shown = anim_timeline.evaluate_pose(app.project.anim_timeline, uid, 0.0)
+        self.assertEqual(shown, {})
+        for part in ("controls", "bones", "hands", "face", "extras", "ik", "clip"):
+            self.assertNotIn(part, app.project.objects[hero].rig_pose)
+
+
 if __name__ == "__main__":
     unittest.main()

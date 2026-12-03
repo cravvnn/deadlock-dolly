@@ -1574,6 +1574,7 @@ dolly/anim_timeline.py
 tests/test_anim_timeline.py
 native/include/dolly_stage.hpp
 native/tests/stage_dock_regressions.hpp
+native/tests/stage_ui_regressions.hpp
 dolly/stage_mode.py
 tests/test_stage_mode.py
 tests/test_stage_weather.py

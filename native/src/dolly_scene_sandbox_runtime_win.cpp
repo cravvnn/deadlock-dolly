@@ -342,6 +342,9 @@ struct RigState {
     std::uint32_t cloth_clip = 0;
     double cloth_time = -1.0;
     bool cloth_idle = false;
+    // The last solve carried pose edits (quick pose, bones, hands / face /
+    // extras or limb IK): a Reset back to none snaps the drape to rest.
+    bool cloth_posed = false;
     bool cloth_from_timeline = false;
     std::uint32_t cloth_revision = 0;
     bool cloth_live = false;  // the last solve applied the pass
@@ -578,7 +581,10 @@ std::atomic<bool> gReplayMoving{false};
 std::atomic<std::uint32_t> gReplayStamp{0};
 double gStageTime = 0.0;
 double gLastWall = -1.0;
+// The Stage timescale the wall clock runs at (set_stage_timescale).
+std::atomic<double> gStageTimescale{1.0};
 double gLastReplay = -1.0;
+double gLastShot = -1.0;
 // What each character's clip showed on the last tick, and Freeze to pose.
 std::mutex gClipMutex;
 std::array<ClipStatus, scene_sandbox::kMaxItems> gClipStatus{};
@@ -640,6 +646,7 @@ struct ClothClock {
     double shot = -1.0;
     bool moving = false;
     double replay = 0.0;
+    double timescale = 1.0;  // the Stage timescale for wall-clock steps
 };
 ClothClock gClothClock{};
 
@@ -2340,7 +2347,7 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
     rig::ClothStep step;
     step.dt = rig::cloth_step_seconds(clock.shot_live, clock.shot, clock.moving, clock.replay, now,
                                  state.cloth_from_shot, state.cloth_shot_time, state.cloth_at,
-                                 state.cloth_tick == tick);
+                                 state.cloth_tick == tick, clock.timescale);
     step.pose = pose;
     const std::uint32_t clip_id = clip && clip->active ? clip->id : 0u;
     const bool from_timeline = clip_id && clip->from_timeline;
@@ -2359,6 +2366,11 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
                !same_source || idle != state.cloth_idle ||
                (clip_id && (clip_time < state.cloth_time ||
                             clip_time - state.cloth_time > kLongestStep));
+    // A pose Reset (edits gone) re-drapes from rest at once, even on a held
+    // (paused) clip frame, instead of swinging back from the old pose.
+    const bool posed = pose && (pose->edited() || pose->ik.active());
+    step.cut = step.cut || (state.cloth_posed && !posed);
+    state.cloth_posed = posed;
     std::uint32_t expected = uid;
     if (gClothResetUid.compare_exchange_strong(expected, 0, std::memory_order_acq_rel))
         state.cloth_state.reset();
@@ -2670,26 +2682,42 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
 // clip that just stopped, or a pending freeze). The palette, the posed-limb
 // bounds and the grounded drop shadow follow every new frame.
 struct StageStep {
-    double wall = 0.0;    // wall seconds since the last tick (<= 0.1)
+    double wall = 0.0;    // wall seconds since the last tick (<= 0.1), timescaled
     double replay = 0.0;  // replay seconds while the replay moves
     bool moving = false;
+    bool shot_live = false;
+    double shot = -1.0;
+    double timescale = 1.0;
 };
 StageStep advance_stage_clock() noexcept {
     StageStep result;
     const double wall = wall_seconds();
-    const double wall_step = gLastWall < 0.0 ? 0.0 : std::clamp(wall - gLastWall, 0.0, 0.1);
+    // The Stage timescale slows or speeds the wall clock (single clips, Anim
+    // Play); a moving replay or shot already carries its own speed.
+    result.timescale = stage_timescale();
+    const double wall_step =
+        gLastWall < 0.0 ? 0.0 : std::clamp(wall - gLastWall, 0.0, 0.1) * result.timescale;
     gLastWall = wall;
     const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+    const double shot = gShotTime.load(std::memory_order_acquire);
+    const bool shot_live = shot >= 0.0 && std::isfinite(shot) &&
+                           tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
     const bool fresh = tick - gReplayStamp.load(std::memory_order_acquire) <= 3u;
     const bool moving = fresh && gReplayMoving.load(std::memory_order_acquire);
     const double replay = gReplayTime.load(std::memory_order_acquire);
     double step = wall_step;
-    if (moving && std::isfinite(replay) && gLastReplay >= 0.0)
+    if (shot_live) {
+        step = gLastShot >= 0.0 ? std::clamp(shot - gLastShot, 0.0, 0.25) : 0.0;
+    } else if (moving && std::isfinite(replay) && gLastReplay >= 0.0) {
         step = std::clamp(replay - gLastReplay, 0.0, 0.25);
+    }
+    gLastShot = shot_live ? shot : -1.0;
     gLastReplay = moving && std::isfinite(replay) ? replay : -1.0;
     gStageTime += step;
     result.wall = wall_step;
     result.moving = moving;
+    result.shot_live = shot_live;
+    result.shot = shot_live ? shot : -1.0;
     result.replay = moving ? step : 0.0;
     return result;
 }
@@ -4116,6 +4144,15 @@ void set_session_clock(double replay_time, bool moving) noexcept {
     gReplayStamp.store(gTicks.load(std::memory_order_relaxed), std::memory_order_release);
 }
 
+void set_stage_timescale(double speed) noexcept {
+    gStageTimescale.store(std::isfinite(speed) ? std::clamp(speed, 0.05, 4.0) : 1.0,
+                          std::memory_order_release);
+}
+
+double stage_timescale() noexcept {
+    return gStageTimescale.load(std::memory_order_acquire);
+}
+
 void tick_on_game_thread() noexcept {
     gTicks.fetch_add(1, std::memory_order_relaxed);
     const bool stopping = gShutdownRequested.load(std::memory_order_acquire) != 0;
@@ -4249,13 +4286,11 @@ void tick_on_game_thread() noexcept {
     gClipPreviewLive = preview;
     const StageStep stage_step = advance_stage_clock();
     {
-        const double shot = gShotTime.load(std::memory_order_acquire);
-        const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
-        gClothClock.shot_live = shot >= 0.0 && std::isfinite(shot) &&
-                                tick - gShotStamp.load(std::memory_order_acquire) <= 3u;
-        gClothClock.shot = gClothClock.shot_live ? shot : -1.0;
+        gClothClock.shot_live = stage_step.shot_live;
+        gClothClock.shot = stage_step.shot;
         gClothClock.moving = stage_step.moving;
         gClothClock.replay = stage_step.replay;
+        gClothClock.timescale = stage_step.timescale;
     }
     advance_anim_clock(stage_step);
     const bool anim_moves = gAnim && !gAnim->moves.empty();

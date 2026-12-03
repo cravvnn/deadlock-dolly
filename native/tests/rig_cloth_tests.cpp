@@ -665,6 +665,26 @@ void test_shot_determinism() {
             "paused editing follows the wall clock");
     require(cloth_step_seconds(false, -1.0, false, 0.0, 5.0, false, -1.0, -1.0, false) == 0.0f,
             "the first wall-clock solve steps nothing");
+    // The Stage timescale scales only the paused wall-clock step: a shot or a
+    // moving replay already carries its own speed.
+    require(std::abs(cloth_step_seconds(false, -1.0, false, 0.0, 1.1, false, -1.0, 1.0, false,
+                                        0.25) - 0.025f) < 1e-5f,
+            "0.25x paused editing steps a quarter of the wall clock");
+    require(std::abs(cloth_step_seconds(false, -1.0, false, 0.0, 1.1, false, -1.0, 1.0, false,
+                                        2.0) - 0.2f) < 1e-5f,
+            "2x paused editing steps twice the wall clock");
+    require(cloth_step_seconds(false, -1.0, false, 0.0, 1.1, false, -1.0, 1.0, false, 4.0) ==
+                0.25f,
+            "a timescaled wall-clock step still clamps");
+    require(std::abs(cloth_step_seconds(false, -1.0, false, 0.0, 1.1, false, -1.0, 1.0, false,
+                                        std::numeric_limits<double>::quiet_NaN()) - 0.1f) < 1e-5f,
+            "a NaN timescale runs at 1x");
+    require(std::abs(cloth_step_seconds(false, -1.0, true, 0.05, 99.0, false, -1.0, 1.0, false,
+                                        0.25) - 0.05f) < 1e-6f,
+            "a moving replay ignores the Stage timescale");
+    require(std::abs(cloth_step_seconds(true, 1.0 + 1.0 / 60.0, false, 0.0, 99.0, true, 1.0, 1.0,
+                                        false, 0.25) - 1.0f / 60.0f) < 1e-6f,
+            "a live shot ignores the Stage timescale");
 
     Fixture f;
     ClothSettings settings;

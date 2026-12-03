@@ -1043,11 +1043,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     status.frame_count = ++frames;
     status.hook_calls = gHookCalls.load();
     double now = now_seconds();
-    // The Stage weather clock runs from the session's first view; leaving the
-    // Stage (or another Stage map) starts it again.
+    // The Stage weather clock runs from the session's first view at the Stage
+    // timescale; leaving the Stage (or another Stage map) starts it again. A
+    // playing shot follows its own phase (weather_time), and the sandbox wall
+    // clock (single clips, Anim Play, cloth) runs at the same timescale.
+    const double stage_speed = stage_session ? editor_stage_playback_speed() : 1.0;
+    scene_sandbox_runtime::set_stage_timescale(stage_speed);
     if (stage_session)
         gStageWeatherWall = gStageWeatherClock.wall(
-            now, stage_command ? stage::session_key(command->wire.demo_name) : 0);
+            now, stage_command ? stage::session_key(command->wire.demo_name) : 0, stage_speed);
     else {
         gStageWeatherClock.reset();
         gStageWeatherWall = 0;

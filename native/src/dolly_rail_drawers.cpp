@@ -42,13 +42,16 @@ constexpr const char* kLightSoftnessTip =
     "a wider beam falloff. 0 % is the original hard light.";
 // Frames of the take the current Export settings would record; 0 when its
 // length is unknown (a free-camera take). Same rule as the desktop estimate.
+// A live stage records its camera path only, and plays a real-time take at
+// Export speed too (dolly/gui.py stage_take_speed).
 std::uint64_t export_take_frames(const EditorSnapshot& s) noexcept {
     double seconds = 0;
-    if (s.video_pov || (s.camera_count == 1 && s.attach_selected))
+    if (!s.stage && (s.video_pov || (s.camera_count == 1 && s.attach_selected)))
         seconds = s.pov_duration;
     else if (s.camera_count >= 2)
         seconds = s.duration;
-    return estimate::take_frames(seconds, s.video_fps, s.video_speed, s.video_fixed_step);
+    return estimate::take_frames(seconds, s.video_fps, s.video_speed,
+                                 s.video_fixed_step || s.stage);
 }
 // Estimate and progress lines keep two lines of height, so the divider and the
 // controls below do not jump when the text wraps or its numbers grow.
@@ -61,8 +64,9 @@ void two_line_text(const std::string& text, const ImVec4& color) {
 }
 double export_take_seconds(const EditorSnapshot& s) noexcept {
     const double seconds =
-        s.video_pov || (s.camera_count == 1 && s.attach_selected) ? s.pov_duration : s.duration;
-    return estimate::video_seconds(seconds, s.video_speed, s.video_fixed_step);
+        !s.stage && (s.video_pov || (s.camera_count == 1 && s.attach_selected)) ? s.pov_duration
+                                                                                 : s.duration;
+    return estimate::video_seconds(seconds, s.video_speed, s.video_fixed_step || s.stage);
 }
 constexpr double speeds[]{.05, .1, .25, .5, 1, 2, 4};
 const char* speed_labels[]{"0.05x", "0.1x", "0.25x", "0.5x", "1x", "2x", "4x"};
@@ -305,8 +309,9 @@ void rig_bone_card(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& 
                    unsigned selected_index, const scene_sandbox_runtime::RigInfo* info,
                    const rig::Pose* pose) {
     if (!info) {
-        f::Wrapped("Bones list once the character is live in the replay.", t::text_dim,
-                   k::Role::Small);
+        f::Wrapped(editor_snapshot().stage ? "Bones list once the character is live on the stage."
+                                           : "Bones list once the character is live in the replay.",
+                   t::text_dim, k::Role::Small);
         return;
     }
     int region = sandbox.rig_region >= int(rig::Region::Count) || sandbox.rig_region < 0
@@ -2449,6 +2454,48 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
         }
     }
 }
+// After a whole-pose Reset is queued: drop every edit still travelling to the
+// editor (hands / face / extras, limb IK, the Quick pose and Selected bone
+// sliders), end a viewport ring or diamond drag held on the character, and
+// show the reset at once until the publication catches up.
+void rig_reset_sent(RailDesignState& d, std::uint32_t uid, std::uint32_t seq, double now) {
+    auto& sandbox = d.sandbox;
+    sandbox.ik_edit.until = -1;
+    sandbox.ik_edit.dragging = false;
+    sandbox.ik_edit.value = {};
+    sandbox.ik_limb = -1;
+    sandbox.detail_edit.until = -1;
+    sandbox.detail_edit.dragging = false;
+    sandbox.detail_edit.value = {};
+    for (auto& entry : d.numbers)
+        if (!entry.second.active)
+            entry.second.pending_until = 0;
+    auto& ring = sandbox.ring;
+    if (ring.uid == uid && (ring.active || ring.override_active)) {
+        scene_sandbox_runtime::clear_bone_drag_override();
+        ring.active = false;
+        ring.override_active = false;
+        ring.override_until = -1;
+        ring.override_seq = 0;
+    }
+    auto& ik = sandbox.ik_drag;
+    if (ik.uid == uid && (ik.active || ik.override_active)) {
+        scene_sandbox_runtime::clear_ik_drag_override();
+        ik.active = false;
+        ik.override_active = false;
+        ik.override_until = -1;
+        ik.override_seq = 0;
+    }
+    // The drawer clip goes with the pose: drop an optimistic apply too.
+    if (sandbox.clips.pending_uid == uid)
+        sandbox.clips.pending_until = -1;
+    const auto timeline = editor_scene_anim_snapshot();
+    sandbox.rig_reset_uid = uid;
+    sandbox.rig_reset_seq = seq;
+    sandbox.rig_reset_anim_seq = timeline ? timeline->sequence : 0u;
+    sandbox.rig_reset_had_poses = timeline && timeline->has_poses(uid);
+    sandbox.rig_reset_until = now + 1;
+}
 }  // namespace
 // The drawer's gestures, behind the header (i).
 constexpr const char* kRigHeaderInfo =
@@ -2505,10 +2552,9 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     const auto rig_info = scene_sandbox_runtime::rig_info(item.uid);
     const auto rig_poses = editor_scene_rig_snapshot();
     // With pose keys the drawer shows (and edits from) the pose the timeline
-    // puts the character in at the Anim clock, not the stored base.
+    // puts the character in at the Anim clock, masked by an in-flight Reset.
     rig::Pose keyed_pose;
-    const rig::Pose* pose =
-        anim_shown_pose(item.uid, rig_poses ? rig_poses->find(item.uid) : nullptr, keyed_pose);
+    const rig::Pose* pose = rig_shown_pose(sandbox, item.uid, rig_poses.get(), now, keyed_pose);
     const bool posed = pose && (pose->edited() || pose->ik.active());
     const bool idle = pose && pose->preset == rig::Preset::Idle;
     if (!header) {
@@ -2604,13 +2650,19 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         const float state_width = std::ceil(k::TextWidth(state, k::Role::Small));
         k::Spring(state_width + 10 + reset_width);
         k::Text(state, t::text_dim, k::Role::Small, 18, state_width);
-        if (k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary,
-                      !(posed || clip_id != 0))) {
+        // A viewport ring or diamond drag still held on this character is an
+        // edit too: Reset ends it at once.
+        const bool ring_held = sandbox.ring.override_active && sandbox.ring.uid == item.uid;
+        const bool ik_held = sandbox.ik_drag.override_active && sandbox.ik_drag.uid == item.uid;
+        const bool resettable = posed || clip_id != 0 || ring_held || ik_held;
+        const bool reset_clicked =
+            k::Button("Reset##sandbox-rig-reset", reset_width, k::Btn::Secondary, !resettable);
+        k::ItemTooltip("Reset pose edits (Quick pose, Bones, Limb IK, Hands, Face, Extras). "
+                       "Keeps Anim timeline clips.");
+        if (reset_clicked) {
             CameraPose p{};
-            if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p)) {
-                sandbox.ik_edit.until = -1;
-                sandbox.ik_limb = -1;
-            }
+            if (d.send(EditorAction::SceneSandboxRigReset, selected_index, &p))
+                rig_reset_sent(d, item.uid, rig_poses ? rig_poses->sequence : 0u, now);
         }
     }
     k::EndRow();
@@ -2677,29 +2729,45 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             f::Greyed dim(!live);
             char saved[32];
             std::snprintf(saved, sizeof(saved), "%u saved", s.camera_count);
-            k::SectionTitle("Replay and shot", nullptr, saved);
+            k::SectionTitle(s.stage ? "Stage and shot" : "Replay and shot", nullptr, saved);
             k::VGap(15);
-            constexpr int steps[]{1, 2, 5, 10, 25};
-            const char* labels[]{"1 tick", "2 ticks", "5 ticks", "10 ticks", "25 ticks"};
-            int step = 0;
-            for (int i = 0; i < 5; ++i)
-                if (steps[i] == lite_tick_step_)
-                    step = i;
-            const bool step_off = s.playing || s.attach_preview;
-            k::BeginRow(30, 8);
-            if (k::Dropdown("##cam-step", &step, labels, 5, 88, step_off))
-                lite_tick_step_ = steps[step];
-            k::Spring(65);
-            if (k::ChevronButton("##cam-back", k::Dir::Left, step_off))
-                d.send(EditorAction::StepReplayTicks, -lite_tick_step_);
-            k::HGap(-3);
-            if (k::ChevronButton("##cam-next", k::Dir::Right, step_off))
-                d.send(EditorAction::StepReplayTicks, lite_tick_step_);
-            k::EndRow();
-            k::VGap(10);
+            // A live stage has no replay ticks to step through.
+            if (!s.stage) {
+                constexpr int steps[]{1, 2, 5, 10, 25};
+                const char* labels[]{"1 tick", "2 ticks", "5 ticks", "10 ticks", "25 ticks"};
+                int step = 0;
+                for (int i = 0; i < 5; ++i)
+                    if (steps[i] == lite_tick_step_)
+                        step = i;
+                const bool step_off = s.playing || s.attach_preview;
+                k::BeginRow(30, 8);
+                if (k::Dropdown("##cam-step", &step, labels, 5, 88, step_off))
+                    lite_tick_step_ = steps[step];
+                k::Spring(65);
+                if (k::ChevronButton("##cam-back", k::Dir::Left, step_off))
+                    d.send(EditorAction::StepReplayTicks, -lite_tick_step_);
+                k::HGap(-3);
+                if (k::ChevronButton("##cam-next", k::Dir::Right, step_off))
+                    d.send(EditorAction::StepReplayTicks, lite_tick_step_);
+                k::EndRow();
+                k::VGap(10);
+            }
             int speed = nearest(s.playback_speed, speeds, 7);
-            if (row_dropdown("Speed", "##cam-speed", &speed, speed_labels, 7, false, 0, 48))
+            if (s.stage) {
+                // Stage timescale: Play shot, the Anim timeline, clips, cloth and
+                // weather. A fixed-step export slows the whole world instead.
+                k::BeginRow(30, 10);
+                k::Label("Timescale", 64);
+                const bool changed = k::Dropdown("##cam-speed", &speed, speed_labels, 7, 0, locked);
+                k::ItemTooltip("Scales Stage shot playback, Anim timeline Play, clips, cloth and "
+                               "weather. Fixed-step export uses Export speed.");
+                k::EndRow();
+                if (changed)
+                    d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+            } else if (row_dropdown("Speed", "##cam-speed", &speed, speed_labels, 7, false, 0,
+                                    48)) {
                 d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
+            }
             split();
             k::BeginRow(30, 8);
             const auto cap = binding(EditorAction::Capture);
@@ -2751,8 +2819,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             int rate = s.playback_rate == 30 ? 0 : s.playback_rate == 120 ? 2 : 1;
             if (row_dropdown("Updates / s", "##cam-updates", &rate, rates, 3, s.playing, 0, 76))
                 d.send(EditorAction::SetPlaybackRate, rate == 0 ? 30 : rate == 1 ? 60 : 120);
-            k::VGap(10);
-            check("Show game HUD during replay", s.replay_show_hud, EditorAction::SetReplayHud);
+            if (!s.stage) {
+                k::VGap(10);
+                check("Show game HUD during replay", s.replay_show_hud,
+                      EditorAction::SetReplayHud);
+            }
         }
         split();
         draw_kara_footer(s);
@@ -2778,7 +2849,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             for (auto& name : names)
                 items.push_back(name.c_str());
-            const bool off = !s.follow_available || s.playing || !s.paused || s.attach_preview;
+            const bool off = s.stage || !s.follow_available || s.playing || !s.paused ||
+                             s.attach_preview;
+            if (s.stage) {
+                k::Notice("Follow is for Replay mode and is unavailable on a live stage.");
+                k::VGap(10);
+            }
             k::BeginRow(30, 10);
             k::Label("Replay hero", 80);
             int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
@@ -2788,18 +2864,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 d.follow_handle = roster.players[chosen].handle;
             k::EndRow();
             k::VGap(10);
-            button("Restore rig", EditorAction::StopGameFollow, 0, 0, !s.follow_pending);
-            if (!s.follow_available || s.attach_preview) {
+            button("Restore rig", EditorAction::StopGameFollow, 0, 0,
+                   s.stage || !s.follow_pending);
+            if (!s.stage && (!s.follow_available || s.attach_preview)) {
                 k::VGap(10);
                 k::Notice(s.attach_preview ? "Detach the bone preview to use Follow."
                                            : "Follow unavailable for this game build.");
             }
-            k::VGap(10);
-            k::BeginRow(18, 8);
-            check("Show game HUD during replay", s.replay_show_hud, EditorAction::SetReplayHud);
-            k::InfoIcon(
-                "Applies to Follow and ordinary replay playback. Pause restores the previous HUD.");
-            k::EndRow();
+            if (!s.stage) {
+                k::VGap(10);
+                k::BeginRow(18, 8);
+                check("Show game HUD during replay", s.replay_show_hud,
+                      EditorAction::SetReplayHud);
+                k::InfoIcon("Applies to Follow and ordinary replay playback. Pause restores the "
+                            "previous HUD.");
+                k::EndRow();
+            }
             split();
             k::SectionTitle("Camera position", nullptr, "Follow rig");
             k::VGap(15);
@@ -2810,7 +2890,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     d.follow_published[i] = published[i];
                 }
             {
-                f::Inert inert(off);
+                f::Greyed inert(off);
                 const char* labels[]{"Distance", "Shoulder", "Height"};
                 for (int i = 0; i < 3; ++i) {
                     f::SliderLine(labels[i], &d.follow[i], i ? -150.f : 0.f, i ? 150.f : 400.f,
@@ -2847,6 +2927,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             "Choose a player, pick an attachment point, then frame the camera.",
                             "Player or weapon");
             k::VGap(15);
+            // The bone camera rides a replay player; a live stage has none.
+            const bool attach_ok = s.attach_available && !s.stage;
+            if (s.stage) {
+                k::Notice("Bone camera is for Replay mode and is unavailable on a live stage.");
+                k::VGap(10);
+            }
             EditorRoster roster{};
             bool roster_ok = editor_roster_snapshot(roster);
             std::vector<std::string> names{"Free path"};
@@ -2863,7 +2949,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             int target = s.attach_selected ? int(s.attach_target_index + 1) : 0;
             target = std::clamp(target, 0, int(items.size() - 1));
             if (k::Dropdown("##attach-player", &target, items.data(), int(items.size()), 0,
-                            !s.attach_available))
+                            !attach_ok))
                 d.send(target ? EditorAction::SetAttachTarget : EditorAction::AttachReset,
                        target ? target - 1 : 0);
             k::VGap(10);
@@ -2872,14 +2958,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                  : s.attach_point == 1 ? "Point: Weapon"
                                                        : "Point: Eyes";
             int point = f::Combo("##attach-point", s.attach_point, points, 3, closed, 0,
-                                 !s.attach_available);
+                                 !attach_ok);
             if (point >= 0)
                 d.send(point == 2 ? EditorAction::OpenBonePicker : EditorAction::SetAttachPoint,
                        point == 2 ? 0 : point);
             if (s.attach_point == 2)
                 k::ItemTooltip(s.attach_bone[0] ? s.attach_bone : "Choose a bone");
             split();
-            const bool attach_ready = s.attach_available && s.attach_selected &&
+            const bool attach_ready = attach_ok && s.attach_selected &&
                                       (s.manual_active || s.follow_active) && s.paused &&
                                       !s.playing;
             k::BeginRow(30, 8);
@@ -2889,8 +2975,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::EndRow();
             k::VGap(10);
             k::BeginRow(30, 8);
-            button("Cycle target", EditorAction::AttachCycleTarget, 197.5, 1, !s.attach_available);
-            button("Reset", EditorAction::AttachReset, 0, 0, !s.attach_available);
+            button("Cycle target", EditorAction::AttachCycleTarget, 197.5, 1, !attach_ok);
+            button("Reset", EditorAction::AttachReset, 0, 0, !attach_ok);
             k::EndRow();
             k::VGap(15);
             k::Divider();
@@ -2899,7 +2985,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             "Offsets");
             k::VGap(15);
             {
-                f::Inert inert(!s.attach_available);
+                f::Greyed inert(!attach_ok);
                 const bool aim_off = !s.attach_selected || !s.attach_point || !s.paused ||
                                      s.playing || s.attach_preview || s.bone_picker || locked ||
                                      !list_ok || s.selected_camera >= list.total;
@@ -3132,7 +3218,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(10);
             scene_toggle("Hide floating health bars", (s.scene_appearance_flags & 2) != 0,
                   EditorAction::ToggleHealthbars, s.playing || locked);
-            k::ItemTooltip("Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
+            k::ItemTooltip(s.stage ? "Hide floating unit bars with Dolly; uncheck to restore the saved values."
+                                   : "Hide floating unit bars with Dolly; uncheck to restore the saved values. Replay HUD controls the hero health panel.");
             k::VGap(10);
             scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
                   EditorAction::NearPlayerOpacityFix, s.playing || locked);
@@ -3145,7 +3232,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             split();
             k::SectionTitle(
                 "Debug view",
-                "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.",
+                s.stage ? "Live rendering overlay for inspecting the stage; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow. Not saved in shots or settings, and resets to Normal when the session ends."
+                        : "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not saved in shots or settings, and resets to Normal when the session ends.",
                 "Session only");
             k::VGap(15);
             {
@@ -3284,7 +3372,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             // the one prewarm request.
             prewarm();
             k::SectionTitle("Asset browser",
-                            "Search Deadlock stock models or lights and drag into the replay.",
+                            s.stage ? "Search Deadlock stock models or lights and drag into the stage."
+                                    : "Search Deadlock stock models or lights and drag into the replay.",
                             "Drag into world");
             k::VGap(15);
             k::BeginRow(30, 4);
@@ -4433,10 +4522,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         f::Greyed no_cover(
                             !weather::takes_tracks(static_cast<weather::Preset>(preset)));
                         check("Hero tracks", w.hero_tracks, EditorAction::SetWeatherHeroTracks);
-                        k::ItemTooltip("Heroes leave footprints in snow, sand, dust and ash. Dolly "
-                                       "keeps where they walk while the replay plays.");
+                        k::ItemTooltip(s.stage ? "Heroes leave footprints in snow, sand, dust "
+                                                 "and ash."
+                                               : "Heroes leave footprints in snow, sand, dust "
+                                                 "and ash. Dolly keeps where they walk while "
+                                                 "the replay plays.");
                     }
-                    if (on && tracks_here && track_cover >= 0.0 && track_cover < 1.0) {
+                    if (!s.stage && on && tracks_here && track_cover >= 0.0 &&
+                        track_cover < 1.0) {
                         k::VGap(6);
                         char note[64];
                         std::snprintf(note, sizeof(note),
@@ -4521,12 +4614,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             const bool recording =
                 rec.state == video::State::starting || rec.state == video::State::recording;
             const bool finishing = rec.state == video::State::finalizing;
+            // A live stage records its camera path only: Player POV and the
+            // replay duration read a replay's players and ticks.
+            const bool pov = s.video_pov && !s.stage;
             k::BeginColumns(30);
             k::SectionTitle("Preview and stills",
                             "Output folder and FFmpeg runtime: desktop Export tab.", "Video");
             k::VGap(15);
             button("Play shot", EditorAction::PlayPath, 0, 0,
-                   locked || s.camera_count < 2 || s.playing || s.video_pov);
+                   locked || s.camera_count < 2 || s.playing || pov);
             k::VGap(10);
             if (recording) {
                 char line[80];
@@ -4555,7 +4651,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             } else
                 button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
-                       finishing || s.playing || s.video_pov);
+                       finishing || s.playing || pov);
             split();
             char bitrate[32];
             std::snprintf(bitrate, sizeof(bitrate), "%u Mbps", s.video_bitrate_mbps);
@@ -4563,7 +4659,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::VGap(15);
             button(recording     ? "Finish recording"
                    : finishing   ? "Finalizing video..."
-                   : s.video_pov ? "Record POV"
+                   : pov ? "Record POV"
                                  : "Record video",
                    recording ? EditorAction::StopVideo : EditorAction::StartVideo, 0, 0, finishing,
                    k::Btn::Primary);
@@ -4622,17 +4718,24 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::NextColumn();
             k::SectionTitle("Camera source", nullptr, "Export");
             k::VGap(15);
-            if (!s.video_pov && !s.camera_count) {
+            if (!pov && !s.camera_count) {
                 k::Notice("Capture at least two camera views to record a shot.");
                 k::VGap(10);
             }
             {
                 f::Inert inert(locked || s.playing);
-                const char* sources[]{"Camera path / Bone camera", "Player POV"};
-                int source = s.video_pov ? 1 : 0;
-                if (row_dropdown("Source", "##source", &source, sources, 2))
-                    d.send(EditorAction::SetVideoSource, source);
-                if (s.video_pov || (s.camera_count == 1 && s.attach_selected)) {
+                if (s.stage) {
+                    k::BeginRow(30, 10);
+                    k::Label("Source", 84);
+                    k::Text("Camera path", t::text_dim);
+                    k::EndRow();
+                } else {
+                    const char* sources[]{"Camera path / Bone camera", "Player POV"};
+                    int source = pov ? 1 : 0;
+                    if (row_dropdown("Source", "##source", &source, sources, 2))
+                        d.send(EditorAction::SetVideoSource, source);
+                }
+                if (!s.stage && (pov || (s.camera_count == 1 && s.attach_selected))) {
                     k::VGap(10);
                     const char* durations[]{"1 second",   "2 seconds",  "5 seconds",
                                             "10 seconds", "15 seconds", "30 seconds",
@@ -4665,8 +4768,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     button("Cancel camera export", EditorAction::CancelRenderLock);
                 else
                     button("Export .crav", EditorAction::ExportRenderLock, 0, 0,
-                           !live || locked || recording || finishing || s.busy || s.playing ||
-                               s.video_pov || s.camera_count < 2);
+                           s.stage || !live || locked || recording || finishing || s.busy ||
+                               s.playing || pov || s.camera_count < 2);
+                if (s.stage && !s.renderlock_exporting) {
+                    k::VGap(10);
+                    k::Notice("RenderLock (.crav) is for Replay mode.");
+                }
             }
             dim.emplace(!live);
             {

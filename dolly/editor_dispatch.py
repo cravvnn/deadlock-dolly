@@ -2010,6 +2010,10 @@ def _dispatch(app, event, bridge, *, publish):
         if action == "set_playback_speed":
             if not .05 <= value <= 4:
                 raise ValueError("Playback speed must be between 0.05 and 4.")
+            if getattr(app.controller, "_export_timing", None) is not None:
+                app.status_text.set("Stop the fixed-step export before changing playback speed.")
+                publish()
+                return True
             app.speed.set(f"{value:g}")
             # Apply immediately: the controller updates demo_timescale for the
             # running or paused replay as well as the next Play shot.

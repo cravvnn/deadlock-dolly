@@ -926,6 +926,11 @@ bool editor_stage_mode() noexcept;
 // The Stage fixed-step FPS Dolly published (EditorConfig.reserved bits 29..31)
 // for a Stage session, 0 when off or after the editor disconnects or closes.
 std::uint32_t editor_stage_fixed_step_fps() noexcept;
+// Stage timescale: the published playback speed (EditorConfig.playback_speed,
+// clamped to 0.05..4) while a Stage session is live, else 1. It scales Stage
+// Play shot, the Anim timeline, clips, cloth and weather; a fixed-step export
+// slows the whole world through Export speed instead.
+double editor_stage_playback_speed() noexcept;
 // Native recorder state is separate from replay playback. Pausing a replay
 // leaves its recorder open until Finish recording has drained it.
 video::Status editor_recording_status() noexcept;

@@ -4,6 +4,7 @@
 // transport stay on top for input and pixels. All edits go through the existing
 // bounded editor action queue; the project is never mutated mid-drag.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_anim_keys.hpp"
 #include "dolly_object_picker.hpp"
 #include "dolly_overlay.hpp"
 #include "dolly_rail_design.hpp"
@@ -1726,7 +1727,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     if (!ring.active && ring.override_active) {
-        const rig::Pose* pose = rig_poses ? rig_poses->find(ring.uid) : nullptr;
+        // The angles the drawer shows: with Anim pose keys that is the keyed
+        // pose at the Anim clock, masked by an in-flight Reset.
+        rig::Pose keyed_pose;
+        const rig::Pose* pose = rig_shown_pose(sandbox, ring.uid, rig_poses.get(), now, keyed_pose);
         const rig::BoneAngles* angles = pose ? pose->find(ring.key) : nullptr;
         const rig::BoneAngles shown = angles ? *angles : rig::BoneAngles{};
         const bool reflected = std::abs(shown.pitch - ring.sent_angles[0]) < .05f &&
@@ -1846,7 +1850,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     if (!ik_drag.active && ik_drag.override_active) {
-        const rig::Pose* pose = rig_poses ? rig_poses->find(ik_drag.uid) : nullptr;
+        rig::Pose keyed_pose;
+        const rig::Pose* pose =
+            rig_shown_pose(sandbox, ik_drag.uid, rig_poses.get(), now, keyed_pose);
         const std::size_t limb = std::size_t(std::clamp(ik_drag.limb, 0, int(rig::kLimbCount) - 1));
         bool reflected = pose && pose->ik.limbs[limb].enabled;
         for (int axis = 0; axis < 3 && reflected; ++axis)
@@ -2144,9 +2150,13 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             angles = {ring.live[0], ring.live[1], ring.live[2]};
         else if (same && ring.override_active)
             angles = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
-        else if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
-            if (const rig::BoneAngles* found = pose->find(sandbox.rig_bone_key))
-                angles = *found;
+        else {
+            rig::Pose keyed_pose;
+            if (const rig::Pose* pose =
+                    rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose))
+                if (const rig::BoneAngles* found = pose->find(sandbox.rig_bone_key))
+                    angles = *found;
+        }
         const Vec3 centre = rig_origin(std::size_t(rig_picked));
         rings_ok = rig::build_rings(camera, centre.data(), frame, angles,
                                     rig::kRingRadiusPx * scale, ring_shape);
@@ -2298,7 +2308,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const ss::Item& owner = scene.items[sandbox.selected];
         ik_info = rig_live ? rig_live : scene_sandbox_runtime::rig_info(owner.uid);
         if (ik_info && ik_info->uid == owner.uid && ik_info->ik_mask) {
-            const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr;
+            rig::Pose keyed_pose;
+            const rig::Pose* pose =
+                rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose);
             const rig::LimbIk& ik = ik_shown(sandbox, owner.uid, pose, now);
             const bool dragging_owner =
                 (ik_drag.active || ik_drag.override_active) && ik_drag.uid == owner.uid;
@@ -2481,7 +2493,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     } else if (hover_ring >= 0 && rings_ok) {
         const ss::Item& owner = scene.items[sandbox.selected];
         rig::BoneAngles angles{};
-        if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
+        rig::Pose keyed_pose;
+        if (const rig::Pose* pose =
+                rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose))
             if (const rig::BoneAngles* found = pose->find(sandbox.rig_bone_key))
                 angles = *found;
         if (ring.override_active && ring.uid == owner.uid && ring.key == sandbox.rig_bone_key)
@@ -2515,7 +2529,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox_pointer_consumed_ = true;
         const ss::Item& owner = scene.items[sandbox.selected];
         const std::size_t limb = std::size_t(ik_hover);
-        const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr;
+        rig::Pose keyed_pose;
+        const rig::Pose* pose =
+            rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose);
         const rig::LimbTarget shown = ik_shown(sandbox, owner.uid, pose, now).limbs[limb];
         float base[3]{shown.target[0], shown.target[1], shown.target[2]};
         float roll = shown.roll;
@@ -2600,7 +2616,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const ss::Item& owner = scene.items[sandbox.selected];
             const std::uint32_t key = sandbox.rig_bone_key;
             rig::BoneAngles base{};
-            if (const rig::Pose* pose = rig_poses ? rig_poses->find(owner.uid) : nullptr)
+            rig::Pose keyed_pose;
+            if (const rig::Pose* pose =
+                    rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose))
                 if (const rig::BoneAngles* found = pose->find(key))
                     base = *found;
             if (ring.override_active && ring.uid == owner.uid && ring.key == key)
