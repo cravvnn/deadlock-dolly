@@ -11,6 +11,9 @@
 //  - Rig: the header Reset sends one whole-pose reset (action 171), then shows
 //    the reset at once (the button rests until the publication moves on)
 //    while the Anim timeline keeps its clip strips.
+//  - Stage FX: the Anim dock's FX sub-lane and Stage FX lane with + FX, strip
+//    selection and Delete (193), and Browse FX adding a row at the playhead
+//    (192).
 static void stage_ui_captures(const char* output) {
     namespace ss = dolly::scene_sandbox;
     namespace sr = dolly::scene_sandbox_runtime;
@@ -486,6 +489,167 @@ static void stage_ui_captures(const char* output) {
         snapshot.citadel_dof_available = saved_snapshot.citadel_dof_available;
         snapshot.citadel_dof_enabled = saved_snapshot.citadel_dof_enabled;
     }
+    // 7. Stage FX: the Anim dock's FX lanes (an attached strip under Haze, a
+    //    world strip on the bottom Stage FX lane), selection and Delete, then
+    //    Browse FX over a seeded vpk_particles.idx adding at the playhead.
+    {
+        namespace fxw = dolly::stage_fx;
+        const auto saved_fx = dolly::stage_fx_stub;
+        const auto saved_timeline_fx = dolly::anim_timeline_stub;
+        auto center = [](const ImVec4& r) {
+            return ImVec2((r.x + r.z) * .5f, (r.y + r.w) * .5f);
+        };
+        auto empty_rect = [](const ImVec4& r) { return r.z <= r.x || r.w <= r.y; };
+        auto overlap = [](const ImVec4& a, const ImVec4& b) {
+            return a.x < b.z && b.x < a.z && a.y < b.w && b.y < a.w;
+        };
+        auto inside = [](const ImVec4& a, const ImVec4& outer) {
+            return a.x >= outer.x - .5f && a.z <= outer.z + .5f && a.y >= outer.y - .5f &&
+                   a.w <= outer.w + .5f;
+        };
+        auto move = [&](ImVec2 at) {
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+        };
+        auto click = [&](ImVec2 at) {
+            move(at);
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        };
+        auto cue = [](std::uint32_t id, const char* path, float start, float length,
+                      std::uint32_t uid, fxw::Anchor anchor) {
+            fxw::Cue c;
+            c.id = id;
+            c.uid = uid;
+            c.anchor = anchor;
+            c.start = start;
+            c.duration = length;
+            std::snprintf(c.path, sizeof(c.path), "%s", path);
+            return c;
+        };
+        auto cues = std::make_shared<fxw::Config>();
+        cues->sequence = 4;
+        cues->cues[0] = cue(1, "particles/world/fire/fire_large.vpcf", 0.3f, 1.4f, 0,
+                            fxw::Anchor::Origin);
+        cues->cues[0].position[0] = 120.0f;
+        cues->cues[1] = cue(2, "particles/abilities/dynamo/dynamo_singularity.vpcf", 1.6f, 2.0f,
+                            hero.uid, fxw::Anchor::HandR);
+        cues->count = 2;
+        dolly::stage_fx_stub = cues;
+        {
+            auto next = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+            next->fx_end = float(fxw::content_end(*cues));
+            dolly::anim_timeline_stub = next;
+        }
+        panel.close_rail_drawers();
+        settle(10);
+        if (panel.timeline_mode() != 3) {
+            auto* bar = find("##lite-timeline");
+            require(bar != nullptr, "Stage FX: the bottom dock is missing");
+            ctx->NavNextActivateId = bar->GetID("Anim");
+            frame();
+        }
+        move(ImVec2(-100, -100));
+        settle(6);
+        require(panel.timeline_mode() == 3, "Stage FX: the Anim dock did not open");
+        require(panel.anim_fx_lanes_drawn() == 2 && panel.anim_fx_strips_drawn() == 2,
+                "Stage FX: Haze's FX sub-lane, the Stage FX lane or a strip is missing");
+        const ImVec4 pill = panel.anim_rect(23), strip = panel.anim_rect(24);
+        const ImVec4 lanes = panel.anim_rect(10), dock = panel.anim_rect(0);
+        require(!empty_rect(pill) && !empty_rect(strip) && inside(pill, lanes) &&
+                    inside(strip, lanes) && !overlap(pill, strip),
+                "Stage FX: the + FX pill or the first strip is out of place");
+        for (unsigned index : {1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 11u, 13u, 19u, 22u})
+            require(!overlap(pill, panel.anim_rect(index)) &&
+                        !overlap(strip, panel.anim_rect(index)),
+                    "Stage FX: the FX lane overlaps the Anim toolbar, ruler or Camera lane");
+        require(pill.z <= strip.x && inside(lanes, dock),
+                "Stage FX: the + FX pill does not sit in the lane gutter");
+        // A click selects the attached strip (cue 1) and sends nothing.
+        observed_actions.clear();
+        click(center(strip));
+        require(panel.anim_fx_selected() == 1 && observed_actions.empty(),
+                "Stage FX: a click on the FX strip did not select it, or sent an action");
+        move(ImVec2(-100, -100));
+        settle(4);
+        capture("stage_fx_timeline");
+        // Delete removes the selected cue: SceneAnimFxEdit (193) op 1.
+        observed_actions.clear();
+        io.AddKeyEvent(ImGuiKey_Delete, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Delete, false);
+        frame();
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneAnimFxEdit &&
+                    observed_actions[0].value == 1.0 &&
+                    observed_actions[0].pose[0] == double(fxw::kEditDelete) &&
+                    panel.anim_fx_selected() == -1,
+                "Stage FX: Delete did not send one SceneAnimFxEdit delete (193, op 1)");
+        settle(2);
+
+        // Browse FX over a seeded index.
+        std::error_code error;
+        const auto catalog_dir =
+            std::filesystem::temp_directory_path(error) / "dolly-stage-fx-browser";
+        std::filesystem::create_directories(catalog_dir, error);
+        {
+            std::ofstream index(catalog_dir / "vpk_particles.idx", std::ios::binary);
+            index << "DLYVPIDX\t1\t4096\t1700000000000000000\t6\tC:/game/citadel/pak01_dir.vpk\n"
+                     "0\tAbilities\t0\tAbrams Shoulder Charge\t"
+                     "particles/abilities/abrams/abrams_shoulder_charge.vpcf\n"
+                     "1\tAbilities\t1\tDynamo Singularity\t"
+                     "particles/abilities/dynamo/dynamo_singularity.vpcf\n"
+                     "2\tWeapons\t0\tTracer Heavy\tparticles/weapons/tracer_heavy.vpcf\n"
+                     "3\tEnvironment\t1\tFire Large\tparticles/world/fire/fire_large.vpcf\n"
+                     "4\tItems\t0\tHeal Burst\tparticles/items/heal/heal_burst.vpcf\n"
+                     "5\tNPC\t0\tTrooper Spawn\tparticles/npc/trooper/trooper_spawn.vpcf\n";
+        }
+        SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", catalog_dir.u8string().c_str());
+        observed_actions.clear();
+        click(center(panel.anim_rect(23)));
+        settle(3);
+        require(panel.fx_browser_open() && observed_actions.empty(),
+                "Stage FX: + FX did not open Browse FX (or it sent an action)");
+        const ImVec4 browser = panel.fx_browser_rect(0), first_row = panel.fx_browser_rect(4);
+        require(!empty_rect(browser) && !empty_rect(first_row) && inside(first_row, browser) &&
+                    !empty_rect(panel.fx_browser_rect(2)) && !empty_rect(panel.fx_browser_rect(1)),
+                "Stage FX: Browse FX did not list the seeded effects");
+        for (unsigned pill_index = 5; pill_index < 12; ++pill_index) {
+            const ImVec4 r = panel.fx_browser_rect(pill_index);
+            require(!empty_rect(r) && inside(r, browser),
+                    "Stage FX: a Browse FX category pill is missing or outside the popup");
+            if (pill_index > 5)
+                require(!overlap(r, panel.fx_browser_rect(pill_index - 1)),
+                        "Stage FX: two Browse FX category pills overlap");
+        }
+        // Favorites keeps the two starred rows; hover the first for the proof.
+        click(center(panel.fx_browser_rect(6)));
+        settle(2);
+        move(center(panel.fx_browser_rect(4)));
+        settle(2);
+        capture("stage_fx_browser");
+        // A row click adds it at the playhead on the selected character (Haze)
+        // and closes Browse FX.
+        observed_actions.clear();
+        click(center(panel.fx_browser_rect(4)));
+        settle(2);
+        require(observed_actions.size() == 1 &&
+                    observed_actions[0].action == dolly::EditorAction::SceneAnimFxAdd &&
+                    observed_actions[0].value == 1.0 &&
+                    observed_actions[0].pose[0] == double(hero.uid) &&
+                    observed_actions[0].pose[1] == 0.0 &&
+                    observed_actions[0].pose[3] == double(fxw::kDurationDefault) &&
+                    !panel.fx_browser_open(),
+                "Stage FX: a Browse FX row did not send one SceneAnimFxAdd (192) and close");
+        SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", nullptr);
+        std::filesystem::remove_all(catalog_dir, error);
+        dolly::stage_fx_stub = saved_fx;
+        dolly::anim_timeline_stub = saved_timeline_fx;
+        move(ImVec2(-100, -100));
+        settle(4);
+    }
     io.AddMousePosEvent(-100, -100);
     settle(2);
 
@@ -506,6 +670,6 @@ static void stage_ui_captures(const char* output) {
     dolly::anim_timeline_stub = saved_timeline;
     sr::clip_catalog_stub = saved_catalog;
     sr::anim_clock_stub = saved_clock;
-    std::printf("Stage UI: Camera, Follow, Bone camera, Export, Rig and cinematography "
-                "drawers passed on a live stage.\n");
+    std::printf("Stage UI: Camera, Follow, Bone camera, Export, Rig, cinematography "
+                "drawers and Stage FX passed on a live stage.\n");
 }

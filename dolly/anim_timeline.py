@@ -15,7 +15,9 @@ track, so older projects load (and save) exactly as before::
                 "position": [x, y, z], "angles": [p, y, r], "scale": 1.0,
                 "visible": true, "intensity": 4.0, "color": [1, 0.8, 0.6],
                 "radius": 640.0, "inner_cone": 22.0, "outer_cone": 42.0,
-                "softness": 0.35}]}
+                "softness": 0.35}],
+     "fx": [{"id": 1, "path": "particles/.../x.vpcf", "start_s": 1.5,
+             "duration_s": 3.0, "uid": 0, ...}]}
 
 * ``clips`` are clip strips on a character (``uid``). Two strips that
   overlap on one character crossfade across the overlap.
@@ -27,6 +29,9 @@ track, so older projects load (and save) exactly as before::
   stepping at the middle); a light's key also carries its intensity, color,
   radius, cone angles and ``softness`` (0..1). Older keys without ``visible``,
   radius or ``softness`` take the object's current values when published.
+* ``fx`` are Stage FX cues: stock particle effects that play for a span, at a
+  world point or riding on a placed object (:mod:`dolly.stage_fx`). They ride
+  in their own DLYFX001 block (``stage_fx.pack``) in the Anim page's tail.
 
 ``pack`` writes the seqlocked DLYANM01 block of the 64 KiB Anim page
 (``object_wire.SCENE_ANIM_OFFSET``); ``unpack`` reads it back for tests and
@@ -40,7 +45,7 @@ import copy
 import math
 import struct
 
-from . import rig_pose
+from . import rig_pose, stage_fx
 
 MAGIC = b"DLYANM01"
 ABI = 3
@@ -266,8 +271,8 @@ def validate(value, label: str = "Anim timeline") -> dict:
     if value is None or value == {}:
         return {}
     if not isinstance(value, dict) \
-            or set(value) - {"duration_s", "loop", "clips", "poses", "moves"}:
-        raise ValueError(f"{label} must hold only duration_s, loop, clips, poses and moves")
+            or set(value) - {"duration_s", "loop", "clips", "poses", "moves", "fx"}:
+        raise ValueError(f"{label} must hold only duration_s, loop, clips, poses, moves and fx")
     duration = round(_ranged(value.get("duration_s", DURATION_DEFAULT), DURATION_MIN,
                              DURATION_MAX, f"{label} duration"), 4) + 0.0
     loop = _flag(value.get("loop"), True, f"{label} loop")
@@ -281,6 +286,7 @@ def validate(value, label: str = "Anim timeline") -> dict:
             raise ValueError(f"{label} holds at most {limit} {name}")
         lists[name] = [check(item, f"{label} {name[:-1]} {index}")
                        for index, item in enumerate(items)]
+    lists["fx"] = stage_fx.validate(value.get("fx", []), f"{label} fx")
     _no_twins(lists["poses"], label)
     _no_twins(lists["moves"], label)
     if sum(rig_pose.row_count(key["pose"]) + ("cloth" in key)
@@ -289,7 +295,7 @@ def validate(value, label: str = "Anim timeline") -> dict:
     if not any(lists.values()):
         return {}
     result = {"duration_s": duration, "loop": loop}
-    for name in ("clips", "poses", "moves"):
+    for name in ("clips", "poses", "moves", "fx"):
         if lists[name]:
             result[name] = lists[name]
     return result
@@ -300,7 +306,8 @@ def is_empty(timeline) -> bool:
 
 
 def has_tracks(timeline) -> bool:
-    """Whether the timeline holds at least one clip strip, pose or move key."""
+    """Whether the timeline holds at least one clip strip, pose or move key
+    or Stage FX cue."""
     try:
         return not is_empty(timeline)
     except ValueError:
@@ -318,9 +325,9 @@ PLAYBACK_END_MIN = 1e-3
 
 
 def content_end(timeline) -> float:
-    """Where the animation ends: the latest clip end, pose or move key, in
-    ``[0, duration_s]`` (0 for an empty timeline). Mirrors
-    ``anim::content_end``."""
+    """Where the animation ends: the latest clip end, pose or move key or
+    Stage FX cue end, in ``[0, duration_s]`` (0 for an empty timeline).
+    Mirrors ``anim::content_end`` (whose timeline carries the cues' end)."""
     timeline = timeline or {}
     duration, _ = settings(timeline)
     end = 0.0
@@ -329,7 +336,14 @@ def content_end(timeline) -> float:
     for name in ("poses", "moves"):
         for key in timeline.get(name, ()):
             end = max(end, float(key["time_s"]))
+    end = max(end, stage_fx.content_end(timeline.get("fx", ())))
     return min(max(end, 0.0), duration)
+
+
+def end_time(timeline) -> float:
+    """The latest end of any track (clips, keys and Stage FX cues), clamped
+    to the duration: what Play stops at once the timeline has content."""
+    return content_end(timeline)
 
 
 def playback_end(timeline) -> float:
@@ -363,7 +377,8 @@ def set_duration(timeline, seconds) -> dict:
 def retime(timeline, factor) -> dict:
     """The timeline with every time scaled by ``factor`` (a corrected replay
     tick rate): its duration, clip strip starts and lengths, and pose and move
-    key times. Clip trims and speeds are clip seconds and stay. Raises
+    key times and the Stage FX cues' starts and lengths. Clip trims and speeds
+    are clip seconds and stay. Raises
     ValueError (nothing changes) when a scaled value leaves its range."""
     factor = _finite(factor, "Retime factor")
     if factor <= 0:
@@ -388,10 +403,32 @@ def retime(timeline, factor) -> dict:
     for name in ("poses", "moves"):
         for key in result.get(name, []):
             key["time_s"] = scaled(key["time_s"], 0.0, DURATION_MAX, "key time")
+    if result.get("fx"):
+        try:
+            result["fx"] = stage_fx.retime(result["fx"], factor)
+        except ValueError as exc:
+            raise ValueError(f"Retiming would break the animation timeline: {exc}") from exc
     try:
         return validate(result)
     except ValueError as exc:
         raise ValueError(f"Retiming would break the animation timeline: {exc}") from exc
+
+
+def set_fx(timeline, cues) -> dict:
+    """The timeline with its Stage FX cue list replaced. The duration grows to
+    the next whole second past the latest cue end (as + Chain grows it), so a
+    cue dropped near the end still plays whole."""
+    result = _base(timeline)
+    cues = stage_fx.validate(cues)
+    if cues:
+        result["fx"] = cues
+    else:
+        result.pop("fx", None)
+    end = stage_fx.content_end(cues)
+    if end > result["duration_s"]:
+        result["duration_s"] = max(DURATION_MIN,
+                                   min(DURATION_MAX, float(math.ceil(end - 1e-4))))
+    return _finish(result)
 
 
 def set_loop(timeline, loop) -> dict:
@@ -628,7 +665,8 @@ def has_track(timeline, name, uid) -> bool:
 
 def prune(timeline, objects) -> dict:
     """Drop the tracks of objects that are gone (and character tracks of
-    objects that stopped being characters)."""
+    objects that stopped being characters), and the Stage FX cues attached to
+    a gone object (world cues stay)."""
     timeline = validate(timeline)
     if not timeline:
         return {}
@@ -644,6 +682,8 @@ def prune(timeline, objects) -> dict:
     for name, keep in (("clips", characters), ("poses", characters), ("moves", uids)):
         if name in result:
             result[name] = [item for item in result[name] if item["uid"] in keep]
+    if "fx" in result:
+        result["fx"] = stage_fx.prune(result["fx"], uids, characters=characters)
     return validate(result)
 
 

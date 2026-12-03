@@ -1,4 +1,5 @@
 #include "dolly_sandbox_catalog.hpp"
+#include "dolly_stage_fx.hpp"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -556,5 +557,221 @@ bool PoseCache::update(std::string_view dir, double now) noexcept {
 }
 
 } // namespace poses
+
+namespace particles {
+namespace {
+
+std::vector<std::string_view> split_tabs(std::string_view line) {
+    std::vector<std::string_view> fields;
+    for (std::size_t start = 0;;) {
+        const std::size_t end = line.find('\t', start);
+        if (end == std::string_view::npos) {
+            fields.push_back(line.substr(start));
+            break;
+        }
+        fields.push_back(line.substr(start, end - start));
+        start = end + 1;
+    }
+    return fields;
+}
+
+bool parse_i64(std::string_view text, std::int64_t& out) noexcept {
+    if (text.empty() || text.front() == '+')
+        return false;
+    const char* first = text.data();
+    const char* last = first + text.size();
+    const auto result = std::from_chars(first, last, out);
+    return result.ec == std::errc() && result.ptr == last;
+}
+
+char fold(char ch) noexcept {
+    return char(std::tolower(static_cast<unsigned char>(ch)));
+}
+
+bool contains_folded(std::string_view haystack, std::string_view needle) noexcept {
+    if (needle.empty())
+        return true;
+    if (needle.size() > haystack.size())
+        return false;
+    for (std::size_t at = 0; at + needle.size() <= haystack.size(); ++at) {
+        std::size_t i = 0;
+        while (i < needle.size() && fold(haystack[at + i]) == needle[i])
+            ++i;
+        if (i == needle.size())
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool parse(std::string_view text, ParticleCatalog& out) {
+    if (text.empty() || text.size() > kMaxIndexBytes || text.back() != '\n' ||
+        text.find('\r') != std::string_view::npos || text.find('\0') != std::string_view::npos)
+        return false;
+    std::vector<std::string_view> lines;
+    for (std::size_t start = 0; start < text.size();) {
+        const std::size_t end = text.find('\n', start);
+        lines.push_back(text.substr(start, end - start));
+        start = end + 1;
+    }
+    const auto header = split_tabs(lines[0]);
+    std::uint32_t format = 0;
+    std::uint64_t bytes = 0, count = 0;
+    std::int64_t mtime = 0;
+    if (header.size() != 6 || header[0] != kMagic || !parse_u32(header[1], format) ||
+        format != kFormat || !parse_u64(header[2], bytes) || !parse_i64(header[3], mtime) ||
+        !parse_u64(header[4], count) || count > kMaxRows || lines.size() - 1 != count ||
+        header[5].empty())
+        return false;
+    ParticleCatalog parsed;
+    parsed.vpk_bytes = bytes;
+    parsed.vpk_mtime_ns = mtime;
+    parsed.vpk.assign(header[5]);
+    parsed.rows.reserve(std::size_t(count));
+    for (std::size_t at = 1; at < lines.size(); ++at) {
+        const auto fields = split_tabs(lines[at]);
+        std::uint32_t id = 0;
+        if (fields.size() != 5 || !parse_u32(fields[0], id) || id != at - 1 ||
+            (fields[2] != "0" && fields[2] != "1") || fields[3].empty() ||
+            fields[3].size() > kMaxNameBytes || fields[4].size() >= stage_fx::kPathBytes)
+            return false;
+        std::size_t category = kCategoryCount;
+        for (std::size_t c = 0; c < kCategoryCount; ++c)
+            if (fields[1] == kCategories[c])
+                category = c;
+        if (category == kCategoryCount)
+            return false;
+        ParticleRow row;
+        row.id = id;
+        row.category = std::uint8_t(category);
+        row.favorite = fields[2] == "1";
+        row.name.assign(fields[3]);
+        row.path.assign(fields[4]);
+        if (!stage_fx::valid_path(row.path.c_str()))
+            return false;
+        parsed.rows.push_back(std::move(row));
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+std::vector<std::uint32_t> filter(const ParticleCatalog& catalog, std::string_view query,
+                                  std::size_t which) {
+    std::vector<std::uint32_t> out;
+    if (which >= kFilterCount)
+        return out;
+    std::vector<std::string> tokens;
+    for (std::size_t at = 0; at < query.size();) {
+        while (at < query.size() && std::isspace(static_cast<unsigned char>(query[at])))
+            ++at;
+        std::size_t end = at;
+        while (end < query.size() && !std::isspace(static_cast<unsigned char>(query[end])))
+            ++end;
+        if (end > at) {
+            std::string token(query.substr(at, end - at));
+            for (char& ch : token)
+                ch = fold(ch);
+            tokens.push_back(std::move(token));
+        }
+        at = end;
+    }
+    for (const ParticleRow& row : catalog.rows) {
+        if (which == 1 && !row.favorite)
+            continue;
+        if (which >= 2 && row.category != which - 2)
+            continue;
+        bool match = true;
+        for (const auto& token : tokens)
+            match = match && (contains_folded(row.name, token) || contains_folded(row.path, token));
+        if (match)
+            out.push_back(row.id);
+    }
+    return out;
+}
+
+#ifndef _WIN32
+std::string default_dir() {
+    if (const char* forced = std::getenv("DOLLY_PARTICLE_CATALOG_DIR"); forced && *forced)
+        return forced;
+    return {};
+}
+#endif
+
+void ParticleCache::force_check() noexcept {
+    force_check_ = true;
+}
+
+bool ParticleCache::update(std::string_view dir, double now) noexcept {
+    if (!std::isfinite(now))
+        now = 0;
+    bool directory_changed = false;
+    if (!have_dir_ || dir != dir_) {
+        try {
+            dir_.assign(dir);
+        } catch (...) {
+            return false;
+        }
+        have_dir_ = true;
+        have_stamp_ = false;
+        directory_changed = true;
+    }
+    // A new ImGui context restarts GetTime; never wait a full second on it.
+    if (!directory_changed && !force_check_ && now >= last_now_ && now < next_check_)
+        return false;
+    force_check_ = false;
+    last_now_ = now;
+    next_check_ = now + kCheckSeconds;
+    auto empty = [&]() noexcept {
+        have_stamp_ = false;
+        if (!loaded_)
+            return false;
+        catalog_ = ParticleCatalog{};
+        loaded_ = false;
+        ++generation_;
+        return true;
+    };
+    if (dir_.empty())
+        return empty();
+    std::error_code error;
+    std::filesystem::path path;
+    try {
+        path = std::filesystem::u8path(dir_) / kIndexFile;
+    } catch (...) {
+        return empty();
+    }
+    const auto size = std::filesystem::file_size(path, error);
+    if (error || size > kMaxIndexBytes)
+        return empty();
+    const auto write_time = std::filesystem::last_write_time(path, error);
+    if (error)
+        return empty();
+    const std::int64_t mtime = std::int64_t(write_time.time_since_epoch().count());
+    if (have_stamp_ && stamp_size_ == size && stamp_mtime_ == mtime)
+        return false;
+    try {
+        std::ifstream file(path, std::ios::binary);
+        if (!file)
+            return false;
+        std::string text{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+        if (file.bad() || text.size() != size)
+            return false;
+        ParticleCatalog parsed;
+        // A malformed index keeps the last good list.
+        if (!parse(text, parsed))
+            return directory_changed ? empty() : false;
+        catalog_ = std::move(parsed);
+    } catch (...) {
+        return false;
+    }
+    loaded_ = true;
+    stamp_size_ = size;
+    stamp_mtime_ = mtime;
+    have_stamp_ = true;
+    ++generation_;
+    return true;
+}
+
+} // namespace particles
 
 } // namespace dolly::sandbox_catalog

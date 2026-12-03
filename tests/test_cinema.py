@@ -138,7 +138,7 @@ class SettingsAndFormatTests(unittest.TestCase):
         self.assertEqual(native_effects.compile_cinema(project), b"")
 
     def test_cinema_saves_version_18_and_round_trips(self):
-        self.assertEqual(LATEST_FORMAT_VERSION, CINEMA_FORMAT_VERSION)
+        self.assertGreaterEqual(LATEST_FORMAT_VERSION, CINEMA_FORMAT_VERSION)
         self.assertEqual(CINEMA_FORMAT_VERSION, ANIM_FORMAT_VERSION + 1)
         settings = cinema.CinemaSettings(look_at_uid=7, look_at_anchor="chest",
                                          look_at_weight=0.5, look_at_offset=(1.0, 2.0, 3.0),
@@ -290,12 +290,14 @@ class DispatchTests(unittest.TestCase):
 
     def test_actions_are_appended_after_the_filmmaker_pack(self):
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-4:], editor_wire.CINEMA_ACTIONS)
+        self.assertEqual(names[-6:-2], editor_wire.CINEMA_ACTIONS)
+        # Stage FX (192, 193) follows the cinematography pack.
+        self.assertEqual(names[-2:], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 191", header)
+        self.assertIn("kEditorActionLast) == 193", header)
         self.assertIn("EditorAction::SetFramingGuide) == 188", header)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
-        for text in ("kEditorActionLast) == 191", "DLYCINE1", "kFramingExtended",
+        for text in ("kEditorActionLast) == 193", "DLYCINE1", "kFramingExtended",
                      "`set_camera_shake`"):
             self.assertIn(text, doc)
 

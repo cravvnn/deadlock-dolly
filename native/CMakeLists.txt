@@ -247,7 +247,7 @@ if(WIN32)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
-        src/dolly_scene_sandbox_runtime_win.cpp)
+        src/dolly_scene_sandbox_runtime_win.cpp src/dolly_stage_fx_runtime_win.cpp)
     set(DOLLY_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../assets")
     set(DOLLY_NATIVE_ASSET_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/assets")
     configure_file(src/dolly_overlay_assets.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc" @ONLY)
@@ -275,7 +275,8 @@ if(WIN32)
         add_test(NAME native_module_residency_tests COMMAND module_residency_tests "$<TARGET_FILE:module_residency_fixture>")
         set_tests_properties(native_module_residency_tests PROPERTIES TIMEOUT 10)
         add_executable(bridge_smoke tests/bridge_smoke.cpp src/dolly_confetti.cpp
-            src/dolly_prop_runtime.cpp src/dolly_scene_sandbox_runtime_win.cpp)
+            src/dolly_prop_runtime.cpp src/dolly_scene_sandbox_runtime_win.cpp
+            src/dolly_stage_fx_runtime_win.cpp)
         target_compile_definitions(bridge_smoke PRIVATE NOMINMAX)
         target_include_directories(bridge_smoke PRIVATE include)
         target_link_libraries(bridge_smoke PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_overlay minhook bcrypt shell32)
@@ -449,10 +450,11 @@ endif()
 # Appearance (bodygroup labels, the curated hero extra props, attach points and
 # the bone-parented prop transform) is pure math over the same types as well.
 # The animation timeline (DLYANM01 decode, clip-strip crossfades, pose and move
-# key interpolation, the dock's action payload rules) is pure math too.
+# key interpolation, the dock's action payload rules) is pure math too, and so
+# are the Stage FX cues (DLYFX001 decode and the spawn reconciler).
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
-    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp)
+    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -472,6 +474,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_pose_tests COMMAND rig_pose_tests)
     set_tests_properties(native_rig_pose_tests PROPERTIES TIMEOUT 15)
+    add_executable(stage_fx_tests tests/stage_fx_tests.cpp)
+    target_link_libraries(stage_fx_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(stage_fx_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_stage_fx_tests COMMAND stage_fx_tests)
+    set_tests_properties(native_stage_fx_tests PROPERTIES TIMEOUT 15)
 endif()
 
 # AnimGraph2 `.vnmclip_c` clips: reader, quantized track decoder, sampler,
@@ -636,6 +645,8 @@ endif()
 # and lives in dolly_sandbox_catalog_dx11 below.
 add_library(dolly_sandbox_catalog STATIC src/dolly_sandbox_catalog.cpp)
 target_include_directories(dolly_sandbox_catalog PUBLIC include)
+# The Browse FX particle index checks each path with the Stage FX rules.
+target_link_libraries(dolly_sandbox_catalog PUBLIC dolly_scene_sandbox)
 if(MSVC)
     target_compile_options(dolly_sandbox_catalog PRIVATE /W4 /EHsc /permissive-)
 endif()

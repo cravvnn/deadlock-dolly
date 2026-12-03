@@ -293,6 +293,8 @@ double content_end(const Timeline& timeline) noexcept {
         if (std::isfinite(value))
             end = std::max(end, value);
     }
+    if (std::isfinite(timeline.fx_end))
+        end = std::max(end, double(timeline.fx_end));
     const double duration = std::isfinite(timeline.duration) ? double(timeline.duration) : 0.0;
     return std::clamp(end, 0.0, std::max(0.0, duration));
 }

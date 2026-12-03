@@ -42,4 +42,26 @@ void on_frame(double replay_time, bool replay_active, bool seeking, const Camera
 const char* status() noexcept;
 Diagnostics diagnostics() noexcept;
 
+// Single-effect calls on the same fingerprinted particle entry points, for
+// effects another owner (Stage FX) creates, moves and releases itself. Each
+// takes the particle mutex; none touches the classic camera particles.
+// Whether a supported client build was fingerprinted.
+bool api_available() noexcept;
+// Whether the engine's particle manager exists right now (a map is loaded).
+bool api_manager_ready() noexcept;
+// Opaque identity token for the current engine particle manager (0 when no
+// supported client is fingerprinted or no map/manager is loaded). A change in
+// non-zero token means a map reload swapped the manager and invalidated every
+// handle created against the previous one.
+std::uintptr_t api_manager_token() noexcept;
+// One stock effect ("particles/....vpcf"); -1 when unavailable or refused.
+int api_create(const char* vpcf_path) noexcept;
+// Control point `cp` of `handle`; a no-op without a client or for handle < 0.
+void api_set_control(int handle, int cp, const Camera::Vec3& value) noexcept;
+// Control point 0 (origin and orientation) of `handle`.
+void api_set_transform(int handle, const Camera::Vec3& origin,
+                       const Camera::Angles& angles) noexcept;
+// Destroy (immediately) then release `handle`.
+void api_destroy_and_release(int handle) noexcept;
+
 } // namespace dolly::confetti

@@ -21,7 +21,7 @@ the replay-event page:
 | replay event sideband | 2,125,824 | 32,768 |
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
-| **Anim timeline** (`DLYANM01` ABI 3) | **2,203,648** | **65,536** |
+| **Anim timeline** (`DLYANM01` ABI 3, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | total | | **2,269,184** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
@@ -508,7 +508,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 191` (187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 193` (191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -556,6 +556,8 @@ preset action, 168 before the stage 3 rig actions).
 | 189 | `set_camera_look_at` | `PlacedObject.uid` (`0` off) | anchor `0..3` in `pose[0]`, blend `0..1` in `pose[1]`, world offset in `pose[2..4]`, then zeros |
 | 190 | `set_camera_focus_target` | `PlacedObject.uid` (`0` manual) | anchor `0..3` in `pose[0]`, offset `-500..500` in in `pose[1]`, pull smoothing `0..2` s in `pose[2]`, then zeros |
 | 191 | `set_camera_shake` | preset `0..4` | intensity `0..3` in `pose[0]`, speed `0.25..4` in `pose[1]`, seed `1..9999` in `pose[2]`, then zeros |
+| 192 | `scene_anim_fx_add` | `vpk_particles.idx` row id | attach uid in `pose[0]` (`0` world), anchor `0..5` in `pose[1]`, start in `pose[2]`, length in `pose[3]`, world point or offset in `pose[4..6]` |
+| 193 | `scene_anim_fx_edit` | cue index `0..31` | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`), then zeros |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -655,6 +657,89 @@ to target distance while Citadel DOF is on. A character target uses its live
 posed head / top spine / pelvis bone when the runtime has one, else the
 default anchor height (`0`, `36`, `52`, `66` units, times the scale) above its
 animated position; the AE / USD exports use the default heights.
+
+Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
+`native/include/dolly_stage_fx.hpp`) are appended strictly after 191:
+
+- **192 scene_anim_fx_add**: Browse FX. `value` is a row id of
+  `vpk_particles.idx` (its line order; `0xFFFFFFFF` is a reserved sentinel the
+  native validation lets through and the desktop refuses). `pose[0]` attach
+  uid (`0` world), `pose[1]` anchor `0..5`, `pose[2]` start `0..300` s,
+  `pose[3]` length `0.1..300` s, `pose[4..6]` the world point for uid `0`
+  (`|v| <= 1e6`) or an offset within `1000` units of the anchor. The desktop
+  looks the row up, appends one cue to `Project.anim_timeline["fx"]` (one
+  Undo step) and grows the duration to cover it. Body anchors apply only to
+  characters; any other object rides its origin.
+- **193 scene_anim_fx_edit**: an FX strip. `value` the cue index `0..31`;
+  `pose[0]` op: `0` move / trim (`pose[1]` start, `pose[2]` length), `1`
+  delete, `2` retarget / tune (`pose[1]` uid, `pose[2]` anchor, `pose[3]`
+  scale `0.1..10`, `pose[4]` CP1 radius `0..2000`). Unused pose values are
+  zero. Attaching zeroes the offset; detaching keeps the effect where it was
+  (the object's shown position plus the offset). A scale / CP1 tune merges
+  into one Undo step per cue.
+
+Deleting an object drops the cues attached to it in the same Undo step; a
+retime scales the cues with the timeline. The project JSON is version 19 only
+while a cue exists.
+
+### Stage FX block (`DLYFX001`, 7,704 bytes)
+
+Published at `kEditorStageFxOffset = kEditorSceneAnimOffset + 57344`
+(`stage_fx.FX_OFFSET`, 2,260,992): the unused tail of the 64 KiB Anim page
+after `DLYANM01` (56,624 bytes), so `kMappingBytes` does not change. It is
+written with the Anim block on every scene publication and seqlocked like
+the other editor blocks (`accept_seqlocked`); a block that fails validation
+is ignored whole, so the dock's cue index always matches the desktop's.
+Packed little-endian:
+
+```text
+header (24 bytes, "<8s4I")
+char     magic[8]          "DLYFX001"
+uint32   sequence, abi (1), flags (0), count (0..32)
+cue (240 bytes, "<4I10f184s"), 32 slots
+uint32   id (1..0xFFFFFFFF, unique), uid (0 world), anchor (0..5), flags (0)
+float32  start (0..300), duration (0.1..300), position[3], angles[3]
+float32  scale (0.1..10), cp1_radius (0..2000)
+char     path[184]          "particles/....vpcf", NUL padded
+```
+
+Anchors: `0` origin, `1` pelvis, `2` chest, `3` head, `4` right hand, `5`
+left hand (a world cue is always `0`). A path is ASCII `[A-Za-z0-9_./-]`,
+starts with `particles/`, ends with `.vpcf`, has no `..` or `//`, and is at
+most 183 bytes. A world position is within `1e6`; an attached offset within
+`1000` per axis; angles within `3600`.
+
+The editor worker sets the published timeline's `fx_end` to the latest cue
+end, so an FX-only timeline still plays, loops and scrubs. Once per rendered
+frame, right after the sandbox tick, the bridge plays each live cue (start
+inclusive, end exclusive) on the Anim clock while it plays, scrubs or follows
+a shot: it creates the stock effect through the fingerprinted particle calls
+the classic camera particles use, moves control point 0 to the cue's place
+every frame (a character's body anchor from its live attach frame, else a
+default height) and, when CP1 Radius is above 0, sets control point 1 to
+`{cp1_radius, scale, 0}`. A pause, a seek, a rewind of more than 0.05 s, a
+removed or re-identified cue (path, id, uid or anchor) releases the effect;
+a refused create is not retried until the cue leaves its span. A map change
+forgets every handle, and a disconnect or session end releases them.
+
+### Stage FX catalog (`vpk_particles.idx`, `DLYVPIDX`)
+
+`dolly/vpk_particles.py` scans the stock `pak01_dir.vpk` once per VPK size
+and mtime and writes, beside `vpk_models.idx`
+(`%LOCALAPPDATA%\DeadlockDolly\cache\scene_sandbox`, or
+`DOLLY_PARTICLE_CATALOG_DIR` on both sides):
+
+```text
+DLYVPIDX<TAB>1<TAB><vpk_bytes><TAB><vpk_mtime_ns><TAB><count><TAB><vpk_path>
+<id><TAB><category><TAB><favorite 0|1><TAB><display_name><TAB><vpcf_path>
+```
+
+UTF-8, LF, ids `0..count-1` in line order. Categories are `Abilities`,
+`Weapons`, `Environment`, `Items` and `NPC`; child effects of a parent system
+are collapsed, so only standalone systems are listed. Native
+(`sandbox_catalog::particles`) re-reads the index on a size or mtime change
+at most once a second and rejects a malformed file whole.
+
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's
 `EditorAction` enum appends them in the same order and sets

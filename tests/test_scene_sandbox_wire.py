@@ -332,11 +332,13 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[180:184], editor_wire.SANDBOX_ANIM_ACTIONS)
         self.assertEqual(names[184:185], editor_wire.SANDBOX_LIGHT_ACTIONS)
         self.assertEqual(names[185:188], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
-        self.assertEqual(names[188:], editor_wire.CINEMA_ACTIONS)
+        self.assertEqual(names[188:192], editor_wire.CINEMA_ACTIONS)
+        self.assertEqual(names[192:], editor_wire.STAGE_FX_ACTIONS)
         self.assertEqual(names[184], "scene_sandbox_set_softness")
         self.assertEqual(names[187], "scene_sandbox_rig_pose_lib")
-        self.assertEqual(names[-1], "set_camera_shake")
-        self.assertEqual(len(names), 192)
+        self.assertEqual(names[191], "set_camera_shake")
+        self.assertEqual(names[-1], "scene_anim_fx_edit")
+        self.assertEqual(len(names), 194)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

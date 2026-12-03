@@ -3860,6 +3860,31 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     check("Despawn on ground", s.confetti_despawn_on_ground,
                           EditorAction::SetConfettiDespawnOnGround);
                 }
+                // Stage FX: stock effect cues on the Anim timeline (Browse FX
+                // adds one at the playhead).
+                k::VGap(14);
+                {
+                    const auto fx = editor_stage_fx_snapshot();
+                    const unsigned cues = fx ? fx->count : 0u;
+                    char count[32];
+                    if (cues)
+                        std::snprintf(count, sizeof(count), "%u cue%s", cues, cues == 1 ? "" : "s");
+                    else
+                        std::snprintf(count, sizeof(count), "%s", "None");
+                    k::BeginRow(30, 8);
+                    k::Text("Stage FX", t::text_primary, k::Role::Body, 18);
+                    k::Text(count, t::text_muted, k::Role::Small, 18);
+                    k::Spring(112);
+                    const bool fx_off = !s.ready || s.busy || !s.paused || s.playing ||
+                                        s.attach_preview || s.renderlock_exporting || locked;
+                    if (k::Button("Browse FX...##effects-browse-fx", 112, k::Btn::Secondary,
+                                  fx_off) &&
+                        !d.measuring)
+                        open_fx_browser();
+                    k::ItemTooltip("Add a stock particle effect to the Anim timeline at the "
+                                   "playhead, on the selected object or in front of the camera.");
+                    k::EndRow();
+                }
             }
             split();
             k::SectionTitle("Scene appearance");

@@ -639,6 +639,13 @@ bool gAnimMoves = false;  // the last reconcile applied move keys
 std::atomic<double> gShotTime{-1.0};
 std::atomic<std::uint32_t> gCinemaLookAtUid{0};
 std::atomic<std::uint32_t> gCinemaFocusUid{0};
+std::atomic<std::uint32_t> gFxTargetUids[kFxTargetCount]{};
+bool fx_target(std::uint32_t uid) noexcept {
+    for (const auto& target : gFxTargetUids)
+        if (target.load(std::memory_order_relaxed) == uid)
+            return true;
+    return false;
+}
 std::atomic<std::uint32_t> gShotStamp{0};
 // Game thread: this tick's clocks for secondary motion (cloth). A live shot
 // steps the drape by shot seconds, a moving replay by replay seconds; only
@@ -2655,7 +2662,8 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     const double now = wall_seconds();
     const bool moving = clip.active || (draping && !force);
     const bool cinema_target = item.uid && (item.uid == gCinemaLookAtUid.load(std::memory_order_relaxed) ||
-                                            item.uid == gCinemaFocusUid.load(std::memory_order_relaxed));
+                                            item.uid == gCinemaFocusUid.load(std::memory_order_relaxed) ||
+                                            fx_target(item.uid));
     const bool want_info = !moving || force || cinema_target || now - state.info_at >= 0.066;
     bool solved = false;
     auto info = solve_rig(state, item, &clip, want_info, solved);
@@ -2726,13 +2734,14 @@ StageStep advance_stage_clock() noexcept {
     return result;
 }
 
-void publish_anim_clock(bool playing, bool scrubbing, bool shot) noexcept {
+void publish_anim_clock(bool playing, bool scrubbing, bool shot, bool replay) noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimClockOut.active = gAnim && gAnim->active();
     gAnimClockOut.time = gAnimTime;
     gAnimClockOut.playing = playing;
     gAnimClockOut.scrubbing = scrubbing;
     gAnimClockOut.shot = shot;
+    gAnimClockOut.replay = replay;
     gAnimClockOut.sequence = gAnim ? gAnim->sequence : 0;
     gAnimClockOut.duration = gAnim ? gAnim->duration : anim::kDurationDefault;
     gAnimClockOut.loop = gAnim ? gAnim->loop : true;
@@ -2766,7 +2775,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
         gAnimAdopted = 0;
         gAnimAdoptedPlayhead = 0.0;
         gAnimAdoptedEpoch = 0;
-        publish_anim_clock(false, false, false);
+        publish_anim_clock(false, false, false, false);
         return;
     }
     const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
@@ -2819,7 +2828,7 @@ void advance_anim_clock(const StageStep& step) noexcept {
     } else {
         gAnimTime = anim::wrap_time(gAnimTime, duration, gAnim->loop);
     }
-    publish_anim_clock(playing, scrubbing, shot_live);
+    publish_anim_clock(playing, scrubbing, shot_live, step.moving);
 }
 
 // The dock's transport and scrub, dropped with no editor action (Escape, a
@@ -2829,7 +2838,7 @@ void reset_anim_transport() noexcept {
     gAnimPlaying = false;
     gAnimRestart = false;
     gAnimScrubbing = false;
-    gAnimClockOut.playing = gAnimClockOut.scrubbing = false;
+    gAnimClockOut.playing = gAnimClockOut.scrubbing = gAnimClockOut.replay = false;
 }
 
 // Apply every move key at gAnimTime onto `config` (position, angles, scale,
@@ -4107,6 +4116,11 @@ void set_cinema_targets(std::uint32_t look_at_uid, std::uint32_t focus_uid) noex
     gCinemaFocusUid.store(focus_uid, std::memory_order_relaxed);
 }
 
+void set_fx_targets(const std::uint32_t* uids, std::size_t count) noexcept {
+    for (std::size_t i = 0; i < kFxTargetCount; ++i)
+        gFxTargetUids[i].store(uids && i < count ? uids[i] : 0u, std::memory_order_relaxed);
+}
+
 void set_shot_clock(double shot_time) noexcept {
     gShotTime.store(std::isfinite(shot_time) ? shot_time : -1.0, std::memory_order_release);
     gShotStamp.store(gTicks.load(std::memory_order_relaxed), std::memory_order_release);
@@ -4260,13 +4274,19 @@ void tick_on_game_thread() noexcept {
             set_error(Error::None, diag);
         }
     }
-    if (!world)
+    if (!world) {
+        // World-only Stage FX cues still need the Anim clock even before the
+        // sandbox world is observed.
+        advance_anim_clock(advance_stage_clock());
         return;
+    }
     poll_pending_models();
     tick_drag_preview(world);
     std::shared_ptr<const Config> desired = std::atomic_load(&gDesired);
-    if (!desired)
+    if (!desired) {
+        advance_anim_clock(advance_stage_clock());
         return;
+    }
     // A live gizmo drag overrides one row's pose for this reconcile only. The
     // private copy is reused so a 120 fps drag allocates nothing per frame.
     DragOverride drag{};

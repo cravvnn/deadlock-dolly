@@ -246,11 +246,25 @@ SANDBOX_FILMMAKER_ACTIONS = ("scene_sandbox_add_three_point_rig", "scene_sandbox
 # 190 set_camera_focus_target, 191 set_camera_shake.
 CINEMA_ACTIONS = ("set_framing_guide", "set_camera_look_at", "set_camera_focus_target",
                   "set_camera_shake")
+# Stage FX (the Anim dock's FX lanes and Browse FX), appended strictly after
+# 191 (dolly.stage_fx):
+#   scene_anim_fx_add: value = row id in vpk_particles.idx (0xFFFFFFFF is
+#                      reserved and refused), pose[0] = attach uid (0 world),
+#                      pose[1] = anchor 0..5 (origin, pelvis, chest, head,
+#                      hand R, hand L), pose[2] = start s, pose[3] = length s
+#                      (0.1..300), pose[4..6] = world spawn point (uid 0) or
+#                      offset (|v| <= 1000); one Undo step
+#   scene_anim_fx_edit: value = cue index 0..31, pose[0] = op: 0 move / trim
+#                       (pose[1] start, pose[2] length), 1 delete, 2 retarget /
+#                       tune (pose[1] uid, pose[2] anchor, pose[3] scale
+#                       0.1..10, pose[4] CP1 radius 0..2000); unused values 0
+# Exact ids: 192 scene_anim_fx_add, 193 scene_anim_fx_edit.
+STAGE_FX_ACTIONS = ("scene_anim_fx_add", "scene_anim_fx_edit")
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
                   + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
                   + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
-                  + CINEMA_ACTIONS)
+                  + CINEMA_ACTIONS + STAGE_FX_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

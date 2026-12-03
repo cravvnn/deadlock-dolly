@@ -72,6 +72,12 @@ std::uint32_t gSceneRigSequence = 0;
 // evaluates it every game tick).
 std::shared_ptr<const anim::Timeline> gSceneAnimConfig;
 std::uint32_t gSceneAnimSequence = 0;
+// The DLYANM01 timeline as decoded; gSceneAnimConfig is this copy with
+// fx_end set from the Stage FX cues, so an FX-only timeline still plays.
+std::shared_ptr<const anim::Timeline> gSceneAnimDecoded;
+// DLYFX001: the Stage FX cues in the Anim page's tail.
+std::shared_ptr<const stage_fx::Config> gStageFxConfig;
+std::uint32_t gStageFxSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
@@ -1101,6 +1107,12 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
         return {};
     return config;
 }
+std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept {
+    auto config = std::atomic_load(&gStageFxConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
 }
@@ -1426,6 +1438,17 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (!pose_override ||
          !anim::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimTimeline), value,
                              pose_override->data())))
+        return false;
+    // Stage FX (192..193): the catalog row id or cue index in `value`, the
+    // rest in the pose; the desktop resolves both against the saved shot.
+    const bool stage_fx_action =
+        action == EditorAction::SceneAnimFxAdd || action == EditorAction::SceneAnimFxEdit;
+    if (stage_fx_action &&
+        (!state.ready || state.busy || !state.paused || state.playing || state.attach_preview ||
+         state.renderlock_exporting ||
+         editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
+         !stage_fx::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimFxAdd), value,
+                                 pose_override->data())))
         return false;
     // Cinematography pack (188..191): every payload rides in the pose; the
     // desktop validates the target uid against the shot before committing.
@@ -1837,7 +1860,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                action != EditorAction::FinishBonePicker &&
                action != EditorAction::StartGameFollow && action != EditorAction::ObjectPlace &&
                action != EditorAction::ObjectTransform &&
-               !sandbox_pose_action && !anim_action && action != EditorAction::ClearCameraPath &&
+               !sandbox_pose_action && !anim_action && !stage_fx_action &&
+               action != EditorAction::ClearCameraPath &&
                action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
         return false;
     if (action == EditorAction::SetSpeed) {
@@ -2427,6 +2451,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 }
             }
             // DLYANM01: the animation timeline in its own 64 KiB Anim page.
+            bool anim_changed = false;
             {
                 auto* anim_source = memory + kEditorSceneAnimOffset;
                 auto* anim_sequence = reinterpret_cast<volatile LONG*>(anim_source + 8);
@@ -2441,15 +2466,49 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                             gSceneAnimSequence = std::uint32_t(anim_first);
                             anim::Timeline timeline;
                             if (anim::decode(*anim_block, timeline)) {
-                                auto shared = std::make_shared<const anim::Timeline>(
+                                gSceneAnimDecoded = std::make_shared<const anim::Timeline>(
                                     std::move(timeline));
-                                std::atomic_store(&gSceneAnimConfig, shared);
-                                scene_sandbox_runtime::submit_timeline(shared);
-                                gSceneSandboxCleared = false;
+                                anim_changed = true;
                             }
                         }
                     } catch (...) {
                     }
+                }
+            }
+            // DLYFX001: the Stage FX cues behind DLYANM01 in the same page.
+            {
+                auto* fx_source = memory + kEditorStageFxOffset;
+                auto* fx_sequence = reinterpret_cast<volatile LONG*>(fx_source + 8);
+                const LONG fx_first = InterlockedCompareExchange(fx_sequence, 0, 0);
+                if (!(fx_first & 1) && fx_first && std::uint32_t(fx_first) != gStageFxSequence) {
+                    try {
+                        auto fx_block = std::make_unique<EditorStageFxConfig>();
+                        std::memcpy(fx_block.get(), fx_source, sizeof(EditorStageFxConfig));
+                        MemoryBarrier();
+                        if (fx_first == InterlockedCompareExchange(fx_sequence, 0, 0)) {
+                            gStageFxSequence = std::uint32_t(fx_first);
+                            auto fx = std::make_shared<stage_fx::Config>();
+                            if (stage_fx::decode(*fx_block, *fx)) {
+                                std::atomic_store(&gStageFxConfig,
+                                                  std::shared_ptr<const stage_fx::Config>(fx));
+                                anim_changed = true;
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
+            if (anim_changed) {
+                try {
+                    anim::Timeline timeline =
+                        gSceneAnimDecoded ? *gSceneAnimDecoded : anim::Timeline{};
+                    const auto fx = std::atomic_load(&gStageFxConfig);
+                    timeline.fx_end = fx ? float(stage_fx::content_end(*fx)) : 0.0f;
+                    auto shared = std::make_shared<const anim::Timeline>(std::move(timeline));
+                    std::atomic_store(&gSceneAnimConfig, shared);
+                    scene_sandbox_runtime::submit_timeline(shared);
+                    gSceneSandboxCleared = false;
+                } catch (...) {
                 }
             }
             // Publish live runtime diagnostics in the unused tail of the sandbox page.
@@ -2632,6 +2691,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gSceneAnimConfig, std::shared_ptr<const anim::Timeline>{});
             scene_sandbox_runtime::submit_timeline({});
             gSceneAnimSequence = 0;
+            gSceneAnimDecoded.reset();
+            std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
+            gStageFxSequence = 0;
+            stage_fx_runtime::disable();
             gSceneSandboxCleared = true;
         }
     std::atomic_store(&gLiteReplay, std::shared_ptr<const EditorLiteReplayInfo>{});

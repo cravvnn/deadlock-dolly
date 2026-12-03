@@ -173,8 +173,14 @@ struct Timeline {
     std::vector<Strip> strips;
     std::vector<PoseKey> poses;
     std::vector<MoveKey> moves;
+    // The latest Stage FX cue end (dolly_stage_fx.hpp, DLYFX001), set by the
+    // editor worker beside each decode: cues alone keep the clock, Play and
+    // the playback end alive. 0 without cues; never on the DLYANM01 wire.
+    float fx_end = 0.0f;
 
-    bool active() const noexcept { return !strips.empty() || !poses.empty() || !moves.empty(); }
+    bool active() const noexcept {
+        return !strips.empty() || !poses.empty() || !moves.empty() || fx_end > 0.0f;
+    }
     bool has_strips(std::uint32_t uid) const noexcept;
     bool has_poses(std::uint32_t uid) const noexcept;
     bool has_moves(std::uint32_t uid) const noexcept;
@@ -207,8 +213,9 @@ bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std:
 // clamped to [0, duration]. Non-finite time is 0.
 double wrap_time(double time, double duration, bool loop) noexcept;
 
-// Where the animation ends: the latest clip strip end, pose key or move key,
-// clamped to [0, duration]. 0 for an empty timeline.
+// Where the animation ends: the latest clip strip end, pose key, move key or
+// Stage FX cue end (fx_end), clamped to [0, duration]. 0 for an empty
+// timeline.
 double content_end(const Timeline& timeline) noexcept;
 // The span Play repeats (Loop on) or stops at (Loop off): content_end, or the
 // whole duration while the content ends at 0 s (say, a lone key at 0.00 s),

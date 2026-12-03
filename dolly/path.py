@@ -55,7 +55,11 @@ ANIM_FORMAT_VERSION = 17
 # Cinematography (camera Look-At, rack focus and shake). Written only while the
 # settings differ from the defaults, so other shots keep their older version.
 CINEMA_FORMAT_VERSION = 18
-LATEST_FORMAT_VERSION = CINEMA_FORMAT_VERSION
+# Stage FX cues (stock particle effects on the Anim timeline, the optional
+# "fx" list of anim_timeline). Written only while a cue exists, so every other
+# shot keeps its older version and its exact bytes.
+STAGE_FX_FORMAT_VERSION = 19
+LATEST_FORMAT_VERSION = STAGE_FX_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -1014,6 +1018,9 @@ class Project:
         if cinema_used:
             version = CINEMA_FORMAT_VERSION
             particles_used = True
+        if anim.get("fx"):
+            version = STAGE_FX_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1195,6 +1202,8 @@ class Project:
         project.validate()
         if version < TRACK_FORMAT_VERSION and project.interpolation == "track":
             raise ValueError("Track interpolation requires project version 15")
+        if version < STAGE_FX_FORMAT_VERSION and project.anim_timeline.get("fx"):
+            raise ValueError("Stage FX cues require project version 19")
         if version < VECTOR_FORMAT_VERSION and (
                 any(name in CVAR_COMPONENTS for name in project.setup_values)
                 or any(track.name in CVAR_COMPONENTS for track in project.tracks)):

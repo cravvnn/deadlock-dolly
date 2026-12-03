@@ -465,6 +465,31 @@ struct SandboxUiState {
             badge_rect[clip_browse::kBadgeFacets]{};
     } clip_popup;
 
+    // Browse FX: the stock particle effects of vpk_particles.idx, opened by
+    // the Anim dock's + FX pill and the Effects drawer's Browse FX... A row
+    // click adds the effect at the playhead (SceneAnimFxAdd), on the selected
+    // object or in the world in front of the camera; Shift keeps it open.
+    struct FxBrowser {
+        bool open = false;
+        bool placed = false;
+        float x = 0, y = 0, w = 0, h = 0, placed_scale = 0;
+        // The ImGui frame it opened on (focuses the search once).
+        int opened_frame = -1;
+        char query[64]{};
+        int filter = 0;  // sandbox_catalog::particles::kFilters
+        std::string dir;
+        sandbox_catalog::particles::ParticleCache cache;
+        // Filtered row ids, rebuilt only when the query, pill or index changed.
+        std::vector<std::uint32_t> rows;
+        std::string rows_query;
+        int rows_filter = -1;
+        std::uint64_t rows_generation = ~std::uint64_t(0);
+        bool scroll_reset = false;
+        // Rects last drawn (tests click through the same hit tests).
+        ImVec4 rect{}, close_rect{}, search_rect{}, list_rect{}, first_row_rect{};
+        ImVec4 filter_rect[sandbox_catalog::particles::kFilterCount]{};
+    } fx_browser;
+
     // + Chain's default crossfade (the Anim dock's Blend field, 0..1 s;
     // anim::kChainBlendDefault). Browse clips and the Clips page chain with it.
     float chain_blend = 0.15f;

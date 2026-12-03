@@ -286,4 +286,32 @@ std::string default_dir() {
 
 } // namespace dolly::sandbox_catalog::poses
 
+namespace dolly::sandbox_catalog::particles {
+
+std::string default_dir() {
+    auto read = [](const wchar_t* name) {
+        wchar_t value[1024]{};
+        const DWORD length = GetEnvironmentVariableW(name, value, DWORD(std::size(value)));
+        return length && length < std::size(value) ? std::wstring(value, length)
+                                                   : std::wstring();
+    };
+    std::wstring dir = read(L"DOLLY_PARTICLE_CATALOG_DIR");
+    if (dir.empty()) {
+        dir = read(L"LOCALAPPDATA");
+        if (dir.empty())
+            return {};
+        dir += L"\\DeadlockDolly\\cache\\scene_sandbox";
+    }
+    const int bytes =
+        WideCharToMultiByte(CP_UTF8, 0, dir.data(), int(dir.size()), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0)
+        return {};
+    std::string out(std::size_t(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, dir.data(), int(dir.size()), out.data(), bytes, nullptr,
+                        nullptr);
+    return out;
+}
+
+} // namespace dolly::sandbox_catalog::particles
+
 #endif // _WIN32

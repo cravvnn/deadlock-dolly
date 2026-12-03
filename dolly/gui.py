@@ -632,6 +632,8 @@ class DollyApp:
         self._vpk_catalog = None
         self._vpk_catalog_error = ""
         self._vpk_thumbs_warmed = False
+        # Stage FX: vpk_particles.idx is (re)built once per session, off Tk.
+        self._vpk_particles_started = False
         self.selected_text = tk.StringVar(value="No camera selected")
         self.path_summary = tk.StringVar(value="0 cameras · 0.00 s")
         self.coordinates_dialog = None
@@ -3468,6 +3470,7 @@ class DollyApp:
             self._log(json.dumps(graphics, indent=2))
         editor_session.configure(self)
         self._ensure_pose_library_index()
+        self._ensure_particle_catalog()
         self._submit("Preparing attach camera fields", self._query_attach_fields,
                      self._attach_fields_complete)
         if not hasattr(self, "full_editor") or self.full_editor.get():
@@ -3909,6 +3912,34 @@ class DollyApp:
         from . import pose_library
         self._pose_library_indexed = pose_library.ensure_index() is not None
 
+    def _ensure_particle_catalog(self, vpk=None):
+        """Write vpk_particles.idx for the Browse FX popup once per VPK path.
+
+        Runs on a worker thread: the directory walk takes a moment and a
+        missing or changing VPK must never block the Stage or the editor.
+        """
+        from . import vpk_models, vpk_particles
+        try:
+            path = vpk or vpk_models.resolve_vpk(self.game_path.get())
+        except Exception:  # noqa: BLE001 - an unreadable install path only skips the index
+            path = None
+        if path is None:
+            return
+        target = Path(path)
+        if getattr(self, "_vpk_particles_target", None) == target:
+            return
+        self._vpk_particles_target = target
+
+        def build():
+            try:
+                vpk_particles.ensure_catalog(target)
+            except Exception:  # noqa: BLE001 - Browse FX shows its own empty state
+                if getattr(self, "_vpk_particles_target", None) == target:
+                    self._vpk_particles_target = None
+                LOG.debug("Stage FX catalog skipped", exc_info=True)
+
+        threading.Thread(target=build, name="dolly-fx-catalog", daemon=True).start()
+
     # -- Scene: objects and lights ---------------------------------------------------------------
     def _ensure_vpk_catalog(self):
         """The stock model catalog for `game_path`, loaded once per session."""
@@ -3922,6 +3953,7 @@ class DollyApp:
         self._vpk_catalog = catalog
         self._vpk_catalog_error = ""
         self._ensure_pose_library_index()
+        self._ensure_particle_catalog(path)
         cache = vpk_models.default_cache_dir()
         if not self._vpk_thumbs_warmed:
             queue = vpk_thumbnails.shared_queue(cache_dir=cache, vpk_path=catalog.vpk)
@@ -3998,6 +4030,8 @@ class DollyApp:
         from . import vpk_models
         if hasattr(self, "_ensure_pose_library_index"):
             self._ensure_pose_library_index()
+        if hasattr(self, "_ensure_particle_catalog"):
+            self._ensure_particle_catalog()
         active = self.scene_mode.get() == "objects"
         try:
             # The animation timeline travels with every publication: a

@@ -87,8 +87,12 @@ enum DragKind : int {
     DragMoveKey,
     DragResize,
     DragCameraKey,
+    DragFxMove,
+    DragFxRight,
 };
-enum LaneKind : int { LaneCamera = 0, LaneClip, LanePose, LaneMove };
+// LaneFx: Stage FX cues, an "FX" sub-lane under the object they ride and the
+// bottom "Stage FX" lane (uid 0) for world effects.
+enum LaneKind : int { LaneCamera = 0, LaneClip, LanePose, LaneMove, LaneFx };
 
 struct Lane {
     LaneKind kind = LaneCamera;
@@ -179,6 +183,16 @@ constexpr const char* kCameraLockOnTip =
 constexpr const char* kCameraLockEmptyTip = "Capture a camera (K) first.";
 constexpr const char* kCameraLockNoTrackTip =
     "Add a clip or keyframe first to preview the camera with Anim.";
+
+// Stage FX strips: violet bars with an amber spark; the + FX pill opens
+// Browse FX from the Stage FX lane's gutter (where the Camera lane keeps Cam).
+const ImVec4 kFxViolet = t::Rgb(0x9B6BFF);
+const ImVec4 kFxAmber = t::Rgb(0xFFB547);
+constexpr float kFxPillX0 = kLockX0, kFxPillX1 = kLockX1;
+constexpr float kFxMinWidth = 6;  // the shortest strip drawn (design px)
+constexpr const char* kFxPillTip =
+    "Browse FX: add a stock particle effect at the playhead, on the selected object or in "
+    "front of the camera.";
 
 double nice_step(double seconds_per_px) {
     static constexpr double steps[]{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60};
@@ -284,6 +298,20 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const auto scene = editor_scene_sandbox_snapshot();
     const auto clock = sr::anim_clock();
     const bool has_tracks = timeline && timeline->active();
+    // Stage FX cues: each sits on its object's FX lane; a cue whose object is
+    // gone (the editor prunes it with the object) shows on the world lane.
+    const auto fx = editor_stage_fx_snapshot();
+    const std::uint32_t fx_count =
+        fx ? std::min<std::uint32_t>(fx->count, std::uint32_t(stage_fx::kMaxCues)) : 0u;
+    auto fx_lane_uid = [&](const stage_fx::Cue& cue) -> std::uint32_t {
+        return cue.uid && scene && scene->find(cue.uid) ? cue.uid : 0u;
+    };
+    auto has_fx = [&](std::uint32_t uid) {
+        for (std::uint32_t i = 0; i < fx_count; ++i)
+            if (fx_lane_uid(fx->cues[i]) == uid)
+                return true;
+        return false;
+    };
     // The shot's cameras (the full-shot guide, not the 32-row list page).
     const auto graph = visualization_snapshot();
     const std::size_t camera_count = graph ? graph->graph_keys().size() : 0;
@@ -299,7 +327,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // duration.
     const double play_end = timeline ? anim::playback_end(*timeline) : double(duration);
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
-                          !state.attach_preview;
+                          !state.attach_preview && !state.renderlock_exporting &&
+                          !editor_recording_locks_cameras(editor_recording_status().state);
     // Camera keys edit the shot itself: the panel must own the paused camera.
     const bool camera_editable =
         editable && camera_list_ok && state.owner == EditorOwner::Panel;
@@ -612,8 +641,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             std::size_t(anim_.sel_index) < camera_count &&
             std::abs(graph->graph_keys()[std::size_t(anim_.sel_index)].time -
                      anim_.sel_camera_time) <= 1e-6;
+        const bool sel_fx_valid =
+            anim_.sel_kind == 5 && fx && anim_.sel_index >= 0 &&
+            std::uint32_t(anim_.sel_index) < fx_count &&
+            fx->cues[std::size_t(anim_.sel_index)].id == anim_.sel_fx_id;
         const bool can_delete = editable && anim_.sel_kind != 0 && anim_.sel_index >= 0 &&
-                                (anim_.sel_kind != 4 || sel_camera_valid);
+                                (anim_.sel_kind != 4 || sel_camera_valid) &&
+                                (anim_.sel_kind != 5 || sel_fx_valid);
         // Delete or Backspace removes the selected clip or key, even when the
         // pointer drifted off the dock after clicking it, but never while
         // typing, mid-gesture or over a popup. While an item is selected (or
@@ -650,8 +684,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             CameraPose p{};
             const EditorAction action = anim_.sel_kind == 1   ? EditorAction::SceneAnimClip
                                         : anim_.sel_kind == 2 ? EditorAction::SceneAnimPoseKey
+                                        : anim_.sel_kind == 5 ? EditorAction::SceneAnimFxEdit
                                                               : EditorAction::SceneAnimMoveKey;
-            p[0] = anim_.sel_kind == 1 ? 2 : 3;
+            p[0] = anim_.sel_kind == 1   ? 2
+                   : anim_.sel_kind == 5 ? double(stage_fx::kEditDelete)
+                                         : 3;
             // A selected camera key deletes that camera of the shot, never a
             // placed Scene object.
             const bool sent = anim_.sel_kind == 4
@@ -660,6 +697,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (sent) {
                 anim_.sel_kind = 0;
                 anim_.sel_index = -1;
+                anim_.sel_fx_id = 0;
                 // The button greys out with nothing selected; let go of it.
                 ImGui::ClearActiveID();
             }
@@ -708,16 +746,34 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             lanes.push_back({LaneMove, item.uid, y, kKeyLane, "Move", false});
             y += kKeyLane + kLaneGap;
         }
+        if (has_fx(item.uid)) {
+            lanes.push_back({LaneFx, item.uid, y, kKeyLane, "FX", false});
+            y += kKeyLane + kLaneGap;
+        }
         y += kLaneGap * 2;
     }
     for (unsigned i = 0; i < scene_count; ++i) {
         const auto& item = scene->items[i];
-        if (!item.uid || item.rig() || !timeline || !timeline->has_moves(item.uid))
+        const bool moves = timeline && timeline->has_moves(item.uid);
+        if (!item.uid || item.rig() || (!moves && !has_fx(item.uid)))
             continue;
         const char* name = item.name[0] ? item.name : (item.is_light ? "Light" : "Prop");
-        lanes.push_back({LaneMove, item.uid, y, kKeyLane, name, true});
-        y += kKeyLane + kLaneGap;
+        if (moves) {
+            lanes.push_back({LaneMove, item.uid, y, kKeyLane, name, true});
+            y += kKeyLane + kLaneGap;
+        }
+        if (has_fx(item.uid)) {
+            lanes.push_back({LaneFx, item.uid, y, kKeyLane, moves ? "FX" : name, !moves});
+            y += kKeyLane + kLaneGap;
+        }
     }
+    // The Stage FX lane, always last: world effects, and + FX in its gutter.
+    // Compact like the Camera lane, so a scene whose lanes fit still fits.
+    lanes.push_back({LaneFx, 0, y, kCameraLane, "Stage FX", true});
+    y += kCameraLane + kLaneGap;
+    anim_.fx_lanes_drawn = 0;
+    for (const Lane& lane : lanes)
+        anim_.fx_lanes_drawn += lane.kind == LaneFx ? 1 : 0;
     // The zoom / scroll bar sits under the lanes, above the dock's bottom edge.
     const float bar_bottom = height - kBarMargin;
     const float bar_top = bar_bottom - kBarH;
@@ -774,9 +830,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     auto scrub_at = [&](float screen_x) {
         const double raw = std::clamp(time_of(screen_x), 0.0, double(duration));
         anim_.scrub_snapped = false;
-        if (!io.KeyShift || !timeline)
+        if (!io.KeyShift || (!timeline && !fx_count))
             return raw;
-        std::vector<double> marks = anim::snap_landmarks(*timeline);
+        std::vector<double> marks = timeline ? anim::snap_landmarks(*timeline)
+                                             : std::vector<double>{0.0, double(duration)};
+        if (fx)
+            for (std::uint32_t i = 0; i < fx_count; ++i) {
+                const double start = double(fx->cues[i].start);
+                const double end = fx->cues[i].end();
+                if (start >= 0.0 && start <= double(duration))
+                    marks.push_back(start);
+                if (end >= 0.0 && end <= double(duration))
+                    marks.push_back(end);
+            }
         if (graph)
             for (const auto& key : graph->graph_keys())
                 if (key.time >= 0.0 && key.time <= double(duration))
@@ -1014,8 +1080,35 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         }
     }
-    if (hovered && anim_.drag == DragNone && anim_.pan_button < 0 && hit_kind == 1 &&
-        hit_edge != 0)
+    // Stage FX strips (hit kind 6): the right edge trims, the body moves;
+    // among overlapping strips the later start wins.
+    if (fx_count && lane_hit && lane_hit->kind == LaneFx && mouse_x >= kTrackX &&
+        mouse_x <= track_end) {
+        float best_start = -1.0f;
+        for (std::uint32_t i = 0; i < fx_count; ++i) {
+            const auto& cue = fx->cues[i];
+            if (fx_lane_uid(cue) != lane_hit->uid)
+                continue;
+            const float x0 = x_of(cue.start);
+            const float x1 = std::max(x0 + kFxMinWidth, x_of(cue.end()));
+            if (mouse_x < x0 - 1 || mouse_x > x1 + 2 || cue.start < best_start)
+                continue;
+            hit_kind = 6;
+            hit_index = int(i);
+            hit_edge = mouse_x >= x1 - std::min(kEdgeGrab, (x1 - x0) * .35f) ? 1 : 0;
+            best_start = cue.start;
+        }
+    }
+    // The Stage FX lane's + FX pill.
+    const Lane& fx_world_lane = lanes.back();
+    const float fx_pill_top = lane_top(fx_world_lane) + 1;
+    const float fx_pill_bottom = lane_top(fx_world_lane) + fx_world_lane.h - 1;
+    const bool fx_pill_visible = fx_pill_bottom > kLanesY && fx_pill_top < lanes_bottom;
+    const bool fx_pill_hovered =
+        hovered && fx_pill_visible && mouse_x >= kFxPillX0 && mouse_x <= kFxPillX1 &&
+        mouse_y >= std::max(fx_pill_top, kLanesY) && mouse_y <= std::min(fx_pill_bottom, lanes_bottom);
+    if (hovered && anim_.drag == DragNone && anim_.pan_button < 0 &&
+        (hit_kind == 1 || hit_kind == 6) && hit_edge != 0)
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     // What a right click pressed on (its menu opens on a release with no drag).
     if (anim_.pan_button >= 0 && anim_.pan_hit_kind < 0) {
@@ -1051,6 +1144,20 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             // Camera Preview's Guides: show or hide the camera path guides
             // and the scene's viewport overlays.
             anim_.camera_preview_guides = !anim_.camera_preview_guides;
+        } else if (fx_pill_hovered) {
+            open_fx_browser();
+        } else if (hit_kind == 6 && gestures) {
+            // An FX strip: select it; the body drags the start, the right
+            // edge the length.
+            const auto& cue = fx->cues[std::size_t(hit_index)];
+            anim_.sel_kind = 5;
+            anim_.sel_index = hit_index;
+            anim_.sel_fx_id = cue.id;
+            anim_.drag = hit_edge > 0 ? DragFxRight : DragFxMove;
+            anim_.drag_index = hit_index;
+            anim_.fx_drag_id = cue.id;
+            anim_.fx_origin_start = anim_.fx_draft_start = cue.start;
+            anim_.fx_origin_length = anim_.fx_draft_length = cue.duration;
         } else if (hit_kind == 4) {
             const auto& key = graph->graph_keys()[std::size_t(hit_index)];
             anim_.sel_kind = 4;
@@ -1181,6 +1288,34 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             break;
         }
+        case DragFxMove:
+        case DragFxRight: {
+            // 0.01 s steps (Alt free); the release sends one move / trim.
+            if (anim_.drag == DragFxMove)
+                anim_.fx_draft_start = float(std::clamp(snap(anim_.fx_origin_start + delta), 0.0,
+                                                        double(stage_fx::kStartMax)));
+            else
+                anim_.fx_draft_length =
+                    float(std::clamp(snap(anim_.fx_origin_length + delta),
+                                     double(stage_fx::kDurationMin), double(stage_fx::kDurationMax)));
+            if (!held) {
+                const bool same_fx = fx && anim_.drag_index >= 0 &&
+                                     std::uint32_t(anim_.drag_index) < fx_count &&
+                                     fx->cues[std::size_t(anim_.drag_index)].id == anim_.fx_drag_id;
+                if (anim_.moved && same_fx &&
+                    (anim_.fx_draft_start != anim_.fx_origin_start ||
+                     anim_.fx_draft_length != anim_.fx_origin_length)) {
+                    CameraPose p{};
+                    p[0] = stage_fx::kEditMove;
+                    p[1] = anim_.fx_draft_start;
+                    p[2] = anim_.fx_draft_length;
+                    d.send(EditorAction::SceneAnimFxEdit, double(anim_.drag_index), &p);
+                }
+                anim_.drag = DragNone;
+                anim_.fx_drag_id = 0;
+            }
+            break;
+        }
         case DragPoseKey:
         case DragMoveKey: {
             anim_.draft_time = float(std::clamp(snap(anim_.origin_time + delta), 0.0,
@@ -1213,7 +1348,21 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool allowed = kind == 4   ? camera_editable
                              : kind == 5 ? editable && state.owner == EditorOwner::Panel
                                          : gestures;
-        if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind > 0) {
+        if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 6 && fx &&
+            anim_.pan_hit_index >= 0 && std::uint32_t(anim_.pan_hit_index) < fx_count) {
+            // An FX strip: attach / detach, anchor, scale, CP1 and delete.
+            const auto& cue = fx->cues[std::size_t(anim_.pan_hit_index)];
+            anim_.sel_kind = 5;
+            anim_.sel_index = anim_.pan_hit_index;
+            anim_.sel_fx_id = cue.id;
+            anim_.fx_menu_index = anim_.pan_hit_index;
+            anim_.fx_menu_id = cue.id;
+            anim_.fx_menu_sequence = fx->sequence;
+            anim_.fx_menu_scale = cue.scale;
+            anim_.fx_menu_cp1 = cue.cp1_radius;
+            ImGui::OpenPopup("##anim-fx-menu");
+        } else if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind > 0 &&
+                   kind != 6) {
             if (kind != 5) {
                 anim_.sel_kind = kind;
                 anim_.sel_index = anim_.pan_hit_index;
@@ -1350,6 +1499,94 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         ImGui::EndPopup();
     }
+    if (ImGui::BeginPopup("##anim-fx-menu")) {
+        const int index = anim_.fx_menu_index;
+        const stage_fx::Cue* cue =
+            editable && fx && index >= 0 && std::uint32_t(index) < fx_count &&
+                    fx->cues[std::size_t(index)].id == anim_.fx_menu_id
+                ? &fx->cues[std::size_t(index)]
+                : nullptr;
+        if (!cue) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            const std::string name = stage_fx::display_name(cue->path);
+            const auto* target = cue->uid && scene ? scene->find(cue->uid) : nullptr;
+            auto retarget = [&](std::uint32_t uid, std::uint32_t anchor, float scale, float cp1) {
+                CameraPose p{};
+                p[0] = stage_fx::kEditRetarget;
+                p[1] = double(uid);
+                p[2] = double(anchor);
+                p[3] = std::clamp(double(scale), double(stage_fx::kScaleMin),
+                                  double(stage_fx::kScaleMax));
+                p[4] = std::clamp(double(cp1), 0.0, double(stage_fx::kCp1Max));
+                d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+            };
+            const ImGuiID active_id = ImGui::GetActiveID();
+            if (fx->sequence != anim_.fx_menu_sequence &&
+                active_id != ImGui::GetID("Scale##fx-scale") &&
+                active_id != ImGui::GetID("CP1 Radius##fx-cp1")) {
+                anim_.fx_menu_scale = cue->scale;
+                anim_.fx_menu_cp1 = cue->cp1_radius;
+                anim_.fx_menu_sequence = fx->sequence;
+            }
+            const std::uint32_t anchor = std::uint32_t(cue->anchor);
+            char title[128];
+            std::snprintf(title, sizeof(title), "%s \xC2\xB7 %.2f s", name.c_str(),
+                          double(cue->start));
+            ImGui::TextDisabled("%s", title);
+            ImGui::Separator();
+            if (chosen && chosen->uid != cue->uid) {
+                std::string target_name =
+                    chosen->name[0] ? std::string(chosen->name) : std::string("the selection");
+                for (std::size_t pos = 0; (pos = target_name.find("##", pos)) != std::string::npos;)
+                    target_name.replace(pos, 2, "# #");
+                char label[96];
+                std::snprintf(label, sizeof(label), "Attach to %s##fx-attach", target_name.c_str());
+                if (ImGui::MenuItem(label))
+                    retarget(chosen->uid, 0, anim_.fx_menu_scale, anim_.fx_menu_cp1);
+            }
+            if (cue->uid && ImGui::MenuItem("Detach to World##fx-detach"))
+                retarget(0, 0, anim_.fx_menu_scale, anim_.fx_menu_cp1);
+            if (target && target->rig()) {
+                ImGui::TextDisabled("Anchor");
+                for (std::uint32_t a = 0; a < stage_fx::kAnchorCount; ++a) {
+                    if (a % 3)
+                        ImGui::SameLine();
+                    char label[40];
+                    std::snprintf(label, sizeof(label), "%s##fx-anchor-%u",
+                                  stage_fx::kAnchorLabels[a], a);
+                    if (ImGui::Selectable(label, anchor == a,
+                                          ImGuiSelectableFlags_DontClosePopups,
+                                          ImVec2(64 * s, 0)) &&
+                        anchor != a)
+                        retarget(cue->uid, a, anim_.fx_menu_scale, anim_.fx_menu_cp1);
+                }
+            }
+            ImGui::Separator();
+            ImGui::SetNextItemWidth(170 * s);
+            ImGui::SliderFloat("Scale##fx-scale", &anim_.fx_menu_scale, 0.1f, 5.0f, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                retarget(cue->uid, anchor, anim_.fx_menu_scale, anim_.fx_menu_cp1);
+            k::ItemTooltip("The effect's size (control point 1), with CP1 Radius above 0.");
+            ImGui::SetNextItemWidth(170 * s);
+            ImGui::SliderFloat("CP1 Radius##fx-cp1", &anim_.fx_menu_cp1, 0.0f, 800.0f, "%.0f",
+                               ImGuiSliderFlags_AlwaysClamp);
+            if (ImGui::IsItemDeactivatedAfterEdit())
+                retarget(cue->uid, anchor, anim_.fx_menu_scale, anim_.fx_menu_cp1);
+            k::ItemTooltip("Control point 1 radius in units (0 leaves the effect's own).");
+            ImGui::Separator();
+            if (ImGui::MenuItem("Delete FX##fx-delete")) {
+                CameraPose p{};
+                p[0] = stage_fx::kEditDelete;
+                d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                anim_.sel_kind = 0;
+                anim_.sel_index = -1;
+                anim_.sel_fx_id = 0;
+            }
+        }
+        ImGui::EndPopup();
+    }
     ImGui::PopStyleColor(4);
     ImGui::PopStyleVar(3);
     if (anim_.sel_kind == 4) {
@@ -1359,6 +1596,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             std::abs(graph->graph_keys()[std::size_t(anim_.sel_index)].time -
                      anim_.sel_camera_time) > 1e-6)
             anim_.sel_kind = 0, anim_.sel_index = -1;
+    } else if (anim_.sel_kind == 5) {
+        if (!fx || anim_.sel_index < 0 || std::uint32_t(anim_.sel_index) >= fx_count ||
+            fx->cues[std::size_t(anim_.sel_index)].id != anim_.sel_fx_id)
+            anim_.sel_kind = 0, anim_.sel_index = -1, anim_.sel_fx_id = 0;
     } else if (timeline) {
         // A selection the publication no longer holds goes away.
         const std::size_t limit = anim_.sel_kind == 1   ? timeline->strips.size()
@@ -1479,7 +1720,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     dl->PopClipRect();
 
     // Lane bodies.
-    anim_.rects[21] = anim_.rects[22] = ImVec4();
+    anim_.rects[21] = anim_.rects[22] = anim_.rects[23] = anim_.rects[24] = ImVec4();
     anim_.guides_shown = false;
     dl->PushClipRect(screen(17, kLanesY), screen(track_end, lanes_bottom), true);
     for (const Lane& lane : lanes) {
@@ -1496,6 +1737,33 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (lane.kind == LaneClip)
                 k::PaintText(dl, k::Role::Small, "Clip", screen(kTrackX - 34, top + 5), 14,
                              t::U32(t::text_dim));
+            if (lane.kind == LaneFx && lane.uid)
+                k::PaintText(dl, k::Role::Small, "FX", screen(kTrackX - 34, top + (lane.h - 14) * .5f),
+                             14, t::U32(t::text_dim));
+            if (lane.kind == LaneFx && !lane.uid) {
+                // + FX: a violet-edged pill that opens Browse FX.
+                const bool hot = fx_pill_hovered && editable && anim_.drag == DragNone;
+                ImVec4 fill = t::Mix(t::bg_field, kFxViolet, hot ? .34f : .16f);
+                ImVec4 edge = t::Mix(t::border_default, kFxViolet, hot ? .9f : .6f);
+                ImVec4 ink = hot ? t::text_primary : t::Mix(t::text_muted, t::text_primary, .5f);
+                if (!editable) {
+                    fill.w *= .5f;
+                    edge.w *= .5f;
+                    ink = t::text_dim;
+                }
+                const ImVec2 lo = screen(kFxPillX0, top + 1), hi = screen(kFxPillX1, top + lane.h - 1);
+                dl->AddRectFilled(lo, hi, t::U32(fill), 3 * s);
+                dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
+                            t::U32(edge), 3 * s, 0, s);
+                const float text_w = k::TextWidth("+ FX", k::Role::Small);
+                k::PaintText(dl, k::Role::Small, "+ FX",
+                             screen(kFxPillX0 + (kFxPillX1 - kFxPillX0 - text_w) * .5f, top + 2),
+                             14, t::U32(ink));
+                anim_.rects[23] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                if (fx_pill_hovered && anim_.drag == DragNone &&
+                    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+                    k::ShowTooltip(kFxPillTip);
+            }
             if (lane.kind == LaneCamera) {
                 // Camera Lock: an accent pill (Cam) while on, a quiet field
                 // (Free) while off, dim without a camera.
@@ -1869,13 +2137,95 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         dl->PopClipRect();
     }
+    // Stage FX strips: violet bars with an amber spark and the effect's name
+    // clipped inside; a dragged one shows its draft.
+    anim_.fx_strips_drawn = 0;
+    if (fx_count) {
+        const bool pointer_free = hovered && anim_.drag == DragNone &&
+                                  !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+        ImFont* font = ImGui::GetFont();
+        const float font_px = 13.0f * s;
+        for (const Lane& lane : lanes) {
+            if (lane.kind != LaneFx)
+                continue;
+            const float inset = lane.h > kCameraLane ? 2.0f : 1.0f;
+            const float top = lane_top(lane) + inset, bottom = lane_top(lane) + lane.h - inset;
+            if (bottom < kLanesY || top > lanes_bottom)
+                continue;
+            for (std::uint32_t i = 0; i < fx_count; ++i) {
+                const auto& cue = fx->cues[i];
+                if (fx_lane_uid(cue) != lane.uid)
+                    continue;
+                const bool dragging = (anim_.drag == DragFxMove || anim_.drag == DragFxRight) &&
+                                      anim_.drag_index == int(i);
+                const double start = dragging ? anim_.fx_draft_start : cue.start;
+                const double length = dragging ? anim_.fx_draft_length : cue.duration;
+                const float x0 = x_of(start);
+                const float x1 = std::max(x0 + kFxMinWidth, x_of(start + length));
+                if (x1 < kTrackX || x0 > track_end)
+                    continue;
+                const bool chosen_fx = anim_.sel_kind == 5 && anim_.sel_index == int(i);
+                const bool hot = pointer_free && hit_kind == 6 && hit_index == int(i);
+                ImVec4 fill = kFxViolet;
+                fill.w = chosen_fx || dragging ? .62f : hot ? .48f : .36f;
+                const ImVec2 lo = screen(x0, top), hi = screen(x1, bottom);
+                dl->AddRectFilled(lo, hi, t::U32(fill), 4 * s);
+                ImVec4 rim = kFxViolet;
+                rim.w = .9f;
+                dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
+                            t::U32(chosen_fx ? t::text_primary : rim), 4 * s, 0,
+                            chosen_fx ? 1.5f * s : s);
+                // The amber spark, and a trim grip on the right edge.
+                dl->AddCircleFilled(screen(x0 + 7, (top + bottom) * .5f), 2.6f * s,
+                                    t::U32(kFxAmber), 10);
+                if (x1 - x0 > 18) {
+                    ImVec4 grip = t::text_primary;
+                    grip.w = hot || chosen_fx ? .75f : .4f;
+                    dl->AddLine(screen(x1 - 3.5f, top + 4), screen(x1 - 3.5f, bottom - 4),
+                                t::U32(grip), s);
+                }
+                if (x1 - x0 > 24) {
+                    // The name verbatim (no ## parsing), clipped inside the bar.
+                    const std::string name = stage_fx::display_name(cue.path);
+                    dl->PushClipRect(screen(x0 + 13, top), screen(x1 - 6, bottom), true);
+                    dl->AddText(font, font_px,
+                                ImVec2(lo.x + 13 * s, (lo.y + hi.y - font_px) * .5f),
+                                t::U32(t::text_primary), name.c_str(), name.c_str() + name.size());
+                    dl->PopClipRect();
+                }
+                if (!anim_.fx_strips_drawn)
+                    anim_.rects[24] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                ++anim_.fx_strips_drawn;
+                if (hot || dragging) {
+                    const std::string name = stage_fx::display_name(cue.path);
+                    const char* where =
+                        lane.uid ? stage_fx::kAnchorLabels[std::size_t(cue.anchor)] : "World";
+                    char tip[200];
+                    if (dragging)
+                        std::snprintf(tip, sizeof(tip), "%s \xC2\xB7 %.2f s to %.2f s",
+                                      name.c_str(), start, start + length);
+                    else
+                        std::snprintf(tip, sizeof(tip),
+                                      "%s \xC2\xB7 %.2f s to %.2f s \xC2\xB7 %s \xE2\x80\x94 "
+                                      "drag to move, drag the right edge to trim, right-click "
+                                      "for options",
+                                      name.c_str(), start, start + length, where);
+                    k::ShowTooltip(tip);
+                }
+            }
+        }
+    }
     dl->PopClipRect();
     if (!has_tracks) {
         const char* hint = scene_count
                                ? "Select a character, then + Key Pose, + Key Move or + Add Clip."
                                : "Place a character or a prop in the Scene drawer to animate it.";
-        k::PaintText(dl, k::Role::Body, hint, screen(kTrackX + 12, kLanesY + kCameraLane + 14),
-                     16, t::U32(t::text_dim));
+        // Under the lanes (the Stage FX lane keeps its + FX in view).
+        const Lane& last = lanes.back();
+        const float hint_y = std::max(kLanesY + kCameraLane + 14, lane_top(last) + last.h + 10);
+        if (hint_y + 16 <= lanes_bottom)
+            k::PaintText(dl, k::Role::Body, hint, screen(kTrackX + 12, hint_y), 16,
+                         t::U32(t::text_dim));
     }
     // Playhead: a crisp accent line through the ruler and every lane. A
     // Shift snap adds a soft accent glow and a ring on the head.
@@ -2269,6 +2619,335 @@ void anim_sync_playhead(EditorAction action) noexcept {
         sent_time = time;
         sent_sequence = timeline->sequence;
     }
+}
+
+// ----- Browse FX -----------------------------------------------------------------
+
+namespace {
+namespace px = sandbox_catalog::particles;
+constexpr float kFxBrowserW = 560, kFxBrowserH = 500;
+constexpr float kFxRowH = 30;
+
+ImVec4 fx_rect4(const ImRect& r) {
+    return ImVec4(r.Min.x, r.Min.y, r.Max.x, r.Max.y);
+}
+
+// A five-point star (filled for a favorite, an outline otherwise).
+void paint_star(ImDrawList* dl, ImVec2 c, float r, ImU32 col, bool filled, float thickness) {
+    ImVec2 points[10];
+    for (int i = 0; i < 10; ++i) {
+        const float a = -IM_PI * .5f + float(i) * IM_PI / 5.0f;
+        const float radius = (i % 2) ? r * .45f : r;
+        points[i] = ImVec2(c.x + std::cos(a) * radius, c.y + std::sin(a) * radius);
+    }
+    if (filled) {
+        for (int i = 0; i < 10; i += 2)
+            dl->AddTriangleFilled(points[(i + 9) % 10], points[i], points[(i + 1) % 10], col);
+        ImVec2 inner[5];
+        for (int i = 0; i < 5; ++i)
+            inner[i] = points[i * 2 + 1];
+        dl->AddConvexPolyFilled(inner, 5, col);
+    } else {
+        dl->AddPolyline(points, 10, col, ImDrawFlags_Closed, thickness);
+    }
+}
+}  // namespace
+
+void OverlayPanel::open_fx_browser() noexcept {
+    if (!rail_design_)
+        return;
+    auto& browser = rail_design_->sandbox.fx_browser;
+    if (!browser.open) {
+        browser.open = true;
+        browser.opened_frame = -1;
+    }
+    browser.cache.force_check();
+}
+
+bool OverlayPanel::fx_browser_open() const noexcept {
+    return rail_design_ && rail_design_->sandbox.fx_browser.open;
+}
+
+ImVec4 OverlayPanel::fx_browser_rect(unsigned index) const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const auto& browser = rail_design_->sandbox.fx_browser;
+    switch (index) {
+    case 0:
+        return browser.rect;
+    case 1:
+        return browser.close_rect;
+    case 2:
+        return browser.search_rect;
+    case 3:
+        return browser.list_rect;
+    case 4:
+        return browser.first_row_rect;
+    default:
+        return index - 5 < px::kFilterCount ? browser.filter_rect[index - 5] : ImVec4();
+    }
+}
+
+void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
+    anim_.rects[25] = ImVec4();
+    if (!rail_design_)
+        return;
+    auto& d = *rail_design_;
+    auto& b = d.sandbox.fx_browser;
+    b.rect = b.close_rect = b.search_rect = b.list_rect = b.first_row_rect = ImVec4();
+    for (auto& r : b.filter_rect)
+        r = ImVec4();
+    if (!b.open)
+        return;
+    const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
+                          !state.attach_preview && !state.renderlock_exporting &&
+                          !editor_recording_locks_cameras(editor_recording_status().state);
+    if (!editable || rail_picker_mode_) {
+        b.open = false;
+        return;
+    }
+    auto& io = ImGui::GetIO();
+    const float sc = k::Scale();
+    const int frame = ImGui::GetFrameCount();
+    const bool first = b.opened_frame < 0;
+    if (first)
+        b.opened_frame = frame;
+
+    // Data: the index beside the model catalog, filtered only on a change.
+    if (first || b.dir.empty())
+        b.dir = px::default_dir();
+    b.cache.update(b.dir, ImGui::GetTime());
+    const px::ParticleCatalog& catalog = b.cache.catalog();
+    b.filter = std::clamp(b.filter, 0, int(px::kFilterCount) - 1);
+    if (b.rows_generation != b.cache.generation() || b.rows_filter != b.filter ||
+        b.rows_query != b.query) {
+        b.rows = px::filter(catalog, b.query, std::size_t(b.filter));
+        b.rows_generation = b.cache.generation();
+        b.rows_filter = b.filter;
+        b.rows_query = b.query;
+        b.scroll_reset = true;
+    }
+
+    // Where a pick lands: the playhead, on the selected object or 180 units
+    // in front of the live camera.
+    const auto scene = editor_scene_sandbox_snapshot();
+    const unsigned selected = sandbox_selection();
+    const unsigned scene_count =
+        scene ? std::min<unsigned>(scene->count, unsigned(scene_sandbox::kMaxItems)) : 0u;
+    const scene_sandbox::Item* chosen =
+        scene && selected < scene_count && scene->items[selected].uid ? &scene->items[selected]
+                                                                      : nullptr;
+    const double at_time = std::clamp(anim_panel_time(), 0.0, double(stage_fx::kStartMax));
+    auto add = [&](const px::ParticleRow& row) {
+        CameraPose p{};
+        p[0] = chosen ? double(chosen->uid) : 0.0;
+        p[1] = 0;
+        p[2] = at_time;
+        p[3] = stage_fx::kDurationDefault;
+        if (!chosen) {
+            constexpr double kAhead = 180.0, kRad = 3.14159265358979323846 / 180.0;
+            const double pitch = state.pose[3] * kRad, yaw = state.pose[4] * kRad;
+            const double forward[3]{std::cos(pitch) * std::cos(yaw),
+                                    std::cos(pitch) * std::sin(yaw), -std::sin(pitch)};
+            for (int axis = 0; axis < 3; ++axis) {
+                const double v = state.pose[std::size_t(axis)] + forward[axis] * kAhead;
+                p[std::size_t(4 + axis)] =
+                    std::isfinite(v) ? std::clamp(v, -double(stage_fx::kPositionLimit),
+                                                  double(stage_fx::kPositionLimit))
+                                     : 0.0;
+            }
+        }
+        return d.send(EditorAction::SceneAnimFxAdd, double(row.id), &p);
+    };
+
+    // Geometry: centred above the bottom dock on first draw, then the user's.
+    const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
+    if (!b.placed || b.placed_scale != sc) {
+        b.w = std::round(std::min(kFxBrowserW * sc, display_w - 32 * sc));
+        b.h = std::round(std::min(kFxBrowserH * sc, display_h - 32 * sc));
+        b.x = std::round((display_w - b.w) * .5f);
+        b.y = std::round(std::max(60 * sc, (display_h - b.h) * .3f));
+        b.placed = true;
+        b.placed_scale = sc;
+    }
+    b.w = std::round(std::min(b.w, std::max(240 * sc, display_w - 32 * sc)));
+    b.h = std::round(std::min(b.h, std::max(200 * sc, display_h - 32 * sc)));
+    b.x = std::round(std::clamp(b.x, 0.f, std::max(0.f, display_w - b.w)));
+    b.y = std::round(std::clamp(b.y, 0.f, std::max(0.f, display_h - b.h)));
+    const ImRect win(ImVec2(b.x, b.y), ImVec2(b.x + b.w, b.y + b.h));
+    b.rect = fx_rect4(win);
+    anim_.rects[25] = b.rect;
+    if (first)
+        ImGui::SetNextWindowFocus();
+    ImGui::SetNextWindowPos(win.Min);
+    ImGui::SetNextWindowSize(win.GetSize());
+    ImGui::Begin("##fx-browser", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoScrollbar);
+    ImGui::SetWindowFontScale(sc / rail_font_dpi_);
+    auto* dl = ImGui::GetWindowDrawList();
+    k::DropShadow(dl, win, 12, ImVec4(0, 0, 0, .55f), 28, 10);
+    dl->AddRectFilled(win.Min, win.Max, t::U32(t::border_default), 12 * sc);
+    dl->AddRectFilled(ImVec2(win.Min.x + 1, win.Min.y + 1), ImVec2(win.Max.x - 1, win.Max.y - 1),
+                      t::U32(t::bg_surface), 11 * sc);
+    bool close_now = false;
+
+    // Title: drag to move, X closes.
+    {
+        const ImRect close(ImVec2(std::round(win.Max.x - 44 * sc), std::round(win.Min.y + 9 * sc)),
+                           ImVec2(std::round(win.Max.x - 16 * sc), std::round(win.Min.y + 37 * sc)));
+        b.close_rect = fx_rect4(close);
+        ImGui::SetCursorScreenPos(win.Min);
+        ImGui::InvisibleButton("##fx-browser-title",
+                               ImVec2(close.Min.x - win.Min.x - 4 * sc, 46 * sc));
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
+            b.x = std::round(b.x + io.MouseDelta.x);
+            b.y = std::round(b.y + io.MouseDelta.y);
+        }
+        ImGui::SetCursorScreenPos(close.Min);
+        close_now = ImGui::InvisibleButton("##fx-browser-close", close.GetSize());
+        const bool close_hover = ImGui::IsItemHovered();
+        if (close_hover)
+            dl->AddRectFilled(close.Min, close.Max, t::U32(t::button_hover), 6 * sc);
+        const ImVec2 c((close.Min.x + close.Max.x) * .5f, (close.Min.y + close.Max.y) * .5f);
+        const float arm = 5.0f * sc;
+        const ImU32 ink = t::U32(close_hover ? t::text_primary : t::text_muted);
+        dl->AddLine(ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), ink, 1.5f * sc);
+        dl->AddLine(ImVec2(c.x - arm, c.y + arm), ImVec2(c.x + arm, c.y - arm), ink, 1.5f * sc);
+        if (close_hover)
+            k::ShowTooltip("Close (Esc)");
+        // A violet spark, then "Browse FX".
+        dl->AddCircleFilled(ImVec2(win.Min.x + 26 * sc, win.Min.y + 24 * sc), 4 * sc,
+                            t::U32(kFxViolet), 14);
+        dl->AddCircleFilled(ImVec2(win.Min.x + 26 * sc, win.Min.y + 24 * sc), 1.8f * sc,
+                            t::U32(kFxAmber), 10);
+        k::PaintText(dl, k::Role::Title, "Browse FX", ImVec2(win.Min.x + 38 * sc, win.Min.y + 14 * sc),
+                     20, t::U32(t::text_primary));
+    }
+
+    // Search, the category pills and where a pick lands.
+    const float inner_w = b.w / sc - 40;
+    k::BeginRegion(ImVec2(win.Min.x + 20 * sc, win.Min.y + 52 * sc), inner_w);
+    {
+        if (first)
+            ImGui::SetKeyboardFocusHere();
+        k::InputField("##fx-browser-search", b.query, int(sizeof(b.query)), inner_w);
+        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+        b.search_rect = ImVec4(lo.x, lo.y, hi.x, hi.y);
+        if (!b.query[0] && !ImGui::IsItemActive())
+            k::PaintText(dl, k::Role::Body, "Filter effects...",
+                         ImVec2(lo.x + 13 * sc, lo.y + 6 * sc), 18, t::U32(t::text_dim));
+        k::VGap(10);
+        k::BeginRow(30, 6);
+        for (std::size_t i = 0; i < px::kFilterCount; ++i) {
+            char label[48];
+            std::snprintf(label, sizeof(label), "%s##fx-cat-%zu", px::kFilters[i], i);
+            if (k::Tab(label, b.filter == int(i)))
+                b.filter = int(i);
+            const ImVec2 tlo = ImGui::GetItemRectMin(), thi = ImGui::GetItemRectMax();
+            b.filter_rect[i] = ImVec4(tlo.x, tlo.y, thi.x, thi.y);
+        }
+        k::EndRow();
+        char where[160];
+        const char* target = chosen ? (chosen->name[0] ? chosen->name : "the selection") : nullptr;
+        if (target)
+            std::snprintf(where, sizeof(where), "%zu effects \xC2\xB7 adds at %.2f s on %s",
+                          b.rows.size(), at_time, target);
+        else
+            std::snprintf(where, sizeof(where),
+                          "%zu effects \xC2\xB7 adds at %.2f s in front of the camera",
+                          b.rows.size(), at_time);
+        k::VGap(10);
+        k::Text(where, t::text_muted, k::Role::Small, 16);
+    }
+    k::EndRegion();
+
+    // The list.
+    const ImRect list(ImVec2(win.Min.x + 12 * sc, win.Min.y + 156 * sc),
+                      ImVec2(win.Max.x - 12 * sc, win.Max.y - 12 * sc));
+    b.list_rect = fx_rect4(list);
+    dl->AddRectFilled(list.Min, list.Max, t::U32(t::bg_window), 8 * sc);
+    ImGui::SetCursorScreenPos(list.Min);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0));
+    ImGui::BeginChild("##fx-browser-list", list.GetSize(), false, ImGuiWindowFlags_None);
+    {
+        if (b.scroll_reset) {
+            ImGui::SetScrollY(0.0f);
+            b.scroll_reset = false;
+        }
+        auto* ldl = ImGui::GetWindowDrawList();
+        const float row_h = std::round(kFxRowH * sc);
+        const float row_w = list.GetWidth() - (ImGui::GetScrollMaxY() > 0 ? 12 * sc : 0);
+        if (!b.cache.loaded() || b.rows.empty()) {
+            const char* text =
+                !b.cache.loaded()
+                    ? "Reading the stock effects... (the list fills once the Deadlock folder "
+                      "is known)"
+                    : "No effects match.";
+            k::PaintText(ldl, k::Role::Body, text,
+                         ImVec2(list.Min.x + 16 * sc, list.Min.y + 14 * sc), 18,
+                         t::U32(t::text_dim));
+        }
+        ImGuiListClipper clipper;
+        clipper.Begin(int(b.rows.size()), row_h);
+        while (clipper.Step()) {
+            for (int at = clipper.DisplayStart; at < clipper.DisplayEnd; ++at) {
+                const std::uint32_t id = b.rows[std::size_t(at)];
+                if (id >= catalog.rows.size())
+                    continue;
+                const px::ParticleRow& row = catalog.rows[id];
+                ImGui::PushID(int(id));
+                const ImVec2 lo = ImGui::GetCursorScreenPos();
+                const bool clicked = ImGui::InvisibleButton("##fx-row", ImVec2(row_w, row_h));
+                const bool hot = ImGui::IsItemHovered();
+                const ImVec2 hi(lo.x + row_w, lo.y + row_h);
+                if (at == 0)
+                    b.first_row_rect = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                if (hot)
+                    ldl->AddRectFilled(ImVec2(lo.x + 4 * sc, lo.y + 1 * sc),
+                                       ImVec2(hi.x - 4 * sc, hi.y - 1 * sc),
+                                       t::U32(t::button_hover), 5 * sc);
+                paint_star(ldl, ImVec2(lo.x + 18 * sc, lo.y + row_h * .5f), 5.5f * sc,
+                           t::U32(row.favorite ? kFxAmber : t::text_dim), row.favorite, sc);
+                // The category tag, flush right.
+                const char* category = px::kCategories[row.category];
+                const float tag_w = (k::TextWidth(category, k::Role::Small) + 14) * sc;
+                const ImVec2 tag_lo(std::round(hi.x - 12 * sc - tag_w), lo.y + 7 * sc);
+                const ImVec2 tag_hi(std::round(hi.x - 12 * sc), hi.y - 7 * sc);
+                ldl->AddRectFilled(tag_lo, tag_hi, t::U32(t::Mix(t::bg_field, kFxViolet, .14f)),
+                                   4 * sc);
+                k::PaintText(ldl, k::Role::Small, category,
+                             ImVec2(tag_lo.x + 7 * sc, tag_lo.y + 1 * sc), 14,
+                             t::U32(t::text_muted));
+                // The name verbatim (no ## parsing), clipped before the tag.
+                const float font_px = ImGui::GetFontSize();
+                ldl->PushClipRect(ImVec2(lo.x + 32 * sc, lo.y),
+                                  ImVec2(std::max(lo.x + 32 * sc, tag_lo.x - 8 * sc), hi.y), true);
+                ldl->AddText(ImVec2(lo.x + 32 * sc, lo.y + (row_h - font_px) * .5f),
+                             t::U32(hot ? t::text_primary : t::Mix(t::text_muted, t::text_primary, .7f)),
+                             row.name.c_str(), row.name.c_str() + row.name.size());
+                ldl->PopClipRect();
+                if (hot)
+                    k::ShowTooltip(row.path.c_str());
+                if (clicked && add(row) && !io.KeyShift)
+                    close_now = true;
+                ImGui::PopID();
+            }
+        }
+        clipper.End();
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+    const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+    ImGui::End();
+    if (focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        close_now = true;
+    if (close_now)
+        b.open = false;
 }
 
 }  // namespace dolly

@@ -3055,6 +3055,36 @@ void editor_framing_checks() {
                     !editor_enqueue(EditorAction::SceneAnimPoseKey, 0.5, &bad),
                 "A malformed Anim timeline action entered the event ring");
         dolly::gAcknowledged = dolly::gLastEvent;
+        const AnimCase fx_cases[] = {
+            {EditorAction::SceneAnimFxAdd, 12, {0, 0, 1.5, 3, 100, -20, 64}, "Browse FX world add"},
+            {EditorAction::SceneAnimFxAdd, 12, {4242, 3, 0, 3, 0, 0, 8}, "Browse FX attached add"},
+            {EditorAction::SceneAnimFxEdit, 1, {0, 2.0, 1.5, 0, 0, 0, 0}, "FX strip move/trim"},
+            {EditorAction::SceneAnimFxEdit, 1, {1, 0, 0, 0, 0, 0, 0}, "FX strip delete"},
+            {EditorAction::SceneAnimFxEdit, 0, {2, 4242, 4, 1.5, 120, 0, 0}, "FX retarget"},
+        };
+        for (const auto& c : fx_cases) {
+            dolly::gAcknowledged = dolly::gLastEvent;
+            const auto serial = dolly::gLastEvent;
+            const bool queued = editor_enqueue(c.action, c.value, &c.pose);
+            const auto& event = dolly::gEvents[serial % kEditorEventCount];
+            if (!queued || dolly::gLastEvent != serial + 1 ||
+                event.action != std::uint32_t(c.action) || event.value != c.value ||
+                event.pose[0] != c.pose[0] || event.pose[1] != c.pose[1])
+                throw std::runtime_error(std::string("Stage FX action was dropped by editor_enqueue: ") + c.what);
+        }
+        dolly::gAcknowledged = dolly::gLastEvent;
+        CameraPose fx_far{0, 0, 0, 3, 0, 0, 0};
+        fx_far[0] = 7;
+        fx_far[4] = 5000;  // an offset beyond kOffsetLimit on an attached cue
+        CameraPose fx_short{0, 0, 1, 0.01, 0, 0, 0};
+        CameraPose fx_delete_junk{1, 0, 0, 0, 0, 0, 1};
+        require(!editor_enqueue(EditorAction::SceneAnimFxAdd, 1, &fx_far) &&
+                    !editor_enqueue(EditorAction::SceneAnimFxAdd, 1, &fx_short) &&
+                    !editor_enqueue(EditorAction::SceneAnimFxAdd, 1) &&
+                    !editor_enqueue(EditorAction::SceneAnimFxEdit, 32, &bad) &&
+                    !editor_enqueue(EditorAction::SceneAnimFxEdit, 0, &fx_delete_junk),
+                "A malformed Stage FX action entered the event ring");
+        dolly::gAcknowledged = dolly::gLastEvent;
     }
     dolly::gAcknowledged = dolly::gLastEvent;
     const auto preparation_serial = dolly::gLastEvent;

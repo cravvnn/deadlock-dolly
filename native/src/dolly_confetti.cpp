@@ -1,4 +1,5 @@
 #include "dolly_confetti.hpp"
+#include "dolly_stage_fx.hpp"
 
 #include <Windows.h>
 #include <algorithm>
@@ -976,6 +977,49 @@ void on_frame(double replay_time, bool replay_active, bool seeking, const Camera
 const char* status() noexcept {
     std::scoped_lock lock(mutex);
     return stateText(state);
+}
+bool api_available() noexcept {
+    std::scoped_lock lock(mutex);
+    return client != 0;
+}
+bool api_manager_ready() noexcept {
+    std::scoped_lock lock(mutex);
+    return client && manager();
+}
+std::uintptr_t api_manager_token() noexcept {
+    std::scoped_lock lock(mutex);
+    return client ? reinterpret_cast<std::uintptr_t>(manager()) : 0;
+}
+int api_create(const char* vpcf_path) noexcept {
+    if (!stage_fx::valid_path(vpcf_path))
+        return -1;
+    std::scoped_lock lock(mutex);
+    if (!client || !manager())
+        return -1;
+    return create(vpcf_path);
+}
+void api_set_control(int handle, int cp, const Camera::Vec3& value) noexcept {
+    std::scoped_lock lock(mutex);
+    if (!client || handle < 0 || !manager())
+        return;
+    setControl(handle, cp, value);
+}
+void api_set_transform(int handle, const Camera::Vec3& origin,
+                       const Camera::Angles& angles) noexcept {
+    std::scoped_lock lock(mutex);
+    if (!client || handle < 0 || !manager())
+        return;
+    setTransform(handle, origin, angles);
+}
+void api_destroy_and_release(int handle) noexcept {
+    using Destroy = void(__fastcall*)(void*, int, bool);
+    using Release = void(__fastcall*)(void*, int);
+    std::scoped_lock lock(mutex);
+    // Without a particle manager the engine already dropped every effect.
+    if (!client || handle < 0 || !manager())
+        return;
+    reinterpret_cast<Destroy>(client + destroy_offset)(nullptr, handle, true);
+    reinterpret_cast<Release>(client + release_offset)(nullptr, handle);
 }
 Diagnostics diagnostics() noexcept {
     std::scoped_lock lock(mutex);

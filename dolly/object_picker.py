@@ -144,6 +144,15 @@ def _prune_cinema(project):
         project.cinema = cinema.prune(current, project.objects)
 
 
+def _prune_anim_timeline(project):
+    """Prune timeline tracks and FX cues referencing removed objects (or
+    character tracks/body anchors on an object that stopped being a character)."""
+    from . import anim_timeline
+    current = getattr(project, "anim_timeline", None)
+    if isinstance(current, dict) and current:
+        project.anim_timeline = anim_timeline.prune(current, project.objects)
+
+
 def remove(project, index):
     """Return a new project without the object at ``index``; a character
     takes the hero props riding on it along."""
@@ -155,6 +164,7 @@ def remove(project, index):
     candidate.objects = [obj for i, obj in enumerate(current)
                          if i != index and not (gone and obj.attach_uid == gone)]
     _prune_cinema(candidate)
+    _prune_anim_timeline(candidate)
     candidate.validate()
     return candidate
 
@@ -224,6 +234,7 @@ def clear_objects(project):
     candidate = deepcopy(project)
     candidate.objects = []
     _prune_cinema(candidate)
+    _prune_anim_timeline(candidate)
     candidate.validate()
     return candidate
 
@@ -426,12 +437,15 @@ def set_model(project, index, model, *, name=None):
         pose = rig_pose.default_pose(model) if posable else {}
         others = sum(_rig_rows(obj) for i, obj in enumerate(candidate.objects) if i != index)
         item.rig_pose = pose if others + rig_pose.row_count(pose) <= rig_pose.MAX_WIRE_ROWS else {}
+        item.model = model
         if item.uid:
             # A different model starts over without the previous model's held props.
             candidate.objects = [obj for obj in candidate.objects
                                  if obj.attach_uid != item.uid]
             _prune_cinema(candidate)
-    item.model = model
+            _prune_anim_timeline(candidate)
+    else:
+        item.model = model
     item.name = str(name) if name is not None else _model_label(model)
     candidate.validate()
     return candidate

@@ -1500,6 +1500,123 @@ def _scene_anim_key(app, event, publish, name):
             _scene_changed(app, publish, f"Removed a {noun} key of {_anim_label(app, uid)}.")
 
 
+# -- Stage FX (editor_wire.STAGE_FX_ACTIONS) ------------------------------------
+
+def _stage_fx_catalog(app):
+    """The effect catalog the Browse FX popup lists: ``vpk_particles.idx`` as
+    it is on disk (row ids are its line order), rebuilt from the stock VPK
+    when it is missing."""
+    from . import vpk_particles
+    catalog = vpk_particles.read_index()
+    if catalog is not None:
+        return catalog
+    game_path = getattr(app, "game_path", None)
+    path = game_path.get() if hasattr(game_path, "get") else game_path
+    return vpk_particles.ensure_catalog(path)
+
+
+def _stage_fx_target(app, uid):
+    """The placed object ``uid`` names (None for 0, the world)."""
+    if not uid:
+        return None
+    for obj in getattr(app.project, "objects", ()):
+        if obj.uid == uid:
+            return obj
+    raise ValueError("The effect's target is not in the scene")
+
+
+def _stage_fx_anchor(obj, anchor):
+    """Body anchors belong to characters; anything else rides its origin."""
+    from . import stage_fx
+    if obj is None or not getattr(obj, "is_character", False):
+        return "origin"
+    return stage_fx.ANCHORS[int(anchor)]
+
+
+def _stage_fx_world(app, obj, offset, time_s):
+    """Where an attached cue's offset sits in the world (the object's shown
+    position at ``time_s`` plus the offset), for a detach."""
+    from . import anim_timeline, stage_fx
+    position = list(getattr(obj, "position", (0.0, 0.0, 0.0)))
+    shown = anim_timeline.evaluate_move(_anim_of(app), obj.uid, time_s)
+    if shown is not None:
+        position = list(shown["position"])
+    limit = stage_fx.POSITION_LIMIT
+    return [min(limit, max(-limit, float(a) + float(b))) for a, b in zip(position, offset)]
+
+
+def _scene_anim_fx_add(app, event, publish):
+    """Browse FX: append one stock effect cue (one Undo step)."""
+    from . import anim_timeline, stage_fx
+    values = _scene_pose_values(event, 7)
+    raw = event.get("value")
+    if not stage_fx.valid_action(0, raw, values):
+        raise ValueError("The effect request is invalid")
+    if int(raw) == stage_fx.ADD_SENTINEL:
+        raise ValueError("Choose an effect in Browse FX first")
+    row = _stage_fx_catalog(app).by_id(int(raw))
+    uid, anchor, start, length, *point = values
+    obj = _stage_fx_target(app, int(uid))
+    timeline = _anim_of(app)
+    cues, _index = stage_fx.add_cue(
+        timeline.get("fx", []), row.path, start_s=start, duration_s=length, uid=int(uid),
+        anchor=_stage_fx_anchor(obj, anchor), position=point,
+        name=row.name)
+    _anim_set(app, anim_timeline.set_fx(timeline, cues))
+    where = f" on {obj.name or 'the object'}" if obj is not None else ""
+    _scene_changed(app, publish, f"Added {row.name}{where} at {start:.2f} s.")
+
+
+def _scene_anim_fx_edit(app, event, publish):
+    """An FX strip: move / trim (op 0), delete (op 1), retarget / tune (op 2)."""
+    from . import anim_timeline, stage_fx
+    values = _scene_pose_values(event, 7)
+    raw = event.get("value")
+    if not stage_fx.valid_action(1, raw, values):
+        raise ValueError("The effect edit is invalid")
+    timeline = _anim_of(app)
+    cues = timeline.get("fx", [])
+    index = int(raw)
+    if index >= len(cues):
+        raise ValueError("Choose an effect on the timeline first")
+    cue = cues[index]
+    op = int(values[0])
+    if op == stage_fx.EDIT_DELETE:
+        _anim_set(app, anim_timeline.set_fx(timeline, stage_fx.delete_cue(cues, index)))
+        _scene_changed(app, publish, f"Removed {cue['name']} from the timeline.")
+        return
+    if op == stage_fx.EDIT_MOVE:
+        updated = stage_fx.update_cue(cues, index, start_s=values[1], duration_s=values[2])
+        if updated == cues:
+            return
+        _anim_set(app, anim_timeline.set_fx(timeline, updated))
+        _scene_changed(app, publish, f"{cue['name']} plays {values[1]:.2f} s to "
+                                     f"{values[1] + values[2]:.2f} s.")
+        return
+    uid = int(values[1])
+    obj = _stage_fx_target(app, uid)
+    position = list(cue["position"])
+    if uid != cue["uid"]:
+        if obj is not None:
+            position = [0.0, 0.0, 0.0]
+        else:
+            previous = next((o for o in getattr(app.project, "objects", ())
+                             if o.uid == cue["uid"]), None)
+            if previous is not None:
+                position = _stage_fx_world(app, previous, cue["position"], cue["start_s"])
+    updated = stage_fx.update_cue(cues, index, uid=uid, anchor=_stage_fx_anchor(obj, values[2]),
+                                  position=position, scale=values[3], cp1_radius=values[4])
+    if updated == cues:
+        return
+    _anim_set(app, anim_timeline.set_fx(timeline, updated))
+    if uid != cue["uid"]:
+        message = (f"{cue['name']} rides {obj.name or 'the object'}." if obj is not None
+                   else f"{cue['name']} stays in the world.")
+        _scene_changed(app, publish, message)
+    else:
+        _scene_changed(app, publish, merge_key=f"fx:{cue['id']}:tune")
+
+
 def _native_operation(app, label, function, bridge, *, complete=None):
     def run():
         try:
@@ -1983,6 +2100,10 @@ def _dispatch(app, event, bridge, *, publish):
     elif action in ("scene_anim_pose_key", "scene_anim_move_key"):
         _scene_anim_key(app, event, publish,
                         "poses" if action == "scene_anim_pose_key" else "moves")
+    elif action == "scene_anim_fx_add":
+        _scene_anim_fx_add(app, event, publish)
+    elif action == "scene_anim_fx_edit":
+        _scene_anim_fx_edit(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide

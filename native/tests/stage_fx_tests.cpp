@@ -1,0 +1,359 @@
+// Stage FX core: DLYFX001 layout and decode, the active-cue evaluator, the
+// action payload rules and the spawn reconciler over a recording backend.
+// Engine-free: no game module, particle call or shared memory is used.
+#include "dolly_stage_fx.hpp"
+
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace dolly;
+using namespace dolly::stage_fx;
+
+namespace {
+
+void require(bool value, const char* message) {
+    if (!value)
+        throw std::runtime_error(message);
+}
+
+// dolly/stage_fx.py packs "<4I10f184s>" per cue behind "<8s4I>".
+static_assert(offsetof(WireBlock, sequence) == 8, "seqlock sequence at 8");
+static_assert(offsetof(WireBlock, cues) == 24, "cues follow the 24-byte header");
+static_assert(offsetof(WireCue, start) == 16, "start follows four u32");
+static_assert(offsetof(WireCue, position) == 24, "position follows start and duration");
+static_assert(offsetof(WireCue, scale) == 48, "scale follows the angles");
+static_assert(offsetof(WireCue, path) == 56, "the path follows ten floats");
+
+Cue cue(std::uint32_t id, const char* path, float start, float duration, std::uint32_t uid = 0,
+        Anchor anchor = Anchor::Origin) {
+    Cue c;
+    c.id = id;
+    c.uid = uid;
+    c.anchor = anchor;
+    c.start = start;
+    c.duration = duration;
+    std::snprintf(c.path, sizeof(c.path), "%s", path);
+    return c;
+}
+
+Config config_of(std::initializer_list<Cue> cues) {
+    Config config;
+    for (const Cue& c : cues)
+        config.cues[config.count++] = c;
+    return config;
+}
+
+WireBlock wire_of(const Config& config, std::uint32_t sequence = 2) {
+    WireBlock block{};
+    require(encode(config, sequence, block), "a valid config encodes");
+    return block;
+}
+
+void test_paths() {
+    require(valid_path("particles/abilities/dynamo/dynamo_singularity.vpcf"), "stock path");
+    require(!valid_path(nullptr) && !valid_path(""), "empty path");
+    require(!valid_path("models/x.vpcf") && !valid_path("particles/x.vmdl"), "prefix / suffix");
+    require(!valid_path("particles/../x.vpcf") && !valid_path("particles//x.vpcf"), "dot-dot, //");
+    require(!valid_path("particles\\x.vpcf") && !valid_path("particles/a b.vpcf"), "characters");
+    require(!valid_path("particles/.vpcf") && !valid_path("particles/x/.vpcf"), "empty stem");
+    std::string longest = "particles/" + std::string(kPathBytes - 1 - 15, 'a') + ".vpcf";
+    require(longest.size() == kPathBytes - 1 && valid_path(longest.c_str()), "183 bytes fit");
+    std::string too_long = "particles/" + std::string(kPathBytes - 15, 'a') + ".vpcf";
+    require(!valid_path(too_long.c_str()), "184 bytes do not");
+}
+
+void test_roundtrip_and_rejection() {
+    Cue attached = cue(7, "particles/items/heal/heal_burst.vpcf", 1.5f, 2.0f, 4242, Anchor::HandR);
+    attached.position[2] = 12.0f;
+    attached.scale = 2.0f;
+    attached.cp1_radius = 300.0f;
+    const Config config =
+        config_of({cue(3, "particles/world/fire/fire_large.vpcf", 0.0f, 3.0f), attached});
+    const WireBlock block = wire_of(config, 4);
+    require(std::memcmp(block.magic, "DLYFX001", 8) == 0 && block.abi == 1 && block.count == 2,
+            "header");
+    Config out;
+    require(decode(block, out) && out.sequence == 4 && out.count == 2, "decode");
+    require(out.cues[1].uid == 4242 && out.cues[1].anchor == Anchor::HandR &&
+                out.cues[1].position[2] == 12.0f && out.cues[1].cp1_radius == 300.0f &&
+                std::strcmp(out.cues[1].path, attached.path) == 0,
+            "fields survive");
+    require(out.find(7) == &out.cues[1] && !out.find(9), "find by id");
+
+    auto rejects = [&](auto mutate, const char* what) {
+        WireBlock bad = block;
+        mutate(bad);
+        Config untouched;
+        untouched.count = 99;
+        require(!decode(bad, untouched) && untouched.count == 99, what);
+    };
+    rejects([](WireBlock& b) { b.magic[7] = '2'; }, "magic");
+    rejects([](WireBlock& b) { b.abi = 2; }, "abi");
+    rejects([](WireBlock& b) { b.flags = 1; }, "header flags");
+    rejects([](WireBlock& b) { b.sequence = 5; }, "odd sequence");
+    rejects([](WireBlock& b) { b.count = kMaxCues + 1; }, "count");
+    rejects([](WireBlock& b) { b.cues[0].id = 0; }, "id 0");
+    rejects([](WireBlock& b) { b.cues[1].id = b.cues[0].id; }, "repeated id");
+    rejects([](WireBlock& b) { b.cues[0].anchor = 2; }, "world cue with a body anchor");
+    rejects([](WireBlock& b) { b.cues[1].anchor = kAnchorCount; }, "anchor");
+    rejects([](WireBlock& b) { b.cues[1].flags = 1; }, "cue flags");
+    rejects([](WireBlock& b) { b.cues[0].duration = 0.05f; }, "short duration");
+    rejects([](WireBlock& b) { b.cues[0].start = 301.0f; }, "late start");
+    rejects([](WireBlock& b) { b.cues[1].scale = 11.0f; }, "scale");
+    rejects([](WireBlock& b) { b.cues[1].cp1_radius = 2001.0f; }, "CP1 radius");
+    rejects([](WireBlock& b) { b.cues[1].position[0] = 1001.0f; }, "attached offset");
+    rejects([](WireBlock& b) { b.cues[0].position[0] = NAN; }, "non-finite");
+    rejects([](WireBlock& b) { std::memcpy(b.cues[0].path, "models/x.vmdl", 14); }, "path");
+    WireBlock far = block;
+    far.cues[0].position[0] = 50000.0f;  // a world cue may sit anywhere on the map
+    require(decode(far, out), "world position");
+    Config empty;
+    require(decode(wire_of(empty), out) && out.count == 0, "an empty block clears");
+}
+
+void test_evaluator() {
+    const Config config = config_of({cue(1, "particles/a/one.vpcf", 1.0f, 2.0f),
+                                     cue(2, "particles/a/two.vpcf", 2.5f, 0.5f)});
+    require(active_mask(config, 0.99) == 0, "before");
+    require(active_mask(config, 1.0) == 1u, "start inclusive");
+    require(active_mask(config, 2.75) == 3u, "overlap");
+    require(active_mask(config, 3.0) == 0, "end exclusive");
+    require(active_mask(config, NAN) == 0, "no time");
+    require(std::abs(content_end(config) - 3.0) < 1e-9 && content_end(Config{}) == 0.0, "end");
+    require(display_name("particles/abilities/dynamo/dynamo_singularity.vpcf") ==
+                "Dynamo Singularity",
+            "display name");
+    require(display_name("particles/ui/hud_aoe_fx.vpcf") == "HUD AOE FX", "upper tokens");
+    anim::Timeline timeline;
+    require(!timeline.active(), "an empty timeline idles");
+    timeline.fx_end = 3.0f;
+    require(timeline.active() && anim::content_end(timeline) >= 3.0, "FX keep the clock alive");
+}
+
+void test_actions() {
+    const double add_world[7]{0, 0, 1.5, 3, 50000, -20, 64};
+    const double add_hand[7]{4242, 4, 0, 3, 0, 0, 8};
+    require(valid_action(0, 12, add_world) && valid_action(0, 12, add_hand), "adds");
+    require(valid_action(0, double(kAddSentinel), add_world), "the sentinel passes the shape check");
+    const double add_far[7]{4242, 4, 0, 3, 1500, 0, 0};
+    const double add_anchor[7]{4242, 6, 0, 3, 0, 0, 0};
+    const double add_short[7]{0, 0, 0, 0.05, 0, 0, 0};
+    require(!valid_action(0, 12, add_far) && !valid_action(0, 12, add_anchor) &&
+                !valid_action(0, 12, add_short) && !valid_action(0, 1.5, add_world) &&
+                !valid_action(0, -1, add_world),
+            "bad adds");
+    const double move[7]{0, 2.0, 1.5, 0, 0, 0, 0};
+    const double del[7]{1, 0, 0, 0, 0, 0, 0};
+    const double retarget[7]{2, 4242, 3, 1.5, 120, 0, 0};
+    require(valid_action(1, 0, move) && valid_action(1, 31, del) && valid_action(1, 3, retarget),
+            "edits");
+    const double move_junk[7]{0, 2.0, 1.5, 1, 0, 0, 0};
+    const double del_junk[7]{1, 1, 0, 0, 0, 0, 0};
+    const double op_bad[7]{3, 0, 0, 0, 0, 0, 0};
+    const double retarget_scale[7]{2, 0, 0, 20, 0, 0, 0};
+    require(!valid_action(1, 32, del) && !valid_action(1, 0, move_junk) &&
+                !valid_action(1, 0, del_junk) && !valid_action(1, 0, op_bad) &&
+                !valid_action(1, 0, retarget_scale) && !valid_action(2, 0, del) &&
+                !valid_action(1, 0, nullptr),
+            "bad edits");
+    double nan_pose[7]{1, 0, 0, 0, 0, 0, 0};
+    nan_pose[6] = NAN;
+    require(!valid_action(1, 0, nan_pose), "non-finite pose");
+}
+
+struct Recorder final : Backend {
+    bool is_ready = true;
+    std::uintptr_t token = 1;
+    bool refuse = false;
+    int next = 10;
+    std::vector<std::string> log;
+    bool ready() noexcept override { return is_ready; }
+    std::uintptr_t manager_token() noexcept override { return is_ready ? token : 0; }
+    int create(const char* path) noexcept override {
+        log.push_back(std::string("create ") + path);
+        return refuse ? -1 : next++;
+    }
+    void transform(int handle, const float origin[3], const float[3]) noexcept override {
+        char text[64];
+        std::snprintf(text, sizeof(text), "move %d %.0f", handle, origin[0]);
+        log.push_back(text);
+    }
+    void control(int handle, int point, const float value[3]) noexcept override {
+        char text[64];
+        std::snprintf(text, sizeof(text), "cp%d %d %.0f %.1f", point, handle, value[0], value[1]);
+        log.push_back(text);
+    }
+    void release(int handle) noexcept override { log.push_back("release " + std::to_string(handle)); }
+    std::size_t count(const std::string& prefix) const {
+        std::size_t n = 0;
+        for (const auto& line : log)
+            n += line.compare(0, prefix.size(), prefix) == 0 ? 1u : 0u;
+        return n;
+    }
+};
+
+bool place(void* context, const Cue& c, double, float origin[3], float angles[3]) noexcept {
+    const bool* target_present = static_cast<const bool*>(context);
+    if (c.uid && !*target_present)
+        return false;
+    for (int i = 0; i < 3; ++i) {
+        origin[i] = c.position[i] + (c.uid ? 100.0f : 0.0f);
+        angles[i] = c.angles[i];
+    }
+    return true;
+}
+
+void test_reconciler() {
+    Cue a = cue(1, "particles/a/one.vpcf", 1.0f, 2.0f);
+    a.position[0] = 5.0f;
+    Cue b = cue(2, "particles/a/two.vpcf", 2.0f, 1.0f, 77, Anchor::Head);
+    b.cp1_radius = 250.0f;
+    b.scale = 1.5f;
+    Config config = config_of({a, b});
+    bool target = true;
+    Recorder backend;
+    Reconciler fx;
+
+    fx.frame(backend, &config, 0.5, true, false, place, &target);
+    require(backend.log.empty() && fx.live_handles() == 0, "nothing before a cue");
+    fx.frame(backend, &config, 1.0, true, false, place, &target);
+    require(backend.count("create particles/a/one.vpcf") == 1 && backend.count("move 10 5") == 1,
+            "spawn at start, CP0 placed");
+    fx.frame(backend, &config, 1.5, true, false, place, &target);
+    require(backend.count("create") == 1 && backend.count("move 10") == 2, "no respawn");
+    fx.frame(backend, &config, 2.0, true, false, place, &target);
+    require(backend.count("create particles/a/two.vpcf") == 1 && backend.count("move 11 100") == 1 &&
+                backend.count("cp1 11 250 1.5") == 1,
+            "attached cue rides its target with CP1");
+    fx.frame(backend, &config, 3.0, true, false, place, &target);
+    require(backend.count("release 10") == 1 && backend.count("release 11") == 1 &&
+                fx.live_handles() == 0,
+            "end exclusive releases both");
+
+    // A rewind restarts what is live.
+    backend.log.clear();
+    fx.frame(backend, &config, 1.2, true, false, place, &target);
+    fx.frame(backend, &config, 2.5, true, false, place, &target);
+    fx.frame(backend, &config, 1.4, true, false, place, &target);
+    require(backend.count("release") == 2 && backend.count("create") == 3 &&
+                fx.diagnostics().rewinds == 1,
+            "rewind releases, then the next frame respawns");
+    // Small backward jitter does not.
+    const auto creates = backend.count("create");
+    fx.frame(backend, &config, 1.38, true, false, place, &target);
+    require(backend.count("create") == creates, "jitter within tolerance");
+
+    // Seeking or pausing releases.
+    fx.frame(backend, &config, 1.5, true, true, place, &target);
+    require(fx.live_handles() == 0, "seek releases");
+    fx.frame(backend, &config, 1.5, true, false, place, &target);
+    require(fx.live_handles() == 1, "respawn after the seek");
+    fx.frame(backend, &config, 1.5, false, false, place, &target);
+    require(fx.live_handles() == 0, "pause releases");
+
+    // A missing target delays the spawn; identity changes restart.
+    backend.log.clear();
+    target = false;
+    fx.frame(backend, &config, 2.2, true, false, place, &target);
+    require(backend.count("create particles/a/two.vpcf") == 0 && fx.live_handles() == 1,
+            "missing target delays the spawn");
+    target = true;
+    fx.frame(backend, &config, 2.3, true, false, place, &target);
+    require(backend.count("create particles/a/two.vpcf") == 1, "target back spawns");
+    const std::string b_handle = std::to_string(backend.next - 1);
+    Config retimed = config;
+    retimed.cues[1].scale = 3.0f;
+    fx.frame(backend, &retimed, 2.4, true, false, place, &target);
+    require(backend.count("create") == 2 && backend.count("cp1 " + b_handle + " 250 3.0") == 1,
+            "a look edit keeps the effect");
+    Config moved = retimed;
+    moved.cues[1].anchor = Anchor::HandL;
+    fx.frame(backend, &moved, 2.5, true, false, place, &target);
+    require(backend.count("release " + b_handle) == 1 && backend.count("create") == 3,
+            "a new anchor restarts the effect");
+    Config removed = config_of({a});
+    fx.frame(backend, &removed, 2.6, true, false, place, &target);
+    require(fx.live_handles() == 1, "a deleted cue releases its effect");
+
+    // A refused create latches until the cue leaves.
+    Recorder refusing;
+    refusing.refuse = true;
+    Reconciler latched;
+    latched.frame(refusing, &config, 1.0, true, false, place, &target);
+    latched.frame(refusing, &config, 1.1, true, false, place, &target);
+    require(refusing.count("create") == 1 && latched.diagnostics().failures == 1 &&
+                latched.live_handles() == 0,
+            "a failed create is not retried every frame");
+
+    // Clearing CP1 radius back to 0 restarts the effect so its native size returns.
+    {
+        Recorder cp1_backend;
+        Reconciler cp1_fx;
+        Config with_cp1 = config_of({b});
+        cp1_fx.frame(cp1_backend, &with_cp1, 2.2, true, false, place, &target);
+        require(cp1_backend.count("create") == 1 && cp1_backend.count("cp1 10 250 1.5") == 1,
+                "CP1 spawn");
+        Config cleared = with_cp1;
+        cleared.cues[0].cp1_radius = 0.0f;
+        cp1_fx.frame(cp1_backend, &cleared, 2.3, true, false, place, &target);
+        require(cp1_backend.count("release 10") == 1 && cp1_backend.count("create") == 2 &&
+                    cp1_backend.count("cp1 11") == 0,
+                "clearing CP1 restarts without writing CP1");
+    }
+
+    // No particle manager or swapped manager token: handles are forgotten, never released.
+    Recorder gone;
+    Reconciler map_change;
+    map_change.frame(gone, &config, 1.0, true, false, place, &target);
+    gone.is_ready = false;
+    map_change.frame(gone, &config, 1.1, true, false, place, &target);
+    require(gone.count("release") == 0 && map_change.live_handles() == 0,
+            "a map change forgets every handle");
+    gone.is_ready = true;
+    map_change.frame(gone, &config, 1.2, true, false, place, &target);
+    require(gone.count("create") == 2, "the effect returns with the manager");
+    // A map reload that swaps the particle manager directly (no null frame between).
+    gone.token = 2;
+    map_change.frame(gone, &config, 1.3, true, false, place, &target);
+    require(gone.count("release") == 0 && gone.count("create") == 3 &&
+                map_change.live_handles() == 1,
+            "a swapped manager token forgets old handles without releasing them");
+    // stop_all while the manager is gone also forgets rather than releasing stale handles.
+    gone.is_ready = false;
+    map_change.stop_all(gone);
+    require(gone.count("release") == 0 && map_change.live_handles() == 0,
+            "stop_all without a manager forgets handles");
+
+    // Teardown.
+    Recorder last;
+    Reconciler session;
+    session.frame(last, &config, 2.1, true, false, place, &target);
+    session.stop_all(last);
+    const Diagnostics counts = session.diagnostics();
+    require(last.count("release") == 2 && counts.starts == 2 && counts.stops == 2 &&
+                counts.active_count == 0,
+            "stop_all releases every owned effect");
+}
+
+}  // namespace
+
+int main() {
+    try {
+        test_paths();
+        test_roundtrip_and_rejection();
+        test_evaluator();
+        test_actions();
+        test_reconciler();
+    } catch (const std::exception& error) {
+        std::cerr << "stage_fx_tests: " << error.what() << "\n";
+        return 1;
+    }
+    std::cout << "stage_fx_tests: ok\n";
+    return 0;
+}

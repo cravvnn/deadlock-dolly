@@ -280,7 +280,8 @@ public:
     // empty while the lanes fit), 18 the top-edge resize grip pill, 19 the Camera
     // lane's Camera Lock pill, 20 the first camera diamond drawn, 21 the
     // Camera lane's Guides pill (empty unless the Cam lock is on), 22 the
-    // Camera lane's label text; and what the last frame painted.
+    // Camera lane's label text, 23 the Stage FX lane's + FX pill, 24 the first
+    // FX strip drawn, 25 the Browse FX popup; and what the last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
         return index == 12 ? anim_.overlap_rect : index < kAnimRects ? anim_.rects[index] : ImVec4();
     }
@@ -298,6 +299,18 @@ public:
     bool anim_autokey_shown() const noexcept { return anim_.autokey_shown; }
     int anim_trims_drawn() const noexcept { return anim_.trims_drawn; }
     int anim_crossfades_drawn() const noexcept { return anim_.crossfades_drawn; }
+    // Stage FX on the Anim dock: strips and FX lanes painted last frame (the
+    // bottom Stage FX lane included), and the selected cue (-1 none).
+    int anim_fx_strips_drawn() const noexcept { return anim_.fx_strips_drawn; }
+    int anim_fx_lanes_drawn() const noexcept { return anim_.fx_lanes_drawn; }
+    int anim_fx_selected() const noexcept { return anim_.sel_kind == 5 ? anim_.sel_index : -1; }
+    // Browse FX: open (the + FX pill and Browse FX... call this), and its
+    // rects (screen px): 0 window, 1 close, 2 search, 3 list, 4 first row,
+    // 5.. the category pills (All, Favorites, Abilities, Weapons,
+    // Environment, Items, NPC).
+    void open_fx_browser() noexcept;
+    bool fx_browser_open() const noexcept;
+    ImVec4 fx_browser_rect(unsigned index) const noexcept;
     ImVec4 dock_mode_rect(unsigned index) const noexcept { return index < 4 ? dock_mode_rects_[index] : ImVec4(); }
     float anim_playhead_x() const noexcept { return anim_.playhead_x; }
     // The ruler's loop-end marker (screen px; 0 while not drawn), whether the
@@ -391,6 +404,8 @@ private:
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
     // The Browse clips popup, drawn after the drawers so it floats on top.
     void draw_clip_popup(const EditorSnapshot& state);
+    // Browse FX, drawn right after the Browse clips popup.
+    void draw_fx_browser(const EditorSnapshot& state);
     ImVec4 clip_popup_rect_{};
     // The docked transport height (screen px), whatever its drag offset.
     float docked_transport_height(const EditorSnapshot& state) const;
@@ -563,12 +578,14 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 23;
+    static constexpr unsigned kAnimRects = 26;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
-        int sel_kind = 0, sel_index = -1;  // 1 strip, 2 pose key, 3 move key, 4 camera key
+        // 1 strip, 2 pose key, 3 move key, 4 camera key, 5 Stage FX cue
+        int sel_kind = 0, sel_index = -1;
         double sel_camera_time = 0;        // time of the selected camera key (guards stale index)
+        std::uint32_t sel_fx_id = 0;       // id of the selected FX cue (guards stale index)
         // The right-click menu: kinds as sel_kind, plus 5 empty Camera lane
         // space at menu_time (a capture there).
         int menu_kind = 0, menu_index = -1;
@@ -624,6 +641,18 @@ private:
         double autokey_until = -1;
         bool autokey_shown = false;
         int trims_drawn = 0, crossfades_drawn = 0;
+        // Stage FX strips: a body drag moves the start, the right edge trims
+        // the length (a draft; the release sends one SceneAnimFxEdit).
+        std::uint32_t fx_drag_id = 0;
+        float fx_origin_start = 0, fx_origin_length = 0;
+        float fx_draft_start = 0, fx_draft_length = 0;
+        int fx_strips_drawn = 0, fx_lanes_drawn = 0;
+        // The FX menu: its cue (index and id, so a stale index never edits
+        // another cue) and the Scale / CP1 Radius sliders while they drag.
+        int fx_menu_index = -1;
+        std::uint32_t fx_menu_id = 0;
+        std::uint32_t fx_menu_sequence = 0;
+        float fx_menu_scale = 1, fx_menu_cp1 = 0;
     } anim_;
     unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;

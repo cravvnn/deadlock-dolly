@@ -1595,3 +1595,10 @@ native/include/dolly_cinema.hpp
 native/src/dolly_cinema.cpp
 native/tests/cinema_tests.cpp
 tests/test_cinema.py
+dolly/stage_fx.py
+dolly/vpk_particles.py
+native/include/dolly_stage_fx.hpp
+native/src/dolly_stage_fx.cpp
+native/src/dolly_stage_fx_runtime_win.cpp
+native/tests/stage_fx_tests.cpp
+tests/test_stage_fx.py

@@ -451,12 +451,100 @@ void test_texture_cache() {
 #endif
 } // namespace
 
+void test_particle_index() {
+    namespace px = particles;
+    const std::string head = "DLYVPIDX\t1\t4096\t1700000000000000000\t";
+    const std::string tail = "\tC:/game/citadel/pak01_dir.vpk\n";
+    const std::string good =
+        head + "4" + tail +
+        "0\tAbilities\t1\tDynamo Singularity\tparticles/abilities/dynamo/dynamo_singularity.vpcf\n"
+        "1\tWeapons\t0\tTracer Heavy\tparticles/weapons/tracer_heavy.vpcf\n"
+        "2\tEnvironment\t1\tFire Large\tparticles/world/fire/fire_large.vpcf\n"
+        "3\tNPC\t0\tTrooper Spawn\tparticles/npc/trooper/trooper_spawn.vpcf\n";
+    px::ParticleCatalog catalog;
+    require(px::parse(good, catalog) && catalog.rows.size() == 4 && catalog.vpk_bytes == 4096 &&
+                catalog.vpk == "C:/game/citadel/pak01_dir.vpk" && catalog.rows[2].favorite &&
+                catalog.rows[2].category == 2 && catalog.rows[3].name == "Trooper Spawn",
+            "a good particle index did not parse");
+    auto ids = [&](std::string_view query, std::size_t which) {
+        return px::filter(catalog, query, which);
+    };
+    require(ids("", 0).size() == 4, "All lists every row");
+    require(ids("", 1) == std::vector<std::uint32_t>{0, 2}, "Favorites");
+    require(ids("", 2) == std::vector<std::uint32_t>{0} && ids("", 6) == std::vector<std::uint32_t>{3},
+            "a category pill");
+    require(ids("FIRE  large", 0) == std::vector<std::uint32_t>{2}, "tokens, case-insensitive");
+    require(ids("world", 0) == std::vector<std::uint32_t>{2}, "the path matches too");
+    require(ids("fire", 2).empty() && ids("", 7).empty(), "pill and token combine");
+    const std::string row0 = "0\tItems\t0\tA\tparticles/a.vpcf\n";
+    const std::string bad[] = {
+        "",
+        head + "0" + tail.substr(0, tail.size() - 1),                     // no final LF
+        "DLYVPIDY\t1\t1\t1\t0" + tail,                                     // magic
+        "DLYVPIDX\t2\t1\t1\t0" + tail,                                     // format
+        "DLYVPIDX\t1\t1\t1\t0\t\n",                                        // empty vpk
+        head + "2" + tail + row0,                                          // count mismatch
+        head + "1" + tail + "1\tItems\t0\tA\tparticles/a.vpcf\n",          // id out of order
+        head + "1" + tail + "0\tProps\t0\tA\tparticles/a.vpcf\n",          // category
+        head + "1" + tail + "0\tItems\t2\tA\tparticles/a.vpcf\n",          // favorite flag
+        head + "1" + tail + "0\tItems\t0\t\tparticles/a.vpcf\n",           // empty name
+        head + "1" + tail + "0\tItems\t0\tA\tmodels/a.vmdl\n",             // not an effect
+        head + "1" + tail + "0\tItems\t0\tA\tparticles/../a.vpcf\n",       // traversal
+        head + "1" + tail + "0\tItems\t0\tA\tparticles/a.vpcf\textra\n",   // extra field
+        head + "1\tC:/x.vpk\r\n" + "0\tItems\t0\tA\tparticles/a.vpcf\r\n", // CRLF
+        head + "1" + tail + "0\tItems\t0\tA\tparticles/" + std::string(180, 'a') + ".vpcf\n",
+    };
+    for (const auto& text : bad) {
+        px::ParticleCatalog kept = catalog;
+        require(!px::parse(text, kept) && kept.rows.size() == 4,
+                "a malformed particle index parsed or touched its output");
+    }
+    px::ParticleCatalog empty;
+    require(px::parse(head + "0" + tail, empty) && empty.rows.empty(), "an empty index failed");
+
+    const auto dir = temp_directory("particles");
+    px::ParticleCache cache;
+    require(!cache.loaded() && cache.catalog().rows.empty(), "a new cache is not empty");
+    require(!cache.update(dir.u8string(), 0.0) && !cache.loaded(), "a missing index loaded");
+    write_text(dir / px::kIndexFile, good);
+    require(!cache.update(dir.u8string(), 0.5), "the throttled check reloaded");
+    require(cache.update(dir.u8string(), 1.1) && cache.loaded() &&
+                cache.catalog().rows.size() == 4,
+            "a new index did not load after the throttle");
+    write_text(dir / px::kIndexFile, "DLYVPIDX\tbroken\n");
+    require(!cache.update(dir.u8string(), 2.2) && cache.catalog().rows.size() == 4,
+            "a malformed rewrite dropped the last good list");
+    write_text(dir / px::kIndexFile, head + "1" + tail + row0);
+    require(!cache.update(dir.u8string(), 2.3), "the throttle was skipped");
+    cache.force_check();
+    require(cache.update(dir.u8string(), 2.3) && cache.catalog().rows.size() == 1,
+            "force_check did not bypass the 1 s throttle");
+    std::error_code error;
+    std::filesystem::remove(dir / px::kIndexFile, error);
+    require(cache.update(dir.u8string(), 3.4) && !cache.loaded() &&
+                cache.catalog().rows.empty(),
+            "a removed index did not empty the list");
+#ifdef _WIN32
+    SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", dir.u8string().c_str());
+    require(px::default_dir() == dir.u8string(), "DOLLY_PARTICLE_CATALOG_DIR is ignored");
+    SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", nullptr);
+    const std::string fallback = px::default_dir();
+    const std::string suffix = "\\DeadlockDolly\\cache\\scene_sandbox";
+    require(fallback.size() > suffix.size() &&
+                fallback.compare(fallback.size() - suffix.size(), suffix.size(), suffix) == 0,
+            "the particle index does not sit beside the model index");
+#endif
+    std::filesystem::remove_all(dir, error);
+    std::puts("Sandbox catalog: particle index parse, filters and reload passed.");
+}
+
 int main() {
     try {
         test_parse_and_search();
         test_rejections();
         test_cache_reload();
         test_pose_index();
+        test_particle_index();
 #ifdef _WIN32
         test_texture_cache();
 #endif

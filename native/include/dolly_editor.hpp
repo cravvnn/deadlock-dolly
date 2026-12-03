@@ -12,6 +12,7 @@
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_anim_timeline.hpp"
 #include "dolly_cinema.hpp"
+#include "dolly_stage_fx.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -278,7 +279,14 @@ enum class EditorAction : std::uint32_t {
     SetFramingGuide,
     SetCameraLookAt,
     SetDofFocusTarget,
-    SetCameraShake
+    SetCameraShake,
+    // Stage FX, appended strictly after 191 (editor_wire.STAGE_FX_ACTIONS,
+    // stage_fx::valid_action). SceneAnimFxAdd: value the vpk_particles.idx row
+    // id, pose[0] attach uid (0 world), pose[1] anchor 0..5, pose[2] start,
+    // pose[3] length, pose[4..6] the world point or offset. SceneAnimFxEdit:
+    // value the cue index, pose[0] op (0 move / trim, 1 delete, 2 retarget).
+    SceneAnimFxAdd,
+    SceneAnimFxEdit
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -370,8 +378,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetFramingGuide) == 188 &
                   static_cast<std::uint32_t>(EditorAction::SetDofFocusTarget) == 190 &&
                   static_cast<std::uint32_t>(EditorAction::SetCameraShake) == 191,
               "Stable cinematography action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetCameraShake;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 191, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxAdd) == 192 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimFxEdit) == 193,
+              "Stable Stage FX action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimFxEdit;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 193, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
@@ -723,6 +734,20 @@ static_assert(kEditorSceneRigOffset + sizeof(rig::RigWireBlock) <= kMappingBytes
 static_assert(sizeof(anim::WireBlock) <= kEditorSceneAnimPageBytes &&
                   kEditorSceneAnimOffset + sizeof(anim::WireBlock) <= kMappingBytes,
               "DLYANM01 fits its Anim page");
+// Editor -> native DLYFX001 Stage FX cues (dolly_stage_fx.hpp) in the unused
+// tail of the Anim page: 56,624 <= 57,344 and 57,344 + 7,704 <= 65,536, so
+// kMappingBytes does not change.
+using EditorStageFxConfig = stage_fx::WireBlock;
+constexpr std::size_t kEditorStageFxOffset = kEditorSceneAnimOffset + 57344;
+static_assert(kEditorStageFxOffset == kEditorSceneAnimOffset + stage_fx::kPageOffset,
+              "DLYFX001 offset matches dolly/stage_fx.py PAGE_OFFSET");
+static_assert(kEditorStageFxOffset >= kEditorSceneAnimOffset + sizeof(anim::WireBlock),
+              "DLYFX001 follows DLYANM01");
+static_assert(sizeof(EditorStageFxConfig) == 7704 &&
+                  kEditorStageFxOffset + sizeof(EditorStageFxConfig) <=
+                      kEditorSceneAnimOffset + kEditorSceneAnimPageBytes &&
+                  kEditorStageFxOffset + sizeof(EditorStageFxConfig) <= kMappingBytes,
+              "DLYFX001 fits the Anim page's tail");
 // ABI 2 rows (396 bytes) run over the retired ABI 1 rig slot at page + 25,600,
 // which nothing reads; the block still ends before the status tail at 28,672.
 static_assert(sizeof(SceneSandboxWireBlock) <= 28672, "DLYSCN01 ends before the status tail");
@@ -1035,6 +1060,8 @@ std::shared_ptr<const SceneSandboxConfig> editor_scene_sandbox_snapshot() noexce
 std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
 // The last accepted DLYANM01 animation timeline (null before the first one).
 std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
+// The last accepted DLYFX001 Stage FX cues (null before the first block).
+std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
 // Live sandbox runtime diagnostics for the overlay: module availability, world,
 // spawned props/lights, loading and failed models, and the last error.
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;

@@ -335,6 +335,11 @@ void set_view_camera(const double position[3]) noexcept;
 // characters bypass the 15 Hz RigInfo publish throttle so bone tracking stays
 // smooth at full frame rate during clips and cloth drapes.
 void set_cinema_targets(std::uint32_t look_at_uid, std::uint32_t focus_uid) noexcept;
+// View thread: characters a live Stage FX cue rides on a body anchor (up to
+// kFxTargetCount uids, 0 = unused). They bypass the same throttle so an effect
+// on a hand or the head follows every frame of a clip.
+inline constexpr std::size_t kFxTargetCount = 32;
+void set_fx_targets(const std::uint32_t* uids, std::size_t count) noexcept;
 
 // ----- Animation timeline (the bottom dock's Anim mode) ----------------------------
 // Bridge worker: the editor's last accepted DLYANM01 timeline (null or empty
@@ -363,6 +368,7 @@ struct AnimClock {
     bool playing = false;    // the dock's Play
     bool scrubbing = false;  // a live scrub holds the time
     bool shot = false;       // a camera path drives it (shot seconds)
+    bool replay = false;     // a moving replay drives it
     bool loop = true;
     float duration = anim::kDurationDefault;
     std::uint32_t sequence = 0;

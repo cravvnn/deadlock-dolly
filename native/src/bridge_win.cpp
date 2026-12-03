@@ -40,6 +40,7 @@
 #include "dolly_media.hpp"
 #include "dolly_video.hpp"
 #include "dolly_confetti.hpp"
+#include "dolly_stage_fx.hpp"
 #include "dolly_prop_runtime.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_remote_definitions.hpp"
@@ -1045,8 +1046,17 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     // game renders it: the timeline, cloth and Look at camera evaluate the
     // frame being rendered (no one-frame lag, and frame 0 of each pass at the
     // pass's own start time).
+    // Stage FX cues follow the clock that tick just advanced, on the same
+    // thread as the classic camera particles.
     struct TickSandbox {
-        ~TickSandbox() { scene_sandbox_runtime::tick_on_game_thread(); }
+        ~TickSandbox() {
+            scene_sandbox_runtime::tick_on_game_thread();
+            const auto clock = scene_sandbox_runtime::anim_clock();
+            stage_fx_runtime::on_frame(
+                clock.time,
+                clock.active && (clock.playing || clock.scrubbing || clock.shot || clock.replay),
+                gDemoSeeking.load(std::memory_order_relaxed));
+        }
     } tick_sandbox;
     gWeatherClockPublished = false;
     auto view = reinterpret_cast<std::uintptr_t>(self) + 0x10;
@@ -2223,6 +2233,7 @@ static void release_worker_session() noexcept {
     media_worker_tick(nullptr, false);
     // Delete every sandbox object on the game thread, release model references
     // and remove the world-teardown hook before the session ends.
+    stage_fx_runtime::disable();
     scene_sandbox_runtime::shutdown();
     video::shutdown();
 }

@@ -1,0 +1,210 @@
+#pragma once
+// Stage FX: stock Deadlock particle cues on the Anim timeline (dolly/stage_fx.py).
+//
+// A cue plays one stock effect ("particles/.../x.vpcf") from `start` for
+// `duration` timeline seconds, at a world point (uid 0) or riding on a placed
+// object (its origin, or a character's pelvis, chest, head or a hand, plus an
+// offset). The editor publishes the cues as DLYFX001 in the unused tail of
+// the 64 KiB Anim page (kPageOffset), so the shared mapping does not grow.
+//
+// This unit is engine-free: the wire decode / encode, the active-cue
+// evaluator and the Reconciler that decides, frame by frame, which effects to
+// spawn, move and release through an injected Backend. The Windows half
+// (dolly_stage_fx_runtime_win.cpp) supplies the Source 2 particle calls and
+// the object anchors.
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include "dolly_anim_timeline.hpp"
+
+namespace dolly::stage_fx {
+
+inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'F', 'X', '0', '0', '1'};
+inline constexpr std::uint32_t kWireAbi = 1;
+inline constexpr std::size_t kMaxCues = 32;
+inline constexpr std::size_t kPathBytes = 184;
+// The block's offset inside the Anim page (DLYANM01 ends at 56,624).
+inline constexpr std::size_t kPageOffset = 57344;
+
+inline constexpr float kStartMax = 300.0f;
+inline constexpr float kDurationMin = 0.1f, kDurationMax = 300.0f, kDurationDefault = 3.0f;
+inline constexpr float kScaleMin = 0.1f, kScaleMax = 10.0f;
+inline constexpr float kCp1Max = 2000.0f;
+inline constexpr float kOffsetLimit = 1000.0f;
+inline constexpr float kPositionLimit = 1000000.0f;
+inline constexpr float kAngleLimit = 3600.0f;
+// A clock step back by more than this restarts every live effect.
+inline constexpr double kRewindTolerance = 0.05;
+// The row id Browse FX never sends (reserved; the editor refuses it).
+inline constexpr std::uint32_t kAddSentinel = 0xFFFFFFFFu;
+
+enum class Anchor : std::uint32_t { Origin = 0, Pelvis, Chest, Head, HandR, HandL, Count };
+inline constexpr std::uint32_t kAnchorCount = std::uint32_t(Anchor::Count);
+inline constexpr const char* kAnchorLabels[kAnchorCount] = {"Origin", "Pelvis", "Chest",
+                                                           "Head",   "Hand R", "Hand L"};
+
+#pragma pack(push, 1)
+struct WireHeader {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t count;
+};
+struct WireCue {
+    std::uint32_t id;
+    std::uint32_t uid;
+    std::uint32_t anchor;
+    std::uint32_t flags;
+    float start;
+    float duration;
+    float position[3];
+    float angles[3];
+    float scale;
+    float cp1_radius;
+    char path[kPathBytes];
+};
+// Flat, so the seqlock sequence is a top-level member at offset 8.
+struct WireBlock {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::uint32_t count;
+    WireCue cues[kMaxCues];
+};
+#pragma pack(pop)
+static_assert(sizeof(WireHeader) == 24, "DLYFX001 header is 24 bytes");
+static_assert(sizeof(WireCue) == 240, "DLYFX001 cue is 240 bytes");
+static_assert(sizeof(WireBlock) == 7704, "DLYFX001 block is 7,704 bytes");
+static_assert(kPageOffset >= sizeof(anim::WireBlock), "DLYFX001 follows DLYANM01");
+static_assert(kPageOffset + sizeof(WireBlock) <= anim::kPageBytes,
+              "DLYFX001 fits the Anim page's tail");
+
+struct Cue {
+    std::uint32_t id = 0;
+    std::uint32_t uid = 0;
+    Anchor anchor = Anchor::Origin;
+    float start = 0.0f;
+    float duration = kDurationDefault;
+    float position[3]{};
+    float angles[3]{};
+    float scale = 1.0f;
+    float cp1_radius = 0.0f;
+    char path[kPathBytes]{};
+    double end() const noexcept { return double(start) + double(duration); }
+    // Start inclusive, end exclusive.
+    bool live(double t) const noexcept { return t >= double(start) && t < end(); }
+    // Path, id, uid, anchor and whether CP1 radius is overridden: a change of
+    // any restarts the effect (clearing CP1 back to 0 restores its native size).
+    bool same_identity(const Cue& other) const noexcept;
+};
+
+struct Config {
+    std::uint32_t sequence = 0;
+    std::uint32_t count = 0;
+    Cue cues[kMaxCues];
+    const Cue* find(std::uint32_t id) const noexcept;
+};
+
+// A stock effect path the engine creates from: ASCII [A-Za-z0-9_./-],
+// "particles/" ... ".vpcf", no "..", "//" or backslash, under kPathBytes.
+bool valid_path(const char* path, std::size_t capacity = kPathBytes) noexcept;
+// Whole-block decode. A bad header, a bad cue (path, id 0 or repeated, a
+// value out of range, stray flags, an anchor past Count, a world anchor on
+// uid 0) rejects the block: the dock's cue index must match the editor's.
+bool decode(const WireBlock& block, Config& out) noexcept;
+// The block the editor would publish for `config` (tests and the smoke stub).
+bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexcept;
+
+// Bit i set when cue i plays at `t`.
+std::uint32_t active_mask(const Config& config, double t) noexcept;
+// The latest cue end (0 without cues): the Anim timeline's fx_end.
+double content_end(const Config& config) noexcept;
+// "Dynamo Singularity" from ".../dynamo_singularity.vpcf".
+std::string display_name(const char* path);
+
+// Editor action payloads: `kind` 0 SceneAnimFxAdd (value the catalog row id;
+// pose[0] uid, pose[1] anchor, pose[2] start, pose[3] length, pose[4..6] the
+// world point for uid 0, else an offset within kOffsetLimit), 1
+// SceneAnimFxEdit (value the cue index; pose[0] op: 0 move / trim pose[1]
+// start, pose[2] length; 1 delete; 2 retarget pose[1] uid, pose[2] anchor,
+// pose[3] scale, pose[4] CP1 radius; unused values 0).
+inline constexpr std::uint32_t kEditMove = 0, kEditDelete = 1, kEditRetarget = 2;
+bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
+
+// ----- Reconciler ------------------------------------------------------------------
+// The engine half the reconciler drives (Source 2 particles on Windows, a
+// recorder in the tests). Handles are >= 0; create returns < 0 on failure.
+struct Backend {
+    virtual ~Backend() = default;
+    virtual bool ready() noexcept = 0;
+    // Opaque identity of the current particle manager (0 when unavailable). A
+    // change between two non-zero tokens means a map reload swapped the manager
+    // and every prior handle was already freed by the engine.
+    virtual std::uintptr_t manager_token() noexcept { return ready() ? 1u : 0u; }
+    virtual int create(const char* path) noexcept = 0;
+    virtual void transform(int handle, const float origin[3], const float angles[3]) noexcept = 0;
+    virtual void control(int handle, int point, const float value[3]) noexcept = 0;
+    virtual void release(int handle) noexcept = 0;
+};
+// Where one live cue sits at `t` (world origin and angles); false while its
+// target is missing, which holds the effect where it was (or delays a spawn).
+using Resolve = bool (*)(void* context, const Cue& cue, double t, float origin[3],
+                         float angles[3]);
+
+struct Diagnostics {
+    std::uint32_t active_count = 0;
+    std::uint32_t starts = 0;
+    std::uint32_t failures = 0;
+    std::uint32_t stops = 0;
+    std::uint32_t rewinds = 0;
+    std::uint32_t frames = 0;
+};
+
+class Reconciler {
+public:
+    // One rendered frame. `active` false (paused, no clock) or no config
+    // releases everything; `seeking` or a rewind past kRewindTolerance
+    // releases every live effect so the next frame replays its burst. A
+    // backend that is not ready (no particle manager) forgets every handle
+    // without releasing it: the engine already dropped them.
+    void frame(Backend& backend, const Config* config, double t, bool active, bool seeking,
+               Resolve resolve, void* context) noexcept;
+    // Release every owned handle (cue exit, teardown, disconnect).
+    void stop_all(Backend& backend) noexcept;
+    Diagnostics diagnostics() const noexcept;
+    std::size_t live_handles() const noexcept;
+
+private:
+    struct Slot {
+        bool used = false;
+        bool failed = false;  // create refused: retried only once the cue leaves
+        int handle = -1;
+        Cue cue{};
+    };
+    Slot slots_[kMaxCues]{};
+    double last_time_ = 0.0;
+    bool have_time_ = false;
+    std::uintptr_t manager_token_ = 0;
+    Diagnostics counts_{};
+    void forget_all() noexcept;
+    void release(Backend& backend, Slot& slot) noexcept;
+};
+
+}  // namespace dolly::stage_fx
+
+// Windows only (dolly_stage_fx_runtime_win.cpp): the owned Source 2 particle
+// handles of the Stage FX cues, driven once per rendered frame from the main
+// view hook next to the classic camera particles. It reads the editor's
+// decoded scene, timeline and cue snapshots itself (atomic loads, no IPC).
+namespace dolly::stage_fx_runtime {
+// `clock_time` is the Anim timeline clock (a playing shot's phase, the dock's
+// Play or scrub); `active` while it moves or scrubs; `seeking` while a replay
+// seek is in flight.
+void on_frame(double clock_time, bool active, bool seeking) noexcept;
+// Release every owned effect (a disconnect, a session end). Safe from any
+// thread: the engine calls run on the next rendered frame.
+void disable() noexcept;
+stage_fx::Diagnostics diagnostics() noexcept;
+}  // namespace dolly::stage_fx_runtime

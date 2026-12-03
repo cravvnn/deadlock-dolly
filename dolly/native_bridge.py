@@ -286,6 +286,7 @@ class NativeBridge(MediaTransport):
         self._editor_scene_sandbox_sequence = 0
         self._editor_scene_rig_sequence = 0
         self._editor_scene_anim_sequence = 0
+        self._editor_stage_fx_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1142,6 +1143,22 @@ class NativeBridge(MediaTransport):
                                                playhead=float(anim_playhead or 0.0),
                                                playhead_epoch=epoch,
                                                autokey=bool(anim_autokey)))
+            # Its Stage FX cues follow in the same page's tail (DLYFX001), so
+            # a publication never leaves the game with another shot's cues.
+            from . import stage_fx
+            cues = (anim or {}).get("fx", [])
+            self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
+                                lambda odd: stage_fx.pack(odd, cues))
+
+    def configure_stage_fx(self, fx_cues):
+        """Optional Stage FX block (DLYFX001) in the Anim page's tail: the
+        timeline's stock particle cues for the native spawner and the dock."""
+        from . import stage_fx
+        cues = stage_fx.validate(fx_cues)
+        with self._lock:
+            self._check_open()
+            self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
+                                lambda odd: stage_fx.pack(odd, cues))
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""

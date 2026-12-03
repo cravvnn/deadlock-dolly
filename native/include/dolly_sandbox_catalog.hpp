@@ -270,6 +270,86 @@ private:
 };
 } // namespace poses
 
+// Stock particle effects for the Anim dock's Browse FX popup. The editor
+// (dolly/vpk_particles.py) scans pak01_dir.vpk and writes, beside the model
+// index:
+//
+//   vpk_particles.idx   UTF-8, LF, tab separated
+//     line 1: DLYVPIDX <format=1> <vpk_bytes> <vpk_mtime_ns> <row_count> <vpk_path>
+//     line n: <id = n - 2> <category> <favorite 0|1> <display_name> <vpcf_path>
+//
+// The row id is the line order and is what SceneAnimFxAdd sends.
+namespace particles {
+inline constexpr char kIndexFile[] = "vpk_particles.idx";
+inline constexpr char kMagic[] = "DLYVPIDX";
+inline constexpr std::uint32_t kFormat = 1;
+inline constexpr std::size_t kMaxRows = 200000;
+inline constexpr std::size_t kMaxNameBytes = 255;
+inline constexpr std::size_t kMaxIndexBytes = 64u * 1024u * 1024u;
+inline constexpr std::size_t kCategoryCount = 5;
+inline constexpr const char* kCategories[kCategoryCount] = {"Abilities", "Weapons",
+                                                            "Environment", "Items", "NPC"};
+// The popup's pills: All, Favorites, then each category.
+inline constexpr std::size_t kFilterCount = kCategoryCount + 2;
+inline constexpr const char* kFilters[kFilterCount] = {
+    "All", "Favorites", "Abilities", "Weapons", "Environment", "Items", "NPC"};
+
+struct ParticleRow {
+    std::uint32_t id = 0;
+    std::uint8_t category = 0;  // index into kCategories
+    bool favorite = false;
+    std::string name;
+    std::string path;  // "particles/....vpcf"
+};
+struct ParticleCatalog {
+    std::uint64_t vpk_bytes = 0;
+    std::int64_t vpk_mtime_ns = 0;
+    std::string vpk;
+    std::vector<ParticleRow> rows;
+};
+// Strict parse of the whole index: a bad header, a row out of order, an
+// unknown category, an empty or oversized name, a path the engine would not
+// create from (stage_fx::valid_path) or a count mismatch rejects the file
+// and leaves `out` untouched.
+bool parse(std::string_view text, ParticleCatalog& out);
+// Row ids of `catalog` inside pill `which` (kFilters) whose name or path
+// holds every whitespace-separated token of `query` (case-insensitive).
+std::vector<std::uint32_t> filter(const ParticleCatalog& catalog, std::string_view query,
+                                  std::size_t which);
+// DOLLY_PARTICLE_CATALOG_DIR, else the model index's directory,
+// %LOCALAPPDATA%/DeadlockDolly/cache/scene_sandbox (UTF-8; empty when
+// neither is set).
+std::string default_dir();
+
+// Throttled reload, like PoseCache: stats the index at most once per second
+// (at once after a directory change or force_check) and re-reads it only on a
+// size or mtime change. A missing index empties the list; a malformed one
+// keeps the last good list.
+class ParticleCache {
+public:
+    bool update(std::string_view dir, double now) noexcept;
+    void force_check() noexcept;
+    const ParticleCatalog& catalog() const noexcept { return catalog_; }
+    bool loaded() const noexcept { return loaded_; }
+    std::uint64_t generation() const noexcept { return generation_; }
+
+    static constexpr double kCheckSeconds = 1.0;
+
+private:
+    std::string dir_;
+    ParticleCatalog catalog_;
+    bool loaded_ = false;
+    std::uint64_t generation_ = 0;
+    std::uint64_t stamp_size_ = 0;
+    std::int64_t stamp_mtime_ = 0;
+    bool have_stamp_ = false;
+    bool have_dir_ = false;
+    bool force_check_ = false;
+    double next_check_ = 0;
+    double last_now_ = -1;
+};
+} // namespace particles
+
 } // namespace dolly::sandbox_catalog
 
 namespace dolly {

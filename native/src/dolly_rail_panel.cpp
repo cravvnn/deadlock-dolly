@@ -538,6 +538,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         draw_clip_popup(state);
     else
         clip_popup_rect_ = ImVec4();
+    // Browse FX (the Anim dock's + FX and the Effects drawer) floats above too.
+    draw_fx_browser(state);
     EditorCameraList history{};
     // History == state.camera_count also holds for a fresh shot with no cameras
     // (0 == 0), so Undo/Redo stays live for sandbox object edits while Objects

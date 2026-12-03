@@ -1,0 +1,383 @@
+#include "dolly_stage_fx.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+
+namespace dolly::stage_fx {
+namespace {
+
+bool path_char(char ch) noexcept {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+           ch == '_' || ch == '.' || ch == '/' || ch == '-';
+}
+
+bool within(float value, float low, float high) noexcept {
+    return std::isfinite(value) && value >= low && value <= high;
+}
+
+bool whole(double value, double low, double high) noexcept {
+    return std::isfinite(value) && value == std::floor(value) && value >= low && value <= high;
+}
+
+}  // namespace
+
+bool Cue::same_identity(const Cue& other) const noexcept {
+    return id == other.id && uid == other.uid && anchor == other.anchor &&
+           (cp1_radius > 0.0f) == (other.cp1_radius > 0.0f) &&
+           std::strncmp(path, other.path, kPathBytes) == 0;
+}
+
+const Cue* Config::find(std::uint32_t id) const noexcept {
+    const std::uint32_t n = std::min<std::uint32_t>(count, std::uint32_t(kMaxCues));
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (cues[i].id == id)
+            return &cues[i];
+    return nullptr;
+}
+
+bool valid_path(const char* path, std::size_t capacity) noexcept {
+    if (!path)
+        return false;
+    std::size_t length = 0;
+    while (length < capacity && path[length])
+        ++length;
+    if (length == 0 || length >= capacity)
+        return false;
+    constexpr const char prefix[] = "particles/";
+    constexpr const char suffix[] = ".vpcf";
+    constexpr std::size_t prefix_n = sizeof(prefix) - 1, suffix_n = sizeof(suffix) - 1;
+    if (length <= prefix_n + suffix_n || std::strncmp(path, prefix, prefix_n) != 0 ||
+        std::strncmp(path + length - suffix_n, suffix, suffix_n) != 0)
+        return false;
+    for (std::size_t i = 0; i < length; ++i) {
+        if (!path_char(path[i]))
+            return false;
+        if (i + 1 < length && ((path[i] == '.' && path[i + 1] == '.') ||
+                               (path[i] == '/' && path[i + 1] == '/')))
+            return false;
+    }
+    return path[length - suffix_n - 1] != '/';
+}
+
+bool decode(const WireBlock& block, Config& out) noexcept {
+    if (std::memcmp(block.magic, kWireMagic, 8) != 0 || block.abi != kWireAbi ||
+        block.flags != 0 || block.count > kMaxCues || (block.sequence & 1u))
+        return false;
+    Config parsed;
+    parsed.sequence = block.sequence;
+    parsed.count = block.count;
+    for (std::uint32_t i = 0; i < block.count; ++i) {
+        const WireCue& wire = block.cues[i];
+        if (!wire.id || wire.flags || wire.anchor >= kAnchorCount ||
+            (wire.uid == 0 && wire.anchor != 0) || !valid_path(wire.path))
+            return false;
+        for (std::uint32_t j = 0; j < i; ++j)
+            if (block.cues[j].id == wire.id)
+                return false;
+        if (!within(wire.start, 0.0f, kStartMax) ||
+            !within(wire.duration, kDurationMin, kDurationMax) ||
+            !within(wire.scale, kScaleMin, kScaleMax) || !within(wire.cp1_radius, 0.0f, kCp1Max))
+            return false;
+        const float limit = wire.uid ? kOffsetLimit : kPositionLimit;
+        for (int axis = 0; axis < 3; ++axis)
+            if (!within(wire.position[axis], -limit, limit) ||
+                !within(wire.angles[axis], -kAngleLimit, kAngleLimit))
+                return false;
+        Cue& cue = parsed.cues[i];
+        cue.id = wire.id;
+        cue.uid = wire.uid;
+        cue.anchor = Anchor(wire.anchor);
+        cue.start = wire.start;
+        cue.duration = wire.duration;
+        for (int axis = 0; axis < 3; ++axis) {
+            cue.position[axis] = wire.position[axis];
+            cue.angles[axis] = wire.angles[axis];
+        }
+        cue.scale = wire.scale;
+        cue.cp1_radius = wire.cp1_radius;
+        std::memcpy(cue.path, wire.path, kPathBytes);
+        cue.path[kPathBytes - 1] = '\0';
+    }
+    out = parsed;
+    return true;
+}
+
+bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexcept {
+    if (config.count > kMaxCues)
+        return false;
+    WireBlock block{};
+    std::memcpy(block.magic, kWireMagic, 8);
+    block.sequence = sequence;
+    block.abi = kWireAbi;
+    block.count = config.count;
+    for (std::uint32_t i = 0; i < config.count; ++i) {
+        const Cue& cue = config.cues[i];
+        WireCue& wire = block.cues[i];
+        wire.id = cue.id;
+        wire.uid = cue.uid;
+        wire.anchor = std::uint32_t(cue.anchor);
+        wire.start = cue.start;
+        wire.duration = cue.duration;
+        for (int axis = 0; axis < 3; ++axis) {
+            wire.position[axis] = cue.position[axis];
+            wire.angles[axis] = cue.angles[axis];
+        }
+        wire.scale = cue.scale;
+        wire.cp1_radius = cue.cp1_radius;
+        std::memcpy(wire.path, cue.path, kPathBytes);
+        wire.path[kPathBytes - 1] = '\0';
+    }
+    Config check;
+    if (!decode(block, check))
+        return false;
+    out = block;
+    return true;
+}
+
+std::uint32_t active_mask(const Config& config, double t) noexcept {
+    if (!std::isfinite(t))
+        return 0;
+    std::uint32_t mask = 0;
+    const std::uint32_t n = std::min<std::uint32_t>(config.count, std::uint32_t(kMaxCues));
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (config.cues[i].live(t))
+            mask |= 1u << i;
+    return mask;
+}
+
+double content_end(const Config& config) noexcept {
+    double end = 0.0;
+    const std::uint32_t n = std::min<std::uint32_t>(config.count, std::uint32_t(kMaxCues));
+    for (std::uint32_t i = 0; i < n; ++i)
+        end = std::max(end, config.cues[i].end());
+    return end;
+}
+
+std::string display_name(const char* path) {
+    if (!path)
+        return "Effect";
+    std::string stem(path, strnlen(path, kPathBytes));
+    const std::size_t slash = stem.rfind('/');
+    if (slash != std::string::npos)
+        stem.erase(0, slash + 1);
+    for (const char* suffix : {".vpcf_c", ".vpcf"}) {
+        const std::size_t n = std::strlen(suffix);
+        if (stem.size() > n && stem.compare(stem.size() - n, n, suffix) == 0) {
+            stem.resize(stem.size() - n);
+            break;
+        }
+    }
+    static constexpr const char* kUpper[] = {"fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"};
+    std::string out;
+    std::size_t at = 0;
+    while (at < stem.size()) {
+        while (at < stem.size() && (stem[at] == '_' || stem[at] == '-' || stem[at] == ' '))
+            ++at;
+        std::size_t end = at;
+        while (end < stem.size() && stem[end] != '_' && stem[end] != '-' && stem[end] != ' ')
+            ++end;
+        if (end == at)
+            break;
+        std::string word = stem.substr(at, end - at);
+        std::string lower = word;
+        for (char& ch : lower)
+            ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        bool upper = false;
+        for (const char* token : kUpper)
+            upper = upper || lower == token;
+        if (upper) {
+            for (char& ch : word)
+                ch = char(std::toupper(static_cast<unsigned char>(ch)));
+        } else {
+            word = lower;
+            word[0] = char(std::toupper(static_cast<unsigned char>(word[0])));
+        }
+        if (!out.empty())
+            out.push_back(' ');
+        out += word;
+        at = end;
+    }
+    if (out.empty())
+        out = stem.empty() ? "Effect" : stem;
+    if (out.size() > 64)
+        out.resize(64);
+    return out;
+}
+
+bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
+    if (!pose)
+        return false;
+    for (int i = 0; i < 7; ++i)
+        if (!std::isfinite(pose[i]))
+            return false;
+    if (kind == 0) {
+        if (!whole(value, 0, 4294967295.0) || !whole(pose[0], 0, 4294967295.0) ||
+            !whole(pose[1], 0, kAnchorCount - 1) || pose[2] < 0 || pose[2] > kStartMax ||
+            pose[3] < kDurationMin || pose[3] > kDurationMax)
+            return false;
+        const double limit = pose[0] != 0 ? kOffsetLimit : kPositionLimit;
+        for (int i = 4; i < 7; ++i)
+            if (std::abs(pose[i]) > limit)
+                return false;
+        return true;
+    }
+    if (kind != 1 || !whole(value, 0, kMaxCues - 1))
+        return false;
+    auto zero_from = [&](int first) {
+        for (int i = first; i < 7; ++i)
+            if (pose[i] != 0.0)
+                return false;
+        return true;
+    };
+    if (pose[0] == kEditMove)
+        return pose[1] >= 0 && pose[1] <= kStartMax && pose[2] >= kDurationMin &&
+               pose[2] <= kDurationMax && zero_from(3);
+    if (pose[0] == kEditDelete)
+        return zero_from(1);
+    if (pose[0] == kEditRetarget)
+        return whole(pose[1], 0, 4294967295.0) && whole(pose[2], 0, kAnchorCount - 1) &&
+               pose[3] >= kScaleMin && pose[3] <= kScaleMax && pose[4] >= 0 &&
+               pose[4] <= kCp1Max && zero_from(5);
+    return false;
+}
+
+// ----- Reconciler ------------------------------------------------------------------
+
+void Reconciler::forget_all() noexcept {
+    for (Slot& slot : slots_)
+        slot = Slot{};
+    counts_.active_count = 0;
+}
+
+void Reconciler::release(Backend& backend, Slot& slot) noexcept {
+    if (slot.handle >= 0) {
+        backend.release(slot.handle);
+        ++counts_.stops;
+    }
+    slot = Slot{};
+}
+
+void Reconciler::stop_all(Backend& backend) noexcept {
+    const std::uintptr_t token = backend.manager_token();
+    if (!token || (manager_token_ && token != manager_token_)) {
+        // Without the manager that created these handles, the engine already
+        // dropped every effect; forget them instead of releasing stale ids.
+        forget_all();
+        manager_token_ = token;
+        return;
+    }
+    for (Slot& slot : slots_)
+        if (slot.used)
+            release(backend, slot);
+    counts_.active_count = 0;
+}
+
+std::size_t Reconciler::live_handles() const noexcept {
+    std::size_t live = 0;
+    for (const Slot& slot : slots_)
+        live += slot.used && slot.handle >= 0 ? 1u : 0u;
+    return live;
+}
+
+Diagnostics Reconciler::diagnostics() const noexcept {
+    Diagnostics result = counts_;
+    result.active_count = std::uint32_t(live_handles());
+    return result;
+}
+
+void Reconciler::frame(Backend& backend, const Config* config, double t, bool active,
+                       bool seeking, Resolve resolve, void* context) noexcept {
+    ++counts_.frames;
+    const std::uintptr_t token = backend.manager_token();
+    if (!token) {
+        // No particle manager (a map change or teardown): the engine already
+        // freed every effect, so the handles are forgotten, never released.
+        forget_all();
+        manager_token_ = 0;
+        have_time_ = false;
+        return;
+    }
+    if (manager_token_ && token != manager_token_) {
+        // A map reload created a new particle manager without an intervening
+        // null frame; every handle from the previous manager is already gone.
+        forget_all();
+    }
+    manager_token_ = token;
+    const bool valid_time = std::isfinite(t);
+    if (!config || !active || !valid_time) {
+        stop_all(backend);
+        have_time_ = false;
+        return;
+    }
+    if (seeking || (have_time_ && t < last_time_ - kRewindTolerance)) {
+        bool any = false;
+        for (const Slot& slot : slots_)
+            any = any || slot.used;
+        stop_all(backend);
+        if (any && !seeking)
+            ++counts_.rewinds;
+    }
+    last_time_ = t;
+    have_time_ = true;
+    if (seeking)
+        return;
+    const std::uint32_t mask = active_mask(*config, t);
+    // Release what left its span, changed identity or went away.
+    for (Slot& slot : slots_) {
+        if (!slot.used)
+            continue;
+        const Cue* now = config->find(slot.cue.id);
+        std::uint32_t index = 0;
+        if (now)
+            index = std::uint32_t(now - config->cues);
+        if (!now || !now->same_identity(slot.cue) || !(mask & (1u << index)))
+            release(backend, slot);
+        else
+            slot.cue = *now;  // timing and look follow the publication
+    }
+    const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCues));
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (!(mask & (1u << i)))
+            continue;
+        const Cue& cue = config->cues[i];
+        Slot* slot = nullptr;
+        for (Slot& candidate : slots_)
+            if (candidate.used && candidate.cue.id == cue.id)
+                slot = &candidate;
+        float origin[3]{}, angles[3]{};
+        const bool placed = resolve && resolve(context, cue, t, origin, angles);
+        if (!slot) {
+            if (!placed)
+                continue;
+            for (Slot& candidate : slots_)
+                if (!candidate.used) {
+                    slot = &candidate;
+                    break;
+                }
+            if (!slot)
+                continue;
+            slot->used = true;
+            slot->cue = cue;
+            slot->handle = backend.create(cue.path);
+            if (slot->handle < 0) {
+                slot->handle = -1;
+                slot->failed = true;
+                ++counts_.failures;
+                continue;
+            }
+            ++counts_.starts;
+        }
+        if (slot->failed || slot->handle < 0 || !placed)
+            continue;
+        backend.transform(slot->handle, origin, angles);
+        if (cue.cp1_radius > 0.0f) {
+            const float cp1[3]{cue.cp1_radius, cue.scale, 0.0f};
+            backend.control(slot->handle, 1, cp1);
+        }
+    }
+    counts_.active_count = std::uint32_t(live_handles());
+}
+
+}  // namespace dolly::stage_fx

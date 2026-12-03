@@ -1,0 +1,419 @@
+"""Stage FX: stock particle cues on the Anim timeline and their DLYFX001 block.
+
+A cue plays one stock Deadlock effect (``particles/.../x.vpcf``) for a span of
+the Anim timeline's shot seconds, either at a world point or riding on a
+placed object (a character's origin, pelvis, chest, head or a hand). The
+project stores the cues as the optional ``"fx"`` list of
+``Project.anim_timeline`` (omitted while empty, so other shots keep their
+bytes and their format version)::
+
+    {"id": 1, "path": "particles/abilities/dynamo/dynamo_singularity.vpcf",
+     "name": "Dynamo Singularity", "start_s": 1.5, "duration_s": 3.0,
+     "uid": 0, "anchor": "origin", "position": [x, y, z],
+     "angles": [pitch, yaw, roll], "scale": 1.0, "cp1_radius": 0.0}
+
+``uid`` 0 spawns at the world ``position``; any other uid follows that
+object and ``position`` is an offset (at most 1000 u on each axis) from the
+anchor. ``cp1_radius`` > 0 sets the effect's control point 1 to
+``(cp1_radius, scale, 0)``, the radius most stock area effects read.
+
+``pack`` writes the seqlocked DLYFX001 block into the unused tail of the
+64 KiB Anim page (``FX_OFFSET`` = Anim page + 57,344; the DLYANM01 block ends
+at 56,624), so the shared mapping does not grow::
+
+    header <8s4I>   magic "DLYFX001", sequence, abi = 1, flags = 0, count 0..32
+    cue    <4I10f184s>  id, uid, anchor, flags = 0, start, duration,
+                        position[3], angles[3], scale, cp1_radius,
+                        char path[184] (ASCII, NUL-terminated)
+    total  24 + 32 * 240 = 7,704 bytes (the tail holds 8,192)
+
+The editing helpers return new lists (the project keeps the previous one for
+Undo); ``active`` and ``content_end`` mirror ``dolly_stage_fx.cpp``.
+"""
+from __future__ import annotations
+
+import copy
+import math
+import re
+import struct
+
+MAGIC = b"DLYFX001"
+ABI = 1
+MAX_FX_CUES = 32
+PATH_BYTES = 184
+MAX_PATH_BYTES = PATH_BYTES - 1
+MAX_NAME_CHARS = 64
+
+START_RANGE = (0.0, 300.0)
+DURATION_RANGE = (0.1, 300.0)
+DURATION_DEFAULT = 3.0
+SCALE_RANGE = (0.1, 10.0)
+CP1_RANGE = (0.0, 2000.0)
+OFFSET_LIMIT = 1000.0
+POSITION_LIMIT = 1_000_000.0
+ANGLE_LIMIT = 3600.0
+# A rewind of more than this restarts every live effect (scrub, seek, loop).
+REWIND_TOLERANCE = 0.05
+
+ANCHORS = ("origin", "pelvis", "chest", "head", "hand_r", "hand_l")
+ANCHOR_LABELS = ("Origin", "Pelvis", "Chest", "Head", "Hand R", "Hand L")
+
+# Editor actions (editor_wire.STAGE_FX_ACTIONS): 192 add, 193 edit.
+ADD_SENTINEL = 0xFFFFFFFF
+EDIT_MOVE, EDIT_DELETE, EDIT_RETARGET = 0, 1, 2
+
+HEADER = struct.Struct("<8s4I")
+CUE = struct.Struct(f"<4I10f{PATH_BYTES}s")
+BLOCK_BYTES = HEADER.size + MAX_FX_CUES * CUE.size
+# Offset of the block inside the Anim page, and the page's spare tail.
+PAGE_OFFSET = 57344
+PAGE_TAIL = 65536 - PAGE_OFFSET
+assert HEADER.size == 24 and CUE.size == 240
+assert BLOCK_BYTES == 7704 and BLOCK_BYTES <= PAGE_TAIL
+
+
+# object_wire.SCENE_ANIM_OFFSET (2 MiB + 106,496) + PAGE_OFFSET; the tests
+# check the two stay in step (object_wire imports this module's users).
+FX_OFFSET = 2203648 + PAGE_OFFSET
+
+_FIELDS = ("id", "path", "name", "start_s", "duration_s", "uid", "anchor", "position",
+           "angles", "scale", "cp1_radius")
+_PATH_CHARS = re.compile(r"[A-Za-z0-9_./-]+")
+_UPPER_WORDS = frozenset(("fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"))
+
+
+# -- validation -----------------------------------------------------------------
+
+def _finite(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        raise ValueError(f"{label} must be a finite number")
+    return float(value)
+
+
+def _ranged(value, low, high, label, digits=4):
+    number = _finite(value, label)
+    if not low <= number <= high:
+        raise ValueError(f"{label} must be between {low:g} and {high:g}")
+    return round(number, digits) + 0.0
+
+
+def _integer(value, low, high, label):
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"{label} must be a whole number from {low} to {high}")
+    return value
+
+
+def _vector(value, limit, label):
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        raise ValueError(f"{label} must hold three numbers")
+    return [_ranged(item, -limit, limit, label) for item in value]
+
+
+def valid_path(path) -> bool:
+    """A stock effect path the native spawner accepts (``particles/...x.vpcf``)."""
+    if not isinstance(path, str) or not path or len(path) > MAX_PATH_BYTES:
+        return False
+    if not path.isascii() or not _PATH_CHARS.fullmatch(path):
+        return False
+    if not path.startswith("particles/") or not path.endswith(".vpcf"):
+        return False
+    if ".." in path or "//" in path or "\\" in path or path.endswith("/.vpcf"):
+        return False
+    return True
+
+
+def effect_path(path) -> str:
+    """``path`` checked (a compiled ``.vpcf_c`` loses its ``_c``)."""
+    if isinstance(path, str) and path.endswith(".vpcf_c"):
+        path = path[:-2]
+    if not valid_path(path):
+        raise ValueError("Choose a stock particle effect (particles/...vpcf)")
+    return path
+
+
+def display_name(path) -> str:
+    """A clean label from an effect path (``dynamo_singularity.vpcf`` ->
+    ``Dynamo Singularity``)."""
+    stem = str(path).rsplit("/", 1)[-1]
+    for suffix in (".vpcf_c", ".vpcf"):
+        if stem.endswith(suffix):
+            stem = stem[:-len(suffix)]
+            break
+    words = [word for word in re.split(r"[_\-\s]+", stem) if word]
+    result = []
+    for word in words:
+        if word.isdigit():
+            result.append(word)
+        elif word.casefold() in _UPPER_WORDS:
+            result.append(word.upper())
+        else:
+            result.append(word[:1].upper() + word[1:].lower())
+    return (" ".join(result) or stem or "Effect")[:MAX_NAME_CHARS]
+
+
+def _name(value, path, label):
+    if value is None or value == "":
+        return display_name(path)
+    if not isinstance(value, str) or len(value) > MAX_NAME_CHARS \
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value) or not value.strip():
+        raise ValueError(f"{label} name must be 1 to {MAX_NAME_CHARS} printable characters")
+    return value
+
+
+def anchor_index(anchor) -> int:
+    if anchor not in ANCHORS:
+        raise ValueError("Choose an anchor: " + ", ".join(ANCHOR_LABELS))
+    return ANCHORS.index(anchor)
+
+
+def validate_cue(value, label: str = "FX cue") -> dict:
+    """A normalized copy of one cue (defaults filled in)."""
+    if not isinstance(value, dict) or set(value) - set(_FIELDS):
+        raise ValueError(f"{label} must hold only {', '.join(_FIELDS)}")
+    path = effect_path(value.get("path"))
+    uid = _integer(value.get("uid", 0), 0, 0xFFFFFFFF, f"{label} uid")
+    anchor = value.get("anchor", "origin")
+    anchor_index(anchor)
+    if uid == 0:
+        anchor = "origin"
+    limit = OFFSET_LIMIT if uid else POSITION_LIMIT
+    return {
+        "id": _integer(value.get("id"), 1, 0xFFFFFFFF, f"{label} id"),
+        "path": path,
+        "name": _name(value.get("name"), path, label),
+        "start_s": _ranged(value.get("start_s", 0.0), *START_RANGE, f"{label} start"),
+        "duration_s": _ranged(value.get("duration_s", DURATION_DEFAULT), *DURATION_RANGE,
+                              f"{label} duration"),
+        "uid": uid,
+        "anchor": anchor,
+        "position": _vector(value.get("position", (0.0, 0.0, 0.0)), limit,
+                            f"{label} offset" if uid else f"{label} position"),
+        "angles": _vector(value.get("angles", (0.0, 0.0, 0.0)), ANGLE_LIMIT,
+                          f"{label} angles"),
+        "scale": _ranged(value.get("scale", 1.0), *SCALE_RANGE, f"{label} scale"),
+        "cp1_radius": _ranged(value.get("cp1_radius", 0.0), *CP1_RANGE, f"{label} CP1 radius"),
+    }
+
+
+def validate(cues, label: str = "Stage FX") -> list:
+    """A normalized copy of a cue list; ``[]`` for ``None``."""
+    if cues is None:
+        return []
+    if not isinstance(cues, (list, tuple)):
+        raise ValueError(f"{label} must be a list")
+    if len(cues) > MAX_FX_CUES:
+        raise ValueError(f"{label} holds at most {MAX_FX_CUES} effects")
+    result = [validate_cue(cue, f"{label} cue {index}") for index, cue in enumerate(cues)]
+    ids = [cue["id"] for cue in result]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"{label} holds two cues with one id")
+    return result
+
+
+def cue_end(cue) -> float:
+    return float(cue["start_s"]) + float(cue["duration_s"])
+
+
+def content_end(cues) -> float:
+    """The latest cue end (0 without cues). Mirrors ``stage_fx::content_end``."""
+    return max((cue_end(cue) for cue in cues or ()), default=0.0)
+
+
+def live(cue, t) -> bool:
+    """Whether ``cue`` plays at timeline time ``t`` (start inclusive, end exclusive)."""
+    return math.isfinite(t) and cue["start_s"] <= t < cue_end(cue)
+
+
+def active(cues, t) -> list[int]:
+    """The indices of the cues that play at ``t``. Mirrors ``stage_fx::active_mask``."""
+    return [index for index, cue in enumerate(cues or ()) if live(cue, t)]
+
+
+# -- editing --------------------------------------------------------------------
+
+def next_id(cues) -> int:
+    used = {cue["id"] for cue in cues or ()}
+    candidate = max(used, default=0) + 1
+    if candidate > 0xFFFFFFFF:
+        candidate = 1
+    while candidate in used:
+        candidate += 1
+    return candidate
+
+
+def add_cue(cues, path, *, start_s=0.0, duration_s=DURATION_DEFAULT, uid=0, anchor="origin",
+            position=(0.0, 0.0, 0.0), angles=(0.0, 0.0, 0.0), scale=1.0, cp1_radius=0.0,
+            name=None) -> tuple[list, int]:
+    """Append a cue; returns the list and the new cue's index."""
+    result = copy.deepcopy(validate(cues))
+    if len(result) >= MAX_FX_CUES:
+        raise ValueError(f"The timeline holds at most {MAX_FX_CUES} effects")
+    cue = {"id": next_id(result), "path": path, "start_s": start_s, "duration_s": duration_s,
+           "uid": uid, "anchor": anchor, "position": list(position), "angles": list(angles),
+           "scale": scale, "cp1_radius": cp1_radius}
+    if name:
+        cue["name"] = name
+    result.append(cue)
+    return validate(result), len(result) - 1
+
+
+def _at(result, index):
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(result):
+        raise ValueError("Choose an effect on the timeline first")
+    return result[index]
+
+
+def update_cue(cues, index, **changes) -> list:
+    """Replace fields of cue ``index`` (validated as a whole)."""
+    result = copy.deepcopy(validate(cues))
+    cue = _at(result, index)
+    unknown = set(changes) - set(_FIELDS) - {"id"}
+    if unknown or "id" in changes:
+        raise ValueError("Only an effect's timing, target and look change")
+    cue.update(changes)
+    return validate(result)
+
+
+def delete_cue(cues, index) -> list:
+    result = copy.deepcopy(validate(cues))
+    _at(result, index)
+    del result[index]
+    return validate(result)
+
+
+def prune(cues, uids, *, characters=None) -> list:
+    """Drop the cues attached to objects that are gone (world cues stay).
+    When ``characters`` is given, cues on non-character objects reset any
+    body anchor back to ``"origin"``."""
+    uids = set(uids or ())
+    char_uids = None if characters is None else set(characters)
+    kept = []
+    for cue in validate(cues):
+        if cue["uid"] != 0 and cue["uid"] not in uids:
+            continue
+        if char_uids is not None and cue["uid"] != 0 and cue["uid"] not in char_uids \
+                and cue["anchor"] != "origin":
+            cue = copy.deepcopy(cue)
+            cue["anchor"] = "origin"
+        kept.append(cue)
+    return validate(kept)
+
+
+def retime(cues, factor) -> list:
+    """Every cue's start and length scaled by ``factor`` (a corrected replay
+    tick rate). Raises ValueError (nothing changes) out of range."""
+    factor = _finite(factor, "Retime factor")
+    if factor <= 0:
+        raise ValueError("Retime factor must be positive")
+    result = copy.deepcopy(validate(cues))
+    for cue in result:
+        cue["start_s"] = round(cue["start_s"] * factor, 4) + 0.0
+        cue["duration_s"] = round(cue["duration_s"] * factor, 4) + 0.0
+        for name, (low, high) in (("start_s", START_RANGE), ("duration_s", DURATION_RANGE)):
+            if not low <= cue[name] <= high:
+                raise ValueError(f"Retiming would put an effect's {name[:-2]} at "
+                                 f"{cue[name]:g} s, outside {low:g} .. {high:g} s.")
+    return validate(result)
+
+
+# -- editor actions (192 SceneAnimFxAdd, 193 SceneAnimFxEdit) -------------------
+
+def _whole(value, low, high):
+    return math.isfinite(value) and value == int(value) and low <= value <= high
+
+
+def valid_action(kind, value, pose) -> bool:
+    """Mirrors ``stage_fx::valid_action``: ``kind`` 0 add, 1 edit."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not isinstance(pose, (list, tuple)) or len(pose) < 7:
+        return False
+    values = []
+    for item in pose[:7]:
+        if isinstance(item, bool) or not isinstance(item, (int, float)) \
+                or not math.isfinite(item):
+            return False
+        values.append(float(item))
+    value = float(value)
+    if kind == 0:
+        if not _whole(value, 0, 0xFFFFFFFF):
+            return False
+        uid, anchor, start, length, *offset = values
+        limit = OFFSET_LIMIT if uid else POSITION_LIMIT
+        return (_whole(uid, 0, 0xFFFFFFFF) and _whole(anchor, 0, len(ANCHORS) - 1)
+                and START_RANGE[0] <= start <= START_RANGE[1]
+                and DURATION_RANGE[0] <= length <= DURATION_RANGE[1]
+                and all(abs(v) <= limit for v in offset))
+    if kind == 1:
+        if not _whole(value, 0, MAX_FX_CUES - 1):
+            return False
+        op = values[0]
+        if op == EDIT_MOVE:
+            return (START_RANGE[0] <= values[1] <= START_RANGE[1]
+                    and DURATION_RANGE[0] <= values[2] <= DURATION_RANGE[1]
+                    and not any(values[3:]))
+        if op == EDIT_DELETE:
+            return not any(values[1:])
+        if op == EDIT_RETARGET:
+            return (_whole(values[1], 0, 0xFFFFFFFF)
+                    and _whole(values[2], 0, len(ANCHORS) - 1)
+                    and SCALE_RANGE[0] <= values[3] <= SCALE_RANGE[1]
+                    and CP1_RANGE[0] <= values[4] <= CP1_RANGE[1]
+                    and not any(values[5:]))
+    return False
+
+
+# -- DLYFX001 -------------------------------------------------------------------
+
+def pack(sequence, cues) -> bytes:
+    """The DLYFX001 block (``BLOCK_BYTES``) for one cue list."""
+    if isinstance(sequence, bool) or not isinstance(sequence, int) \
+            or not 0 <= sequence <= 0xFFFFFFFF:
+        raise ValueError("sequence must be an unsigned 32-bit integer")
+    cues = validate(cues)
+    data = bytearray(BLOCK_BYTES)
+    HEADER.pack_into(data, 0, MAGIC, sequence, ABI, 0, len(cues))
+    for index, cue in enumerate(cues):
+        CUE.pack_into(data, HEADER.size + index * CUE.size, cue["id"], cue["uid"],
+                      ANCHORS.index(cue["anchor"]), 0, cue["start_s"], cue["duration_s"],
+                      *cue["position"], *cue["angles"], cue["scale"], cue["cp1_radius"],
+                      cue["path"].encode("ascii"))
+    return bytes(data)
+
+
+def unpack(data) -> dict | None:
+    """Parse a DLYFX001 block back into ``{"sequence", "cues"}`` (``None`` for
+    an unpublished, all-zero block). Names come back from the paths."""
+    if len(data) != BLOCK_BYTES:
+        raise ValueError("Stage FX block returned the wrong size")
+    if not any(data):
+        return None
+    magic, sequence, abi, flags, count = HEADER.unpack_from(data)
+    if magic != MAGIC or abi != ABI or flags or count > MAX_FX_CUES or sequence & 1:
+        raise ValueError("Stage FX block does not match this build")
+    cues = []
+    for index in range(count):
+        values = CUE.unpack_from(data, HEADER.size + index * CUE.size)
+        identity, uid, anchor, cflags = values[:4]
+        start, length = values[4:6]
+        raw = values[-1]
+        if cflags or anchor >= len(ANCHORS) or (uid == 0 and anchor != 0) or b"\0" not in raw:
+            raise ValueError("Stage FX cue is out of range")
+        path = raw.split(b"\0", 1)[0].decode("ascii", "replace")
+        cues.append({"id": identity, "path": path, "start_s": round(start, 4),
+                     "duration_s": round(length, 4), "uid": uid, "anchor": ANCHORS[anchor],
+                     "position": [round(v, 4) for v in values[6:9]],
+                     "angles": [round(v, 4) for v in values[9:12]],
+                     "scale": round(values[12], 4), "cp1_radius": round(values[13], 4)})
+    return {"sequence": sequence, "cues": validate(cues)}
+
+
+__all__ = [
+    "ABI", "ADD_SENTINEL", "ANCHORS", "ANCHOR_LABELS", "BLOCK_BYTES", "CP1_RANGE",
+    "DURATION_DEFAULT", "DURATION_RANGE", "EDIT_DELETE", "EDIT_MOVE", "EDIT_RETARGET",
+    "FX_OFFSET", "MAGIC", "MAX_FX_CUES", "OFFSET_LIMIT", "PAGE_OFFSET", "SCALE_RANGE",
+    "START_RANGE", "active", "add_cue", "anchor_index", "content_end", "cue_end",
+    "delete_cue", "display_name", "effect_path", "live", "next_id", "pack", "prune",
+    "retime", "unpack", "update_cue", "valid_action", "valid_path", "validate",
+    "validate_cue",
+]
