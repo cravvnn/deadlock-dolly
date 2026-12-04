@@ -328,8 +328,9 @@ class StageSessionGuardTests(AppCase):
         app._refresh_video(self.stage_status())
         self.assertFalse(app.video_reconstructed_audio.get())
         self.assertEqual(str(app.video_reconstructed_audio_check.cget("state")), "disabled")
-        # Game audio and the camera exports stay available.
-        self.assertNotEqual(str(app.video_game_audio_check.cget("state")), "disabled")
+        # Reference SFX (on by default for a stage) stands in for game audio.
+        self.assertTrue(app.video_sfx_ref.get())
+        self.assertEqual(str(app.video_game_audio_check.cget("state")), "disabled")
         errors = []
         with patch.object(app.controller, "status", return_value=self.stage_status()), \
                 patch.object(app, "_error", side_effect=lambda title, exc: errors.append(str(exc))), \
@@ -444,13 +445,25 @@ class StageSessionGuardTests(AppCase):
         # Reference SFX reads the Stage Anim timeline: offered (on) for Stage takes.
         self.assertTrue(app.video_sfx_ref.get())
         for widget in (app.video_ae_camera_check, app.video_usd_camera_check,
-                       app.video_sfx_ref_check,
-                       app.video_game_audio_check, app.video_depth_checkbox,
+                       app.video_sfx_ref_check, app.video_depth_checkbox,
                        app.video_fixed_checkbox, *app.video_layer_checkboxes):
             self.assertNotEqual(state(widget), "disabled")
         for widget in (app.video_fps_combo, app.video_bitrate_combo, app.video_codec_combo,
                        app.video_speed_combo):
             self.assertEqual(state(widget), "readonly")
+        # Reference SFX replaces live game audio on a stage: one WAV per take.
+        self.assertEqual(state(app.video_game_audio_check), "disabled")
+        self.assertTrue(self.gui.stage_sfx_only(True, app))
+        self.assertFalse(self.gui.stage_sfx_only(False, app))
+        info = app.video_audio_info
+        if info is not None:
+            self.assertIn(self.gui.STAGE_GAME_AUDIO_HINT, str(getattr(info, "text", "")))
+        app.video_sfx_ref.set(False)
+        app._refresh_video(self.stage_status())
+        self.assertNotEqual(state(app.video_game_audio_check), "disabled")
+        self.assertFalse(self.gui.stage_sfx_only(True, app))
+        app.video_sfx_ref.set(True)
+        app._refresh_video(self.stage_status())
         app.video_depth.set(True)
         app._refresh_video(self.stage_status())
         self.assertNotEqual(state(app.video_depth_exr_checkbox), "disabled")

@@ -68,6 +68,58 @@ inline constexpr bool is_muzzle(Anchor anchor) noexcept {
 }
 // The short burst "+ Muzzle flash" spawns.
 inline constexpr float kMuzzleBurst = 0.25f;
+// A shooting / muzzle-flash effect that rides a character's gun muzzle when
+// added on it (mirrors dolly/vpk_clip_events.py is_muzzle_fx): a file-name
+// word "muzzle" / "shoot" anywhere, or inside particles/weapon_fx a flash,
+// firing / fire, barrel, flamethrower or weapon effect. Impacts, blood,
+// explosions, tracers, trails and projectiles never do.
+inline bool is_muzzle_fx(const std::string& path) {
+    std::string text;
+    text.reserve(path.size());
+    for (char c : path)
+        text.push_back(c == '\\' ? '/' : (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c);
+    for (const char* suffix : {"_c", ".vpcf"}) {
+        const std::size_t n = std::char_traits<char>::length(suffix);
+        if (text.size() >= n && text.compare(text.size() - n, n, suffix) == 0)
+            text.resize(text.size() - n);
+    }
+    const std::size_t slash = text.rfind('/');
+    const std::string folder = slash == std::string::npos ? std::string() : text.substr(0, slash);
+    const std::string name = slash == std::string::npos ? text : text.substr(slash + 1);
+    static const char* const kNot[] = {
+        "impact", "impacts", "impact2", "hit", "blood", "splat", "splatter", "gore", "ground",
+        "explode", "explosion", "explosions", "detonation", "tracer", "tracers", "trail", "trails",
+        "projectile", "proj", "bullet", "bullets", "grenade", "debuff", "buff", "aoe", "warning",
+        "shockwave", "reload", "dmg", "tgt", "target", "death", "decal", "world", "shell",
+        "casing"};
+    static const char* const kAlways[] = {"muzzle", "shoot", "shooting", "gunfire"};
+    static const char* const kWeapon[] = {"flash", "firing",       "fire",   "barrel",
+                                          "flamethrower", "weapon", "shotgun"};
+    bool any = false, always = false, weapon = false;
+    std::size_t start = 0;
+    while (start <= name.size()) {
+        std::size_t end = name.find_first_of("_-", start);
+        if (end == std::string::npos)
+            end = name.size();
+        const std::string word = name.substr(start, end - start);
+        if (!word.empty()) {
+            any = true;
+            for (const char* w : kNot)
+                if (word == w)
+                    return false;
+            for (const char* w : kAlways)
+                always = always || word == w;
+            for (const char* w : kWeapon)
+                weapon = weapon || word == w;
+        }
+        start = end + 1;
+    }
+    if (!any)
+        return false;
+    if (always)
+        return true;
+    return weapon && ("/" + folder + "/").find("/weapon_fx/") != std::string::npos;
+}
 
 #pragma pack(push, 1)
 struct WireHeader {

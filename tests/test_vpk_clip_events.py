@@ -149,6 +149,22 @@ class NamingTests(unittest.TestCase):
                 self.assertTrue(stage_fx.valid_path(path))
         self.assertTrue(stage_fx.valid_path(events_mod.GENERIC_MUZZLE_FLASH))
 
+    def test_muzzle_fx_predicate(self):
+        for path in (events_mod.GENERIC_MUZZLE_FLASH, events_mod.GENERIC_MUZZLE_FLASH + "_c",
+                     "particles\\weapon_fx\\haze\\haze_muzzle_flash.vpcf",
+                     "particles/abilities/haze/haze_shoot_glow.vpcf",
+                     *events_mod.MUZZLE_FLASHES.values()):
+            with self.subTest(path=path):
+                self.assertTrue(events_mod.is_muzzle_fx(path))
+        for path in ("particles/weapon_fx/haze/haze_bullet_impact.vpcf",
+                     "particles/weapon_fx/generic_blood_splat.vpcf",
+                     "particles/weapon_fx/haze/haze_tracer.vpcf",
+                     "particles/abilities/haze/haze_dagger_spark.vpcf",
+                     "particles/explosions/grenade_explosion.vpcf",
+                     SMOKE, "", None, 3):
+            with self.subTest(path=path):
+                self.assertFalse(events_mod.is_muzzle_fx(path))
+
 
 if __name__ == "__main__":
     unittest.main()

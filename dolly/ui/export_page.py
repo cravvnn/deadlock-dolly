@@ -175,7 +175,7 @@ class ExportPage:
         self.video_reconstructed_audio_check = _check(row, "Include reconstructed audio",
                                                       state.video_reconstructed_audio)
         row.gap(5)
-        row.info(AUDIO_INFO)
+        self.video_audio_info = row.info(AUDIO_INFO)
 
         card = self.encoder_card = page.add_card("Encoder & Quality")
         combos = []

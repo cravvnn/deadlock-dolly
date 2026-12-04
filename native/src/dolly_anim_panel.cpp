@@ -482,6 +482,34 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         now = anim_.scrub_time;
     auto screen = [&](float x, float y) { return ImVec2(o.x + x * s, o.y + y * s); };
     anim_.rects[0] = ImVec4(o.x, o.y, o.x + 1120 * s, o.y + height * s);
+    // A released key drag stays where it was dropped until the publication
+    // agrees (the timeline's sequence or the camera list's revision moves),
+    // so the key never steps back while the edit travels to the editor.
+    if (anim_.hold_kind) {
+        const bool camera_hold = anim_.hold_kind == 4;
+        const bool published =
+            camera_hold ? !graph || graph->project_revision() != anim_.hold_sequence
+                        : !timeline || timeline->sequence != anim_.hold_sequence;
+        const std::size_t limit = camera_hold ? camera_count
+                                  : !timeline ? 0
+                                  : anim_.hold_kind == 2 ? timeline->poses.size()
+                                                         : timeline->moves.size();
+        if (published || ImGui::GetTime() > anim_.hold_until || anim_.hold_index < 0 ||
+            std::size_t(anim_.hold_index) >= limit)
+            anim_.hold_kind = 0;
+    }
+    auto held_time = [&](int kind, int index, double published_time) {
+        return anim_.hold_kind == kind && anim_.hold_index == index ? anim_.hold_time
+                                                                    : published_time;
+    };
+    auto start_hold = [&](int kind, int index, double time) {
+        anim_.hold_kind = kind;
+        anim_.hold_index = index;
+        anim_.hold_time = time;
+        anim_.hold_until = ImGui::GetTime() + .5;
+        anim_.hold_sequence = kind == 4 ? (graph ? graph->project_revision() : 0u)
+                                        : (timeline ? timeline->sequence : 0u);
+    };
 
     // Selection: the drawer's placed object (a character for poses and clips).
     const unsigned selected = sandbox_selection();
@@ -1979,9 +2007,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     graph->graph_keys()[std::size_t(anim_.drag_index)].time == anim_.camera_origin;
                 if (anim_.moved) {
                     if (camera_editable && same_key &&
-                        std::abs(anim_.camera_draft - anim_.camera_origin) > 1e-9)
+                        std::abs(anim_.camera_draft - anim_.camera_origin) > 1e-9 &&
                         camera_request(EditorAction::SetCameraTime, anim_.drag_index,
-                                       anim_.camera_draft, state.stage ? 0.0 : 1.0);
+                                       anim_.camera_draft, state.stage ? 0.0 : 1.0))
+                        start_hold(4, anim_.drag_index, anim_.camera_draft);
                 } else {
                     send_playhead(anim_.camera_origin);
                 }
@@ -2174,7 +2203,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     CameraPose p{};
                     p[0] = 1;
                     p[1] = anim_.draft_time;
-                    d.send(action, double(anim_.drag_index), &p);
+                    if (d.send(action, double(anim_.drag_index), &p))
+                        start_hold(anim_.drag == DragPoseKey ? 2 : 3, anim_.drag_index,
+                                   double(anim_.draft_time));
                 } else {
                     // A click selects the key and jumps the playhead to it.
                     send_playhead(anim_.origin_time);
@@ -3380,7 +3411,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                   !ImGui::IsPopupOpen("##anim-menu");
         for (std::size_t i = 0; i < keys.size(); ++i) {
             const bool dragging = anim_.drag == DragCameraKey && anim_.drag_index == int(i);
-            const double time = dragging ? anim_.camera_draft : keys[i].time;
+            const double time =
+                dragging ? anim_.camera_draft : held_time(4, int(i), keys[i].time);
             const float x = x_of(time);
             if (x < kTrackX - kDiamond - 1 || x > track_end + kDiamond + 1)
                 continue;
@@ -3632,7 +3664,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                       : group_drag
                                           ? std::clamp(double(key.time) + anim_.group_delta, 0.0,
                                                        double(anim::kDurationMax))
-                                          : double(key.time);
+                                          : held_time(2, int(i), double(key.time));
                     diamond(x_of(kt), lane_top(lane) + lane.h * .5f, chosen_key, key.easing);
                 }
         }
@@ -3647,7 +3679,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                       : group_drag
                                           ? std::clamp(double(key.time) + anim_.group_delta, 0.0,
                                                        double(anim::kDurationMax))
-                                          : double(key.time);
+                                          : held_time(3, int(i), double(key.time));
                     diamond(x_of(kt), lane_top(lane) + lane.h * .5f, chosen_key, key.easing);
                 }
         }
@@ -4425,6 +4457,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                           !editor_recording_locks_cameras(editor_recording_status().state);
     if (!editable || rail_picker_mode_) {
         b.open = false;
+        anim_.fx_add_override = false;
         return;
     }
     auto& io = ImGui::GetIO();
@@ -4469,7 +4502,10 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     auto add = [&](const px::ParticleRow& row) {
         CameraPose p{};
         p[0] = chosen ? double(chosen->uid) : 0.0;
-        p[1] = 0;
+        // A shooting / muzzle-flash effect on a character rides its muzzle.
+        p[1] = chosen && chosen->rig() && stage_fx::is_muzzle_fx(row.path)
+                   ? double(stage_fx::Anchor::Muzzle)
+                   : 0.0;
         p[2] = at_time;
         p[3] = stage_fx::kDurationDefault;
         if (!chosen) {
@@ -4490,7 +4526,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
             CameraPose tp{};
             tp[0] = stage_fx::kEditRetarget;
             tp[1] = p[0];
-            tp[2] = 0;
+            tp[2] = p[1];
             tp[3] = 1.0;
             tp[4] = 0.0;
             tp[5] = double(std::clamp(anim_.fx_add_track, 0, int(stage_fx::kTrackMax)));

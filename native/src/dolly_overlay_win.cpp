@@ -918,7 +918,9 @@ void render_overlay(IDXGISwapChain* chain) {
             if (!state.playing)
                 panel_ui.draw_sandbox_scene(state);
             panel_ui.draw_rail(state, reinterpret_cast<ImTextureID>(rail_background_view));
-            rail_drawers_open.store(panel_ui.rail_drawers_open(), std::memory_order_release);
+            rail_drawers_open.store(
+                panel_ui.rail_drawers_open() || panel_ui.curve_gesture_active(),
+                std::memory_order_release);
         } else
             panel_ui.draw_panel(state);
     }

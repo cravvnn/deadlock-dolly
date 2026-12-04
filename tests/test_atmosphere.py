@@ -178,6 +178,9 @@ class NativeSync(unittest.TestCase):
         for action in ("SetFogColor", "SetFogOpacity", "SetFogStart", "SetFogEnd", "SetSky",
                        "SetSkyYaw", "SetSkyExposure", "ResetAtmosphere"):
             self.assertIn(f"EditorAction::{action}", drawer)
+        # A custom sky shows its file name and a Browse... that reopens the picker.
+        self.assertIn("##sky-browse", drawer)
+        self.assertIn("atmosphere::choice_of(atmosphere::SkyKind::Custom, 0)", drawer)
 
 
 class DrawerActions(unittest.TestCase):
@@ -252,6 +255,28 @@ class DrawerActions(unittest.TestCase):
             with self.subTest(action=action, value=bad):
                 with self.assertRaises(ValueError):
                     self._send(app, action, bad)
+
+    def test_custom_sky_opens_the_picker_and_keeps_the_previous_sky(self):
+        app = self._app(_foggy())
+        self._send(app, "set_sky", float(skybox.SKY_IDS.index("neon_night")))
+        scheduled = []
+        app._browse_custom_sky = lambda: None
+        app.root = SimpleNamespace(after=lambda delay, fn: scheduled.append((delay, fn)))
+        before = app.project.weather
+        published = len(app.published)
+        self._send(app, "set_sky", float(skybox.SKY_IDS.index(skybox.SKY_CUSTOM)))
+        self.assertEqual(scheduled, [(0, app._browse_custom_sky)])
+        self.assertEqual(app.project.weather, before)
+        self.assertEqual(app.project.weather.sky, "neon_night")
+        self.assertEqual(len(app.published), published + 1)
+        self.assertIn("custom sky image", app.statuses[-1])
+
+    def test_custom_sky_without_a_desktop_picker_only_reports(self):
+        app = self._app(_foggy())
+        before = app.project.weather
+        self._send(app, "set_sky", float(skybox.SKY_IDS.index(skybox.SKY_CUSTOM)))
+        self.assertEqual(app.project.weather, before)
+        self.assertEqual(app.statuses[-1], "Choose a custom sky image on the desktop Scene page.")
 
     def test_fog_works_with_the_weather_off(self):
         app = self._app()

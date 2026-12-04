@@ -401,7 +401,9 @@ class DispatchTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         rows = (vpk_particles.ParticleRow(0, "Environment", True, "Fire Large", FIRE),
-                vpk_particles.ParticleRow(1, "Abilities", True, "Dynamo Singularity", DYNAMO))
+                vpk_particles.ParticleRow(1, "Abilities", True, "Dynamo Singularity", DYNAMO),
+                vpk_particles.ParticleRow(2, "Weapons", True, "Default Muzzle Flash",
+                                          vpk_clip_events.GENERIC_MUZZLE_FLASH))
         vpk_particles.write_index(
             vpk_particles.ParticleCatalog("C:/game/citadel/pak01_dir.vpk", 1, 2, rows))
 
@@ -433,6 +435,17 @@ class DispatchTests(unittest.TestCase):
                             (0, [0, 0, 0, 0.01, 0, 0, 0])):
             with self.subTest(value=value, pose=pose), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_fx_add", value, pose)
+
+    def test_muzzle_fx_on_a_character_snaps_to_the_muzzle(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_fx_add", 2, [hero.uid, 4, 0.5, 2, 5, 6, 7])
+        self.dispatch(app, "scene_anim_fx_add", 2, [0, 0, 0.5, 2, 100, 0, 0])
+        cues = self.fx(app)
+        self.assertEqual([(c["uid"], c["anchor"]) for c in cues],
+                         [(hero.uid, "muzzle"), (0, "origin")])
+        self.assertEqual(cues[0]["position"], [0.0, 0.0, 0.0])
+        self.assertEqual(cues[1]["position"], [100.0, 0.0, 0.0])
 
     def test_move_trim_retarget_tune_and_delete(self):
         app = self.make_app()

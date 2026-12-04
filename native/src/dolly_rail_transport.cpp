@@ -8,21 +8,19 @@
 #include <cstdio>
 #include <cstdlib>
 namespace dolly {
-// 188 px docked; the curve view is 341 px, plus 40 while a tangent lane shows;
-// the Anim dock is 230 px by default and resizable (180 .. 560).
+// 188 px docked; the curve view is 341 px (one After Effects-style graph for
+// Camera, Move and Face); the Anim dock is 230 px by default and resizable
+// (180 .. 560).
 float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
     return docked_transport_height(state, panel_scale);
 }
 float OverlayPanel::docked_transport_height(const EditorSnapshot& state, float s) const {
     if (anim_view_)
         return anim_dock_height() * s;
+    (void)state;
     if (!curve_view_)
         return 188 * s;
-    const auto graph = visualization_snapshot();
-    const bool tangents = graph && graph->smooth_position() &&
-                          state.selected_camera < graph->graph_keys().size() &&
-                          (curve_compare_ ? (curve_lanes_ & 1u) != 0 : curve_group_ == 0);
-    return (341 + (tangents ? 40 : 0)) * s;
+    return 341 * s;
 }
 // The bottom dock as the scene viewport refuses it (8 px margin all round), at
 // the viewport's layout scale: clicks, drags and the wheel over it never reach

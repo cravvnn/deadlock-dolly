@@ -5880,8 +5880,31 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                          int(sky_labels.size()), false, 0, 76) &&
                             unsigned(choice) != sky_choice)
                             d.send(EditorAction::SetSky, choice);
-                        k::ItemTooltip("Replaces only the far sky. Custom images are chosen on the "
-                                       "desktop Scene page.");
+                        k::ItemTooltip("Replaces only the far sky. Custom image opens a file "
+                                       "picker on the desktop; Cancel keeps the current sky.");
+                        if (atmo.sky_kind == atmosphere::SkyKind::Custom) {
+                            // The active custom image: its file name and a Browse... that
+                            // reopens the desktop picker (the sky stays until one is chosen).
+                            const std::string& path = atmo.sky_path;
+                            const std::size_t slash = path.find_last_of("/\\");
+                            const std::string name =
+                                slash == std::string::npos ? path : path.substr(slash + 1);
+                            k::VGap(6);
+                            k::BeginRow(30, 6);
+                            const std::string fitted = sandbox_fit(
+                                name.empty() ? std::string_view("No image") : std::string_view(name),
+                                k::Avail() - 96 - 12, k::Role::Small);
+                            k::Text(fitted.c_str(), t::text_dim, k::Role::Small, 30, k::HUG);
+                            k::Spring(96);
+                            if (!path.empty())
+                                k::ItemTooltip(path.c_str());
+                            if (k::Button("Browse...##sky-browse", 96, k::Btn::Secondary))
+                                d.send(EditorAction::SetSky,
+                                       atmosphere::choice_of(atmosphere::SkyKind::Custom, 0));
+                            k::ItemTooltip("Choose another custom sky image (.png, .jpg or .hdr) "
+                                           "in the desktop file picker.");
+                            k::EndRow();
+                        }
                         k::VGap(10);
                         {
                             f::Greyed sky_off(!atmo.sky_on());
@@ -6101,7 +6124,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                           EditorAction::SetVideoSfxRef);
                     k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
                                    "of the Stage clips' and FX cues' stock sounds beside the "
-                                   "video, for After Effects or Premiere. Never blocks the take.");
+                                   "video, for After Effects or Premiere. Never blocks the take. "
+                                   "Stage mode uses Reference SFX (.wav) instead of live game "
+                                   "audio, so the take writes this one WAV.");
                 }
             }
             {

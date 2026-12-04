@@ -646,6 +646,196 @@ class CurveGraphPressTests(unittest.TestCase):
             root.destroy()
 
 
+class UnifiedCurvesTests(unittest.TestCase):
+    """The desktop Curves card: Camera | Move | Face, one graph, gold ease handles."""
+
+    def setUp(self):
+        import tkinter as tk
+        from dolly import anim_timeline
+        self.anim = anim_timeline
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.obj = SimpleNamespace(uid=7, name="Crate", is_character=False, position=(0, 0, 0),
+                                   angles=(0, 0, 0), scale=1.0)
+        timeline = {}
+        for time, x in ((0.0, 0.0), (1.0, 100.0), (2.0, 50.0)):
+            self.obj.position = (x, 0, 0)
+            timeline, _index = anim_timeline.capture_move(timeline, 7, time, self.obj)
+        self.timeline, self.calls, self.camera_calls = timeline, [], []
+
+    def apply(self, name, index, pose):
+        """What editor_dispatch's keyframe action does with each op."""
+        self.calls.append((name, index, pose))
+        op = int(pose[0])
+        if op == 4:
+            updated = self.anim.set_key_value(self.timeline, name, index, int(pose[1]), pose[2])
+            if pose[3]:
+                updated = self.anim.retime_key(updated, name, index, pose[4])
+        elif op == 5:
+            updated = self.anim.set_key_bezier(self.timeline, name, index, pose[1:5])
+        else:
+            updated = self.anim.set_key_easing(self.timeline, name, index,
+                                               self.anim.EASINGS[int(pose[1])])
+        self.timeline = updated
+        return True
+
+    def workspace(self, objects=None):
+        from dolly.curve_workspace import CameraCurveWorkspace
+        workspace = CameraCurveWorkspace(
+            self.root, on_change=lambda *edit: self.camera_calls.append(("value", *edit)),
+            on_select=lambda _index: None, on_reset=lambda _channel: None, context=lambda: ("shot", 1),
+            on_tangent_change=lambda *edit: self.camera_calls.append(("tangent", *edit)),
+            anim_context=lambda: (self.timeline, objects or [self.obj], 0), on_anim_edit=self.apply)
+        workspace.pack()
+        workspace.winfo_ismapped = lambda: True
+        for lane in (*workspace.lanes, workspace.anim_lane):
+            lane.canvas.winfo_width = lambda: 900
+            lane.canvas.winfo_height = lambda: 300
+        workspace.set_project(Project(keyframes=[_key(0.0), _key(1.0, 80), _key(2.0, 20)]), 1)
+        return workspace
+
+    @staticmethod
+    def event(x, y):
+        return SimpleNamespace(x=x, y=y, state=0, keysym="", delta=0)
+
+    def test_layout_is_one_graph_without_stack_or_original(self):
+        workspace = self.workspace()
+        for gone in ("stack_var", "original_var", "stack_check", "original_check", "graphs_button",
+                     "update_original"):
+            self.assertFalse(hasattr(workspace, gone), gone)
+        self.assertEqual(tuple(workspace.source_buttons), ("Camera", "Move", "Face"))
+        self.assertEqual(workspace.visible_groups(), (0,))
+        lane = workspace.lanes[0]
+        self.assertEqual(lane._context_text, "Cam A | Key 2 of 3 | 1.00 s")
+        self.assertEqual([str(button.cget("text")) for button in lane.ease_buttons],
+                         ["Linear", "Easy Ease", "Step"])
+        self.assertEqual(str(lane.ease_buttons[1].cget("style")), "Kit.Tab.Selected.TButton")
+        workspace.select_source("Move")
+        self.assertIs(workspace.visible_lane(), workspace.anim_lane)
+        self.assertEqual([str(button.cget("text")) for button in workspace.anim_tab_buttons],
+                         ["Position", "Rotation", "Scale", "Light"])
+        workspace.select_anim_group(1)
+        self.assertEqual(workspace.anim_channel["Move"], 3)
+        self.assertEqual(str(workspace.anim_lane.pill_buttons[0].cget("text")), "Pitch")
+
+    def test_camera_handles_are_gold_and_ease_bar_sets_tangents(self):
+        from dolly.curve_workspace import EASE_GOLD
+        workspace = self.workspace()
+        lane = workspace.lanes[0]
+        workspace.redraw()
+        self.assertEqual(set(lane._handle_points), {"incoming", "outgoing"})
+        handle = lane.canvas.find_withtag("tangent-outgoing")[0]
+        self.assertEqual(lane.canvas.itemcget(handle, "fill"), EASE_GOLD)
+        low_high = workspace.state.scales["x"]
+        lane.set_ease(0)
+        self.assertEqual(self.camera_calls[-1][:4], ("tangent", 1, "x", "broken"))
+        self.assertEqual(self.camera_calls[-1][4:], (80.0, -60.0))
+        # Escape mid-drag sends nothing; a released value drag sends one edit and
+        # keeps the value range.
+        x, y = lane._points[1]
+        lane._press(self.event(x, y))
+        lane._motion(self.event(x, y-40))
+        lane._cancel()
+        self.assertEqual(len(self.camera_calls), 1)
+        lane._press(self.event(x, y))
+        lane._motion(self.event(x, y-40))
+        lane._release()
+        self.assertEqual(self.camera_calls[-1][:3], ("value", 1, "x"))
+        workspace.set_project(Project(keyframes=[_key(0.0), _key(1.0, 400), _key(2.0, 20)]), 1)
+        self.assertEqual(workspace.state.scales["x"], low_high)
+        workspace.frame_all()
+        self.assertNotEqual(workspace.state.scales["x"], low_high)
+
+    def test_move_key_drag_is_one_edit_and_keeps_view_and_selection(self):
+        workspace = self.workspace()
+        workspace.select_source("Move")
+        lane = workspace.anim_lane
+        self.assertEqual(lane._context_text, "Crate | 3 keys")
+        view = lane._range
+        x, y = lane._points[1]
+        lane._press(self.event(x, y))
+        self.assertEqual(workspace.anim_selected["Move"], 1)
+        self.assertEqual(lane._context_text, "Crate | Key 2 of 3 | 1.00 s")
+        lane._motion(self.event(x, y-30))
+        lane._motion(self.event(x+30, y-30))
+        self.assertEqual(self.calls, [])
+        lane._release()
+        self.assertEqual(len(self.calls), 1)
+        name, index, pose = self.calls[0]
+        self.assertEqual((name, index, pose[0], pose[1], pose[3]), ("moves", 1, 4.0, 0.0, 1.0))
+        self.assertGreater(pose[2], 100.0)
+        self.assertGreater(pose[4], 1.0)
+        self.assertEqual(self.timeline["moves"][1]["time_s"], pose[4])
+        self.assertEqual(lane._range, view)
+        self.assertEqual(workspace.anim_selected["Move"], 1)
+        # Escape and a right-click drop a drag without an edit.
+        x, y = lane._points[1]
+        for cancel in (lane.cancel, lambda: lane._pan_press(self.event(x, y))):
+            lane._press(self.event(x, y))
+            lane._motion(self.event(x, y+20))
+            cancel()
+            lane._release()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_move_handles_ease_both_sides_and_snap(self):
+        workspace = self.workspace()
+        workspace.select_source("Move")
+        lane = workspace.anim_lane
+        x, y = lane._points[1]
+        lane._press(self.event(x, y))
+        lane._release()
+        self.assertEqual(set(lane._handle_points), {"in", "out"})
+        # The right handle shapes the selected key's segment (x1, y1).
+        hx, hy = lane._handle_points["out"]
+        lane._press(self.event(hx, hy))
+        lane._motion(self.event(hx+20, hy+40))
+        lane._release()
+        name, index, pose = self.calls[-1]
+        self.assertEqual((name, index, pose[0]), ("moves", 1, 5.0))
+        self.assertIn("bezier", self.timeline["moves"][1])
+        # The left handle shapes the previous key's segment (x2, y2); x1, y1 stay.
+        hx, hy = lane._handle_points["in"]
+        lane._press(self.event(hx, hy))
+        lane._motion(self.event(hx-15, hy+25))
+        lane._release()
+        name, index, pose = self.calls[-1]
+        self.assertEqual((name, index, pose[0]), ("moves", 0, 5.0))
+        smooth = self.anim.quantize_bezier(self.anim.BEZIER_PRESETS["smooth"])
+        self.assertEqual(pose[1:3], smooth[:2])
+        # Back near Easy Ease: the handle snaps and the key drops its custom shape.
+        hx, hy = lane._handle_points["in"]
+        bounds, rows = lane._bounds, lane._rows
+        tx, ty = bounds.point(rows[0][1]+smooth[2]*(rows[1][1]-rows[0][1]),
+                              rows[0][2]+smooth[3]*(rows[1][2]-rows[0][2]))
+        lane._press(self.event(hx, hy))
+        lane._motion(self.event(tx+3, ty-2))
+        lane._release()
+        self.assertEqual(self.calls[-1][2][:2], [2.0, 1.0])
+        self.assertNotIn("bezier", self.timeline["moves"][0])
+        # The Ease bar and F9.
+        lane.set_ease(2)
+        self.assertEqual(self.timeline["moves"][1]["easing"], "step")
+        lane.canvas.event_generate("<KeyPress-F9>")
+        lane.set_ease(1)
+        self.assertEqual(self.timeline["moves"][1]["easing"], "smooth")
+        self.assertNotIn("bezier", self.timeline["moves"][1])
+
+    def test_face_curves_need_a_character_and_read_face_details(self):
+        from dolly import rig_pose
+        from dolly.curve_workspace import anim_key_value, anim_wire_channel
+        workspace = self.workspace()
+        workspace.select_source("Face")
+        self.assertEqual(workspace.anim_lane.resolve()[2], "Face curves belong to a character")
+        self.assertEqual(anim_wire_channel("Face", 2), rig_pose.DETAIL_IDS.index("smile"))
+        self.assertEqual(anim_wire_channel("Move", 4), 4)
+        group = next(name for name, details in rig_pose.GROUP_DETAILS.items() if "smile" in details)
+        values = [0] * len(rig_pose.GROUP_DETAILS[group])
+        values[rig_pose.GROUP_DETAILS[group].index("smile")] = 40
+        key = {"pose": rig_pose.with_details({}, group, values)}
+        self.assertEqual(anim_key_value(key, "Face", 2), 40.0)
+
+
 class EditorEventBusyTests(unittest.TestCase):
     def _follow_app(self, bridge):
         from unittest.mock import Mock

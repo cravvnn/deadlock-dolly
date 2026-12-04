@@ -169,8 +169,9 @@ shot clears the snapshot. It is temporary and is not saved in the project.
 Curve edits work on free-camera keys while paused. For a camera attached to a
 player or bone, use its attachment offsets instead. Rotation curves change the
 authored rotation override; they preserve the captured angles. The desktop
-Camera page uses the same Position / Rotation / Framing organization, with
-stacked graphs and an original snapshot. Its path interpolation and rotation
+Camera page and the in-game Kara rail use the unified Curves editor instead:
+Camera | Move | Face, one full-height graph, gold ease handles and the Ease bar
+(see the user guide's curves section). Its path interpolation and rotation
 reset controls remain available. Both editors use the normal shot save and
 undo history.
 

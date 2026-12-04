@@ -557,6 +557,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
             ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, ImGuiInputFlags_RouteAlways)) {
             // A held post-release pose would fight the restored publication.
             clear_sandbox_override();
+            clear_curve_and_anim_holds();
             d.send(EditorAction::UndoShot, 0, &p);
         }
         if ((history.flags & 2u) &&
@@ -564,6 +565,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
              ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z,
                              ImGuiInputFlags_RouteAlways))) {
             clear_sandbox_override();
+            clear_curve_and_anim_holds();
             d.send(EditorAction::RedoShot, 0, &p);
         }
     }

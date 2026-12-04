@@ -104,6 +104,8 @@ class CameraActions:
     change_camera_tangent: Callable[..., object]
     preview_camera_curve: Callable[..., object]
     curve_context: Callable[..., object]
+    anim_curve_context: Callable[..., object] | None = None   # () -> (timeline, objects, selected)
+    edit_anim_curve: Callable[..., object] | None = None      # (list name, key index, pose)
 
 
 class _Spare:
@@ -247,7 +249,7 @@ class CameraPage:
             on_reset=commands.reset_rotation_curve, view=self.timeline_view,
             on_tangent_change=commands.change_camera_tangent, on_preview=commands.preview_camera_curve,
             context=commands.curve_context, fixed_lane_height=LANE_HEIGHT, fill_lanes=True,
-            tool_parent=False,   # Kara removed "Update original" and "Frame all" from this card
+            anim_context=commands.anim_curve_context, on_anim_edit=commands.edit_anim_curve,
             modes=(("Interpolation", state.interpolation, ("smooth", "spline", "linear", "track"), commands.apply_options),
                    ("Framing", state.lens_interpolation, ("smooth", "linear", "step"), commands.apply_options)),
             on_legend=lambda text: card.info.configure(text=text))
@@ -259,7 +261,6 @@ class CameraPage:
         self.position_curve, self.rotation_curve, self.aspect_curve = workspace.lanes
         self.camera_curve_tabs = workspace.tabs
         self.path_curve_mode, self.lens_curve_mode = workspace.mode_combos
-        self.update_original_button = workspace.update_original_button
         self.frame_all_button = workspace.frame_all_button
 
     def _build_selected(self, side, state, commands):
@@ -463,7 +464,7 @@ class CameraPage:
         return True
 
     def _lanes_changed(self):
-        """The workspace laid its rows out again (a tab, Stack graphs, a narrow width): follow its height.
+        """The workspace laid its rows out again (a tab, a source, a narrow width): follow its height.
 
         Its requested height arrives a few idle passes after its rows changed (grid
         propagates it one level per pass), so the slot is checked until it stays put.

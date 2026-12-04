@@ -100,6 +100,8 @@ def build_camera(app):
         change_camera_tangent=app._change_camera_tangent,
         preview_camera_curve=app._preview_camera_curve,
         curve_context=lambda: (app.shot_history.session_id, app.shot_history.revision),
+        anim_curve_context=app._anim_curve_context,
+        edit_anim_curve=app._edit_anim_curve,
     )
     view = CameraPage(app.camera_tab, state, commands)
     app.camera_view = view
@@ -439,6 +441,7 @@ def build_export(app):
     app.video_fixed_checkbox = view.video_fixed_checkbox
     app.video_fps_combo = view.video_fps_combo
     app.video_game_audio_check = view.video_game_audio_check
+    app.video_audio_info = getattr(view, "video_audio_info", None)
     app.video_layer_checkboxes = view.video_layer_checkboxes
     app.video_path_entry = view.video_path_entry
     # Added to the field's own bindings: leaving it also puts back the elided path cover.

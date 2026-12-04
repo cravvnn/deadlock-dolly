@@ -179,6 +179,17 @@ def stage_status_active(status) -> bool:
     return bool(status and status.get("stage_map") and status.get("game_running") is not False)
 
 
+STAGE_GAME_AUDIO_HINT = "Stage mode uses Reference SFX (.wav) instead of live game audio."
+
+
+def stage_sfx_only(stage, app) -> bool:
+    """A Stage take with Export reference SFX ticked writes one working WAV
+    (``<stem>_sfx_ref.wav`` plus its cue list) and no live game-audio capture,
+    which a live stage would only fill with silence."""
+    ticked = getattr(app, "video_sfx_ref", None)
+    return bool(stage) and ticked is not None and bool(ticked.get())
+
+
 def stage_take_speed(fixed_step, speed, stage):
     """The speed a take's shot plays at: Export speed for a fixed-step take,
     and on a live stage also for a real-time take (the stage camera and its
@@ -708,6 +719,7 @@ class DollyApp:
         self.video_usd_camera = tk.BooleanVar(value=False)
         # Stage takes with clips or FX: a reference SFX track beside the video.
         self.video_sfx_ref = tk.BooleanVar(value=True)
+        self.video_sfx_ref.trace_add("write", self._sync_sfx_ref_controls)
         self._sfx_ref_take = None
         self.clip_audio = None
         self._pending_auto_play = False
@@ -1472,6 +1484,18 @@ class DollyApp:
 
         self._submit("Exporting recorded camera", export_recorded_camera, exported)
 
+    def _sync_game_audio_hint(self):
+        """The audio row's info bubble says why Include game audio is off for
+        a Stage take that writes Reference SFX (Replay keeps the plain note)."""
+        info = getattr(self, "video_audio_info", None)
+        if info is None:
+            return
+        text = export_page.AUDIO_INFO
+        if stage_sfx_only(getattr(self, "_stage_export", False), self):
+            text = f"{STAGE_GAME_AUDIO_HINT} {text}"
+        if getattr(info, "text", None) != text:
+            info.configure(text=text)
+
     def _stage_sfx_take(self, stage, speed, project):
         """What the reference SFX of a Stage take needs, frozen at record
         start (None when the option is off or the shot has no clips or FX)."""
@@ -1728,6 +1752,19 @@ class DollyApp:
         else:
             self.video_depth_exr.set(False)
 
+    def _sync_sfx_ref_controls(self, *_args):
+        """Immediately update Include game audio state and hint when Reference SFX toggles."""
+        check = getattr(self, "video_game_audio_check", None)
+        if check is not None and getattr(self, "_stage_export", False):
+            try:
+                if stage_sfx_only(True, self):
+                    check.configure(state="disabled")
+                elif not self.busy:
+                    check.configure(state="normal")
+            except tk.TclError:
+                pass
+        self._sync_game_audio_hint()
+
     def _sync_depth_controls(self, *_args):
         """Gate the EXR sequence control on the depth master in both UIs.
 
@@ -1857,8 +1894,10 @@ class DollyApp:
                                    players_scratch=(getattr(self, "players_scratch", None).get().strip() or None) if getattr(self, "players_scratch", None) is not None else None,
                                    camera_track=any(getattr(self, name, None) is not None and getattr(self, name).get()
                                                     for name in ("video_ae_camera", "video_usd_camera")),
-                                   bundle_audio=bool(self.video_game_audio.get() or
-                                                     self.video_reconstructed_audio.get()),
+                                   bundle_audio=bool(
+                                       (self.video_game_audio.get()
+                                        and not stage_sfx_only(stage, self))
+                                       or self.video_reconstructed_audio.get()),
                                    container=container).validated()
             if "players" in options.layers:
                 self._player_layer_frames(options, project=bone_project)
@@ -1869,7 +1908,9 @@ class DollyApp:
         except (ValueError, KeyError, OSError, RuntimeError) as exc:
             self._error("Record video", exc)
             return
-        game_audio = self.video_game_audio.get()
+        # A Stage take with Reference SFX writes that one working WAV: the
+        # live stage's game-audio capture would only add a silent second file.
+        game_audio = bool(self.video_game_audio.get()) and not stage_sfx_only(stage, self)
         reconstructed = self.video_reconstructed_audio.get()
         # Asked before this take's state is set up: a declined download must
         # not leave a queued layer run that never starts.
@@ -2686,6 +2727,12 @@ class DollyApp:
         if sfx_check is not None:
             # Reference SFX reads the Stage Anim timeline: Stage takes only.
             _set_widget_state(sfx_check, check_state if self._stage_export else "disabled")
+        # Stage + Reference SFX: one working WAV, so live game audio is off
+        # (Replay keeps its Include game audio choice untouched).
+        game_check = getattr(self, "video_game_audio_check", None)
+        if game_check is not None and stage_sfx_only(self._stage_export, self):
+            _set_widget_state(game_check, "disabled")
+        DollyApp._sync_game_audio_hint(self)  # fake apps in tests lack the bound method
         if self._stage_export:
             # Reconstructed audio rebuilds a replay's voices: a live stage has none.
             _set_var(self.video_reconstructed_audio, False)
@@ -4151,6 +4198,9 @@ class DollyApp:
             self._scene_selected = -1
         self.scene_object_count.set(f"{len(objects)} / 64")
         view.refresh_objects(objects, self._scene_selected)
+        workspace = getattr(self, "camera_curve_workspace", None)
+        if workspace is not None:
+            workspace.anim_changed()  # the Curves card's Move / Face graphs follow
 
     def _scene_select_object(self, index):
         objects = list(getattr(self.project, "objects", None) or [])
@@ -4622,12 +4672,47 @@ class DollyApp:
         self._guard("Fog colour", operation)
         self._refresh_atmosphere()
 
+    def _browse_custom_sky(self):
+        """Kara asked for Custom image: the desktop file picker, brought in
+        front of the game. Cancelling keeps the previous sky."""
+        self._sky_dialog_pending = False
+        if getattr(self, "_sky_dialog_open", False):
+            return
+        root = getattr(self, "root", None)
+        topmost = None
+        try:
+            if root is not None:
+                try:
+                    topmost = bool(root.attributes("-topmost"))
+                    root.deiconify()
+                    root.attributes("-topmost", True)
+                    root.lift()
+                    root.focus_force()
+                except (tk.TclError, AttributeError):
+                    topmost = None
+            self._sky_browse()
+        finally:
+            self._sky_dialog_pending = False
+            if root is not None and topmost is not None:
+                try:
+                    root.attributes("-topmost", topmost)
+                except (tk.TclError, AttributeError):
+                    pass
+
     def _sky_browse(self):
         def operation():
-            path = filedialog.askopenfilename(
-                parent=self.root, title="Custom sky image",
-                filetypes=(("Sky images", "*.png *.jpg *.jpeg *.hdr"), ("All files", "*.*")))
+            self._sky_dialog_open = True
+            try:
+                path = filedialog.askopenfilename(
+                    parent=self.root, title="Custom sky image",
+                    filetypes=(("Sky images", "*.png *.jpg *.jpeg *.hdr"), ("All files", "*.*")))
+            finally:
+                self._sky_dialog_open = False
             if not path:
+                current = self.project.weather
+                self.status_text.set(
+                    f"Sky: {Path(current.sky_path).name}." if current.sky == skybox.SKY_CUSTOM
+                    and current.sky_path else "Custom sky cancelled; the sky is unchanged.")
                 return
             path = os.path.normpath(os.path.abspath(path))
             skybox.validate_custom_path(path)
@@ -5431,6 +5516,28 @@ class DollyApp:
         if hasattr(self, "aspect_curve"):
             self.aspect_curve.set_project(self.project, selected_index=selected_index,
                                           current_time=current_time)
+
+    def _anim_curve_context(self):
+        """What the Curves card's Move / Face graphs show: the anim timeline, the
+        placed objects and the Scene page's selected object."""
+        objects = list(getattr(self.project, "objects", None) or [])
+        return (getattr(self.project, "anim_timeline", None) or {}), objects,             int(getattr(self, "_scene_selected", -1))
+
+    def _edit_anim_curve(self, name, index, pose):
+        """One Move / Face graph edit through the keyframe action the in-game
+        Curves dock sends (one Undo step); False when it was refused."""
+        from .editor_dispatch import _scene_anim_key
+        if name not in ("moves", "poses"):
+            raise ValueError("Choose a Move or Face key")
+        if not self._shot_edit_ready():
+            return False
+        action = "scene_anim_move_key" if name == "moves" else "scene_anim_pose_key"
+
+        def operation():
+            _scene_anim_key(self, {"action": action, "value": float(index), "pose": list(pose)},
+                            self._push_scene_sandbox, name)
+            return True
+        return bool(self._guard("Edit curve", operation))
 
     def _preview_camera_curve(self, project, gesture=None):
         """Offer a temporary path guide without committing or moving the view."""

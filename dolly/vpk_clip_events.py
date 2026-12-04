@@ -297,6 +297,43 @@ def hero_names(model) -> list[str]:
     return names
 
 
+# Shooting effects that belong on a gun's muzzle (checked against the stock
+# VPK's particles/weapon_fx and ability muzzle effects). A word outside
+# particles/weapon_fx must say "muzzle" or "shoot"; inside it, a muzzle flash,
+# firing / fire / shoot / barrel / flamethrower or a hero's weapon effect.
+# Impacts, blood, explosions, tracers (they span two points), trails and
+# projectiles never ride the muzzle.
+_MUZZLE_WORDS = frozenset({"muzzle"})
+_SHOOT_WORDS = frozenset({"shoot", "shooting", "gunfire"})
+_WEAPON_FX_WORDS = frozenset({"flash", "firing", "fire", "barrel", "flamethrower", "weapon",
+                              "shotgun"})
+_NOT_MUZZLE_WORDS = frozenset({
+    "impact", "impacts", "impact2", "hit", "blood", "splat", "splatter", "gore", "ground",
+    "explode", "explosion", "explosions", "detonation", "tracer", "tracers", "trail", "trails",
+    "projectile", "proj", "bullet", "bullets", "grenade", "debuff", "buff", "aoe", "warning",
+    "shockwave", "reload", "dmg", "tgt", "target", "death", "decal", "world", "shell", "casing"})
+
+
+def is_muzzle_fx(path) -> bool:
+    """A shooting / muzzle-flash effect (``.vpcf`` or ``.vpcf_c``) that should
+    attach to a character's gun muzzle; never ground impacts, blood or world
+    explosions."""
+    if not isinstance(path, str) or not path:
+        return False
+    text = path.replace("\\", "/").strip().lower()
+    for suffix in ("_c", ".vpcf"):
+        if text.endswith(suffix):
+            text = text[:-len(suffix)]
+    folder, _, name = text.rpartition("/")
+    words = set(filter(None, name.replace("-", "_").split("_")))
+    if not words or words & _NOT_MUZZLE_WORDS:
+        return False
+    if words & (_MUZZLE_WORDS | _SHOOT_WORDS):
+        return True
+    in_weapon_fx = ("/" + folder + "/").find("/weapon_fx/") >= 0
+    return in_weapon_fx and bool(words & _WEAPON_FX_WORDS)
+
+
 def muzzle_flash_for(model, exists=None) -> str:
     """The stock muzzle flash of the gun ``model`` holds. ``exists(path)``
     (a compiled-path check against the archive) filters every candidate;
@@ -319,6 +356,7 @@ def muzzle_flash_for(model, exists=None) -> str:
 __all__ = [
     "CREATE_TYPES", "ClipEvents", "GENERIC_MUZZLE_FLASH", "INSTANT_FX_SECONDS",
     "MUZZLE_FLASHES", "ParticleEvent", "SoundEvent", "anchor_for", "clip_fx_cues",
-    "clip_label", "hero_names", "model_source", "muzzle_flash_for", "parse_clip_events",
+    "clip_label", "hero_names", "is_muzzle_fx", "model_source", "muzzle_flash_for",
+    "parse_clip_events",
     "read_clip_events", "stageable_particle", "strip_times",
 ]

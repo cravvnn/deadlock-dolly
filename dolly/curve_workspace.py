@@ -1,17 +1,22 @@
-"""Shared desktop camera curves, using the saved Project and normal edit callbacks.
+"""Shared desktop curves, using the saved Project and normal edit callbacks.
 
 Snapshots, viewport scales and unfinished gestures belong to presentation only.
 
-The look follows the Camera Curves card of Kara's Camera frame (Figma [design reference]): kit
-tabs and muted checkboxes in the top row, a lane header of axis tabs, the value
-field and its units, the graph as a rounded ``field`` plate on the card, then the
-optional curve-mode row, the hint and the tangent row. On the Camera page
-(PLAN-5 3.1) the workspace is one block of its card: ``fixed_lane_height`` keeps
-every graph that tall and lets the page scroll instead of an inner canvas,
-``tool_parent`` (the card's title row) takes "Update original" and "Frame all" as
-canvas buttons, ``modes`` builds the Interpolation/Framing row and ``on_legend``
-receives the legend text for the card's info bubble. Without them the workspace
-keeps its own scroll area, tools row and legend line.
+The look follows the unified Curves editor of Kara's Camera frame (an After
+Effects style graph editor shared with the in-game rail): row 1 picks the source
+(Camera | Move | Face), its group tabs, Normalize and Fit; row 2 holds the
+channel pills, the selected key's context ("Cam A | Key 2 of 4 | 1.85 s"), the
+Ease bar (Linear | Easy Ease | Step, F9 Easy Ease) and the editable value; one
+full-height graph sits under it. The selected key shows gold left and right
+handles. The value range stays put while editing (it refits on open, an object or
+channel change, Fit or a double-click on empty graph).
+
+Camera keys edit through the shot callbacks; Move and Face keys (the Scene page's
+selected object) through ``on_anim_edit``, the same keyframe actions the in-game
+Curves dock sends, so every edit is one Undo step. On the Camera page
+(``fixed_lane_height``) the page scrolls instead of an inner canvas, ``modes``
+builds the Interpolation/Framing row and ``on_legend`` receives the legend text
+for the card's info bubble.
 """
 from __future__ import annotations
 
@@ -21,7 +26,7 @@ import math
 import tkinter as tk
 from tkinter import ttk
 
-from . import ui_theme
+from . import anim_timeline, rig_pose, ui_theme
 from .curve import POSITION_LIMIT, PositionBounds, TimelineView, hit_key, sample_channel
 from .path import ASPECT_MAX, ASPECT_MIN, CURVE_CHANNELS, TANGENT_MODES, Project, branch_values, channel_value
 from .ui import art, fonts, kit_styles
@@ -33,8 +38,21 @@ CHANNELS = (("x", "y", "z"), ("pitch", "yaw", "roll"), ("aspect_ratio",))
 LABELS = {"x": "X", "y": "Y", "z": "Z", "pitch": "Pitch", "yaw": "Yaw",
           "roll": "Roll", "aspect_ratio": "Aspect ratio"}
 TAB_STYLES = ("Kit.Tab.TButton", "Kit.Tab.Selected.TButton")
-FIELD_WIDTH = 90      # design px: the lane value, the tangent mode and slopes
+FIELD_WIDTH = 90      # design px: the lane value
 MODE_WIDTH = 100      # design px: the Interpolation and Framing dropdowns
+SOURCES = ("Camera", "Move", "Face")
+EASE_LABELS = ("Linear", "Easy Ease", "Step")
+EASE_GOLD = "#f2c14e"  # the in-game Curves dock's Bezier handle gold
+SNAP_PIXELS = 6.0      # design px: a dragged handle snaps to Linear / Easy Ease
+MOVE_PILLS = ("X", "Y", "Z", "Pitch", "Yaw", "Roll", "Scale", "Intensity", "Softness")
+FACE_PILLS = ("Strength", "Blink", "Smile", "Brows", "Tilt", "Squint", "Sneer", "Pucker", "Jaw")
+# Move / Face channel groups (native kMoveCurveGroups / kFaceCurveGroups).
+ANIM_GROUPS = {"Move": (("Position", (0, 1, 2)), ("Rotation", (3, 4, 5)), ("Scale", (6,)),
+                        ("Light", (7, 8))),
+               "Face": (("Eyes", (1, 5)), ("Brows", (3, 4)), ("Mouth", (2, 6, 7, 8)),
+                        ("Strength", (0,)))}
+LEGEND = ("Drag keys: value / time | Drag gold handles: ease | F9 Easy Ease | Up/Down fine tune"
+          " | Wheel zoom | Right-drag pan | Double-click: Fit")
 
 
 def _label(parent, text="", tone="muted"):
@@ -173,6 +191,152 @@ def clipped_paths(bounds, pairs):
     return paths
 
 
+def secant_slopes(project, index, channel):
+    """The Linear ease of camera key ``index``: slopes aiming straight at its
+    neighbours (an endpoint repeats its one side), or None without one."""
+    keys = project.keyframes
+    if not 0 <= index < len(keys):
+        return None
+    value = channel_value(keys[index], channel)
+    sides = []
+    for other in (index - 1, index + 1):
+        if 0 <= other < len(keys) and keys[other].time != keys[index].time:
+            sides.append((channel_value(keys[other], channel) - value)
+                         / (keys[other].time - keys[index].time))
+        else:
+            sides.append(None)
+    if sides[0] is None and sides[1] is None:
+        return None
+    return (sides[0] if sides[0] is not None else sides[1],
+            sides[1] if sides[1] is not None else sides[0])
+
+
+def anim_list(source):
+    """The timeline key list a Move / Face graph edits."""
+    return "poses" if source == "Face" else "moves"
+
+
+def anim_wire_channel(source, channel):
+    """The keyframe action's channel: a move channel, or a face detail's
+    ``rig_pose.DETAIL_IDS`` index."""
+    if source == "Face":
+        return rig_pose.DETAIL_IDS.index(anim_timeline.FACE_CURVE_DETAILS[channel])
+    return channel
+
+
+def anim_key_value(key, source, channel):
+    """One graph channel of a pose / move key (None when the key lacks it)."""
+    if source == "Face":
+        detail = anim_timeline.FACE_CURVE_DETAILS[channel]
+        group = next(name for name, details in rig_pose.GROUP_DETAILS.items() if detail in details)
+        values = rig_pose.detail_values(key.get("pose") or {}, group)
+        return float(values[rig_pose.GROUP_DETAILS[group].index(detail)])
+    if channel < 3:
+        return float(key["position"][channel])
+    if channel < 6:
+        return float(key["angles"][channel - 3])
+    if channel == 6:
+        return float(key.get("scale", 1.0))
+    value = key.get(anim_timeline.MOVE_CHANNELS[channel])
+    return None if value is None else float(value)
+
+
+def anim_track(timeline, source, uid, channel):
+    """``[(key index, time, value)]`` of ``uid``'s keys on one channel, by time."""
+    rows = []
+    for index, key in enumerate((timeline or {}).get(anim_list(source), [])):
+        if key.get("uid") != uid:
+            continue
+        value = anim_key_value(key, source, channel)
+        if value is not None:
+            rows.append((index, float(key["time_s"]), value))
+    rows.sort(key=lambda row: row[1])
+    return rows
+
+
+def key_handles(key):
+    """The ``(x1, y1, x2, y2)`` ease of a key's segment to its next key: its
+    custom Bezier, else its preset; None for a plain Step (no handles)."""
+    if "bezier" in key:
+        return tuple(float(value) for value in key["bezier"])
+    return anim_timeline.BEZIER_PRESETS.get(key.get("easing"))
+
+
+def anim_value_at(timeline, source, rows, time):
+    """A channel's value at ``time``: each segment eases as its first key says."""
+    if not rows:
+        return 0.0
+    if time <= rows[0][1]:
+        return rows[0][2]
+    keys = timeline[anim_list(source)]
+    for (index, start, low), (_next, end, high) in zip(rows, rows[1:]):
+        if start <= time < end:
+            u = (time - start) / (end - start) if end > start else 1.0
+            return low + (high - low) * anim_timeline.key_ease(keys[index], u)
+    return rows[-1][2]
+
+
+def anim_samples(timeline, source, rows, start, end, count=256):
+    """Sampled ``(time, value)`` pairs, with every key time and step jump kept."""
+    if end <= start:
+        end = start + 1.0
+    times = {start + (end - start) * number / (count - 1) for number in range(count)}
+    keys = (timeline or {}).get(anim_list(source), [])
+    for position, (index, key_time, _value) in enumerate(rows):
+        if start <= key_time <= end:
+            times.add(key_time)
+        if position + 1 < len(rows) and key_handles(keys[index]) is None:
+            jump = rows[position + 1][1]
+            if start < jump <= end:
+                times.add(math.nextafter(jump, -math.inf))
+    return [(time, anim_value_at(timeline, source, rows, time)) for time in sorted(times)]
+
+
+def anim_handle_points(timeline, source, rows, position):
+    """The selected key's gold handles in graph space: ``"out"`` (its own
+    segment's x1, y1) and ``"in"`` (the previous key's x2, y2)."""
+    keys = (timeline or {}).get(anim_list(source), [])
+    points = {}
+    if position is None or not 0 <= position < len(rows):
+        return points
+    for side, first in (("out", position), ("in", position - 1)):
+        if not 0 <= first < len(rows) - 1:
+            continue
+        index, start, low = rows[first]
+        _next, end, high = rows[first + 1]
+        handles = key_handles(keys[index])
+        if handles is None:
+            continue
+        slot = 0 if side == "out" else 2
+        points[side] = (start + handles[slot] * (end - start),
+                        low + handles[slot + 1] * (high - low))
+    return points
+
+
+def anim_drag_handles(timeline, source, rows, position, side, time, value):
+    """``(segment key index, handles)`` after dragging one handle to
+    ``(time, value)``; a flat segment keeps the handle's ease height."""
+    first = position if side == "out" else position - 1
+    index, start, low = rows[first]
+    _next, end, high = rows[first + 1]
+    handles = list(key_handles(timeline[anim_list(source)][index]))
+    slot = 0 if side == "out" else 2
+    x = (time - start) / (end - start) if end > start else handles[slot]
+    y = (value - low) / (high - low) if high != low else handles[slot + 1]
+    handles[slot] = min(max(x, anim_timeline.BEZIER_X_RANGE[0]), anim_timeline.BEZIER_X_RANGE[1])
+    handles[slot + 1] = min(max(y, anim_timeline.BEZIER_Y_RANGE[0]), anim_timeline.BEZIER_Y_RANGE[1])
+    return index, anim_timeline.quantize_bezier(handles)
+
+
+def anim_preset_of(handles):
+    """The easing preset ``handles`` equal on the wire grid, else None."""
+    grid = anim_timeline.quantize_bezier(handles)
+    for name, preset in anim_timeline.BEZIER_PRESETS.items():
+        if grid == anim_timeline.quantize_bezier(preset):
+            return name
+    return None
+
+
 @dataclass
 class CurveGesture:
     project: Project
@@ -204,9 +368,8 @@ class CurveWorkspaceState:
         self.view = view if view is not None else TimelineView()
         self.project, self.context = Project(), (None, None)
         self.selected, self.enabled, self.current_time = None, True, 0.0
-        self.original, self.show_original, self.gesture = None, False, None
+        self.gesture = None
         self.scales = {}
-        self._scale_signatures = {}
         self._had_cameras = False
         self._angle_state = None
         self._sample_cache = {}
@@ -222,14 +385,12 @@ class CurveWorkspaceState:
         self._captured_signature=None
         context = self.context if context is None else tuple(context)
         if context[0] != self.context[0]:
-            self.original, self.show_original = None, False
-            self.frame_all()
+            self.frame_all()  # a shot opened: fit it
         if bool(project.keyframes) != self._had_cameras:
             # The empty-state scale is a placeholder, never a useful range for
             # the first captured camera. Do not carry the old shot's scale back
             # through deleting all cameras either.
             self.scales.clear()
-            self._scale_signatures.clear()
         self._had_cameras = bool(project.keyframes)
         self.project, self.context = project, context
         if self.view.end > self.view.start and self.view.start >= (project.duration or 1.0):
@@ -335,21 +496,13 @@ class CurveWorkspaceState:
     def cancel(self):
         self.gesture = None
 
-    def pin_original(self):
-        self.original, self.show_original = copy.deepcopy(self.project), True
-
-    def set_show_original(self, shown):
-        if shown and self.original is None:
-            self.pin_original()
-        self.show_original = bool(shown)
-
     def frame_all(self):
         self.view.reset()
         self.scales.clear()
-        self._scale_signatures.clear()
 
-    def original_offset(self, channel):
-        return branch_offset(self.project,self.original,channel)
+    def refit(self, channel):
+        """Fit ``channel``'s value range again on its next draw (a channel change)."""
+        self.scales.pop(channel, None)
 
     def captured_project(self):
         signature=(id(self.project),self.context,self.project.interpolation,self.project.rotation_mode,
@@ -378,44 +531,25 @@ class CurveWorkspaceState:
         self._sample_cache[key]=project,values
         return values
 
-    def _scale_signature(self, channel):
-        def source(project):
-            return (project.lens_interpolation if channel == "aspect_ratio" else project.interpolation,
-                    project.rotation_mode, project.standard_aspect,
-                    tuple((key.time, channel_value(key, channel), key.tangents.get(channel),
-                           getattr(key, channel) if channel in CURVE_CHANNELS else None)
-                          for key in project.keyframes))
-        return (source(self.project), source(self.original)
-                if self.show_original and self.original is not None else None)
-
     def bounds(self, channel, width, height, dpi_scale=1.0):
         """Plot bounds of ``channel`` on a ``width`` x ``height`` canvas; margins in design px at ``dpi_scale``.
 
         The graph of [design reference]: value labels in 52 px on the left, 16 above, 14 on the
-        right and 40 below for the time labels.
+        right and 40 below for the time labels. The value range is fitted once and then
+        kept across edits, so a key never jumps under the pointer; Fit, a channel change
+        or a newly opened shot fit it again.
         """
         start, end = self.view.window(self.project.duration or 1.0)
         dp = lambda value: even_px(dpi_scale, value)  # noqa: E731
         rect = dp(52), dp(16), max(dp(76), width-dp(14)), max(dp(47), height-dp(40))
-        signature = self._scale_signature(channel)
-        if channel not in self.scales or self._scale_signatures.get(channel) != signature:
+        if channel not in self.scales:
             values = [value for _, value in self.samples(self.project,channel,start,end)]
             values += display_values(self.project, channel)
-            if self.show_original and self.original is not None:
-                offset = self.original_offset(channel)
-                values += [value + offset for _, value in self.samples(self.original,channel,start,end)]
-                values += [value + offset for value in display_values(self.original, channel)]
             if channel in CURVE_CHANNELS:
                 captured = self.captured_project()
                 offset = branch_offset(self.project,captured,channel)
                 values += [value+offset for _, value in self.samples(captured,channel,start,end)]
             low, high = (min(values), max(values)) if values else ((ASPECT_MIN, ASPECT_MAX) if channel == "aspect_ratio" else (0, 0))
-            previous = self.scales.get(channel)
-            self._scale_signatures[channel] = signature
-            if previous is not None and previous[0] <= low <= high <= previous[1]:
-                return PositionBounds(*rect, start, end, *previous)
-            if previous is not None:
-                low, high = min(low, previous[0]), max(high, previous[1])
             minimum = .08 if channel == "aspect_ratio" else 10 if channel in CHANNELS[0] else 3
             # Existing files can contain finite values outside the editing
             # range. Normalize the fit arithmetic so those stay readable.
@@ -428,8 +562,95 @@ class CurveWorkspaceState:
         return PositionBounds(*rect, start, end, low, high)
 
 
+def _field_pad(widget, scale):
+    """Internal grid padding that makes a one-character field the kit's 90 px."""
+    return max(0, (px(scale, FIELD_WIDTH)-widget.winfo_reqwidth()+1)//2)
+
+
+def _blend(foreground, background, alpha):
+    values = [round(int(foreground[i:i+2],16)*alpha+int(background[i:i+2],16)*(1-alpha)) for i in (1,3,5)]
+    return "#"+"".join(f"{value:02x}" for value in values)
+
+
+def _draw_plate(canvas, scale, width, height):
+    """The graph's plate: ``field`` with radius 4 corners, opaque over the card (two rects, four corners)."""
+    colors = ui_theme.TOKENS
+    r = max(1, round(4*scale))
+    canvas.create_rectangle(r, 0, width-r, height, fill=colors["field"], outline="", tags="plate")
+    canvas.create_rectangle(0, r, width, height-r, fill=colors["field"], outline="", tags="plate")
+    root = canvas.winfo_toplevel()
+    for which, x, y in (("nw", 0, 0), ("ne", width-r, 0), ("sw", 0, height-r), ("se", width-r, height-r)):
+        canvas.create_image(x, y, anchor="nw", tags=("plate", "plate-corner"),
+                            image=art.corner_face(root, r, colors["field"], which, surface=colors["panel"]))
+
+
+def _draw_grid(canvas, bounds, dp, label):
+    """Three value lines and five time lines; returns a callable that (re)draws the value labels."""
+    colors, font = ui_theme.TOKENS, fonts.font(canvas, "small")
+    for index in range(3):
+        y = bounds.top + (bounds.bottom-bounds.top)*index/2
+        canvas.create_line(bounds.left, y, bounds.right, y, fill=colors["edge"])
+    for index in range(5):
+        x = bounds.point(bounds.start + bounds.duration*index/4, bounds.low)[0]
+        canvas.create_line(x, bounds.top, x, bounds.bottom, fill=colors["edge"])
+
+    def value_labels():
+        for index in range(3):
+            y = bounds.top+(bounds.bottom-bounds.top)*index/2
+            canvas.create_text(bounds.left-dp(8), y, text=label(bounds.value_at(y)), anchor="e",
+                               fill=colors["dim"], font=font)
+    value_labels()
+    return value_labels
+
+
+def _draw_time_labels(canvas, bounds, dp):
+    colors, font = ui_theme.TOKENS, fonts.font(canvas, "small")
+    for index in range(5):
+        timestamp = bounds.start+bounds.duration*index/4
+        x = bounds.point(timestamp,bounds.low)[0]
+        canvas.create_text(x,bounds.bottom+dp(15),text=f"{timestamp:.2f}s",
+                           anchor="w" if index==0 else "e" if index==4 else "center",
+                           fill=colors["dim"],font=font,tags="time-label")
+
+
+def _draw_normalized(canvas, bounds, pairs, color, dp):
+    """A faint overlay of another channel, scaled to its own range (Normalize)."""
+    if not pairs:
+        return
+    values = [value for _time, value in pairs]
+    low, high = min(values), max(values)
+    span = high-low
+    mapped = [(time, bounds.low+(bounds.high-bounds.low)*(.5 if span <= 0 else .1+.8*(value-low)/span))
+              for time, value in pairs]
+    for path in clipped_paths(bounds, mapped):
+        canvas.create_line(*(coordinate for point in path for coordinate in point), fill=color,
+                           dash=dp((4, 4)), tags="normalized")
+
+
+def _ease_bar(parent, command):
+    """The Ease bar: Linear | Easy Ease | Step kit tabs side by side."""
+    frame = _frame(parent)
+    _label(frame, "Ease").grid(row=0, column=0, sticky="w", padx=(0, px(ui_scale(parent), 8)))
+    buttons = []
+    for number, label in enumerate(EASE_LABELS):
+        button = ttk.Button(frame, text=label, style=TAB_STYLES[0], command=lambda number=number: command(number))
+        button.grid(row=0, column=number+1)
+        buttons.append(button)
+    return frame, buttons
+
+
+def _elide(widget, text, width):
+    """``text`` cut with an ellipsis to fit ``width`` px in ``widget``'s font."""
+    font = fonts.font(widget, "body")
+    if width <= 0 or font.measure(text) <= width:
+        return text
+    while text and font.measure(text+"…") > width:
+        text = text[:-1]
+    return text+"…" if text else ""
+
+
 class CameraCurveLane(tk.Frame):
-    """One visible channel, sharing the workspace's selection and shot clock."""
+    """One camera channel group, sharing the workspace's selection and shot clock."""
     def __init__(self, parent, workspace, group):
         super().__init__(parent, background=ui_theme.TOKENS["panel"], borderwidth=0, highlightthickness=0,
                          takefocus=0)
@@ -445,24 +666,22 @@ class CameraCurveLane(tk.Frame):
         self._pan_x = None
         self._responsive_width = None
         self._responsive_mode = None
-        self._tangent_side = self._tangent_origin = None
         self._tangent_error = ""
         self._handle_side = None
         self._handle_points = {}
         self._handle_delta = None
         self._handle_radius = 9.0
+        self._context_text = ""
         fixed = workspace.fixed_lane_height
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=0 if fixed and not workspace.fill_lanes else 1)
-        # Rows: header 0, graph 1, the workspace's curve-mode row 2 (when this lane hosts
-        # it), hint 3, tangents 4; 15 px between them, 10 above the tangents ([design reference]).
+        # Rows: header 0 (row 2 of the editor), graph 1, the workspace's curve-mode row 2
+        # (when this lane hosts it), hint 3 (only for a warning or a typed draft).
         header = self.header = _frame(self)
         header.grid(row=0, column=0, sticky="ew", pady=self._px((0, 15)))
         header.columnconfigure(1, weight=1)
-        self.title_label = _label(header, GROUPS[group])
-        self.title_label.grid(row=0,column=0,sticky="w",padx=self._px((0,10)))
         self.axes = _frame(header)
-        self.axes.grid(row=0, column=1, sticky="w")
+        self.axes.grid(row=0, column=0, sticky="w")
         self.axis_buttons = {}
         for column, name in enumerate(CHANNELS[group] if group < 2 else ()):
             # Kit tabs side by side (34 px for X/Y/Z: the label and 13 px each side).
@@ -476,18 +695,22 @@ class CameraCurveLane(tk.Frame):
                                         values=[LABELS[name] for name in CHANNELS[group]], style="Kit.TCombobox")
         self.channel_box.current(0)
         self.channel_box.bind("<<ComboboxSelected>>", self._channel_changed)
+        self.context_label = _label(header, "", tone="dim")
+        self.context_label.grid(row=0, column=1, sticky="w", padx=self._px((10, 10)))
         self.reset_button = None
         if group == 1:
             # A canvas-drawn quiet kit button (N21) that is still a widget: grid, state, invoke.
             self.reset_button = KitButton(header, text="Reset", command=self._reset, kind="quiet")
-            self.reset_button.grid(row=0, column=2, padx=self._px((10, 10)))
+            self.reset_button.grid(row=0, column=2, padx=self._px((0, 10)))
+        self.ease_frame, self.ease_buttons = _ease_bar(header, self.set_ease)
+        self.ease_frame.grid(row=0, column=3, sticky="e", padx=self._px((0, 10)))
         self.value_text = tk.StringVar(self, "")
         # One character wide; its grid padding makes it the kit's 90 px field.
         self.value_entry = ttk.Entry(header, textvariable=self.value_text, width=1, style="Kit.TEntry")
-        self.value_entry.grid(row=0, column=3, sticky="e", ipadx=self._field_pad(self.value_entry))
+        self.value_entry.grid(row=0, column=4, sticky="e", ipadx=_field_pad(self.value_entry, self.scale))
         units = "units" if group == 0 else "deg" if group == 1 else "ratio"
         self.units_label = _label(header, units)
-        self.units_label.grid(row=0,column=4,padx=self._px((10,0)))
+        self.units_label.grid(row=0,column=5,padx=self._px((10,0)))
         self.value_entry.bind("<FocusIn>", self._begin_value)
         self.value_entry.bind("<Return>", self._apply_value)
         self.value_entry.bind("<Escape>", self._cancel_value)
@@ -500,14 +723,12 @@ class CameraCurveLane(tk.Frame):
         self.canvas.grid(row=1, column=0, sticky="nsew")
         self.hint = _label(self, tone="dim")
         self.hint.grid(row=3, column=0, sticky="w", pady=self._px((15, 0)))
-        self.tangent_panel = None
-        if group == 0:
-            self._build_tangent_controls()
         self.canvas.bind("<Configure>", self._schedule_redraw)
         self.bind("<Configure>", self._responsive, add="+")
         for event, handler in (("<ButtonPress-1>", self._press), ("<B1-Motion>", self._motion),
                                ("<ButtonRelease-1>", self._release), ("<KeyPress-Up>", self._key),
                                ("<KeyPress-Down>", self._key), ("<KeyPress-Escape>", self._cancel),
+                               ("<KeyPress-F9>", lambda _event: self.set_ease(1)),
                                ("<FocusOut>", self._cancel), ("<MouseWheel>", self._wheel),
                                ("<ButtonPress-3>", self._pan_press), ("<B3-Motion>", self._pan_motion)):
             self.canvas.bind(event, handler)
@@ -515,54 +736,6 @@ class CameraCurveLane(tk.Frame):
         self.canvas.bind("<ButtonRelease-3>", lambda _event: setattr(self, "_pan_x", None))
         self.canvas.bind("<Double-Button-1>", self._double_press)
         self._sync_value()
-
-    def _build_tangent_controls(self):
-        panel = self.tangent_panel = _frame(self)
-        panel.grid(row=4, column=0, sticky="ew", pady=self._px((10, 0)))
-        self.tangent_mode = tk.StringVar(self, "Auto")
-        # One character wide: the grid columns give the kit's 90 px (see the layout below).
-        self.tangent_mode_box = ttk.Combobox(panel, textvariable=self.tangent_mode,
-                                            values=tuple(mode.title() for mode in TANGENT_MODES),
-                                            state="readonly", width=1, style="Kit.TCombobox")
-        self.tangent_mode_box.bind("<<ComboboxSelected>>", self._change_tangent_mode)
-        self.tangent_units = _label(panel, "units/s")
-        self.tangent_texts = {}
-        self.tangent_entries = {}
-        self.tangent_labels = {}
-        for side, title in (("incoming", "Arrival"), ("outgoing", "Departure")):
-            self.tangent_labels[side] = _label(panel, title)
-            text = self.tangent_texts[side] = tk.StringVar(self, "")
-            entry = self.tangent_entries[side] = ttk.Entry(panel, textvariable=text, width=1, style="Kit.TEntry")
-            entry.bind("<FocusIn>", lambda event, side=side: self._begin_tangent_value(side))
-            entry.bind("<Return>", self._apply_tangent_value)
-            entry.bind("<Escape>", self._cancel_tangent_value)
-            entry.bind("<FocusOut>", self._leave_tangent_value)
-            entry.bind("<KeyPress>", lambda event, side=side: self._tangent_value_key(side))
-        self._layout_tangent_controls(False)
-
-    def _field_pad(self, widget):
-        """Internal grid padding that makes a one-character field the kit's 90 px."""
-        return max(0, (px(self.scale, FIELD_WIDTH)-widget.winfo_reqwidth()+1)//2)
-
-    def _layout_tangent_controls(self, layout):
-        # Wide ([design reference]): mode · 25 · Arrival 10 field · 25 · Departure 10 field · 10 · units/s.
-        # Narrow: the slopes on a second row; stacked: one slope per row.
-        narrow = layout > 0
-        stacked = layout == 2
-        row = 1 if narrow else 0
-        self.tangent_mode_box.grid(row=0, column=0, sticky="w", padx=self._px((0, 10 if narrow else 25)),
-                                   ipadx=self._field_pad(self.tangent_mode_box),
-                                   columnspan=2 if narrow and not stacked else 1)
-        for number, side in enumerate(("incoming", "outgoing")):
-            column = 0 if stacked else number*2+(0 if narrow else 1)
-            last = number == 1 or stacked or narrow
-            self.tangent_labels[side].grid(row=row+number if stacked else row, column=column, sticky="w", padx=self._px((0, 10)),
-                                           pady=self._px((10, 0)) if narrow else 0)
-            self.tangent_entries[side].grid(row=row+number if stacked else row, column=column+1, sticky="w",
-                                            padx=self._px((0, 10 if last else 25)),
-                                            ipadx=self._field_pad(self.tangent_entries[side]),
-                                            pady=self._px((10, 0)) if narrow else 0)
-        self.tangent_units.grid(row=0, column=1 if stacked else 2 if narrow else 5, sticky="w")
 
     @property
     def state(self):
@@ -597,30 +770,88 @@ class CameraCurveLane(tk.Frame):
         self._responsive_width=width
         dp = self._px
         field = px(self.scale, FIELD_WIDTH)
-        fixed = self.title_label.winfo_reqwidth()+field+self.units_label.winfo_reqwidth()+dp(25)
+        tail = self.ease_frame.winfo_reqwidth()+field+self.units_label.winfo_reqwidth()+dp(30)
         if self.reset_button is not None:
-            fixed += self.reset_button.winfo_reqwidth()+dp(20)
-        inline = self.group<2 and width>=fixed+self.axes.winfo_reqwidth()
+            tail += self.reset_button.winfo_reqwidth()+dp(10)
+        inline = self.group<2 and width>=tail+self.axes.winfo_reqwidth()+dp(140)
         axis_width = self.axes.winfo_reqwidth() if inline or self.group==2 else self.channel_box.winfo_reqwidth()
-        second_row = width<fixed+axis_width
+        second_row = width<tail+axis_width+dp(140)
         if (inline,second_row) != self._responsive_mode:
             self._responsive_mode=inline,second_row
             if self.group<2 and not inline:
                 self.axes.grid_remove()
-                self.channel_box.grid(row=0, column=1, sticky="w")
+                self.channel_box.grid(row=0, column=0, sticky="w")
             elif self.group<2:
                 self.channel_box.grid_remove()
                 self.axes.grid()
-            self.value_entry.grid_configure(row=1 if second_row else 0,column=1 if second_row else 3,
-                                             columnspan=2 if second_row else 1,pady=self._px((4,0)) if second_row else 0)
-            self.units_label.grid_configure(row=1 if second_row else 0,column=3 if second_row else 4)
+            pad = self._px((6, 0)) if second_row else 0
+            self.ease_frame.grid_configure(row=1 if second_row else 0, column=0 if second_row else 3,
+                                           columnspan=2 if second_row else 1,
+                                           sticky="w" if second_row else "e", pady=pad)
+            self.value_entry.grid_configure(row=1 if second_row else 0, column=4, pady=pad)
+            self.units_label.grid_configure(row=1 if second_row else 0, column=5, pady=pad)
         self.hint.configure(wraplength=max(dp(140),width-dp(6)))
-        if self.tangent_panel is not None:
-            pair_width = (sum(widget.winfo_reqwidth()+dp(10) for widget in self.tangent_labels.values())
-                          +2*field+dp(35))
-            total = field+dp(25)+pair_width+self.tangent_units.winfo_reqwidth()
-            self._layout_tangent_controls(2 if width < pair_width else 1 if width < total else 0)
+        self._sync_context()
         self.workspace._schedule_measure()
+
+    def _context(self):
+        """Row 2's context: "Cam A | Key 2 of 4 | 1.85 s"."""
+        project = self.project
+        name = project.camera_name(project.active_camera_id) if hasattr(project, "camera_name") else "Camera"
+        index = self.selected_index
+        count = len(project.keyframes)
+        if index is None or not 0 <= index < count:
+            return f"{name} | {count} key{'s' if count != 1 else ''}" if count else name
+        return f"{name} | Key {index+1} of {count} | {project.keyframes[index].time:.2f} s"
+
+    def _sync_context(self):
+        text = self._context()
+        self._context_text = text
+        room = self.context_label.winfo_width() if self.context_label.winfo_ismapped() else 0
+        if room <= 1:
+            used = sum(widget.winfo_reqwidth() for widget in (self.axes, self.ease_frame, self.units_label))
+            room = max(0, self.winfo_width()-used-px(self.scale, FIELD_WIDTH)-self._px(60))
+        _configure_changed(self.context_label, text=_elide(self.context_label, text, room))
+
+    def ease_state(self):
+        """``(enabled, current)`` of the Ease bar: Easy Ease is Auto tangents, Linear the
+        secant slopes; Step only holds Move and Face keys."""
+        index = self.selected_index
+        if self.group != 0 or not self.state.tangent_editable(index, self.channel):
+            return False, None
+        tangent = self.project.camera_tangent(index, self.channel)
+        if tangent.mode == "auto":
+            return True, 1
+        secant = secant_slopes(self.project, index, self.channel)
+        slopes = self.project.camera_tangent_slopes(index, self.channel)
+        if secant is not None and all(a is not None and b is not None and abs(a-b) <= 1e-9*max(1.0, abs(b))
+                                      for a, b in zip(slopes, secant)):
+            return True, 0
+        return True, None
+
+    def set_ease(self, number):
+        """Linear: aim both slopes at the neighbours. Easy Ease (F9): automatic smooth tangents."""
+        enabled, current = self.ease_state()
+        if not enabled or number == current or number not in (0, 1) or not self.workspace.settle_numeric():
+            return "break"
+        self.workspace.clear_preview()
+        self.workspace.cancel_edits()
+        if not self.state.begin_tangent(self.selected_index, self.channel):
+            return "break"
+        if number == 1:
+            self.state.commit_tangent("auto")
+        else:
+            secant = secant_slopes(self.project, self.selected_index, self.channel)
+            if secant is None:
+                self.state.cancel()
+                return "break"
+            if self.state.tangent_preview("broken", *secant) is None:
+                self._tangent_error = self.state.tangent_error or "This slope cannot be represented safely"
+                self.state.cancel()
+            else:
+                self.state.commit_tangent("broken", *secant)
+        self.workspace.redraw()
+        return "break"
 
     def _sync_value(self):
         if self._editing_value and not self._value_current():
@@ -637,159 +868,40 @@ class CameraCurveLane(tk.Frame):
             _configure_changed(button, style=TAB_STYLES[1 if name == self.channel else 0])
         if self.reset_button is not None:
             _configure_changed(self.reset_button, state="normal" if self.state.enabled else "disabled")
+        ease_enabled, current = self.ease_state()
+        for number, button in enumerate(self.ease_buttons):
+            _configure_changed(button, style=TAB_STYLES[1 if number == current else 0],
+                               state="normal" if ease_enabled and number < 2 else "disabled")
         reason = ("Pause playback or finish recording to edit" if not self.state.enabled else
-                  "Select a camera key" if self.selected_index is None else
-                  "Attached camera: edit attachment offsets" if self.project.keyframes[self.selected_index].source != "free" else
-                  "Existing authored value exceeds the editor range" if not enabled else
+                  "Select a camera key" if self.selected_index is None and self.project.keyframes else
+                  "Attached camera: edit attachment offsets" if self.selected_index is not None
+                  and self.project.keyframes[self.selected_index].source != "free" else
+                  "Existing authored value exceeds the editor range" if self.selected_index is not None
+                  and not enabled else
                   self._value_error if self._value_error else
-                  "Enter applies; Escape cancels" if self._editing_value else
-                  f"Camera {self.selected_index+1:02d} | {self.project.keyframes[self.selected_index].time:.2f} s"+
-                  (" | Dotted: captured angles; Reset restores this channel" if self.group==1 else ""))
+                  "Enter applies; Escape cancels" if self._editing_value else "")
         hint, color = reason, ui_theme.TOKENS["warn"] if self._value_error else ui_theme.TOKENS["dim"]
-        if self.tangent_panel is not None:
-            self._sync_tangents()
-            if self._tangent_error:
-                hint, color = self._tangent_error, ui_theme.TOKENS["warn"]
-            elif self.project.interpolation != "smooth":
-                hint = reason+" | Arrival/departure applies in Smooth; saved controls are kept"
-            elif self._tangent_side is not None:
-                hint = "Slope in units/s | Enter applies; Escape cancels"
+        if self._tangent_error:
+            hint, color = self._tangent_error, ui_theme.TOKENS["warn"]
+        elif not hint and self.group == 0 and self.project.keyframes and self.project.interpolation != "smooth":
+            hint = "Ease and the gold handles apply in Smooth interpolation; saved slopes are kept"
         _configure_changed(self.hint, text=hint, foreground=color)
-        # Stacked graphs share the selected camera and instructions. Keep an
-        # individual warning/draft visible, without repeating idle metadata.
-        shown = not (self.workspace.stack_var.get() and enabled and not self._editing_value and not self._value_error
-                     and not self._tangent_error and self._tangent_side is None
-                     and not (self.group == 0 and self.project.interpolation != "smooth"))
+        # One full-height graph: the hint line shows only a warning or a typed draft.
+        shown = bool(hint)
         if shown != (self.hint.winfo_manager() == "grid"):
             if shown:
                 self.hint.grid()
             else:
                 self.hint.grid_remove()
-
-    def _sync_tangents(self):
-        if self._tangent_side is not None and not self._tangent_value_current():
-            self._tangent_side = self._tangent_origin = None
-            self._tangent_error = ""
-        index = self.selected_index
-        valid = index is not None and 0 <= index < len(self.project.keyframes)
-        project = (self._preview if self._handle_side is not None and self._preview is not None
-                   and self.state.tangent_current() else self.project)
-        tangent = project.camera_tangent(index, self.channel) if valid else None
-        enabled = self.state.tangent_editable(index, self.channel)
-        _configure_changed(self.tangent_mode_box, state="readonly" if enabled else "disabled")
-        _set_text(self.tangent_mode, tangent.mode.title() if tangent is not None else "Auto")
-        if tangent is None:
-            slopes = (None, None)
-        elif self.project.interpolation == "smooth":
-            slopes = project.camera_tangent_slopes(index, self.channel)
-        else:
-            slopes = ((0.0, 0.0) if tangent.mode == "flat" else
-                      (tangent.incoming, tangent.outgoing))
-        for number, side in enumerate(("incoming", "outgoing")):
-            available = valid and tangent_times(self.project, index)[number] is not None
-            editable = enabled and available and tangent.mode in ("linked", "broken")
-            _configure_changed(self.tangent_entries[side], state="normal" if editable else "disabled")
-            if self._tangent_side != side:
-                value = slopes[number] if available else None
-                _set_text(self.tangent_texts[side], format(value, ".8g") if value is not None else "")
-
-    def _begin_tangent_value(self, side):
-        if (side not in self.tangent_entries or self.selected_index is None
-                or tangent_times(self.project, self.selected_index)[0 if side == "incoming" else 1] is None):
-            return
-        if self._tangent_side == side and self._tangent_value_current():
-            return
-        self.workspace.clear_preview()
-        self.workspace.cancel_edits()
-        tangent = (self.project.camera_tangent(self.selected_index, self.channel)
-                   if self.selected_index is not None else None)
-        if (tangent is not None and tangent.mode in ("linked", "broken")
-                and self.state.begin_tangent(self.selected_index, self.channel)):
-            self._tangent_side, self._tangent_origin = side, self.state.gesture
-            self._tangent_error = ""
-            self.tangent_texts[side].set(repr(getattr(tangent, side)))
-            self._sync_value()
-
-    def _tangent_value_current(self):
-        return (self._tangent_side is not None and self.state.gesture is self._tangent_origin
-                and self.state.tangent_current() and self.state.gesture.channel == self.channel)
-
-    def _tangent_value_key(self, side):
-        if not self._tangent_value_current():
-            self._begin_tangent_value(side)
-        self._tangent_error = ""
-
-    def _apply_tangent_value(self, _event=None):
-        if not self._tangent_value_current():
-            return self._cancel_tangent_value()
-        try:
-            value = float(self.tangent_texts[self._tangent_side].get())
-        except (ValueError, OverflowError):
-            value = math.nan
-        if not math.isfinite(value):
-            self._tangent_error = "Enter a finite slope in units/s; Escape cancels"
-            self._sync_value()
-            return "break"
-        edit = self.state.gesture
-        tangent = edit.original
-        incoming = value if self._tangent_side == "incoming" else tangent.incoming
-        outgoing = value if self._tangent_side == "outgoing" else tangent.outgoing
-        if tangent.mode == "linked":
-            incoming = outgoing = value
-        if self.state.tangent_preview(tangent.mode, incoming, outgoing) is None:
-            if not self.state.tangent_current():
-                return self._cancel_tangent_value()
-            self._tangent_error = self.state.tangent_error or "This slope cannot be represented safely"
-            self._sync_value()
-            return "break"
-        self._tangent_side = self._tangent_origin = None
-        self._tangent_error = ""
-        self.state.commit_tangent(tangent.mode, incoming, outgoing)
-        self.workspace.redraw()
-        return "break"
-
-    def _leave_tangent_value(self, _event=None):
-        if self._tangent_side is not None:
-            return self._apply_tangent_value()
-
-    def _cancel_tangent_value(self, _event=None):
-        if self.state.gesture is self._tangent_origin:
-            self.state.cancel()
-        self._tangent_side = self._tangent_origin = None
-        self._tangent_error = ""
-        if self.tangent_panel is not None:
-            self._sync_value()
-        return "break"
-
-    def _change_tangent_mode(self, _event=None):
-        self.workspace.clear_preview()
-        mode = self.tangent_mode.get().lower()
-        self.workspace.cancel_edits()
-        if mode not in TANGENT_MODES or not self.state.begin_tangent(self.selected_index, self.channel):
-            self.workspace.redraw()
-            return "break"
-        edit = self.state.gesture
-        incoming, outgoing = edit.slopes
-        if mode == "linked":
-            # A shared slope starts with the side present at an endpoint, or
-            # arrival at an interior key. Choosing Linked must not invent a stop.
-            incoming = outgoing = incoming if edit.index > 0 else outgoing
-        if mode in ("auto", "flat"):
-            incoming = outgoing = None
-        if self.state.tangent_preview(mode, incoming, outgoing) is None:
-            self._tangent_error = self.state.tangent_error or "This slope cannot be represented safely"
-            self.state.cancel()
-            self.workspace.redraw()
-            return "break"
-        self.state.commit_tangent(mode, incoming, outgoing)
-        self.workspace.redraw()
-        return "break"
+            self.workspace._schedule_measure()
+        self._sync_context()
 
     def set_channel(self, channel):
         if channel not in CHANNELS[self.group] or channel == self.channel:
             return
         self._cancel()
         self.channel = channel
+        self.state.refit(channel)
         self.channel_box.current(CHANNELS[self.group].index(channel))
         self._sync_value()
         self._redraw()
@@ -875,22 +987,10 @@ class CameraCurveLane(tk.Frame):
         self._bounds = bounds
         colors = ui_theme.TOKENS
         font = fonts.font(canvas, "small")
-        self._draw_plate(width, height)
-        def value_labels():
-            for index in range(3):
-                y = bounds.top+(bounds.bottom-bounds.top)*index/2
-                value = bounds.value_at(y)
-                label = (f"{value:.3f}" if self.group == 2 else f"{value:.1f}" if abs(value)<10000 else
-                         f"{value:.0f}" if abs(value)<1e10 else f"{value:.4g}")
-                canvas.create_text(bounds.left-dp(8), y, text=label, anchor="e", fill=colors["dim"], font=font)
-        for index in range(3):
-            y = bounds.top + (bounds.bottom-bounds.top)*index/2
-            canvas.create_line(bounds.left, y, bounds.right, y, fill=colors["edge"])
-        for index in range(5):
-            timestamp = bounds.start + bounds.duration*index/4
-            x = bounds.point(timestamp, bounds.low)[0]
-            canvas.create_line(x, bounds.top, x, bounds.bottom, fill=colors["edge"])
-        value_labels()
+        _draw_plate(canvas, self.scale, width, height)
+        value_labels = _draw_grid(canvas, bounds, dp, lambda value: (
+            f"{value:.3f}" if self.group == 2 else f"{value:.1f}" if abs(value)<10000 else
+            f"{value:.0f}" if abs(value)<1e10 else f"{value:.4g}"))
         if not self.project.keyframes:
             canvas.create_text((bounds.left+bounds.right)/2, (bounds.top+bounds.bottom)/2,
                                text="Capture a camera to start a curve", fill=colors["muted"], font=font)
@@ -903,24 +1003,29 @@ class CameraCurveLane(tk.Frame):
             for path in clipped_paths(bounds,[(time,value+offset) for time,value in pairs]):
                 coordinates = [coordinate for point in path for coordinate in point]
                 canvas.create_line(*coordinates, fill=color, width=width, dash=dash, tags=tag)
-        if self.state.show_original and self.state.original is not None:
-            # Canvas lines have no alpha: blend against the exact plot surface.
-            before = self._blend(colors["curve_before"], colors["field"], .38)
-            line(self.state.original, before, dp((5, 5)), self.state.original_offset(self.channel), tag="original")
+        project = self._preview or self.project
+        if self.workspace.normalize_var.get():
+            for other in CHANNELS[self.group]:
+                if other != self.channel:
+                    _draw_normalized(canvas, bounds, self.state.samples(project, other, bounds.start, bounds.end),
+                                     _blend(colors["curve_"+other] if self.group == 0 else colors["curve_rotation"],
+                                            colors["field"], .4), dp)
         if self.group == 1:
             captured = self.state.captured_project()
             line(captured,colors["muted"],dp((1,5)),branch_offset(self.project,captured,self.channel),tag="captured")
         if self.group == 2 and bounds.low <= self.project.standard_aspect <= bounds.high:
             y = bounds.point(bounds.start, self.project.standard_aspect)[1]
             canvas.create_line(bounds.left, y, bounds.right, y, fill=colors["muted"], dash=dp((1, 5)))
-        project = self._preview or self.project
         draft_offset = branch_offset(self.project,project,self.channel) if self._preview is not None else 0.0
         line(project,accent,offset=draft_offset,width=1.5*self.scale,tag="current")
-        self._draw_tangent_handles(project, bounds, accent)
-        self._points = [bounds.point(key.time,value+draft_offset)
-                        for key,value in zip(project.keyframes,display_values(project,self.channel))]
+        self._draw_tangent_handles(project, bounds)
+        self._points = [
+            (px, min(max(py, bounds.top + dp(2)), bounds.bottom - dp(2)))
+            for px, py in (bounds.point(key.time, value + draft_offset)
+                           for key, value in zip(project.keyframes, display_values(project, self.channel)))
+        ]
         for index, (x, y) in enumerate(self._points):
-            if not bounds.left <= x <= bounds.right or not bounds.top <= y <= bounds.bottom:
+            if not bounds.left <= x <= bounds.right:
                 continue
             # Unselected keys: 9 px diamonds in the plate's fill with the key stroke ([design reference]).
             if index == self.selected_index:
@@ -933,29 +1038,16 @@ class CameraCurveLane(tk.Frame):
         # run behind them. Canvas itself clips outside the drawing surface.
         canvas.create_rectangle(0, 0, bounds.left-1, height, fill=colors["field"], outline="", tags="mask")
         value_labels()
-        if self.workspace.last_visible_lane() is self:
-            for index in range(5):
-                timestamp = bounds.start+bounds.duration*index/4
-                x = bounds.point(timestamp,bounds.low)[0]
-                canvas.create_text(x,bounds.bottom+dp(15),text=f"{timestamp:.2f}s",
-                                   anchor="w" if index==0 else "e" if index==4 else "center",
-                                   fill=colors["dim"],font=font,tags="time-label")
+        _draw_time_labels(canvas, bounds, dp)
         # The mask covered the plate's left corners: they go back on top.
         canvas.tag_raise("plate-corner")
         self._draw_playhead()
 
     def _draw_plate(self, width, height):
-        """The graph's plate: ``field`` with radius 4 corners, opaque over the card (two rects, four corners)."""
-        canvas, colors = self.canvas, ui_theme.TOKENS
-        r = max(1, round(4*self.scale))
-        canvas.create_rectangle(r, 0, width-r, height, fill=colors["field"], outline="", tags="plate")
-        canvas.create_rectangle(0, r, width, height-r, fill=colors["field"], outline="", tags="plate")
-        root = canvas.winfo_toplevel()
-        for which, x, y in (("nw", 0, 0), ("ne", width-r, 0), ("sw", 0, height-r), ("se", width-r, height-r)):
-            canvas.create_image(x, y, anchor="nw", tags=("plate", "plate-corner"),
-                                image=art.corner_face(root, r, colors["field"], which, surface=colors["panel"]))
+        _draw_plate(self.canvas, self.scale, width, height)
 
-    def _draw_tangent_handles(self, project, bounds, accent):
+    def _draw_tangent_handles(self, project, bounds, accent=None):
+        """Gold left (arrival) and right (departure) handles on the selected key."""
         index = self.selected_index
         if self.group != 0 or not self.state.tangent_editable(index, self.channel):
             return
@@ -963,10 +1055,8 @@ class CameraCurveLane(tk.Frame):
         value = channel_value(key, self.channel)
         scale = max(.75, min(3.0, float(self.tk.call("tk", "scaling"))/(4/3)))
         self._handle_radius = 9*scale
-        other_keys = [bounds.point(other.time, channel_value(other, self.channel))
-                      for number, other in enumerate(project.keyframes) if number != index]
         key_x, key_y = bounds.point(key.time, value)
-        arm_color = self._blend(accent, ui_theme.TOKENS["field"], .65)
+        arm_color = _blend(EASE_GOLD, ui_theme.TOKENS["field"], .7)
         for side, delta, slope in zip(("incoming", "outgoing"), tangent_times(project, index),
                                       project.camera_tangent_slopes(index, self.channel)):
             if side == self._handle_side and self._handle_delta is not None:
@@ -978,9 +1068,6 @@ class CameraCurveLane(tk.Frame):
             if handle is None:
                 continue
             x, y, delta = handle
-            if any((x-other_x)**2+(y-other_y)**2 < (21*scale)**2
-                   for other_x, other_y in other_keys):
-                continue
             for path in clipped_paths(bounds, [(key.time, value),
                                                (key.time+delta, value+delta*slope)]):
                 self.canvas.create_line(*(coordinate for point in path for coordinate in point),
@@ -988,15 +1075,12 @@ class CameraCurveLane(tk.Frame):
             if (bounds.left <= x <= bounds.right and bounds.top <= y <= bounds.bottom
                     and (x-key_x)**2+(y-key_y)**2 >= (18*scale)**2):
                 self._handle_points[side] = x, y, delta
-                radius = 3*scale
+                radius = 3.5*scale
                 self.canvas.create_oval(x-radius, y-radius, x+radius, y+radius,
-                                        fill=ui_theme.TOKENS["field"], outline=accent,
+                                        fill=EASE_GOLD, outline=EASE_GOLD,
                                         width=1.5*scale, tags=("tangent-handle", "tangent-"+side))
 
-    @staticmethod
-    def _blend(foreground, background, alpha):
-        values = [round(int(foreground[i:i+2],16)*alpha+int(background[i:i+2],16)*(1-alpha)) for i in (1,3,5)]
-        return "#"+"".join(f"{value:02x}" for value in values)
+    _blend = staticmethod(_blend)
 
     def _draw_playhead(self):
         self.canvas.delete("playhead")
@@ -1010,6 +1094,7 @@ class CameraCurveLane(tk.Frame):
             return "break"
         self.canvas.focus_set()
         self.workspace.cancel_edits()
+        self._tangent_error = ""
         for side, (x, y, delta) in self._handle_points.items():
             if ((event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2
                     and self.state.begin_tangent(self.selected_index, self.channel)):
@@ -1073,27 +1158,36 @@ class CameraCurveLane(tk.Frame):
         if not self.state.tangent_current():
             return self._cancel()
         edit = self.state.gesture
-        value_delta = (self._drag_bounds.value_at(event.y)
-                       -self._drag_bounds.value_at(self._drag_press_y))
+        bounds = self._drag_bounds
+        value_delta = bounds.value_at(event.y)-bounds.value_at(self._drag_press_y)
         slopes = list(edit.slopes)
         side = 0 if self._handle_side == "incoming" else 1
         slope = slopes[side]+value_delta/self._handle_delta
         if not math.isfinite(slope):
             return self._cancel()
+        # Snap within a few pixels to Linear (the secant) or back to where it started.
+        units_per_pixel = (bounds.high-bounds.low)/max(1.0, bounds.bottom-bounds.top)
+        reach = SNAP_PIXELS*self.scale*units_per_pixel/abs(self._handle_delta)
+        secant = secant_slopes(self.project, edit.index, edit.channel)
+        for target in ((secant[side],) if secant is not None else ())+(edit.slopes[side],):
+            if target is not None and abs(slope-target) <= reach:
+                slope = target
+                break
         slopes[side] = slope
         mode = "linked" if edit.original.mode == "linked" else "broken"
         if mode == "linked":
             slopes = [slope, slope]
-        preview = self.state.tangent_preview(mode, *slopes)
-        if preview is None:
+        changed = slope != edit.slopes[side]
+        preview = self.state.tangent_preview(mode, *slopes) if changed else None
+        if changed and preview is None:
             error = self.state.tangent_error or "This slope cannot be represented safely"
             self._cancel()
             self._tangent_error = error
             self._sync_value()
             return "break"
-        # A zero pointer delta must retain Auto/Flat absence exactly.
-        self._drag_value = (mode, *slopes) if value_delta != 0 else None
-        self._preview = preview if value_delta != 0 else None
+        # A zero change must retain Auto/Flat absence exactly.
+        self._drag_value = (mode, *slopes) if changed else None
+        self._preview = preview
         self.workspace.offer_preview(self._preview or self.project, edit)
         self._redraw()
         return "break"
@@ -1121,7 +1215,6 @@ class CameraCurveLane(tk.Frame):
         self._handle_side = self._handle_delta = None
         self.state.cancel()
         self._cancel_value()
-        self._cancel_tangent_value()
         if hasattr(self,"canvas"):
             self._redraw()
         return "break"
@@ -1154,8 +1247,8 @@ class CameraCurveLane(tk.Frame):
         return "break"
 
     def _pan_press(self,event):
-        if self._drag_bounds is not None or self._tangent_side is not None:
-            return self._cancel()
+        if self._drag_bounds is not None:
+            return self._cancel()  # right-click cancels a drag (Escape too)
         if self._bounds is not None and self.workspace.settle_numeric():
             self.workspace.cancel_edits()
             self._pan_x = event.x
@@ -1168,22 +1261,613 @@ class CameraCurveLane(tk.Frame):
             self.workspace.schedule_redraw()
 
 
+@dataclass
+class AnimDrag:
+    """A Move / Face graph gesture: a key (value and time) or one gold handle."""
+    kind: str            # "key" or "handle"
+    index: int           # the key (or the handle's segment key) in the timeline list
+    x: float
+    y: float
+    time: float
+    value: float
+    bounds: object
+    timeline: dict
+    side: str = ""
+    position: int = 0
+    low: float = 0.0
+    high: float = 0.0
+    draft: dict | None = None
+    result: tuple | None = None
+
+
+class AnimCurveLane(tk.Frame):
+    """Move or Face keys of the Scene page's selected object, one channel at a time."""
+    def __init__(self, parent, workspace):
+        super().__init__(parent, background=ui_theme.TOKENS["panel"], borderwidth=0, highlightthickness=0,
+                         takefocus=0)
+        self.scale = ui_scale(self)
+        self._px = scaler(self)
+        self.workspace = workspace
+        self.view = TimelineView()
+        self._bounds, self._points, self._rows = None, [], []
+        self._range, self._fit_key = None, None
+        self._drag = None
+        self._handle_points = {}
+        self._handle_radius = 9.0
+        self._pan_x = None
+        self._editing_value = False
+        self._value_error = ""
+        self._responsive_mode = None
+        self._responsive_width = None
+        self._context_text = ""
+        self._uid = 0
+        fixed = workspace.fixed_lane_height
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=0 if fixed and not workspace.fill_lanes else 1)
+        header = self.header = _frame(self)
+        header.grid(row=0, column=0, sticky="ew", pady=self._px((0, 15)))
+        header.columnconfigure(1, weight=1)
+        self.pills = _frame(header)
+        self.pills.grid(row=0, column=0, sticky="w")
+        self.pill_buttons = [ttk.Button(self.pills, text="", style=TAB_STYLES[0],
+                                        command=lambda slot=slot: self._pick_pill(slot)) for slot in range(4)]
+        self.context_label = _label(header, "", tone="dim")
+        self.context_label.grid(row=0, column=1, sticky="w", padx=self._px((10, 10)))
+        self.custom_label = _label(header, "", tone="warn")
+        self.custom_label.grid(row=0, column=2, sticky="e", padx=self._px((0, 6)))
+        self.ease_frame, self.ease_buttons = _ease_bar(header, self.set_ease)
+        self.ease_frame.grid(row=0, column=3, sticky="e", padx=self._px((0, 10)))
+        self.value_text = tk.StringVar(self, "")
+        self.value_entry = ttk.Entry(header, textvariable=self.value_text, width=1, style="Kit.TEntry")
+        self.value_entry.grid(row=0, column=4, sticky="e", ipadx=_field_pad(self.value_entry, self.scale))
+        self.value_entry.bind("<FocusIn>", self._begin_value)
+        self.value_entry.bind("<Return>", self._apply_value)
+        self.value_entry.bind("<Escape>", self._cancel_value)
+        self.value_entry.bind("<FocusOut>", self._leave_value)
+        self.value_entry.bind("<KeyPress>", lambda _event: setattr(self, "_value_error", ""))
+        self.canvas = tk.Canvas(self, background=ui_theme.TOKENS["panel"], highlightthickness=0,
+                                borderwidth=0, height=px(self.scale, fixed) if fixed else self._px(145),
+                                width=self._px(300), takefocus=True)
+        self.canvas.grid(row=1, column=0, sticky="nsew")
+        self.hint = _label(self, tone="dim")
+        self.hint.grid(row=3, column=0, sticky="w", pady=self._px((15, 0)))
+        self.canvas.bind("<Configure>", lambda _event: self.workspace.schedule_redraw())
+        self.bind("<Configure>", self._responsive, add="+")
+        for event, handler in (("<ButtonPress-1>", self._press), ("<B1-Motion>", self._motion),
+                               ("<ButtonRelease-1>", self._release), ("<KeyPress-Up>", self._key),
+                               ("<KeyPress-Down>", self._key), ("<KeyPress-Escape>", self.cancel),
+                               ("<KeyPress-F9>", lambda _event: self.set_ease(1)),
+                               ("<FocusOut>", self.cancel), ("<MouseWheel>", self._wheel),
+                               ("<ButtonPress-3>", self._pan_press), ("<B3-Motion>", self._pan_motion),
+                               ("<Double-Button-1>", self._double_press)):
+            self.canvas.bind(event, handler)
+        self.canvas.bind("<ButtonRelease-3>", lambda _event: setattr(self, "_pan_x", None))
+        self.bind("<Unmap>", self.cancel)
+
+    # -- what the graph shows ----------------------------------------------------------------
+    @property
+    def source(self):
+        return self.workspace.source
+
+    @property
+    def channel(self):
+        return self.workspace.anim_channel[self.source]
+
+    def resolve(self):
+        """``(timeline, object, message)``: the selected object's keys, or why there are none."""
+        context = self.workspace.anim_context() if callable(self.workspace.anim_context) else None
+        if not context:
+            return {}, None, "Move and Face curves edit the Scene page's objects"
+        timeline, objects, selected = context
+        timeline = timeline or {}
+        obj = objects[selected] if isinstance(selected, int) and 0 <= selected < len(objects) else None
+        if obj is None:
+            return timeline, None, "Select an object on the Scene page to edit its curves"
+        if self.source == "Face" and not getattr(obj, "is_character", False):
+            return timeline, None, "Face curves belong to a character"
+        return timeline, obj, ""
+
+    def _selected_position(self, rows):
+        index = self.workspace.anim_selected.get(self.source)
+        for position, row in enumerate(rows):
+            if row[0] == index:
+                return position
+        return None
+
+    def _duration(self, timeline, rows):
+        last = max((row[1] for row in rows), default=0.0)
+        return max(anim_timeline.settings(timeline)[0] if timeline else 1.0, last, 1.0)
+
+    def _value_format(self, value):
+        if self.source == "Face":
+            return f"{value:.0f}"
+        if self.channel in (6, 8):
+            return f"{value:.3f}"
+        return f"{value:.1f}" if abs(value) < 10000 else f"{value:.0f}"
+
+    def _fit(self, timeline, rows, start, end):
+        values = [value for _time, value in anim_samples(timeline, self.source, rows, start, end)] if rows else []
+        values += [row[2] for row in rows]
+        low, high = (min(values), max(values)) if values else (0.0, 1.0)
+        minimum = (5.0 if self.source == "Face" else 10.0 if self.channel < 3 else 3.0 if self.channel < 6
+                   else .1 if self.channel in (6, 8) else 1.0)
+        middle = (low+high)/2
+        span = max(high-low, 2*minimum)
+        return middle-span*.65, middle+span*.65
+
+    def refit(self):
+        self._fit_key = None
+        self.view.reset()
+
+    # -- header ------------------------------------------------------------------------------
+    def _pick_pill(self, slot):
+        channels = ANIM_GROUPS[self.source][self.workspace.anim_group[self.source]][1]
+        if slot < len(channels) and channels[slot] != self.channel:
+            self.cancel()
+            self.workspace.anim_channel[self.source] = channels[slot]
+            self.workspace.redraw()
+
+    def _responsive(self, _event=None):
+        width = self.winfo_width()
+        if width == self._responsive_width:
+            return
+        self._responsive_width = width
+        dp = self._px
+        tail = (self.ease_frame.winfo_reqwidth()+px(self.scale, FIELD_WIDTH)+self.custom_label.winfo_reqwidth()
+                +self.pills.winfo_reqwidth()+dp(170))
+        second_row = width < tail
+        if second_row != self._responsive_mode:
+            self._responsive_mode = second_row
+            pad = self._px((6, 0)) if second_row else 0
+            self.ease_frame.grid_configure(row=1 if second_row else 0, column=0 if second_row else 3,
+                                           columnspan=2 if second_row else 1,
+                                           sticky="w" if second_row else "e", pady=pad)
+            self.value_entry.grid_configure(row=1 if second_row else 0, column=4, pady=pad)
+        self.hint.configure(wraplength=max(dp(140), width-dp(6)))
+        self.workspace._schedule_measure()
+
+    def _sync_header(self, timeline, obj, rows, position, message):
+        source, group = self.source, self.workspace.anim_group[self.source]
+        channels = ANIM_GROUPS[source][group][1]
+        names = FACE_PILLS if source == "Face" else MOVE_PILLS
+        for slot, button in enumerate(self.pill_buttons):
+            if slot < len(channels):
+                _configure_changed(button, text=names[channels[slot]],
+                                   style=TAB_STYLES[1 if channels[slot] == self.channel else 0])
+                if not button.winfo_manager():
+                    button.grid(row=0, column=slot)
+            elif button.winfo_manager():
+                button.grid_remove()
+        keys = timeline.get(anim_list(source), []) if timeline else []
+        key = keys[rows[position][0]] if position is not None else None
+        editable = self.workspace.state.enabled and key is not None
+        custom = key is not None and "bezier" in key
+        # EASINGS run linear, smooth, step: the Ease bar's Linear | Easy Ease | Step.
+        current = None if key is None or custom else anim_timeline.EASINGS.index(key["easing"])
+        for number, button in enumerate(self.ease_buttons):
+            _configure_changed(button, style=TAB_STYLES[1 if number == current else 0],
+                               state="normal" if editable else "disabled")
+        _configure_changed(self.custom_label, text="Custom" if custom or (self._drag and self._drag.kind == "handle") else "",
+                           foreground=EASE_GOLD)
+        if not self._editing_value:
+            value = rows[position][2] if position is not None else None
+            if self._drag is not None and self._drag.kind == "key" and self._drag.result is not None:
+                value = self._drag.result[1]
+            _set_text(self.value_text, self._value_format(value) if value is not None else "")
+        _configure_changed(self.value_entry, state="normal" if editable else "disabled")
+        name = (getattr(obj, "name", "") or "Object") if obj is not None else ("Face" if source == "Face" else "Move")
+        if position is not None:
+            shown_time = rows[position][1]
+            if self._drag is not None and self._drag.kind == "key" and self._drag.result is not None:
+                shown_time = self._drag.result[0]
+            text = f"{name} | Key {position+1} of {len(rows)} | {shown_time:.2f} s"
+        elif obj is not None:
+            text = f"{name} | {len(rows)} key{'s' if len(rows) != 1 else ''}"
+        else:
+            text = ""
+        self._context_text = text
+        room = self.context_label.winfo_width() if self.context_label.winfo_ismapped() else 0
+        if room <= 1:
+            used = sum(widget.winfo_reqwidth() for widget in (self.pills, self.ease_frame))
+            room = max(0, self.winfo_width()-used-px(self.scale, FIELD_WIDTH)-self._px(60))
+        _configure_changed(self.context_label, text=_elide(self.context_label, text, room))
+        hint = (self._value_error or ("Pause playback or finish recording to edit"
+                                      if not self.workspace.state.enabled else
+                                      "Enter applies; Escape cancels" if self._editing_value else ""))
+        _configure_changed(self.hint, text=hint, foreground=ui_theme.TOKENS["warn" if self._value_error else "dim"])
+        if bool(hint) != (self.hint.winfo_manager() == "grid"):
+            if hint:
+                self.hint.grid()
+            else:
+                self.hint.grid_remove()
+            self.workspace._schedule_measure()
+
+    # -- drawing -----------------------------------------------------------------------------
+    def _redraw(self, _event=None):
+        timeline, obj, message = self.resolve()
+        uid = int(getattr(obj, "uid", 0) or 0) if obj is not None else 0
+        drag = self._drag
+        shown = drag.draft if drag is not None and drag.draft is not None else timeline
+        rows = anim_track(shown, self.source, uid, self.channel) if obj is not None else []
+        if uid != self._uid:
+            self._uid = uid
+            self.cancel_drag()
+        if self.workspace.anim_selected.get(self.source) is not None and self._selected_position(rows) is None \
+                and drag is None:
+            self.workspace.anim_selected[self.source] = None
+        position = self._selected_position(rows)
+        self._rows = rows
+        self._sync_header(shown, obj, rows, position, message)
+        canvas = self.canvas
+        canvas.delete("all")
+        self._handle_points = {}
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        dp = self._px
+        if width < dp(110) or height < dp(65):
+            return
+        duration = self._duration(timeline, rows)
+        start, end = self.view.window(duration)
+        fit_key = (self.source, uid, self.channel, bool(rows))
+        if drag is not None:
+            bounds = drag.bounds
+        else:
+            if fit_key != self._fit_key or self._range is None:
+                self._fit_key, self._range = fit_key, self._fit(timeline, rows, *self.view.window(duration))
+            rect = even_px(self.scale, 52), even_px(self.scale, 16), \
+                max(even_px(self.scale, 76), width-even_px(self.scale, 14)), \
+                max(even_px(self.scale, 47), height-even_px(self.scale, 40))
+            bounds = PositionBounds(*rect, start, end, *self._range)
+        self._bounds = bounds
+        colors = ui_theme.TOKENS
+        font = fonts.font(canvas, "small")
+        _draw_plate(canvas, self.scale, width, height)
+        value_labels = _draw_grid(canvas, bounds, dp, self._value_format)
+        empty = message or ("" if rows else
+                            ("No face keys yet: key the face on the Scene page or in Stage Anim"
+                             if self.source == "Face" else
+                             "Intensity and softness belong to a light" if self.channel >= 7
+                             and any(key.get("uid") == uid for key in timeline.get("moves", [])) else
+                             "No move keys yet: key the object on the Scene page or in Stage Anim"))
+        if empty:
+            canvas.create_text((bounds.left+bounds.right)/2, (bounds.top+bounds.bottom)/2, text=empty,
+                               fill=colors["muted"], font=font)
+            self._points = []
+            _draw_time_labels(canvas, bounds, dp)
+            canvas.tag_raise("plate-corner")
+            return
+        source = self.source
+        accent = (colors["curve_"+CHANNELS[0][self.channel]] if source == "Move" and self.channel < 3 else
+                  colors["curve_rotation"] if source == "Move" and self.channel < 6 else colors["accent"])
+        if self.workspace.normalize_var.get():
+            for other in ANIM_GROUPS[source][self.workspace.anim_group[source]][1]:
+                if other != self.channel:
+                    other_rows = anim_track(shown, source, uid, other)
+                    if other_rows:
+                        other_color = (colors["curve_"+CHANNELS[0][other]] if source == "Move" and other < 3 else
+                                       colors["curve_rotation"] if source == "Move" and other < 6 else
+                                       colors["accent"])
+                        _draw_normalized(canvas, bounds, anim_samples(shown, source, other_rows, bounds.start,
+                                                                      bounds.end),
+                                         _blend(other_color, colors["field"], .4), dp)
+        for path in clipped_paths(bounds, anim_samples(shown, source, rows, bounds.start, bounds.end)):
+            canvas.create_line(*(coordinate for point in path for coordinate in point), fill=accent,
+                               width=1.5*self.scale, tags="current")
+        self._draw_handles(shown, rows, position, bounds)
+        self._points = [
+            (px, min(max(py, bounds.top + dp(2)), bounds.bottom - dp(2)))
+            for px, py in (bounds.point(time, value) for _index, time, value in rows)
+        ]
+        for number, (x, y) in enumerate(self._points):
+            if not bounds.left <= x <= bounds.right:
+                continue
+            if number == position:
+                radius, fill, outline, stroke = dp(5), colors["text"], accent, 1.5*self.scale
+            else:
+                radius, fill, outline, stroke = 4.5*self.scale, colors["field"], colors["curve_key"], 1.2*self.scale
+            canvas.create_polygon(x, y-radius, x+radius, y, x, y+radius, x-radius, y,
+                                  fill=fill, outline=outline, width=stroke, tags="keys")
+        canvas.create_rectangle(0, 0, bounds.left-1, height, fill=colors["field"], outline="", tags="mask")
+        value_labels()
+        _draw_time_labels(canvas, bounds, dp)
+        canvas.tag_raise("plate-corner")
+
+    def _segment_screen(self, rows, first, bounds, scale):
+        """Screen-space segment endpoints and signed vertical span; flat/near-flat
+        segments use a 48 px span inside the plot box so vertical handle drags stay
+        smooth and never freeze or explode."""
+        p0 = bounds.point(rows[first][1], rows[first][2])
+        p1 = bounds.point(rows[first + 1][1], rows[first + 1][2])
+        p0 = (p0[0], min(max(p0[1], bounds.top + 2 * scale), bounds.bottom - 2 * scale))
+        p1 = (p1[0], min(max(p1[1], bounds.top + 2 * scale), bounds.bottom - 2 * scale))
+        flat = abs(p1[1] - p0[1]) < 24.0 * scale
+        dy = ((48.0 * scale) if (p0[1] - bounds.top < 64.0 * scale) else (-48.0 * scale)) if flat else (p1[1] - p0[1])
+        return p0, p1, flat, dy
+
+    @staticmethod
+    def _handle_screen(p0, p1, flat, dy, side, hx, hy):
+        px = p0[0] + hx * (p1[0] - p0[0])
+        if not flat or side == "out":
+            py = p0[1] + hy * dy
+        else:
+            py = p1[1] + (1.0 - hy) * dy
+        return px, py
+
+    def _draw_handles(self, timeline, rows, position, bounds):
+        scale = max(.75, min(3.0, float(self.tk.call("tk", "scaling"))/(4/3)))
+        self._handle_radius = 9*scale
+        if position is None or not self.workspace.state.enabled:
+            return
+        arm = _blend(EASE_GOLD, ui_theme.TOKENS["field"], .7)
+        keys = (timeline or {}).get(anim_list(self.source), [])
+        for side, first in (("out", position), ("in", position - 1)):
+            if not 0 <= first < len(rows) - 1:
+                continue
+            handles = key_handles(keys[rows[first][0]])
+            if handles is None:
+                continue
+            p0, p1, flat, dy = self._segment_screen(rows, first, bounds, scale)
+            if p1[0] - p0[0] < 12.0 * scale:
+                continue
+            slot = 0 if side == "out" else 2
+            x, y = self._handle_screen(p0, p1, flat, dy, side, handles[slot], handles[slot + 1])
+            anchor = p0 if side == "out" else p1
+            self.canvas.create_line(anchor[0], anchor[1], x, y, fill=arm,
+                                    width=max(1, scale), tags="ease-line")
+            if bounds.left-1 <= x <= bounds.right+1 and bounds.top-1 <= y <= bounds.bottom+1:
+                self._handle_points[side] = (x, y)
+                radius = 3.5*scale
+                self.canvas.create_oval(x-radius, y-radius, x+radius, y+radius, fill=EASE_GOLD,
+                                        outline=EASE_GOLD, tags=("ease-handle", "ease-"+side))
+
+    # -- gestures ----------------------------------------------------------------------------
+    def _edit(self, index, pose):
+        """Send one keyframe action (one Undo step); False when it was refused."""
+        callback = self.workspace.on_anim_edit
+        if not callable(callback):
+            return False
+        try:
+            done = callback(anim_list(self.source), index, [float(value) for value in pose])
+        finally:
+            self.workspace.redraw()
+        return done is not False
+
+    def set_ease(self, number):
+        """Linear | Easy Ease (F9) | Step on the selected key (its custom handles drop)."""
+        position = self._selected_position(self._rows)
+        if position is None or self._drag is not None or not self.workspace.state.enabled \
+                or number not in (0, 1, 2) or not self.settle():
+            return "break"
+        easing = anim_timeline.EASINGS.index(("linear", "smooth", "step")[number])
+        self._edit(self._rows[position][0], [2, easing, 0, 0, 0, 0, 0])
+        return "break"
+
+    def _press(self, event):
+        if not self.workspace.state.enabled or not self.settle():
+            return "break"
+        self.canvas.focus_set()
+        self.cancel_drag()
+        timeline, obj, _message = self.resolve()
+        bounds, rows = self._bounds, self._rows
+        if bounds is None or obj is None:
+            return "break"
+        position = self._selected_position(rows)
+        for side, (x, y) in self._handle_points.items():
+            if (event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 and position is not None:
+                first = position if side == "out" else position-1
+                self._drag = AnimDrag("handle", rows[first][0], event.x, event.y, rows[position][1],
+                                      rows[position][2], bounds, timeline, side=side, position=position)
+                return "break"
+        hit = hit_key(self._points, event.x, event.y, self._px(12))
+        if hit is None:
+            return "break"
+        self.workspace.anim_selected[self.source] = rows[hit][0]
+        low = rows[hit-1][1]+2*anim_timeline.SAME_TIME if hit > 0 else 0.0
+        high = (rows[hit+1][1]-2*anim_timeline.SAME_TIME if hit+1 < len(rows)
+                else anim_timeline.DURATION_MAX)
+        self._drag = AnimDrag("key", rows[hit][0], event.x, event.y, rows[hit][1], rows[hit][2], bounds,
+                              timeline, position=hit, low=low, high=high)
+        self._redraw()
+        return "break"
+
+    def _motion(self, event):
+        drag = self._drag
+        if drag is None:
+            return
+        bounds, name = drag.bounds, anim_list(self.source)
+        try:
+            if drag.kind == "key":
+                value = drag.value+bounds.value_at(event.y)-bounds.value_at(drag.y)
+                moved = abs(event.x-drag.x) >= 4*self.scale
+                time = drag.time+(bounds.time_at(event.x)-bounds.time_at(drag.x) if moved else 0.0)
+                time = round(min(max(time, drag.low), drag.high), 4)
+                draft = anim_timeline.set_key_value(drag.timeline, name, drag.index,
+                                                    anim_wire_channel(self.source, self.channel), value)
+                if time != drag.time:
+                    draft = anim_timeline.retime_key(draft, name, drag.index, time)
+                shown = anim_key_value(draft[name][drag.index], self.source, self.channel)
+                drag.draft, drag.result = draft, (time, shown, value)
+            else:
+                rows = anim_track(drag.timeline, self.source, self._uid, self.channel)
+                first = drag.position if drag.side == "out" else drag.position - 1
+                index = rows[first][0]
+                handles = list(key_handles(drag.timeline[name][index]))
+                p0, p1, flat, dy = self._segment_screen(rows, first, bounds, self.scale)
+                slot = 0 if drag.side == "out" else 2
+                span_x = max(1.0, p1[0] - p0[0])
+                hx = (event.x - p0[0]) / span_x
+                if not flat or drag.side == "out":
+                    hy = (event.y - p0[1]) / dy
+                else:
+                    hy = 1.0 - (event.y - p1[1]) / dy
+                handles[slot] = min(max(hx, anim_timeline.BEZIER_X_RANGE[0]), anim_timeline.BEZIER_X_RANGE[1])
+                handles[slot + 1] = min(max(hy, anim_timeline.BEZIER_Y_RANGE[0]), anim_timeline.BEZIER_Y_RANGE[1])
+                handles = anim_timeline.quantize_bezier(handles)
+                handles = self._snap(drag.timeline, rows, drag.position, drag.side, handles, bounds)
+                drag.draft = anim_timeline.set_key_bezier(drag.timeline, name, index, handles)
+                drag.result = (index, tuple(handles))
+        except (ValueError, TypeError, OverflowError) as error:
+            self._value_error = str(error)
+            return
+        self._value_error = ""
+        self._redraw()
+
+    def _snap(self, timeline, rows, position, side, handles, bounds):
+        """A handle within a few pixels of the Linear or Easy Ease handle takes its place."""
+        first = position if side == "out" else position-1
+        slot = 0 if side == "out" else 2
+        p0, p1, flat, dy = self._segment_screen(rows, first, bounds, self.scale)
+        here = self._handle_screen(p0, p1, flat, dy, side, handles[slot], handles[slot + 1])
+        for preset in ("linear", "smooth"):
+            target = anim_timeline.BEZIER_PRESETS[preset]
+            there = self._handle_screen(p0, p1, flat, dy, side, target[slot], target[slot + 1])
+            if math.hypot(here[0]-there[0], here[1]-there[1]) <= SNAP_PIXELS*self.scale:
+                snapped = list(handles)
+                snapped[slot], snapped[slot+1] = target[slot], target[slot+1]
+                return anim_timeline.quantize_bezier(snapped)
+        return handles
+
+    def _release(self, _event=None):
+        drag = self._drag
+        if drag is None:
+            return
+        self._drag = None
+        if drag.result is None:
+            self._redraw()
+            return
+        if drag.kind == "key":
+            time, _shown, value = drag.result
+            retime = time != drag.time
+            self._edit(drag.index, [4, anim_wire_channel(self.source, self.channel), value, 1 if retime else 0,
+                                    time if retime else 0, 0, 0])
+        else:
+            index, handles = drag.result
+            preset = anim_preset_of(handles)
+            key = drag.timeline[anim_list(self.source)][index]
+            if list(handles) == anim_timeline.quantize_bezier(key_handles(key)) and (
+                    preset is None or "bezier" not in key):
+                self._redraw()  # put back where it was: no edit
+            elif preset is not None:
+                self._edit(index, [2, anim_timeline.EASINGS.index(preset), 0, 0, 0, 0, 0])
+            else:
+                self._edit(index, [5, *handles, 0, 0])
+
+    def cancel_drag(self):
+        self._drag = None
+
+    def cancel(self, _event=None):
+        """Escape / right-click: drop a drag without an edit."""
+        had = self._drag is not None
+        self.cancel_drag()
+        if self._editing_value:
+            self._cancel_value()
+        elif had:
+            self._redraw()
+        return "break"
+
+    def _double_press(self, event):
+        if hit_key(self._points, event.x, event.y, self._px(12)) is not None or any(
+                (event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 for x, y in self._handle_points.values()):
+            return self._press(event)
+        self.workspace.frame_all()
+        return "break"
+
+    def _key(self, event):
+        position = self._selected_position(self._rows)
+        if self._drag is not None or position is None or not self.workspace.state.enabled:
+            return "break"
+        step = (10 if event.state & 1 else 1)*(.01 if self.source == "Move" and self.channel in (6, 8) else 1)
+        value = self._rows[position][2]+(step if event.keysym == "Up" else -step)
+        self._edit(self._rows[position][0], [4, anim_wire_channel(self.source, self.channel), value, 0, 0, 0, 0])
+        return "break"
+
+    def _wheel(self, event):
+        if self._bounds is None or self._drag is not None:
+            return "break"
+        timeline, _obj, _message = self.resolve()
+        duration = self._duration(timeline, self._rows)
+        fraction = (min(max(event.x, self._bounds.left), self._bounds.right)-self._bounds.left)/max(
+            1, self._bounds.right-self._bounds.left)
+        start, end = self.view.window(duration)
+        self.view.zoom(.85**(event.delta/120), start+(end-start)*fraction, duration)
+        self.workspace.schedule_redraw()
+        return "break"
+
+    def _pan_press(self, event):
+        if self._drag is not None:
+            return self.cancel()
+        self._pan_x = event.x
+        return "break"
+
+    def _pan_motion(self, event):
+        if self._pan_x is None or self._bounds is None:
+            return
+        timeline, _obj, _message = self.resolve()
+        self.view.pan(-(event.x-self._pan_x)/max(1, self._bounds.right-self._bounds.left)*self._bounds.duration,
+                      self._duration(timeline, self._rows))
+        self._pan_x = event.x
+        self.workspace.schedule_redraw()
+
+    # -- the value field ---------------------------------------------------------------------
+    def _begin_value(self, _event=None):
+        if self._selected_position(self._rows) is not None:
+            self._editing_value = True
+            self._redraw()
+
+    def _apply_value(self, _event=None):
+        position = self._selected_position(self._rows)
+        if not self._editing_value or position is None:
+            return self._cancel_value()
+        try:
+            value = float(self.value_text.get())
+        except (ValueError, OverflowError):
+            value = math.nan
+        if not math.isfinite(value):
+            self._value_error = "Enter a finite value; Escape cancels"
+            self._redraw()
+            return "break"
+        self._editing_value = False
+        self._value_error = ""
+        if value != self._rows[position][2]:
+            self._edit(self._rows[position][0], [4, anim_wire_channel(self.source, self.channel), value,
+                                                 0, 0, 0, 0])
+        else:
+            self._redraw()
+        return "break"
+
+    def _leave_value(self, _event=None):
+        if self._editing_value:
+            return self._apply_value()
+
+    def _cancel_value(self, _event=None):
+        self._editing_value = False
+        self._value_error = ""
+        self._redraw()
+        return "break"
+
+    def settle(self):
+        """Apply a typed value before another action; False while it is invalid."""
+        if self._editing_value:
+            self._apply_value()
+        return not self._editing_value
+
+
 class CameraCurveWorkspace(tk.Frame):
-    """The Position/Rotation/Framing lanes with their shared clock, selection and view tools.
+    """The unified Curves editor: Camera (Position/Rotation/Framing), Move and Face.
 
     Optional (the Camera page, PLAN-5 3.1): ``fixed_lane_height`` (design px) gives
-    every graph that height and drops the inner scroll area (the page scrolls);
-    ``fill_lanes`` (with it) makes that height each graph's least: a workspace placed
-    taller than it asks (a bento card's spare height) shares the rest among the graphs
-    shown; ``tool_parent`` (a kit row, the card's title row) receives "Update original" and
-    "Frame all" as quiet canvas buttons instead of the tools row; ``modes`` is
-    ``((label, variable, values, command), ...)`` for the curve-mode row under the
-    graph (``mode_combos``); ``on_legend(text)`` receives the legend instead of the
-    legend line under the lanes.
+    the graph that height and drops the inner scroll area (the page scrolls);
+    ``fill_lanes`` (with it) makes that height the graph's least: a workspace placed
+    taller than it asks (a bento card's spare height) hands the rest to the graph;
+    ``modes`` is ``((label, variable, values, command), ...)`` for the curve-mode row
+    under the camera graph (``mode_combos``); ``on_legend(text)`` receives the legend
+    instead of the legend line under the graph. ``anim_context()`` returns
+    ``(anim timeline, objects, selected object index)`` and ``on_anim_edit(list name,
+    key index, pose)`` sends one Move / Face keyframe action; without them only the
+    Camera source is offered.
     """
     def __init__(self,parent,*,on_change,on_select,on_reset,context,view=None,on_tangent_change=None,
                  on_preview=None,fixed_lane_height=None,tool_parent=None,modes=(),on_legend=None,
-                 fill_lanes=False):
+                 fill_lanes=False,anim_context=None,on_anim_edit=None):
         t = ui_theme.TOKENS
         super().__init__(parent,background=t["panel"],borderwidth=0,highlightthickness=0,takefocus=0)
         kit_styles.install(self)
@@ -1191,6 +1875,7 @@ class CameraCurveWorkspace(tk.Frame):
         self.on_select,self.on_reset,self.get_context = on_select,on_reset,context
         self.state = CurveWorkspaceState(on_change,view,on_tangent_change)
         self.on_preview = on_preview
+        self.anim_context, self.on_anim_edit = anim_context, on_anim_edit
         self.fixed_lane_height = fixed_lane_height
         self.fill_lanes = bool(fill_lanes)
         self.on_legend = on_legend
@@ -1204,59 +1889,52 @@ class CameraCurveWorkspace(tk.Frame):
         self._body_size = None
         self._responsive_mode = None
         self.group = 0
-        self.stack_var = tk.BooleanVar(self,False)
-        self.original_var = tk.BooleanVar(self,False)
-        self.lane_vars = [tk.BooleanVar(self,index<2) for index in range(3)]
+        self.source = "Camera"
+        self.anim_group = {"Move": 0, "Face": 0}
+        self.anim_channel = {"Move": 0, "Face": 1}
+        self.anim_selected = {"Move": None, "Face": None}
+        self.normalize_var = tk.BooleanVar(self,False)
         self.columnconfigure(0,weight=1)
         self.rowconfigure(2,weight=1)
-        # Top row ([design reference]): kit tabs 5 px apart on the left; Show Original and Stack
-        # graphs 15 px apart on the right; "Graphs" replaces the tabs while stacked.
+        # Row 1: Camera | Move | Face, the source's group tabs; Normalize and Fit on the right.
         top = self.top = _frame(self)
         top.grid(row=0,column=0,sticky="ew",pady=self._px((0,10)))
+        top.columnconfigure(2,weight=1)
+        self.sources = _frame(top)
+        self.sources.grid(row=0,column=0,sticky="w",padx=self._px((0,15)))
+        self.source_buttons = {}
+        anim_ready = callable(anim_context) and callable(on_anim_edit)
+        for column, name in enumerate(SOURCES):
+            button = ttk.Button(self.sources, text=name, style=TAB_STYLES[0],
+                                command=lambda name=name: self.select_source(name),
+                                state="normal" if name == "Camera" or anim_ready else "disabled")
+            button.grid(row=0, column=column)
+            self.source_buttons[name] = button
         self.tabs = _frame(top)
-        self.tabs.pack(side="left")
+        self.tabs.grid(row=0,column=1,sticky="w")
         self.tab_buttons=[]
         for group,label in enumerate(GROUPS):
             button=ttk.Button(self.tabs,text=label,style=TAB_STYLES[0],command=lambda group=group:self.select_group(group))
             button.pack(side="left",padx=self._px((0,5)))
             self.tab_buttons.append(button)
-        self.graphs_button=ttk.Menubutton(top,text="Graphs",style="Kit.TMenubutton")
-        self.graphs_menu=tk.Menu(self.graphs_button,tearoff=False,background=t["panel"],
-                                 foreground=t["text"],activebackground=t["selected"],
-                                 activeforeground=t["text"])
-        for group,label in enumerate(GROUPS):
-            self.graphs_menu.add_checkbutton(label=label,variable=self.lane_vars[group],command=lambda group=group:self._lanes_changed(group))
-        self.graphs_button.configure(menu=self.graphs_menu)
+        self.anim_tabs = _frame(top)
+        self.anim_tab_buttons = []
+        for slot in range(4):
+            button = ttk.Button(self.anim_tabs, text="", style=TAB_STYLES[0],
+                                command=lambda slot=slot: self.select_anim_group(slot))
+            button.pack(side="left", padx=self._px((0, 5)))
+            self.anim_tab_buttons.append(button)
         self.checks = _frame(top)
-        self.checks.pack(side="right")
-        self.original_check=ttk.Checkbutton(self.checks,text="Show Original",variable=self.original_var,
-                                            command=self._show_original,style="Kit.Muted.TCheckbutton")
-        self.original_check.pack(side="left",padx=self._px((0,15)))
-        self.stack_check = ttk.Checkbutton(self.checks,text="Stack graphs",variable=self.stack_var,command=self._layout,
-                                           style="Kit.Muted.TCheckbutton")
-        self.stack_check.pack(side="left")
+        self.checks.grid(row=0,column=3,sticky="e")
+        self.normalize_check = ttk.Checkbutton(self.checks, text="Normalize", variable=self.normalize_var,
+                                               command=self.redraw, style="Kit.Muted.TCheckbutton")
+        self.normalize_check.pack(side="left", padx=self._px((0, 15)))
+        self.frame_all_button = ttk.Button(self.checks, text="Fit", style=TAB_STYLES[0], command=self.frame_all)
+        self.frame_all_button.pack(side="left")
+        # Run before ttk focus/press handling so Fit settles a valid draft instead of
+        # silently cancelling it when it takes focus.
+        self.frame_all_button.bind("<ButtonPress-1>",self._settle_view_press,add="+")
         self.tools = None
-        if tool_parent is False:
-            # No view tools at all (the redesigned Camera page shows neither button); the
-            # update_original/frame_all actions stay callable.
-            self.update_original_button = self.frame_all_button = None
-        elif tool_parent is not None:
-            # The card's title row: canvas-drawn quiet buttons (N21), 20 px apart.
-            self.update_original_button = tool_parent.button("Update original", self.update_original, kind="quiet")
-            tool_parent.gap(20)
-            self.frame_all_button = tool_parent.button("Frame all", self.frame_all, kind="quiet")
-        else:
-            tools=self.tools=_frame(self)
-            tools.grid(row=1,column=0,sticky="ew",pady=self._px((0,10)))
-            self.update_original_button=ttk.Button(tools,text="Update original",style="Quiet.TButton",command=self.update_original)
-            self.update_original_button.pack(side="left")
-            self.frame_all_button=ttk.Button(tools,text="Frame all",style="Quiet.TButton",command=self.frame_all)
-            self.frame_all_button.pack(side="right")
-        # Run before ttk focus/press handling so view actions settle a valid
-        # draft instead of silently cancelling it when they take focus.
-        for widget in (self.frame_all_button,self.update_original_button,self.original_check):
-            if widget is not None:
-                widget.bind("<ButtonPress-1>",self._settle_view_press,add="+")
         holder=self.holder=_frame(self)
         holder.grid(row=2,column=0,sticky="nsew")
         holder.columnconfigure(0,weight=1)
@@ -1277,12 +1955,13 @@ class CameraCurveWorkspace(tk.Frame):
             self.scroll_canvas.bind("<Configure>",self._size_body)
         self.body.columnconfigure(0,weight=1)
         self.lanes=tuple(CameraCurveLane(self.body,self,group) for group in range(3))
+        self.anim_lane = AnimCurveLane(self.body, self)
         # Created after the lanes, so it stacks above the lane it is gridded into.
         self.modes_row = None
         self.mode_combos = []
         if modes:
             self._build_modes(modes)
-        self.footer=_label(self,"Drag keys | Up/Down fine tune | Wheel zoom | Right-drag pan")
+        self.footer=_label(self,LEGEND)
         if on_legend is None:
             self.footer.grid(row=3,column=0,sticky="ew",pady=self._px((10,0)))
         self.bind("<Configure>",self._responsive,add="+")
@@ -1302,52 +1981,38 @@ class CameraCurveWorkspace(tk.Frame):
             self.mode_combos.append(combo)
 
     def visible_groups(self):
-        return tuple(index for index,value in enumerate(self.lane_vars) if value.get()) if self.stack_var.get() else (self.group,)
+        return (self.group,)
+
+    def visible_lane(self):
+        return self.lanes[self.group] if self.source == "Camera" else self.anim_lane
 
     def last_visible_lane(self):
-        return self.lanes[self.visible_groups()[-1]]
+        return self.visible_lane()
 
     def minimum_height(self):
-        # The inner scroll region may contain several graphs. The outer Camera
-        # page always reserves room for at least one useful graph below its UI.
+        # The outer Camera page always reserves room for one useful graph below its UI.
         dp = self._px
         minimum_graph = 5*self.graph_font.metrics("linespace")+dp(40)
-        heights=self._lane_minimums(minimum_graph)
-        body_height=max(heights)
-        tools = self.tools.winfo_reqheight()+dp(10) if self.tools is not None else 0
+        body_height=max(self._lane_minimums(minimum_graph))
         footer = self.footer.winfo_reqheight()+dp(10) if self.on_legend is None else 0
         modes = self.modes_row.winfo_reqheight()+dp(15) if self.modes_row is not None else 0
-        return self.top.winfo_reqheight()+dp(10)+tools+body_height+modes+footer
+        return self.top.winfo_reqheight()+dp(10)+body_height+modes+footer
 
     def _lane_minimums(self,minimum_graph):
         dp = self._px
         return [lane.header.winfo_reqheight()+dp(15)+
-                (lane.hint.winfo_reqheight()+dp(15) if lane.hint.winfo_manager() else 0)+
-                (lane.tangent_panel.winfo_reqheight()+dp(10) if lane.tangent_panel is not None else 0)+minimum_graph+dp(15)
-                for lane in self.lanes]
+                (lane.hint.winfo_reqheight()+dp(15) if lane.hint.winfo_manager() else 0)+minimum_graph+dp(15)
+                for lane in (*self.lanes, self.anim_lane)]
 
     def _responsive(self,_event=None):
-        stacked = self.stack_var.get()
-        left = self.graphs_button if stacked else self.tabs
-        split = self.winfo_width() < left.winfo_reqwidth()+self.checks.winfo_reqwidth()+self._px(12)
-        split_tools = self.tools is not None and self.winfo_width() < (
-            self.update_original_button.winfo_reqwidth()+self.frame_all_button.winfo_reqwidth()+self._px(20))
-        if (stacked,split,split_tools) != self._responsive_mode:
-            self._responsive_mode=stacked,split,split_tools
-            # Only mode changes rewrite geometry; position/height Configure
-            # events while scrolling cannot recursively reflow these rows.
-            left.pack_forget()
-            self.checks.pack_forget()
-            self.top.columnconfigure(0,weight=1)
-            left.grid(row=0,column=0,sticky="w")
-            self.checks.grid(row=1 if split else 0,column=0 if split else 1,sticky="w" if split else "e",pady=self._px((10,0)) if split else 0)
-            if self.tools is not None:
-                for widget in (self.update_original_button,self.frame_all_button):
-                    widget.pack_forget()
-                self.tools.columnconfigure(0,weight=1)
-                self.update_original_button.grid(row=0,column=0,sticky="w")
-                self.frame_all_button.grid(row=1 if split_tools else 0,column=0 if split_tools else 1,
-                                          sticky="w" if split_tools else "e",pady=self._px((4,0)) if split_tools else 0)
+        tabs = self.tabs if self.source == "Camera" else self.anim_tabs
+        split = self.winfo_width() < (self.sources.winfo_reqwidth()+tabs.winfo_reqwidth()
+                                      +self.checks.winfo_reqwidth()+self._px(27))
+        if split != self._responsive_mode:
+            self._responsive_mode=split
+            self.checks.grid_configure(row=1 if split else 0,column=0 if split else 3,
+                                       columnspan=4 if split else 1,sticky="w" if split else "e",
+                                       pady=self._px((10,0)) if split else 0)
         self.footer.configure(wraplength=max(self._px(180),self.winfo_width()-self._px(6)))
         self._schedule_measure()
 
@@ -1360,7 +2025,7 @@ class CameraCurveWorkspace(tk.Frame):
         available=max(1,self.scroll_canvas.winfo_height())
         minimum_graph=5*self.graph_font.metrics("linespace")+self._px(40)
         minimums=self._lane_minimums(minimum_graph)
-        minimum=sum(minimums[group] for group in self.visible_groups())
+        minimum=minimums[self.group if self.source == "Camera" else 3]
         height=max(available,minimum)
         width=max(1,self.scroll_canvas.winfo_width())
         if self._body_size != (width,height):
@@ -1405,51 +2070,71 @@ class CameraCurveWorkspace(tk.Frame):
 
     def _layout(self):
         self.cancel_edits()
-        if self.stack_var.get():
-            self.tabs.pack_forget()
-            self.tabs.grid_remove()
+        camera = self.source == "Camera"
+        for name, button in self.source_buttons.items():
+            button.configure(style=TAB_STYLES[1 if name == self.source else 0])
+        if camera:
+            self.anim_tabs.grid_remove()
+            self.tabs.grid(row=0,column=1,sticky="w")
         else:
-            self.graphs_button.pack_forget()
-            self.graphs_button.grid_remove()
+            self.tabs.grid_remove()
+            self.anim_tabs.grid(row=0,column=1,sticky="w")
+            groups = ANIM_GROUPS[self.source]
+            for slot, button in enumerate(self.anim_tab_buttons):
+                if slot < len(groups):
+                    button.configure(text=groups[slot][0],
+                                     style=TAB_STYLES[1 if slot == self.anim_group[self.source] else 0])
+                    button.pack(side="left", padx=self._px((0, 5)))
+                else:
+                    button.pack_forget()
         for group,button in enumerate(self.tab_buttons):
             button.configure(style=TAB_STYLES[1 if group==self.group else 0])
-        for lane in self.lanes:
+        for lane in (*self.lanes, self.anim_lane):
             lane.grid_remove()
-        for row in range(4):
-            self.body.rowconfigure(row,weight=0)
-        groups=self.visible_groups()
-        fixed = bool(self.fixed_lane_height) and not self.fill_lanes
-        for row,group in enumerate(groups):
-            self.body.rowconfigure(row,weight=0 if fixed else 1)
-            self.lanes[group].grid(row=row,column=0,sticky="nsew",pady=self._px((0,15 if row<len(groups)-1 else 0)))
+        self.body.rowconfigure(0,weight=0 if bool(self.fixed_lane_height) and not self.fill_lanes else 1)
+        self.visible_lane().grid(row=0,column=0,sticky="nsew")
         if self.modes_row is not None:
-            # Between the graph and the hint of the one lane; under the last lane when stacked.
+            # Between the camera graph and its hint (Move and Face keys carry their own ease).
             self.modes_row.grid_forget()
-            if self.stack_var.get():
-                self.modes_row.grid(in_=self.body,row=len(groups),column=0,sticky="w",pady=self._px((15,0)))
-            else:
-                self.modes_row.grid(in_=self.lanes[groups[0]],row=2,column=0,sticky="w",pady=self._px((15,0)))
+            if camera:
+                self.modes_row.grid(in_=self.lanes[self.group],row=2,column=0,sticky="w",pady=self._px((15,0)))
+        self._responsive_mode = None
         self._size_body()
         self.redraw()
         self._responsive()
+
+    def select_source(self, source):
+        if source in SOURCES and source != self.source and (
+                source == "Camera" or self.source_buttons[source].instate(["!disabled"])):
+            self.anim_lane.cancel()
+            self.source = source
+            self.anim_lane.refit()
+            self._layout()
 
     def select_group(self,group):
         if group in range(3):
             self.group=group
             self._layout()
 
-    def _lanes_changed(self,changed):
-        if not any(value.get() for value in self.lane_vars):
-            self.lane_vars[changed].set(True)
-        self._layout()
+    def select_anim_group(self, slot):
+        groups = ANIM_GROUPS.get(self.source, ())
+        if slot < len(groups):
+            self.anim_lane.cancel()
+            self.anim_group[self.source] = slot
+            self.anim_channel[self.source] = groups[slot][1][0]
+            self._layout()
 
     def set_project(self,project,selected_index=None,current_time=0.0):
         self.state.refresh(project,selected_index,current_time,self.get_context())
         if self._preview_gesture is not None and (self.state.gesture is not self._preview_gesture
                                                   or not self.state.current()):
             self.cancel_edits()
-        self.original_var.set(self.state.show_original)
         self.redraw()
+
+    def anim_changed(self):
+        """The scene's objects, selection or keys changed: redraw a Move / Face graph."""
+        if self.source != "Camera":
+            self.schedule_redraw()
 
     def set_enabled(self,enabled):
         changed = self.state.enabled != bool(enabled)
@@ -1459,6 +2144,8 @@ class CameraCurveWorkspace(tk.Frame):
         for lane in self.lanes:
             lane._sync_value()
         if changed:
+            if self.source != "Camera":
+                self.anim_lane._redraw()
             self._schedule_measure()
 
     def select(self,index):
@@ -1472,23 +2159,23 @@ class CameraCurveWorkspace(tk.Frame):
         if self._redraw_after is not None:
             self.after_cancel(self._redraw_after)
             self._redraw_after=None
-        if self.update_original_button is not None:
-            self.update_original_button.configure(state="normal" if self.state.original is not None else "disabled")
-        legend = " | Solid: current; dashed: original" if self.state.show_original else ""
-        if self.stack_var.get() and 1 in self.visible_groups():
+        legend = LEGEND
+        if self.source == "Camera" and self.group == 1:
             legend += " | Dotted: captured rotation; Reset restores this channel"
-        if 0 in self.visible_groups() and self.state.project.interpolation == "smooth":
-            legend += " | Round handles: arrival/departure; right-click or Escape cancels"
-        legend = "Drag keys | Up/Down fine tune | Wheel zoom | Right-drag pan"+legend
+        if self.source == "Camera" and self.group == 0 and self.state.project.interpolation != "smooth":
+            legend += " | Ease and handles apply in Smooth interpolation"
         self.footer.configure(text=legend,wraplength=max(self._px(180),self.winfo_width()-self._px(6)))
         if self.on_legend is not None and legend != self._legend:
             self._legend = legend
             self.on_legend(legend)
+        mapped = self.winfo_ismapped()
         for group,lane in enumerate(self.lanes):
-            if group in self.visible_groups() and self.winfo_ismapped():
+            if self.source == "Camera" and group == self.group and mapped:
                 lane._redraw()
             else:
                 lane._sync_value()
+        if self.source != "Camera" and mapped:
+            self.anim_lane._redraw()
         self._schedule_measure()
 
     def cancel_edits(self):
@@ -1498,9 +2185,10 @@ class CameraCurveWorkspace(tk.Frame):
             lane._editing_value,lane._value_origin=False,None
             lane._value_error=""
             lane._drag_bounds=lane._drag_press_y=lane._preview=lane._drag_value=None
-            lane._tangent_side=lane._tangent_origin=None
             lane._tangent_error=""
             lane._handle_side=lane._handle_delta=None
+        if hasattr(self, "anim_lane"):
+            self.anim_lane.cancel_drag()
 
     def offer_preview(self, project, gesture):
         """Offer an already validated local draft; transport owns its cadence."""
@@ -1523,28 +2211,15 @@ class CameraCurveWorkspace(tk.Frame):
                 lane._apply_value()
                 if lane._editing_value:
                     return False
-            if lane._tangent_side is not None:
-                lane._apply_tangent_value()
-                if lane._tangent_side is not None:
-                    return False
-        return True
+        return self.anim_lane.settle() if hasattr(self, "anim_lane") else True
 
     def _settle_view_press(self,_event=None):
         return None if self.settle_numeric() else "break"
 
     def frame_all(self):
+        """Fit: the whole time range and the value range of what is shown."""
         if self.settle_numeric():
             self.cancel_edits()
             self.state.frame_all()
-            self.redraw()
-
-    def _show_original(self):
-        if self.settle_numeric():
-            self.state.set_show_original(self.original_var.get())
-            self.redraw()
-
-    def update_original(self):
-        if self.settle_numeric():
-            self.state.pin_original()
-            self.original_var.set(True)
+            self.anim_lane.refit()
             self.redraw()

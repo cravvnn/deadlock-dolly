@@ -7535,12 +7535,59 @@ static void rail_regressions(const char* output, bool motion = false) {
                         observed_actions.clear();
                     }
                 } else if (tab == 7) {
-                    auto* bar = find("##lite-timeline");
-                    ctx->NavNextActivateId = bar->GetID("Stack graphs");
+                    // The camera graph is the single After Effects-style canvas:
+                    // one lane, no stacked graphs or original overlay. An interior
+                    // smooth key shows both gold handles (left arrival, right
+                    // departure); a handle release is one tangent edit held on
+                    // screen until the list revision publishes, and a graph that
+                    // is ahead of the list keeps the last plot (no "Updating").
+                    require(panel.curve_lane_count() == 1 && !panel.curve_compare() &&
+                                panel.curve_before_revision() == 0,
+                            "Curves: the camera graph still stacks lanes or an original");
+                    snapshot.selected_camera = 2;
+                    viewer.publish(curve_packet(10, 7, 0x12345678abcdef01ULL, 0, false, 2, 0,
+                                                false, false, 3, 0, nullptr, nullptr, true, 3,
+                                                5));
+                    viewer.tick();
                     frame();
                     frame();
-                    require(panel.curve_lane_count() == 2,
-                            "Stack graphs lost its published graph lanes");
+                    const ImVec2 key = panel.curve_selected_point(0),
+                                 left = panel.curve_tangent_point(0),
+                                 right = panel.curve_tangent_point(1);
+                    require(key.x > 0 && left.x > 0 && left.x < key.x && right.x > key.x,
+                            "Curves: an interior camera key lacks its left and right handles");
+                    observed_actions.clear();
+                    io.AddMousePosEvent(right.x, right.y);
+                    frame();
+                    io.AddMouseButtonEvent(0, true);
+                    frame();
+                    io.AddMousePosEvent(right.x, right.y - 24);
+                    frame();
+                    io.AddMousePosEvent(right.x, right.y - 25);
+                    frame();
+                    io.AddMouseButtonEvent(0, false);
+                    frame();
+                    require(observed_actions.size() == 1 &&
+                                observed_actions[0].action ==
+                                    dolly::EditorAction::SetCameraPositionTangents &&
+                                panel.curve_camera_commit_pending(),
+                            "Curves: a camera handle release is not one held tangent edit");
+                    // The editor publishes ahead of the list: the plot stays.
+                    viewer.publish(curve_packet(10, 8, 0x12345678abcdef01ULL, 0, false, 2, 0,
+                                                false, false, 3, 0, nullptr, nullptr, true, 3,
+                                                9));
+                    viewer.tick();
+                    frame();
+                    require(panel.curve_showing_last_graph() &&
+                                panel.curve_plot_rect(0).z > panel.curve_plot_rect(0).x,
+                            "Curves: a catching-up camera edit blanked the graph");
+                    io.AddMousePosEvent(-100, -100);
+                    snapshot.selected_camera = 0;
+                    viewer.publish(curve_packet());
+                    viewer.tick();
+                    frame();
+                    frame();
+                    observed_actions.clear();
                 } else if (tab == 8)
                     snapshot.bone_picker = true;
                 else if (tab == 9) {

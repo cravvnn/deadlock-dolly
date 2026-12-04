@@ -263,11 +263,25 @@ def _atmosphere_action(app, action, event, publish):
         if index != value or not 0 <= index < len(skybox.SKY_IDS):
             raise ValueError("Choose a sky from the list.")
         sky = skybox.SKY_IDS[index]
+        if sky == skybox.SKY_CUSTOM and (not current.sky_path or current.sky == skybox.SKY_CUSTOM):
+            # Custom image with no image yet (or Kara's Browse... on a custom
+            # sky): the desktop opens its file picker right away. The sky only
+            # changes once an image is chosen, so a cancel keeps the previous
+            # sky and the drawer never snaps to an empty Custom image.
+            browse = getattr(app, "_browse_custom_sky", None)
+            root = getattr(app, "root", None)
+            after = getattr(root, "after", None)
+            if callable(browse) and callable(after):
+                if not getattr(app, "_sky_dialog_pending", False) and not getattr(app, "_sky_dialog_open", False):
+                    app._sky_dialog_pending = True
+                    after(0, browse)
+                app.status_text.set("Choose a custom sky image (.png, .jpg or .hdr).")
+            else:
+                app.status_text.set("Choose a custom sky image on the desktop Scene page.")
+            publish()
+            return
         settings = replace(current, sky=sky)
-        if sky == skybox.SKY_CUSTOM and not settings.sky_path:
-            message = "Choose a custom sky image on the desktop Scene page."
-        else:
-            message = f"Sky: {skybox.sky_label(sky)}."
+        message = f"Sky: {skybox.sky_label(sky)}."
     else:  # reset_atmosphere
         if value not in (0, 1):
             raise ValueError("Choose the fog or the sky to reset.")
@@ -1818,8 +1832,21 @@ def _stage_fx_world(app, obj, offset, time_s):
     return [min(limit, max(-limit, float(a) + float(b))) for a, b in zip(position, offset)]
 
 
+def _stage_fx_muzzle_anchor(obj, path, anchor):
+    """A shooting / muzzle-flash effect on a character snaps to its gun's
+    muzzle (no offset); anything else keeps ``anchor``. Returns the anchor
+    name and whether it snapped."""
+    from . import vpk_clip_events
+    name = anchor if isinstance(anchor, str) else _stage_fx_anchor(obj, anchor)
+    if (obj is None or not getattr(obj, "is_character", False)
+            or not vpk_clip_events.is_muzzle_fx(path) or name.startswith("muzzle")):
+        return name, False
+    return "muzzle", True
+
+
 def _scene_anim_fx_add(app, event, publish):
-    """Browse FX: append one stock effect cue (one Undo step)."""
+    """Browse FX: append one stock effect cue (one Undo step). A shooting or
+    muzzle-flash effect added on a character rides its muzzle."""
     from . import anim_timeline, stage_fx
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
@@ -1830,10 +1857,13 @@ def _scene_anim_fx_add(app, event, publish):
     row = _stage_fx_catalog(app).by_id(int(raw))
     uid, anchor, start, length, *point = values
     obj = _stage_fx_target(app, int(uid))
+    anchor_name, snapped = _stage_fx_muzzle_anchor(obj, row.path, anchor)
+    if snapped:
+        point = [0.0, 0.0, 0.0]
     timeline = _anim_of(app)
     cues, _index = stage_fx.add_cue(
         timeline.get("fx", []), row.path, start_s=start, duration_s=length, uid=int(uid),
-        anchor=_stage_fx_anchor(obj, anchor), position=point,
+        anchor=anchor_name, position=point,
         name=row.name)
     _anim_set(app, anim_timeline.set_fx(timeline, cues))
     where = f" on {obj.name or 'the object'}" if obj is not None else ""
@@ -1893,6 +1923,7 @@ def _scene_anim_clip_fx(app, publish, strip_index):
     for row in rows:
         row["uid"] = obj.uid
         row["anchor"] = _stage_fx_anchor(obj, stage_fx.ANCHORS.index(row["anchor"]))
+        row["anchor"], _snapped = _stage_fx_muzzle_anchor(obj, row["path"], row["anchor"])
     _stage_fx_add_many(
         app, publish, timeline, rows,
         lambda n: f"Added {n} FX {'cue' if n == 1 else 'cues'} from {label}")

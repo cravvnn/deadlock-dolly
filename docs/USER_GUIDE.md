@@ -414,9 +414,15 @@ for the output controls and restrictions.
 ## Framing and rotation curves
 
 Use **CAMERA CURVES** on the desktop **Camera** page, or **Curves** on the
-in-game timeline. **Position** contains X/Y/Z, **Rotation** contains
-Pitch/Yaw/Roll, and **Framing** contains Aspect Ratio. Select a group and axis,
-or enable **Stack graphs** to keep several groups on the same time ruler.
+in-game timeline. Both show the same editor: the top row picks **Camera**,
+**Move** or **Face** and its group (**Position** X/Y/Z, **Rotation**
+Pitch/Yaw/Roll and **Framing** Aspect Ratio for the camera), with
+**Normalize** to overlay the group's other channels on their own range. The
+second row holds the channel pills, the selected key ("Cam A | Key 2 of 4 |
+1.85 s"), the **Ease** bar and the value field, above one full-height graph.
+**Move** and **Face** edit the keys of the object selected on the **Scene**
+page (Face needs a character): drag a key for its value and time, use the gold
+handles or the Ease bar, and each change is one Undo step.
 
 Select a camera point, then drag it vertically or enter its value. Arrival
 times stay unchanged. In-game, **Alt** aligns a dragged value with a nearby
@@ -427,11 +433,13 @@ finish recording before editing; attached cameras use their attachment offsets
 instead of these free-camera curves.
 
 **Position** edits the saved XYZ coordinates. In **Smooth** path interpolation,
-the selected axis also has **Arrival** and **Departure** slope handles, with
-**Auto**, **Flat**, **Linked** and **Broken** modes. Handles change movement,
-not key times; Linear and Spline preserve them but do not apply them. See
-[saved handles](UI_REWORK.md#saved-arrival-and-departure-handles) for the controls
-and save-format limits.
+the selected key shows gold left (arrival) and right (departure) handles; a
+handle snaps to **Linear** (straight at the neighbour) near it. **Ease** sets
+**Linear** (slopes aimed at the neighbours) or **Easy Ease** (automatic smooth
+tangents, also **F9**); **Step** holds Move and Face keys only. Handles change
+movement, not key times; Linear and Spline preserve them but do not apply them.
+See [saved handles](UI_REWORK.md#saved-arrival-and-departure-handles) for the
+save-format limits.
 
 **Rotation** writes an override for the selected channel without replacing the
 captured camera angles. The dotted reference shows those captured angles;
@@ -449,11 +457,9 @@ The inspector also accepts an exact **Aspect ratio** through **Update camera**.
 Spatial smoothness does not guarantee constant speed: camera spacing and
 arrival times still matter.
 
-The mouse wheel zooms time and right-drag pans. **Fit all**, or a double-click
-on empty graph space, restores the whole-shot view. **Show original** pins a
-temporary read-only snapshot behind the current curves; **Update original**
-replaces that snapshot rather than restoring saved values. It is separate from
-the captured-angle reference and is not saved in the project.
+The mouse wheel zooms time and right-drag pans. The value range stays put
+while you edit, so a key never jumps under the pointer; **Fit**, or a
+double-click on empty graph space or the time ruler, fits the whole shot again.
 
 With Native path guides enabled in a paused replay, dragging a free-camera key
 or Position handle previews the path and camera markers in the game. Release

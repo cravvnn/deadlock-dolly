@@ -557,6 +557,9 @@ static void anim_dock_regressions(const char* output) {
                     observed_actions[0].value == 0 && observed_actions[0].pose[0] == 1 &&
                     std::abs(observed_actions[0].pose[1] - 1.8) < 0.02,
                 "Anim dock: a diamond drag is not one retime action");
+        // No counterstep: the dropped key holds until the timeline publishes.
+        require(panel.anim_key_hold_active(),
+                "Anim dock: a released key drag stepped back before it published");
 
         // 5. Clip bar: a body drag moves the melee in one edit action.
         const float clip_y = y_at(115.0f);  // Abrams' Clip lane centre
@@ -1928,6 +1931,8 @@ static void anim_dock_regressions(const char* output) {
                         observed_actions[0].pose[2] == 0.0 && observed_actions[0].pose[3] == 1.0 &&
                         observed_actions[0].pose[4] == dolly::kEditorFullShotCameraTarget,
                     "Camera lane: a diamond drag is not one full-shot SetCameraTime");
+            require(panel.anim_key_hold_active(),
+                    "Camera lane: a released camera key stepped back before it published");
             // A double click views the camera and moves the playhead there.
             settle(20);
             observed_actions.clear();
@@ -2101,14 +2106,41 @@ static void anim_dock_regressions(const char* output) {
                     "Curves: the drag's op 4 payload is invalid");
             require(panel.curve_anim_key() == 1 && std::strstr(panel.curve_value_pill(), "X"),
                     "Curves: the dragged key is not selected / the value pill lost it");
+            // No counterstep: until the timeline publishes the edit, the key
+            // stays where it was dropped (and the value range holds).
+            const double sent_x = observed_actions[0].pose[2];
+            const double held_low = panel.curve_anim_view_low(),
+                         held_high = panel.curve_anim_view_high();
+            settle(3);
+            require(panel.curve_anim_commit_pending() &&
+                        panel.curve_anim_key_point(1).y < k1.y - 3 &&
+                        panel.curve_anim_view_low() == held_low &&
+                        panel.curve_anim_view_high() == held_high,
+                    "Curves: a released key drag stepped back (or re-zoomed) before publishing");
+            {
+                // The editor publishes the edit: the hold ends, the key stays.
+                auto published = std::make_shared<an::Timeline>(*dolly::anim_timeline_stub);
+                published->moves[1].position[0] = float(sent_x);
+                published->sequence += 2;
+                dolly::anim_timeline_stub = published;
+            }
+            const float dropped_y = panel.curve_anim_key_point(1).y;
+            settle(2);
+            require(!panel.curve_anim_commit_pending() && panel.curve_anim_key() == 1 &&
+                        std::abs(panel.curve_anim_key_point(1).y - dropped_y) < 1.5f,
+                    "Curves: the published edit moved the key or lost its selection");
             // Sideways drag: the same key retimes earlier, value unchanged.
             observed_actions.clear();
             drag_key(panel.curve_anim_key_point(1), ImVec2(-60, 0));
             require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 4 &&
                         observed_actions[0].pose[3] == 1 && observed_actions[0].pose[4] < 2.2 &&
                         observed_actions[0].pose[4] > 0.5 &&
-                        std::abs(observed_actions[0].pose[2] - 120.0) < 1e-6,
+                        std::abs(observed_actions[0].pose[2] - float(sent_x)) < 1e-4,
                     "Curves: a sideways key drag is not one op 4 retime");
+            // The retimed key keeps its selection while the edit travels.
+            require(panel.curve_anim_key() == 1 && panel.curve_anim_commit_pending(),
+                    "Curves: a retime lost the selected key");
+            settle(40);
             require(an::valid_action(3, observed_actions[0].value, observed_actions[0].pose.data()),
                     "Curves: the retime's op 4 payload is invalid");
             // Right-click cancels a drag: nothing is sent.
@@ -2200,6 +2232,59 @@ static void anim_dock_regressions(const char* output) {
             drag_handle(panel.curve_bezier_point(0), ImVec2(3, -3), 0);
             require(observed_actions.empty(), "Curves: a handle did not snap to its preset");
             capture("curves_move_bezier_handles");
+            // The last key shows its left (incoming) handle: it shapes the
+            // previous key's segment (x2, y2 of key 0) in one op 5, and the
+            // shaped curve holds until the timeline publishes it.
+            settle(40);
+            click_at(panel.curve_anim_key_point(1));
+            require(panel.curve_anim_key() == 1, "Curves: clicking the last key did not select it");
+            settle(2);
+            {
+                const ImVec2 left = panel.curve_bezier_point(2);
+                const ImVec2 first = panel.curve_anim_key_point(0),
+                             last = panel.curve_anim_key_point(1);
+                require(left.x > first.x + 4 && left.x < last.x - 4 &&
+                            panel.curve_bezier_point(0).x == 0 &&
+                            panel.curve_bezier_point(1).x == 0,
+                        "Curves: the last key shows no left Bezier handle");
+                observed_actions.clear();
+                drag_handle(left, ImVec2(-20, 25), 0);
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimMoveKey &&
+                            observed_actions[0].value == 0 && observed_actions[0].pose[0] == 5 &&
+                            std::abs(observed_actions[0].pose[1] - 42.0 / 127.0) < 1e-6 &&
+                            std::abs(observed_actions[0].pose[2]) < 1e-6 &&
+                            observed_actions[0].pose[3] < 85.0 / 127.0 &&
+                            observed_actions[0].pose[4] < 1.0,
+                        "Curves: the left handle did not shape the previous key's segment");
+                require(an::valid_action(3, observed_actions[0].value,
+                                         observed_actions[0].pose.data()),
+                        "Curves: the left handle's op 5 payload is invalid");
+                require(panel.curve_anim_key() == 1 && panel.curve_anim_commit_pending() &&
+                            std::abs(panel.curve_bezier_point(2).x - (left.x - 20)) < 4.f,
+                        "Curves: the shaped left handle stepped back before publishing");
+                // Right-click cancels a left-handle drag: nothing is sent.
+                settle(40);
+                observed_actions.clear();
+                drag_handle(panel.curve_bezier_point(2), ImVec2(-10, 20), 1);
+                require(observed_actions.empty() && !panel.curve_bezier_dragging(),
+                        "Curves: right-click did not cancel a left-handle drag");
+            }
+            // Fit and the wheel: zoom holds across edits; Fit restores it.
+            {
+                const ImVec4 plot_now = panel.curve_anim_plot_rect();
+                move(ImVec2((plot_now.x + plot_now.z) * .5f, (plot_now.y + plot_now.w) * .5f));
+                io.AddMouseWheelEvent(0, 2);
+                settle(2);
+                require(panel.curve_anim_time_end() - panel.curve_anim_time_start() <
+                            dolly::anim_timeline_stub->duration * .9,
+                        "Curves: the wheel did not zoom the Move graph");
+                click_at(center(panel.curve_fit_rect()));
+                require(std::abs(panel.curve_anim_time_start()) < 1e-9 &&
+                            std::abs(panel.curve_anim_time_end() -
+                                     dolly::anim_timeline_stub->duration) < 1e-6,
+                        "Curves: Fit did not restore the whole timeline");
+            }
             // Normalize toggles; the plot stays.
             click_at(center(panel.curve_normalize_rect()));
             require(panel.curve_normalize(), "Curves: Normalize did not turn on");

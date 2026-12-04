@@ -459,6 +459,17 @@ bool OverlayPanel::clip_popup_open() const noexcept {
 }
 
 void OverlayPanel::escape_rail_drawers() noexcept {
+    // Escape first cancels a Curves key, handle or value drag; the drawers
+    // stay open for that press.
+    if (curve_anim_drag_.active || curve_bezier_drag_.active || curve_editing()) {
+        curve_anim_drag_ = {};
+        curve_bezier_drag_ = {};
+        if (curve_editing()) {
+            position_graph_draft_ = position_graph_original_;
+            cancel_position_graph();
+        }
+        return;
+    }
     // Escape also stops the Anim dock's own playback and any scrub.
     stop_anim_transport();
     if (rail_design_) {

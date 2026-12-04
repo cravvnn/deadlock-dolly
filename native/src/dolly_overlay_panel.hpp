@@ -80,6 +80,15 @@ public:
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open();
     }
+    bool curve_gesture_active() const noexcept {
+        return curve_anim_drag_.active || curve_bezier_drag_.active || curve_editing();
+    }
+    void clear_curve_and_anim_holds() noexcept {
+        curve_anim_pending_ = {};
+        curve_camera_pending_ = {};
+        anim_.hold_kind = 0;
+        clear_curve_preview();
+    }
     void close_rail_drawers() noexcept { rail_selected_ = -1; rail_paths_open_ = false; }
     // The editor's Escape: the Browse clips popup closes first (and an Escape
     // its own key handling just used is not spent twice), then the drawers.
@@ -311,16 +320,29 @@ public:
         return index < curve_anim_points_.size() ? curve_anim_points_[index] : ImVec2();
     }
     bool curve_anim_dragging() const noexcept { return curve_anim_drag_.active; }
-    // The selected key's Bezier ease handles (0 out of the key, 1 into the
-    // next key) on screen (zero while hidden), the drag and its draft x1, y1,
-    // x2, y2.
+    // The selected key's Bezier ease handles on screen (zero while hidden):
+    // 0 its right (outgoing) handle, 1 the partner handle on that segment
+    // (first key only), 2 its left (incoming) handle; the drag and its draft
+    // x1, y1, x2, y2 of the segment it shapes.
     ImVec2 curve_bezier_point(unsigned handle) const noexcept {
-        return handle < 2 ? curve_bezier_points_[handle] : ImVec2();
+        return handle < 3 ? curve_bezier_points_[handle] : ImVec2();
     }
     bool curve_bezier_dragging() const noexcept { return curve_bezier_drag_.active; }
+    int curve_bezier_segment() const noexcept { return curve_bezier_drag_.segment; }
     float curve_bezier_draft(unsigned i) const noexcept {
         return i < 4 ? curve_bezier_drag_.handles[i] : 0.0f;
     }
+    // An edit sent but not yet published: the graph keeps showing it.
+    bool curve_anim_commit_pending() const noexcept { return curve_anim_pending_.active; }
+    bool curve_camera_commit_pending() const noexcept { return curve_camera_pending_.active; }
+    // The Move / Face graph's held value range and time window.
+    double curve_anim_view_low() const noexcept { return curve_anim_view_[0]; }
+    double curve_anim_view_high() const noexcept { return curve_anim_view_[1]; }
+    double curve_anim_time_start() const noexcept { return curve_anim_time_view_[0]; }
+    double curve_anim_time_end() const noexcept { return curve_anim_time_view_[1]; }
+    ImVec4 curve_fit_rect() const noexcept { return curve_fit_rect_; }
+    // The bottom Anim dock's released key drag, held until it is published.
+    bool anim_key_hold_active() const noexcept { return anim_.hold_kind != 0; }
     const char* curve_value_pill() const noexcept { return curve_value_pill_; }
     unsigned curve_sources_available() const noexcept { return curve_sources_mask_; }
     bool curve_ease_key_live() const noexcept { return curve_ease_key_live_; }
@@ -454,6 +476,7 @@ public:
     unsigned curve_lane_count() const noexcept { return curve_lane_count_; }
     double curve_view_start() const noexcept { return curve_view_start_; }
     double curve_view_end() const noexcept { return curve_view_end_; }
+    bool curve_showing_last_graph() const noexcept { return curve_showing_last_; }
     bool curve_editing() const noexcept { return position_graph_dragging_ || position_value_editing_ || tangent_dragging_ || tangent_value_editing_; }
     std::uint32_t curve_before_revision() const noexcept { return curve_before_ ? curve_before_->project_revision() : 0; }
     std::uint64_t curve_before_session() const noexcept { return curve_before_ ? curve_before_->session_id() : 0; }
@@ -718,6 +741,12 @@ private:
         bool scrub_snapped = false, snap_shown = false;
         float loop_end_x = 0;
         float origin_time = 0, draft_time = 0;
+        // A released key drag held where it was dropped until the publication
+        // agrees: 2 pose key, 3 move key (timeline sequence), 4 camera key
+        // (camera list revision); a short timeout ends the hold.
+        int hold_kind = 0, hold_index = -1;
+        double hold_time = 0, hold_until = 0;
+        std::uint32_t hold_sequence = 0;
         anim::Strip origin_strip{}, draft_strip{};
         bool time_editing = false, time_focus = false;
         char time_draft[32]{};
@@ -881,13 +910,56 @@ private:
         ImVec2 mouse{};
     } curve_anim_drag_;
     // A Bezier handle drag: a live draft, one op 5 (or preset op 2) on release.
+    // `key` is the selected key, `segment` the key whose segment (to its next
+    // key) the handle shapes, `handle` 0 (x1, y1) or 1 (x2, y2), `slot` the
+    // shown handle (0 right, 1 partner, 2 left).
     struct CurveBezierDrag {
         bool active = false;
-        int key = -1, handle = 0;
+        int key = -1, segment = -1, handle = 0, slot = 0;
         float handles[4]{}, original[4]{};
         ImVec2 mouse{};
     } curve_bezier_drag_;
-    ImVec2 curve_bezier_points_[2]{};
+    ImVec2 curve_bezier_points_[3]{};
+    // A released Move / Face edit held on screen until the timeline's
+    // sequence advances (or a short timeout): 1 value / time, 2 Bezier
+    // handles, 3 an easing preset.
+    struct CurveAnimPending {
+        bool active = false;
+        int kind = 0, key = -1;
+        unsigned channel = 0;
+        bool face = false;
+        std::uint32_t uid = 0, sequence = 0;
+        double value = 0, time = 0, original_time = 0, until = 0;
+        float handles[4]{};
+        int easing = 0;
+    } curve_anim_pending_;
+    // The Move / Face graph's value range (kept across edits; fitted on open,
+    // a channel or object change, Fit, or a double-click on the value ruler)
+    // and its time window (wheel zoom, right-drag pan).
+    double curve_anim_view_[2]{0, 1};
+    bool curve_anim_view_valid_ = false;
+    std::uint32_t curve_anim_view_uid_ = 0;
+    unsigned curve_anim_view_key_ = ~0u;
+    double curve_anim_time_view_[2]{0, 10};
+    bool curve_anim_time_full_ = true, curve_anim_panning_ = false;
+    float curve_anim_pan_mouse_ = 0;
+    double curve_anim_pan_start_[2]{};
+    ImVec4 curve_fit_rect_{};
+    // A released camera edit held on screen until the camera list revision
+    // advances (or a short timeout): 1 a value, 2 tangents.
+    struct CurveCameraPending {
+        bool active = false;
+        int kind = 0;
+        unsigned index = 0, axis = 0, mode = 0;
+        std::uint32_t revision = 0;
+        std::uint64_t session = 0;
+        double value = 0, original = 0, incoming = 0, outgoing = 0, until = 0;
+    } curve_camera_pending_;
+    // The last camera graph that matched the camera list: shown (read-only)
+    // while a published edit catches up, instead of an empty plot.
+    std::shared_ptr<const VisualizationPath> curve_last_graph_;
+    double curve_last_graph_at_ = -1e30;
+    bool curve_showing_last_ = false;
     ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_ease_rects_[3]{};
     ImVec4 curve_anim_plot_rect_{};
     std::vector<ImVec2> curve_anim_points_;
