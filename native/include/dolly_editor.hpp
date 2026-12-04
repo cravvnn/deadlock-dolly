@@ -301,7 +301,12 @@ enum class EditorAction : std::uint32_t {
     // for pose[2] s, 1 move / trim cut `value`, 2 switch it to camera pose[1],
     // 3 split it at pose[1], 4 delete it). Each one Undo step.
     SceneAnimCamera,
-    SceneAnimCut
+    SceneAnimCut,
+    // Stage settings, appended strictly after 196 (editor_wire.
+    // STAGE_SETTING_ACTIONS). SetStageMapEvents: value 1 pauses the live
+    // map's events (the default), 0 resumes them; no pose. Stage sessions
+    // only: a Replay session never sends or applies it.
+    SetStageMapEvents
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -401,8 +406,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxAttach) == 19
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimCamera) == 195 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimCut) == 196,
               "Stable camera cut switcher action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimCut;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 196, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetStageMapEvents) == 197,
+              "Stable Stage settings action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SetStageMapEvents;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 197, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
@@ -464,7 +471,9 @@ struct EditorConfig {
     float pov_duration;
     // Camera export formats beyond the full video_flags byte. Bit 0: USD (.usda).
     std::uint8_t camera_export_flags;
-    std::uint8_t scene_appearance_flags; // bit 0: glow hidden, 1: bars hidden, 2: opacity fix
+    // bit 0: glow hidden, 1: bars hidden, 2: opacity fix, 3: Stage map events
+    // paused (only ever set in a Stage session)
+    std::uint8_t scene_appearance_flags;
 };
 // EditorConfig.reserved carries the particle controls in bits 0..27 (height,
 // switches, preset, intensity). Bit 28 marks a Stage session: a live local map

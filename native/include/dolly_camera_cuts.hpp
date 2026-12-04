@@ -159,6 +159,101 @@ inline bool decode(const WireBlock& block, Config& out) noexcept {
     return true;
 }
 
+// The camera after `id` in the shot (cycling Cam A -> Cam B -> ...), or `id`
+// itself when it is the only one.
+inline std::uint32_t next_camera(const Config& config, std::uint32_t id) noexcept {
+    for (std::uint32_t step = 1; step <= kMaxCameras; ++step) {
+        const std::uint32_t candidate = (id + step) % std::uint32_t(kMaxCameras);
+        if (config.has(candidate))
+            return candidate;
+    }
+    return id;
+}
+
+// The camera playback shows at `time` (mirrors Project.playback_camera_at):
+// without cut strips, or soloed, the edited camera; with cuts the strip
+// covering `time` decides and uncovered time plays Cam A. A camera without
+// keys falls back to Cam A, then the edited camera, then any with keys.
+inline std::uint32_t playback_camera(const Config& config, double time, bool solo) noexcept {
+    if (solo || config.cuts.empty())
+        return config.active;
+    const int index = config.cut_at(time);
+    const std::uint32_t wanted = index >= 0 ? config.cuts[std::size_t(index)].cam_id : 0u;
+    const std::uint32_t order[3] = {wanted, 0u, config.active};
+    for (std::uint32_t id : order)
+        if (config.has(id) && config.keys[id])
+            return id;
+    for (std::uint32_t id = 0; id < kMaxCameras; ++id)
+        if (config.has(id) && config.keys[id])
+            return id;
+    return wanted;
+}
+
+// The 3D frustum's badge: the evaluated camera's name upper-cased ("CAM A")
+// on multi-camera shots, "CAM" otherwise. Always NUL-terminated.
+inline void frustum_tag(const Config* config, double time, bool solo, char* out,
+                        std::size_t size) noexcept {
+    if (!out || !size)
+        return;
+    const char* name = "CAM";
+    if (config && config->multicam())
+        name = config->name(playback_camera(*config, time, solo));
+    std::size_t n = 0;
+    for (; name[n] && n + 1 < size && n < 16; ++n) {
+        const char c = name[n];
+        out[n] = c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c;
+    }
+    out[n] = '\0';
+}
+
+// What the Cuts lane's + Cut pill does at the playhead `now`: inside a cut
+// strip (at least kCutMin from either end) it splits that strip and hands
+// the second half to the next camera; in a gap (or right at a strip's end) it
+// adds a strip of the edited camera filling up to 3 s of the free span.
+// `ok` is false when neither fits (too close to an edge, or no room left).
+struct PlusCut {
+    bool ok = false;
+    bool split = false;
+    std::uint32_t value = 0;  // the cut index (split) or the camera (add)
+    double pose[7]{};         // the scene_anim_cut payload
+};
+
+inline PlusCut plan_plus_cut(const Config& config, double now, double shot_end) noexcept {
+    PlusCut plan;
+    if (!std::isfinite(now) || now < 0 || now > kTimeLimit ||
+        config.cuts.size() >= kMaxCuts)
+        return plan;
+    const auto round4 = [](double v) { return std::round(v * 10000.0) / 10000.0; };
+    for (std::size_t i = 0; i < config.cuts.size(); ++i) {
+        const Cut& cut = config.cuts[i];
+        if (!(double(cut.start) <= now + 1e-6 && now < cut.end() - 1e-6))
+            continue;
+        // Inside this strip: split it, unless the playhead hugs an edge.
+        const double at = round4(now);
+        if (at < double(cut.start) + kCutMin - 1e-9 || at > cut.end() - kCutMin + 1e-9)
+            return plan;
+        const std::uint32_t next = next_camera(config, cut.cam_id);
+        plan.ok = true;
+        plan.split = true;
+        plan.value = std::uint32_t(i);
+        plan.pose[0] = kCutSplit;
+        plan.pose[1] = at;
+        plan.pose[2] = next == cut.cam_id ? 0.0 : double(next) + 1.0;
+        return plan;
+    }
+    double low = 0.0, high = 0.0;
+    config.free_span(now, low, high);
+    const double length = std::min({high - now, 3.0, std::max(shot_end - now, 0.5)});
+    if (!(length >= kCutMin))
+        return plan;
+    plan.ok = true;
+    plan.value = config.active;
+    plan.pose[0] = kCutAdd;
+    plan.pose[1] = round4(now);
+    plan.pose[2] = round4(length);
+    return plan;
+}
+
 // The payload check of scene_anim_camera (kind 0) and scene_anim_cut (kind 1),
 // mirrored by dolly.camera_cuts.valid_action. `pose` holds 7 values.
 inline bool valid_action(unsigned kind, double value, const double* pose) noexcept {
@@ -187,8 +282,10 @@ inline bool valid_action(unsigned kind, double value, const double* pose) noexce
     if (cut_op == kCutSwitch)
         return pose[1] == std::floor(pose[1]) && pose[1] >= 0 && pose[1] < double(kMaxCameras) &&
                zero(2, 7);
+    // Split: pose[2] = 1 + the camera of the second half (0 keeps the cut's).
     if (cut_op == kCutSplit)
-        return pose[1] >= 0 && pose[1] <= kTimeLimit && zero(2, 7);
+        return pose[1] >= 0 && pose[1] <= kTimeLimit && pose[2] == std::floor(pose[2]) &&
+               pose[2] >= 0 && pose[2] <= double(kMaxCameras) && zero(3, 7);
     return zero(1, 7);
 }
 

@@ -388,6 +388,11 @@ inline constexpr const char* kLimbLabels[kLimbCount] = {"L Arm", "R Arm", "L Leg
 inline constexpr float kIkRollMax = 120.0f;       // degrees, 0.1 steps on the wire
 inline constexpr float kPelvisMax = 40.0f;        // units, 0.1 steps
 inline constexpr float kIkTargetLimit = 4096.0f;  // |model coordinate|
+// Leg reach: Limit holds a leg at a soft kIkSoftReach of its natural length
+// (upper + lower); Stretch (LimbIk::stretch) lengthens the thigh and shin
+// together, up to kIkStretchMax, to stay locked on a distant target.
+inline constexpr float kIkSoftReach = 0.996f;
+inline constexpr float kIkStretchMax = 1.35f;
 struct LimbTarget {
     bool enabled = false;
     float target[3]{};
@@ -400,6 +405,7 @@ struct LimbTarget {
 struct LimbIk {
     std::array<LimbTarget, kLimbCount> limbs{};
     float pelvis_z = 0.0f;
+    bool stretch = false;  // legs: Allow stretch (true) or Lock to limit
     // Any enabled limb or a pelvis offset.
     bool active() const noexcept;
     bool any_limb() const noexcept;
@@ -803,11 +809,15 @@ inline constexpr std::uint32_t kDetailKey = 0x103;
 //   part 0..3 (Limb): one row per enabled limb, value = target x, y, z in
 //                     model units (finite, |v| <= kIkTargetLimit); the roll
 //                     field is 0..2400 (tenths of a degree, -120..+120).
-//   part 4 (pelvis):  value[0] = pelvis_z (0.1 steps, non-zero, |v| <= 40),
-//                     value[1..2] = 0, roll field 0.
+//   part 4 (meta):    value[0] = pelvis_z (0.1 steps, |v| <= 40),
+//                     value[1] = 0, value[2] = flags (kIkFlagStretch), roll
+//                     field 0; sent while the pelvis is offset or a flag is
+//                     on (a row with neither rejects). Older rows (flags 0,
+//                     a non-zero pelvis) decode unchanged.
 // A repeated part, a part above 4 or a value out of range rejects the row.
 inline constexpr std::uint32_t kIkKey = 0x104;
 inline constexpr std::uint32_t kIkPelvisPart = 4;
+inline constexpr std::uint32_t kIkFlagStretch = 1;  // the meta row's value[2] bit
 constexpr bool is_ik_key(std::uint32_t key) noexcept {
     return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kIkKey;
 }

@@ -85,6 +85,9 @@ struct IkReport {
 // stays exact up to it (so turning IK on never bends a straight leg) and eases
 // just past it instead; a limb folded tighter than the floor keeps its fold.
 float soft_reach(float distance, float upper, float lower, float hold = 0.0f) noexcept;
+// Allow stretch: how much a leg of natural length `total` lengthens to reach
+// `distance` (1 inside the reach band, at most kIkStretchMax).
+float stretch_factor(float distance, float total) noexcept;
 
 // Pelvis offset and limb IK on top of `deltas` (one per bone of `shown`, or
 // empty for none), solved through `attach` like the FK. On success `lifted`

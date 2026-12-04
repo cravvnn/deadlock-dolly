@@ -385,6 +385,53 @@ bool move_row(const Timeline* timeline, std::uint32_t uid, double t, double row[
 inline constexpr std::uint32_t kActionTargets = 256;
 bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
 
+// ----- Curves dock graph channels ------------------------------------------------
+// SceneAnimPoseKey / SceneAnimMoveKey op 4 sets one graph channel of a key
+// (pose[1] the channel, pose[2] the value; pose[3] = 1 also retimes it to
+// pose[4]). A move key's channels (anim_timeline.MOVE_CHANNELS): X / Y / Z,
+// Pitch / Yaw / Roll, Scale, then a light key's Intensity and Softness. A
+// pose key's channels are face details, addressed by their rig::Detail index.
+inline constexpr unsigned kMoveCurveChannels = 9;
+inline constexpr unsigned kMoveCurveObjectChannels = 7;  // without the light's two
+inline constexpr const char* kMoveCurveLabels[kMoveCurveChannels] = {
+    "X", "Y", "Z", "Pitch", "Yaw", "Roll", "Scale", "Intensity", "Softness"};
+inline constexpr unsigned kFaceCurveChannels = 9;
+inline constexpr rig::Detail kFaceCurveDetails[kFaceCurveChannels] = {
+    rig::Detail::ExprStrength, rig::Detail::Blink,   rig::Detail::Smile,
+    rig::Detail::Brows,        rig::Detail::BrowTilt, rig::Detail::Squint,
+    rig::Detail::Sneer,        rig::Detail::MouthPucker, rig::Detail::Jaw};
+inline constexpr const char* kFaceCurveLabels[kFaceCurveChannels] = {
+    "Expr strength", "Blink", "Smile", "Brows", "Brow tilt", "Squint", "Sneer", "Mouth pucker",
+    "Jaw"};
+// The face curve slot (0..8) of a rig::Detail index, or -1.
+int face_curve_channel(double detail) noexcept;
+// A move key's (or sample's) channel value; 0 for an unknown channel.
+float move_channel(const MoveKey& key, unsigned channel) noexcept;
+float move_channel(const MoveSample& sample, unsigned channel) noexcept;
+// Set a move key's channel, clamped to the editor's ranges (scale 0.05..20,
+// intensity 0..100, softness 0..1). False for an unknown channel, a light
+// channel on a non-light key or a non-finite value.
+bool set_move_channel(MoveKey& key, unsigned channel, float value) noexcept;
+// A pose's face slot value (0..8, kFaceCurveDetails) and its setter (clamped
+// and rounded like the drawer's slider).
+float face_channel(const rig::Pose& pose, unsigned slot) noexcept;
+bool set_face_channel(rig::Pose& pose, unsigned slot, float value) noexcept;
+// One graph channel of `uid`'s Move (`face` false) or Face track at `t`,
+// through evaluate_move / evaluate_pose exactly as playback shows it.
+bool sample_curve(const Timeline& timeline, bool face, std::uint32_t uid, unsigned channel,
+                  double t, float& out);
+// A channel's unit suffix for the value pill ("", "\xC2\xB0", "%", "x").
+const char* curve_unit(bool face, unsigned channel) noexcept;
+
+// Normalize: each channel's [min, max] onto [0, 1] (flat ranges padded so a
+// constant channel sits mid-height); `denormalize` inverts it exactly.
+struct CurveRange {
+    double low = 0.0, high = 1.0;
+};
+CurveRange curve_range(double min_value, double max_value, double flat_pad) noexcept;
+double curve_normalize(const CurveRange& range, double value) noexcept;
+double curve_denormalize(const CurveRange& range, double unit) noexcept;
+
 // What the dock's overlap wedge draws: every pair of strips on one character
 // that overlap, as (earlier index, later index, overlap start, overlap end).
 struct Overlap {

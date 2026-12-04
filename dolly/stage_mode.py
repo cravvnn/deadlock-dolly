@@ -53,6 +53,11 @@ STAGE_QUIET_CVARS = {
     "citadel_crate_spawn_enabled": 0,
 }
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
+# "Pause map events" (the Scene drawer's Stage setting, on by default) keeps
+# STAGE_QUIET_CVARS silenced; turning it off writes their journaled originals
+# back so Midtown's passive soul payouts and soul crates run again. Only these
+# journaled, read-back cvars are ever written, and only in a Stage session.
+# Lane troopers, neutrals and practice bots stay off either way.
 # The Native Camera hides the game HUD, its free cursor and the view model, and
 # the playable hero's own world-space health bar, which citadel_hud_visible 0
 # leaves floating where the hidden Midtown hero stands. Deadlock's photo mode
@@ -351,7 +356,10 @@ class StageModeMixin:
         return journal
 
     def _stage_silence_economy(self):
-        """Journal and silence Midtown's passive soul-drip and crate cvars."""
+        """Journal and silence Midtown's passive soul-drip and crate cvars
+        (skipped while the user resumed map events)."""
+        if not self.stage_map_events_paused():
+            return
         journal = self._stage_journal()
         missing = [name for name in STAGE_QUIET_CVARS if name not in journal]
         if missing:
@@ -367,6 +375,42 @@ class StageModeMixin:
                 "; ".join(name + " " + numeric(STAGE_QUIET_CVARS[name]) for name in present),
                 allow_error=True,
             )
+
+    def stage_map_events_paused(self) -> bool:
+        """True while a Stage session keeps its map events paused (the
+        default); always False outside Stage."""
+        return bool(self._stage_map) and getattr(self, "_stage_events_paused", True)
+
+    def set_stage_map_events(self, paused):
+        """Pause (True) or resume (False) Midtown's map events in a Stage
+        session: silence STAGE_QUIET_CVARS (journaling the originals first) or
+        write those journaled originals back. Replay sessions refuse it and
+        send nothing."""
+        if not self._stage_map:
+            raise RuntimeError("Pause map events is a Stage setting.")
+        if type(paused) is not bool:
+            raise ValueError("Pause map events must be on or off.")
+        with self._op_lock:
+            self._stage_events_paused = paused
+            if self._alive() and self._console is not None:
+                if paused:
+                    self._stage_silence_economy()
+                else:
+                    self._stage_resume_economy()
+            self._message("Map events paused." if paused else "Map events running.")
+        return self.status()
+
+    def _stage_resume_economy(self):
+        """Write the journaled originals of STAGE_QUIET_CVARS back and drop
+        them from the journal (a later pause journals them again)."""
+        journal = self._stage_journal()
+        present = [name for name in STAGE_QUIET_CVARS if name in journal]
+        if not present:
+            return
+        self._request("; ".join(name + " " + numeric(journal[name]) for name in present),
+                      allow_error=True)
+        for name in present:
+            journal.pop(name, None)
 
     def _stage_npc_preamble(self, clear=True):
         """Journal the NPC spawn switches once, turn them off, optionally clear."""

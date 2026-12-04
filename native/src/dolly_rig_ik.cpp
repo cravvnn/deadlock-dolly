@@ -276,7 +276,7 @@ float soft_reach(float distance, float upper, float lower, float hold) noexcept 
     double low = std::max(std::abs(double(upper) - double(lower)) + 0.01 * total, 0.03 * total);
     if (std::isfinite(hold) && hold > 0.0f)
         low = std::min(low, double(hold));
-    double knee = 0.99 * total, ceiling = 0.999 * total;
+    double knee = 0.99 * total, ceiling = double(kIkSoftReach) * total;
     // A limb the FK already holds straighter than the band keeps that reach
     // exactly (turning IK on never bends it); only beyond it does it ease.
     if (std::isfinite(hold) && double(hold) > knee) {
@@ -288,6 +288,17 @@ float soft_reach(float distance, float upper, float lower, float hold) noexcept 
         d = ceiling > knee ? knee + (ceiling - knee) * std::tanh((d - knee) / (ceiling - knee))
                            : knee;
     return float(d);
+}
+
+float stretch_factor(float distance, float total) noexcept {
+    if (!std::isfinite(distance) || !std::isfinite(total) || !(total > 1e-6f))
+        return 1.0f;
+    // The knee of the soft reach band (0.99): a stretched leg reaches its
+    // target exactly instead of easing short of it.
+    const double knee = 0.99 * double(total);
+    if (!(double(distance) > knee))
+        return 1.0f;
+    return float(std::min(double(distance) / knee, double(kIkStretchMax)));
 }
 
 bool limb_report(const Skeleton& shown, const std::vector<Attachment>& attach, const IkRig& rig,
@@ -323,6 +334,37 @@ bool apply_limb_ik(const Skeleton& shown, const std::vector<Attachment>& attach,
             return false;
         IkReport local;
         report_limbs(rig, solve, local);
+        // Allow stretch: a leg whose target lies past the knee of its reach
+        // band lengthens its thigh and shin together (their local offsets in
+        // the lifted skeleton), up to kIkStretchMax, so the ankle stays on
+        // the target; Lock to limit keeps the natural length.
+        if (ik.stretch) {
+            bool stretched = false;
+            for (Limb leg : {Limb::LegL, Limb::LegR}) {
+                const std::size_t limb = std::size_t(leg);
+                const LimbChain& chain = rig.limbs[limb];
+                const LimbTarget& want = ik.limbs[limb];
+                if (!want.enabled || !chain.valid())
+                    continue;
+                const V3 target = from(want.target);
+                const V3 a = position(solve.posed[std::size_t(chain.upper)]);
+                const V3 b = position(solve.posed[std::size_t(chain.lower)]);
+                const V3 c = position(solve.posed[std::size_t(chain.end)]);
+                const double total = length(b - a) + length(c - b);
+                const double factor =
+                    stretch_factor(float(length(target - a)), float(total));
+                if (!finite3(target) || !(factor > 1.0))
+                    continue;
+                for (int bone : {chain.lower, chain.end}) {
+                    float* at = out.bind_local[std::size_t(bone)].position;
+                    for (int axis = 0; axis < 3; ++axis)
+                        at[axis] = float(double(at[axis]) * factor);
+                }
+                stretched = true;
+            }
+            if (stretched && !solve_model(out, next, attach, solve))
+                return false;
+        }
         // Each limb's FK reach before any IK, the floor of its reach band.
         float hold[kLimbCount]{};
         for (std::size_t limb = 0; limb < kLimbCount; ++limb)

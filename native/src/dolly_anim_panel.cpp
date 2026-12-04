@@ -89,7 +89,7 @@ constexpr k::HelpRow kHelpCamera[]{{"Cam A pill", "Edit / add / delete cameras"}
                                    {"Click / Drag gold", "Jump or retime camera"},
                                    {"Double-click", "View camera"},
                                    {"Right-click", "View, replace, capture, delete"},
-                                   {"Cuts lane", "Move / trim; right-click switch"}};
+                                   {"Cuts lane", "+ Cut; double-click edits its cam"}};
 constexpr k::HelpSection kAnimHelp[]{
     {"Playback", kHelpPlayback, int(std::size(kHelpPlayback)), 0},
     {"Navigate", kHelpNavigate, int(std::size(kHelpNavigate)), 0},
@@ -272,6 +272,14 @@ const ImVec4 kFxViolet = t::Rgb(0x9B6BFF);
 const ImVec4 kFxAmber = t::Rgb(0xFFB547);
 constexpr float kFxPillX0 = kLockX0, kFxPillX1 = kLockX1;
 constexpr float kFxMinWidth = 6;  // the shortest strip drawn (design px)
+// + Cut: the Cuts lane gutter pill, where the Camera lane keeps Cam.
+constexpr float kCutPillX0 = kLockX0, kCutPillX1 = kLockX1;
+constexpr const char* kCutPillSplitTip =
+    "+ Cut: split this strip at the playhead and hand the second half to the next camera.";
+constexpr const char* kCutPillAddTip =
+    "+ Cut: cut to the edited camera at the playhead.";
+constexpr const char* kCutPillNoneTip =
+    "+ Cut: move the playhead into a gap, or at least 0.05 s inside a strip.";
 constexpr const char* kFxPillTip =
     "Browse FX: add a stock particle effect at the playhead, on the selected object or in "
     "front of the camera.";
@@ -288,6 +296,16 @@ double nice_step(double seconds_per_px) {
 
 void OverlayPanel::sync_stage(const EditorSnapshot& state) noexcept {
     stage_ui_ = state.stage;
+    // Pause map events: a persisted "off" is re-applied to a Stage session
+    // that still publishes its default (paused), at most every 1.5 s. The
+    // default needs no action, and a Replay session never sends one.
+    if (state.stage && state.enabled && state.ready && !state.busy && !stage_map_events_paused_ &&
+        (state.scene_appearance_flags & 8) != 0 && ImGui::GetCurrentContext()) {
+        const double now = ImGui::GetTime();
+        if (now >= stage_map_events_retry_ && now >= stage_map_events_pending_until_ &&
+            editor_enqueue(EditorAction::SetStageMapEvents, 0))
+            stage_map_events_retry_ = now + 1.5;
+    }
     // Stage opens the bottom dock on Campaths; Replay has nothing to show.
     if (stage_ui_ && timeline_mode() == 0)
         set_dock_mode(1);
@@ -402,8 +420,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     static const camera_cuts::Config kDefaultCameras{};
     const camera_cuts::Config& cameras = cuts_published ? *cuts_published : kDefaultCameras;
     const std::size_t cut_count = cameras.cuts.size();
-    // The shot's cameras (the full-shot guide, not the 32-row list page).
-    const auto graph = visualization_snapshot();
+    // The shot's cameras (the full-shot guide, not the 32-row list page). A
+    // freshly added camera without keys publishes the camera playback falls
+    // back to as its guide (keeping the cut-assembled preview alive): its
+    // Camera lane stays empty instead of showing another camera's diamonds.
+    const bool edited_camera_empty =
+        cuts_published && cameras.multicam() && cameras.keys[cameras.active] == 0;
+    const auto graph = edited_camera_empty ? std::shared_ptr<const VisualizationPath>{}
+                                           : visualization_snapshot();
     const std::size_t camera_count = graph ? graph->graph_keys().size() : 0;
     EditorCameraList camera_list{};
     const bool camera_list_ok = camera_count && editor_camera_list(camera_list) &&
@@ -1458,6 +1482,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                  mouse_x <= kFxPillX1 &&
                                  mouse_y >= std::max(fx_pill_top, kLanesY) &&
                                  mouse_y <= std::min(fx_pill_bottom, lanes_bottom);
+    // The + Cut pill in the Cuts lane's gutter.
+    const Lane* cuts_lane_ptr = nullptr;
+    for (const Lane& lane : lanes)
+        if (lane.kind == LaneCuts)
+            cuts_lane_ptr = &lane;
+    const float cut_pill_top = cuts_lane_ptr ? lane_top(*cuts_lane_ptr) + 1 : 0.0f;
+    const float cut_pill_bottom =
+        cuts_lane_ptr ? lane_top(*cuts_lane_ptr) + cuts_lane_ptr->h - 1 : 0.0f;
+    const bool cut_pill_visible =
+        cuts_lane_ptr && cut_pill_bottom > kLanesY && cut_pill_top < lanes_bottom;
+    const bool cut_pill_hovered = hovered && cut_pill_visible && mouse_x >= kCutPillX0 &&
+                                  mouse_x <= kCutPillX1 &&
+                                  mouse_y >= std::max(cut_pill_top, kLanesY) &&
+                                  mouse_y <= std::min(cut_pill_bottom, lanes_bottom);
+    const camera_cuts::PlusCut plus_cut =
+        camera_cuts::plan_plus_cut(cameras, now, double(duration));
     if (hovered && anim_.drag == DragNone && anim_.pan_button < 0 &&
         (hit_kind == 1 || hit_kind == 6 || hit_kind == 8) && hit_edge != 0)
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
@@ -1553,6 +1593,24 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.motion_trails = !anim_.motion_trails;
         } else if (ghosts_hovered) {
             anim_.onion_ghosts = !anim_.onion_ghosts;
+        } else if (cut_pill_hovered) {
+            // + Cut: split the strip under the playhead to the next camera,
+            // or cut to the edited camera in a gap (one Undo step either way).
+            if (plus_cut.ok) {
+                CameraPose p{};
+                for (int i = 0; i < 7; ++i)
+                    p[std::size_t(i)] = plus_cut.pose[i];
+                d.send(EditorAction::SceneAnimCut, double(plus_cut.value), &p);
+            }
+        } else if (hit_kind == 8 && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+            // Double-click a cut strip: edit that strip's camera.
+            const auto& cut = cameras.cuts[std::size_t(hit_index)];
+            set_single_sel(8, hit_index);
+            if (cut.cam_id != cameras.active && cameras.has(cut.cam_id)) {
+                CameraPose p{};
+                p[0] = camera_cuts::kCameraSelect;
+                d.send(EditorAction::SceneAnimCamera, double(cut.cam_id), &p);
+            }
         } else if (hit_kind == 8) {
             // A cut strip: edges trim, the body moves, a click selects it and
             // moves the playhead there.
@@ -2519,7 +2577,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             ImGui::Separator();
             const bool room = cameras.next_free() < camera_cuts::kMaxCameras;
-            if (ImGui::MenuItem("+ New Cam", nullptr, false, room)) {
+            if (ImGui::MenuItem("Add Camera", nullptr, false, room)) {
                 CameraPose p{};
                 p[0] = camera_cuts::kCameraAdd;
                 d.send(EditorAction::SceneAnimCamera, 0.0, &p);
@@ -2551,7 +2609,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const bool can_cut = !inside_cut && length >= camera_cuts::kCutMin &&
                                      cut_count < camera_cuts::kMaxCuts;
                 char item[64];
-                std::snprintf(item, sizeof(item), "+ Cut to %s at playhead",
+                std::snprintf(item, sizeof(item), "Cut here \xE2\x86\x92 %s",
                               cameras.name(cameras.active));
                 if (ImGui::MenuItem(item, nullptr, false, can_cut)) {
                     CameraPose p{};
@@ -2561,7 +2619,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     d.send(EditorAction::SceneAnimCut, double(cameras.active), &p);
                 }
                 bool solo = editor_anim_camera_solo();
-                if (ImGui::MenuItem("Preview edited camera only", nullptr, &solo))
+                char solo_item[64];
+                std::snprintf(solo_item, sizeof(solo_item), "Solo %s (ignore cuts)",
+                              cameras.name(cameras.active));
+                if (ImGui::MenuItem(solo_item, nullptr, &solo))
                     editor_set_anim_camera_solo(solo);
             }
         }
@@ -2852,7 +2913,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // Lane bodies.
     anim_.rects[21] = anim_.rects[22] = anim_.rects[23] = anim_.rects[24] = ImVec4();
-    anim_.rects[26] = ImVec4();
+    anim_.rects[26] = anim_.rects[30] = ImVec4();
     anim_.guides_shown = false;
     dl->PushClipRect(screen(17, kLanesY), screen(track_end, lanes_bottom), true);
     for (const Lane& lane : lanes) {
@@ -2915,6 +2976,40 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (lane.kind == LaneClip)
                 k::PaintText(dl, k::Role::Small, "Clip", screen(kTrackX - 34, top + 5), 14,
                              t::U32(t::text_dim));
+            if (lane.kind == LaneCuts) {
+                // + Cut: an edged pill in the Cuts lane's gutter, tinted with
+                // the camera it would cut to.
+                const bool live = editable && plus_cut.ok;
+                const bool hot = cut_pill_hovered && live && anim_.drag == DragNone;
+                const std::uint32_t target =
+                    plus_cut.split && plus_cut.pose[2] > 0 ? std::uint32_t(plus_cut.pose[2]) - 1
+                                                           : cameras.active;
+                const ImVec4 tint = cut_color(target);
+                ImVec4 fill = t::Mix(t::bg_field, tint, hot ? .34f : .16f);
+                ImVec4 edge = t::Mix(t::border_default, tint, hot ? .9f : .6f);
+                ImVec4 ink = hot ? t::text_primary : t::Mix(t::text_muted, t::text_primary, .5f);
+                if (!live) {
+                    fill.w *= .5f;
+                    edge.w *= .5f;
+                    ink = t::text_dim;
+                }
+                const ImVec2 lo = screen(kCutPillX0, top + 1),
+                             hi = screen(kCutPillX1, top + lane.h - 1);
+                dl->AddRectFilled(lo, hi, t::U32(fill), 3 * s);
+                dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
+                            t::U32(edge), 3 * s, 0, s);
+                const float text_w = k::TextWidth("+ Cut", k::Role::Small);
+                k::PaintText(dl, k::Role::Small, "+ Cut",
+                             screen(kCutPillX0 + (kCutPillX1 - kCutPillX0 - text_w) * .5f,
+                                    top + (lane.h - 14) * .5f),
+                             14, t::U32(ink));
+                anim_.rects[30] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                if (cut_pill_hovered && anim_.drag == DragNone &&
+                    !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+                    k::ShowTooltip(!plus_cut.ok     ? kCutPillNoneTip
+                                   : plus_cut.split ? kCutPillSplitTip
+                                                    : kCutPillAddTip);
+            }
             if (lane.kind == LaneFx && !lane.uid && lane.fx_track == 0) {
                 // + FX: a violet-edged pill in the bottom Stage FX world lane's
                 // gutter that opens Browse FX.
@@ -3070,9 +3165,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                                : over   ? .5f
                                                                         : .38f)),
                               3 * s);
+            // Strips of the edited camera (whose diamonds the Camera lane
+            // shows) wear a brighter border.
+            const bool edited = cut.cam_id == cameras.active;
             dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
-                        t::U32(selected ? t::text_primary : t::Mix(t::border_default, tint, .8f)),
-                        3 * s, 0, selected ? 1.5f * s : s);
+                        t::U32(selected ? t::text_primary
+                               : edited ? t::Mix(tint, t::text_primary, .45f)
+                                        : t::Mix(t::border_default, tint, .8f)),
+                        3 * s, 0, selected || edited ? 1.5f * s : s);
             if (over || dragging) {
                 // Hover-only trim grips.
                 const ImU32 grip = t::U32(t::Mix(tint, t::text_primary, .6f));
@@ -3092,11 +3192,30 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.rects[27] = ImVec4(lo.x, lo.y, hi.x, hi.y);
             ++anim_.cut_strips_drawn;
             if (over && !anim_.moved) {
-                char tip[96];
+                char tip[160];
                 std::snprintf(tip, sizeof(tip), "%s: %.2f s to %.2f s. Drag to move, edges trim, "
-                              "right-click to switch.", name, double(cut.start), cut.end());
+                              "double-click to edit, right-click to switch.", name,
+                              double(cut.start), cut.end());
                 k::ShowTooltip(tip);
             }
+        }
+    }
+    // A freshly added camera without keys: a calm hint centred in its empty
+    // Camera lane.
+    anim_.empty_camera_hint = false;
+    if (edited_camera_empty) {
+        const Lane& camera = lanes.front();
+        const float top = lane_top(camera);
+        char hint[96];
+        std::snprintf(hint, sizeof(hint), "Press K to capture %s's first angle",
+                      cameras.name(cameras.active));
+        const float text_w = k::TextWidth(hint, k::Role::Small);
+        const float lane_w = track_end - kTrackX;
+        if (text_w + 12 <= lane_w && top + camera.h > kLanesY && top < lanes_bottom) {
+            k::PaintText(dl, k::Role::Small, hint,
+                         screen(kTrackX + (lane_w - text_w) * .5f, top + (camera.h - 14) * .5f),
+                         14, t::U32(t::text_dim));
+            anim_.empty_camera_hint = true;
         }
     }
     // The camera lane: the shot's extent and its cameras as gold diamonds

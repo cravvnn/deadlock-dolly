@@ -890,6 +890,7 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
                                             const VisualizationPath& path) {
     anim_frustum_.line_count = 0;
     anim_frustum_.tag_visible = false;
+    std::snprintf(anim_frustum_tag_, sizeof(anim_frustum_tag_), "CAM");
     if (!rail_enabled() || timeline_mode() != 3 || editor_anim_camera_lock() ||
         !path.camera_count())
         return;
@@ -940,7 +941,11 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
         draw->AddLine(a, b, ink, width);
     }
     if (anim_frustum_.tag_visible) {
-        const char* tag = "CAM";
+        // Multi-camera shots name the camera on screen (CAM A, CAM B ...).
+        const auto cuts = editor_camera_cuts_snapshot();
+        camera_cuts::frustum_tag(cuts.get(), time, editor_anim_camera_solo(), anim_frustum_tag_,
+                                 sizeof(anim_frustum_tag_));
+        const char* tag = anim_frustum_tag_;
         const auto measured = ImGui::CalcTextSize(tag);
         const ImVec2 point(anim_frustum_.tag.x - measured.x * .5f,
                            anim_frustum_.tag.y - measured.y - 6 * panel_scale);

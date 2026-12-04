@@ -175,6 +175,7 @@ SANDBOX_DETAIL_ACTIONS = ("scene_sandbox_rig_detail",)
 #     op 5     every limb off and the pelvis back to 0, pose[1..5] = 0
 #     op 6     one baked bone override: pose[1] bone key, pose[2..4] pitch,
 #              yaw, roll, pose[5] = 0 (Off keeps the solved pose this way)
+#     op 7     legs Limit (pose[1] = 0) or Stretch (1), pose[2..5] = 0
 # Exact id: 177 rig_ik.
 SANDBOX_IK_ACTIONS = ("scene_sandbox_rig_ik",)
 # Appearance (Rig drawer Pose page), appended strictly after 177:
@@ -204,7 +205,10 @@ SANDBOX_APPEARANCE_ACTIONS = ("scene_sandbox_rig_mesh_groups", "scene_sandbox_ri
 #              transform and a light's look); op 1 retime key `value` to
 #              pose[1], pose[6] = 1 merges a drag; op 2 set key `value`'s
 #              easing to pose[1] (0 linear, 1 smooth, 2 step); op 3 delete
-#              key `value`. Unused values are 0.
+#              key `value`; op 4 (the Curves dock) set graph channel pose[1]
+#              of key `value` to pose[2] (anim_timeline.MOVE_CHANNELS, or a
+#              face detail index), pose[6] = 1 merges a drag. Unused values
+#              are 0.
 # Exact ids: 180 anim_timeline, 181 anim_clip, 182 anim_pose_key,
 # 183 anim_move_key.
 SANDBOX_ANIM_ACTIONS = ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
@@ -287,12 +291,20 @@ SANDBOX_ATTACH_ACTIONS = ("scene_sandbox_attach",)
 # Every edit is one Undo step (a merged drag included).
 # Exact ids: 195 scene_anim_camera, 196 scene_anim_cut.
 CAMERA_CUT_ACTIONS = ("scene_anim_camera", "scene_anim_cut")
+# Stage settings (the Scene drawer, Stage sessions only), appended strictly
+# after 196:
+#   set_stage_map_events: value 1 pauses the live map's events (the default:
+#                         passive soul payouts and soul crates stay off), 0
+#                         resumes them; no pose. Published back as bit 3 of
+#                         scene_appearance_flags.
+# Exact id: 197 set_stage_map_events.
+STAGE_SETTING_ACTIONS = ("set_stage_map_events",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
                   + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
                   + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
                   + CINEMA_ACTIONS + STAGE_FX_ACTIONS + SANDBOX_ATTACH_ACTIONS
-                  + CAMERA_CUT_ACTIONS)
+                  + CAMERA_CUT_ACTIONS + STAGE_SETTING_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -739,7 +751,7 @@ def pack_config(sequence, owner_sequence, ack_event, values):
     if type(pause_after_capture) is not bool:
         raise ValueError("Pause after capture must be a boolean")
     scene_appearance_flags = _uint(values.get("scene_appearance_flags", 0), "scene appearance flags")
-    if scene_appearance_flags > 7:
+    if scene_appearance_flags > 15:
         raise ValueError("Unknown scene appearance flags")
     owner = values.get("owner", "disabled")
     if owner not in OWNERS or owner == "unfocused":

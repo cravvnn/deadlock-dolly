@@ -995,6 +995,18 @@ static void sandbox_regressions() {
     ctx->NavNextActivateId = drawer()->GetID("Beam & shadows");
     frame();
     require(panel.sandbox_disclosure(1), "Beam & shadows did not open");
+    frame();
+    {
+        // The shadow-map budget: in the Scene list header (lights placed)
+        // and at the top of Beam & shadows, inside the drawer.
+        const ImVec4 header_budget = panel.sandbox_shadow_rect(0),
+                     beam_budget = panel.sandbox_shadow_rect(1);
+        const ImRect inner = drawer()->InnerRect;
+        require(header_budget.z > header_budget.x && beam_budget.z > beam_budget.x &&
+                    header_budget.x >= inner.Min.x - .5f && header_budget.z <= inner.Max.x + .5f &&
+                    beam_budget.z <= inner.Max.x + .5f && beam_budget.y > header_budget.w,
+                "Shadows: the budget readout is missing from the Scene header or Beam & shadows");
+    }
     ctx->NavNextActivateId = drawer()->GetID("Transform & layers");
     frame();
     require(panel.sandbox_disclosure(2), "Transform & layers did not open");
@@ -1663,6 +1675,120 @@ static void sandbox_regressions() {
                 "The right click did not restore the pose");
         require(count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
                 "The cancelled Rotate sent a transform");
+        // R, R: the gimbal-free trackball. Travel tilts freely (pitch / roll,
+        // not just yaw) and never moves the object; a right click restores the
+        // start angles and sends nothing.
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_R);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 1 &&
+                    !panel.sandbox_gizmo_trackball(),
+                "R did not start a screen-space modal Rotate");
+        require((panel.sandbox_transform_keys_mask() &
+                 (1u << unsigned(dolly::SceneKey::Rotate))) != 0,
+                "A modal Rotate does not claim R (it would level the view)");
+        key(ImGuiKey_R);
+        require(panel.sandbox_gizmo_trackball() && panel.sandbox_gizmo_axis() == -1,
+                "R pressed again did not enter the trackball");
+        io.AddMousePosEvent(at.x + 40, at.y + 50);
+        frame();
+        io.AddMousePosEvent(at.x + 70, at.y + 90);
+        frame();
+        require(std::abs(panel.sandbox_gizmo_live(3)) > 1.0 ||
+                    std::abs(panel.sandbox_gizmo_live(5)) > 1.0,
+                "The trackball did not tilt the object");
+        require(panel.sandbox_gizmo_live(0) == 300.0 && panel.sandbox_gizmo_live(1) == -150.0 &&
+                    panel.sandbox_gizmo_live(2) == -20.0 && panel.sandbox_gizmo_live(6) == 1.0,
+                "The trackball moved or scaled the object");
+        for (unsigned i = 3; i < 6; ++i)
+            require(std::isfinite(panel.sandbox_gizmo_live(i)), "The trackball produced NaN");
+        require(panel.sandbox_modal_hud_frame() == ImGui::GetFrameCount(),
+                "The trackball HUD pill did not draw");
+        // Z leaves the trackball for the Z lock (from the start angles).
+        key(ImGuiKey_Z);
+        require(!panel.sandbox_gizmo_trackball() && panel.sandbox_gizmo_axis() == 2 &&
+                    panel.sandbox_gizmo_live(3) == 0.0 && panel.sandbox_gizmo_live(5) == 0.0,
+                "Z did not leave the trackball for the Z lock");
+        key(ImGuiKey_R);
+        require(panel.sandbox_gizmo_trackball() && panel.sandbox_gizmo_axis() == -1,
+                "R did not return to the trackball");
+        io.AddMousePosEvent(at.x + 20, at.y + 60);
+        frame();
+        io.AddMouseButtonEvent(1, true);
+        frame();
+        // The right click cancels the modal transform; it never flies.
+        frame();
+        require(!panel.sandbox_fly_active(), "A right click on a modal Rotate started flight");
+        io.AddMouseButtonEvent(1, false);
+        frame();
+        require(!panel.sandbox_gizmo_modal() && !panel.sandbox_gizmo_trackball() &&
+                    count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
+                "The right click did not cancel the trackball");
+        // R, R, travel, Enter: exactly one transform with the tilt, in place.
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_R);
+        key(ImGuiKey_R);
+        io.AddMousePosEvent(at.x - 30, at.y + 60);
+        frame();
+        key(ImGuiKey_Enter);
+        require(!panel.sandbox_gizmo_modal() &&
+                    count_of(dolly::EditorAction::SceneSandboxTransform) == 1,
+                "Enter did not commit the trackball once");
+        for (const auto& event : observed_actions)
+            if (event.action == dolly::EditorAction::SceneSandboxTransform)
+                require(event.pose[0] == 300.0 && event.pose[1] == -150.0 &&
+                            event.pose[2] == -20.0 &&
+                            (std::abs(event.pose[3]) > 1.0 || std::abs(event.pose[5]) > 1.0),
+                        "The trackball committed the wrong pose");
+        stub.sequence += 2;
+        settle();
+        // G with Ctrl held: the origin lands on the surface (here the map
+        // ground fallback) under the pointer; releasing Ctrl carries on the
+        // plain move from there without a jump. Esc restores everything.
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        observed_actions.clear();
+        key(ImGuiKey_G);
+        require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 0,
+                "G did not start the surface-snap check");
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddMousePosEvent(at.x + 30, at.y + 120);
+        frame();
+        // The snapshot asked for: while it is pending the plain move carries
+        // on; without scene depth (WARP) it gives up and the map ground under
+        // the pointer answers instead.
+        require(dolly::weather_runtime::surface_snapshot_pending(),
+                "Ctrl surface snap did not ask for the depth snapshot");
+        for (int present = 0; present < 12 && dolly::weather_runtime::surface_snapshot_pending();
+             ++present)
+            dolly::weather_runtime::surface_snapshot_present(nullptr, nullptr, nullptr);
+        frame();
+        const bool surfaced = panel.sandbox_gizmo_surface();
+        require(surfaced, "Ctrl surface snap found no ground under the pointer");
+        for (unsigned i = 0; i < 3; ++i)
+            require(std::isfinite(panel.sandbox_gizmo_live(i)) &&
+                        std::abs(panel.sandbox_gizmo_live(i)) <= 1.0e6,
+                    "Ctrl surface snap produced a non-finite or runaway position");
+        if (surfaced)
+            require(panel.sandbox_gizmo_live(0) != 300.0 || panel.sandbox_gizmo_live(1) != -150.0,
+                    "Ctrl surface snap found a surface but did not move onto it");
+        require(!action_seen(dolly::EditorAction::UndoShot) &&
+                    !action_seen(dolly::EditorAction::SceneSandboxTransform),
+                "Ctrl during a modal Move sent an action");
+        const double surf_x = panel.sandbox_gizmo_live(0), surf_y = panel.sandbox_gizmo_live(1),
+                     surf_z = panel.sandbox_gizmo_live(2);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        frame();
+        require(!panel.sandbox_gizmo_surface() && panel.sandbox_gizmo_live(0) == surf_x &&
+                    panel.sandbox_gizmo_live(1) == surf_y && panel.sandbox_gizmo_live(2) == surf_z,
+                "Releasing Ctrl jumped the moved object");
+        key(ImGuiKey_Escape);
+        require(!panel.sandbox_gizmo_modal() &&
+                    count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
+                "Esc did not cancel the surface-snapped move");
         // S, travel, Enter: one Scale commit.
         io.AddMousePosEvent(at.x, at.y);
         frame();
@@ -5433,6 +5559,35 @@ static void rig_tab_regressions(const char* output) {
             settle(2);
             publish([&](rig::LimbIk& ik) { ik.pelvis_z = -16.0f; });
         }
+        // Legs: Limit | Stretch, Limit by default; Stretch is one unmerged op 7.
+        {
+            const ImVec4 limit = panel.sandbox_rig_rect(36), stretch = panel.sandbox_rig_rect(37);
+            require(!empty(limit) && !empty(stretch) && stretch.x > limit.z &&
+                        stretch.z <= header.z + .5f && !panel.sandbox_ik_shown().stretch,
+                    "Limb IK: the legs Limit | Stretch toggle is missing or spills");
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("Stretch##rig-ik-stretch");
+            frame();
+            settle(4);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneSandboxRigIk &&
+                        observed_actions[0].pose[0] == 7.0 && observed_actions[0].pose[1] == 1.0 &&
+                        observed_actions[0].pose[6] == 0.0,
+                    "Limb IK: Stretch did not send one unmerged op 7");
+            publish([&](rig::LimbIk& ik) { ik.stretch = true; });
+            observed_actions.clear();
+            ctx->NavNextActivateId = drawer()->GetID("Stretch##rig-ik-stretch");
+            frame();
+            settle(4);
+            require(observed_actions.empty(), "Limb IK: Stretch again sent another action");
+            ctx->NavNextActivateId = drawer()->GetID("Limit##rig-ik-limit");
+            frame();
+            settle(4);
+            require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 7.0 &&
+                        observed_actions[0].pose[1] == 0.0,
+                    "Limb IK: Limit did not send op 7 off");
+            publish([&](rig::LimbIk& ik) { ik.stretch = false; });
+        }
         // The viewport diamond of the selected L Leg (the hero is yawed 180).
         dolly::VisualizationView ik_view{};
         ik_view.pose = snapshot.pose;
@@ -6388,6 +6543,73 @@ static void rail_regressions(const char* output, bool motion = false) {
             require(observed_actions.empty(), "Scene checkboxes bypass playback guard");
             snapshot.playing = false;
             snapshot.scene_appearance_flags = 0;
+            // Pause map events: Stage only. Replay never draws or sends it.
+            {
+                const bool saved_stage = snapshot.stage;
+                const bool saved_choice = panel.stage_map_events_paused();
+                const unsigned saved_mode = panel.timeline_mode();
+                snapshot.stage = false;
+                frame();
+                frame();
+                require(panel.stage_map_events_rect().z == 0,
+                        "Pause map events is drawn in a Replay session");
+                observed_actions.clear();
+                ctx->NavNextActivateId = look->GetID("Pause map events##stage-map-events");
+                frame();
+                panel.set_stage_map_events_paused(false);
+                for (int i = 0; i < 4; ++i)
+                    frame();
+                for (const auto& sent_action : observed_actions)
+                    require(sent_action.action != dolly::EditorAction::SetStageMapEvents,
+                            "Replay sent a Pause map events action");
+                // Stage, published paused (bit 3): the box is checked; a click
+                // resumes the map's events with one action and remembers it.
+                snapshot.stage = true;
+                snapshot.scene_appearance_flags = 8;
+                panel.set_stage_map_events_paused(true);
+                activate_tab(3);
+                look = find("##rail-tab3");
+                frame();
+                const ImVec4 box = panel.stage_map_events_rect();
+                require(box.z > box.x && box.x >= look->Pos.x &&
+                            box.z <= look->Pos.x + look->Size.x,
+                        "Pause map events is missing from the Stage drawer");
+                observed_actions.clear();
+                ctx->NavNextActivateId = look->GetID("Pause map events##stage-map-events");
+                frame();
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SetStageMapEvents &&
+                            observed_actions[0].value == 0 && !panel.stage_map_events_paused(),
+                        "Pause map events did not send one Stage action to resume them");
+                // A Stage session still publishing the default is re-sent the
+                // remembered "off" (after the backoff), never "on".
+                observed_actions.clear();
+                const double until = ImGui::GetTime() + 2.0;
+                while (ImGui::GetTime() < until)
+                    frame();
+                bool resent = false;
+                for (const auto& sent_action : observed_actions)
+                    if (sent_action.action == dolly::EditorAction::SetStageMapEvents) {
+                        require(sent_action.value == 0, "The re-apply sent the wrong state");
+                        resent = true;
+                    }
+                require(resent, "A remembered off was not re-applied to the Stage session");
+                // Once the session publishes "running", nothing more is sent.
+                snapshot.scene_appearance_flags = 0;
+                observed_actions.clear();
+                for (int i = 0; i < 4; ++i)
+                    frame();
+                for (const auto& sent_action : observed_actions)
+                    require(sent_action.action != dolly::EditorAction::SetStageMapEvents,
+                            "A matching Stage session was sent Pause map events again");
+                panel.set_stage_map_events_paused(saved_choice);
+                snapshot.stage = saved_stage;
+                snapshot.scene_appearance_flags = 0;
+                frame();
+                panel.set_dock_mode(saved_mode);
+                frame();
+                observed_actions.clear();
+            }
             // Debug view dropdown in the Look drawer: enabled state, dispatch, and guards.
             snapshot.debug_view = 0;
             snapshot.debug_view_available = true;
@@ -7084,6 +7306,69 @@ static void rail_regressions(const char* output, bool motion = false) {
                     settle();
                     require(panel.curve_plot_rect(0).z > panel.curve_plot_rect(0).x,
                             "Redesigned Curves did not draw the real published graph");
+                    {
+                        // Ease bar on a smooth camera path (Broken slopes on
+                        // camera 1): Easy Ease = Auto tangents, Linear = the
+                        // secant slopes, Step stays off; F9 over the dock is
+                        // Easy Ease too. Each is one SetCameraPositionTangents.
+                        viewer.publish(curve_packet(10, 7, 0x12345678abcdef01ULL, 0, false, 0, 0,
+                                                    false, false, 3, 0, nullptr, nullptr, true,
+                                                    3, 5));
+                        viewer.tick();
+                        frame();
+                        frame();
+                        const ImVec4 linear = panel.curve_ease_rect(0),
+                                     smooth = panel.curve_ease_rect(1),
+                                     step = panel.curve_ease_rect(2);
+                        require(linear.z > linear.x && smooth.x > linear.z && step.x > smooth.z &&
+                                    panel.curve_source() == 0 &&
+                                    panel.curve_source_rect().z > panel.curve_source_rect().x,
+                                "Curves: the camera Ease bar or source switcher is missing");
+                        auto press_at = [&](const ImVec4& r) {
+                            io.AddMousePosEvent((r.x + r.z) * .5f, (r.y + r.w) * .5f);
+                            frame();
+                            io.AddMouseButtonEvent(0, true);
+                            frame();
+                            io.AddMouseButtonEvent(0, false);
+                            frame();
+                        };
+                        auto tangent_sent = [&](unsigned mode) {
+                            for (const auto& a : observed_actions)
+                                if (a.action == dolly::EditorAction::SetCameraPositionTangents &&
+                                    unsigned(a.value) % 4 == mode)
+                                    return true;
+                            return false;
+                        };
+                        observed_actions.clear();
+                        press_at(smooth);
+                        require(observed_actions.size() == 1 && tangent_sent(0) &&
+                                    observed_actions[0].pose[1] == 0 &&
+                                    observed_actions[0].pose[2] == 0,
+                                "Curves: Easy Ease did not request Auto tangents once");
+                        observed_actions.clear();
+                        press_at(linear);
+                        require(observed_actions.size() == 1 && tangent_sent(3),
+                                "Curves: Linear did not request the secant slopes");
+                        observed_actions.clear();
+                        press_at(step);
+                        require(observed_actions.empty(), "Curves: Step eased a camera key");
+                        io.AddMousePosEvent((smooth.x + smooth.z) * .5f, smooth.w + 60.0f);
+                        frame();
+                        require(panel.curve_ease_key_live(),
+                                "Curves: F9 is not claimed over the camera Curves dock");
+                        observed_actions.clear();
+                        io.AddKeyEvent(ImGuiKey_F9, true);
+                        frame();
+                        io.AddKeyEvent(ImGuiKey_F9, false);
+                        frame();
+                        require(observed_actions.size() == 1 && tangent_sent(0),
+                                "Curves: F9 did not apply Easy Ease to the camera key");
+                        io.AddMousePosEvent(-100, -100);
+                        viewer.publish(curve_packet());
+                        viewer.tick();
+                        frame();
+                        observed_actions.clear();
+                    }
                 } else if (tab == 7) {
                     auto* bar = find("##lite-timeline");
                     ctx->NavNextActivateId = bar->GetID("Stack graphs");

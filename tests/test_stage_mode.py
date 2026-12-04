@@ -253,6 +253,87 @@ class StageControllerTests(unittest.TestCase):
         for name in stage_mode.STAGE_QUIET_CVARS:
             self.assertNotIn(name, controller2._stage_restore)
 
+    def test_pause_map_events_is_stage_only_and_journaled(self):
+        originals = {
+            "citadel_tick_gold_payout_for_lowest": 60.0,
+            "citadel_tick_gold_payout_for_second_lowest": 30.0,
+            "citadel_tick_gold_comeback_redirect_payout": 15.0,
+            "citadel_tick_gold_start_time": 120.0,
+            "citadel_bot_passive_gold_enabled": 1.0,
+            "citadel_crate_spawn_enabled": 1.0,
+        }
+        controller, console = stage_controller()
+        console.values.update(originals)
+        # On by default: the preamble pauses them and the flag publishes bit 3.
+        self.assertTrue(controller.stage_map_events_paused())
+        controller._stage_npc_preamble()
+        self.assertEqual(controller.status()["scene_appearance_flags"] & 8, 8)
+        # Off: only the journaled quiet cvars are written back.
+        console.requests.clear()
+        controller.set_stage_map_events(False)
+        for name, original in originals.items():
+            self.assertEqual(console.values[name], original, name)
+            self.assertNotIn(name, controller._stage_restore)
+        sent = " ; ".join(console.requests)
+        for command in sent.replace(";", " ").split():
+            if command.startswith("citadel_"):
+                self.assertIn(command, stage_mode.STAGE_QUIET_CVARS)
+        self.assertFalse(controller.stage_map_events_paused())
+        self.assertEqual(controller.status()["scene_appearance_flags"] & 8, 0)
+        # A later map-entry preamble keeps them running.
+        controller._stage_npc_preamble()
+        self.assertEqual(console.values["citadel_crate_spawn_enabled"], 1.0)
+        # On again: silenced and journaled; disconnect restores the originals.
+        controller.set_stage_map_events(True)
+        for name, quiet in stage_mode.STAGE_QUIET_CVARS.items():
+            self.assertEqual(console.values[name], quiet, name)
+            self.assertEqual(controller._stage_restore[name], originals[name], name)
+        self.assertIsNone(controller._restore_stage_settings())
+        self.assertEqual(console.values["citadel_tick_gold_start_time"], 120.0)
+        with self.assertRaises(ValueError):
+            controller.set_stage_map_events(1)
+
+    def test_pause_map_events_never_touches_a_replay(self):
+        controller, console = stage_controller()
+        controller._stage_map = None  # a Replay session
+        console.requests.clear()
+        with self.assertRaises(RuntimeError):
+            controller.set_stage_map_events(False)
+        with self.assertRaises(RuntimeError):
+            controller.set_stage_map_events(True)
+        self.assertEqual(console.requests, [])
+        self.assertFalse(controller.stage_map_events_paused())
+        self.assertEqual(controller.status()["scene_appearance_flags"] & 8, 0)
+
+    def test_pause_map_events_action_is_stage_only(self):
+        from dolly import editor_dispatch
+        self.assertEqual(editor_wire.STAGE_SETTING_ACTIONS, ("set_stage_map_events",))
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1], "set_stage_map_events")
+        header = (Path(__file__).resolve().parents[1] / "native" / "include"
+                  / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SetStageMapEvents) == 197", header)
+        import test_scene_sandbox_wire as sandbox_cases
+        harness = sandbox_cases.DispatchTests()
+        app = harness.make_app()
+        calls = []
+        app.controller._stage_map = None  # a Replay session
+        app.controller.set_stage_map_events = lambda paused: calls.append(paused)
+        event = sandbox_cases.DispatchTests.event
+        with self.assertRaises(ValueError):
+            editor_dispatch.dispatch(app, event("set_stage_map_events", 0, None),
+                                     bridge=None, publish=lambda: None)
+        self.assertEqual(calls, [])
+        app.controller._stage_map = "dl_midtown"
+        editor_dispatch.dispatch(app, event("set_stage_map_events", 0, None),
+                                 bridge=None, publish=lambda: None)
+        editor_dispatch.dispatch(app, event("set_stage_map_events", 1, None),
+                                 bridge=None, publish=lambda: None)
+        self.assertEqual(calls, [False, True])
+        for bad in (2, 0.5, True):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                editor_dispatch.dispatch(app, event("set_stage_map_events", bad, None),
+                                         bridge=None, publish=lambda: None)
+
     def test_fixed_step_timing_has_no_replay_timescale(self):
         controller, console = stage_controller()
         console.values["demo_timescale"] = 0.5

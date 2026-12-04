@@ -128,6 +128,12 @@ const char* sandbox_drop_kind(const SandboxUiState& sandbox) {
     }
 }
 
+// The world point under `screen` from the Ready depth snapshot (roofs,
+// stairs, props, streets), else the map ground under it. `source` is 0 for
+// the depth surface, 1 for the ground. False with no usable hit.
+bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point, int& source,
+                      bool snap_grid, double place_distance = kPlaceDistanceDefault);
+
 bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, ImVec2 screen,
                       Vec3& point) {
     if (!sandbox.ground || sandbox.drag_distance_override) {
@@ -141,6 +147,15 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
     // own 3D preview existed. A CPU lookup: no lag, and the preview can never
     // occlude itself (the live depth under the cursor would hit the preview,
     // then the floor, then the preview again, every other frame).
+    int source = 1;
+    const bool hit =
+        surface_point_at(view, screen, point, source, sandbox.snap_grid, sandbox.place_distance);
+    sandbox.drop_source = source;
+    return hit;
+}
+
+bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point, int& source,
+                      bool snap_grid, double place_distance) {
     float sampled[3]{};
     if (weather_runtime::sample_surface_snapshot(screen.x, screen.y, float(view.width),
                                                  float(view.height), sampled)) {
@@ -154,8 +169,8 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
             const double dy = double(projected.y) - double(screen.y);
             if (dx * dx + dy * dy <= kProbeScreenRadius * kProbeScreenRadius) {
                 point = world;
-                sandbox.drop_source = 0;
-                if (sandbox.snap_grid) {
+                source = 0;
+                if (snap_grid) {
                     // Snap the horizontal grid only: rounding Z would lift the
                     // drop off the roof or stair the depth snapshot found.
                     point[0] = std::round(point[0] / 16.0) * 16.0;
@@ -166,7 +181,7 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
         }
     }
     // Map ground: the baked collision grid, then the aim ray, then refinement.
-    sandbox.drop_source = 1;
+    source = 1;
     double plane_z = 0.0;
     float map_z = 0.0f;
     if (weather_runtime::ground_height_at(float(view.pose[0]), float(view.pose[1]),
@@ -175,7 +190,7 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
     } else if (view.pose[2] <= 0.0 || view.pose[2] > 512.0) {
         plane_z = view.pose[2] - 128.0;
     }
-    if (!object_place_view(view, screen.x, screen.y, PlaceMode::Ground, sandbox.place_distance,
+    if (!object_place_view(view, screen.x, screen.y, PlaceMode::Ground, place_distance,
                            plane_z, point))
         return false;
     for (int step = 0; step < 3; ++step) {
@@ -191,7 +206,7 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
             break;
         point = refined;
     }
-    if (sandbox.snap_grid)
+    if (snap_grid)
         object_snap_point(point, 16.0);
     return true;
 }
@@ -753,6 +768,11 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.orbit.active = false;
     sandbox.orbit.pending = false;
     sandbox.orbit.handoff_sent = false;
+    sandbox.fly.active = false;
+    sandbox.fly.pending = false;
+    sandbox.fly.handoff_sent = false;
+    sandbox.gizmo.trackball = false;
+    sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
     sandbox.fx_browser.open = false;
     sandbox.fx_browser.rect = ImVec4();
     clip_browser_frame(*rail_design_, true);
@@ -828,6 +848,23 @@ int OverlayPanel::sandbox_gizmo_axis() const noexcept {
 double OverlayPanel::sandbox_gizmo_live(unsigned index) const noexcept {
     return rail_design_ && index < 7 ? rail_design_->sandbox.gizmo.live[index] : 0.0;
 }
+bool OverlayPanel::sandbox_fly_active() const noexcept {
+    return rail_design_ && rail_design_->sandbox.fly.active;
+}
+int OverlayPanel::sandbox_fly_steps() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.fly.steps : 0;
+}
+double OverlayPanel::sandbox_fly_speed() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.fly.speed : 1.0;
+}
+bool OverlayPanel::sandbox_gizmo_trackball() const noexcept {
+    return rail_design_ && rail_design_->sandbox.gizmo.active &&
+           rail_design_->sandbox.gizmo.trackball;
+}
+bool OverlayPanel::sandbox_gizmo_surface() const noexcept {
+    return rail_design_ && rail_design_->sandbox.gizmo.active &&
+           rail_design_->sandbox.gizmo.surface_snap && rail_design_->sandbox.gizmo.surface_hit;
+}
 ImVec4 OverlayPanel::sandbox_modal_hud_rect() const noexcept {
     return rail_design_ ? rail_design_->sandbox.gizmo.hud_rect : ImVec4();
 }
@@ -876,6 +913,11 @@ bool OverlayPanel::sandbox_clip_favorite(std::uint32_t id) const noexcept {
 }
 int OverlayPanel::sandbox_clip_cursor() const noexcept {
     return rail_design_ ? rail_design_->sandbox.clips.cursor : -1;
+}
+ImVec4 OverlayPanel::sandbox_shadow_rect(unsigned which) const noexcept {
+    if (!rail_design_ || which >= std::size(rail_design_->sandbox.shadow_rects))
+        return {};
+    return rail_design_->sandbox.shadow_rects[which];
 }
 ImVec4 OverlayPanel::sandbox_rig_rect(unsigned which) const noexcept {
     if (!rail_design_ || which >= std::size(rail_design_->sandbox.rig_rects))
@@ -1149,6 +1191,117 @@ void OverlayPanel::update_viewport_orbit(const EditorSnapshot& state, bool over_
     }
 }
 
+// Right mouse held over the open viewport: temporary flight of the live
+// paused camera, through the same orbit steps as the middle-mouse orbit (only
+// the live manual pose moves: no saved camera, project state or Undo entry).
+// Never over chrome (drawers, the dock, popups), during another gesture (a
+// modal G / R / S cancels on the right click instead), while a text field
+// or widget is active, or with another mouse button down. The press arms a
+// pending flight, so a held non-manual camera hands over in place first.
+void OverlayPanel::update_viewport_fly(const EditorSnapshot& state, bool over_chrome,
+                                       bool cancel) {
+    if (!rail_design_)
+        return;
+    auto& sandbox = rail_design_->sandbox;
+    auto& fly = sandbox.fly;
+    auto& io = ImGui::GetIO();
+    const bool panel_view = state.enabled && state.ready && state.paused && !state.playing &&
+                            state.focused && !state.attach_preview && !state.bone_picker &&
+                            !state.object_picker && state.owner == EditorOwner::Panel &&
+                            state.horizontal_fov > 1 && !rail_picker_mode_ &&
+                            !editor_recording_locks_cameras(editor_recording_status().state);
+    const auto stop = [&] {
+        fly.active = false;
+        fly.pending = false;
+        fly.handoff_sent = false;
+    };
+    const bool other_gesture = sandbox.drag_active || sandbox.gizmo.active ||
+                               sandbox.ring.active || sandbox.ik_drag.active ||
+                               sandbox.orbit.active || sandbox.orbit.pending;
+    if (!panel_view || cancel || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || other_gesture ||
+        !ImGui::IsMouseDown(1) || ImGui::IsMouseDown(0) || ImGui::IsMouseDown(2) ||
+        io.WantTextInput) {
+        stop();
+        return;
+    }
+    if (!fly.active && !fly.pending) {
+        const bool dock_busy = anim_.drag != 0 || anim_.pan_button >= 0 || anim_.bar_drag != 0 ||
+                               anim_.vbar_drag;
+        if (!ImGui::IsMouseClicked(1) || over_chrome || dock_busy || ImGui::IsAnyItemActive() ||
+            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
+            return;
+        fly.pending = true;
+        if (!state.manual_active && !state.busy && !fly.handoff_sent &&
+            editor_enqueue(EditorAction::Panel, 2))
+            fly.handoff_sent = true;
+    }
+    const bool camera_live = state.manual_active && !state.busy;
+    if (fly.pending && camera_live) {
+        fly.pending = false;
+        fly.handoff_sent = false;
+        fly.active = true;
+        fly.last = io.MousePos;
+        // Flying away takes the camera back from the Anim lock.
+        editor_set_anim_camera_lock(false);
+    }
+    if (!fly.active)
+        return;
+    if (!state.manual_active) {
+        stop();
+        return;
+    }
+    // The wheel sets the pace while flying (never dollies or zooms a dock).
+    if (io.MouseWheel != 0.0f) {
+        fly.speed = std::clamp(fly.speed * std::pow(1.25, double(io.MouseWheel)), 0.1, 10.0);
+        io.MouseWheel = 0.0f;
+    }
+    if (state.busy) {
+        // Keep the held flight across a brief busy tick without a jump.
+        fly.last = io.MousePos;
+        return;
+    }
+    const float scale = rail_layout_scale(io.DisplaySize);
+    const double dx = double(io.MousePos.x) - double(fly.last.x);
+    const double dy = double(io.MousePos.y) - double(fly.last.y);
+    fly.last = io.MousePos;
+    OrbitStep step{};
+    CameraPose pose = state.pose;
+    // Mouse look: turn about the camera itself.
+    if ((dx != 0.0 || dy != 0.0) && std::isfinite(dx) && std::isfinite(dy)) {
+        const double rate = kOrbitDegreesPerPixel * .75 / double(std::max(scale, .25f));
+        step.has_pivot = true;
+        for (int axis = 0; axis < 3; ++axis)
+            step.pivot[axis] = pose[std::size_t(axis)];
+        step.yaw = -dx * rate;
+        step.pitch = dy * rate;
+    }
+    // W A S D in the camera's basis, E / Space up and Q / Ctrl down in world Z.
+    const double forward = (ImGui::IsKeyDown(ImGuiKey_W) ? 1.0 : 0.0) -
+                           (ImGui::IsKeyDown(ImGuiKey_S) ? 1.0 : 0.0);
+    const double right = (ImGui::IsKeyDown(ImGuiKey_D) ? 1.0 : 0.0) -
+                         (ImGui::IsKeyDown(ImGuiKey_A) ? 1.0 : 0.0);
+    const double up =
+        ((ImGui::IsKeyDown(ImGuiKey_E) || ImGui::IsKeyDown(ImGuiKey_Space)) ? 1.0 : 0.0) -
+        ((ImGui::IsKeyDown(ImGuiKey_Q) || io.KeyCtrl) ? 1.0 : 0.0);
+    const double dt = std::clamp(double(io.DeltaTime), 0.0, .1);
+    if ((forward != 0.0 || right != 0.0 || up != 0.0) && dt > 0.0) {
+        const double base = std::isfinite(state.speed) && state.speed > 0 ? state.speed : 400.0;
+        const double travel = base * fly.speed * (io.KeyShift ? 3.0 : 1.0) * dt;
+        const SourceAxes axes = source_axes(pose[3], pose[4], pose[5]);
+        double move[3]{};
+        for (int axis = 0; axis < 3; ++axis)
+            move[axis] = forward * axes.forward[std::size_t(axis)] +
+                         right * axes.right[std::size_t(axis)];
+        move[2] += up;
+        const double length = std::sqrt(move[0] * move[0] + move[1] * move[1] + move[2] * move[2]);
+        if (length > 1e-9 && std::isfinite(length))
+            for (int axis = 0; axis < 3; ++axis)
+                step.pan[axis] = move[axis] / length * travel;
+    }
+    if (!step.empty() && editor_request_orbit(step))
+        ++fly.steps;
+}
+
 void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Consume the Escape handoff even when this frame cannot draw: the panel
     // already lowered its gesture state, and a stale request must not cancel a
@@ -1237,7 +1390,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     const bool in_scene = io.MousePos.x >= 0 && io.MousePos.x <= display_w &&
                           io.MousePos.y >= top && io.MousePos.y <= display_h && !over_drawer;
 
-    // F8 middle-mouse orbit, pan and wheel dolly: any view, empty scene included.
+    // RMB-hold flight, then the F8 middle-mouse orbit, pan and wheel dolly:
+    // any view, empty scene included.
+    update_viewport_fly(state, !in_scene, cancel_requested);
     update_viewport_orbit(state, !in_scene);
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
@@ -1252,6 +1407,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             scene_sandbox_runtime::clear_drag_override();
         sandbox.gizmo.active = false;
         sandbox.gizmo.modal = false;
+        sandbox.gizmo.trackball = false;
+        sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
         sandbox.gizmo.override_active = false;
         sandbox.gizmo.override_until = -1;
         sandbox.gizmo.override_seq = 0;
@@ -1399,15 +1556,23 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 scene_sandbox_runtime::clear_drag_override();
             gizmo.active = false;
             gizmo.modal = false;
+            gizmo.trackball = false;
             gizmo.override_active = false;
             gizmo.override_until = -1;
             gizmo.override_seq = 0;
+            if (gizmo.surface_snap)
+                weather_runtime::clear_surface_snapshot();
+            gizmo.surface_snap = gizmo.surface_hit = false;
         };
         // Every frame of a gesture: push the live pose to the runtime (a held
         // prop's offset on its bone).
         const auto push_live = [&] {
             double row[7];
             row_of(gizmo.uid, gizmo.live, row);
+            // Ctrl surface snap: keep the object out of the one depth snapshot
+            // for the frame or two it takes, so it never lands on itself.
+            if (gizmo.surface_snap && weather_runtime::surface_snapshot_pending())
+                row[2] -= 16384.0;
             const float position[3] = {float(row[0]), float(row[1]), float(row[2])};
             const float angles[3] = {float(row[3]), float(row[4]), float(row[5])};
             scene_sandbox_runtime::set_drag_override(gizmo.uid, position, angles,
@@ -1445,6 +1610,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
             gizmo.active = false;
             gizmo.modal = false;
+            gizmo.trackball = false;
+            if (gizmo.surface_snap)
+                weather_runtime::clear_surface_snapshot();
+            gizmo.surface_snap = gizmo.surface_hit = false;
         };
         // Move from the gesture's own anchor pose. The published position
         // trails the drag, so using it here would re-derive the pixel -> world
@@ -1498,6 +1667,47 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
         };
+        // Move with Ctrl held: the origin lands on the depth surface (or map
+        // ground) under the pointer, through the same drag-start snapshot the
+        // Asset Browser's tile drops use; an X / Y / Z lock only takes that
+        // component. Ctrl's fine pace is off while moving. With no surface
+        // under the pointer the plain move carries on. The anchors follow every
+        // snapped frame, so pressing or releasing Ctrl never jumps.
+        const auto move_frame = [&](const scrub::Mods& mods) {
+            const bool want = gizmo.mode == 0 && io.KeyCtrl;
+            if (want != gizmo.surface_snap) {
+                gizmo.surface_snap = want;
+                gizmo.surface_hit = false;
+                gizmo.base_mouse = io.MousePos;
+                for (int axis = 0; axis < 7; ++axis)
+                    gizmo.base[axis] = gizmo.live[axis];
+                if (!want)
+                    weather_runtime::clear_surface_snapshot();
+            }
+            if (!want) {
+                apply_move(mods);
+                return;
+            }
+            weather_runtime::begin_surface_snapshot(view.pose.data());
+            Vec3 hit{};
+            int source = 1;
+            double snapped[3]{};
+            gizmo.surface_hit =
+                in_scene && !weather_runtime::surface_snapshot_pending() &&
+                surface_point_at(view, io.MousePos, hit, source, false) &&
+                ss::surface_snap_position(gizmo.live, hit.data(), gizmo.axis, snapped);
+            if (!gizmo.surface_hit) {
+                apply_move(mods);
+                return;
+            }
+            for (int axis = 0; axis < 3; ++axis)
+                gizmo.live[axis] = snapped[axis];
+            if (io.MouseWheel != 0.0f)
+                consume_wheel();
+            gizmo.base_mouse = io.MousePos;
+            for (int axis = 0; axis < 7; ++axis)
+                gizmo.base[axis] = gizmo.live[axis];
+        };
         double scale_min = double(ss::kScaleMin);
         double scale_max = double(ss::kScaleMax);
         {
@@ -1518,8 +1728,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             // Blender-style modal transform: no button is held. The pointer
             // drives the live pose; X / Y / Z lock an axis (Move / Rotate), a
             // left click or Enter commits once, a right click or Escape
-            // restores the start pose and sends nothing.
-            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            // restores the start pose and sends nothing. Moving, Ctrl snaps to
+            // the surface instead of the fine pace.
+            const scrub::Mods mods =
+                scrub::FromKeys(io.KeyCtrl && gizmo.mode != 0, io.KeyShift, io.KeyAlt);
             if (mods.snap)
                 ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
                                    ImGuiInputFlags_LockUntilRelease);
@@ -1551,7 +1763,43 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         if (scene_chord_pressed(
                                 SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), true))
                             pressed_axis = axis;
+                const Vec3 pivot{gizmo.start[0], gizmo.start[1], gizmo.start[2]};
+                ImVec2 centre = gizmo.start_mouse;
+                project_world(view, pivot, centre);
+                const double from_x = double(io.MousePos.x) - double(centre.x);
+                const double from_y = double(io.MousePos.y) - double(centre.y);
+                const double distance = std::sqrt(from_x * from_x + from_y * from_y);
+                // Rotate, R again: toggle the gimbal-free trackball (from the
+                // start pose, any axis lock cleared).
+                if (gizmo.mode == 1 && pressed_axis < 0 &&
+                    scene_chord_pressed(SceneKey::Rotate, true)) {
+                    const ImGuiKey rotate_key =
+                        imgui_key_for_vk(editor_scene_key(SceneKey::Rotate).vk);
+                    if (rotate_key != ImGuiKey_None)
+                        ImGui::SetKeyOwner(rotate_key, hit_id, ImGuiInputFlags_LockThisFrame);
+                    gizmo.trackball = !gizmo.trackball;
+                    gizmo.axis = -1;
+                    for (int axis = 0; axis < 7; ++axis)
+                        gizmo.base[axis] = gizmo.live[axis] = gizmo.start[axis];
+                    const double start_angles[3]{gizmo.start[3], gizmo.start[4],
+                                                 gizmo.start[5]};
+                    const ss::Quat q = ss::quat_from_angles(start_angles);
+                    gizmo.trackball_q[0] = q.w;
+                    gizmo.trackball_q[1] = q.x;
+                    gizmo.trackball_q[2] = q.y;
+                    gizmo.trackball_q[3] = q.z;
+                    gizmo.trackball_mouse = io.MousePos;
+                    gizmo.prev_angle = std::atan2(-from_y, from_x);
+                    gizmo.turn = 0;
+                    gizmo.mods = mods.bits();
+                }
                 if (pressed_axis >= 0) {
+                    // An axis lock leaves the trackball for that world axis.
+                    if (gizmo.trackball) {
+                        gizmo.trackball = false;
+                        gizmo.prev_angle = std::atan2(-from_y, from_x);
+                        gizmo.turn = 0;
+                    }
                     const ImGuiKey axis_key = imgui_key_for_vk(
                         editor_scene_key(SceneKey(unsigned(SceneKey::AxisX) +
                                                   unsigned(pressed_axis)))
@@ -1567,12 +1815,6 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     gizmo.base_mouse = gizmo.start_mouse;
                     gizmo.mods = mods.bits();
                 }
-                const Vec3 pivot{gizmo.start[0], gizmo.start[1], gizmo.start[2]};
-                ImVec2 centre = gizmo.start_mouse;
-                project_world(view, pivot, centre);
-                const double from_x = double(io.MousePos.x) - double(centre.x);
-                const double from_y = double(io.MousePos.y) - double(centre.y);
-                const double distance = std::sqrt(from_x * from_x + from_y * from_y);
                 if (mods.bits() != gizmo.mods) {
                     // A scrub key restarts the anchor at the current pose.
                     gizmo.mods = mods.bits();
@@ -1582,7 +1824,33 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     gizmo.start_distance = distance;
                 }
                 if (gizmo.mode == 0) {
-                    apply_move(mods);
+                    move_frame(mods);
+                } else if (gizmo.mode == 1 && gizmo.trackball) {
+                    // Trackball: horizontal travel turns about the view's up,
+                    // vertical about its right, composed as quaternions.
+                    const double dx =
+                        double(io.MousePos.x) - double(gizmo.trackball_mouse.x);
+                    const double dy =
+                        double(io.MousePos.y) - double(gizmo.trackball_mouse.y);
+                    gizmo.trackball_mouse = io.MousePos;
+                    const SourceAxes camera = source_axes(view.pose[3], view.pose[4], view.pose[5]);
+                    ss::Quat q{gizmo.trackball_q[0], gizmo.trackball_q[1], gizmo.trackball_q[2],
+                               gizmo.trackball_q[3]};
+                    double turned[3]{};
+                    if (ss::trackball_rotate(q, camera.up, camera.right, dx, dy,
+                                             ss::kTrackballDegreesPerPixel *
+                                                 scrub::GizmoRate(mods)) &&
+                        ss::angles_from_quat(q, turned)) {
+                        gizmo.trackball_q[0] = q.w;
+                        gizmo.trackball_q[1] = q.x;
+                        gizmo.trackball_q[2] = q.y;
+                        gizmo.trackball_q[3] = q.z;
+                        for (int component = 0; component < 3; ++component)
+                            gizmo.live[component + 3] = turned[component];
+                    }
+                    for (int component = 0; component < 3; ++component)
+                        gizmo.live[component] = gizmo.start[component];
+                    gizmo.live[6] = gizmo.start[6];
                 } else if (gizmo.mode == 1) {
                     // Turn with the pointer around the object's projected
                     // centre; the travel is unwrapped frame to frame so it can
@@ -1639,8 +1907,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         } else if (ImGui::IsMouseDown(0)) {
             // The scrub keys are live (Ctrl fine 0.2x, Shift fast 2.5x, Alt snap):
             // any change mid-drag restarts the gesture anchor at the current pose
-            // so there is never a jump.
-            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt);
+            // so there is never a jump. Moving, Ctrl snaps to the surface.
+            const scrub::Mods mods =
+                scrub::FromKeys(io.KeyCtrl && gizmo.mode != 0, io.KeyShift, io.KeyAlt);
             // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
             if (mods.snap)
                 ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
@@ -1658,7 +1927,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const double dy = (double(io.MousePos.y) - double(gizmo.base_mouse.y)) * factor;
             double* live = gizmo.live;
             if (gizmo.mode == 0) {
-                apply_move(mods);
+                move_frame(mods);
             } else if (gizmo.mode == 1) {
                 live[4] = object_rotate_from_drag(gizmo.base[4], dx);
                 if (snap_turn)
@@ -1918,7 +2187,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // A gesture that ended elsewhere (the drawer, a cancel) leaves no preview.
     if (!sandbox.drag_active) {
         end_drag_preview(sandbox, false);
-        weather_runtime::clear_surface_snapshot();
+        // A Ctrl surface-snapped move keeps its own snapshot.
+        if (!(sandbox.gizmo.active && sandbox.gizmo.surface_snap))
+            weather_runtime::clear_surface_snapshot();
     }
     bool drop_ready = false;
     bool drop_handoff = false;
@@ -2793,6 +3064,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
         if (sandbox.gizmo.active && sandbox.gizmo.modal && sandbox.gizmo.mode != 2)
             active_mask |= kAxisMask;
+        // Modal Rotate: R again toggles the trackball (never Level view).
+        if (sandbox.gizmo.active && sandbox.gizmo.modal && sandbox.gizmo.mode == 1)
+            active_mask |= 1u << unsigned(SceneKey::Rotate);
         sandbox_keys_mask_ = active_mask;
         if (keys_ready) {
             const ss::Item& item = scene.items[sandbox.selected];
@@ -2814,6 +3088,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.modal = true;
                 gizmo.mode = mode;
                 gizmo.axis = -1;
+                gizmo.trackball = false;
+                gizmo.surface_snap = gizmo.surface_hit = false;
                 gizmo.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
                 gizmo.uid = item.uid;
                 gizmo.base_mouse = gizmo.start_mouse = io.MousePos;
@@ -2831,15 +3107,18 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.turn = 0;
                 gizmo.prev_angle = std::atan2(-from_y, from_x);
                 gizmo.start_distance = std::sqrt(from_x * from_x + from_y * from_y);
-                sandbox_keys_mask_ = mode != 2 ? kAxisMask : 0u;
+                sandbox_keys_mask_ = mode == 2   ? 0u
+                                     : mode == 1 ? kAxisMask | (1u << unsigned(SceneKey::Rotate))
+                                                 : kAxisMask;
             }
         }
     }
 
     // Safe viewport hotkeys, only while Objects and lights is the live page, no
     // text field owns the keyboard and a placed object is selected.
-    if (state.paused && !state.busy && !sandbox.drag_active && !sandbox.gizmo.active &&
-        !ring.active && !io.WantTextInput && !ImGui::IsAnyItemActive() && sandbox.selected < scene_count) {
+    if (state.paused && !state.busy && !sandbox.busy() && !sandbox.fly.pending &&
+        !ImGui::IsMouseDown(1) && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
+        sandbox.selected < scene_count) {
         const unsigned selected = sandbox.selected;
         // The Anim dock draws after the viewport and deletes its own selected
         // clip or key on Delete: with a timeline item selected, or the pointer
@@ -2931,8 +3210,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const int mode = std::clamp(gizmo.mode, 0, 2);
         const bool locked = gizmo.axis >= 0 && gizmo.axis < 3;
         char title[48];
+        const bool surface = mode == 0 && gizmo.surface_snap && gizmo.surface_hit;
+        const bool trackball = mode == 1 && gizmo.trackball;
         if (mode == 2)
             std::snprintf(title, sizeof(title), "Scale");
+        else if (trackball)
+            std::snprintf(title, sizeof(title), "Rotate \xC2\xB7 Trackball");
+        else if (surface)
+            std::snprintf(title, sizeof(title), "Move \xC2\xB7 Surface%s%s",
+                          locked ? " " : "", locked ? kAxisNames[gizmo.axis] : "");
         else
             std::snprintf(title, sizeof(title), "%s \xC2\xB7 %s", kModeNames[mode],
                           locked ? kAxisNames[gizmo.axis] : mode == 0 ? "Free" : "Yaw");
@@ -2949,6 +3235,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const double dz = gizmo.live[2] - gizmo.start[2];
             std::snprintf(value, sizeof(value), "%.1f u%s%s", std::sqrt(dx * dx + dy * dy + dz * dz),
                           pace, (held & 4u) ? " Snap" : "");
+        } else if (trackball) {
+            // The total turn from the start orientation.
+            const double start_angles[3]{gizmo.start[3], gizmo.start[4], gizmo.start[5]};
+            const ss::Quat a = ss::quat_from_angles(start_angles);
+            const ss::Quat b{gizmo.trackball_q[0], gizmo.trackball_q[1], gizmo.trackball_q[2],
+                             gizmo.trackball_q[3]};
+            const double dot = std::clamp(
+                std::abs(a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z), 0.0, 1.0);
+            std::snprintf(value, sizeof(value), "%.1f\xC2\xB0%s", 2.0 * std::acos(dot) * 180.0 / kModalPi,
+                          pace);
         } else if (mode == 1) {
             double shown = gizmo.turn;
             if (sandbox.snap_angle || (held & 4u))
@@ -2964,9 +3260,24 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis],
                             sizeof(keys[axis]));
         char hint[160];
+        char rotate_key[24];
+        scene_key_label(SceneKey::Rotate, rotate_key, sizeof(rotate_key));
         if (mode == 2)
             std::snprintf(hint, sizeof(hint),
                           "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel");
+        else if (mode == 1 && rotate_key[0])
+            std::snprintf(hint, sizeof(hint),
+                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis "
+                          "\xC2\xB7 %s %s",
+                          keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
+                          keys[2][0] ? keys[2] : "-", rotate_key,
+                          trackball ? "Screen" : "Trackball");
+        else if (mode == 0)
+            std::snprintf(hint, sizeof(hint),
+                          "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis "
+                          "\xC2\xB7 Ctrl Surface",
+                          keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
+                          keys[2][0] ? keys[2] : "-");
         else
             std::snprintf(hint, sizeof(hint),
                           "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis",
@@ -3011,8 +3322,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         // Which scrub keys shape this gesture.
         const unsigned held = gizmo.mods;
         const char* const pace = (held & 1u) ? " (Fine)" : (held & 2u) ? " (Fast)" : "";
-        char suffix[24];
-        std::snprintf(suffix, sizeof(suffix), "%s%s", pace, (held & 4u) ? " (Snap)" : "");
+        char suffix[40];
+        std::snprintf(suffix, sizeof(suffix), "%s%s%s", pace, (held & 4u) ? " (Snap)" : "",
+                      gizmo.mode == 0 && gizmo.surface_snap && gizmo.surface_hit ? " (Surface)"
+                                                                                 : "");
         // Move readouts measure from the gesture start and carry the live
         // camera depth, which is what the wheel pushes and pulls.
         const double depth_x = gizmo.live[0] - view.pose[0];

@@ -1479,7 +1479,26 @@ void stage_session_checks(Fixture& f) {
                  "An invalid playback speed leaked into the Stage timescale", 0);
     }
     set_speed(.25);
+    // Pause map events (197): a Stage session takes 0 / 1 with no pose; a
+    // Replay session never does.
+    {
+        CameraPose junk{};
+        dolly::gAcknowledged = dolly::gLastEvent;
+        const auto serial = dolly::gLastEvent;
+        require(editor_enqueue(EditorAction::SetStageMapEvents, 0) &&
+                    editor_enqueue(EditorAction::SetStageMapEvents, 1) &&
+                    dolly::gEvents[(serial + 1) % kEditorEventCount].action ==
+                        std::uint32_t(EditorAction::SetStageMapEvents),
+                "A Stage session refused Pause map events");
+        require(!editor_enqueue(EditorAction::SetStageMapEvents, 2) &&
+                    !editor_enqueue(EditorAction::SetStageMapEvents, 1, &junk),
+                "Pause map events accepted a bad value or a pose");
+        dolly::gAcknowledged = dolly::gLastEvent;
+    }
     set_stage(false);
+    require(!editor_enqueue(EditorAction::SetStageMapEvents, 0) &&
+                !editor_enqueue(EditorAction::SetStageMapEvents, 1),
+            "A Replay session accepted Pause map events");
     close_to(editor_stage_playback_speed(), 1.0, "A replay session ran at the Stage timescale",
              0);
     set_stage(true);
@@ -4442,8 +4461,9 @@ void run() {
                 "Busy editor changed capture pause preference");
         require(editor_snapshot().scene_appearance_flags == 7,
                 "Scene appearance state was lost in the desktop/native publication");
+        // Bit 3 (Stage map events paused) is known; bit 4 and up are not.
         config.sequence += 2;
-        config.scene_appearance_flags = 8;
+        config.scene_appearance_flags = 16;
         std::memcpy(f.mapping.data() + kEditorConfigOffset, &config, sizeof(config));
         editor_worker_tick(f.mapping.data(), true);
         require(editor_snapshot().scene_appearance_flags == 7,

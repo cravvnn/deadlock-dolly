@@ -1079,6 +1079,171 @@ std::uint32_t light_shadow_maps(const Item& item) noexcept {
     return desc[kDescCastShadows] ? 1u : 0u;
 }
 
+ShadowBudget scene_shadow_budget(const Item* items, std::size_t count) noexcept {
+    ShadowBudget budget;
+    if (!items)
+        return budget;
+    for (std::size_t i = 0; i < count; ++i) {
+        const Item& item = items[i];
+        if (!item.is_light)
+            continue;
+        ++budget.lights;
+        const std::uint32_t maps = light_shadow_maps(item);
+        if (!maps)
+            continue;
+        ++budget.shadowed;
+        budget.total += maps;
+        switch (item.light_type) {
+        case kWireSpot: budget.spot += maps; break;
+        case kWireBarn: budget.barn += maps; break;
+        case kWireOmni: budget.omni += maps; break;
+        default: budget.directional += maps; break;
+        }
+    }
+    return budget;
+}
+
+std::uint32_t scene_shadow_maps(const Item* items, std::size_t count) noexcept {
+    return scene_shadow_budget(items, count).total;
+}
+
+namespace {
+constexpr double kQuatPi = 3.14159265358979323846;
+bool finite_quat(const Quat& q) noexcept {
+    return std::isfinite(q.w) && std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z);
+}
+}  // namespace
+
+Quat quat_normalized(const Quat& q) noexcept {
+    const double length = std::sqrt(q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z);
+    if (!std::isfinite(length) || length < 1e-12)
+        return Quat{};
+    return Quat{q.w / length, q.x / length, q.y / length, q.z / length};
+}
+
+Quat quat_multiply(const Quat& a, const Quat& b) noexcept {
+    return Quat{a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+                a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w};
+}
+
+Quat quat_axis_angle(const std::array<double, 3>& axis, double degrees) noexcept {
+    const double length = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+    if (!std::isfinite(length) || length < 1e-12 || !std::isfinite(degrees))
+        return Quat{};
+    const double half = degrees * kQuatPi / 360.0;
+    const double s = std::sin(half) / length;
+    return Quat{std::cos(half), axis[0] * s, axis[1] * s, axis[2] * s};
+}
+
+Quat quat_from_angles(const double angles[3]) noexcept {
+    if (!angles || !std::isfinite(angles[0]) || !std::isfinite(angles[1]) ||
+        !std::isfinite(angles[2]))
+        return Quat{};
+    // The rotation matrix's columns are the object's forward, left and up.
+    const SourceAxes axes = source_axes(angles[0], angles[1], angles[2]);
+    const double m00 = axes.forward[0], m10 = axes.forward[1], m20 = axes.forward[2];
+    const double m01 = -axes.right[0], m11 = -axes.right[1], m21 = -axes.right[2];
+    const double m02 = axes.up[0], m12 = axes.up[1], m22 = axes.up[2];
+    Quat q;
+    const double trace = m00 + m11 + m22;
+    if (trace > 0) {
+        const double s = std::sqrt(trace + 1.0) * 2;
+        q = Quat{.25 * s, (m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s};
+    } else if (m00 > m11 && m00 > m22) {
+        const double s = std::sqrt(1.0 + m00 - m11 - m22) * 2;
+        q = Quat{(m21 - m12) / s, .25 * s, (m01 + m10) / s, (m02 + m20) / s};
+    } else if (m11 > m22) {
+        const double s = std::sqrt(1.0 + m11 - m00 - m22) * 2;
+        q = Quat{(m02 - m20) / s, (m01 + m10) / s, .25 * s, (m12 + m21) / s};
+    } else {
+        const double s = std::sqrt(1.0 + m22 - m00 - m11) * 2;
+        q = Quat{(m10 - m01) / s, (m02 + m20) / s, (m12 + m21) / s, .25 * s};
+    }
+    return quat_normalized(q);
+}
+
+bool angles_from_quat(const Quat& raw, double out[3]) noexcept {
+    if (!out || !finite_quat(raw))
+        return false;
+    const double length = std::sqrt(raw.w * raw.w + raw.x * raw.x + raw.y * raw.y + raw.z * raw.z);
+    if (!std::isfinite(length) || length < 1e-12)
+        return false;
+    const Quat q = quat_normalized(raw);
+    const double w = q.w, x = q.x, y = q.y, z = q.z;
+    // Columns of the rotation matrix: forward, left, up.
+    const std::array<double, 3> forward{1 - 2 * (y * y + z * z), 2 * (x * y + w * z),
+                                        2 * (x * z - w * y)};
+    const std::array<double, 3> left{2 * (x * y - w * z), 1 - 2 * (x * x + z * z),
+                                     2 * (y * z + w * x)};
+    const std::array<double, 3> up{2 * (x * z + w * y), 2 * (y * z - w * x),
+                                   1 - 2 * (x * x + y * y)};
+    // The same extraction as object_rotate_about_world_axis.
+    const double planar = std::sqrt(forward[0] * forward[0] + forward[1] * forward[1]);
+    double pitch = std::atan2(-forward[2], planar), yaw = 0, roll = 0;
+    if (planar > 1e-6) {
+        yaw = std::atan2(forward[1], forward[0]);
+        roll = std::atan2(left[2], up[2]);
+    } else {
+        yaw = std::atan2(-left[0], left[1]);
+    }
+    const double result[3]{pitch * 180.0 / kQuatPi, yaw * 180.0 / kQuatPi,
+                           roll * 180.0 / kQuatPi};
+    if (!std::isfinite(result[0]) || !std::isfinite(result[1]) || !std::isfinite(result[2]))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        out[i] = result[i];
+    return true;
+}
+
+bool trackball_rotate(Quat& q, const std::array<double, 3>& view_up,
+                      const std::array<double, 3>& view_right, double dx, double dy,
+                      double degrees_per_px) noexcept {
+    if (!finite_quat(q) || !std::isfinite(dx) || !std::isfinite(dy) ||
+        !std::isfinite(degrees_per_px))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(view_up[std::size_t(i)]) || !std::isfinite(view_right[std::size_t(i)]))
+            return false;
+    const double up_length = std::sqrt(view_up[0] * view_up[0] + view_up[1] * view_up[1] +
+                                       view_up[2] * view_up[2]);
+    const double right_length = std::sqrt(view_right[0] * view_right[0] +
+                                          view_right[1] * view_right[1] +
+                                          view_right[2] * view_right[2]);
+    if (up_length < 1e-9 || right_length < 1e-9)
+        return false;
+    if (dx == 0.0 && dy == 0.0)
+        return true;
+    const Quat turn = quat_multiply(quat_axis_angle(view_right, dy * degrees_per_px),
+                                    quat_axis_angle(view_up, dx * degrees_per_px));
+    const Quat next = quat_normalized(quat_multiply(turn, q));
+    if (!finite_quat(next))
+        return false;
+    q = next;
+    return true;
+}
+
+bool surface_snap_position(const double base[3], const double* hit, int axis_lock,
+                           double out[3]) noexcept {
+    if (!out)
+        return false;
+    if (!base)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        out[i] = base[i];
+    if (!hit || axis_lock < -1 || axis_lock > 2)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(base[i]) || !std::isfinite(hit[i]))
+            return false;
+    const double limit = double(kPositionLimit);
+    for (int i = 0; i < 3; ++i)
+        if (axis_lock < 0 || axis_lock == i)
+            out[i] = std::clamp(hit[i], -limit, limit);
+    return true;
+}
+
 const char* light_shadow_hint(std::uint32_t wire_type) noexcept {
     switch (wire_type) {
     case kWireOmni:

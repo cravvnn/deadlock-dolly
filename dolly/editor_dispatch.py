@@ -850,7 +850,7 @@ def _scene_rig_ik(app, event, publish):
     from . import rig_pose
     index = _scene_index(event)
     op, a, b, c, d, e, merge = _scene_pose_values(event, 7)
-    if op != int(op) or not 0 <= op <= 6 or merge not in (0, 1):
+    if op != int(op) or not 0 <= op <= 7 or merge not in (0, 1):
         raise ValueError("The limb IK settings are invalid")
     op = int(op)
     current = picks.objects(app.project)
@@ -877,6 +877,11 @@ def _scene_rig_ik(app, event, publish):
             raise ValueError("The limb IK reset is invalid")
         pose = rig_pose.without_ik(pose)
         message = f"Reset the limb IK of {label}."
+    elif op == 7:
+        if a not in (0, 1) or any((b, c, d, e)):
+            raise ValueError("The leg stretch setting is invalid")
+        pose = rig_pose.with_ik_stretch(pose, bool(a))
+        message = f"Legs {'stretch' if a else 'lock to their limit'} for {label}."
     else:
         if e:
             raise ValueError("The baked bone is invalid")
@@ -1474,6 +1479,27 @@ def _scene_anim_key(app, event, publish, name):
     # A pose capture's pose[2] == 1 also keys the cloth settings; on op 3
     # (delete) pose[2] == 1 strips only cloth from that pose key.
     with_cloth = name == "poses" and op in (0, 3) and rest[0] == 1
+    # Op 4 (the Curves dock): set graph channel pose[1] of key `value` to
+    # pose[2]; pose[3] = 1 also retimes it to pose[4] (one Undo step for a
+    # graph drag); pose[6] = 1 merges a drag.
+    if op == 4:
+        retime, new_time = rest[1], rest[2]
+        if retime not in (0, 1) or (not retime and new_time) or rest[3] or merge not in (0, 1) \
+                or a != int(a):
+            raise ValueError("The keyframe edit is invalid")
+        timeline = _anim_of(app)
+        noun = "pose" if name == "poses" else "move"
+        index = _anim_index(event, len(timeline.get(name, [])))
+        uid = timeline[name][index]["uid"]
+        updated = anim_timeline.set_key_value(timeline, name, index, int(a), rest[0])
+        if retime:
+            updated = anim_timeline.retime_key(updated, name, index, new_time)
+        if updated == timeline:
+            return
+        _anim_set(app, updated)
+        _scene_changed(app, publish, f"Edited a {noun} key of {_anim_label(app, uid)}.",
+                       merge_key=f"anim:{noun}:value:{index}:{uid}" if merge else None)
+        return
     if op not in (0, 1, 2, 3) or any(rest[1 if with_cloth else 0:-1]) or merge not in (0, 1) \
             or (merge and op != 1):
         raise ValueError("The keyframe edit is invalid")
@@ -1603,8 +1629,11 @@ def _scene_anim_cut(app, event, publish):
         _camera_commit(app, publish, candidate,
                        f"Cut switched to {candidate.camera_name(int(values[1]))}.")
     elif op == camera_cuts.CUT_SPLIT:
-        candidate, _index = camera_cuts.split_cut(project, index, values[1])
-        _camera_commit(app, publish, candidate, f"Split the cut at {values[1]:.2f} s.")
+        second = int(values[2]) - 1 if values[2] else None
+        candidate, _index = camera_cuts.split_cut(project, index, values[1], second)
+        _camera_commit(app, publish, candidate,
+                       f"Split the cut at {values[1]:.2f} s." if second is None else
+                       f"Cut to {candidate.camera_name(second)} at {values[1]:.2f} s.")
     else:
         candidate = camera_cuts.delete_cut(project, index)
         _camera_commit(app, publish, candidate, "Deleted the cut strip.")
@@ -2326,6 +2355,14 @@ def _dispatch(app, event, bridge, *, publish):
         _native_operation(app, "Clearing ragdolls", app.controller.destroy_ragdolls, bridge)
     elif action == "toggle_citadel_glow":
         _native_operation(app, "Toggling Citadel glow", app.controller.toggle_citadel_glow, bridge)
+    elif action == "set_stage_map_events":
+        value = event["value"]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value not in (0, 1):
+            raise ValueError("Pause map events must be on or off.")
+        if not getattr(app.controller, "_stage_map", None):
+            raise ValueError("Pause map events is a Stage setting.")
+        _native_operation(app, "Pausing map events" if value else "Resuming map events",
+                          lambda: app.controller.set_stage_map_events(bool(value)), bridge)
     elif action == "toggle_healthbars":
         _native_operation(app, "Toggling health bars", app.controller.toggle_healthbars, bridge)
     elif action == "near_player_opacity_fix":

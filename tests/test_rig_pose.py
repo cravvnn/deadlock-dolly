@@ -1044,7 +1044,7 @@ class ClothTests(unittest.TestCase):
     def test_native_cloth_action_and_row_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigCloth) == 175", header)
-        self.assertIn("kEditorActionLast) == 196", header)
+        self.assertIn("kEditorActionLast) == 197", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
@@ -1344,7 +1344,7 @@ class DetailTests(unittest.TestCase):
     def test_native_detail_action_is_declared_and_validated(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigDetail) == 176", header)
-        self.assertIn("kEditorActionLast) == 196", header)
+        self.assertIn("kEditorActionLast) == 197", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigDetail", source)
         self.assertEqual(editor_wire.SANDBOX_DETAIL_ACTIONS, ("scene_sandbox_rig_detail",))
@@ -1526,19 +1526,76 @@ class LimbIkTests(unittest.TestCase):
         self.dispatch(app, "scene_sandbox_rig_ik", 0, [1, 12, -25, 52, 34, 1, 0])
         self.dispatch(app, "scene_sandbox_rig_reset", 0, [0, 0, 0, 0, 0, 0, 0])
         self.assertEqual(app.project.objects[0].rig_pose, base)
-        for bad in ([7, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 1, 2],
+        for bad in ([8, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 1, 0], [0, 0, 0, 0, 0, 1, 2],
                     [0, 4097, 0, 0, 0, 1, 0], [0, 0, 0, 0, 121, 1, 0], [0, 0, 0, 0, 0, 2, 0],
                     [4, 41, 0, 0, 0, 0, 0], [4, 4, 1, 0, 0, 0, 0], [5, 1, 0, 0, 0, 0, 0],
-                    [6, key, 0, 0, 0, 1, 0]):
+                    [6, key, 0, 0, 0, 1, 0], [7, 2, 0, 0, 0, 0, 0], [7, 1, 1, 0, 0, 0, 0]):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_sandbox_rig_ik", 0, bad)
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_sandbox_rig_ik", 5, [0, 0, 0, 0, 0, 1, 0])
 
+    def test_leg_stretch_flag(self):
+        # Omitted while false (Lock to limit); "stretch": true otherwise.
+        self.assertEqual(rig_pose.validate({"ik": {"stretch": False}}), {})
+        pose = rig_pose.validate({"ik": {"stretch": True, "pelvis_z": -8,
+                                         "leg_l": {"target": [1, 2, 3]}}})
+        self.assertEqual(list(pose["ik"]), ["leg_l", "pelvis_z", "stretch"])
+        with self.assertRaises(ValueError):
+            rig_pose.validate({"ik": {"stretch": 1}})
+        # The meta row carries the flag in value[2], alone or with a pelvis.
+        self.assertEqual(rig_pose.encode_ik_rows({"stretch": True}),
+                         [(0x104 | 4 << 16, 0.0, 0.0, float(rig_pose.IK_FLAG_STRETCH))])
+        rows = rig_pose.encode_ik_rows(pose["ik"])
+        self.assertEqual(rows[-1], (0x104 | 4 << 16, -8.0, 0.0, 1.0))
+        decoded = {}
+        for row in rows:
+            rig_pose.decode_ik_row(*row, into=decoded)
+        self.assertEqual(decoded, pose["ik"])
+        self.assertEqual(rig_pose.decode_ik_row(0x104 | 4 << 16, 0.0, 0.0, 1.0, {}),
+                         {"stretch": True})
+        for bad in ((0x104 | 4 << 16, 0.0, 0.0, 2.0), (0x104 | 4 << 16, 0.0, 0.0, 0.5)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.decode_ik_row(*bad, into={})
+        with self.assertRaises(ValueError):
+            rig_pose.decode_ik_row(0x104 | 4 << 16, 4.0, 0.0, 0.0, into={"stretch": True})
+        # Saved shots and the DLYRIG01 wire round-trip it.
+        stretched = rig_pose.validate({"preset": "idle", "ik": {"stretch": True}})
+        project = picks.set_rig_pose(hero_project(), 0, stretched)
+        unpacked = object_wire.unpack_rig(object_wire.pack_rig(8, project.objects))
+        self.assertEqual(unpacked["poses"][project.objects[0].uid], stretched)
+        self.assertEqual(Project.from_dict(project.to_dict()).objects[0].rig_pose, stretched)
+        # A shot without the flag saves exactly as before.
+        plain = rig_pose.validate({"preset": "idle", "ik": {"pelvis_z": -8}})
+        self.assertNotIn("stretch", plain["ik"])
+        self.assertEqual(rig_pose.encode_ik_rows(plain["ik"]),
+                         [(0x104 | 4 << 16, -8.0, 0.0, 0.0)])
+
+    def test_leg_stretch_toggle_is_one_undo_step(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [2, -10.8061, 8.61, 8.7787, -3.7, 1, 0])
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [7, 1, 0, 0, 0, 0, 0])
+        self.assertTrue(rig_pose.ik_of(app.project.objects[0].rig_pose)["stretch"])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.assertIn("stretch", app.status)
+        # The same setting again records nothing; Limit removes the flag.
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [7, 1, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.dispatch(app, "scene_sandbox_rig_ik", 0, [7, 0, 0, 0, 0, 0, 0])
+        self.assertNotIn("stretch", rig_pose.ik_of(app.project.objects[0].rig_pose))
+        self.assertEqual(len(app.history_keys), steps + 2)
+        state = app.shot_history.move()
+        self.assertTrue(rig_pose.ik_of(state.project.objects[0].rig_pose)["stretch"])
+        source = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        self.assertIn("Limit clamps legs at natural length", source)
+        self.assertIn("Stretch extends up to 1.35x", source)
+
     def test_native_ik_action_section_and_rows_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigIk) == 177", header)
-        self.assertIn("kEditorActionLast) == 196", header)
+        self.assertIn("kEditorActionLast) == 197", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigIk", source)
         self.assertEqual(editor_wire.SANDBOX_IK_ACTIONS, ("scene_sandbox_rig_ik",))
@@ -1546,7 +1603,7 @@ class LimbIkTests(unittest.TestCase):
         # softness (184), the filmmaker pack (185..187) and the cinematography
         # pack (188..191), Stage FX (192, 193), prop attachment (194) and the
         # camera cut switcher (195, 196) follow.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-20], "scene_sandbox_rig_ik")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-21], "scene_sandbox_rig_ik")
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
             encoding="utf-8")
         self.assertIn('{"L Arm", "R Arm", "L Leg", "R Leg"}', pose_header)

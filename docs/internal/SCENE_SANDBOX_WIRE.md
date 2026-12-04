@@ -277,14 +277,18 @@ part per uid:
 
 A limb row carries its target in the character's model space (+X forward, +Y
 left, +Z up, units at scale 1) in `value[0..2]`, each within +/-4096; it is
-written only while the limb is on. The pelvis row carries `pelvis_z` in
-`value[0]` (0.1 steps, non-zero, within +/-40 u) and zeros. A repeated part, a
-part above 4, a roll above 2400 tenths, an off-grid, zero or oversized pelvis,
-stray pelvis values and a non-finite or out-of-range target reject the row.
+written only while the limb is on. The pelvis (meta) row carries `pelvis_z` in
+`value[0]` (0.1 steps, within +/-40 u), `0` in `value[1]` and its flags in
+`value[2]` (`rig::kIkFlagStretch` = `1`: the legs may stretch); it is written
+while the pelvis is offset or a flag is on, and older rows (a non-zero pelvis,
+flags `0`) decode unchanged. A repeated part, a part above 4, a roll above
+2400 tenths, an off-grid or oversized pelvis, a meta row with neither a pelvis
+nor a flag, an unknown flag, a stray `value[1]` and a non-finite or
+out-of-range target reject the row.
 The JSON `rig_pose["ik"]` block holds only the enabled limbs
-(`{"leg_l": {"target": [x, y, z], "roll": r}}`, targets rounded to 0.0001) and
-a non-zero `pelvis_z`; it is omitted at rest, so older projects load
-unchanged. Reset pose clears it; Freeze to pose keeps it (the frozen rows hold
+(`{"leg_l": {"target": [x, y, z], "roll": r}}`, targets rounded to 0.0001), a
+non-zero `pelvis_z` and `"stretch": true` (omitted while false); it is omitted
+at rest, so older projects load unchanged. Reset pose clears it; Freeze to pose keeps it (the frozen rows hold
 the clip frame, the limbs stay pinned on top).
 
 The runtime (`dolly_rig_ik.cpp`) maps the four chains once at spawn from the
@@ -298,8 +302,11 @@ follow the solved limbs. The pelvis offset moves the pelvis and everything
 under it along model Z before the limbs solve. Each limb is an analytic
 two-bone solve (law of cosines on the posed lengths, two passes): the target
 is pulled into a soft reach band (exact below 99% of full reach, easing
-smoothly to a 99.9% ceiling, never folding tighter than the bone lengths
-allow), the elbow or knee bends toward its natural side turned with the posed
+smoothly to a 99.6% ceiling, never folding tighter than the bone lengths
+allow; a limb the FK pose already holds straighter keeps that reach). With
+Allow stretch (the Limb IK section's `Limit | Stretch`, action 177 op 7) a
+leg whose target lies past the band lengthens its thigh and shin together,
+up to 1.35x, so the ankle stays on the target; arms never stretch. the elbow or knee bends toward its natural side turned with the posed
 torso or pelvis and then by the roll about the shoulder / hip -> target axis,
 and the hand or ankle keeps its model-space orientation (pinned feet stay
 flat, a held weapon keeps its aim). The runtime publishes each limb's FK end
@@ -513,7 +520,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 196` (194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 197` (196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -546,13 +553,13 @@ preset action, 168 before the stage 3 rig actions).
 | 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
 | 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
 | 176 | `scene_sandbox_rig_detail` | placed index | group (0..3), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
-| 177 | `scene_sandbox_rig_ik` | placed index | op (0..6), five values, merge in `pose[0..6]` (below) |
+| 177 | `scene_sandbox_rig_ik` | placed index | op (0..7), five values, merge in `pose[0..6]` (below; op 7 legs Limit `0` / Stretch `1` in `pose[1]`) |
 | 178 | `scene_sandbox_rig_mesh_groups` | placed index | op (`0` set, `1` model default), mask bits 0..31, bits 32..63, then zeros |
 | 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
 | 180 | `scene_anim_timeline` | `0` | op (`0` duration 1..300 s, `1` playhead, `2` loop 0 / 1), the value, then zeros |
 | 181 | `scene_anim_clip` | placed index (add, chain) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros; op `3` chain: clip id, length, blend (0..1 s), speed, flags, promote length (0 or >= 0.05 s); op `4` duplicate after: blend, zeros |
-| 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete |
-| 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color) |
+| 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete; `4` the Curves dock: face detail index in `pose[1]`, value in `pose[2]`, `pose[3]` `1` also retimes to `pose[4]`, `pose[6]` merge |
+| 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color); op `4` channel `0..8` (`anim_timeline.MOVE_CHANNELS`: X, Y, Z, Pitch, Yaw, Roll, Scale, Intensity, Softness) |
 | 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius) |
 | 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |
 | 186 | `scene_sandbox_rig_mirror` | placed character index | zeros |
@@ -565,7 +572,8 @@ preset action, 168 before the stage 3 rig actions).
 | 193 | `scene_anim_fx_edit` | cue index `0..31` | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`), then zeros |
 | 194 | `scene_sandbox_attach` | `index + 64 * op + 4096 * parent + 262144 * target` (`rig_pose.encode_attach_request`): prop index, op `0` detach / `1` attach, character index, socket `0..4` or bone key | position, angles, scale in `pose[0..6]`: bone-local on attach (Snap to bone zeroes the offset, Keep world pose keeps the prop in place), world on detach (baked so it never jumps) |
 | 195 | `scene_anim_camera` | camera id `0..7` (Cam A..H) | op in `pose[0]` (`0` edit this camera, `1` + New Cam, `2` delete it; Cam A cannot be deleted), then zeros |
-| 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`; `4` delete), then zeros |
+| 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`, `pose[2]` the second half's camera + 1 (`0` keeps it); `4` delete), then zeros |
+| 197 | `set_stage_map_events` | `1` pause (the default) / `0` resume the live map's events | no pose; Stage sessions only (never sent or applied in Replay); published back as bit 3 of `scene_appearance_flags` |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

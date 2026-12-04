@@ -2003,7 +2003,8 @@ void extras_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item&
 // One SceneSandboxRigIk (action 177): op 0..3 one limb ([1..3] model-space
 // target, [4] roll, [5] on / off), 4 the pelvis offset ([1]), 5 every limb off
 // and the pelvis back to 0, 6 one baked bone override ([1] key, [2..4] pitch,
-// yaw, roll). `merge` folds the event into the previous step of the character.
+// yaw, roll), 7 legs Limit (0) / Stretch (1) in [1]. `merge` folds the event
+// into the previous step of the character.
 bool ik_send(RailDesignState& d, unsigned selected_index, int op, const double (&v)[5],
              bool merge) {
     CameraPose p{};
@@ -2124,6 +2125,29 @@ void ik_section(RailDesignState& d, SandboxUiState& sandbox, unsigned selected_i
                     edit.sent_at = now;
             }
         }
+    }
+    // Legs: Limit | Stretch (one undo step each).
+    if ((mask & kLegs) == kLegs) {
+        k::VGap(8);
+        k::BeginRow(30, 4);
+        k::Text("Legs", t::text_muted, k::Role::Body, 30.0f, 76.0f);
+        static constexpr const char* kReachTip =
+            "Limit clamps legs at natural length; Stretch extends up to 1.35x to stay locked on "
+            "distant targets.";
+        for (int option = 0; option < 2; ++option) {
+            const bool on = value.stretch == (option == 1);
+            if (k::Tab(option ? "Stretch##rig-ik-stretch" : "Limit##rig-ik-limit", on, 72.0f,
+                       info == nullptr) &&
+                !on && live) {
+                value.stretch = option == 1;
+                const double v[5]{value.stretch ? 1.0 : 0.0, 0, 0, 0, 0};
+                ik_send(d, selected_index, 7, v, false);
+                hold();
+            }
+            sandbox.rig_rects[36 + option] = last_item_rect();
+            k::ItemTooltip(kReachTip);
+        }
+        k::EndRow();
     }
     k::VGap(10);
     // L Arm | R Arm | L Leg | R Leg, centred: a click turns the limb on where it
@@ -3601,6 +3625,37 @@ void draw_focus_target(RailDesignState& d) {
                       return send_focus(d, next);
                   });
 }
+
+// The shadow-map budget readout: "Shadows: N / 32 maps", amber from 24 maps,
+// coral past 32, with the per-type breakdown in its tooltip. Nothing (and an
+// empty rect) without a placed light.
+void shadow_budget_line(const SceneSandboxConfig& scene, unsigned scene_count, ImVec4& rect) {
+    rect = ImVec4();
+    const ss::ShadowBudget budget = ss::scene_shadow_budget(scene.items.data(), scene_count);
+    if (!budget.lights)
+        return;
+    constexpr ImVec4 kAmber(0.949f, 0.639f, 0.227f, 1.0f), kCoral(0.941f, 0.439f, 0.353f, 1.0f);
+    const ImVec4 color = budget.total > ss::kShadowBudgetMaps   ? kCoral
+                         : budget.total >= ss::kShadowBudgetWarm ? kAmber
+                                                                 : t::text_muted;
+    char line[48];
+    std::snprintf(line, sizeof(line), "Shadows: %u / %u maps", budget.total,
+                  unsigned(ss::kShadowBudgetMaps));
+    k::Text(line, color, k::Role::Body, 18.0f);
+    rect = last_item_rect();
+    char tip[320];
+    std::snprintf(tip, sizeof(tip),
+                  "Shadow maps the engine renders each frame (budget %u).\n"
+                  "Spot: %u  \xC2\xB7  Barn: %u  \xC2\xB7  Omni: %u  \xC2\xB7  Directional: %u\n"
+                  "%u of %u lights cast shadows.%s",
+                  unsigned(ss::kShadowBudgetMaps), budget.spot, budget.barn, budget.omni,
+                  budget.directional, budget.shadowed, budget.lights,
+                  budget.total > ss::kShadowBudgetMaps
+                      ? "\nOver budget: turn off Cast shadows on lights that do not need them."
+                  : budget.total >= ss::kShadowBudgetWarm ? "\nNearing the budget."
+                                                         : "");
+    k::ItemTooltip(tip);
+}
 } // namespace
 void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool measuring) {
     auto& d = *rail_design_;
@@ -4173,6 +4228,32 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             scene_toggle("Near player opacity fix", (s.scene_appearance_flags & 4) != 0,
                   EditorAction::NearPlayerOpacityFix, s.playing || locked);
             k::ItemTooltip("Force full opacity on near-player camera fades; uncheck to restore both original fade values.");
+            stage_map_events_rect_ = ImVec4();
+            if (s.stage) {
+                // Stage only: Midtown's passive soul payouts and soul crates
+                // stay off while staging (on by default, remembered).
+                k::VGap(10);
+                const double now_s = ImGui::GetTime();
+                const bool published = (s.scene_appearance_flags & 8) != 0;
+                if (now_s >= stage_map_events_pending_until_ ||
+                    published == stage_map_events_pending_value_)
+                    stage_map_events_pending_until_ = 0;
+                bool paused = stage_map_events_pending_until_ ? stage_map_events_pending_value_
+                                                               : published;
+                if (k::Checkbox("Pause map events##stage-map-events", &paused,
+                                !s.ready || s.busy || locked) &&
+                    !d.measuring && d.send(EditorAction::SetStageMapEvents, paused ? 1 : 0)) {
+                    stage_map_events_paused_ = paused;
+                    stage_map_events_pending_value_ = paused;
+                    stage_map_events_pending_until_ = now_s + 1.0;
+                    stage_map_events_retry_ = now_s + 1.5;
+                    save_layout();
+                }
+                stage_map_events_rect_ = last_item_rect();
+                k::ItemTooltip("Stage only: keep Midtown's passive soul payouts and soul-crate "
+                               "spawns off while you stage. Lane troopers and neutrals stay off "
+                               "either way; uncheck to let the map's events run.");
+            }
             k::VGap(15);
             k::BeginRow(30, 0);
             button("Clear stuck effects", EditorAction::DestroyRagdolls, 0, 0,
@@ -4631,6 +4712,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     "Removes every placed light and prop as one Undo step. The second click "
                     "confirms.");
                 k::EndRow();
+                // The shadow-map budget, once a light is placed.
+                if (scene_published && scene_count) {
+                    const ss::ShadowBudget budget =
+                        ss::scene_shadow_budget(scene.items.data(), scene_count);
+                    if (budget.lights) {
+                        k::VGap(4);
+                        shadow_budget_line(scene, scene_count, sandbox.shadow_rects[0]);
+                    } else
+                        sandbox.shadow_rects[0] = ImVec4();
+                } else
+                    sandbox.shadow_rects[0] = ImVec4();
             }
             k::VGap(10);
             if (!scene_published) {
@@ -5189,8 +5281,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 EditorAction::SceneAnimMoveKey, selected_index,
                                 sandbox.key_rects[1]);
                     k::EndRow();
+                    sandbox.shadow_rects[1] = ImVec4();
                     if (sandbox.beam_open) {
                         k::VGap(10);
+                        // The scene's shadow-map budget tops the section.
+                        shadow_budget_line(scene, scene_count, sandbox.shadow_rects[1]);
+                        k::VGap(8);
                         // Shadows lead the section: every light type (omni,
                         // spot, barn, directional, ortho) honours this bit.
                         {

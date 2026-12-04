@@ -547,6 +547,11 @@ void dispatch_key_press(unsigned vk) noexcept {
                                         });
     if (scene_key)
         return;
+    // The Curves dock's Easy Ease: the overlay applies a plain F9 over the
+    // dock, so it never also fires the F9 binding (Game UI by default).
+    if (vk == VK_F9 && owner == EditorOwner::Panel && !gTextInput.load() && !modifiers() &&
+        overlay_curve_ease_key_live())
+        return;
     // The framing guide is a panel/flight toggle; its binding lives in the
     // optional block so the stable action table is untouched.
     if (auto grid = std::atomic_load(&gFramingGridConfig)) {
@@ -1264,6 +1269,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (!state.ready || state.busy || state.owner != EditorOwner::Panel || pose_override ||
          (value != 0 && value != 1)))
         return false;
+    // Pause map events: a Stage-only setting; a Replay session never sends it.
+    if (action == EditorAction::SetStageMapEvents &&
+        (!state.stage || !state.ready || pose_override || (value != 0 && value != 1)))
+        return false;
     if (action == EditorAction::PrepareCinematic) {
         EditorCameraList list{};
         if (!state.ready || !state.paused || state.busy || state.playing || state.attach_preview ||
@@ -1625,10 +1634,11 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             // pose[0] op: 0..3 one limb (rig::Limb) with [1..3] its model-space
             // target, [4] roll degrees, [5] 1 on / 0 off; 4 the pelvis offset
             // in [1]; 5 every limb off and the pelvis back to 0; 6 one baked
-            // bone override ([1] bone key, [2..4] pitch, yaw, roll). [6] 1
-            // merges with the previous step of the same character.
+            // bone override ([1] bone key, [2..4] pitch, yaw, roll); 7 legs
+            // Limit (0) / Stretch (1) in [1]. [6] 1 merges with the previous
+            // step of the same character.
             const auto& p = *pose_override;
-            if (p[0] < 0 || p[0] > 6 || p[0] != std::floor(p[0]) || (p[6] != 0 && p[6] != 1))
+            if (p[0] < 0 || p[0] > 7 || p[0] != std::floor(p[0]) || (p[6] != 0 && p[6] != 1))
                 return false;
             const int op = int(p[0]);
             if (op < int(rig::kLimbCount)) {
@@ -1645,6 +1655,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 for (unsigned i = 1; i < 6; ++i)
                     if (p[i] != 0)
                         return false;
+            } else if (op == 7) {
+                if ((p[1] != 0 && p[1] != 1) || p[2] != 0 || p[3] != 0 || p[4] != 0 || p[5] != 0)
+                    return false;
             } else {
                 if (p[1] < double(rig::kBoneKeyBit) || p[1] > 4294967295.0 ||
                     p[1] != std::floor(p[1]) || p[5] != 0)
@@ -2678,7 +2691,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                  c.video_fps == 300 || c.video_fps == 600) &&
                 (c.video_bitrate_mbps == 0 || c.video_bitrate_mbps == 10 ||
                  c.video_bitrate_mbps == 20 || c.video_bitrate_mbps == 40) &&
-                c.video_encoder <= 10 && (c.scene_appearance_flags & ~7u) == 0 && (c.camera_export_flags & ~3u) == 0 && c.video_speed >= 0 &&
+                c.video_encoder <= 10 && (c.scene_appearance_flags & ~15u) == 0 && (c.camera_export_flags & ~3u) == 0 && c.video_speed >= 0 &&
                 c.video_speed <= 4 && std::memchr(c.shot_name, 0, sizeof(c.shot_name)) &&
                 std::memchr(c.message, 0, sizeof(c.message));
             for (auto& b : c.bindings)

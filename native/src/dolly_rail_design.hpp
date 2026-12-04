@@ -61,6 +61,17 @@ struct SandboxGizmoDrag {
     double prev_angle = 0;
     // Modal Scale: the pointer's start distance from the projected centre.
     double start_distance = 0;
+    // Modal Rotate, R pressed again: gimbal-free trackball. The orientation
+    // lives in a unit quaternion (w, x, y, z) composed from the pointer's
+    // frame-to-frame travel (`trackball_mouse` is last frame's pointer).
+    bool trackball = false;
+    double trackball_q[4] = {1, 0, 0, 0};
+    ImVec2 trackball_mouse{};
+    // Move with Ctrl held: the origin follows the depth surface (or map
+    // ground) under the pointer. `surface_hit` is whether this frame found
+    // one; without it the move falls back to the plain move.
+    bool surface_snap = false;
+    bool surface_hit = false;
     // The frame the modal HUD pill / axis guide was last drawn (tests).
     int hud_frame = -1;
     int guide_frame = -1;
@@ -138,6 +149,9 @@ struct SandboxUiState {
     unsigned axis_tips_shown = 0;
     // Scene objects header buttons last drawn (tests): 0 Save, 1 Clear.
     ImVec4 header_rects[2]{};
+    // The shadow-map budget readout: [0] the Scene list header, [1] the Light
+    // inspector's Beam & shadows section (empty when not drawn).
+    ImVec4 shadow_rects[2]{};
     // Two-click Clear all confirmation (Kara's pattern); timed out by `now`.
     bool clear_confirm = false;
     double clear_confirm_until = -1;
@@ -164,8 +178,9 @@ struct SandboxUiState {
     // toggle (empty without a tail), 27 the Cloth page key diamond, 28..33 the
     // Pose page section key diamonds (Quick pose, Hands, Face, Extras, Selected
     // bone, Limb IK; empty when not drawn), 34 the Pose page Mirror button,
-    // 35 its Poses (Pose Library) button.
-    ImVec4 rig_rects[36]{};
+    // 35 its Poses (Pose Library) button, 36 / 37 the Limb IK legs Limit /
+    // Stretch toggle (empty without both legs).
+    ImVec4 rig_rects[38]{};
     // Scene inspector key diamonds last drawn (tests): 0 Transform & layers,
     // 1 the light's Beam & shadows header, 2 the Visible row, 3 the light's
     // Softness row (empty when not drawn).
@@ -290,6 +305,19 @@ struct SandboxUiState {
         double pivot[3]{};
         ImVec2 last{};
     } orbit;
+    // Hold the right mouse button over the open viewport: temporary flight
+    // (mouse look, W A S D, E / Space up, Q / Ctrl down, Shift boost, the
+    // wheel sets the pace). Ends on release, Escape or any mode change.
+    // `speed` is the session pace multiplier the wheel adjusts; `steps` counts
+    // the camera steps sent (tests).
+    struct Fly {
+        bool active = false;
+        bool pending = false;
+        bool handoff_sent = false;
+        ImVec2 last{};
+        double speed = 1.0;
+        int steps = 0;
+    } fly;
     // Last prop-tile favorite star rect and catalog id; the rail test clicks it
     // through the same hit test the user does.
     ImVec4 favorite_rect{};
@@ -510,7 +538,7 @@ struct SandboxUiState {
     float chain_blend = 0.15f;
 
     bool busy() const noexcept {
-        return drag_active || gizmo.active || ring.active || ik_drag.active;
+        return drag_active || gizmo.active || ring.active || ik_drag.active || fly.active;
     }
 };
 // A slider drag flag set by a section that is no longer drawn (its section or

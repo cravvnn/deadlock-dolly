@@ -672,7 +672,7 @@ bool Pose::edited() const noexcept {
 
 bool Pose::empty() const noexcept {
     return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default() &&
-           !ik.active() && !mesh.active && !attach.active();
+           !ik.active() && !ik.stretch && !mesh.active && !attach.active();
 }
 
 bool LimbIk::any_limb() const noexcept {
@@ -685,7 +685,7 @@ bool LimbIk::any_limb() const noexcept {
 bool LimbIk::active() const noexcept { return pelvis_z != 0.0f || any_limb(); }
 
 bool LimbIk::same(const LimbIk& other) const noexcept {
-    if (pelvis_z != other.pelvis_z)
+    if (pelvis_z != other.pelvis_z || stretch != other.stretch)
         return false;
     for (std::size_t i = 0; i < kLimbCount; ++i)
         if (!limbs[i].same(other.limbs[i]))
@@ -2071,11 +2071,12 @@ bool encode_ik_row(const LimbIk& ik, std::uint32_t part, std::uint32_t& key,
                    float out[3]) noexcept {
     if (part == kIkPelvisPart) {
         const float z = quantize_pelvis(ik.pelvis_z);
-        if (z == 0.0f)
+        if (z == 0.0f && !ik.stretch)
             return false;
         key = kIkKey | (kIkPelvisPart << 16);
         out[0] = z;
-        out[1] = out[2] = 0.0f;
+        out[1] = 0.0f;
+        out[2] = ik.stretch ? float(kIkFlagStretch) : 0.0f;
         return true;
     }
     if (part >= kLimbCount)
@@ -2103,10 +2104,13 @@ bool decode_ik_row(std::uint32_t key, const float value[3], LimbIk& out) noexcep
     const std::uint32_t tenths = key >> 19;
     if (part == kIkPelvisPart) {
         const float z = value[0];
-        if (tenths != 0 || out.pelvis_z != 0.0f || z == 0.0f || std::abs(z) > kPelvisMax ||
-            quantize_pelvis(z) != z || value[1] != 0.0f || value[2] != 0.0f)
+        const float flags = value[2];
+        if (tenths != 0 || out.pelvis_z != 0.0f || out.stretch || std::abs(z) > kPelvisMax ||
+            quantize_pelvis(z) != z || value[1] != 0.0f ||
+            (flags != 0.0f && flags != float(kIkFlagStretch)) || (z == 0.0f && flags == 0.0f))
             return false;
-        out.pelvis_z = z;
+        out.pelvis_z = z == 0.0f ? 0.0f : z;
+        out.stretch = flags != 0.0f;
         return true;
     }
     if (part >= kLimbCount || tenths > std::uint32_t(2.0f * kIkRollMax * 10.0f) ||

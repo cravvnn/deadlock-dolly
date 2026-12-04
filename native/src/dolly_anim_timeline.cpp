@@ -619,6 +619,7 @@ rig::Pose blend_pose(const rig::Pose& a, const rig::Pose& b, float u) {
         }
     }
     result.ik.pelvis_z = rig::quantize_pelvis(lerp(a.ik.pelvis_z, b.ik.pelvis_z, u));
+    result.ik.stretch = u < 0.5f ? a.ik.stretch : b.ik.stretch;
     return result;
 }
 
@@ -796,6 +797,15 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
             return pose[1] == 0.0 && (kind == 2 ? pose[2] == 0.0 || pose[2] == 1.0
                                                 : pose[2] == 0.0) &&
                    zero(3, 6);
+        // The Curves dock: graph channel pose[1] of key `value` to pose[2];
+        // pose[3] = 1 also retimes it to pose[4].
+        if (op == 4)
+            return pose[1] == std::floor(pose[1]) &&
+                   (kind == 3 ? pose[1] >= 0 && pose[1] < double(kMoveCurveChannels)
+                              : face_curve_channel(pose[1]) >= 0) &&
+                   std::abs(pose[2]) <= 1.0e6 && (pose[3] == 0.0 || pose[3] == 1.0) &&
+                   (pose[3] == 1.0 ? in_time(pose[4]) : pose[4] == 0.0) && pose[5] == 0.0 &&
+                   merge_ok(pose[6]);
         return false;
     default:
         return false;
@@ -817,6 +827,139 @@ std::vector<Overlap> overlaps(const Timeline& timeline) {
                 result.push_back({a, b, start, end});
         }
     return result;
+}
+
+int face_curve_channel(double detail) noexcept {
+    if (!std::isfinite(detail) || detail != std::floor(detail))
+        return -1;
+    for (unsigned slot = 0; slot < kFaceCurveChannels; ++slot)
+        if (double(unsigned(kFaceCurveDetails[slot])) == detail)
+            return int(slot);
+    return -1;
+}
+
+namespace {
+template <class T>
+float move_channel_of(const T& key, unsigned channel) noexcept {
+    if (channel < 3)
+        return key.position[channel];
+    if (channel < 6)
+        return key.angles[channel - 3];
+    switch (channel) {
+    case 6: return key.scale;
+    case 7: return key.intensity;
+    case 8: return key.softness;
+    default: return 0.0f;
+    }
+}
+}  // namespace
+
+float move_channel(const MoveKey& key, unsigned channel) noexcept {
+    return move_channel_of(key, channel);
+}
+float move_channel(const MoveSample& sample, unsigned channel) noexcept {
+    return move_channel_of(sample, channel);
+}
+
+bool set_move_channel(MoveKey& key, unsigned channel, float value) noexcept {
+    if (!finite(value) || channel >= kMoveCurveChannels || (channel >= 7 && !key.light))
+        return false;
+    if (channel < 3)
+        key.position[channel] = std::clamp(value, -1.0e6f, 1.0e6f);
+    else if (channel < 6)
+        key.angles[channel - 3] = std::clamp(value, -1.0e5f, 1.0e5f);
+    else if (channel == 6)
+        key.scale = std::clamp(value, 0.05f, 20.0f);
+    else if (channel == 7)
+        key.intensity = std::clamp(value, 0.0f, 100.0f);
+    else
+        key.softness = std::clamp(value, 0.0f, 1.0f);
+    return true;
+}
+
+float face_channel(const rig::Pose& pose, unsigned slot) noexcept {
+    return slot < kFaceCurveChannels ? float(pose.detail(kFaceCurveDetails[slot])) : 0.0f;
+}
+
+bool set_face_channel(rig::Pose& pose, unsigned slot, float value) noexcept {
+    if (slot >= kFaceCurveChannels || !finite(value))
+        return false;
+    const rig::Detail detail = kFaceCurveDetails[slot];
+    pose.details[std::size_t(detail)] = std::int8_t(rig::clamp_detail(detail, value));
+    return true;
+}
+
+bool sample_curve(const Timeline& timeline, bool face, std::uint32_t uid, unsigned channel,
+                  double t, float& out) {
+    if (face) {
+        if (channel >= kFaceCurveChannels)
+            return false;
+        const PoseKey* before = nullptr;
+        const PoseKey* after = nullptr;
+        bracket(timeline.poses, uid, t, before, after);
+        if (!before && !after)
+            return false;
+        if (!before) {
+            out = face_channel(after->pose, channel);
+            return true;
+        }
+        if (!after) {
+            out = face_channel(before->pose, channel);
+            return true;
+        }
+        const double span = double(after->time) - double(before->time);
+        const float u = span > 0.0 ? ease(before->easing, float((t - before->time) / span)) : 1.0f;
+        out = lerp(face_channel(before->pose, channel), face_channel(after->pose, channel), u);
+        return true;
+    }
+    if (channel >= kMoveCurveChannels)
+        return false;
+    MoveSample sample;
+    if (!evaluate_move(timeline, uid, t, sample))
+        return false;
+    out = move_channel(sample, channel);
+    return true;
+}
+
+const char* curve_unit(bool face, unsigned channel) noexcept {
+    if (face)
+        return "";
+    if (channel >= 3 && channel < 6)
+        return "\xC2\xB0";
+    if (channel == 6)
+        return "x";
+    return "";
+}
+
+CurveRange curve_range(double min_value, double max_value, double flat_pad) noexcept {
+    CurveRange range;
+    if (!std::isfinite(min_value) || !std::isfinite(max_value))
+        return range;
+    if (min_value > max_value)
+        std::swap(min_value, max_value);
+    const double pad = std::isfinite(flat_pad) && flat_pad > 0 ? flat_pad : 1.0;
+    if (max_value - min_value < 1e-9) {
+        range.low = min_value - pad;
+        range.high = max_value + pad;
+    } else {
+        range.low = min_value;
+        range.high = max_value;
+    }
+    return range;
+}
+
+double curve_normalize(const CurveRange& range, double value) noexcept {
+    const double span = range.high - range.low;
+    if (!std::isfinite(value) || !(span > 0))
+        return 0.5;
+    return (value - range.low) / span;
+}
+
+double curve_denormalize(const CurveRange& range, double unit) noexcept {
+    const double span = range.high - range.low;
+    if (!std::isfinite(unit) || !(span > 0))
+        return range.low;
+    return range.low + unit * span;
 }
 
 }  // namespace dolly::anim

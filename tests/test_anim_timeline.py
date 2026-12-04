@@ -75,16 +75,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
                          ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                           "scene_anim_move_key"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-17:-13], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-18:-14], editor_wire.SANDBOX_ANIM_ACTIONS)
         # Light softness (184) follows the Anim actions, then the filmmaker pack.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-13:-12], editor_wire.SANDBOX_LIGHT_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-12:-9], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14:-13], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-13:-10], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 196", header)
+        self.assertIn("kEditorActionLast) == 197", header)
 
 
 class ValidationTests(unittest.TestCase):
@@ -201,6 +201,25 @@ class EditingTests(unittest.TestCase):
         lone, _ = anim.capture_move({}, 4, 0.0, {"uid": 4})
         self.assertEqual(anim.content_end(lone), 0.0)
         self.assertEqual(anim.playback_end(anim.set_duration(lone, 6.0)), 6.0)
+
+    def test_set_key_value_clamps_by_channel(self):
+        timeline = {"moves": [{"uid": 3, "time_s": 0.0, "easing": "smooth",
+                               "position": [0.0, 0.0, 0.0], "angles": [0.0, 0.0, 0.0],
+                               "scale": 1.0}]}
+        timeline = anim.validate(timeline)
+        edited = anim.set_key_value(timeline, "moves", 0, 6, 50.0)
+        self.assertEqual(edited["moves"][0]["scale"], anim.SCALE_RANGE[1])
+        edited = anim.set_key_value(timeline, "moves", 0, 4, -45.0)
+        self.assertEqual(edited["moves"][0]["angles"][1], -45.0)
+        self.assertEqual(timeline["moves"][0]["angles"][1], 0.0)  # the input is untouched
+        with self.assertRaises(ValueError):
+            anim.set_key_value(timeline, "moves", 0, 7, 1.0)  # not a light key
+        with self.assertRaises(ValueError):
+            anim.set_key_value(timeline, "moves", 0, 9, 1.0)
+        with self.assertRaises(ValueError):
+            anim.set_key_value(timeline, "moves", 0, 0, float("nan"))
+        self.assertEqual(len(anim.MOVE_CHANNELS), 9)
+        self.assertEqual(len(anim.FACE_CURVE_DETAILS), 9)
 
     def test_retime_refuses_a_twin_and_prune_drops_gone_objects(self):
         value, _ = anim.capture_move({}, 4, 0.0, {"uid": 4})
@@ -670,6 +689,50 @@ class DispatchTests(unittest.TestCase):
             with self.subTest(pose=bad), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_pose_key", 0, bad)
 
+    def test_curves_dock_value_edits_are_one_undo_step(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
+        light = len(app.project.objects) - 1
+        self.dispatch(app, "scene_anim_move_key", light, [0, 0.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 2.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_move_key", light, [0, 2.0, 0, 0, 0, 0, 0])
+        steps = len(app.history_keys)
+        # Op 4: key 1's X (channel 0) to 75, one Undo step.
+        self.dispatch(app, "scene_anim_move_key", 1, [4, 0, 75.0, 0, 0, 0, 0])
+        moves = app.project.anim_timeline["moves"]
+        self.assertEqual(moves[1]["position"][0], 75.0)
+        self.assertEqual(len(app.history_keys), steps + 1)
+        # Value + retime together: still one step; the key lands at 1.5 s.
+        self.dispatch(app, "scene_anim_move_key", 1, [4, 7, 3.5, 1, 1.5, 0, 0])
+        moves = app.project.anim_timeline["moves"]
+        self.assertEqual([m["time_s"] for m in moves], [0.0, 1.5])
+        self.assertEqual(moves[1]["intensity"], 3.5)
+        self.assertEqual(len(app.history_keys), steps + 2)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.anim_timeline["moves"][1]["time_s"], 2.0)
+        for bad in ([4, 9, 1.0, 0, 0, 0, 0], [4, 0, 1.0, 0, 1.5, 0, 0],
+                    [4, 0, 1.0, 2, 1.5, 0, 0], [4, 0, 1.0, 0, 0, 1, 0],
+                    [4, 0.5, 1.0, 0, 0, 0, 0], [4, 0, 1.0, 0, 0, 0, 2]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_move_key", 0, bad)
+
+    def test_curves_dock_face_edit(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 1.0, 0, 0, 0, 0, 0])
+        smile = rig_pose.DETAIL_IDS.index("smile")
+        self.dispatch(app, "scene_anim_pose_key", 0, [4, smile, 140.0, 0, 0, 0, 0])
+        pose = app.project.anim_timeline["poses"][0]["pose"]
+        low, high = rig_pose.DETAIL_RANGES["smile"]
+        group = next(g for g, names in rig_pose.GROUP_DETAILS.items() if "smile" in names)
+        values = rig_pose.detail_values(pose, group)
+        self.assertEqual(values[rig_pose.GROUP_DETAILS[group].index("smile")], high)
+        # A non-slider detail is not a graph channel.
+        look = rig_pose.DETAIL_IDS.index("look_at") if "look_at" in rig_pose.DETAIL_IDS else -1
+        if look >= 0:
+            with self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_pose_key", 0, [4, look, 1.0, 0, 0, 0, 0])
+
     def test_light_move_keys_and_pruning_on_delete(self):
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
@@ -770,7 +833,7 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 196", doc)
+        self.assertIn("kEditorActionLast) == 197", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)

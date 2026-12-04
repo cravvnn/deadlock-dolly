@@ -90,6 +90,8 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
     // The timeline tab is session navigation. Legacy TimelineMode entries must
     // not replace Replay on startup, nor reset a tab during a later INI load.
     if (std::sscanf(line, "CurveGroup=%d", &value) == 1 && value>=0 && value<3) panel.curve_group_=value;
+    if (std::sscanf(line, "StageMapEventsPaused=%d", &value) == 1 && (value==0 || value==1))
+        panel.stage_map_events_paused_=value!=0;
     if (std::sscanf(line, "CurveCompare=%d", &value) == 1 && (value==0 || value==1)) panel.curve_compare_=value!=0;
     if (std::sscanf(line, "CurveLanes=%d", &value) == 1 && value>0 && value<8) panel.curve_lanes_=unsigned(value);
     int axes[3]{};
@@ -131,10 +133,11 @@ void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, Im
     }
     out->appendf("SidebarWidthCurrent=%d\n\n",int(panel.sidebar_width_current_));
     // Retain a Replay value for older readers without persisting the last tab.
-    out->appendf("MainTab=%d\nPathsOpen=%d\nTimelineMode=0\nCurveGroup=%d\nCurveCompare=%d\nCurveLanes=%u\nCurveAxes=%d,%d,%d\n\n",
+    out->appendf("MainTab=%d\nPathsOpen=%d\nTimelineMode=0\nCurveGroup=%d\nCurveCompare=%d\nCurveLanes=%u\nCurveAxes=%d,%d,%d\nStageMapEventsPaused=%d\n\n",
                  panel.lite_page_,int(panel.compact_paths_),
                  panel.curve_group_,int(panel.curve_compare_),panel.curve_lanes_,
-                 panel.curve_axes_[0],panel.curve_axes_[1],panel.curve_axes_[2]);
+                 panel.curve_axes_[0],panel.curve_axes_[1],panel.curve_axes_[2],
+                 int(panel.stage_map_events_paused_));
 }
 void OverlayPanel::initialize_layout() {
     curve_view_=false;anim_view_=false;

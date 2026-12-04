@@ -1650,6 +1650,77 @@ static void anim_dock_regressions(const char* output) {
                             std::abs(strip.z - cut_x(1.5)) <= 1.5f,
                         "Cut switcher: the first cut strip is out of place");
                 capture("multicam_cuts_lane_warp");
+                // + Cut sits in the Cuts lane gutter, clear of Cam A's pill,
+                // the label and the track; inside a strip it splits that strip
+                // and hands the second half to the next camera (one action).
+                const ImVec4 plus = panel.anim_rect(30);
+                require(!empty(plus) && plus.x >= dock->Pos.x &&
+                            plus.z + 2.0f * s <= track.x && plus.y > cam_pill.w - 1.0f &&
+                            std::abs(center(plus).y - center(strip).y) <= 2.0f * s,
+                        "Cut switcher: the + Cut pill is missing or overlaps the lane");
+                const double clock_before = sr::anim_clock_stub.time;
+                sr::anim_clock_stub.time = 1.0;
+                settle(2);
+                observed_actions.clear();
+                click(center(plus));
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimCut &&
+                            observed_actions[0].value == 0 &&
+                            observed_actions[0].pose[0] == dolly::camera_cuts::kCutSplit &&
+                            std::abs(observed_actions[0].pose[1] - 1.0) <= 1e-4 &&
+                            observed_actions[0].pose[2] == 1.0,
+                        "Cut switcher: + Cut inside Cam B's strip did not split it to Cam A");
+                // In the gap between the strips it cuts to the edited camera.
+                sr::anim_clock_stub.time = 1.75;
+                settle(2);
+                observed_actions.clear();
+                click(center(plus));
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimCut &&
+                            observed_actions[0].value == 0 &&
+                            observed_actions[0].pose[0] == dolly::camera_cuts::kCutAdd &&
+                            std::abs(observed_actions[0].pose[1] - 1.75) <= 1e-4 &&
+                            std::abs(observed_actions[0].pose[2] - 0.25) <= 1e-4,
+                        "Cut switcher: + Cut in a gap did not cut to the edited camera");
+                sr::anim_clock_stub.time = clock_before;
+                settle(20);  // out of the double-click window
+                // Double-clicking Cam B's strip edits Cam B (one camera select).
+                observed_actions.clear();
+                move(center(strip));
+                button(0, true);
+                button(0, false);
+                button(0, true);
+                button(0, false);
+                settle(2);
+                {
+                    // The first click's release may move the playhead; only
+                    // one camera select (and no cut edit) may follow.
+                    int selects = 0, cut_edits = 0;
+                    for (const auto& sent : observed_actions) {
+                        if (sent.action == dolly::EditorAction::SceneAnimCamera &&
+                            sent.value == 1 && sent.pose[0] == dolly::camera_cuts::kCameraSelect)
+                            ++selects;
+                        if (sent.action == dolly::EditorAction::SceneAnimCut)
+                            ++cut_edits;
+                    }
+                    require(selects == 1 && cut_edits == 0,
+                            "Cut switcher: double-clicking a strip did not edit its camera");
+                }
+                require(!panel.anim_empty_camera_hint(),
+                        "Cut switcher: the empty-camera hint shows for Cam A's keys");
+                // A freshly added camera without keys: its lane shows the hint.
+                auto fresh = std::make_shared<dolly::camera_cuts::Config>(*cuts);
+                fresh->camera_mask = 0b111;
+                fresh->active = 2;
+                std::snprintf(fresh->names[2], sizeof(fresh->names[2]), "Cam C");
+                dolly::camera_cuts_stub = fresh;
+                move(ImVec2(-100, -100));
+                settle(4);
+                require(panel.anim_empty_camera_hint() && panel.anim_camera_diamonds_drawn() == 0,
+                        "Cut switcher: an empty new camera shows no capture hint");
+                capture("multicam_empty_camera_warp");
+                dolly::camera_cuts_stub = cuts;
+                settle(20);
                 // Click selects (no edit); dragging the body sends one move.
                 observed_actions.clear();
                 click(center(strip));
@@ -1782,6 +1853,26 @@ static void anim_dock_regressions(const char* output) {
                 require(std::abs(panel.anim_camera_frustum_time() - sr::anim_clock_stub.time) <
                             1e-9,
                         "Frustum: the wireframe is not at the Anim clock");
+                require(std::strcmp(panel.anim_camera_frustum_tag(), "CAM") == 0,
+                        "Frustum: a single-camera shot's badge is not CAM");
+                {
+                    // Multi-camera: the badge names the camera on screen.
+                    auto tagged = std::make_shared<dolly::camera_cuts::Config>();
+                    tagged->sequence = 2;
+                    tagged->camera_mask = 0b11;
+                    tagged->keys[0] = 4;
+                    tagged->keys[1] = 2;
+                    std::snprintf(tagged->names[0], sizeof(tagged->names[0]), "Cam A");
+                    std::snprintf(tagged->names[1], sizeof(tagged->names[1]), "Cam B");
+                    const float at = float(sr::anim_clock_stub.time);
+                    tagged->cuts = {{1, std::max(0.0f, at - 0.5f), 1.0f}};
+                    dolly::camera_cuts_stub = tagged;
+                    guide_frame();
+                    require(std::strcmp(panel.anim_camera_frustum_tag(), "CAM B") == 0,
+                            "Frustum: the multi-camera badge does not name Cam B");
+                    dolly::camera_cuts_stub.reset();
+                    guide_frame();
+                }
                 capture_guides = true;
                 capture("anim_camera_frustum_free_warp");
                 capture_guides = false;
@@ -1935,6 +2026,163 @@ static void anim_dock_regressions(const char* output) {
             dolly::anim_camera_lock_stub = false;
             viewer.close();
             settle(2);
+        }
+
+        // 6b. The Curves dock graphs the Scene selection's keys: Move for the
+        //    crate, Face for Abrams. A key drag is one op 4 action (value,
+        //    plus a retime when it moved sideways); the Ease bar and F9 set
+        //    the key's easing; Normalize toggles; Camera is always there.
+        {
+            const auto saved_timeline = dolly::anim_timeline_stub;
+            auto keyed = std::make_shared<an::Timeline>(*saved_timeline);
+            keyed->moves[1].easing = an::Easing::Linear;
+            an::PoseKey grin;
+            grin.uid = 2;
+            grin.time = 2.6f;
+            grin.easing = an::Easing::Linear;
+            grin.pose.set_detail(dolly::rig::Detail::Smile, 40);
+            keyed->poses.push_back(grin);
+            keyed->sequence += 1;
+            dolly::anim_timeline_stub = keyed;
+            auto press_key = [&](ImGuiKey key) {
+                io.AddKeyEvent(key, true);
+                frame();
+                io.AddKeyEvent(key, false);
+                frame();
+            };
+            auto click_at = [&](ImVec2 at) {
+                move(at);
+                button(0, true);
+                button(0, false);
+                settle(2);
+            };
+            auto center = [](const ImVec4& r) {
+                return ImVec2((r.x + r.z) * .5f, (r.y + r.w) * .5f);
+            };
+            auto drag_key = [&](ImVec2 from, ImVec2 by) {
+                settle(20);
+                move(from);
+                button(0, true);
+                for (int step = 1; step <= 4; ++step)
+                    move(ImVec2(from.x + by.x * step / 4, from.y + by.y * step / 4));
+                button(0, false);
+                settle(2);
+            };
+            // The crate: Camera | Move.
+            sb.selected = 0;
+            sb.sequence += 1;
+            settle(4);
+            require(panel.sandbox_selection() == 0, "Curves: the crate is not the Scene selection");
+            activate("Curves");
+            require(panel.timeline_mode() == 2, "Curves: the Curves dock did not open");
+            require(panel.curve_sources_available() == 3,
+                    "Curves: the crate's sources are not Camera | Move");
+            const ImVec4 source = panel.curve_source_rect();
+            require(source.z > source.x && panel.curve_normalize_rect().z > 0,
+                    "Curves: the source switcher or Normalize is missing");
+            panel.set_curve_source(1);
+            settle(3);
+            require(panel.curve_source() == 1, "Curves: Move did not become the source");
+            const ImVec4 plot = panel.curve_anim_plot_rect();
+            const ImVec2 k0 = panel.curve_anim_key_point(0), k1 = panel.curve_anim_key_point(1);
+            require(plot.z > plot.x && k0.x > plot.x && k1.x > k0.x && k1.y < k0.y &&
+                        k1.x <= plot.z && k0.y <= plot.w,
+                    "Curves: the crate's move keys are not plotted (X rises 0 -> 120)");
+            // Vertical drag: one op 4 value edit of key 1 (X), no retime.
+            observed_actions.clear();
+            drag_key(k1, ImVec2(0, -24));
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimMoveKey &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[0] == 4 &&
+                        observed_actions[0].pose[1] == 0 && observed_actions[0].pose[2] > 120 &&
+                        observed_actions[0].pose[3] == 0 && observed_actions[0].pose[4] == 0,
+                    "Curves: a vertical key drag is not one op 4 value edit");
+            require(an::valid_action(3, observed_actions[0].value, observed_actions[0].pose.data()),
+                    "Curves: the drag's op 4 payload is invalid");
+            require(panel.curve_anim_key() == 1 && std::strstr(panel.curve_value_pill(), "X"),
+                    "Curves: the dragged key is not selected / the value pill lost it");
+            // Sideways drag: the same key retimes earlier, value unchanged.
+            observed_actions.clear();
+            drag_key(panel.curve_anim_key_point(1), ImVec2(-60, 0));
+            require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 4 &&
+                        observed_actions[0].pose[3] == 1 && observed_actions[0].pose[4] < 2.2 &&
+                        observed_actions[0].pose[4] > 0.5 &&
+                        std::abs(observed_actions[0].pose[2] - 120.0) < 1e-6,
+                    "Curves: a sideways key drag is not one op 4 retime");
+            require(an::valid_action(3, observed_actions[0].value, observed_actions[0].pose.data()),
+                    "Curves: the retime's op 4 payload is invalid");
+            // Right-click cancels a drag: nothing is sent.
+            observed_actions.clear();
+            settle(20);
+            move(panel.curve_anim_key_point(1));
+            button(0, true);
+            move(ImVec2(panel.curve_anim_key_point(1).x, panel.curve_anim_key_point(1).y - 30));
+            require(panel.curve_anim_dragging(), "Curves: the key drag did not start");
+            button(1, true);
+            button(1, false);
+            button(0, false);
+            settle(2);
+            require(observed_actions.empty() && !panel.curve_anim_dragging(),
+                    "Curves: right-click did not cancel the key drag");
+            // Ease bar: Step on the selected (Linear) key; F9 = Easy Ease.
+            settle(20);
+            click_at(panel.curve_anim_key_point(1));
+            require(panel.curve_anim_key() == 1, "Curves: clicking a key did not select it");
+            observed_actions.clear();
+            click_at(center(panel.curve_ease_rect(2)));
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimMoveKey &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[0] == 2 &&
+                        observed_actions[0].pose[1] == 2,
+                    "Curves: Step did not set the key's easing");
+            move(center(plot));
+            require(panel.curve_ease_key_live(), "Curves: F9 is not claimed over the dock");
+            observed_actions.clear();
+            press_key(ImGuiKey_F9);
+            require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 2 &&
+                        observed_actions[0].pose[1] == 1,
+                    "Curves: F9 did not apply Easy Ease");
+            // Normalize toggles; the plot stays.
+            click_at(center(panel.curve_normalize_rect()));
+            require(panel.curve_normalize(), "Curves: Normalize did not turn on");
+            capture("curves_move_normalize_warp");
+            click_at(center(panel.curve_normalize_rect()));
+            require(!panel.curve_normalize(), "Curves: Normalize did not turn off");
+            // Abrams: Camera | Face; a Smile drag is op 4 on the Smile detail.
+            sb.selected = 1;
+            sb.sequence += 1;
+            settle(4);
+            require(panel.curve_sources_available() == 5 && panel.curve_source() == 0,
+                    "Curves: Abrams's sources are not Camera | Face (or Move stayed)");
+            panel.set_curve_source(2);
+            panel.set_curve_anim_channel(2);
+            settle(3);
+            const ImVec2 smile = panel.curve_anim_key_point(1);
+            require(panel.curve_source() == 2 && smile.x > 0 &&
+                        smile.y < panel.curve_anim_key_point(0).y,
+                    "Curves: Abrams's Smile keys are not plotted");
+            capture("curves_face_source_warp");
+            observed_actions.clear();
+            drag_key(smile, ImVec2(0, 20));
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimPoseKey &&
+                        observed_actions[0].value == 1 && observed_actions[0].pose[0] == 4 &&
+                        observed_actions[0].pose[1] == double(unsigned(dolly::rig::Detail::Smile)) &&
+                        observed_actions[0].pose[2] < 40 &&
+                        observed_actions[0].pose[2] == std::round(observed_actions[0].pose[2]),
+                    "Curves: a Smile drag is not one whole-number op 4 face edit");
+            require(an::valid_action(2, observed_actions[0].value, observed_actions[0].pose.data()),
+                    "Curves: the face edit's op 4 payload is invalid");
+            // Camera is always a source; back to the Anim dock.
+            panel.set_curve_source(0);
+            settle(2);
+            require(panel.curve_source() == 0 && !panel.curve_ease_key_live(),
+                    "Curves: Camera did not return as the source");
+            move(ImVec2(-100, -100));
+            dolly::anim_timeline_stub = saved_timeline;
+            activate("Anim");
+            require(panel.timeline_mode() == 3, "Curves: the Anim dock did not return");
+            settle(20);
         }
 
         // 7. Escape stops the dock's playback; a scrub left open is cleared

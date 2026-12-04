@@ -52,6 +52,10 @@ bool overlay_scene_transform_keys_active() noexcept;
 // then belongs to the timeline (it deletes the selected clip or key) and is
 // never the Stop / restore shortcut. Published per frame, cleared on hide.
 bool overlay_anim_dock_open() noexcept;
+// True while the Curves dock has the pointer or focus and a key it can ease:
+// a plain F9 there is Easy Ease (After Effects), never the F9 binding
+// (Game UI by default). Published per frame, cleared on hide.
+bool overlay_curve_ease_key_live() noexcept;
 // Ask the scene overlay to cancel its active gesture. False when none is
 // active, so Escape keeps its ordinary drawer/flight meaning.
 bool overlay_request_sandbox_cancel() noexcept;

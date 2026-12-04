@@ -519,7 +519,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         state["native_editor_active"] = self._native_manual
         state["scene_appearance_flags"] = (int(self._glow_disabled)
                                            | int(self._healthbars_hidden) << 1
-                                           | int(bool(self._near_opacity_restore)) << 2)
+                                           | int(bool(self._near_opacity_restore)) << 2
+                                           | int(self.stage_map_events_paused()) << 3)
         state["debug_view"] = self._debug_view.current if self._alive() else DEBUG_VIEW_DEFAULT
         state["game_ui_visible"] = self._game_ui_visible
         state["health_panel_restore_pending"] = self._game_ui_restore.get(OWN_HEALTH_HUD) == 0
@@ -6710,7 +6711,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                   "floating_healthbars_hidden": self._healthbars_hidden,
                   "scene_appearance_flags": (int(self._glow_disabled)
                                              | int(self._healthbars_hidden) << 1
-                                             | int(bool(self._near_opacity_restore)) << 2),
+                                             | int(bool(self._near_opacity_restore)) << 2
+                                             | int(self.stage_map_events_paused()) << 3),
                   "debug_view": self._debug_view.current,
                   "pending_playback_restoration": dict(self._playback_restore),
                   "pending_dof_shader_restoration": dict(self._dof_shader_restore),

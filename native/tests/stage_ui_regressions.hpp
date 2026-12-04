@@ -712,6 +712,152 @@ static void stage_ui_captures(const char* output) {
             io.AddMouseButtonEvent(2, false);
             frame();
         }
+        // RMB-hold viewport flight: over the open viewport the right button
+        // flies (mouse look, W A S D, E / Q, Shift boost, wheel pace) and
+        // ends on release; over the dock or a drawer it never flies.
+        {
+            const ImVec2 scene_pt(960.0f, 360.0f);
+            move(scene_pt);
+            settle(2);
+            dolly::orbit_steps.clear();
+            dolly::editor_set_anim_camera_lock(true);
+            io.AddMouseButtonEvent(1, true);
+            frame();
+            require(panel.sandbox_fly_active() && !dolly::editor_anim_camera_lock(),
+                    "Stage UI: RMB over the viewport did not start flight (or kept the lock)");
+            require(panel.sandbox_interaction_active(),
+                    "Stage UI: flight does not own Escape and the panel hotkeys");
+            // Mouse look: one turn step about the camera itself.
+            move(ImVec2(scene_pt.x + 40, scene_pt.y + 10));
+            require(!dolly::orbit_steps.empty() && dolly::orbit_steps.back().yaw < 0 &&
+                        dolly::orbit_steps.back().pitch > 0 &&
+                        dolly::orbit_steps.back().has_pivot &&
+                        dolly::orbit_steps.back().pivot[0] == snapshot.pose[0] &&
+                        dolly::orbit_steps.back().pan[0] == 0 &&
+                        dolly::orbit_steps.back().zoom == 1,
+                    "Stage UI: flight mouse look did not turn the camera in place");
+            // W flies forward along the camera's view (yaw 0 looks down +X).
+            dolly::orbit_steps.clear();
+            const double saved_yaw = snapshot.pose[4], saved_pitch = snapshot.pose[3];
+            snapshot.pose[3] = 0;
+            snapshot.pose[4] = 0;
+            io.AddKeyEvent(ImGuiKey_W, true);
+            frame();
+            frame();
+            io.AddKeyEvent(ImGuiKey_W, false);
+            frame();
+            require(!dolly::orbit_steps.empty() && dolly::orbit_steps.back().pan[0] > 0 &&
+                        std::abs(dolly::orbit_steps.back().pan[1]) < 1e-6 &&
+                        std::abs(dolly::orbit_steps.back().pan[2]) < 1e-6,
+                    "Stage UI: W did not fly forward");
+            // E rises in world Z; Shift boosts.
+            dolly::orbit_steps.clear();
+            io.AddKeyEvent(ImGuiKey_E, true);
+            frame();
+            const double rise = dolly::orbit_steps.empty() ? 0 : dolly::orbit_steps.back().pan[2];
+            io.AddKeyEvent(ImGuiMod_Shift, true);
+            frame();
+            const double boosted =
+                dolly::orbit_steps.empty() ? 0 : dolly::orbit_steps.back().pan[2];
+            io.AddKeyEvent(ImGuiMod_Shift, false);
+            io.AddKeyEvent(ImGuiKey_E, false);
+            frame();
+            require(rise > 0 && boosted > rise * 2.0,
+                    "Stage UI: E did not rise or Shift did not boost the flight");
+            snapshot.pose[3] = saved_pitch;
+            snapshot.pose[4] = saved_yaw;
+            // The wheel sets the pace and never dollies.
+            const double pace = panel.sandbox_fly_speed();
+            dolly::orbit_steps.clear();
+            io.AddMouseWheelEvent(0.0f, 1.0f);
+            frame();
+            io.AddMouseWheelEvent(0.0f, 0.0f);
+            frame();
+            require(panel.sandbox_fly_speed() > pace, "Stage UI: the wheel did not raise the pace");
+            for (const auto& step : dolly::orbit_steps)
+                require(step.zoom == 1, "Stage UI: the wheel dollied during flight");
+            // No plain panel hotkey fires while flying.
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiKey_Space, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Space, false);
+            frame();
+            require(observed_actions.empty(), "Stage UI: Space acted on the dock while flying");
+            // Ctrl+D (descend + strafe right while flying) must never duplicate the selected item.
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiMod_Ctrl, true);
+            io.AddKeyEvent(ImGuiKey_D, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_D, false);
+            io.AddKeyEvent(ImGuiMod_Ctrl, false);
+            frame();
+            require(observed_actions.empty(),
+                    "Stage UI: Ctrl+D during RMB flight duplicated the selected object");
+            // Release ends the flight; later motion sends nothing.
+            io.AddMouseButtonEvent(1, false);
+            frame();
+            require(!panel.sandbox_fly_active(), "Stage UI: flight outlived the right button");
+            dolly::orbit_steps.clear();
+            move(ImVec2(scene_pt.x + 80, scene_pt.y + 30));
+            io.AddKeyEvent(ImGuiKey_W, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_W, false);
+            frame();
+            require(dolly::orbit_steps.empty(), "Stage UI: flight kept moving after release");
+            // Escape ends a held flight cleanly even while the right button stays down.
+            move(scene_pt);
+            io.AddMouseButtonEvent(1, true);
+            frame();
+            require(panel.sandbox_fly_active(), "Stage UI: the second flight did not start");
+            io.AddKeyEvent(ImGuiKey_Escape, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Escape, false);
+            require(!panel.sandbox_fly_active(), "Stage UI: Escape did not end held flight");
+            io.AddMouseButtonEvent(1, false);
+            frame();
+            // Losing manual camera ends a held flight too.
+            move(scene_pt);
+            io.AddMouseButtonEvent(1, true);
+            frame();
+            require(panel.sandbox_fly_active(), "Stage UI: the third flight did not start");
+            snapshot.manual_active = false;
+            frame();
+            require(!panel.sandbox_fly_active(), "Stage UI: flight outlived the manual camera");
+            snapshot.manual_active = true;
+            io.AddMouseButtonEvent(1, false);
+            frame();
+            // RMB-hold flight must still work in an empty scene (0 placed items).
+            {
+                const unsigned saved_count = dolly::scene_sandbox_stub.count;
+                dolly::scene_sandbox_stub.count = 0;
+                move(scene_pt);
+                io.AddMouseButtonEvent(1, true);
+                frame();
+                frame();
+                require(panel.sandbox_fly_active(),
+                        "Stage UI: RMB-hold flight failed in an empty scene");
+                io.AddMouseButtonEvent(1, false);
+                frame();
+                dolly::scene_sandbox_stub.count = saved_count;
+            }
+            // RMB over the Anim / Campaths dock never flies.
+            const ImVec4 dock_rect = panel.anim_rect(0);
+            const ImVec2 over_dock = dock_rect.z > dock_rect.x
+                                         ? ImVec2((dock_rect.x + dock_rect.z) * .5f,
+                                                  (dock_rect.y + dock_rect.w) * .5f)
+                                         : ImVec2(960.0f, 1060.0f);
+            move(over_dock);
+            dolly::orbit_steps.clear();
+            io.AddMouseButtonEvent(1, true);
+            frame();
+            move(ImVec2(over_dock.x + 30, over_dock.y));
+            require(!panel.sandbox_fly_active() && dolly::orbit_steps.empty(),
+                    "Stage UI: RMB over the dock started flight");
+            io.AddMouseButtonEvent(1, false);
+            frame();
+            move(ImVec2(-100, -100));
+            settle(2);
+        }
         SetEnvironmentVariableA("DOLLY_PARTICLE_CATALOG_DIR", nullptr);
         std::filesystem::remove_all(catalog_dir, error);
         dolly::stage_fx_stub = saved_fx;

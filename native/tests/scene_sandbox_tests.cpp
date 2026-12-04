@@ -1,6 +1,7 @@
 // Scene sandbox core: wire layout, decode, model path, transform/light math and
 // the reconciler. Engine-free: no game module, hook or shared memory is used.
 #include "dolly_scene_sandbox.hpp"
+#include "dolly_source_axes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1402,6 +1403,156 @@ void test_light_cast_shadows_all_types() {
     require(light_shadow_maps(prop) == 0, "props are not shadow-map lights");
 }
 
+// The Scene list's shadow budget: every placed light's maps summed, broken
+// down by type; hidden / unshadowed lights and props add nothing.
+void test_scene_shadow_budget() {
+    auto light = [](std::uint32_t uid, std::uint32_t wire, float outer) {
+        auto row = light_row(uid, wire);
+        row.outer_cone = outer;
+        row.inner_cone = std::min(row.inner_cone, outer);
+        return decoded_item(row);
+    };
+    Item items[8];
+    items[0] = light(1, kWireOmni, 50);         // 6
+    items[1] = light(2, kWireSpot, 30);         // 1
+    items[2] = light(3, kWireSpot, 50);         // 5
+    items[3] = light(4, kWireBarn, 50);         // 1
+    items[4] = light(5, kWireDirectional, 50);  // 1
+    items[5] = light(6, kWireOrtho, 50);        // 1
+    items[6] = light(7, kWireOmni, 50);
+    items[6].flags &= ~kRowShadows;             // 0
+    items[7] = decoded_item(prop_row(99, "models/props_street/crate.vmdl_c"));
+    const ShadowBudget budget = scene_shadow_budget(items, 8);
+    require(budget.total == 15 && scene_shadow_maps(items, 8) == 15,
+            "the scene sums every light's shadow maps");
+    require(budget.omni == 6 && budget.spot == 6 && budget.barn == 1 && budget.directional == 2,
+            "the shadow budget breaks down by light type");
+    require(budget.lights == 7 && budget.shadowed == 6,
+            "the budget counts placed and shadowed lights");
+    require(scene_shadow_maps(items, 0) == 0 && scene_shadow_maps(nullptr, 4) == 0,
+            "an empty scene has no shadow maps");
+    require(kShadowBudgetWarm < kShadowBudgetMaps, "the warm threshold sits under the cap");
+}
+
+// Trackball rotate (R, R): quaternion composition about the view's up / right.
+void test_trackball_rotate() {
+    auto same_orientation = [](const double a[3], const double b[3]) {
+        const SourceAxes x = source_axes(a[0], a[1], a[2]), y = source_axes(b[0], b[1], b[2]);
+        double worst = 0;
+        for (int i = 0; i < 3; ++i) {
+            worst = std::max(worst, std::abs(x.forward[std::size_t(i)] - y.forward[std::size_t(i)]));
+            worst = std::max(worst, std::abs(x.right[std::size_t(i)] - y.right[std::size_t(i)]));
+            worst = std::max(worst, std::abs(x.up[std::size_t(i)] - y.up[std::size_t(i)]));
+        }
+        return worst;
+    };
+    // Angles survive the quaternion round trip (including the poles).
+    const double samples[][3] = {{0, 0, 0},   {10, 20, 30},  {-45, 170, -60},
+                                 {89, -30, 5}, {90, 40, 0},  {-90, -120, 0}};
+    for (const auto& angles : samples) {
+        double back[3]{};
+        require(angles_from_quat(quat_from_angles(angles), back),
+                "quaternion angles round trip");
+        require(same_orientation(angles, back) < 1e-9, "the round trip keeps the orientation");
+    }
+    // A camera looking down +X: up is +Z, right is -Y.
+    const SourceAxes camera = source_axes(0, 0, 0);
+    // Zero travel is exactly no change (no drift).
+    const double start[3] = {12.5, -33.0, 7.25};
+    Quat q = quat_from_angles(start);
+    const Quat before = q;
+    for (int step = 0; step < 1000; ++step)
+        require(trackball_rotate(q, camera.up, camera.right, 0.0, 0.0, kTrackballDegreesPerPixel),
+                "a still pointer is a valid trackball step");
+    require(q.w == before.w && q.x == before.x && q.y == before.y && q.z == before.z,
+            "a still pointer never drifts the orientation");
+    // Horizontal travel turns about the view's up: 180 px = 90 degrees of yaw.
+    const double level[3] = {0, 0, 0};
+    q = quat_from_angles(level);
+    require(trackball_rotate(q, camera.up, camera.right, 180.0, 0.0, kTrackballDegreesPerPixel),
+            "a horizontal trackball step");
+    double turned[3]{};
+    require(angles_from_quat(q, turned), "trackball result converts back");
+    close_to(turned[1], 90.0, "dragging right yaws about the view's up", 1e-9);
+    close_to(turned[0], 0.0, "a horizontal drag keeps the pitch", 1e-9);
+    // Many small steps compose to the same result as one big step.
+    Quat stepped = quat_from_angles(level);
+    for (int step = 0; step < 180; ++step)
+        trackball_rotate(stepped, camera.up, camera.right, 1.0, 0.0, kTrackballDegreesPerPixel);
+    double stepped_angles[3]{};
+    angles_from_quat(stepped, stepped_angles);
+    require(same_orientation(turned, stepped_angles) < 1e-9,
+            "small trackball steps compose without drift");
+    // Vertical travel turns about the view's right through the pole and past
+    // it: never NaN, never a gimbal flip of the orientation itself.
+    q = quat_from_angles(level);
+    double previous[3] = {0, 0, 0};
+    for (int step = 0; step < 360; ++step) {
+        require(trackball_rotate(q, camera.up, camera.right, 0.0, 1.0, kTrackballDegreesPerPixel),
+                "a vertical trackball step");
+        double now[3]{};
+        require(angles_from_quat(q, now) && std::isfinite(now[0]) && std::isfinite(now[1]) &&
+                    std::isfinite(now[2]),
+                "a trackball step through the pole stays finite");
+        // Each half-degree step moves the orientation by about half a degree.
+        require(same_orientation(previous, now) < 0.02,
+                "the orientation never jumps at the pole");
+        std::copy(now, now + 3, previous);
+    }
+    // 180 px down from level reaches the pole exactly.
+    q = quat_from_angles(level);
+    trackball_rotate(q, camera.up, camera.right, 0.0, 180.0, kTrackballDegreesPerPixel);
+    double pole[3]{};
+    require(angles_from_quat(q, pole), "the pole converts back");
+    // The near side swings down, so the far-facing forward tilts up (pitch -90).
+    close_to(pole[0], -90.0, "dragging down swings the near side down to the pole", 1e-6);
+    // Starting at the pole, a horizontal drag still turns (no gimbal lock).
+    const double at_pole[3] = {90, 0, 0};
+    q = quat_from_angles(at_pole);
+    trackball_rotate(q, camera.up, camera.right, 60.0, 0.0, kTrackballDegreesPerPixel);
+    double off_pole[3]{};
+    require(angles_from_quat(q, off_pole), "a turn at the pole converts back");
+    require(same_orientation(at_pole, off_pole) > 0.2,
+            "a horizontal drag at the pole still turns the object");
+    // Bad input fails closed.
+    Quat untouched = quat_from_angles(start);
+    const Quat kept = untouched;
+    require(!trackball_rotate(untouched, camera.up, camera.right,
+                              std::numeric_limits<double>::quiet_NaN(), 0, 0.5) &&
+                !trackball_rotate(untouched, {0, 0, 0}, camera.right, 1, 0, 0.5) &&
+                untouched.w == kept.w && untouched.x == kept.x,
+            "a bad trackball step leaves the orientation alone");
+    double out[3] = {1, 2, 3};
+    require(!angles_from_quat(Quat{0, 0, 0, 0}, out) && out[0] == 1,
+            "a zero quaternion is rejected");
+}
+
+// Ctrl surface snap while moving: the origin lands on the surface hit.
+void test_surface_snap() {
+    const double base[3] = {100, 200, 300};
+    const double hit[3] = {-50, 75, 12};
+    double out[3]{};
+    require(surface_snap_position(base, hit, -1, out) && out[0] == -50 && out[1] == 75 &&
+                out[2] == 12,
+            "unlocked surface snap takes the whole surface point");
+    require(surface_snap_position(base, hit, 2, out) && out[0] == 100 && out[1] == 200 &&
+                out[2] == 12,
+            "a Z lock matches the surface height only");
+    require(surface_snap_position(base, hit, 0, out) && out[0] == -50 && out[1] == 200 &&
+                out[2] == 300,
+            "an X lock takes only the surface X");
+    require(!surface_snap_position(base, nullptr, -1, out) && out[0] == 100 && out[1] == 200 &&
+                out[2] == 300,
+            "no surface under the cursor keeps the normal move");
+    const double nan_hit[3] = {std::numeric_limits<double>::quiet_NaN(), 0, 0};
+    require(!surface_snap_position(base, nan_hit, -1, out) && out[0] == 100,
+            "a NaN surface hit never moves the object");
+    const double far_hit[3] = {1e9, -1e9, 0};
+    require(surface_snap_position(base, far_hit, -1, out) &&
+                out[0] == double(kPositionLimit) && out[1] == -double(kPositionLimit),
+            "a surface snap stays inside the position limit");
+}
+
 int main() {
     try {
         test_wire_layout();
@@ -1419,6 +1570,9 @@ int main() {
         test_reconciler();
         test_barn_lights();
         test_light_cast_shadows_all_types();
+        test_scene_shadow_budget();
+        test_trackball_rotate();
+        test_surface_snap();
         std::cout << "scene sandbox tests passed\n";
         return 0;
     } catch (const std::exception& error) {

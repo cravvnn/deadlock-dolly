@@ -86,9 +86,12 @@ or ankle target in the character's model space (+X forward, +Y left, +Z up,
 units at scale 1, 0.0001 steps, within +/-4096) and a ``roll`` in degrees
 (-120..120, 0.1 steps) that turns the elbow or knee about the limb. A limb
 that is off is omitted; ``pelvis_z`` (-40..40 u, 0.1 steps) lifts or lowers
-the pelvis before the limbs solve and is omitted at 0. The block is omitted
-when nothing is on, so older shots load unchanged; each enabled limb and a
-non-zero pelvis costs one DLYRIG01 row (``IK_KEY``). Resetting the pose clears
+the pelvis before the limbs solve and is omitted at 0. ``"stretch": true``
+lets pinned legs lengthen (up to 1.35x) to stay on a distant target; it is
+omitted while false (Lock to limit: a soft 99.6% of the natural length). The
+block is omitted when nothing is on, so older shots load unchanged; each
+enabled limb costs one DLYRIG01 row (``IK_KEY``), and a non-zero pelvis or
+the stretch flag one meta row (value[2] carries ``IK_FLAG_STRETCH``). Resetting the pose clears
 it; freezing a clip keeps it (the limbs stay pinned over the frozen frame).
 
 An optional ``mesh_group_mask`` picks the character's bodygroups: bit ``i``
@@ -201,7 +204,9 @@ IK_PELVIS_PART = 4
 IK_ROLL_LIMIT = 120.0
 IK_PELVIS_LIMIT = 40.0
 IK_TARGET_LIMIT = 4096.0
-IK_FIELDS = (*IK_LIMBS, "pelvis_z")
+IK_FIELDS = (*IK_LIMBS, "pelvis_z", "stretch")
+IK_FLAG_STRETCH = 1
+IK_STRETCH_MAX = 1.35
 # Bodygroups (row kind MESH_KEY): the 64-bit mask as three exact integers
 # below 2^24, the last carrying MESH_VALID so a zero mask is not "no row".
 MESH_KEY = 0x105
@@ -581,6 +586,11 @@ def validate_ik(value, label: str = "Rig IK") -> dict:
         pelvis = ik_pelvis(value["pelvis_z"], f"{label} pelvis height")
         if pelvis:
             result["pelvis_z"] = pelvis
+    stretch = value.get("stretch", False)
+    if not isinstance(stretch, bool):
+        raise ValueError(f"{label} stretch must be true or false")
+    if stretch:
+        result["stretch"] = True
     return result
 
 
@@ -592,8 +602,9 @@ def encode_ik_rows(ik) -> list[tuple[int, float, float, float]]:
         if name in ik:
             tenths = int(math.floor((ik[name]["roll"] + IK_ROLL_LIMIT) * 10 + 0.5))
             rows.append((IK_KEY | part << 16 | tenths << 19, *map(float, ik[name]["target"])))
-    if ik.get("pelvis_z"):
-        rows.append((IK_KEY | IK_PELVIS_PART << 16, float(ik["pelvis_z"]), 0.0, 0.0))
+    if ik.get("pelvis_z") or ik.get("stretch"):
+        rows.append((IK_KEY | IK_PELVIS_PART << 16, float(ik.get("pelvis_z", 0.0)), 0.0,
+                     float(IK_FLAG_STRETCH) if ik.get("stretch") else 0.0))
     return rows
 
 
@@ -611,10 +622,14 @@ def decode_ik_row(key, v0, v1, v2, into: dict) -> dict:
             raise ValueError("Rig IK row is not finite")
     part, tenths = key >> 16 & 7, key >> 19
     if part == IK_PELVIS_PART:
-        if tenths or "pelvis_z" in into or not v0 or v1 or v2 or abs(v0) > IK_PELVIS_LIMIT \
-                or ik_pelvis(v0) != round(v0, 4):
+        if tenths or "pelvis_z" in into or "stretch" in into or v1 \
+                or v2 not in (0, IK_FLAG_STRETCH) or (not v0 and not v2) \
+                or abs(v0) > IK_PELVIS_LIMIT or ik_pelvis(v0) != round(v0, 4):
             raise ValueError("Rig IK pelvis row is out of range")
-        into["pelvis_z"] = ik_pelvis(v0)
+        if v0:
+            into["pelvis_z"] = ik_pelvis(v0)
+        if v2:
+            into["stretch"] = True
         return into
     if part >= len(IK_LIMBS) or tenths > IK_ROLL_LIMIT * 20 or IK_LIMBS[part] in into:
         raise ValueError("Rig IK row names an unknown or repeated limb")
@@ -1057,6 +1072,16 @@ def with_pelvis(pose: dict, pelvis_z) -> dict:
     return _with_ik(pose, ik)
 
 
+def with_ik_stretch(pose: dict, stretch: bool) -> dict:
+    """A new pose with the legs' Limit (False) / Stretch (True) setting."""
+    ik = ik_of(pose)
+    if stretch:
+        ik["stretch"] = True
+    else:
+        ik.pop("stretch", None)
+    return _with_ik(pose, ik)
+
+
 def without_ik(pose: dict) -> dict:
     """A new pose with every limb off and the pelvis back at 0."""
     return _with_ik(pose, {})
@@ -1288,7 +1313,8 @@ __all__ = [
     "details_of", "encode_detail_row", "validate_details", "with_details",
     "IK_FIELDS", "IK_KEY", "IK_LIMBS", "IK_LIMB_LABELS", "IK_PELVIS_LIMIT", "IK_PELVIS_PART",
     "IK_ROLL_LIMIT", "IK_TARGET_LIMIT", "decode_ik_row", "encode_ik_rows", "ik_of", "ik_pelvis",
-    "ik_roll", "is_ik_key", "validate_ik", "with_ik_limb", "with_pelvis", "without_ik",
+    "ik_roll", "is_ik_key", "validate_ik", "with_ik_limb", "with_ik_stretch", "with_pelvis",
+    "without_ik", "IK_FLAG_STRETCH", "IK_STRETCH_MAX",
     "ATTACH_KEY", "ATTACH_POINTS", "MESH_KEY", "MESH_MASK_MAX", "MESH_VALID",
     "ATTACH_BONE_POINT", "ATTACH_OP_ATTACH", "ATTACH_OP_DETACH", "attach_target_text",
     "decode_attach_request", "encode_attach_request", "is_attach_bone", "valid_attach_target",

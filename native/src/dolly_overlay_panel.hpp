@@ -189,6 +189,14 @@ public:
     void set_sandbox_tool(int tool) noexcept;
     int sandbox_gizmo_axis() const noexcept;
     double sandbox_gizmo_live(unsigned index) const noexcept;
+    // Modal Rotate's trackball (R, R) and a Ctrl surface-snapped move that
+    // found a surface this frame.
+    bool sandbox_gizmo_trackball() const noexcept;
+    // RMB-hold viewport flight: whether it is live and the camera steps sent.
+    bool sandbox_fly_active() const noexcept;
+    int sandbox_fly_steps() const noexcept;
+    double sandbox_fly_speed() const noexcept;
+    bool sandbox_gizmo_surface() const noexcept;
     ImVec4 sandbox_modal_hud_rect() const noexcept;
     int sandbox_modal_hud_frame() const noexcept;
     int sandbox_modal_guide_frame() const noexcept;
@@ -212,6 +220,8 @@ public:
     // Rig drawer (tests): SandboxUiState::rig_rects[which], the page shown
     // (0 Pose, 1 Clips, 2 Cloth) and the Cloth page's shown settings.
     ImVec4 sandbox_rig_rect(unsigned which) const noexcept;
+    // The shadow-map budget readout: 0 the Scene list header, 1 Beam & shadows.
+    ImVec4 sandbox_shadow_rect(unsigned which) const noexcept;
     // Scene inspector key diamonds (tests): 0 Transform & layers, 1 a light's
     // Beam & shadows, 2 the Visible row.
     ImVec4 sandbox_key_rect(unsigned which) const noexcept;
@@ -274,6 +284,31 @@ public:
     // and Camera Lock is off.
     const VisualizationFrustum& anim_camera_frustum() const noexcept { return anim_frustum_; }
     double anim_camera_frustum_time() const noexcept { return anim_frustum_time_; }
+    // The frustum badge's text as drawn last frame ("CAM", "CAM A" ...).
+    const char* anim_camera_frustum_tag() const noexcept { return anim_frustum_tag_; }
+    // Curves dock: the graph source (0 Camera, 1 Move, 2 Face), Normalize,
+    // the anim channel, the selected anim key and the Ease bar.
+    int curve_source() const noexcept { return curve_source_; }
+    void set_curve_source(int source) noexcept { curve_source_ = source >= 0 && source < 3 ? source : 0; }
+    bool curve_normalize() const noexcept { return curve_normalize_; }
+    unsigned curve_anim_channel() const noexcept { return curve_anim_channel_[curve_source_ == 2 ? 1 : 0]; }
+    void set_curve_anim_channel(unsigned channel) noexcept { curve_anim_channel_[curve_source_ == 2 ? 1 : 0] = channel; }
+    int curve_anim_key() const noexcept { return curve_anim_key_; }
+    ImVec4 curve_source_rect() const noexcept { return curve_source_rect_; }
+    ImVec4 curve_normalize_rect() const noexcept { return curve_normalize_rect_; }
+    ImVec4 curve_ease_rect(unsigned i) const noexcept { return i < 3 ? curve_ease_rects_[i] : ImVec4(); }
+    ImVec4 curve_anim_plot_rect() const noexcept { return curve_anim_plot_rect_; }
+    ImVec2 curve_anim_key_point(std::size_t index) const noexcept {
+        return index < curve_anim_points_.size() ? curve_anim_points_[index] : ImVec2();
+    }
+    bool curve_anim_dragging() const noexcept { return curve_anim_drag_.active; }
+    const char* curve_value_pill() const noexcept { return curve_value_pill_; }
+    unsigned curve_sources_available() const noexcept { return curve_sources_mask_; }
+    bool curve_ease_key_live() const noexcept { return curve_ease_key_live_; }
+    // Stage "Pause map events": the persisted choice and its drawer checkbox.
+    bool stage_map_events_paused() const noexcept { return stage_map_events_paused_; }
+    void set_stage_map_events_paused(bool paused) noexcept { stage_map_events_paused_ = paused; }
+    ImVec4 stage_map_events_rect() const noexcept { return stage_map_events_rect_; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }
     // Last drawn Shot-timeline rect (screen coordinates) and committed tick
@@ -371,6 +406,9 @@ public:
     int anim_cut_strips_drawn() const noexcept { return anim_.cut_strips_drawn; }
     int anim_cut_selected() const noexcept { return anim_.sel_kind == 8 ? anim_.sel_index : -1; }
     bool anim_camera_menu_open() const noexcept { return anim_.camera_menu_open; }
+    // The Cuts lane gutter's + Cut pill (anim_rect(30)) and whether the empty
+    // edited camera's capture hint painted last frame.
+    bool anim_empty_camera_hint() const noexcept { return anim_.empty_camera_hint; }
     // 3D blocking overlays (the ruler gutter's Trails / Ghosts pills): motion
     // trails of the selected object's Move track (on by default) and onion-
     // skin ghosts of the selected character's previous / next Pose keys (off
@@ -466,6 +504,7 @@ private:
     // dolly around the selection. Runs before the sandbox overlay gate, so it
     // also works with an empty scene.
     void update_viewport_orbit(const EditorSnapshot& state, bool over_chrome);
+    void update_viewport_fly(const EditorSnapshot& state, bool over_chrome, bool cancel);
     // Reconcile the drawer's optimistic selection with the published block.
     // Shared by the Scene page and the viewport overlay so a closed drawer
     // still tracks the engine's selection.
@@ -624,13 +663,17 @@ private:
     std::shared_ptr<const VisualizationPath> curve_before_;
     void draw_curve_workspace(const EditorSnapshot& state, const EditorCameraList& list);
     bool draw_timeline_modes();
+    void draw_curve_source_header(const EditorSnapshot& state);
+    void draw_curve_anim_workspace(const EditorSnapshot& state, const EditorCameraList& list);
+    void draw_curve_rail_footer(const EditorSnapshot& state, const EditorCameraList& list,
+                                const char* reason, bool can_select, bool matching, bool locked);
     bool draw_dock_modes();
     void draw_anim_workspace(const EditorSnapshot& state);
     bool anim_view_ = false;
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 30;
+    static constexpr unsigned kAnimRects = 31;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
@@ -751,6 +794,7 @@ private:
         int cut_strips_drawn = 0;
         bool cuts_lane_shown = false;
         bool camera_menu_open = false;
+        bool empty_camera_hint = false;
         // 3D blocking overlays: motion trails on, onion-skin ghosts off.
         bool motion_trails = true;
         bool onion_ghosts = false;
@@ -789,6 +833,33 @@ private:
     VisualizationGeometry guide_geometry;
     VisualizationFrustum anim_frustum_{};
     double anim_frustum_time_ = 0.0;
+    char anim_frustum_tag_[24] = "CAM";
+    // Stage "Pause map events" (on by default, persisted in the UI layout):
+    // the drawer checkbox, its pending echo and the re-apply backoff.
+    bool stage_map_events_paused_ = true;
+    bool stage_map_events_pending_value_ = true;
+    double stage_map_events_pending_until_ = 0, stage_map_events_retry_ = 0;
+    ImVec4 stage_map_events_rect_{};
+    // Curves dock sources (Camera | Move | Face), Normalize and the anim
+    // key drag (value + time, one op 4 action on release).
+    int curve_source_ = 0;
+    unsigned curve_sources_mask_ = 1;
+    bool curve_normalize_ = false, curve_ease_key_live_ = false;
+    unsigned curve_anim_channel_[2]{0, 0};
+    int curve_anim_key_ = -1;
+    double curve_anim_key_at_ = -1;
+    double curve_anim_range_[2]{0, 1};  // the value range a key drag started with  // the selected key's time (keys re-sort on a retime)
+    std::uint32_t curve_anim_uid_ = 0;
+    struct CurveAnimDrag {
+        bool active = false, moved = false;
+        int key = -1;
+        double value = 0, original_value = 0, time = 0, original_time = 0;
+        ImVec2 mouse{};
+    } curve_anim_drag_;
+    ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_ease_rects_[3]{};
+    ImVec4 curve_anim_plot_rect_{};
+    std::vector<ImVec2> curve_anim_points_;
+    char curve_value_pill_[64]{};
     void draw_anim_camera_frustum(const EditorSnapshot& state, const VisualizationPath& path);
     float timeline_x0_ = 0, timeline_x1_ = 0, timeline_y_ = 0;
     std::uint64_t timeline_drags_ = 0;

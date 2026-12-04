@@ -135,6 +135,12 @@ class ModelTests(unittest.TestCase):
             camera_cuts.switch_cut(split, 2, 5)
         with self.assertRaises(ValueError):
             camera_cuts.split_cut(project, 1, 2.01)
+        # + Cut inside a strip: the second half goes to the next camera.
+        recut, right = camera_cuts.split_cut(project, 1, 2.5, 0)
+        self.assertEqual([c.cam_id for c in recut.camera_cuts], [0, cam_b, 0])
+        self.assertEqual(recut.camera_cuts[right].start_s, 2.5)
+        with self.assertRaises(ValueError):
+            camera_cuts.split_cut(project, 1, 2.5, 5)
 
     def test_delete_camera_prunes_its_cuts(self):
         project, cam_b = two_cameras()
@@ -146,6 +152,25 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(gone.multicam)
         self.assertNotIn("cameras", gone.to_dict())
         self.assertEqual(gone.to_dict(), single().to_dict())
+
+
+    def test_empty_new_camera_keeps_the_cut_guide(self):
+        from dolly import visualization_wire
+        project, _ = two_cameras()
+        project, cam_c = camera_cuts.add_camera(project)
+        project = camera_cuts.select_camera(project, cam_c)
+        self.assertEqual(project.keyframes, [])
+        packet = visualization_wire.build_visualization(project, sequence=4)
+        header = visualization_wire.HEADER.unpack_from(packet)
+        abi, enabled, selected, count = header[2], header[3], header[4], header[5]
+        flags, master = header[12], header[13]
+        # Enabled with Cam A's keys as the drawn path (count >= 1, so the
+        # native loader's invariants hold) and the cut-assembled master.
+        self.assertEqual((abi, enabled, selected, count), (visualization_wire.MASTER_ABI, 1, 0, 3))
+        self.assertTrue(flags & visualization_wire.FLAG_MASTER and master > 0)
+        # A single-camera shot without keys still clears the guide.
+        empty = visualization_wire.build_visualization(Project(), sequence=4)
+        self.assertEqual(visualization_wire.HEADER.unpack_from(empty)[3], 0)
 
 
 class WireTests(unittest.TestCase):
@@ -190,10 +215,16 @@ class WireTests(unittest.TestCase):
         self.assertFalse(ok(1, 0, [5, 0, 0, 0, 0, 0, 0]))
         self.assertFalse(ok(1, 0.5, [4, 0, 0, 0, 0, 0, 0]))
         self.assertFalse(ok(1, 0, [4, float("nan"), 0, 0, 0, 0, 0]))
+        # Split: pose[2] = 1 + the second half's camera, 0 keeps it.
+        self.assertTrue(ok(1, 0, [3, 2.5, 0, 0, 0, 0, 0]))
+        self.assertTrue(ok(1, 0, [3, 2.5, 2, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [3, 2.5, 9, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [3, 2.5, 1.5, 0, 0, 0, 0]))
+        self.assertFalse(ok(1, 0, [3, 2.5, 1, 1, 0, 0, 0]))
 
     def test_actions_are_appended_last(self):
         self.assertEqual(editor_wire.CAMERA_CUT_ACTIONS, ("scene_anim_camera", "scene_anim_cut"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-2:], editor_wire.CAMERA_CUT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-3:-1], editor_wire.CAMERA_CUT_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimCamera) == 195", header)
         self.assertIn("SceneAnimCut) == 196", header)

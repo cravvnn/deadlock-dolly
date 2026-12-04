@@ -588,6 +588,53 @@ std::uint32_t light_shadow_maps(const Item& item) noexcept;
 // Inspector tooltip for the Cast shadows toggle of a wire light type.
 const char* light_shadow_hint(std::uint32_t wire_type) noexcept;
 
+// The scene's live shadow-map budget: light_shadow_maps summed over every
+// placed row, broken down by light type for the budget pill's tooltip. The
+// readout turns warm at kShadowBudgetWarm maps and warns past kShadowBudgetMaps.
+inline constexpr std::uint32_t kShadowBudgetMaps = 32;
+inline constexpr std::uint32_t kShadowBudgetWarm = 24;
+struct ShadowBudget {
+    std::uint32_t total = 0;
+    std::uint32_t spot = 0, barn = 0, omni = 0, directional = 0;  // maps per type
+    std::uint32_t lights = 0;     // placed lights (shadowed or not)
+    std::uint32_t shadowed = 0;   // lights rendering at least one map
+};
+ShadowBudget scene_shadow_budget(const Item* items, std::size_t count) noexcept;
+std::uint32_t scene_shadow_maps(const Item* items, std::size_t count) noexcept;
+
+// --- Modal transform helpers (Scene viewport) ---------------------------------
+// Trackball rotate (R, R): orientation as a unit quaternion so incremental
+// drags compose without gimbal lock. `angles` are Source pitch / yaw / roll
+// degrees; axes are world vectors.
+struct Quat {
+    double w = 1, x = 0, y = 0, z = 0;
+};
+Quat quat_from_angles(const double angles[3]) noexcept;
+// Back to Source angles (pitch in [-90, 90]); at the poles yaw absorbs roll.
+// False (out untouched) for a non-finite or zero quaternion.
+bool angles_from_quat(const Quat& q, double out[3]) noexcept;
+Quat quat_axis_angle(const std::array<double, 3>& axis, double degrees) noexcept;
+Quat quat_multiply(const Quat& a, const Quat& b) noexcept;  // a after b
+Quat quat_normalized(const Quat& q) noexcept;
+inline constexpr double kTrackballDegreesPerPixel = 0.5;
+// One trackball step: a horizontal pointer travel `dx` turns about the view's
+// `view_up`, a vertical `dy` about its `view_right` (dragging right swings the
+// near side right, dragging down swings it down), each by `degrees_per_px`,
+// composed onto `q` in world space. Zero travel leaves `q` exactly as it was.
+// False (q untouched) for non-finite input or degenerate axes.
+bool trackball_rotate(Quat& q, const std::array<double, 3>& view_up,
+                      const std::array<double, 3>& view_right, double dx, double dy,
+                      double degrees_per_px) noexcept;
+
+// Ctrl surface snap while moving: the object's origin lands on the surface
+// point `hit` under the cursor. Unlocked (`axis_lock` -1) it takes the whole
+// point; an X / Y / Z lock only takes that component (locked to Z it matches
+// the surface height) and keeps the rest of `base`. Without a hit, or for
+// non-finite input, it returns false and `out` = `base`; results stay within
+// +/- kPositionLimit.
+bool surface_snap_position(const double base[3], const double* hit, int axis_lock,
+                           double out[3]) noexcept;
+
 // scenesystem 0x8EE10: copy a desc, keeping the destination's +0xED bits 2..7.
 void copy_barn_desc(unsigned char* destination, const unsigned char* source) noexcept;
 // Write an int attribute into the inline table of an attribute block. Never

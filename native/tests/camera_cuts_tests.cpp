@@ -171,7 +171,15 @@ void test_valid_action() {
     require(!cc::valid_action(1, 31, op), "A fractional camera accepted");
     double split[7]{3, 2.5, 0, 0, 0, 0, 0};
     require(cc::valid_action(1, 0, split), "A cut split was rejected");
+    // pose[2] = 1 + the second half's camera (0 keeps it).
+    split[2] = 2;
+    require(cc::valid_action(1, 0, split), "A split switching its second half was rejected");
+    split[2] = 9;
+    require(!cc::valid_action(1, 0, split), "A split to camera 8 accepted");
+    split[2] = 1.5;
+    require(!cc::valid_action(1, 0, split), "A fractional split camera accepted");
     split[2] = 1;
+    split[3] = 1;
     require(!cc::valid_action(1, 0, split), "Stray split payload accepted");
     double del[7]{4, 0, 0, 0, 0, 0, 0};
     require(cc::valid_action(1, 0, del) && !cc::valid_action(1, 32, del),
@@ -181,6 +189,63 @@ void test_valid_action() {
     require(!cc::valid_action(2, 0, del) && !cc::valid_action(1, 0, nullptr),
             "An unknown action kind or a missing pose accepted");
 }
+
+void test_plus_cut() {
+    cc::Config config;
+    require(cc::decode(block(), config), "A valid DLYCUT01 block was rejected");
+    // Cuts: Wide (1) 0.5..1.5, Cam C (2) 2.0..3.0; editing Wide.
+    require(cc::next_camera(config, 0) == 1 && cc::next_camera(config, 2) == 0,
+            "next_camera does not cycle the shot's cameras");
+    // Inside a strip: split it, the second half to the next camera.
+    auto plan = cc::plan_plus_cut(config, 1.0, 4.0);
+    require(plan.ok && plan.split && plan.value == 0 && plan.pose[0] == cc::kCutSplit &&
+                plan.pose[1] == 1.0 && plan.pose[2] == 3.0 &&
+                cc::valid_action(1, plan.value, plan.pose),
+            "+ Cut inside a strip did not split it to the next camera");
+    plan = cc::plan_plus_cut(config, 2.5, 4.0);
+    require(plan.ok && plan.split && plan.value == 1 && plan.pose[2] == 1.0,
+            "+ Cut did not cycle back to Cam A");
+    // Too close to a strip's edge: nothing.
+    require(!cc::plan_plus_cut(config, 1.48, 4.0).ok, "+ Cut split beside a strip's edge");
+    // In a gap or right at a strip's end: a new strip of the edited camera.
+    plan = cc::plan_plus_cut(config, 1.5, 4.0);
+    require(plan.ok && !plan.split && plan.value == 1 && plan.pose[0] == cc::kCutAdd &&
+                plan.pose[1] == 1.5 && std::abs(plan.pose[2] - 0.5) < 1e-9 &&
+                cc::valid_action(1, plan.value, plan.pose),
+            "+ Cut in the gap did not fill it with the edited camera");
+    plan = cc::plan_plus_cut(config, 3.0, 4.0);
+    require(plan.ok && !plan.split && plan.pose[1] == 3.0 && plan.pose[2] == 1.0,
+            "+ Cut at the last strip's end did not add a strip");
+    // A full shot has no room left.
+    config.cuts.assign(cc::kMaxCuts, cc::Cut{0, 0.0f, 0.1f});
+    require(!cc::plan_plus_cut(config, 50.0, 60.0).ok, "+ Cut ignored the cut limit");
+    require(!cc::plan_plus_cut(config, std::nan(""), 4.0).ok, "+ Cut accepted a NaN time");
+}
+
+void test_frustum_tag() {
+    cc::Config config;
+    require(cc::decode(block(), config), "A valid DLYCUT01 block was rejected");
+    char tag[24];
+    // Wide plays 0.5..1.5; Cam C (no keys) 2..3 falls back to Cam A;
+    // uncovered time plays Cam A; solo shows the edited camera (Wide).
+    require(cc::playback_camera(config, 1.0, false) == 1 &&
+                cc::playback_camera(config, 2.5, false) == 0 &&
+                cc::playback_camera(config, 0.2, false) == 0 &&
+                cc::playback_camera(config, 2.5, true) == 1,
+            "playback_camera does not mirror Project.playback_camera_at");
+    cc::frustum_tag(&config, 1.0, false, tag, sizeof(tag));
+    require(std::strcmp(tag, "WIDE") == 0, "The frustum tag is not the upper-cased name");
+    cc::frustum_tag(&config, 0.2, false, tag, sizeof(tag));
+    require(std::strcmp(tag, "CAM A") == 0, "The frustum tag missed Cam A");
+    cc::frustum_tag(nullptr, 0.2, false, tag, sizeof(tag));
+    require(std::strcmp(tag, "CAM") == 0, "A single-camera shot's tag is not CAM");
+    cc::Config single;
+    cc::frustum_tag(&single, 0.2, false, tag, sizeof(tag));
+    require(std::strcmp(tag, "CAM") == 0, "A default Cam A shot's tag is not CAM");
+    char tiny[3];
+    cc::frustum_tag(&config, 1.0, false, tiny, sizeof(tiny));
+    require(std::strcmp(tiny, "WI") == 0, "The frustum tag overflowed its buffer");
+}
 }  // namespace
 
 int main() {
@@ -188,6 +253,8 @@ int main() {
         test_decode();
         test_time_helpers();
         test_valid_action();
+        test_plus_cut();
+        test_frustum_tag();
         std::puts("Native camera cut tests passed");
         return 0;
     } catch (const std::exception& error) {

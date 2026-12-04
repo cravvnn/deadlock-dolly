@@ -27,7 +27,8 @@ camera, 1 add a new camera and edit it, 2 delete this camera) and 196
 ``scene_anim_cut`` (``pose[0]`` = op: 0 add a cut of camera ``value`` at
 ``pose[1]`` for ``pose[2]`` s; 1 move / trim cut ``value`` to ``pose[1]``,
 ``pose[2]``, ``pose[6]`` = 1 merges a drag; 2 switch cut ``value`` to camera
-``pose[1]``; 3 split cut ``value`` at ``pose[1]``; 4 delete cut ``value``).
+``pose[1]``; 3 split cut ``value`` at ``pose[1]``, ``pose[2]`` = 1 + the camera
+of the second half or 0 to keep it; 4 delete cut ``value``).
 """
 from __future__ import annotations
 
@@ -210,9 +211,13 @@ def switch_cut(project: Project, index: int, cam_id: int) -> Project:
     return _normalized(replace(project, camera_cuts=cuts))
 
 
-def split_cut(project: Project, index: int, time_s: float) -> tuple[Project, int]:
-    """Split cut ``index`` at ``time_s``; both halves keep its camera."""
+def split_cut(project: Project, index: int, time_s: float,
+              cam_id: int | None = None) -> tuple[Project, int]:
+    """Split cut ``index`` at ``time_s``; both halves keep its camera unless
+    ``cam_id`` names the camera of the second half."""
     cut = _cut(project, index)
+    if cam_id is not None:
+        _known(project, cam_id)
     if len(project.camera_cuts) >= MAX_CAMERA_CUTS:
         raise ValueError(f"A shot holds at most {MAX_CAMERA_CUTS} cut strips")
     at = _round(_number(time_s, "Split time"))
@@ -221,7 +226,8 @@ def split_cut(project: Project, index: int, time_s: float) -> tuple[Project, int
                          f"{CUT_MIN:g} s from either end")
     cuts = list(project.camera_cuts)
     cuts[index] = CameraCut(cut.cam_id, cut.start_s, _round(at - cut.start_s))
-    cuts.insert(index + 1, CameraCut(cut.cam_id, at, _round(cut.end_s - at)))
+    second = cut.cam_id if cam_id is None else cam_id
+    cuts.insert(index + 1, CameraCut(second, at, _round(cut.end_s - at)))
     return _normalized(replace(project, camera_cuts=cuts)), index + 1
 
 
@@ -304,7 +310,9 @@ def valid_action(kind: int, value, pose) -> bool:
         return (pose[1] == int(pose[1]) and 0 <= pose[1] < MAX_CAMERAS
                 and all(v == 0 for v in pose[2:]))
     if op == CUT_SPLIT:
-        return 0 <= pose[1] <= CUT_TIME_LIMIT and all(v == 0 for v in pose[2:])
+        # pose[2] = 1 + the camera of the second half (0 keeps the cut's).
+        return (0 <= pose[1] <= CUT_TIME_LIMIT and pose[2] == math.floor(pose[2])
+                and 0 <= pose[2] <= MAX_CAMERAS and all(v == 0 for v in pose[3:]))
     return all(v == 0 for v in pose[1:])
 
 

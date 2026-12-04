@@ -631,6 +631,56 @@ def set_key_easing(timeline, name, index, easing) -> dict:
     return _finish(result)
 
 
+# The Curves dock's graph channels (native anim::kMoveCurveChannels /
+# kFaceCurveDetails): a move key's X / Y / Z, Pitch / Yaw / Roll, Scale and a
+# light key's Intensity / Softness; a pose key's face sliders by detail index.
+MOVE_CHANNELS = ("x", "y", "z", "pitch", "yaw", "roll", "scale", "intensity", "softness")
+FACE_CURVE_DETAILS = ("strength", "blink", "smile", "brows", "brow_tilt", "squint", "sneer",
+                      "pucker", "jaw")
+
+
+def set_key_value(timeline, name, index, channel, value) -> dict:
+    """Set one graph channel of key ``index``: a move key's ``MOVE_CHANNELS``
+    index, or a pose key's face detail (its ``rig_pose.DETAIL_IDS`` index,
+    one of ``FACE_CURVE_DETAILS``). Values clamp to the channel's range."""
+    result = _base(timeline)
+    keys = _key_list(result, name, index)
+    key = keys[index]
+    if isinstance(channel, bool) or not isinstance(channel, int):
+        raise ValueError("Choose a graph channel")
+    value = _finite(value, "Key value")
+    if name == "moves":
+        if not 0 <= channel < len(MOVE_CHANNELS):
+            raise ValueError("Choose a graph channel")
+        if channel < 3:
+            key["position"][channel] = _ranged(value, -POSITION_LIMIT, POSITION_LIMIT,
+                                               "Key position")
+        elif channel < 6:
+            key["angles"][channel - 3] = _ranged(value, -ANGLE_LIMIT, ANGLE_LIMIT, "Key angle")
+        elif channel == 6:
+            key["scale"] = round(min(max(value, SCALE_RANGE[0]), SCALE_RANGE[1]), 4) + 0.0
+        else:
+            if key.get("intensity") is None:
+                raise ValueError("Intensity and softness belong to a light key")
+            low, high = INTENSITY_RANGE if channel == 7 else SOFTNESS_RANGE
+            key[MOVE_CHANNELS[channel]] = round(min(max(value, low), high), 4) + 0.0
+    elif name == "poses":
+        if not 0 <= channel < len(rig_pose.DETAIL_IDS) \
+                or rig_pose.DETAIL_IDS[channel] not in FACE_CURVE_DETAILS:
+            raise ValueError("Choose a face channel")
+        detail = rig_pose.DETAIL_IDS[channel]
+        group = next(group for group, names in rig_pose.GROUP_DETAILS.items()
+                     if detail in names)
+        low, high = rig_pose.DETAIL_RANGES[detail]
+        values = rig_pose.detail_values(key.get("pose") or {}, group)
+        values[rig_pose.GROUP_DETAILS[group].index(detail)] = int(round(min(max(value, low),
+                                                                             high)))
+        key["pose"] = rig_pose.with_details(key.get("pose") or {}, group, values)
+    else:
+        raise ValueError("Choose a pose or move key")
+    return _finish(result)
+
+
 def delete_key(timeline, name, index) -> dict:
     result = _base(timeline)
     keys = _key_list(result, name, index)
@@ -1126,6 +1176,8 @@ def evaluate_pose(timeline, uid, t):
     pelvis = ik_a.get("pelvis_z", 0.0) + (ik_b.get("pelvis_z", 0.0) - ik_a.get("pelvis_z", 0.0)) * u
     if pelvis:
         ik["pelvis_z"] = pelvis
+    if (ik_a if u < 0.5 else ik_b).get("stretch"):
+        ik["stretch"] = True
     if ik:
         result["ik"] = ik
     return rig_pose.validate(result)

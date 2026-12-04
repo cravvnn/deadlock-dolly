@@ -66,13 +66,33 @@ def build_visualization(project: Project | None, *, sequence=2, enabled=True,
     if project is not None and not isinstance(project, Project):
         raise ValueError("Viewer compilation requires a Project")
     keys = project.keyframes if project is not None else []
+    if enabled and not keys and project is not None and project.camera_cuts:
+        # A freshly added camera has no keys yet: keep the cut-assembled guide
+        # (and Anim camera lock) alive by carrying the camera playback falls
+        # back to as the drawn path. Its key count differs from the edited
+        # camera's, so native curve edits stay rejected until it has keys.
+        fallback = project._playable(0)
+        if fallback is not None and project.master_spans():
+            master = compile_master(project)
+            return _packet(project.camera_view(fallback), master, sequence=sequence,
+                           selected_camera=0, sample_budget=sample_budget,
+                           marker_budget=marker_budget, revision=revision,
+                           session_id=session_id)
     if not enabled or not keys:
         return HEADER.pack(MAGIC, sequence, ABI, 0, 0, 0, 0, sample_budget, marker_budget, revision, session_id, 0, 0, 0)
-    payload = compile_project(project)
     if selected_camera >= len(keys):
         raise ValueError("Selected camera is outside this shot")
-    budget = max(sample_budget, len(keys))
     master = compile_master(project) if project.camera_cuts else b""
+    return _packet(project, master, sequence=sequence, selected_camera=selected_camera,
+                   sample_budget=sample_budget, marker_budget=marker_budget,
+                   revision=revision, session_id=session_id)
+
+
+def _packet(project: Project, master: bytes, *, sequence, selected_camera, sample_budget,
+            marker_budget, revision, session_id) -> bytes:
+    keys = project.keyframes
+    payload = compile_project(project)
+    budget = max(sample_budget, len(keys))
     flags = int(project.rotation_mode == "unwrapped") | int(project.interpolation == "smooth") << 1
     result = bytearray(HEADER.pack(MAGIC, sequence, MASTER_ABI if master else ABI, 1, selected_camera,
                          len(keys), len(payload), budget, marker_budget, revision, session_id,

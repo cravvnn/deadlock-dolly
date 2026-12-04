@@ -200,6 +200,13 @@ void test_mapping() {
 }
 
 void test_soft_reach() {
+    {
+        // A bent limb eases into the 99.6% ceiling.
+        const float total = 100.0f;
+        require(soft_reach(1e6f, 50.0f, 50.0f) <= kIkSoftReach * total + 1e-4f &&
+                    soft_reach(1e6f, 50.0f, 50.0f) > 0.995f * total,
+                "Limit eases to 99.6% of the natural length");
+    }
     const float l1 = 20, l2 = 18, total = l1 + l2;
     for (float d = 6.0f; d < 0.99f * total; d += 0.37f)
         require(std::abs(soft_reach(d, l1, l2) - d) < 1e-5f, "exact inside the band");
@@ -276,6 +283,8 @@ void test_clamp() {
         require(s.ok && finite_pose(s.model), "beyond reach stays finite");
         const Vec end = at_bone(s.model, c.end);
         const double reach = dist(end, a);
+        // 99.6% of the natural length, or the FK reach when the bind pose
+        // already holds the limb straighter (zero pop: +0.09% at most).
         require(reach <= 0.999 * (l1 + l2) + 1e-3 && reach >= 0.99 * (l1 + l2) - 1e-3,
                 "clamped inside 99..99.9%");
         // Still on the shoulder -> target line.
@@ -291,6 +300,93 @@ void test_clamp() {
     pose.ik.limbs[std::size_t(Limb::ArmR)] = target(a);
     const Solved s = solve(f, f.skeleton, pose);
     require(s.ok && finite_pose(s.model), "target at the shoulder stays finite");
+}
+
+// Legs: Lock to limit holds the soft ceiling (99.6% of the natural length);
+// Allow stretch lengthens thigh and shin together, up to 1.35x, and lands
+// the ankle on the target. Arms never stretch.
+void test_stretch() {
+    const Fixture f;
+    const auto bind = fk(f.skeleton, {});
+    require(stretch_factor(10.0f, 100.0f) == 1.0f && stretch_factor(99.0f, 100.0f) == 1.0f,
+            "no stretch inside the band");
+    require(std::abs(stretch_factor(118.8f, 100.0f) - 1.2f) < 1e-5f, "stretch reaches 120%");
+    require(stretch_factor(1e9f, 100.0f) == kIkStretchMax, "stretch caps at 1.35x");
+    require(stretch_factor(std::numeric_limits<float>::quiet_NaN(), 100.0f) == 1.0f &&
+                stretch_factor(50.0f, 0.0f) == 1.0f,
+            "a bad stretch input is 1");
+    const LimbChain& c = f.rig.limbs[std::size_t(Limb::LegL)];
+    const Vec a = at_bone(bind, c.upper);
+    const double l1 = dist(at_bone(bind, c.lower), a);
+    const double l2 = dist(at_bone(bind, c.end), at_bone(bind, c.lower));
+    const double total = l1 + l2;
+    const Vec down = unit(Vec{0.1, 0.05, -1.0});
+    for (double scale : {1.15, 1.3, 2.0}) {
+        const Vec want = a + down * (total * scale);
+        Pose limit;
+        limit.ik.limbs[std::size_t(Limb::LegL)] = target(want);
+        const Solved held = solve(f, f.skeleton, limit);
+        require(held.ok && finite_pose(held.model), "a limited leg solves");
+        const double reach = dist(at_bone(held.model, c.end), a);
+        // The fixture's straight bind leg keeps its own FK reach (zero pop).
+        require(reach <= total + 1e-3 && reach >= 0.99 * total - 1e-3,
+                "Limit never lengthens the leg");
+        Pose stretch = limit;
+        stretch.ik.stretch = true;
+        const Solved long_leg = solve(f, f.skeleton, stretch);
+        require(long_leg.ok && finite_pose(long_leg.model), "a stretched leg solves");
+        const double thigh = dist(at_bone(long_leg.model, c.lower), a);
+        const double shin = dist(at_bone(long_leg.model, c.end), at_bone(long_leg.model, c.lower));
+        const double stretched = (thigh + shin) / total;
+        require(stretched > 1.0 && stretched <= double(kIkStretchMax) + 1e-4,
+                "Stretch lengthens the leg up to 1.35x");
+        require(std::abs(thigh / l1 - shin / l2) < 1e-4, "thigh and shin stretch together");
+        const double error = dist(at_bone(long_leg.model, c.end), want);
+        if (scale * 0.99 <= double(kIkStretchMax) * 0.99 && scale <= 1.33)
+            require(error < 1e-2, "a stretched leg lands on its target (" +
+                                      std::to_string(error) + ")");
+        else
+            require(dist(at_bone(long_leg.model, c.end), a) > reach + 1.0 &&
+                        len(cross(unit(at_bone(long_leg.model, c.end) - a), unit(want - a))) < 1e-3,
+                    "past the cap a stretched leg still aims at the target");
+    }
+    // Stretch never lengthens an arm.
+    const LimbChain& arm = f.rig.limbs[std::size_t(Limb::ArmR)];
+    const Vec shoulder = at_bone(bind, arm.upper);
+    const double arm_total = dist(at_bone(bind, arm.lower), shoulder) +
+                             dist(at_bone(bind, arm.end), at_bone(bind, arm.lower));
+    Pose reach_out;
+    reach_out.ik.stretch = true;
+    reach_out.ik.limbs[std::size_t(Limb::ArmR)] =
+        target(shoulder + unit(Vec{0.4, -0.3, 0.8}) * (arm_total * 1.2));
+    const Solved arm_solved = solve(f, f.skeleton, reach_out);
+    require(arm_solved.ok &&
+                dist(at_bone(arm_solved.model, arm.end), shoulder) <= 0.999 * arm_total + 1e-3,
+            "Stretch leaves the arms at their limit");
+    // The meta row: the stretch flag rides value[2], alone or with a pelvis.
+    LimbIk ik;
+    ik.stretch = true;
+    std::uint32_t key = 0;
+    float v[3]{};
+    require(encode_ik_row(ik, kIkPelvisPart, key, v) && v[0] == 0.0f && v[1] == 0.0f &&
+                v[2] == float(kIkFlagStretch),
+            "stretch alone sends the meta row");
+    LimbIk back;
+    require(decode_ik_row(key, v, back) && back.stretch && back.pelvis_z == 0.0f,
+            "the stretch flag decodes");
+    require(!decode_ik_row(key, v, back), "a repeated meta row is rejected");
+    ik.pelvis_z = -12.0f;
+    LimbIk both;
+    require(encode_ik_row(ik, kIkPelvisPart, key, v) && decode_ik_row(key, v, both) &&
+                both.stretch && both.pelvis_z == -12.0f && both.same(ik),
+            "pelvis and stretch share the meta row");
+    const float bad_flag[3] = {0, 0, 2};
+    LimbIk fresh;
+    require(!decode_ik_row(kIkKey | (kIkPelvisPart << 16), bad_flag, fresh),
+            "an unknown meta flag is rejected");
+    LimbIk off;
+    require(!encode_ik_row(off, kIkPelvisPart, key, v), "Limit with no pelvis sends nothing");
+    require(!off.same(ik) && !LimbIk{}.same(back), "stretch is part of the IK state");
 }
 
 void test_roll_and_orientation() {
@@ -707,6 +803,7 @@ int main(int argc, char** argv) {
         test_soft_reach();
         test_reach();
         test_clamp();
+        test_stretch();
         test_roll_and_orientation();
         test_pinned_crouch();
         test_zero_pop();

@@ -733,6 +733,105 @@ void test_moves() {
             "no timeline keeps the row");
 }
 
+// The Curves dock's graph channels: sampling matches the evaluator 1:1 for
+// Linear, Smooth and Step keys, setters clamp, Normalize round-trips and the
+// op 4 payload is checked.
+void test_curve_channels() {
+    auto block = empty_block();
+    const float p0[3]{0, 0, 0}, p1[3]{100, 0, 0}, p2[3]{100, 0, 0};
+    const float a0[3]{0, 0, 0}, a1[3]{0, 90, 0};
+    const float c0[3]{1, 1, 1};
+    add_move(*block, 5, 0.0f, Easing::Linear, p0, a0, 1.0f, true, 2.0f, c0);
+    add_move(*block, 5, 1.0f, Easing::Smooth, p1, a1, 2.0f, true, 6.0f, c0);
+    add_move(*block, 5, 2.0f, Easing::Step, p2, a0, 2.0f, true, 6.0f, c0);
+    add_move(*block, 5, 3.0f, Easing::Linear, p0, a0, 1.0f, true, 6.0f, c0);
+    anim::Timeline timeline;
+    require(anim::decode(*block, timeline), "curve move block");
+    for (double t = 0.0; t <= 3.5; t += 0.05) {
+        anim::MoveSample sample;
+        require(anim::evaluate_move(timeline, 5, t, sample), "curve evaluator sample");
+        for (unsigned channel = 0; channel < anim::kMoveCurveChannels; ++channel) {
+            float plotted = -1;
+            require(anim::sample_curve(timeline, false, 5, channel, t, plotted) &&
+                        plotted == anim::move_channel(sample, channel),
+                    "the plotted move curve is the evaluator's value");
+        }
+    }
+    float value = 0;
+    // Linear: straight; Smooth: the Hermite S-curve; Step: holds until the key.
+    require(anim::sample_curve(timeline, false, 5, 0, 0.25, value) && near(value, 25.0),
+            "a Linear segment plots straight");
+    require(anim::sample_curve(timeline, false, 5, 4, 1.25, value) &&
+                near(value, 90.0 - 90.0 * (0.25 * 0.25 * (3 - 2 * 0.25))),
+            "a Smooth segment plots the S-curve");
+    require(anim::sample_curve(timeline, false, 5, 0, 2.99, value) && near(value, 100.0) &&
+                anim::sample_curve(timeline, false, 5, 0, 3.0, value) && near(value, 0.0),
+            "a Step segment holds, then jumps at the next key");
+    // Setters clamp; a light channel needs a light key.
+    anim::MoveKey key = timeline.moves[0];
+    require(anim::set_move_channel(key, 6, 50.0f) && key.scale == 20.0f, "scale clamps");
+    require(anim::set_move_channel(key, 7, -3.0f) && key.intensity == 0.0f,
+            "intensity clamps");
+    require(anim::set_move_channel(key, 8, 0.4f) && near(key.softness, 0.4), "softness sets");
+    key.light = false;
+    require(!anim::set_move_channel(key, 7, 1.0f) && !anim::set_move_channel(key, 9, 1.0f) &&
+                !anim::set_move_channel(key, 0, std::nanf("")),
+            "a light channel on a prop key or a bad channel is refused");
+    // Face slots map to the face details and clamp like the drawer.
+    rig::Pose pose;
+    require(anim::set_face_channel(pose, 2, 140.0f) && anim::face_channel(pose, 2) == 100.0f &&
+                pose.detail(rig::Detail::Smile) == 100,
+            "the Smile slot clamps into its range");
+    require(anim::set_face_channel(pose, 1, 33.4f) && anim::face_channel(pose, 1) == 33.0f,
+            "a face slot rounds like the slider");
+    require(anim::face_curve_channel(double(unsigned(rig::Detail::Jaw))) == 8 &&
+                anim::face_curve_channel(double(unsigned(rig::Detail::LookAt))) == -1,
+            "only the face sliders are graph channels");
+    // Face curve sampling interpolates smoothly in float (no integer stair steps).
+    anim::Timeline face_tl;
+    face_tl.duration = 4.0f;
+    anim::PoseKey pk0, pk1;
+    pk0.uid = 5;
+    pk0.time = 1.0f;
+    pk0.easing = Easing::Smooth;
+    anim::set_face_channel(pk0.pose, 2, 0.0f);
+    pk1.uid = 5;
+    pk1.time = 2.0f;
+    pk1.easing = Easing::Smooth;
+    anim::set_face_channel(pk1.pose, 2, 40.0f);
+    face_tl.poses = {pk0, pk1};
+    float face_mid = 0.0f;
+    require(anim::sample_curve(face_tl, true, 5, 2, 1.25, face_mid) &&
+                near(face_mid, 40.0 * (0.25 * 0.25 * (3.0 - 2.0 * 0.25)), 1e-4),
+            "face curve sampling produces smooth fractional values instead of integer steps");
+    // Normalize: flat channels sit mid-height; the inverse is exact.
+    const anim::CurveRange range = anim::curve_range(-50.0, 150.0, 1.0);
+    require(near(anim::curve_normalize(range, -50.0), 0.0) &&
+                near(anim::curve_normalize(range, 150.0), 1.0) &&
+                near(anim::curve_denormalize(range, anim::curve_normalize(range, 42.5)), 42.5),
+            "Normalize maps min / max onto 0 / 1 and back");
+    const anim::CurveRange flat = anim::curve_range(3.0, 3.0, 0.5);
+    require(near(anim::curve_normalize(flat, 3.0), 0.5), "a flat channel sits mid-height");
+    // Op 4 payloads.
+    double move_edit[7]{4, 0, 120.5, 0, 0, 0, 0};
+    require(anim::valid_action(3, 2, move_edit), "a move value edit is valid");
+    move_edit[3] = 1;
+    move_edit[4] = 1.5;
+    require(anim::valid_action(3, 2, move_edit), "a move value + time edit is valid");
+    move_edit[4] = 400;
+    require(!anim::valid_action(3, 2, move_edit), "a value edit past the duration limit");
+    move_edit[3] = 0;
+    move_edit[4] = 1.5;
+    require(!anim::valid_action(3, 2, move_edit), "a stray time without the retime flag");
+    move_edit[4] = 0;
+    move_edit[1] = 9;
+    require(!anim::valid_action(3, 2, move_edit), "an unknown move channel");
+    double face_edit[7]{4, double(unsigned(rig::Detail::Smile)), 40, 0, 0, 0, 1};
+    require(anim::valid_action(2, 0, face_edit), "a merged face value edit is valid");
+    face_edit[1] = double(unsigned(rig::Detail::LookAt));
+    require(!anim::valid_action(2, 0, face_edit), "a non-slider face detail is refused");
+}
+
 // Move keys carry visibility (steps at the middle) and a light's radius and
 // cones (lerp); old-style light keys keep working.
 void test_visibility_and_light_shape() {
@@ -1166,6 +1265,7 @@ int main() {
         test_root_chain();
         test_pose_slerp();
         test_moves();
+        test_curve_channels();
         test_visibility_and_light_shape();
         test_light_softness_keys();
         test_cloth_keys();
