@@ -11,6 +11,7 @@
 #include <cmath>
 #include <mutex>
 
+#include "dolly_clip_service.hpp"
 #include "dolly_confetti.hpp"
 #include "dolly_editor.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -146,7 +147,33 @@ void publish_targets(const stage_fx::Config* fx) noexcept {
     scene_sandbox_runtime::set_fx_targets(uids, count);
 }
 
+// The clip worker's cached size spec of an effect (never blocks).
+stage_fx::SpecState lookup_spec(void*, const char* path, stage_fx::SizeSpec& out) noexcept {
+    return size_spec(path, out);
+}
+
 } // namespace
+
+stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcept {
+    try {
+        if (!path)
+            return stage_fx::SpecState::Failed;
+        std::shared_ptr<const stage_fx::SizeSpec> spec;
+        switch (clip_service::fx_size_spec(path, spec)) {
+        case clip_service::State::Loading:
+            return stage_fx::SpecState::Loading;
+        case clip_service::State::Ready:
+            if (!spec)
+                return stage_fx::SpecState::Failed;
+            out = *spec;
+            return stage_fx::SpecState::Ready;
+        case clip_service::State::Failed:
+            break;
+        }
+    } catch (...) {
+    }
+    return stage_fx::SpecState::Failed;
+}
 
 void on_frame(double clock_time, bool active, bool seeking) noexcept {
     std::scoped_lock lock(gMutex);
@@ -170,7 +197,8 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept {
     const auto timeline = editor_scene_anim_snapshot();
     Context context{scene.get(), timeline.get()};
     gReconciler.frame(gBackend, fx.get(), std::isfinite(clock_time) ? clock_time : 0.0,
-                      active && std::isfinite(clock_time), seeking, resolve, &context);
+                      active && std::isfinite(clock_time), seeking, resolve, &context,
+                      lookup_spec, nullptr);
 }
 
 void disable() noexcept { gStopRequested.store(true, std::memory_order_release); }

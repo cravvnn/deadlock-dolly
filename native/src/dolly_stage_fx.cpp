@@ -25,8 +25,24 @@ bool whole(double value, double low, double high) noexcept {
 
 bool Cue::same_identity(const Cue& other) const noexcept {
     return id == other.id && uid == other.uid && anchor == other.anchor &&
-           (cp1_radius > 0.0f) == (other.cp1_radius > 0.0f) &&
            std::strncmp(path, other.path, kPathBytes) == 0;
+}
+
+bool size_control(const SizeSpec& spec, const Cue& cue, float out[3]) noexcept {
+    if (!spec.resizable || spec.cp_index < 1 || spec.cp_index > 3 || !(spec.scale_axes & 7u))
+        return false;
+    float base[3]{spec.base_value[0], spec.base_value[1], spec.base_value[2]};
+    // A cue saved with the old CP1 Radius field keeps that radius as its X.
+    if (cue.cp1_radius > 0.0f && std::isfinite(cue.cp1_radius) && spec.cp_index == 1 &&
+        (spec.scale_axes & 1u))
+        base[0] = cue.cp1_radius;
+    const float scale = std::isfinite(cue.scale) && cue.scale > 0.0f ? cue.scale : 1.0f;
+    for (int axis = 0; axis < 3; ++axis) {
+        out[axis] = (spec.scale_axes & (1u << axis)) ? base[axis] * scale : base[axis];
+        if (!std::isfinite(out[axis]))
+            return false;
+    }
+    return true;
 }
 
 const Cue* Config::find(std::uint32_t id) const noexcept {
@@ -293,7 +309,8 @@ Diagnostics Reconciler::diagnostics() const noexcept {
 }
 
 void Reconciler::frame(Backend& backend, const Config* config, double t, bool active,
-                       bool seeking, Resolve resolve, void* context) noexcept {
+                       bool seeking, Resolve resolve, void* context, SpecLookup lookup,
+                       void* lookup_context) noexcept {
     ++counts_.frames;
     const std::uintptr_t token = backend.manager_token();
     if (!token) {
@@ -326,6 +343,14 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     }
     last_time_ = t;
     have_time_ = true;
+    // Ask for every cue's size spec up front, so a cue's read is done before
+    // the playhead reaches it.
+    const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCues));
+    SizeSpec specs[kMaxCues]{};
+    SpecState states[kMaxCues]{};
+    for (std::uint32_t i = 0; i < n; ++i)
+        states[i] = lookup ? lookup(lookup_context, config->cues[i].path, specs[i])
+                           : SpecState::Failed;
     if (seeking)
         return;
     const std::uint32_t mask = active_mask(*config, t);
@@ -337,19 +362,25 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         std::uint32_t index = 0;
         if (now)
             index = std::uint32_t(now - config->cues);
-        if (!now || !now->same_identity(slot.cue) || !(mask & (1u << index))) {
+        // A resizable effect is reborn at a new size: its radius is read when
+        // a particle is born, so a burst would otherwise keep its old size.
+        const bool resized = now && slot.sized &&
+                             (now->scale != slot.cue.scale ||
+                              now->cp1_radius != slot.cue.cp1_radius);
+        if (!now || !now->same_identity(slot.cue) || !(mask & (1u << index)) || resized) {
             const bool natural_end =
-                now && now->same_identity(slot.cue) && t >= now->end();
+                now && now->same_identity(slot.cue) && t >= now->end() && !resized;
             release(backend, slot, natural_end);
         } else {
             slot.cue = *now;  // timing and look follow the publication
         }
     }
-    const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCues));
     for (std::uint32_t i = 0; i < n; ++i) {
         if (!(mask & (1u << i)))
             continue;
         const Cue& cue = config->cues[i];
+        float size[3]{};
+        const bool sized = states[i] == SpecState::Ready && size_control(specs[i], cue, size);
         Slot* slot = nullptr;
         for (Slot& candidate : slots_)
             if (candidate.used && candidate.cue.id == cue.id)
@@ -357,7 +388,8 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         float origin[3]{}, angles[3]{};
         const bool placed = resolve && resolve(context, cue, t, origin, angles);
         if (!slot) {
-            if (!placed)
+            // Wait for the size spec, so the first burst is born at its size.
+            if (!placed || states[i] == SpecState::Loading)
                 continue;
             for (Slot& candidate : slots_)
                 if (!candidate.used) {
@@ -368,6 +400,7 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
                 continue;
             slot->used = true;
             slot->cue = cue;
+            slot->sized = sized;
             slot->handle = backend.create(cue.path);
             if (slot->handle < 0) {
                 slot->handle = -1;
@@ -380,10 +413,10 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         if (slot->failed || slot->handle < 0 || !placed)
             continue;
         backend.transform(slot->handle, origin, angles);
-        if (cue.cp1_radius > 0.0f) {
-            const float cp1[3]{cue.cp1_radius, cue.scale, 0.0f};
-            backend.control(slot->handle, 1, cp1);
-        }
+        // Only the spec's control point, only on a resizable effect: a fixed
+        // size effect (a beam end, a target point) never has one written.
+        if (sized && slot->sized)
+            backend.control(slot->handle, specs[i].cp_index, size);
     }
     counts_.active_count = std::uint32_t(live_handles());
 }

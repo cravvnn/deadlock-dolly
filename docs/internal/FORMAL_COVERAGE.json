@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 1602,
+  "accounted_units": 1608,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -9,7 +9,7 @@
     "stateful partial/open": 127,
     "generated data/schema": 11,
     "child-job contract open": 4,
-    "native owner/delegated contract open": 178,
+    "native owner/delegated contract open": 182,
     "offline-tool scope": 29
   },
   "families": {
@@ -17,7 +17,7 @@
     "L03": 29,
     "value": 52,
     "generated": 11,
-    "L01": 127,
+    "L01": 131,
     "L02": 55,
     "L04": 76,
     "L06": 29
@@ -8270,7 +8270,7 @@
     },
     {
       "path": "native/include/dolly_clip_service.hpp",
-      "sha256": "009571902c9630beea0f821b55d286bcc51aaad1bfce9c04da80dccaa689d6dd",
+      "sha256": "00c4d58a57ab87c0297b4731b23d9a2d649158153179d25b552d4d53ee45d22b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -8299,7 +8299,8 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: added. Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
-      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/include/dolly_confetti.hpp",
@@ -9454,7 +9455,7 @@
     },
     {
       "path": "native/include/dolly_rig_appearance.hpp",
-      "sha256": "4a757837d997451e8573865f903b8b210aa13dcafc8c7d02adce62c5863b3989",
+      "sha256": "540374da75fafd162cb28c739e37ba14dab127bc0087ac0967598908875f23e6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9476,7 +9477,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/include/dolly_rig_cloth.hpp",
@@ -9539,7 +9541,7 @@
     },
     {
       "path": "native/include/dolly_rig_expressions.hpp",
-      "sha256": "9f6045f6e50773a7325042849b3237538284652224db6b460672fa245f6ee3b0",
+      "sha256": "2939789fcde3e623a83d38392bba4767e11bafe16390b308f8747359edb853b2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9560,7 +9562,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig details: added. native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig details: added. native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/include/dolly_rig_ik.hpp",
@@ -9585,6 +9588,32 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: added. native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
+    },
+    {
+      "path": "native/include/dolly_rig_morphs.hpp",
+      "sha256": "267bdff8e85b1bbf432d676bfc90d9015eb7f774a02d9592e8216202b8c9cd30",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_morphs_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cstddef",
+          "cstdint",
+          "string",
+          "vector",
+          "dolly_rig_expressions.hpp",
+          "dolly_rig_pose.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/include/dolly_rig_pose.hpp",
@@ -9858,7 +9887,7 @@
     },
     {
       "path": "native/include/dolly_stage_fx.hpp",
-      "sha256": "212fda0e34b690e9cc3d0be7c41ad100b4bbd34c496b225c3090ba8b16f6d8f0",
+      "sha256": "f0db10174daf317f6b8aca23668e8d07d2263b6049f5bbfaf5983f633c24ac2d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9879,7 +9908,34 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+    },
+    {
+      "path": "native/include/dolly_stage_fx_meta.hpp",
+      "sha256": "7b83c23d01e4e0fc4b149e9b6f3931f9f5eba313e09fb4ea9080c0a799a4b196",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/stage_fx_meta_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "cstddef",
+          "cstdint",
+          "functional",
+          "string",
+          "vector",
+          "dolly_stage_fx.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/include/dolly_video.hpp",
@@ -10352,7 +10408,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "25cbab3a7429c41817dca01d7a1c2c1a7b567ac28b0ff981684bd9a5074a727e",
+      "sha256": "0f750e7dc02a5710e1c95701709523b0dca137dc431e8b8a1277be798891d9ce",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10387,7 +10443,8 @@
       "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock).",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -10617,7 +10674,7 @@
     },
     {
       "path": "native/src/dolly_clip_service.cpp",
-      "sha256": "c561cd9e56d8dc3dbe501bc83c78e09608534efce9f7af237ccc3265c3e92292",
+      "sha256": "923f86ed4f4ed4989621af343f7bf307e6d6b679924cdcf1379091e133af883c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10650,7 +10707,8 @@
       "reconciliation_20261130clips2": "2026-11-30 Step 2 clips: added. Rig drawer Clips browser (multi-token search, category counts, favorites, All heroes & shared), live hover / scrub preview through scene_sandbox_runtime::set_clip_preview, DLYRIG01 clip row 0x101, actions 173 clip and 174 streamed Freeze to pose, In place root lock and SessionClock playback on the clip worker (dolly_clip_service). Covered by native/tests/clip_service_tests.cpp, native/tests/rig_pose_tests.cpp, the overlay_smoke Rig tab regression and tests/test_rig_pose.py.",
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
-      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_clip_ui.hpp",
@@ -11853,7 +11911,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "539c37a8a6a1959e11a3a2b96fcfa5f53724149d01e6015d826bc569402324fa",
+      "sha256": "b595d3332455820f1ea2f9c1b4e9b047e0fb786bc775f35964a8d39248c872c7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11915,7 +11973,8 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -12323,7 +12382,7 @@
     },
     {
       "path": "native/src/dolly_rig_appearance.cpp",
-      "sha256": "e0e244260cf2d23f3c0512e2aace00c3e7bcba799b833cec16281a10774d3aef",
+      "sha256": "9db8d8cc448d5245788896d7068217b716e9faa37c90c7a3e340f28ed35116ef",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12344,7 +12403,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_rig_cloth.cpp",
@@ -12408,7 +12468,7 @@
     },
     {
       "path": "native/src/dolly_rig_expressions.cpp",
-      "sha256": "f2a9cf237ba43510b6f43ddbf9142da4d6b1a4c5adea506d2add7b82e7a0dae3",
+      "sha256": "8d6764a35f98f7311dc7e26e988fe6da66aa6ffb4b475d2069663926a812740b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12429,7 +12489,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261201details": "2026-12-01 Step 4 rig details: added. native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201details": "2026-12-01 Step 4 rig details: added. native per-character expression rig (dolly_rig_expressions) mapping finger chains with anatomical palm-plane curl and spread (presets Relax, Fist, Grip, Point, Open; absolute shapes), eyes, lids, jaw, brows and lip corners, Krill, wings and tails; Look at camera reads the viewport camera each tick, clamped 35 / 25 degrees with a fade behind the head, plus Head follow; composed after the quick controls and before overrides, constraints, cloth and the palette; DLYRIG01 row 0x103 (0x104 / 0x105 reserved) and editor action 176 from the Rig drawer Pose page (exclusive Quick pose, Hands, Face, Extras and Selected bone sections, merged slider drags, per-section Reset). Covered by native/tests/rig_controls_tests.cpp (56-character audit), tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_rig_ik.cpp",
@@ -12453,6 +12514,29 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261201ik": "2026-12-01 Step 5 limb IK: added. native analytic two-bone IK (dolly_rig_ik) for L Arm, R Arm, L Leg and R Leg from the rig map, an anatomical pole turned with the posed torso or pelvis plus a +/-120 degree roll, a soft reach band, a +/-40 u pelvis offset that keeps pinned feet planted, hand / ankle model orientation kept; solved after the bone overrides and before the model constraints, cloth and the palette; zero-pop enable at the FK end effector and a baked Off; DLYRIG01 ABI 2 grown to 512 rows in its own 12 KiB page (mapping 2,203,648 bytes), IK row 0x104 and editor action 177 from the Rig drawer Limb IK section (Pin feet, Pelvis height, limb pills, target fields, Elbow / Knee roll, Snap to pose, Off, Reset) and the viewport diamond handles with a live drag override. Covered by native/tests/rig_ik_tests.cpp (56-character audit), native/tests/rig_pose_tests.cpp, tests/test_rig_pose.py and the overlay_smoke Rig tab regression."
+    },
+    {
+      "path": "native/src/dolly_rig_morphs.cpp",
+      "sha256": "246eda33b7de1f9cdfff67e2b1c9866febb6de2fce48742ce68a42c1f6384c8f",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/rig_morphs_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_rig_morphs.hpp",
+          "algorithm",
+          "cmath"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_rig_pose.cpp",
@@ -12651,7 +12735,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "9a71822170cd75598350715e2b03e6651dc835a0bc9d3ace049da3820add4189",
+      "sha256": "622cead21210262374d50c8f72e33f69f4b27b7e890018f9ca462393bbb73462",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12705,7 +12789,8 @@
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -12824,7 +12909,7 @@
     },
     {
       "path": "native/src/dolly_stage_fx.cpp",
-      "sha256": "1961a06186c0398fbb1f10766dc0520ee4c33c3bcca0b0374c35b1a6bc4a955d",
+      "sha256": "4c6b0e2f7444599011ebe16f1a91633f97b054040c6e49892bcc36f81fe41105",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12846,11 +12931,40 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+    },
+    {
+      "path": "native/src/dolly_stage_fx_meta.cpp",
+      "sha256": "6e490f5c6cc2adce178d976f5388bc67d85a4562f4ab353a5fa92b848f402c61",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/stage_fx_meta_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "dolly_stage_fx_meta.hpp",
+          "dolly_source2_kv3.hpp",
+          "cmath",
+          "cstring",
+          "memory",
+          "string_view",
+          "unordered_map",
+          "utility"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
-      "sha256": "c938f33e3fe216920a3af33977b67a9cb69fa78c8e3e89030a03af7070d21119",
+      "sha256": "6ee68dff166d2cc2e0e254005764ad1d2756b28279950f75b4bb6715d7005c80",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12874,7 +12988,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -13145,7 +13260,7 @@
     },
     {
       "path": "native/src/dolly_vnmclip.cpp",
-      "sha256": "e4ab3cde048aa12e94663e20b7b2abecdc3dcbb8d635c3838ac339e813198b67",
+      "sha256": "de58855a63c9ed7a6736ec276126668c5bacb18205991c4d4b2d767b685dfc1f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13175,7 +13290,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130clips": "2026-11-30 Step 1 clips: added. Source 2 VPK/KV3 container decoding shared with the map baker (dolly_source2_kv3.hpp), the .vnmclip_c / .vnmskel_c decoder, per-hero and shared clip index with on-disk cache, 32-clip LRU and the SessionClock sampling seam (dolly_vnmclip). Covered by native/tests/vnmclip_tests.cpp (synthetic plus installed build 6891 VPK checks).",
-      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py."
+      "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
     },
     {
       "path": "native/src/dolly_vtex_decode.cpp",
@@ -20098,7 +20214,7 @@
       "path": "native/include/dolly_clip_service.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "009571902c9630beea0f821b55d286bcc51aaad1bfce9c04da80dccaa689d6dd"
+      "sha256": "00c4d58a57ab87c0297b4731b23d9a2d649158153179d25b552d4d53ee45d22b"
     },
     {
       "path": "native/include/dolly_confetti.hpp",
@@ -20392,7 +20508,7 @@
       "path": "native/include/dolly_rig_appearance.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4a757837d997451e8573865f903b8b210aa13dcafc8c7d02adce62c5863b3989"
+      "sha256": "540374da75fafd162cb28c739e37ba14dab127bc0087ac0967598908875f23e6"
     },
     {
       "path": "native/include/dolly_rig_cloth.hpp",
@@ -20410,13 +20526,19 @@
       "path": "native/include/dolly_rig_expressions.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "9f6045f6e50773a7325042849b3237538284652224db6b460672fa245f6ee3b0"
+      "sha256": "2939789fcde3e623a83d38392bba4767e11bafe16390b308f8747359edb853b2"
     },
     {
       "path": "native/include/dolly_rig_ik.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "45bb710f96d0f45a0452ff518b8dfaaccd13648ad9deec3c6452c4407b4ee860"
+    },
+    {
+      "path": "native/include/dolly_rig_morphs.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "267bdff8e85b1bbf432d676bfc90d9015eb7f774a02d9592e8216202b8c9cd30"
     },
     {
       "path": "native/include/dolly_rig_pose.hpp",
@@ -20482,7 +20604,13 @@
       "path": "native/include/dolly_stage_fx.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "212fda0e34b690e9cc3d0be7c41ad100b4bbd34c496b225c3090ba8b16f6d8f0"
+      "sha256": "f0db10174daf317f6b8aca23668e8d07d2263b6049f5bbfaf5983f633c24ac2d"
+    },
+    {
+      "path": "native/include/dolly_stage_fx_meta.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "7b83c23d01e4e0fc4b149e9b6f3931f9f5eba313e09fb4ea9080c0a799a4b196"
     },
     {
       "path": "native/include/dolly_video.hpp",
@@ -21295,7 +21423,7 @@
       "path": "native/src/dolly_anim_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "25cbab3a7429c41817dca01d7a1c2c1a7b567ac28b0ff981684bd9a5074a727e"
+      "sha256": "0f750e7dc02a5710e1c95701709523b0dca137dc431e8b8a1277be798891d9ce"
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -21349,7 +21477,7 @@
       "path": "native/src/dolly_clip_service.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c561cd9e56d8dc3dbe501bc83c78e09608534efce9f7af237ccc3265c3e92292"
+      "sha256": "39567f17fc15ee64b54b0889d4eea067efd643dd70ebe8b2071bf2414af38901"
     },
     {
       "path": "native/src/dolly_clip_ui.hpp",
@@ -21570,7 +21698,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "539c37a8a6a1959e11a3a2b96fcfa5f53724149d01e6015d826bc569402324fa"
+      "sha256": "b595d3332455820f1ea2f9c1b4e9b047e0fb786bc775f35964a8d39248c872c7"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -21672,7 +21800,7 @@
       "path": "native/src/dolly_rig_appearance.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e0e244260cf2d23f3c0512e2aace00c3e7bcba799b833cec16281a10774d3aef"
+      "sha256": "9db8d8cc448d5245788896d7068217b716e9faa37c90c7a3e340f28ed35116ef"
     },
     {
       "path": "native/src/dolly_rig_cloth.cpp",
@@ -21690,13 +21818,19 @@
       "path": "native/src/dolly_rig_expressions.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f2a9cf237ba43510b6f43ddbf9142da4d6b1a4c5adea506d2add7b82e7a0dae3"
+      "sha256": "8d6764a35f98f7311dc7e26e988fe6da66aa6ffb4b475d2069663926a812740b"
     },
     {
       "path": "native/src/dolly_rig_ik.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "1f5239eeaa396d29e737c74d86602ffee472441bb464b42bf481a120045307cf"
+    },
+    {
+      "path": "native/src/dolly_rig_morphs.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "246eda33b7de1f9cdfff67e2b1c9866febb6de2fce48742ce68a42c1f6384c8f"
     },
     {
       "path": "native/src/dolly_rig_pose.cpp",
@@ -21738,7 +21872,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "9a71822170cd75598350715e2b03e6651dc835a0bc9d3ace049da3820add4189"
+      "sha256": "df0ccde9e741327da4536516f4410d292959220938e9cf5aa335d09be234b51c"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -21768,13 +21902,19 @@
       "path": "native/src/dolly_stage_fx.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1961a06186c0398fbb1f10766dc0520ee4c33c3bcca0b0374c35b1a6bc4a955d"
+      "sha256": "4c6b0e2f7444599011ebe16f1a91633f97b054040c6e49892bcc36f81fe41105"
+    },
+    {
+      "path": "native/src/dolly_stage_fx_meta.cpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "c7569167b729be0789d71eda2d6d120a2da342be7b282603829e4eaa4a890666"
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c938f33e3fe216920a3af33977b67a9cb69fa78c8e3e89030a03af7070d21119"
+      "sha256": "6ee68dff166d2cc2e0e254005764ad1d2756b28279950f75b4bb6715d7005c80"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -21828,7 +21968,7 @@
       "path": "native/src/dolly_vnmclip.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e4ab3cde048aa12e94663e20b7b2abecdc3dcbb8d635c3838ac339e813198b67"
+      "sha256": "de58855a63c9ed7a6736ec276126668c5bacb18205991c4d4b2d767b685dfc1f"
     },
     {
       "path": "native/src/dolly_vtex_decode.cpp",
@@ -22164,6 +22304,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/tests/rig_morphs_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/tests/rig_pose_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -22205,6 +22350,11 @@
     },
     {
       "path": "native/tests/stage_dock_regressions.hpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/stage_fx_meta_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24089,10 +24239,10 @@
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 632,
-    "implementation/tool": 404,
+    "implementation/tool": 408,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 150,
+    "test/support input": 152,
     "external dependency/resource": 218
   },
   "unclassified": 0,

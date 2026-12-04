@@ -2238,8 +2238,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             };
             const ImGuiID active_id = ImGui::GetActiveID();
             if (fx->sequence != anim_.fx_menu_sequence &&
-                active_id != ImGui::GetID("Scale##fx-scale") &&
-                active_id != ImGui::GetID("CP1 Radius##fx-cp1")) {
+                active_id != ImGui::GetID("Size##fx-size")) {
                 anim_.fx_menu_scale = cue->scale;
                 anim_.fx_menu_cp1 = cue->cp1_radius;
                 anim_.fx_menu_track = int(cue->track);
@@ -2307,18 +2306,32 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 }
             }
             ImGui::Separator();
+            // One Size slider over the effect's authored size. Only effects
+            // that read a numeric size control point can be resized; the
+            // spec comes from the clip worker's cache (never blocks).
+            stage_fx::SizeSpec spec;
+            const stage_fx::SpecState spec_state = stage_fx_runtime::size_spec(cue->path, spec);
+            const bool resizable = spec_state == stage_fx::SpecState::Ready && spec.resizable;
+            float pct = anim_.fx_menu_scale * 100.0f;
+            ImGui::BeginDisabled(!resizable);
             ImGui::SetNextItemWidth(170 * s);
-            ImGui::SliderFloat("Scale##fx-scale", &anim_.fx_menu_scale, 0.1f, 5.0f, "%.2f",
-                               ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemDeactivatedAfterEdit())
-                retarget(cue->uid, anchor, anim_.fx_menu_scale, anim_.fx_menu_cp1, cur_track);
-            k::ItemTooltip("The effect's size (control point 1), with CP1 Radius above 0.");
-            ImGui::SetNextItemWidth(170 * s);
-            ImGui::SliderFloat("CP1 Radius##fx-cp1", &anim_.fx_menu_cp1, 0.0f, 800.0f, "%.0f",
-                               ImGuiSliderFlags_AlwaysClamp);
-            if (ImGui::IsItemDeactivatedAfterEdit())
-                retarget(cue->uid, anchor, anim_.fx_menu_scale, anim_.fx_menu_cp1, cur_track);
-            k::ItemTooltip("Control point 1 radius in units (0 leaves the effect's own).");
+            const bool size_edited =
+                ImGui::SliderFloat("Size##fx-size", &pct, stage_fx::kSizeMin * 100.0f,
+                                   stage_fx::kSizeMax * 100.0f, "%.0f%%",
+                                   ImGuiSliderFlags_AlwaysClamp);
+            ImGui::EndDisabled();
+            if (size_edited && resizable) {
+                anim_.fx_menu_scale = std::clamp(pct / 100.0f, stage_fx::kSizeMin,
+                                                 stage_fx::kSizeMax);
+                anim_.fx_menu_cp1 = 0.0f;
+            }
+            if (resizable && ImGui::IsItemDeactivatedAfterEdit())
+                retarget(cue->uid, anchor, anim_.fx_menu_scale, 0.0f, cur_track);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(resizable ? "Scales this effect's authored size (100% = default)."
+                               : spec_state == stage_fx::SpecState::Loading
+                                   ? "Checking effect size support..."
+                                   : "This effect has a fixed size in Deadlock.");
             ImGui::Separator();
             if (ImGui::MenuItem("Delete FX##fx-delete")) {
                 CameraPose p{};

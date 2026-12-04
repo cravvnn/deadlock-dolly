@@ -221,6 +221,20 @@ std::uint64_t with_bodygroup_choice(std::uint64_t mask, const Bodygroup& body,
     return mask;
 }
 
+int bodygroup_current(std::uint64_t mask, const Bodygroup& body) noexcept {
+    for (std::size_t c = 0; c < body.groups.size(); ++c)
+        if (body.groups[c] < kMaxMeshGroups && ((mask >> body.groups[c]) & 1u))
+            return int(c);
+    return -1;
+}
+
+std::uint64_t spawn_mesh_default(bool spawn_valid, std::uint64_t spawn,
+                                 const MeshGroups* groups) noexcept {
+    if (spawn_valid && spawn != ~std::uint64_t(0))
+        return groups ? (spawn & groups->all_bits()) : spawn;
+    return groups ? groups->default_mask : ~std::uint64_t(0);
+}
+
 std::uint64_t with_mesh_group(std::uint64_t mask, std::size_t index, bool shown) noexcept {
     if (index >= kMaxMeshGroups)
         return mask;

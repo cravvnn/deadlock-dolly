@@ -2338,7 +2338,12 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
         choices += body.groups.size();
     if (choices > 1) {
         const bool usable = info && info->mesh_supported;
-        const std::uint64_t shown = appearance_mask(a, info, pose, now);
+        // Only the groups the model has: an unread spawn mask of ~0 must not
+        // carry stray high bits into a pick.
+        const std::size_t group_count = std::min(a.names.size(), rig::kMaxMeshGroups);
+        const std::uint64_t all_bits =
+            group_count >= 64 ? ~0ull : ((std::uint64_t(1) << group_count) - 1);
+        const std::uint64_t shown = appearance_mask(a, info, pose, now) & all_bits;
         const bool picked = pose && pose->mesh.active;
         const auto commit = [&](std::uint64_t next) {
             if (next == shown || !live || !usable)
@@ -2352,7 +2357,9 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
         k::Text("Bodygroups", t::text_dim, k::Role::Small, 18);
         k::InfoButton("##rig-appearance-info",
                       usable ? "Show or hide parts of the hero's model: a held weapon, an "
-                               "alternate hand, a head. Reset returns to the model default."
+                               "alternate hand, a head. Reset returns to the model default. "
+                               "Some heroes' weapons are baked into the body mesh and have "
+                               "no separate toggle."
                              : "Bodygroups are not available on this game build.");
         sandbox.rig_rects[25] = last_item_rect();
         if (section_reset("Reset##rig-appearance-reset", picked && usable) && live) {
@@ -2389,22 +2396,22 @@ void appearance_section(RailDesignState& d, SandboxUiState& sandbox, const ss::I
             k::Label(sandbox_fit(body.label, 76, k::Role::Body).c_str(), 76);
             if (n <= 3) {
                 const float width = std::floor((k::Avail() - 6.0f * float(n - 1)) / float(n));
+                // One pill lights even when the mask shows several choices;
+                // a click on any pill commits when it changes the mask.
+                const int current = rig::bodygroup_current(shown, body);
                 for (std::size_t c = 0; c < n; ++c) {
-                    const bool on = (shown >> body.groups[c]) & 1u;
+                    const bool on = int(c) == current;
                     const std::string text = sandbox_fit(body.choices[c], width - 16, k::Role::Body);
                     std::snprintf(id, sizeof(id), "%s##rig-body-%zu-%zu", text.c_str(), b, c);
-                    if (k::Tab(id, on, width) && !on)
+                    if (k::Tab(id, on, width))
                         commit(rig::with_bodygroup_choice(shown, body, c));
                     mark();
                 }
             } else {
                 std::vector<const char*> items;
-                int current = -1;
-                for (std::size_t c = 0; c < n; ++c) {
+                const int current = rig::bodygroup_current(shown, body);
+                for (std::size_t c = 0; c < n; ++c)
                     items.push_back(body.choices[c].c_str());
-                    if (current < 0 && ((shown >> body.groups[c]) & 1u))
-                        current = int(c);
-                }
                 int pick = current;
                 std::snprintf(id, sizeof(id), "##rig-body-%zu", b);
                 if (k::Dropdown(id, &pick, items.data(), int(n), k::Avail(), !usable) &&

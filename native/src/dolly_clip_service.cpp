@@ -1,6 +1,7 @@
 #include "dolly_clip_service.hpp"
 
 #include "dolly_attach.hpp"
+#include "dolly_stage_fx_meta.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -83,6 +84,12 @@ struct MeshSlot {
     std::shared_ptr<const rig::MeshGroups> groups;
 };
 constexpr std::size_t kMaxMeshModels = 128;
+// Stage FX size specs, one small entry per effect path.
+struct FxSlot {
+    State state = State::Loading;
+    std::shared_ptr<const stage_fx::SizeSpec> spec;
+};
+constexpr std::size_t kMaxFxPaths = 256;
 struct CatalogRequest {
     std::string model;
     bool shared = false;
@@ -206,12 +213,41 @@ public:
         return State::Loading;
     }
 
+    State fx_size_spec(const std::string& input, std::shared_ptr<const stage_fx::SizeSpec>& out) {
+        std::string path = lowered(input);
+        if (path.size() > 2 && path.compare(path.size() - 2, 2, "_c") == 0)
+            path.resize(path.size() - 2);
+        if (!stage_fx::valid_path(path.c_str()))
+            return State::Failed;
+        std::unique_lock<std::mutex> lock(mutex_);
+        auto it = fx_slots_.find(path);
+        if (it != fx_slots_.end()) {
+            out = it->second.spec;
+            return it->second.state;
+        }
+        if (fx_slots_.size() >= kMaxFxPaths) {
+            // Forget the finished entries; a later cue reads its effect again.
+            for (auto at = fx_slots_.begin(); at != fx_slots_.end();)
+                at = at->second.state == State::Loading ? std::next(at) : fx_slots_.erase(at);
+        }
+        fx_slots_.emplace(path, FxSlot{});
+        fx_queue_.push_back(path);
+        start_locked();
+        if (!thread_.joinable()) {
+            fx_queue_.pop_back();
+            fx_slots_.erase(path);
+            return State::Failed;
+        }
+        wake_.notify_all();
+        return State::Loading;
+    }
+
     bool wait_idle(int timeout_ms) {
         std::unique_lock<std::mutex> lock(mutex_);
         return idle_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
             return !pending_catalog_ && prepare_queue_.empty() && constraint_queue_.empty() &&
-                   mesh_queue_.empty() && !busy_catalog_ && !busy_prepare_ &&
-                   !busy_constraints_ && !busy_mesh_;
+                   mesh_queue_.empty() && fx_queue_.empty() && !busy_catalog_ &&
+                   !busy_prepare_ && !busy_constraints_ && !busy_mesh_ && !busy_fx_;
         });
     }
 
@@ -235,6 +271,8 @@ public:
         constraint_lists_.clear();
         mesh_queue_.clear();
         mesh_slots_.clear();
+        fx_queue_.clear();
+        fx_slots_.clear();
         catalogs_.clear();
         cache_.reset();
         library_.reset();
@@ -319,6 +357,28 @@ private:
                 if (it != mesh_slots_.end()) {
                     it->second.groups = std::move(result);
                     it->second.state = it->second.groups ? State::Ready : State::Failed;
+                }
+                idle_.notify_all();
+                continue;
+            }
+            // Effect size specs: a few small reads per effect path.
+            if (!fx_queue_.empty()) {
+                const std::string path = std::move(fx_queue_.front());
+                fx_queue_.pop_front();
+                busy_fx_ = true;
+                lock.unlock();
+                std::shared_ptr<const stage_fx::SizeSpec> result;
+                try {
+                    result = load_fx_size_spec(path);
+                } catch (...) {
+                    result.reset();
+                }
+                lock.lock();
+                busy_fx_ = false;
+                auto it = fx_slots_.find(path);
+                if (it != fx_slots_.end()) {
+                    it->second.spec = std::move(result);
+                    it->second.state = it->second.spec ? State::Ready : State::Failed;
                 }
                 idle_.notify_all();
                 continue;
@@ -581,6 +641,25 @@ private:
         return groups;
     }
 
+    // Worker thread: an effect's size spec from its compiled definition and
+    // its children (never on the game or overlay thread).
+    std::shared_ptr<const stage_fx::SizeSpec> load_fx_size_spec(const std::string& path) {
+        const auto lib = library(std::string(), nullptr);
+        if (!lib)
+            return {};
+        std::vector<std::uint8_t> bytes;
+        if (!lib->read(path + "_c", bytes))
+            return {};
+        const stage_fx::ParticleReader read = [&lib](const std::string& child,
+                                                     std::vector<std::uint8_t>& out) {
+            return lib->read(child, out);
+        };
+        auto spec = std::make_shared<stage_fx::SizeSpec>();
+        if (!stage_fx::load_size_spec(bytes.data(), bytes.size(), read, *spec))
+            return {};
+        return spec;
+    }
+
     std::shared_ptr<const Prepared> prepare(const std::shared_ptr<const Shape>& shape,
                                             std::uint32_t id) {
         if (!shape || !shape->bind)
@@ -635,6 +714,9 @@ private:
     CatalogRequest running_catalog_;
     bool busy_catalog_ = false, busy_prepare_ = false, busy_constraints_ = false;
     bool busy_mesh_ = false;
+    bool busy_fx_ = false;
+    std::unordered_map<std::string, FxSlot> fx_slots_;
+    std::deque<std::string> fx_queue_;
     std::unordered_map<std::string, MeshSlot> mesh_slots_;
     std::deque<std::string> mesh_queue_;
     std::map<const Shape*, ConstraintSlot> constraint_slots_;
@@ -801,6 +883,10 @@ State constraints(const std::shared_ptr<const Shape>& shape,
 
 State mesh_groups(const std::string& model, std::shared_ptr<const rig::MeshGroups>& out) {
     return worker().mesh_groups(model, out);
+}
+
+State fx_size_spec(const std::string& vpcf_path, std::shared_ptr<const stage_fx::SizeSpec>& out) {
+    return worker().fx_size_spec(vpcf_path, out);
 }
 
 std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,

@@ -22,6 +22,7 @@
 #include "dolly_rig_cloth.hpp"
 #include "dolly_rig_expressions.hpp"
 #include "dolly_rig_ik.hpp"
+#include "dolly_rig_morphs.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_weather_runtime.hpp"
@@ -117,6 +118,75 @@ constexpr unsigned char kMeshMaskSetterBytes[] = {
     0x75, 0x13, 0x48, 0x8B, 0x0D, 0x83, 0xB1, 0x74, 0x00, 0x48, 0x8B, 0xD3, 0x48, 0x8B,
     0x01, 0xFF, 0x90, 0xF8, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x83, 0xC0, 0x00, 0x00, 0x00,
     0xEB, 0x99};
+// Face morphs (build 6895, analysis/stage43-mrph-re/MRPH_RE_NOTES.md):
+// meshsystem 0x26670 sizes a CUtlVector<float> of raw flex controller values
+// on every CSceneAnimatableObject, count at obj+0x108 and data at obj+0x110,
+// from the model's controller count (0x39F60 with 1 returns [model+0x320])
+// and zeroes it (0x266E5). The model's controllers are a
+// CUtlVector<CFlexController*> at model+0x320 (count) / +0x328 (data), each
+// {const char* name; const char* type; float min; float max} (deduplicated by
+// name across the LOD morph sets, 0x1B3F0). scenesystem reads the vector each
+// frame (gate 0x568FC, producer 0x5D0A5) through its flex-rule VM (FETCH1
+// 0x4DE95D, morph-set count 0x4DDE50), in-between shapes included, into the
+// composite morph atlas. Every body is pinned and meshsystem is hashed, so a
+// moved layout turns the morphs off and leaves bones, bodygroups and props be.
+constexpr const char* kMeshSystemSha256 =
+    "ed5b0842c4edc23279212ee5f732effddc2957a22e0ecb60a0d3bd4c18538a17";
+constexpr std::uintptr_t kMeshFlexAlloc = 0x266E5;
+constexpr std::uintptr_t kMeshFlexCount = 0x39F60;
+constexpr std::uintptr_t kSceneFlexGate = 0x568FC;
+constexpr std::uintptr_t kSceneFlexProducer = 0x5D0A5;
+constexpr std::uintptr_t kSceneFlexFetch1 = 0x4DE95D;
+constexpr std::uintptr_t kSceneMorphSetCount = 0x4DDE50;
+constexpr std::size_t kModelFlexCount = 0x320;
+constexpr std::size_t kModelFlexControllers = 0x328;
+constexpr std::size_t kObjectFlexCount = 0x108;
+constexpr std::size_t kObjectFlexValues = 0x110;
+constexpr std::size_t kFlexControllerName = 0x00;
+constexpr std::size_t kFlexControllerMin = 0x10;
+constexpr std::size_t kFlexControllerMax = 0x14;
+constexpr std::size_t kFlexNameBytes = 128;
+// meshsystem+0x266E5: count = 0x39F60(model, 1); resize obj+0x108; memset
+// obj+0x110 to count * 4 zero bytes.
+constexpr unsigned char kMeshFlexAllocBytes[] = {
+    0xBA, 0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xCD, 0xE8, 0x6E, 0x38, 0x01,
+    0x00, 0x48, 0x63, 0xF8, 0x85, 0xC0, 0x74, 0x3C, 0x8B, 0x93, 0x08, 0x01,
+    0x00, 0x00, 0x44, 0x8B, 0xC7, 0x44, 0x2B, 0xC2, 0x45, 0x85, 0xC0, 0x7E,
+    0x0E, 0x48, 0x8D, 0x8B, 0x08, 0x01, 0x00, 0x00, 0xE8, 0xDA, 0x30, 0xFF,
+    0xFF, 0xEB, 0x08, 0x79, 0x06, 0x89, 0xBB, 0x08, 0x01, 0x00, 0x00, 0x48,
+    0x8B, 0x8B, 0x10, 0x01, 0x00, 0x00, 0x4C, 0x8B, 0xC7, 0x49, 0xC1, 0xE0,
+    0x02, 0x33, 0xD2, 0xE8, 0xDB, 0xF1, 0x10, 0x00};
+// meshsystem+0x39F60: the model's counts by kind (1: [model+0x320]).
+constexpr unsigned char kMeshFlexCountBytes[] = {
+    0x85, 0xD2, 0x74, 0x27, 0x83, 0xEA, 0x01, 0x74, 0x1B, 0x83, 0xFA, 0x01,
+    0x75, 0x13, 0x48, 0x8B, 0x81, 0x50, 0x03, 0x00, 0x00, 0x48, 0x85, 0xC0,
+    0x74, 0x07, 0x8B, 0x80, 0x28, 0x02, 0x00, 0x00, 0xC3, 0x33, 0xC0, 0xC3,
+    0x8B, 0x81, 0x20, 0x03, 0x00, 0x00, 0xC3, 0x8B, 0x81, 0x78, 0x01, 0x00,
+    0x00, 0xC3};
+// scenesystem+0x568FC: flexes evaluate only when [obj+0x108] > 0.
+constexpr unsigned char kSceneFlexGateBytes[] = {
+    0x48, 0x8B, 0x0D, 0x5D, 0x9B, 0x87, 0x00, 0x44, 0x8B, 0xF0, 0x80, 0x79,
+    0x58, 0x00, 0x74, 0x14, 0xF6, 0x43, 0x6F, 0x04, 0x74, 0x0E, 0x41, 0x83,
+    0xBF, 0x08, 0x01, 0x00, 0x00, 0x00, 0x7E, 0x04, 0xB1, 0x01, 0xEB, 0x02};
+// scenesystem+0x5D0A5: the producer hands obj+0x108 / obj+0x110 to the
+// flex-rule VM (0x5C000).
+constexpr unsigned char kSceneFlexProducerBytes[] = {
+    0x48, 0x8B, 0x45, 0x28, 0x4C, 0x8B, 0x64, 0x24, 0x48, 0x48, 0x8B, 0x4D,
+    0x88, 0x4C, 0x89, 0x74, 0x24, 0x30, 0x4C, 0x8B, 0x74, 0x24, 0x40, 0x44,
+    0x8B, 0x80, 0x08, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x90, 0x10, 0x01, 0x00,
+    0x00, 0x4C, 0x89, 0x64, 0x24, 0x28, 0x4C, 0x89, 0x74, 0x24, 0x20, 0xE8,
+    0x27, 0xEF, 0xFF, 0xFF};
+// scenesystem+0x4DE95D: FETCH1 reads one bounds-checked controller value.
+constexpr unsigned char kSceneFlexFetch1Bytes[] = {
+    0x83, 0xFF, 0x1F, 0x0F, 0x8F, 0x0E, 0x08, 0x00, 0x00, 0x48, 0x63, 0x46,
+    0x04, 0x85, 0xC0, 0x0F, 0x88, 0x02, 0x08, 0x00, 0x00, 0x41, 0x3B, 0xC6,
+    0x0F, 0x8D, 0xF9, 0x07, 0x00, 0x00, 0x49, 0x0F, 0xBF, 0x0C, 0x44, 0x85,
+    0xC9, 0x0F, 0x88, 0xEC, 0x07, 0x00, 0x00, 0x41, 0x3B, 0xCF, 0x0F, 0x8D,
+    0xE3, 0x07, 0x00, 0x00, 0x41, 0x8B, 0x4C, 0x8D, 0x00, 0xFF, 0xC7};
+// scenesystem+0x4DDE50: a morph set's morph count.
+constexpr unsigned char kSceneMorphSetCountBytes[] = {
+    0x48, 0x8B, 0x81, 0x88, 0x01, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x75, 0x01,
+    0xC3, 0x8B, 0x40, 0x20, 0xC3};
 // Optional client CLightObjectDesc normalizer, one exact reviewed client per
 // row. Any other client keeps the module gate and uses the pure fallback.
 // The same rows optionally carry the reviewed Citadel drop-shadow pair
@@ -362,6 +432,14 @@ struct RigState {
     // mask the engine gave the object at spawn (the model default) and the
     // mask Dolly last wrote (`mesh_written` false: never touched).
     std::shared_ptr<const rig::MeshGroups> mesh;
+    // Face morphs: the model's flex controllers mapped to the face channels
+    // (empty without FACS controllers or on an unreviewed build) and the raw
+    // values last written to the object (`morph_written` false: the engine's
+    // zeroes still stand).
+    rig::MorphRig morph_rig;
+    std::vector<float> morph_weights;
+    std::vector<float> morph_scratch;
+    bool morph_written = false;
     bool mesh_pending = false;
     bool mesh_spawn_valid = false;
     std::uint64_t mesh_spawn = ~0ull;
@@ -455,6 +533,8 @@ AttributesFn gAttributes = nullptr;
 // Bodygroups: GetOrCreateAttributes plus both pinned mask bodies.
 AttributesFn gMeshMaskAttributes = nullptr;
 bool gMeshMaskReady = false;
+// Face morphs: meshsystem's hash and every pinned flex body matched.
+bool gMorphReady = false;
 std::atomic<std::uint32_t> gAttachedProps{0};
 AttributeSyncFn gAttributeSync = nullptr;
 ObjectBoundsFn gObjectBounds = nullptr;
@@ -1538,6 +1618,22 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
         gMeshMaskAttributes = reinterpret_cast<AttributesFn>(gSceneVtable[kSlotAttributes]);
         gMeshMaskReady = true;
     }
+    // Face morphs are optional: every pinned flex body first, then the
+    // meshsystem hash (one read of the file), or the morphs stay off.
+    gMorphReady =
+        bytes_match(gMeshBase + kMeshFlexAlloc, kMeshFlexAllocBytes,
+                    sizeof(kMeshFlexAllocBytes)) &&
+        bytes_match(gMeshBase + kMeshFlexCount, kMeshFlexCountBytes,
+                    sizeof(kMeshFlexCountBytes)) &&
+        bytes_match(gSceneBase + kSceneFlexGate, kSceneFlexGateBytes,
+                    sizeof(kSceneFlexGateBytes)) &&
+        bytes_match(gSceneBase + kSceneFlexProducer, kSceneFlexProducerBytes,
+                    sizeof(kSceneFlexProducerBytes)) &&
+        bytes_match(gSceneBase + kSceneFlexFetch1, kSceneFlexFetch1Bytes,
+                    sizeof(kSceneFlexFetch1Bytes)) &&
+        bytes_match(gSceneBase + kSceneMorphSetCount, kSceneMorphSetCountBytes,
+                    sizeof(kSceneMorphSetCountBytes)) &&
+        hash_matches(mesh, kMeshSystemSha256);
     // The client normalizer is optional: hashing client.dll is only worth it
     // when the image size already matches a reviewed row, and the pure fallback
     // covers any other build without weakening the module gate above.
@@ -1658,6 +1754,113 @@ bool copy_skeleton(const SkeletonView& view, std::int16_t* parents, float* posit
     }
 }
 
+// One model flex controller read under SEH (POD out-params only): a readable
+// NUL-terminated printable ASCII name shorter than kFlexNameBytes and the
+// stored range (the caller checks it).
+bool read_flex_controller(const void* model, std::int32_t index, char* name, float& low,
+                          float& high) noexcept {
+    __try {
+        const auto* bytes = static_cast<const unsigned char*>(model);
+        const auto* table = *reinterpret_cast<const unsigned char* const* const*>(
+            bytes + kModelFlexControllers);
+        if (!table)
+            return false;
+        const unsigned char* entry = table[index];
+        if (!entry)
+            return false;
+        const char* text = *reinterpret_cast<const char* const*>(entry + kFlexControllerName);
+        if (!text)
+            return false;
+        std::size_t length = 0;
+        for (; length < kFlexNameBytes; ++length) {
+            const char c = text[length];
+            if (!c)
+                break;
+            if (c < 0x20 || c > 0x7E)
+                return false;
+            name[length] = c;
+        }
+        if (length == 0 || length >= kFlexNameBytes)
+            return false;
+        name[length] = 0;
+        std::memcpy(&low, entry + kFlexControllerMin, sizeof(float));
+        std::memcpy(&high, entry + kFlexControllerMax, sizeof(float));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool read_flex_count(const void* model, std::int32_t& count) noexcept {
+    __try {
+        count = *reinterpret_cast<const std::int32_t*>(static_cast<const unsigned char*>(model) +
+                                                       kModelFlexCount);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The model's flex controllers mapped to the face channels; an empty rig on
+// an unreviewed build, a model without controllers or any unreadable entry.
+rig::MorphRig load_morph_rig(const void* model) noexcept {
+    if (!gMorphReady || !model)
+        return {};
+    try {
+        std::int32_t count = 0;
+        if (!read_flex_count(model, count) || count <= 0 ||
+            count > std::int32_t(rig::kMaxMorphControllers))
+            return {};
+        std::vector<rig::FlexControllerDesc> descs(static_cast<std::size_t>(count));
+        char name[kFlexNameBytes]{};
+        for (std::int32_t i = 0; i < count; ++i) {
+            float low = 0.0f, high = 0.0f;
+            if (!read_flex_controller(model, i, name, low, high) || !std::isfinite(low) ||
+                !std::isfinite(high) || low > high)
+                return {};
+            descs[std::size_t(i)] = {name, low, high};
+        }
+        return rig::build_morph_rig(descs);
+    } catch (...) {
+        return {};
+    }
+}
+
+// The object's flex value vector is the one meshsystem sized for `count`
+// controllers.
+bool flex_values(void* object, std::size_t count, float*& data) noexcept {
+    data = nullptr;
+    __try {
+        auto* bytes = static_cast<unsigned char*>(object);
+        if (*reinterpret_cast<const std::uintptr_t*>(bytes) != gSceneBase + kSceneAnimatableVtable)
+            return false;
+        const auto n = *reinterpret_cast<const std::int32_t*>(bytes + kObjectFlexCount);
+        data = *reinterpret_cast<float**>(bytes + kObjectFlexValues);
+        return data && n > 0 && n == std::int32_t(count);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        data = nullptr;
+        return false;
+    }
+}
+
+bool write_flex_values(float* data, const float* values, std::size_t count) noexcept {
+    __try {
+        std::memcpy(data, values, count * sizeof(float));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Turn a character's morphs off (an object that does not hold the vector
+// the model's controllers promise): the jaw bone opens again.
+void drop_morphs(RigState& state) noexcept {
+    state.morph_rig = rig::MorphRig{};
+    state.morph_weights.clear();
+    state.morph_written = false;
+    state.expressions.morph_jaw = false;
+}
+
 // The model's skeleton when it is a posable character, else null.
 // `model_path` (the published models/.../*.vmdl_c) picks the hero's face
 // calibration.
@@ -1697,6 +1900,10 @@ std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = n
             model_path ? std::string_view(model_path, strnlen(model_path, scene_sandbox::kModelBytes))
                        : std::string_view();
         state->expressions = rig::build_expression_rig(skeleton, state->classes, state->map, path);
+        // Face morphs (Billy, Victor, Rem): the jawOpen morph opens the
+        // mouth, so the jaw bone keeps only Jaw side.
+        state->morph_rig = load_morph_rig(model);
+        state->expressions.morph_jaw = state->morph_rig.has_jaw();
         state->ik = rig::build_ik_rig(skeleton, state->map);
         state->matrices.resize(count);
         return state;
@@ -2594,6 +2801,9 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         }
         info->cloth_live = state.cloth_live;
         info->detail_features = state.expressions.features;
+        // A model's FACS morphs light up the same face controls and presets.
+        if (gMorphReady && state.morph_rig.usable())
+            info->detail_features |= state.morph_rig.features;
         info->looking = state.look_live;
         info->ik_mask = state.ik.mask();
         info->ik_solved = ik_report.solved;
@@ -2616,8 +2826,8 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         if (state.mesh) {
             info->mesh_loaded = true;
             info->mesh_groups = state.mesh->names;
-            info->mesh_default =
-                state.mesh_spawn_valid ? state.mesh_spawn : state.mesh->default_mask;
+            info->mesh_default = rig::spawn_mesh_default(state.mesh_spawn_valid,
+                                                         state.mesh_spawn, state.mesh.get());
         }
         info->mesh_mask = state.mesh_written ? state.mesh_applied : info->mesh_default;
         // The frames the viewport rotate rings turn about (pure math, bounded
@@ -2641,6 +2851,36 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
 // frame when one plays, into world-space bone matrices and write the
 // animatable object's palette. With `force` false a held clip frame that has
 // not changed is left alone. Returns whether the palette was written.
+// The face morphs of `pose` (the shown pose, the timeline's keyed pose
+// included; null is a neutral face) written into the object's flex values
+// when they changed. The vector is re-checked against the controller count
+// before every write.
+void write_morphs(void* object, RigState& state, const rig::Pose* pose) noexcept {
+    if (!gMorphReady || !state.morph_rig.usable())
+        return;
+    try {
+        const std::size_t count = state.morph_rig.controllers.size();
+        if (pose)
+            rig::solve_morph_weights(state.morph_rig, *pose, state.morph_scratch);
+        else
+            state.morph_scratch.assign(count, 0.0f);
+        if (state.morph_scratch.size() != count)
+            return;
+        if (state.morph_written && state.morph_scratch == state.morph_weights)
+            return;
+        float* data = nullptr;
+        if (!flex_values(object, count, data) ||
+            !write_flex_values(data, state.morph_scratch.data(), count)) {
+            drop_morphs(state);
+            return;
+        }
+        state.morph_weights = state.morph_scratch;
+        state.morph_written = true;
+    } catch (...) {
+        drop_morphs(state);
+    }
+}
+
 bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept {
     if (!owned.object || !owned.rig)
         return false;
@@ -2681,8 +2921,11 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     }
     state.animating = clip.active;
     state.solved_tick = gTicks.load(std::memory_order_relaxed);
+    write_morphs(owned.object, state, pose);
     refresh_posed_bounds(owned.object, state, item);
     if (info) {
+        if (!state.morph_rig.usable())
+            info->detail_features = state.expressions.features;
         state.info_at = now;
         publish_rig_info(std::move(info));
     }
@@ -2990,9 +3233,8 @@ void sync_mesh_mask(Owned& owned) noexcept {
     }
     if (!state.mesh_written)
         return;
-    const std::uint64_t base = state.mesh_spawn_valid ? state.mesh_spawn
-                               : state.mesh            ? state.mesh->default_mask
-                                                       : ~0ull;
+    const std::uint64_t base =
+        rig::spawn_mesh_default(state.mesh_spawn_valid, state.mesh_spawn, state.mesh.get());
     write_mesh_mask(owned.object, base);
     state.mesh_written = false;
     state.info_at = -1.0;
@@ -3189,6 +3431,13 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
     sync_flags(object, item);
     if (rig_state)
         rig_state->mesh_spawn_valid = read_mesh_mask(object, rig_state->mesh_spawn);
+    // The object must hold one flex value per model controller before any
+    // morph write; otherwise the morphs stay off and the jaw bone opens.
+    if (rig_state && rig_state->morph_rig.usable()) {
+        float* flex = nullptr;
+        if (!flex_values(object, rig_state->morph_rig.controllers.size(), flex))
+            drop_morphs(*rig_state);
+    }
     add_owned(object, item, LiveState::Spawned, &rig_state);
     if (Owned* owned = find_owned(item.uid)) {
         if (rig_state)

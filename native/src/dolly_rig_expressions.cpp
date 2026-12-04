@@ -999,7 +999,7 @@ FaceLive face_live(const Pose& pose, const ExpressionRig& rig) noexcept {
     p[std::size_t(FacePart::Nose)] = c.sneer != 0.0f;
     p[std::size_t(FacePart::Cheekbone)] = cheek;
     p[std::size_t(FacePart::Chin)] = c.chin != 0.0f || c.pucker > 0.0f;
-    live.jaw = (f & kFeatureJaw) && (c.jaw != 0.0f || c.jaw_side != 0.0f);
+    live.jaw = (f & kFeatureJaw) && ((c.jaw != 0.0f && !rig.morph_jaw) || c.jaw_side != 0.0f);
     live.tongue = (f & kFeatureTongue) && c.tongue != 0.0f;
     return live;
 }
@@ -1407,7 +1407,8 @@ void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
         return;
     if (rig.features & kFeatureJaw) {
         const float jaw_deg = std::clamp(face.calibration.jaw_max_deg, 0.0f, 45.0f);
-        turn_axis(deltas, face.jaw, frame.left, c.jaw * jaw_deg);
+        if (!rig.morph_jaw)
+            turn_axis(deltas, face.jaw, frame.left, c.jaw * jaw_deg);
         turn_axis(deltas, face.jaw, frame.up, c.jaw_side * kJawSideDeg);
     }
     if ((rig.features & kFeatureTongue) && c.tongue != 0.0f)

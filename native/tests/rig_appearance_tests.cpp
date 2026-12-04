@@ -257,6 +257,42 @@ void test_labels_and_masks() {
             "picked over default");
 }
 
+// A model whose default mask covers every mesh leaves the spawned object's
+// mask at ~0: the drawer must read that as the model default, light one pill
+// per bodygroup and still let a click move "Gun: Model" to "Gun: Empty".
+void test_spawn_mask_normalization() {
+    MeshGroups hero;
+    hero.names = {"body_@0_#&body", "gun_@0_#&model", "gun_@1_#&empty"};
+    hero.default_mask = 0x3;
+    hero.valid = true;
+    require(hero.all_bits() == 0x7, "three groups");
+    require(spawn_mesh_default(true, ~0ull, &hero) == 0x3, "an all-set spawn read is the default");
+    require(spawn_mesh_default(false, 0x5, &hero) == 0x3, "no spawn read is the default");
+    require(spawn_mesh_default(true, 0x5, &hero) == 0x5, "a real spawn read stands");
+    require(spawn_mesh_default(true, 0xf5, &hero) == 0x5, "a spawn read is trimmed to the groups");
+    require(spawn_mesh_default(true, 0x5, nullptr) == 0x5 &&
+                spawn_mesh_default(true, ~0ull, nullptr) == ~0ull,
+            "no groups read yet");
+    const std::vector<Bodygroup> bodies = bodygroups(hero);
+    require(bodies.size() == 2 && bodies[1].label == "Gun" && bodies[1].groups.size() == 2,
+            "gun bodygroup");
+    const Bodygroup& gun = bodies[1];
+    // Both choices lit (the raw ~0 mask): one pill is active, and picking
+    // Empty still changes the mask.
+    const std::uint64_t both = ~0ull & hero.all_bits();
+    require(both == 0x7, "masked to the groups");
+    require(bodygroup_current(both, gun) == 0, "one active pill when both are lit");
+    const std::uint64_t empty = with_bodygroup_choice(both, gun, 1);
+    require(empty == 0x5 && empty != both, "model -> empty commits");
+    require(bodygroup_current(empty, gun) == 1, "empty is active");
+    const std::uint64_t model = with_bodygroup_choice(both, gun, 0);
+    require(model == 0x3 && model != both, "clicking the lit pill still clears the other choice");
+    require(with_bodygroup_choice(model, gun, 0) == model, "the active pill is a no-op");
+    require(bodygroup_current(0x1, gun) == -1, "no choice lit");
+    // Stray bits past the model's groups never survive a commit.
+    require((with_bodygroup_choice(~0ull, gun, 1) & hero.all_bits()) == 0x5, "high bits masked");
+}
+
 void test_prop_table() {
     std::size_t count = 0;
     const HeroProp* props = hero_props(count);
@@ -559,6 +595,7 @@ int main(int argc, char** argv) {
         test_attach_rows();
         test_block();
         test_labels_and_masks();
+        test_spawn_mask_normalization();
         test_prop_table();
         test_transforms();
         test_follow();

@@ -12,6 +12,7 @@
 #include "dolly_rig_constraints.hpp"
 #include "dolly_rig_pose.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_stage_fx.hpp"
 #include "dolly_vnmclip.hpp"
 
 #include <cstdint>
@@ -98,6 +99,12 @@ State constraints(const std::shared_ptr<const Shape>& shape,
 // Ready fills `out`; Loading queues the read once; Failed when the model
 // cannot be read.
 State mesh_groups(const std::string& model, std::shared_ptr<const rig::MeshGroups>& out);
+// Any thread: the size spec (dolly_stage_fx_meta.hpp) of stock effect
+// `vpcf_path` ("particles/.../x.vpcf"), read with its children once per path
+// on the worker. Ready fills `out` (a fixed-size spec for an effect without a
+// numeric size); Loading queues the read once; Failed when the effect cannot
+// be read. Never blocks on I/O.
+State fx_size_spec(const std::string& vpcf_path, std::shared_ptr<const stage_fx::SizeSpec>& out);
 // A model's constraint list with its fallback twists, bound to `bind`.
 std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,
                                                                  const rig::Skeleton& bind);

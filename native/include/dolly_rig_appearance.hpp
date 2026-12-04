@@ -62,6 +62,17 @@ std::uint64_t with_bodygroup_choice(std::uint64_t mask, const Bodygroup& body,
 // The mask with group `index` shown or hidden; unchanged for an index past
 // the groups.
 std::uint64_t with_mesh_group(std::uint64_t mask, std::size_t index, bool shown) noexcept;
+// The choice of `body` the mask shows: the first lit choice, -1 when none is.
+// A pill row lights only this one, so a mask with several choices of one
+// bodygroup set still shows a single active pill.
+int bodygroup_current(std::uint64_t mask, const Bodygroup& body) noexcept;
+// The default mask a spawned character shows. The engine leaves the scene
+// object's mask at ~0 when the model's default mask already covers every
+// mesh (a bodygroup whose other choice has no mesh, such as "Gun: Empty"),
+// so a spawn read of ~0 means "the model default", not "every group lit".
+// A real spawn read is trimmed to the groups the model has.
+std::uint64_t spawn_mesh_default(bool spawn_valid, std::uint64_t spawn,
+                                 const MeshGroups* groups) noexcept;
 // The mask a character shows: the picked one, else the model default.
 constexpr std::uint64_t effective_mesh_mask(const MeshGroupMask& picked,
                                             std::uint64_t default_mask) noexcept {

@@ -197,7 +197,8 @@ struct Recorder final : Backend {
     }
     void control(int handle, int point, const float value[3]) noexcept override {
         char text[64];
-        std::snprintf(text, sizeof(text), "cp%d %d %.0f %.1f", point, handle, value[0], value[1]);
+        std::snprintf(text, sizeof(text), "cp%d %d %.0f %.1f %.1f", point, handle, value[0],
+                      value[1], value[2]);
         log.push_back(text);
     }
     void release(int handle) noexcept override {
@@ -247,8 +248,8 @@ void test_reconciler() {
     require(backend.count("create") == 1 && backend.count("move 10") == 2, "no respawn");
     fx.frame(backend, &config, 2.0, true, false, place, &target);
     require(backend.count("create particles/a/two.vpcf") == 1 && backend.count("move 11 100") == 1 &&
-                backend.count("cp1 11 250 1.5") == 1,
-            "attached cue rides its target with CP1");
+                backend.count("cp") == 0,
+            "attached cue rides its target; no size spec writes no control point");
     fx.frame(backend, &config, 3.0, true, false, place, &target);
     require(backend.count("release 10") == 1 && backend.count("release 11") == 1 &&
                 fx.live_handles() == 0,
@@ -288,8 +289,8 @@ void test_reconciler() {
     Config retimed = config;
     retimed.cues[1].scale = 3.0f;
     fx.frame(backend, &retimed, 2.4, true, false, place, &target);
-    require(backend.count("create") == 2 && backend.count("cp1 " + b_handle + " 250 3.0") == 1,
-            "a look edit keeps the effect");
+    require(backend.count("create") == 2 && backend.count("cp") == 0,
+            "a size edit keeps a fixed-size effect and writes nothing");
     Config moved = retimed;
     moved.cues[1].anchor = Anchor::HandL;
     fx.frame(backend, &moved, 2.5, true, false, place, &target);
@@ -308,22 +309,6 @@ void test_reconciler() {
     require(refusing.count("create") == 1 && latched.diagnostics().failures == 1 &&
                 latched.live_handles() == 0,
             "a failed create is not retried every frame");
-
-    // Clearing CP1 radius back to 0 restarts the effect so its native size returns.
-    {
-        Recorder cp1_backend;
-        Reconciler cp1_fx;
-        Config with_cp1 = config_of({b});
-        cp1_fx.frame(cp1_backend, &with_cp1, 2.2, true, false, place, &target);
-        require(cp1_backend.count("create") == 1 && cp1_backend.count("cp1 10 250 1.5") == 1,
-                "CP1 spawn");
-        Config cleared = with_cp1;
-        cleared.cues[0].cp1_radius = 0.0f;
-        cp1_fx.frame(cp1_backend, &cleared, 2.3, true, false, place, &target);
-        require(cp1_backend.count("release 10") == 1 && cp1_backend.count("create") == 2 &&
-                    cp1_backend.count("cp1 11") == 0,
-                "clearing CP1 restarts without writing CP1");
-    }
 
     // No particle manager or swapped manager token: handles are forgotten, never released.
     Recorder gone;
@@ -375,6 +360,109 @@ void test_reconciler() {
             "stop_all releases every owned effect immediately");
 }
 
+// A path -> size spec table standing in for the clip worker's cache.
+struct SpecTable {
+    struct Row {
+        std::string path;
+        SpecState state;
+        SizeSpec spec;
+    };
+    std::vector<Row> rows;
+    int calls = 0;
+    static SpecState lookup(void* context, const char* path, SizeSpec& out) noexcept {
+        auto* table = static_cast<SpecTable*>(context);
+        ++table->calls;
+        for (const Row& row : table->rows)
+            if (row.path == path) {
+                out = row.spec;
+                return row.state;
+            }
+        return SpecState::Failed;
+    }
+};
+
+SizeSpec spec_of(int cp, float x, float y, float z, std::uint32_t axes) {
+    SizeSpec spec;
+    spec.resizable = true;
+    spec.cp_index = cp;
+    spec.base_value[0] = x;
+    spec.base_value[1] = y;
+    spec.base_value[2] = z;
+    spec.scale_axes = axes;
+    return spec;
+}
+
+void test_size() {
+    // Dynamo Singularity: CP1 = (radius 350, duration 5, 1); only X is a size.
+    const SizeSpec dynamo = spec_of(1, 350.0f, 5.0f, 1.0f, 0x1);
+    Cue c = cue(1, "particles/abilities/dynamo/dynamo_singularity.vpcf", 0.0f, 3.0f);
+    float v[3]{};
+    require(size_control(dynamo, c, v) && v[0] == 350.0f && v[1] == 5.0f && v[2] == 1.0f,
+            "100% sends the authored value");
+    c.scale = 2.0f;
+    require(size_control(dynamo, c, v) && v[0] == 700.0f && v[1] == 5.0f && v[2] == 1.0f,
+            "size scales X only; the duration and Z stay authored");
+    c.scale = 1.5f;
+    c.cp1_radius = 250.0f;
+    require(size_control(dynamo, c, v) && v[0] == 375.0f && v[1] == 5.0f,
+            "a saved CP1 radius is the base X");
+    const SizeSpec cp2 = spec_of(2, 40.0f, 0.0f, 0.0f, 0x1);
+    require(size_control(cp2, c, v) && v[0] == 60.0f, "a CP1 radius never feeds another CP");
+    require(size_control(spec_of(1, 10.0f, 20.0f, 30.0f, 0x7), c, v) && v[0] == 375.0f &&
+                v[1] == 30.0f && v[2] == 45.0f,
+            "every size axis scales");
+    require(!size_control(SizeSpec{}, c, v), "a fixed-size effect sends nothing");
+    SizeSpec bad = dynamo;
+    bad.cp_index = 0;
+    require(!size_control(bad, c, v), "CP0 (the origin) is never a size");
+    bad.cp_index = 4;
+    require(!size_control(bad, c, v), "past CP3 is never a size");
+    bad = dynamo;
+    bad.scale_axes = 0;
+    require(!size_control(bad, c, v), "no size axis sends nothing");
+
+    SpecTable table;
+    table.rows.push_back({"particles/a/ring.vpcf", SpecState::Loading, dynamo});
+    table.rows.push_back({"particles/a/beam.vpcf", SpecState::Ready, SizeSpec{}});
+    table.rows.push_back({"particles/a/ball.vpcf", SpecState::Ready, spec_of(3, 64, 0, 0, 0x1)});
+    Cue ring = cue(1, "particles/a/ring.vpcf", 0.0f, 10.0f);
+    Cue beam = cue(2, "particles/a/beam.vpcf", 0.0f, 10.0f);
+    beam.cp1_radius = 300.0f;  // a cue saved before: must never move a beam end
+    beam.scale = 2.0f;
+    Cue gone = cue(3, "particles/a/unknown.vpcf", 0.0f, 10.0f);
+    Cue ball = cue(4, "particles/a/ball.vpcf", 0.0f, 10.0f);
+    Config config = config_of({ring, beam, gone, ball});
+    bool target = true;
+    Recorder backend;
+    Reconciler fx;
+    fx.frame(backend, &config, 0.1, true, false, place, &target, SpecTable::lookup, &table);
+    require(backend.count("create particles/a/ring.vpcf") == 0,
+            "a loading spec delays the spawn");
+    require(backend.count("create particles/a/beam.vpcf") == 1 &&
+                backend.count("create particles/a/unknown.vpcf") == 1,
+            "fixed-size and unreadable effects spawn at once");
+    require(backend.count("cp1") == 0, "a fixed-size effect never gets CP1, legacy radius or not");
+    require(backend.count("cp3 12 64 0.0 0.0") == 1, "a CP3 size spec writes CP3 at 100%");
+    table.rows[0].state = SpecState::Ready;
+    fx.frame(backend, &config, 0.2, true, false, place, &target, SpecTable::lookup, &table);
+    require(backend.count("create particles/a/ring.vpcf") == 1 &&
+                backend.count("cp1 13 350 5.0 1.0") == 1,
+            "the authored CP1 is sent at 100%");
+    fx.frame(backend, &config, 0.3, true, false, place, &target, SpecTable::lookup, &table);
+    require(backend.count("cp1 13 350 5.0 1.0") == 2 && backend.count("create") == 4,
+            "the size control point is held every frame");
+    Config bigger = config;
+    bigger.cues[0].scale = 2.0f;
+    bigger.cues[1].scale = 3.0f;
+    fx.frame(backend, &bigger, 0.4, true, false, place, &target, SpecTable::lookup, &table);
+    require(backend.count("release 13") == 1 && backend.count("create particles/a/ring.vpcf") == 2 &&
+                backend.count("cp1 14 700 5.0 1.0") == 1,
+            "a size change restarts a resizable effect at its new size");
+    require(backend.count("create particles/a/beam.vpcf") == 1 && backend.count("cp1") == 3,
+            "a size change keeps a fixed-size effect and still writes nothing");
+    require(table.calls >= 16, "every cue's spec is asked for each frame");
+}
+
 }  // namespace
 
 int main() {
@@ -384,6 +472,7 @@ int main() {
         test_evaluator();
         test_actions();
         test_reconciler();
+        test_size();
     } catch (const std::exception& error) {
         std::cerr << "stage_fx_tests: " << error.what() << "\n";
         return 1;

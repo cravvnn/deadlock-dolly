@@ -460,7 +460,8 @@ endif()
 # are the Stage FX cues (DLYFX001 decode and the spawn reconciler).
 add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
-    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp)
+    src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
+    src/dolly_rig_morphs.cpp)
 target_include_directories(dolly_scene_sandbox PUBLIC include)
 if(MSVC)
     target_compile_options(dolly_scene_sandbox PRIVATE /W4 /EHsc /permissive-)
@@ -497,6 +498,26 @@ target_include_directories(dolly_vnmclip PUBLIC include PRIVATE src)
 target_link_libraries(dolly_vnmclip PUBLIC dolly_scene_sandbox)
 if(MSVC)
     target_compile_options(dolly_vnmclip PRIVATE /W4 /EHsc /permissive-)
+endif()
+# Stage FX size specs: which control point of a stock particle carries a
+# numeric size, read from its compiled definition and children. Engine-free;
+# its CTest checks hand-built definitions and, when the game is present, the
+# stock effects in pak01_dir.vpk.
+add_library(dolly_stage_fx_meta STATIC src/dolly_stage_fx_meta.cpp)
+target_include_directories(dolly_stage_fx_meta PUBLIC include PRIVATE src)
+target_link_libraries(dolly_stage_fx_meta PUBLIC dolly_scene_sandbox)
+if(MSVC)
+    target_compile_options(dolly_stage_fx_meta PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(stage_fx_meta_tests tests/stage_fx_meta_tests.cpp)
+    target_include_directories(stage_fx_meta_tests PRIVATE src)
+    target_link_libraries(stage_fx_meta_tests PRIVATE dolly_stage_fx_meta)
+    if(MSVC)
+        target_compile_options(stage_fx_meta_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_stage_fx_meta_tests COMMAND stage_fx_meta_tests)
+    set_tests_properties(native_stage_fx_meta_tests PROPERTIES TIMEOUT 120)
 endif()
 # Authored bone constraints (a model's BoneConstraintList): KV3 text reader,
 # binding by bone token, fallback twists and the five runtime constraint
@@ -577,6 +598,18 @@ if(BUILD_TESTING)
     add_test(NAME native_rig_appearance_tests COMMAND rig_appearance_tests)
     set_tests_properties(native_rig_appearance_tests PROPERTIES TIMEOUT 120)
 endif()
+# Face morphs: Billy's, Victor's and Rem's flex controller lists, the solved
+# controller values of the face channels and presets, range clamping and the
+# hybrid jaw (a jawOpen morph keeps the jaw bone from opening twice).
+if(BUILD_TESTING)
+    add_executable(rig_morphs_tests tests/rig_morphs_tests.cpp)
+    target_link_libraries(rig_morphs_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(rig_morphs_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_rig_morphs_tests COMMAND rig_morphs_tests)
+    set_tests_properties(native_rig_morphs_tests PROPERTIES TIMEOUT 15)
+endif()
 # Animation timeline: DLYANM01 round trip and rejection, easing, shortest-angle
 # moves, light fades, whole-pose slerp and clip-strip crossfades. With the game
 # installed it crossfades two of Abrams' stock clips on his own skeleton.
@@ -596,7 +629,7 @@ endif()
 add_library(dolly_clip_service STATIC src/dolly_clip_service.cpp)
 target_include_directories(dolly_clip_service PUBLIC include PRIVATE src)
 target_link_libraries(dolly_clip_service PUBLIC dolly_vnmclip dolly_rig_constraints dolly_rig_cloth
-                      dolly_path)
+                      dolly_stage_fx_meta dolly_path)
 if(MSVC)
     target_compile_options(dolly_clip_service PRIVATE /W4 /EHsc /permissive-)
 endif()

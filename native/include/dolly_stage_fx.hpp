@@ -29,6 +29,8 @@ inline constexpr std::size_t kPageOffset = 57344;
 inline constexpr float kStartMax = 300.0f;
 inline constexpr float kDurationMin = 0.1f, kDurationMax = 300.0f, kDurationDefault = 3.0f;
 inline constexpr float kScaleMin = 0.1f, kScaleMax = 10.0f;
+// The Size slider's range (the wire still accepts kScaleMin..kScaleMax).
+inline constexpr float kSizeMin = 0.1f, kSizeMax = 4.0f;
 inline constexpr float kCp1Max = 2000.0f;
 inline constexpr float kOffsetLimit = 1000.0f;
 inline constexpr float kPositionLimit = 1000000.0f;
@@ -96,10 +98,29 @@ struct Cue {
     double end() const noexcept { return double(start) + double(duration); }
     // Start inclusive, end exclusive.
     bool live(double t) const noexcept { return t >= double(start) && t < end(); }
-    // Path, id, uid, anchor and whether CP1 radius is overridden: a change of
-    // any restarts the effect (clearing CP1 back to 0 restores its native size).
+    // Path, id, uid and anchor: a change of any restarts the effect. (A size
+    // change restarts a resizable effect too; see Reconciler::frame.)
     bool same_identity(const Cue& other) const noexcept;
 };
+
+// ----- Size ------------------------------------------------------------------------
+// The authored size of one stock effect (dolly_stage_fx_meta.hpp reads it from
+// the compiled definition). `cp_index` (1..3) is the control point the effect
+// reads numbers from, `base_value` its authored value and `scale_axes` the
+// components that are sizes (bit i for component i); the other components
+// (a duration, a count) are sent unchanged.
+struct SizeSpec {
+    bool resizable = false;
+    int cp_index = 0;
+    float base_value[3]{};
+    std::uint32_t scale_axes = 0;
+};
+enum class SpecState : std::uint8_t { Loading = 0, Ready, Failed };
+// The control point value `cue` sends under `spec`: the authored value with
+// its size components times cue.scale (a saved cue's CP1 radius replaces the
+// authored X when the effect sizes CP1.x). False when the effect is fixed
+// size: nothing is sent.
+bool size_control(const SizeSpec& spec, const Cue& cue, float out[3]) noexcept;
 
 struct Config {
     std::uint32_t sequence = 0;
@@ -159,6 +180,9 @@ struct Backend {
 // target is missing, which holds the effect where it was (or delays a spawn).
 using Resolve = bool (*)(void* context, const Cue& cue, double t, float origin[3],
                          float angles[3]);
+// The size spec of an effect path (non-blocking). Loading delays a spawn so
+// its first burst is born at the authored size; Failed spawns it fixed size.
+using SpecLookup = SpecState (*)(void* context, const char* path, SizeSpec& out);
 
 struct Diagnostics {
     std::uint32_t active_count = 0;
@@ -175,9 +199,14 @@ public:
     // releases everything; `seeking` or a rewind past kRewindTolerance
     // releases every live effect so the next frame replays its burst. A
     // backend that is not ready (no particle manager) forgets every handle
-    // without releasing it: the engine already dropped them.
+    // without releasing it: the engine already dropped them. `lookup` (null:
+    // every effect fixed size) gives each path's size spec: a resizable
+    // effect gets its size control point every frame, and a size change
+    // restarts it so a burst is reborn at the new size; a fixed-size effect
+    // never has a control point written.
     void frame(Backend& backend, const Config* config, double t, bool active, bool seeking,
-               Resolve resolve, void* context) noexcept;
+               Resolve resolve, void* context, SpecLookup lookup = nullptr,
+               void* lookup_context = nullptr) noexcept;
     // Release every owned handle (cue exit, teardown, disconnect).
     void stop_all(Backend& backend) noexcept;
     Diagnostics diagnostics() const noexcept;
@@ -187,6 +216,7 @@ private:
     struct Slot {
         bool used = false;
         bool failed = false;  // create refused: retried only once the cue leaves
+        bool sized = false;   // spawned resizable: a size change restarts it
         int handle = -1;
         Cue cue{};
     };
@@ -214,4 +244,7 @@ void on_frame(double clock_time, bool active, bool seeking) noexcept;
 // thread: the engine calls run on the next rendered frame.
 void disable() noexcept;
 stage_fx::Diagnostics diagnostics() noexcept;
+// Any thread: the size spec of stock effect `path` from the clip worker's
+// cache (dolly_clip_service.hpp); Loading queues the read, never blocks.
+stage_fx::SpecState size_spec(const char* path, stage_fx::SizeSpec& out) noexcept;
 }  // namespace dolly::stage_fx_runtime

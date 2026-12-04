@@ -173,6 +173,10 @@ struct ExpressionRig {
     std::vector<int> tail;  // tail_0 .. tail_N, the end bone excluded
     std::uint32_t features = 0;
     std::size_t bone_count = 0;
+    // The jaw opens through the model's jawOpen morph (dolly_rig_morphs.hpp:
+    // Billy, Victor, Rem): the jaw bone keeps only Jaw side, so the mouth
+    // never opens twice.
+    bool morph_jaw = false;
 
     bool fits(const Skeleton& skeleton) const noexcept { return bone_count == skeleton.size(); }
 };

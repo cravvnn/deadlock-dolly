@@ -1308,8 +1308,9 @@ std::shared_ptr<ClipLibrary> ClipLibrary::open(const std::filesystem::path& vpk,
     const auto started = std::chrono::steady_clock::now();
     std::shared_ptr<ClipLibrary> library(new ClipLibrary());
     try {
+        // Particles too: the Stage FX size specs read effect definitions.
         library->impl_->vpk = std::make_unique<s2::VpkReader>(
-            vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c"});
+            vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c", "vpcf_c"});
     } catch (const std::exception& e) {
         set_error(error, e.what());
         return nullptr;

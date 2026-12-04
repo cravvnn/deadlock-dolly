@@ -1297,6 +1297,17 @@ bool take_clip_freeze(std::uint32_t uid, std::vector<rig::BoneOverride>& out) no
 }
 } // namespace dolly::scene_sandbox_runtime
 
+// The FX menu's Size slider asks the clip worker for an effect's size spec;
+// the stub answers fixed size unless a test sets one.
+namespace dolly::stage_fx_runtime {
+stage_fx::SpecState size_spec_state_stub = stage_fx::SpecState::Ready;
+stage_fx::SizeSpec size_spec_stub;
+stage_fx::SpecState size_spec(const char*, stage_fx::SizeSpec& out) noexcept {
+    out = size_spec_stub;
+    return size_spec_state_stub;
+}
+} // namespace dolly::stage_fx_runtime
+
 namespace dolly {
 bool editor_enqueue(EditorAction action, double value, const CameraPose* pose) noexcept {
     try {

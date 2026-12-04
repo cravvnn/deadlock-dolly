@@ -1565,6 +1565,9 @@ native/tests/rig_ik_tests.cpp
 native/include/dolly_rig_appearance.hpp
 native/src/dolly_rig_appearance.cpp
 native/tests/rig_appearance_tests.cpp
+native/include/dolly_rig_morphs.hpp
+native/src/dolly_rig_morphs.cpp
+native/tests/rig_morphs_tests.cpp
 dolly/hero_props.py
 tests/test_rig_appearance.py
 native/include/dolly_anim_timeline.hpp
@@ -1603,4 +1606,7 @@ native/include/dolly_stage_fx.hpp
 native/src/dolly_stage_fx.cpp
 native/src/dolly_stage_fx_runtime_win.cpp
 native/tests/stage_fx_tests.cpp
+native/include/dolly_stage_fx_meta.hpp
+native/src/dolly_stage_fx_meta.cpp
+native/tests/stage_fx_meta_tests.cpp
 tests/test_stage_fx.py
