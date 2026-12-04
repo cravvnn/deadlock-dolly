@@ -28,8 +28,8 @@ class WireTests(unittest.TestCase):
     def test_layout_matches_native(self):
         header = (ROOT / "native" / "include" / "dolly_anim_timeline.hpp").read_text(
             encoding="utf-8")
-        self.assertEqual((anim.ABI, anim.MOVE_KEY.size, anim.BLOCK_BYTES), (3, 76, 56624))
-        for text in ("kWireAbi = 3", "kFlagLoop = 1, kFlagAutoKey = 2",
+        self.assertEqual((anim.ABI, anim.MOVE_KEY.size, anim.BLOCK_BYTES), (4, 76, 56624))
+        for text in ("kWireAbi = 4", "kFlagLoop = 1, kFlagAutoKey = 2",
                      "kMoveLight = 1, kMoveHidden = 2", "sizeof(WireMoveKey) == 76",
                      "sizeof(WireBlock) == 56624", "kRadiusMin = 16.0f, kRadiusMax = 16384.0f",
                      "kInnerConeMax = 89.0f, kOuterConeMin = 1.0f, kOuterConeMax = 89.5f"):

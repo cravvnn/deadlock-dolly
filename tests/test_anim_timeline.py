@@ -51,7 +51,10 @@ class LayoutTests(unittest.TestCase):
             encoding="utf-8")
         self.assertIn('sizeof(WireBlock) == 56624', header)
         self.assertIn('sizeof(WireMoveKey) == 76', header)
-        self.assertIn('kWireAbi = 3', header)
+        self.assertIn('kWireAbi = 4', header)
+        self.assertIn('kWireAbiPresets = 3', header)
+        self.assertIn('kEasingBezier = 0x80000000u', header)
+        self.assertEqual((anim.ABI, anim.ABI_PRESETS, anim.EASING_BEZIER), (4, 3, 0x80000000))
         self.assertIn('kFlagAutoKey = 2', header)
         self.assertIn('kMoveHidden = 2', header)
         self.assertIn("kMaxStrips = 64", header)
@@ -504,6 +507,119 @@ class EvaluatorTests(unittest.TestCase):
         self.assertIsNone(anim.evaluate_move(value, 1, 1.0))
 
 
+class BezierTests(unittest.TestCase):
+    # The native anim_timeline_tests checks the same words and values.
+    CASES = (
+        ([0.42, 0, 0.58, 1], [0.4173, 0.0, 0.5827, 1.0], 0xafe52035,
+         (0.01992963, 0.129978785, 0.5, 0.870021215, 0.98007037)),
+        ([0.1, 0.9, 0.2, 1.0], [0.1024, 0.8976, 0.1969, 1.0], 0xafccd90d,
+         (0.582632112, 0.848939452, 0.966083494, 0.994887977, 0.999373469)),
+        ([0.3, -0.4, 0.7, 1.4], [0.2992, -0.4016, 0.7008, 1.4016], 0xbcac86a6,
+         (-0.058536315, 0.055668827, 0.5, 0.944331173, 1.058536315)),
+        ([0, 0, 1, 1], [0.0, 0.0, 1.0, 1.0], 0xafffa000, (0.1, 0.25, 0.5, 0.75, 0.9)),
+        ([1, 0, 0, 1], [1.0, 0.0, 0.0, 1.0], 0xafc0207f,
+         (0.003761675, 0.029724606, 0.5, 0.970275394, 0.996238325)),
+    )
+
+    def test_grid_words_and_values_match_native(self):
+        for handles, grid, word, values in self.CASES:
+            with self.subTest(handles=handles):
+                self.assertEqual(anim.quantize_bezier(handles), grid)
+                self.assertEqual(anim.quantize_bezier(grid), grid)
+                self.assertEqual(anim.pack_bezier(grid), word)
+                self.assertEqual(anim.unpack_bezier(word), grid)
+                key = {"easing": "smooth", "bezier": grid}
+                for u, value in zip((0.1, 0.25, 0.5, 0.75, 0.9), values):
+                    self.assertAlmostEqual(anim.key_ease(key, u), value, places=6)
+
+    def test_clamps_rounding_and_presets(self):
+        self.assertEqual(anim.quantize_bezier([-3, -9, 4, 9]), [0.0, -0.4961, 1.0, 1.4961])
+        self.assertEqual(anim.quantize_bezier([0.5, 0, 0.5, 1])[0], round(64 / 127, 4))
+        with self.assertRaises(ValueError):
+            anim.quantize_bezier([0, 0, 1])
+        with self.assertRaises(ValueError):
+            anim.quantize_bezier([math.nan, 0, 1, 1])
+        for word in (0, 1, 2, 0x40000000, 0xC0000000):
+            self.assertIsNone(anim.unpack_bezier(word))
+        # Easy Ease's exact handles are the smoothstep the "smooth" preset uses.
+        for step in range(21):
+            u = step / 20
+            self.assertAlmostEqual(anim.bezier_ease((1 / 3, 0, 2 / 3, 1), u),
+                                   anim.ease("smooth", u), places=9)
+        self.assertEqual(anim.bezier_ease((0.42, 0, 0.58, 1), 7.0), 1.0)
+        self.assertEqual(anim.bezier_ease((0.42, 0, 0.58, 1), math.nan), 0.0)
+        # A key without handles keeps its preset.
+        self.assertEqual(anim.key_ease({"easing": "step"}, 0.5), anim.ease("step", 0.5))
+
+    def test_json_validation(self):
+        value = anim.validate({"poses": [dict(pose_key(), easing="linear",
+                                              bezier=[0.42, 0, 0.58, 1])],
+                               "moves": [dict(move_key(), bezier=[0.1, 0.9, 0.2, 1.0])]})
+        self.assertEqual(value["poses"][0]["bezier"], [0.4173, 0.0, 0.5827, 1.0])
+        self.assertEqual(value["poses"][0]["easing"], "smooth")
+        self.assertEqual(value["moves"][0]["bezier"], [0.1024, 0.8976, 0.1969, 1.0])
+        self.assertNotIn("bezier", anim.validate({"moves": [move_key()]})["moves"][0])
+        for bad in ([1.1, 0, 1, 1], [0, -0.6, 1, 1], [0, 0, -0.1, 1], [0, 0, 1, 1.6],
+                    [0, 0, 1], "ease", [0, 0, 1, math.inf]):
+            with self.subTest(bezier=bad), self.assertRaises(ValueError):
+                anim.validate({"moves": [dict(move_key(), bezier=bad)]})
+
+    def test_editing_and_capture(self):
+        value, index = anim.capture_pose({}, 7, 1.0, {"controls": {"head_yaw": 10.0}})
+        value = anim.set_key_bezier(value, "poses", index, [0.42, 0, 0.58, 1])
+        self.assertEqual(value["poses"][0]["bezier"], [0.4173, 0.0, 0.5827, 1.0])
+        # A recapture at the same time keeps the shaped ease.
+        value, again = anim.capture_pose(value, 7, 1.0, {"controls": {"head_yaw": 20.0}})
+        self.assertEqual(again, index)
+        self.assertEqual(value["poses"][0]["bezier"], [0.4173, 0.0, 0.5827, 1.0])
+        # A preset drops the handles.
+        value = anim.set_key_easing(value, "poses", index, "linear")
+        self.assertNotIn("bezier", value["poses"][0])
+        self.assertEqual(value["poses"][0]["easing"], "linear")
+        with self.assertRaises(ValueError):
+            anim.set_key_bezier(value, "poses", 4, [0, 0, 1, 1])
+
+    def test_evaluation_follows_the_handles(self):
+        value = anim.validate({"moves": [
+            dict(move_key(time_s=0.0), bezier=[0.42, 0, 1, 1]),
+            move_key(time_s=2.0, position=(100, 0, 0))]})
+        expected = anim.key_ease(value["moves"][0], 0.5)
+        self.assertLess(expected, 0.4)
+        self.assertAlmostEqual(anim.evaluate_move(value, 9, 1.0)["position"][0],
+                               100 * expected, places=4)
+
+    def test_wire_round_trip_and_abi_3(self):
+        value = anim.validate({
+            "poses": [dict(pose_key(time_s=0.0), bezier=[0.3, -0.4, 0.7, 1.4]),
+                      pose_key(time_s=1.0, easing="step")],
+            "moves": [dict(move_key(), bezier=[1, 0, 0, 1]), move_key(time_s=1.0)]})
+        data = anim.pack(2, value)
+        word = struct.unpack_from("<I", data, anim.POSES_OFFSET + 4)[0]
+        self.assertEqual(word, 0xbcac86a6)
+        self.assertEqual(struct.unpack_from("<I", data, 12)[0], anim.ABI)
+        parsed = anim.unpack(data)["timeline"]
+        self.assertEqual(parsed["poses"][0]["bezier"], [0.2992, -0.4016, 0.7008, 1.4016])
+        self.assertEqual(parsed["poses"][0]["easing"], "smooth")
+        self.assertNotIn("bezier", parsed["poses"][1])
+        self.assertEqual(parsed["poses"][1]["easing"], "step")
+        self.assertEqual(parsed["moves"][0]["bezier"], [1.0, 0.0, 0.0, 1.0])
+        self.assertNotIn("bezier", parsed["moves"][1])
+        # An ABI 3 block (presets only) still unpacks; a Bezier word in one is refused.
+        presets = anim.pack(2, anim.validate({"moves": [move_key(), move_key(time_s=1.0)]}))
+        old = bytearray(presets)
+        struct.pack_into("<I", old, 12, anim.ABI_PRESETS)
+        self.assertEqual(anim.unpack(bytes(old))["timeline"]["moves"],
+                         anim.unpack(presets)["timeline"]["moves"])
+        old = bytearray(data)
+        struct.pack_into("<I", old, 12, anim.ABI_PRESETS)
+        with self.assertRaises(ValueError):
+            anim.unpack(bytes(old))
+        old = bytearray(data)
+        struct.pack_into("<I", old, 12, 5)
+        with self.assertRaises(ValueError):
+            anim.unpack(bytes(old))
+
+
 class DispatchTests(unittest.TestCase):
     make_app = appearance.AppearanceDispatchTests.make_app
     dispatch = appearance.AppearanceDispatchTests.dispatch
@@ -715,6 +831,45 @@ class DispatchTests(unittest.TestCase):
                     [4, 0.5, 1.0, 0, 0, 0, 0], [4, 0, 1.0, 0, 0, 0, 2]):
             with self.subTest(pose=bad), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_move_key", 0, bad)
+
+    def test_curves_dock_bezier_handles_are_one_undo_step(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
+        light = len(app.project.objects) - 1
+        self.dispatch(app, "scene_anim_move_key", light, [0, 0.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 2.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_move_key", light, [0, 2.0, 0, 0, 0, 0, 0])
+        steps = len(app.history_keys)
+        # Op 5: key 0's segment handles, released once: one Undo step.
+        self.dispatch(app, "scene_anim_move_key", 0, [5, 0.42, 0.0, 0.58, 1.0, 0, 0])
+        moves = app.project.anim_timeline["moves"]
+        self.assertEqual(moves[0]["bezier"], [0.4173, 0.0, 0.5827, 1.0])
+        self.assertEqual(moves[0]["easing"], "smooth")
+        self.assertEqual(len(app.history_keys), steps + 1)
+        # The same handles again change nothing.
+        self.dispatch(app, "scene_anim_move_key", 0, [5, 0.42, 0.0, 0.58, 1.0, 0, 0])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        # A preset (op 2) replaces the handles.
+        self.dispatch(app, "scene_anim_move_key", 0, [2, 0, 0, 0, 0, 0, 0])
+        self.assertNotIn("bezier", app.project.anim_timeline["moves"][0])
+        state = app.shot_history.move()
+        self.assertEqual(state.project.anim_timeline["moves"][0]["bezier"],
+                         [0.4173, 0.0, 0.5827, 1.0])
+        state = app.shot_history.move()
+        self.assertNotIn("bezier", state.project.anim_timeline["moves"][0])
+        for bad in ([5, -0.1, 0, 1, 1, 0, 0], [5, 0, -0.6, 1, 1, 0, 0],
+                    [5, 0, 0, 1.1, 1, 0, 0], [5, 0, 0, 1, 1.6, 0, 0],
+                    [5, 0, 0, 1, 1, 1, 0], [5, 0, 0, 1, 1, 0, 1]):
+            with self.subTest(pose=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_move_key", 0, bad)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_move_key", 7, [5, 0, 0, 1, 1, 0, 0])
+        # Pose keys take the same op.
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_pose_key", hero, [0, 1.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_pose_key", 0, [5, 0.1, 0.9, 0.2, 1.0, 0, 0])
+        self.assertEqual(app.project.anim_timeline["poses"][0]["bezier"],
+                         [0.1024, 0.8976, 0.1969, 1.0])
 
     def test_curves_dock_face_edit(self):
         app = self.make_app()

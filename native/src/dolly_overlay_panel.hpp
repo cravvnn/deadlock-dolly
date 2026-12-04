@@ -16,6 +16,13 @@ struct RailDesignState;
 // False for an unnamed key; the chip is then skipped.
 bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
                    std::size_t capacity) noexcept;
+// The Anim dock's camera-capture hints from the live Capture binding:
+// "Press CTRL+ALT+K to capture Cam A's first angle", or the right-click
+// fallback ("Right-click to capture ...") while Capture is unbound or bound
+// to a key without a chip name.
+enum class CaptureHint { EmptyLane, LockEmpty, CameraPill };
+void anim_capture_hint(CaptureHint kind, const char* camera, std::uint16_t vk,
+                       std::uint32_t modifiers, char* out, std::size_t capacity) noexcept;
 // Rail layout scale against the 1920x1080 design, clamped so tiny displays
 // still lay out (the rail and both pickers share it).
 float rail_layout_scale(ImVec2 display) noexcept;
@@ -189,7 +196,7 @@ public:
     void set_sandbox_tool(int tool) noexcept;
     int sandbox_gizmo_axis() const noexcept;
     double sandbox_gizmo_live(unsigned index) const noexcept;
-    // Modal Rotate's trackball (R, R) and a Ctrl surface-snapped move that
+    // Modal Rotate's trackball (R, R) and a Left Alt surface-snapped move that
     // found a surface this frame.
     bool sandbox_gizmo_trackball() const noexcept;
     // RMB-hold viewport flight: whether it is live and the camera steps sent.
@@ -197,6 +204,8 @@ public:
     int sandbox_fly_steps() const noexcept;
     double sandbox_fly_speed() const noexcept;
     bool sandbox_gizmo_surface() const noexcept;
+    // The live gesture's scrub keys (bit 0 Ctrl fine, 1 Shift fast, 2 Alt snap).
+    unsigned sandbox_gizmo_mods() const noexcept;
     ImVec4 sandbox_modal_hud_rect() const noexcept;
     int sandbox_modal_hud_frame() const noexcept;
     int sandbox_modal_guide_frame() const noexcept;
@@ -302,6 +311,16 @@ public:
         return index < curve_anim_points_.size() ? curve_anim_points_[index] : ImVec2();
     }
     bool curve_anim_dragging() const noexcept { return curve_anim_drag_.active; }
+    // The selected key's Bezier ease handles (0 out of the key, 1 into the
+    // next key) on screen (zero while hidden), the drag and its draft x1, y1,
+    // x2, y2.
+    ImVec2 curve_bezier_point(unsigned handle) const noexcept {
+        return handle < 2 ? curve_bezier_points_[handle] : ImVec2();
+    }
+    bool curve_bezier_dragging() const noexcept { return curve_bezier_drag_.active; }
+    float curve_bezier_draft(unsigned i) const noexcept {
+        return i < 4 ? curve_bezier_drag_.handles[i] : 0.0f;
+    }
     const char* curve_value_pill() const noexcept { return curve_value_pill_; }
     unsigned curve_sources_available() const noexcept { return curve_sources_mask_; }
     bool curve_ease_key_live() const noexcept { return curve_ease_key_live_; }
@@ -856,6 +875,14 @@ private:
         double value = 0, original_value = 0, time = 0, original_time = 0;
         ImVec2 mouse{};
     } curve_anim_drag_;
+    // A Bezier handle drag: a live draft, one op 5 (or preset op 2) on release.
+    struct CurveBezierDrag {
+        bool active = false;
+        int key = -1, handle = 0;
+        float handles[4]{}, original[4]{};
+        ImVec2 mouse{};
+    } curve_bezier_drag_;
+    ImVec2 curve_bezier_points_[2]{};
     ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_ease_rects_[3]{};
     ImVec4 curve_anim_plot_rect_{};
     std::vector<ImVec2> curve_anim_points_;

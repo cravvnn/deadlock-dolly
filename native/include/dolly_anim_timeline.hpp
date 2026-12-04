@@ -24,8 +24,11 @@
 namespace dolly::anim {
 
 inline constexpr char kWireMagic[8] = {'D', 'L', 'Y', 'A', 'N', 'M', '0', '1'};
-// ABI 3 appends a light key's softness (76-byte move keys).
-inline constexpr std::uint32_t kWireAbi = 3;
+// ABI 3 appends a light key's softness (76-byte move keys). ABI 4 lets a
+// key's easing word carry custom Bezier handles (kEasingBezier); the layout
+// is unchanged, so an ABI 3 block still decodes (presets only).
+inline constexpr std::uint32_t kWireAbi = 4;
+inline constexpr std::uint32_t kWireAbiPresets = 3;
 inline constexpr std::size_t kPageBytes = 65536;
 inline constexpr std::size_t kMaxStrips = 64;
 inline constexpr std::size_t kMaxPoseKeys = 128;
@@ -57,6 +60,41 @@ inline constexpr float kInnerConeMax = 89.0f, kOuterConeMin = 1.0f, kOuterConeMa
 
 enum class Easing : std::uint8_t { Linear = 0, Smooth = 1, Step = 2, Count };
 inline constexpr const char* kEasingLabels[] = {"Linear", "Smooth", "Step"};
+
+// Custom ease of a key's outgoing segment (After Effects style Bezier
+// handles): the cubic Bezier from (0, 0) through (x1, y1) and (x2, y2) to
+// (1, 1), x the segment's time and y its progress. x1 / x2 stay in [0, 1] (so
+// time runs one way) and y1 / y2 in [-0.5, 1.5] (a little anticipation or
+// overshoot). Off, the key's Easing preset applies. Handles ride the wire
+// quantized (x in 1/127 steps, y in 1/127 steps around 0), so the editor rounds
+// them to that grid and both sides evaluate the very same curve.
+inline constexpr float kBezierYMin = -0.5f, kBezierYMax = 1.5f;
+struct BezierEase {
+    bool on = false;
+    float x1 = 0.0f, y1 = 0.0f, x2 = 1.0f, y2 = 1.0f;
+    bool same(const BezierEase& other) const noexcept {
+        return on == other.on && x1 == other.x1 && y1 == other.y1 && x2 == other.x2 &&
+               y2 == other.y2;
+    }
+};
+// The wire easing word of a Bezier key: bit 31 set, bit 30 clear, x1 in bits
+// 0..6 (k / 127), y1 in 7..14 ((k - 64) / 127), x2 in 15..21, y2 in 22..29.
+inline constexpr std::uint32_t kEasingBezier = 0x80000000u;
+// Clamped onto the wire grid (non-finite handles fall back to Linear's).
+BezierEase quantize_bezier(double x1, double y1, double x2, double y2) noexcept;
+std::uint32_t pack_bezier(const BezierEase& ease) noexcept;
+// False unless `word` is a Bezier easing word (bit 31 set, bit 30 clear).
+bool unpack_bezier(std::uint32_t word, BezierEase& out) noexcept;
+// The handles a preset draws as (on the grid): Linear (1/3, 1/3, 2/3, 2/3),
+// collinear so exactly linear and clear of the keys, and Easy Ease (1/3, 0,
+// 2/3, 1), the cubic of the Hermite smoothstep; Step has none and reads as
+// Easy Ease's, so a handle drag starts from a smooth segment.
+BezierEase bezier_preset(Easing easing) noexcept;
+// True when handles ease linearly (x1 == y1 and x2 == y2: on the diagonal).
+bool bezier_linear(const BezierEase& ease) noexcept;
+// The Bezier's progress at segment time u (0..1): x(t) = u solved by Newton
+// steps with a bisection fallback (x is monotone for x1, x2 in [0, 1]).
+double bezier_ease(double x1, double y1, double x2, double y2, double u) noexcept;
 
 #pragma pack(push, 1)
 struct WireHeader {
@@ -139,6 +177,7 @@ struct PoseKey {
     std::uint32_t uid = 0;
     float time = 0.0f;
     Easing easing = Easing::Smooth;
+    BezierEase bezier;  // custom handles of the segment to the next key
     rig::Pose pose;
     bool cloth = false;  // the payload holds a cloth row (pose.cloth is keyed)
 };
@@ -146,6 +185,7 @@ struct MoveKey {
     std::uint32_t uid = 0;
     float time = 0.0f;
     Easing easing = Easing::Smooth;
+    BezierEase bezier;  // custom handles of the segment to the next key
     float position[3]{};
     float angles[3]{};
     float scale = 1.0f;
@@ -198,6 +238,8 @@ bool decode(const WireBlock& block, Timeline& out);
 // The eased segment parameter: Linear u, Smooth the Hermite smoothstep, Step 0
 // until the next key.
 float ease(Easing easing, float u) noexcept;
+// A key's segment ease: its custom Bezier when on, else its preset.
+float ease(Easing easing, const BezierEase& bezier, float u) noexcept;
 // a -> b the short way round (degrees), so 170 -> -170 passes through 180.
 float lerp_angle(float a, float b, float u) noexcept;
 // Shortest-path slerp of two rotations (nlerp when nearly parallel).
@@ -388,7 +430,10 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
 // ----- Curves dock graph channels ------------------------------------------------
 // SceneAnimPoseKey / SceneAnimMoveKey op 4 sets one graph channel of a key
 // (pose[1] the channel, pose[2] the value; pose[3] = 1 also retimes it to
-// pose[4]). A move key's channels (anim_timeline.MOVE_CHANNELS): X / Y / Z,
+// pose[4]). Op 5 sets the key's custom Bezier handles (pose[1..4] = x1, y1,
+// x2, y2 with x in [0, 1] and y in [-0.5, 1.5]; pose[5] = pose[6] = 0), one
+// Undo step on release; op 2 (an easing preset) clears them.
+// A move key's channels (anim_timeline.MOVE_CHANNELS): X / Y / Z,
 // Pitch / Yaw / Roll, Scale, then a light key's Intensity and Softness. A
 // pose key's channels are face details, addressed by their rig::Detail index.
 inline constexpr unsigned kMoveCurveChannels = 9;

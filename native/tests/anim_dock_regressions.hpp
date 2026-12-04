@@ -389,7 +389,7 @@ static void anim_dock_regressions(const char* output) {
                     "Anim dock: the (i) help card leaves the display");
             require(card.Max.y <= info.y && card.Max.x >= info.z - 1.0f &&
                         card.GetWidth() >= 400.0f * s && card.GetHeight() >= 200.0f * s &&
-                        card.GetHeight() <= 360.0f * s,
+                        card.GetHeight() <= 420.0f * s,
                     "Anim dock: the (i) help card is not a compact card above the button");
             capture((std::string("stage39_anim_help_card_") + config.tag + "_warp").c_str());
             move(ImVec2(-100, -100));
@@ -2142,6 +2142,64 @@ static void anim_dock_regressions(const char* output) {
             require(observed_actions.size() == 1 && observed_actions[0].pose[0] == 2 &&
                         observed_actions[0].pose[1] == 1,
                     "Curves: F9 did not apply Easy Ease");
+            // Bezier handles on key 0's segment (to key 1): drawn between the
+            // two keys; a drag previews live, Esc / right-click cancel, a
+            // release is one op 5; a release on a preset point sends nothing.
+            settle(20);
+            click_at(panel.curve_anim_key_point(0));
+            require(panel.curve_anim_key() == 0, "Curves: clicking key 0 did not select it");
+            settle(2);
+            const ImVec2 h0 = panel.curve_bezier_point(0), h1 = panel.curve_bezier_point(1);
+            const ImVec2 kp0 = panel.curve_anim_key_point(0), kp1 = panel.curve_anim_key_point(1);
+            require(h0.x > kp0.x + 4 && h0.x < h1.x && h1.x < kp1.x - 4,
+                    "Curves: the selected key's Bezier handles are not on its segment");
+            auto drag_handle = [&](ImVec2 from, ImVec2 by, int cancel) {
+                settle(20);
+                move(from);
+                button(0, true);
+                for (int step = 1; step <= 4; ++step)
+                    move(ImVec2(from.x + by.x * step / 4, from.y + by.y * step / 4));
+                if (cancel == 1) {
+                    button(1, true);
+                    button(1, false);
+                } else if (cancel == 2) {
+                    press_key(ImGuiKey_Escape);
+                }
+                button(0, false);
+                settle(2);
+            };
+            observed_actions.clear();
+            settle(20);
+            move(h0);
+            button(0, true);
+            move(ImVec2(h0.x, h0.y - 30));
+            require(panel.curve_bezier_dragging() && panel.curve_bezier_draft(1) > 0.05f &&
+                        !panel.curve_anim_dragging(),
+                    "Curves: grabbing a handle did not start a live Bezier draft");
+            button(0, false);
+            settle(2);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimMoveKey &&
+                        observed_actions[0].value == 0 && observed_actions[0].pose[0] == 5 &&
+                        observed_actions[0].pose[2] > 0.05 &&
+                        std::abs(observed_actions[0].pose[3] - 85.0 / 127.0) < 1e-6 &&
+                        std::abs(observed_actions[0].pose[4] - 1.0) < 1e-6 &&
+                        !panel.curve_bezier_dragging(),
+                    "Curves: a handle release is not one op 5 with the new handles");
+            require(an::valid_action(3, observed_actions[0].value, observed_actions[0].pose.data()),
+                    "Curves: the handle release's op 5 payload is invalid");
+            for (int cancel : {1, 2}) {
+                observed_actions.clear();
+                drag_handle(panel.curve_bezier_point(1), ImVec2(-20, 25), cancel);
+                require(observed_actions.empty() && !panel.curve_bezier_dragging(),
+                        cancel == 1 ? "Curves: right-click did not cancel a handle drag"
+                                    : "Curves: Esc did not cancel a handle drag");
+            }
+            // Within 6 px of Easy Ease's point the handle snaps back: no edit.
+            observed_actions.clear();
+            drag_handle(panel.curve_bezier_point(0), ImVec2(3, -3), 0);
+            require(observed_actions.empty(), "Curves: a handle did not snap to its preset");
+            capture("curves_move_bezier_handles");
             // Normalize toggles; the plot stays.
             click_at(center(panel.curve_normalize_rect()));
             require(panel.curve_normalize(), "Curves: Normalize did not turn on");

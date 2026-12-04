@@ -1092,46 +1092,122 @@ bool InfoButton(const char* id, const char* title, const HelpSection* sections, 
     return hov;
 }
 
-void ShowTooltip(const char* text) {
-    // Figma Dolly / Info bubble: bg/field, radius 7, padding 6/10, Inter 12 / 16 line height, wraps at 300.
+namespace {
+struct TooltipLine {
+    const char* b;
+    const char* e;
+};
+// Kara's Info bubble lines for `text` at the current scale: explicit '\n'
+// paragraphs first (ImFont's word wrap only measures across them, so they
+// would draw more lines than were counted), each wrapped at 300 design px (or
+// the display, if narrower) with the one Body size used for both the wrap and
+// the measured width. Returns the widest line (screen px).
+float LayoutTooltip(const char* text, std::vector<TooltipLine>& lines) {
+    lines.clear();
     const float s = S();
     ImFont* f = fonts::Get(Role::Body);
-    const char* end = text + strlen(text);
-    struct Line {
-        const char* b;
-        const char* e;
-    };
-    std::vector<Line> lines;
+    const float size = fonts::PixelSize(Role::Body) * s;
+    const float scale = size / f->FontSize;
+    const ImVec2 disp = ImGui::GetIO().DisplaySize;
+    float wrap = 300.0f * s;
+    if (disp.x > 0.0f) // the bubble's 20 px padding and a margin each side stay on screen
+        wrap = ImMax(40.0f * s, ImMin(wrap, disp.x - 36.0f * s));
     float maxW = 0.0f;
-    for (const char* p = text; p < end;) {
-        const char* e = f->CalcWordWrapPositionA(fonts::PixelSize(Role::Body) * S() / f->FontSize,
-                                                 p, end, 300.0f * s);
-        if (e == p)
-            e = p + 1;
-        const char* le = e;
-        while (le > p && (le[-1] == ' ' || le[-1] == '\n'))
-            --le;
-        lines.push_back({p, le});
-        float lw = f->CalcTextSizeA(fonts::PixelSize(Role::Body) * g.scale, FLT_MAX, 0.0f, p, le).x;
-        if (lw > maxW)
-            maxW = lw;
-        p = e;
-        while (p < end && (*p == ' ' || *p == '\n'))
-            ++p;
+    const char* end = text ? text + strlen(text) : text;
+    for (const char* para = text; para && para <= end;) {
+        const char* stop = static_cast<const char*>(memchr(para, '\n', size_t(end - para)));
+        const char* next = stop ? stop + 1 : nullptr;
+        if (!stop)
+            stop = end;
+        const char* pend = stop;
+        if (pend > para && pend[-1] == '\r')
+            --pend;
+        if (pend == para && next) // a blank line between paragraphs keeps its height
+            lines.push_back({para, para});
+        for (const char* p = para; p < pend;) {
+            const char* e = f->CalcWordWrapPositionA(scale, p, pend, wrap);
+            if (e <= p) { // a single glyph wider than the wrap: take one whole UTF-8 character
+                unsigned int c = 0;
+                e = p + ImMax(1, ImTextCharFromUtf8(&c, p, pend));
+            }
+            const char* le = e;
+            while (le > p && le[-1] == ' ')
+                --le;
+            lines.push_back({p, le});
+            maxW = ImMax(maxW, f->CalcTextSizeA(size, FLT_MAX, 0.0f, p, le).x);
+            p = e;
+            while (p < pend && *p == ' ')
+                ++p;
+        }
+        if (!next)
+            break;
+        para = next;
     }
+    while (!lines.empty() && lines.back().b == lines.back().e) // no trailing blank lines
+        lines.pop_back();
+    if (Tooltips().fullWrapWidth && lines.size() > 1)
+        maxW = ImMax(maxW, wrap);
+    return maxW;
+}
+ImVec2 TooltipBox(float maxW, std::size_t lineCount) {
+    const float s = S();
+    return ImVec2(std::ceil(maxW + 20.0f * s), std::round((16.0f * float(lineCount) + 12.0f) * s));
+}
+ImRect& TooltipRect() {
+    static ImRect rect(0, 0, 0, 0);
+    return rect;
+}
+int& TooltipFrame() {
+    static int frame = -1;
+    return frame;
+}
+} // namespace
+
+ImVec2 MeasureTooltip(const char* text, int* lineCount) {
+    std::vector<TooltipLine> lines;
+    const float maxW = LayoutTooltip(text, lines);
+    if (lineCount)
+        *lineCount = int(lines.size());
+    return TooltipBox(maxW, lines.size());
+}
+
+ImVec2 PlaceTooltip(ImVec2 mouse, ImVec2 size, ImVec2 disp) {
     const TooltipLook& look = Tooltips();
-    if (look.fullWrapWidth && lines.size() > 1)
-        maxW = 300.0f * s;
-    ImVec2 size(std::ceil(maxW + 20.0f * s), std::round((16.0f * lines.size() + 12.0f) * s));
-    if (look.atOffset) { // group D: Kara's spot next to the software cursor, kept on screen (above the pointer near the bottom)
-        const ImVec2 m = ImGui::GetIO().MousePos, disp = ImGui::GetIO().DisplaySize;
-        ImVec2 at(std::round(m.x + look.offset.x * s), std::round(m.y + look.offset.y * s));
-        if (at.x + size.x > disp.x)
-            at.x = ImMax(0.0f, disp.x - size.x);
-        if (at.y + size.y > disp.y)
-            at.y = ImMax(0.0f, std::round(m.y - 4.0f * s - size.y));
-        ImGui::SetNextWindowPos(at);
-    }
+    const float s = S();
+    ImVec2 at(std::round(mouse.x + look.offset.x * s), std::round(mouse.y + look.offset.y * s));
+    if (at.x + size.x > disp.x)
+        at.x = disp.x - size.x;
+    if (at.y + size.y > disp.y) // near the bottom: above the pointer
+        at.y = std::round(mouse.y - 4.0f * s - size.y);
+    // Every edge stays inside the display (the top-left wins on a display
+    // smaller than the bubble).
+    at.x = ImMax(0.0f, ImMin(at.x, disp.x - size.x));
+    at.y = ImMax(0.0f, ImMin(at.y, disp.y - size.y));
+    return at;
+}
+
+bool LastTooltip(ImRect* out) {
+    if (TooltipFrame() != ImGui::GetFrameCount() || TooltipRect().GetWidth() <= 0.0f)
+        return false;
+    if (out)
+        *out = TooltipRect();
+    return true;
+}
+
+void ShowTooltip(const char* text) {
+    // Figma Dolly / Info bubble: bg/field, radius 7, padding 6/10, Inter 12 / 16 line height, wraps at 300.
+    if (!text)
+        return;
+    const float s = S();
+    std::vector<TooltipLine> lines;
+    const float maxW = LayoutTooltip(text, lines);
+    if (lines.empty())
+        return;
+    const ImVec2 size = TooltipBox(maxW, lines.size());
+    const TooltipLook& look = Tooltips();
+    if (look.atOffset) // group D: Kara's spot next to the software cursor, kept on screen (above the pointer near the bottom)
+        ImGui::SetNextWindowPos(
+            PlaceTooltip(ImGui::GetIO().MousePos, size, ImGui::GetIO().DisplaySize));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
@@ -1143,6 +1219,8 @@ void ShowTooltip(const char* text) {
             DropShadow(dl, ImRect(p, ImVec2(p.x + size.x, p.y + size.y)), 7.0f, look.shadow,
                        look.shadowBlur, look.shadowY);
         dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), C(theme::bg_field), 7.0f * s);
+        TooltipRect() = ImRect(p, ImVec2(p.x + size.x, p.y + size.y));
+        TooltipFrame() = ImGui::GetFrameCount();
         for (size_t i = 0; i < lines.size(); ++i)
             DrawRange(dl, Role::Body, lines[i].b, lines[i].e,
                       ImVec2(p.x + 10.0f * s, p.y + (6.0f + 16.0f * i) * s), 16.0f,

@@ -379,13 +379,17 @@ struct AnimClock {
 };
 AnimClock anim_clock() noexcept;
 
-// Onion-skin ghosts (the Anim dock's Ghosts pill): the character's previous
-// and next Pose keys around the timeline clock, solved on the game thread at
-// the Move track's root for each key's time. `links` are the stick figure's
-// bone pairs (blocking::ghost_links); `origins` x, y, z per skeleton bone.
+// Onion-skin ghosts (the Anim dock's Ghosts pill): the character either side
+// of the timeline clock (blocking::ghost_targets), each side its bracketing
+// Pose key, else its bracketing Move key, else (blocking a clip) the playhead
+// -/+ 0.25 s. Solved on the game thread as the character shows at that time:
+// its clip strips, its pose (the key's, else the pose track's) and the Move
+// track's root. `links` are the stick figure's bone pairs
+// (blocking::ghost_links); `origins` x, y, z per skeleton bone.
 struct OnionGhost {
     bool valid = false;
-    std::uint32_t key = 0;  // the pose key's timeline index
+    std::uint8_t source = 0;  // blocking::GhostSource: 1 Pose, 2 Move, 3 Clip
+    std::uint32_t key = 0;    // the pose / move key's timeline index (0 for Clip)
     float time = 0.0f;
     std::vector<float> origins;
 };

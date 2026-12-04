@@ -216,6 +216,35 @@ bool key_cap_label(std::uint16_t vk, std::uint32_t modifiers, char* out,
     out[n] = 0;
     return n != 0;
 }
+void anim_capture_hint(CaptureHint kind, const char* camera, std::uint16_t vk,
+                       std::uint32_t modifiers, char* out, std::size_t capacity) noexcept {
+    if (!out || capacity == 0)
+        return;
+    char key[32]{};
+    const bool bound = key_cap_label(vk, modifiers, key, sizeof(key));
+    const char* name = camera && *camera ? camera : "this camera";
+    switch (kind) {
+    case CaptureHint::EmptyLane:
+        if (bound)
+            std::snprintf(out, capacity, "Press %s to capture %s's first angle", key, name);
+        else
+            std::snprintf(out, capacity, "Right-click to capture %s's first angle", name);
+        break;
+    case CaptureHint::LockEmpty:
+        if (bound)
+            std::snprintf(out, capacity, "Capture a camera (%s) first.", key);
+        else
+            std::snprintf(out, capacity,
+                          "Capture a camera first (right-click the Camera lane).");
+        break;
+    case CaptureHint::CameraPill:
+        std::snprintf(out, capacity,
+                      "Cameras: choose the camera %s captures into and the gold diamonds "
+                      "edit, add a new camera or delete one.",
+                      bound ? key : "a capture");
+        break;
+    }
+}
 static bool key_cap_text(EditorAction action, char* out, std::size_t capacity) {
     const EditorBinding binding = editor_binding_snapshot(action);
     return key_cap_label(binding.vk, binding.modifiers, out, capacity);
@@ -977,8 +1006,9 @@ bool OverlayPanel::blocking_visible(const EditorSnapshot& state) noexcept {
 }
 // The selected object's Move track as a 3D trail (cool when slow, warm when
 // fast, a tick at each key, the dock's selected key highlighted) and the
-// selected character's previous (cyan) / next (amber) Pose keys as stick
-// ghosts. The dock's selected key names the object first, else the Scene
+// selected character's previous (cyan) / next (amber) ghosts as stick
+// figures: its Pose keys, else its Move keys, else its clip 0.25 s either
+// side of the playhead. The dock's selected key names the object first, else the Scene
 // selection does.
 void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
     blocking_ = BlockingDrawn{};
@@ -995,6 +1025,8 @@ void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
             selected_move = anim_.sel_index;
         } else if (anim_.sel_kind == 2 && index < timeline->poses.size()) {
             uid = timeline->poses[index].uid;
+        } else if (anim_.sel_kind == 1 && index < timeline->strips.size()) {
+            uid = timeline->strips[index].uid;
         }
     }
     if (timeline && !uid) {
@@ -1003,10 +1035,10 @@ void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
         if (scene && selected < std::min<unsigned>(scene->count, scene_sandbox::kMaxItems))
             uid = scene->items[selected].uid;
     }
-    scene_sandbox_runtime::set_onion_skin_target(want_ghosts && timeline && uid &&
-                                                         timeline->has_poses(uid)
-                                                     ? uid
-                                                     : 0u);
+    // Ghosts follow any character the timeline animates: Pose keys first,
+    // else Move keys, else its clip strips (blocking::ghost_targets).
+    scene_sandbox_runtime::set_onion_skin_target(
+        want_ghosts && timeline && blocking::ghost_track(*timeline, uid) ? uid : 0u);
     if (!timeline || !uid)
         return;
     const auto size = ImGui::GetIO().DisplaySize;
@@ -1077,8 +1109,8 @@ void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
                 }
                 blocking_.ghost_bones += int(cache.ghost.line_count);
             };
-            paint(ghosts->previous, IM_COL32(96, 214, 236, 200));  // cyan: the previous key
-            paint(ghosts->next, IM_COL32(255, 186, 92, 200));      // amber: the next key
+            paint(ghosts->previous, IM_COL32(96, 214, 236, 200));  // cyan: the previous ghost
+            paint(ghosts->next, IM_COL32(255, 186, 92, 200));      // amber: the next ghost
         }
     }
     draw->PopClipRect();

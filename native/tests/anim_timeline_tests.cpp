@@ -5,6 +5,7 @@
 #include "dolly_vnmclip.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -99,7 +100,8 @@ anim::WirePoseRow bone_row(std::uint32_t bone_key, float pitch, float yaw, float
 void test_layout() {
     require(sizeof(anim::WireBlock) == 56624, "DLYANM01 is 56,624 bytes");
     require(sizeof(anim::WireMoveKey) == 76, "a move key is 76 bytes");
-    require(anim::kWireAbi == 3, "DLYANM01 ABI 3 carries light softness");
+    require(anim::kWireAbi == 4 && anim::kWireAbiPresets == 3,
+            "DLYANM01 ABI 4 adds Bezier easing words over ABI 3's light softness");
     require(offsetof(anim::WireMoveKey, radius) == 60 &&
                 offsetof(anim::WireMoveKey, outer_cone) == 68 &&
                 offsetof(anim::WireMoveKey, softness) == 72,
@@ -1089,6 +1091,147 @@ std::string find_clip(const vnmclip::ClipLibrary& library, const std::string& di
 // Abrams runs (item_run_n) into a quick melee (melee_quick_1) across a 0.6 s
 // overlap: the blended frame sits between the two sampled clips, rotations
 // slerped and positions lerped bone by bone.
+// ----- Bezier easing -------------------------------------------------------------
+// The reference values come from dolly/anim_timeline.py (bezier_ease /
+// key_ease on the same wire-grid handles): both sides evaluate one curve.
+void test_bezier_easing() {
+    struct Case {
+        double handles[4];
+        std::uint32_t word;
+        double at[5];
+    };
+    const Case cases[]{
+        {{0.42, 0.0, 0.58, 1.0}, 0xafe52035u,
+         {0.01992963, 0.129978785, 0.5, 0.870021215, 0.98007037}},
+        {{0.1, 0.9, 0.2, 1.0}, 0xafccd90du,
+         {0.582632112, 0.848939452, 0.966083494, 0.994887977, 0.999373469}},
+        {{0.3, -0.4, 0.7, 1.4}, 0xbcac86a6u,
+         {-0.058536315, 0.055668827, 0.5, 0.944331173, 1.058536315}},
+        {{0.0, 0.0, 1.0, 1.0}, 0xafffa000u, {0.1, 0.25, 0.5, 0.75, 0.9}},
+        {{1.0, 0.0, 0.0, 1.0}, 0xafc0207fu,
+         {0.003761675, 0.029724606, 0.5, 0.970275394, 0.996238325}},
+    };
+    const double us[5]{0.1, 0.25, 0.5, 0.75, 0.9};
+    for (const Case& c : cases) {
+        const anim::BezierEase q =
+            anim::quantize_bezier(c.handles[0], c.handles[1], c.handles[2], c.handles[3]);
+        require(q.on && anim::pack_bezier(q) == c.word,
+                "Bezier handles pack to the Python easing word");
+        anim::BezierEase back;
+        require(anim::unpack_bezier(c.word, back) && back.same(q),
+                "a Bezier easing word round-trips its grid handles");
+        for (int i = 0; i < 5; ++i)
+            require(near(anim::ease(Easing::Linear, q, float(us[i])), c.at[i], 2e-6),
+                    "the C++ Bezier ease matches the Python evaluator");
+    }
+    // Ends, monotone progress for an in-range curve, clamped and non-finite u.
+    const anim::BezierEase snappy = anim::quantize_bezier(0.7, 0.0, 0.2, 1.0);
+    double last = -1.0;
+    for (int i = 0; i <= 200; ++i) {
+        const double y = anim::ease(Easing::Step, snappy, float(i / 200.0));
+        require(y >= last - 1e-6, "a Bezier with y in [0, 1] eases monotonically");
+        last = y;
+    }
+    require(near(anim::ease(Easing::Step, snappy, 0.0f), 0.0, 1e-6) &&
+                near(anim::ease(Easing::Step, snappy, 1.0f), 1.0, 1e-6) &&
+                near(anim::ease(Easing::Step, snappy, 7.0f), 1.0, 1e-6) &&
+                anim::ease(Easing::Step, snappy, std::numeric_limits<float>::quiet_NaN()) == 0.0f,
+            "a Bezier ease is clamped to its ends");
+    // The Easy Ease preset's exact handles are the Hermite smoothstep.
+    for (int i = 0; i <= 20; ++i) {
+        const double u = i / 20.0;
+        require(near(anim::bezier_ease(1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0, u),
+                     anim::ease(Easing::Smooth, float(u)), 1e-6),
+                "Easy Ease's handles are the smoothstep");
+    }
+    // Clamping onto the grid: x into [0, 1], y into [-0.5, 1.5].
+    const anim::BezierEase wild = anim::quantize_bezier(-3.0, -9.0, 4.0, 9.0);
+    require(wild.x1 == 0.0f && wild.x2 == 1.0f && near(wild.y1, -63.0 / 127.0, 1e-6) &&
+                near(wild.y2, 190.0 / 127.0, 1e-6) && anim::quantize_bezier(wild.x1, wild.y1, wild.x2, wild.y2).same(wild),
+            "Bezier handles are clamped to x 0..1 and y -0.5..1.5 on a stable grid");
+    require(anim::quantize_bezier(0.5, 0.0, 0.5, 1.0).x1 == float(64.0 / 127.0),
+            "a half grid step rounds up");
+    const anim::BezierEase nan = anim::quantize_bezier(
+        std::numeric_limits<double>::quiet_NaN(), 0.0, 1.0, 1.0);
+    require(nan.on && nan.x1 == 0.0f && nan.y1 == 0.0f && nan.x2 == 1.0f && nan.y2 == 1.0f,
+            "non-finite handles fall back to Linear's");
+    const anim::BezierEase linear = anim::bezier_preset(Easing::Linear);
+    require(anim::bezier_linear(linear) && !anim::bezier_linear(anim::bezier_preset(Easing::Smooth)) &&
+                anim::bezier_preset(Easing::Step).same(anim::bezier_preset(Easing::Smooth)),
+            "the preset handles are Linear's (diagonal) and Easy Ease's");
+    for (int i = 0; i <= 20; ++i)
+        require(near(anim::ease(Easing::Smooth, linear, float(i / 20.0)), i / 20.0, 1e-6),
+                "Linear's grid handles ease exactly linearly");
+    anim::BezierEase none;
+    require(!anim::unpack_bezier(2u, none) && !anim::unpack_bezier(0xC0000000u, none) &&
+                !anim::unpack_bezier(0x40000000u, none),
+            "only bit 31 (with bit 30 clear) marks a Bezier easing word");
+
+    // Decode: an ABI 4 key carries its handles; a preset key has none.
+    const float at0[3]{0, 0, 0}, at1[3]{100, 0, 0}, flat[3]{0, 0, 0};
+    auto block = empty_block();
+    add_move(*block, 5, 0.0f, Easing::Linear, at0, flat);
+    add_move(*block, 5, 2.0f, Easing::Linear, at1, flat);
+    const anim::BezierEase ease_in = anim::quantize_bezier(0.42, 0.0, 1.0, 1.0);
+    block->moves[0].easing = anim::pack_bezier(ease_in);
+    add_pose(*block, 7, 0.0f, Easing::Linear, {control_row(rig::Control::HeadYaw, 0)});
+    add_pose(*block, 7, 2.0f, Easing::Linear, {control_row(rig::Control::HeadYaw, 40)});
+    block->poses[0].easing = anim::pack_bezier(ease_in);
+    anim::Timeline timeline;
+    require(anim::decode(*block, timeline) && timeline.rejected == 0 &&
+                timeline.moves[0].bezier.same(ease_in) && !timeline.moves[1].bezier.on &&
+                timeline.moves[0].easing == Easing::Smooth &&
+                timeline.poses[0].bezier.same(ease_in) && !timeline.poses[1].bezier.on,
+            "an ABI 4 block decodes Bezier handles on pose and move keys");
+    anim::MoveSample sample;
+    const double expected = anim::bezier_ease(ease_in.x1, ease_in.y1, ease_in.x2, ease_in.y2, 0.5);
+    require(anim::evaluate_move(timeline, 5, 1.0, sample) &&
+                near(sample.position[0], 100.0 * expected, 1e-3) && expected < 0.4,
+            "a move segment follows its key's Bezier handles");
+    rig::Pose shown;
+    require(anim::evaluate_pose(timeline, 7, 1.0, shown) &&
+                near(shown.controls[std::size_t(rig::Control::HeadYaw)], 40.0 * expected, 0.05),
+            "a pose segment follows its key's Bezier handles");
+    float curve = 0.0f;
+    require(anim::sample_curve(timeline, false, 5, 0, 1.0, curve) &&
+                near(curve, 100.0 * expected, 1e-3),
+            "the Curves dock samples the Bezier segment as playback shows it");
+    // ABI 3: the layout decodes, presets only (a Bezier word is an unknown easing).
+    block->header.abi = anim::kWireAbiPresets;
+    require(anim::decode(*block, timeline) && timeline.rejected == 2 &&
+                timeline.moves.size() == 1 && timeline.poses.size() == 1,
+            "an ABI 3 block decodes, rejecting Bezier easing words");
+    block->moves[0].easing = 1;
+    block->poses[0].easing = 1;
+    require(anim::decode(*block, timeline) && timeline.rejected == 0 &&
+                !timeline.moves[0].bezier.on && timeline.moves[0].easing == Easing::Smooth,
+            "an ABI 3 block with presets decodes unchanged");
+    block->header.abi = 5;
+    require(!anim::decode(*block, timeline), "an unknown DLYANM01 ABI is rejected");
+    // Easing::Count (3) is still no easing; bit 30 is never set.
+    block->header.abi = anim::kWireAbi;
+    block->moves[0].easing = 3;
+    block->poses[0].easing = 0xC0000000u;
+    require(anim::decode(*block, timeline) && timeline.rejected == 2,
+            "stray easing words are rejected");
+
+    // Op 5: the Curves dock's handles on release.
+    const double ok[7]{5, 0.42, 0.0, 0.58, 1.0, 0, 0};
+    require(anim::valid_action(3, 1, ok) && anim::valid_action(2, 1, ok),
+            "op 5 Bezier handles are a valid key edit");
+    const double extremes[7]{5, 0.0, -0.5, 1.0, 1.5, 0, 0};
+    require(anim::valid_action(3, 0, extremes), "the handle range ends are valid");
+    for (const auto& bad : {std::array<double, 7>{5, -0.1, 0, 1, 1, 0, 0},
+                            std::array<double, 7>{5, 0, -0.6, 1, 1, 0, 0},
+                            std::array<double, 7>{5, 0, 0, 1.1, 1, 0, 0},
+                            std::array<double, 7>{5, 0, 0, 1, 1.6, 0, 0},
+                            std::array<double, 7>{5, 0, 0, 1, 1, 1, 0},
+                            std::array<double, 7>{5, 0, 0, 1, 1, 0, 1}})
+        require(!anim::valid_action(3, 0, bad.data()), "a bad op 5 payload is rejected");
+    const double nan_pose[7]{5, std::numeric_limits<double>::quiet_NaN(), 0, 1, 1, 0, 0};
+    require(!anim::valid_action(3, 0, nan_pose), "a non-finite handle is rejected");
+}
+
 void test_installed_crossfade() {
     const auto pak = pak_path();
     std::error_code ec;
@@ -1271,6 +1414,7 @@ int main() {
         test_cloth_keys();
         test_playhead_adoption();
         test_playback_end_and_snap();
+        test_bezier_easing();
         test_installed_crossfade();
     } catch (const std::exception& e) {
         std::cerr << "anim_timeline_tests FAILED: " << e.what() << "\n";

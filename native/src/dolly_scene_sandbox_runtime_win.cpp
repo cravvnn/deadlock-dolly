@@ -3332,9 +3332,11 @@ void follow_attached(const Config& config) noexcept {
 }
 
 // ----- Onion-skin ghosts ------------------------------------------------------------
-// The overlay names a character; the tick solves its previous and next Pose
-// keys only when the bracketing keys, the timeline, the character or its
-// published pose change, and publishes them under gOnionMutex.
+// The overlay names a character; the tick picks its ghost targets
+// (blocking::ghost_targets: Pose keys, else Move keys, else the clip either
+// side of the playhead), solves them only when a target, the timeline, the
+// character or its published pose change (or a clip strip is still decoding),
+// and publishes them under gOnionMutex.
 std::atomic<std::uint32_t> gOnionTarget{0};
 std::mutex gOnionMutex;
 std::shared_ptr<const OnionSkinSnapshot> gOnion;
@@ -3345,7 +3347,7 @@ struct OnionCache {
     std::uint32_t scene_sequence = 0;
     const RigState* rig = nullptr;
     std::uint32_t pose_revision = 0;
-    int previous = -1, next = -1;
+    blocking::GhostTarget previous, next;
     bool published = false;
 } gOnionCache;
 
@@ -3354,14 +3356,79 @@ void publish_onion(std::shared_ptr<const OnionSkinSnapshot> snapshot) noexcept {
     gOnion = std::move(snapshot);
 }
 
-// One ghost: the key's pose layers over the published pose (as shown_pose
-// layers them), solved FK on the character's base at the Move track's root
-// for the key's time (the placed transform without move keys).
-bool solve_ghost(const RigState& state, const Item& item, const anim::PoseKey& key,
-                 std::vector<float>& origins) {
+// The character's timeline clip strips at `time` as a skeleton (the clip
+// pose's names and parents with the sampled locals, the chain's ground travel
+// under the roots) and the accessories that clip keeps on its hands, sampled
+// like timeline_clip without touching the live frame. False with no strip
+// there or no clip decoded yet; `settled` false while one still decodes.
+bool ghost_clip_base(const RigState& state, const Item& item, bool idle, double time,
+                     rig::Skeleton& out, std::vector<rig::Attachment>& attach, bool& settled) {
+    if (!gAnim || !gAnim->has_strips(item.uid) || !state.shape ||
+        state.clip_pose.size() != state.skeleton.size())
+        return false;
+    anim::ClipLayer layers[2];
+    const std::size_t count = anim::clip_layers(*gAnim, item.uid, time, layers);
+    if (!count)
+        return false;
+    std::shared_ptr<const clip_service::Prepared> prepared[2];
+    bool ready[2]{};
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto loaded =
+            clip_service::prepared(state.shape, layers[i].strip->clip_id, prepared[i]);
+        if (loaded == clip_service::State::Loading)
+            settled = false;
+        ready[i] = loaded == clip_service::State::Ready && prepared[i] && prepared[i]->clip;
+    }
+    if (!ready[0] && !ready[1])
+        return false;
+    const bool blend = count == 2 && ready[0] && ready[1];
+    const std::size_t dominant =
+        blend ? (layers[1].weight >= 0.5f ? 1 : 0) : (ready[0] ? 0 : 1);
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+    const std::size_t bones = state.clip_pose.bind_local.size();
+    auto sample = [&](std::size_t i, rig::BoneTransform* frame) {
+        const anim::Strip& strip = *layers[i].strip;
+        if (!vnmclip::sample_clip(*prepared[i]->clip, prepared[i]->binding, base,
+                                  layers[i].clip_time, strip.loop, strip.in_place, frame, bones))
+            return false;
+        anim::Planar offset;
+        if (!anim::chain_offset(*gAnim, layers[i].index, &chain_motion,
+                                const_cast<RigState*>(&state), offset))
+            settled = false;
+        if (offset.x != 0.0f || offset.y != 0.0f || offset.yaw != 0.0f) {
+            const rig::BoneTransform shift = anim::planar_transform(offset);
+            for (std::size_t bone = 0; bone < bones && bone < base.size(); ++bone)
+                if (bone >= base.parents.size() || base.parents[bone] < 0)
+                    frame[bone] = rig::concat(shift, frame[bone]);
+        }
+        return true;
+    };
+    out = state.clip_pose;
+    bool sampled = false;
+    if (blend) {
+        std::vector<rig::BoneTransform> a(bones), b(bones);
+        sampled = sample(0, a.data()) && sample(1, b.data()) &&
+                  anim::blend_frames(a.data(), b.data(), bones, layers[1].weight,
+                                     out.bind_local.data());
+    } else {
+        sampled = sample(dominant, out.bind_local.data());
+    }
+    if (!sampled)
+        return false;
+    attach = prepared[dominant]->attach;
+    return true;
+}
+
+// One ghost: the character as it shows at `time`. The Move track places the
+// root (the placed transform without move keys); its clip strips there are
+// the base (else Idle / Bind); the pose layers come from `key` (a Pose key
+// ghost), else the pose track at `time`, else the published pose, and solve
+// FK (with limb IK) on that base.
+bool solve_ghost(const RigState& state, const Item& item, double time, const anim::PoseKey* key,
+                 std::vector<float>& origins, bool& settled) {
     Item placed = item;
     anim::MoveSample sample;
-    if (gAnim && anim::evaluate_move(*gAnim, item.uid, double(key.time), sample)) {
+    if (gAnim && anim::evaluate_move(*gAnim, item.uid, time, sample)) {
         for (int axis = 0; axis < 3; ++axis) {
             if (!std::isfinite(sample.position[axis]) || !std::isfinite(sample.angles[axis]))
                 return false;
@@ -3385,17 +3452,28 @@ bool solve_ghost(const RigState& state, const Item& item, const anim::PoseKey& k
         {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]});
     const rig::Pose* published = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
     rig::Pose pose = published ? *published : rig::Pose{};
-    pose.controls = key.pose.controls;
-    pose.bones = key.pose.bones;
-    pose.details = key.pose.details;
-    pose.ik = key.pose.ik;
+    rig::Pose sampled;
+    const rig::Pose* layers = key ? &key->pose : nullptr;
+    if (!layers && gAnim && gAnim->has_poses(item.uid) &&
+        anim::evaluate_pose(*gAnim, item.uid, time, sampled))
+        layers = &sampled;
+    if (layers) {
+        pose.controls = layers->controls;
+        pose.bones = layers->bones;
+        pose.details = layers->details;
+        pose.ik = layers->ik;
+    }
     const bool idle = pose.preset == rig::Preset::Idle && state.has_idle();
-    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
-    auto deltas = pose.edited()
-                      ? rig::character_deltas(base, state.map, nullptr, pose, nullptr)
-                      : std::vector<rig::Quat>{};
+    rig::Skeleton clip_base;
+    std::vector<rig::Attachment> clip_attach;
+    const bool clipped =
+        ghost_clip_base(state, item, idle, time, clip_base, clip_attach, settled);
+    const rig::Skeleton& base = clipped ? clip_base : idle ? state.idle : state.skeleton;
+    auto deltas = pose.edited() ? rig::character_deltas(base, state.map, nullptr, pose, nullptr,
+                                                        clipped ? &state.skeleton : nullptr)
+                                : std::vector<rig::Quat>{};
     static const std::vector<rig::Attachment> kNone;
-    const auto& attach = idle ? state.attach : kNone;
+    const auto& attach = clipped ? clip_attach : idle ? state.attach : kNone;
     const rig::Skeleton* posed_on = &base;
     rig::Skeleton lifted;
     if (state.ik.fits(base) && pose.ik.active() &&
@@ -3420,10 +3498,10 @@ void update_onion_skin(const Config& config) noexcept {
     for (std::size_t index = 0; item && index < gLiveCount; ++index)
         if (gLive[index].state.uid == uid && gLive[index].object && gLive[index].rig)
             owned = &gLive[index];
-    int previous = -1, next = -1;
-    if (owned && gAnim && gAnim->has_poses(uid))
-        blocking::pose_key_neighbors(*gAnim, uid, gAnimTime, previous, next);
-    if (!owned || (previous < 0 && next < 0)) {
+    blocking::GhostTarget previous, next;
+    if (owned && gAnim && blocking::ghost_track(*gAnim, uid))
+        blocking::ghost_targets(*gAnim, uid, gAnimTime, previous, next);
+    if (!owned || (!previous.valid() && !next.valid())) {
         if (gOnionCache.published) {
             publish_onion(nullptr);
             gOnionCache = OnionCache{};
@@ -3443,30 +3521,39 @@ void update_onion_skin(const Config& config) noexcept {
         want.timeline == gOnionCache.timeline &&
         want.timeline_sequence == gOnionCache.timeline_sequence &&
         want.scene_sequence == gOnionCache.scene_sequence && want.rig == gOnionCache.rig &&
-        want.pose_revision == gOnionCache.pose_revision && want.previous == gOnionCache.previous &&
-        want.next == gOnionCache.next)
+        want.pose_revision == gOnionCache.pose_revision &&
+        want.previous.same(gOnionCache.previous) && want.next.same(gOnionCache.next))
         return;
     try {
         auto snapshot = std::make_shared<OnionSkinSnapshot>();
         snapshot->uid = uid;
         snapshot->links = blocking::ghost_links(owned->rig->skeleton.parents, owned->rig->classes);
-        auto fill = [&](int index, OnionGhost& ghost) {
-            if (index < 0)
+        bool settled = true;
+        auto fill = [&](const blocking::GhostTarget& target, OnionGhost& ghost) {
+            if (!target.valid())
                 return;
-            const anim::PoseKey& key = gAnim->poses[std::size_t(index)];
-            ghost.key = std::uint32_t(index);
-            ghost.time = key.time;
-            ghost.valid = solve_ghost(*owned->rig, *item, key, ghost.origins);
+            const anim::PoseKey* key = target.source == blocking::GhostSource::Pose
+                                           ? &gAnim->poses[std::size_t(target.key)]
+                                           : nullptr;
+            ghost.source = std::uint8_t(target.source);
+            ghost.key = target.key >= 0 ? std::uint32_t(target.key) : 0u;
+            ghost.time = float(target.time);
+            ghost.valid =
+                solve_ghost(*owned->rig, *item, target.time, key, ghost.origins, settled);
         };
         fill(previous, snapshot->previous);
         fill(next, snapshot->next);
         publish_onion(std::move(snapshot));
-        gOnionCache = want;
+        // A clip still decoding solves again next tick (shown meanwhile on
+        // the base, so the ghosts never blink out).
+        gOnionCache = settled ? want : OnionCache{};
+        gOnionCache.published = true;
     } catch (...) {
         publish_onion(nullptr);
         gOnionCache = OnionCache{};
     }
 }
+
 
 // The tick's last pass: bodygroups, then held props on their bones, then the
 // onion-skin ghosts.

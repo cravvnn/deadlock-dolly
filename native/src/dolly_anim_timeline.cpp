@@ -104,7 +104,7 @@ bool Timeline::has_moves(std::uint32_t uid) const noexcept {
 bool decode(const WireBlock& block, Timeline& out) {
     const WireHeader& header = block.header;
     if (std::memcmp(header.magic, kWireMagic, sizeof(kWireMagic)) != 0 ||
-        header.abi != kWireAbi || (header.sequence & 1u) || (header.flags & ~kHeaderFlags) ||
+        (header.abi != kWireAbi && header.abi != kWireAbiPresets) || (header.sequence & 1u) || (header.flags & ~kHeaderFlags) ||
         header.strip_count > kMaxStrips || header.pose_count > kMaxPoseKeys ||
         header.move_count > kMaxMoveKeys || header.row_count > kMaxPoseRows ||
         !finite(header.duration) || header.duration < kDurationMin ||
@@ -138,11 +138,25 @@ bool decode(const WireBlock& block, Timeline& out) {
         strip.in_place = (row.flags & kStripInPlace) != 0;
         result.strips.push_back(strip);
     }
+    // A key's easing word: a preset (0..2) or, from ABI 4, Bezier handles.
+    const bool handles = header.abi >= kWireAbi;
+    auto easing_ok = [&](std::uint32_t word) {
+        BezierEase bezier;
+        return word < std::uint32_t(Easing::Count) || (handles && unpack_bezier(word, bezier));
+    };
+    auto set_easing = [](std::uint32_t word, Easing& easing, BezierEase& bezier) {
+        if (unpack_bezier(word, bezier)) {
+            easing = Easing::Smooth;
+            return;
+        }
+        bezier = BezierEase{};
+        easing = Easing(word);
+    };
     auto scratch = std::make_unique<rig::RigWireBlock>();
     for (std::uint32_t i = 0; i < header.pose_count; ++i) {
         const WirePoseKey& row = block.poses[i];
         PoseKey key;
-        if (!row.uid || row.easing >= std::uint32_t(Easing::Count) ||
+        if (!row.uid || !easing_ok(row.easing) ||
             !time_ok(row.time, kDurationMax) || row.first > header.row_count ||
             row.count > header.row_count - row.first ||
             !decode_payload(block.rows + row.first, row.count, *scratch, key.pose, key.cloth)) {
@@ -151,12 +165,12 @@ bool decode(const WireBlock& block, Timeline& out) {
         }
         key.uid = row.uid;
         key.time = row.time;
-        key.easing = Easing(row.easing);
+        set_easing(row.easing, key.easing, key.bezier);
         result.poses.push_back(std::move(key));
     }
     for (std::uint32_t i = 0; i < header.move_count; ++i) {
         const WireMoveKey& row = block.moves[i];
-        bool ok = row.uid && row.easing < std::uint32_t(Easing::Count) &&
+        bool ok = row.uid && easing_ok(row.easing) &&
                   !(row.flags & ~kMoveFlags) && time_ok(row.time, kDurationMax) &&
                   finite(row.scale) && row.scale >= 0.05f && row.scale <= 20.0f;
         for (int axis = 0; axis < 3 && ok; ++axis)
@@ -179,7 +193,7 @@ bool decode(const WireBlock& block, Timeline& out) {
         MoveKey key;
         key.uid = row.uid;
         key.time = row.time;
-        key.easing = Easing(row.easing);
+        set_easing(row.easing, key.easing, key.bezier);
         key.light = (row.flags & kMoveLight) != 0;
         key.visible = !(row.flags & kMoveHidden);
         for (int axis = 0; axis < 3; ++axis) {
@@ -213,6 +227,127 @@ float ease(Easing easing, float u) noexcept {
         break;
     }
     return u >= 1.0f ? 1.0f : 0.0f;
+}
+
+namespace {
+constexpr double kBezierXSteps = 127.0, kBezierYSteps = 127.0, kBezierYZero = 64.0;
+// Round half up (as the Python side does); the y grid keeps to steps 1..254 so
+// every grid point lies inside -0.5..1.5 and re-quantizes to itself.
+std::uint32_t grid_x(double x) noexcept {
+    return std::uint32_t(std::floor(std::clamp(x, 0.0, 1.0) * kBezierXSteps + 0.5));
+}
+std::uint32_t grid_y(double y) noexcept {
+    const double clamped = std::clamp(y, double(kBezierYMin), double(kBezierYMax));
+    return std::uint32_t(
+        std::clamp(std::floor(clamped * kBezierYSteps + kBezierYZero + 0.5), 1.0, 254.0));
+}
+float from_grid_x(std::uint32_t k) noexcept {
+    return float(double(k) / kBezierXSteps);
+}
+float from_grid_y(std::uint32_t k) noexcept {
+    const std::uint32_t clamped = std::clamp<std::uint32_t>(k, 1u, 254u);
+    return float(std::clamp((double(clamped) - kBezierYZero) / kBezierYSteps, double(kBezierYMin),
+                            double(kBezierYMax)));
+}
+}  // namespace
+
+BezierEase quantize_bezier(double x1, double y1, double x2, double y2) noexcept {
+    BezierEase result;
+    result.on = true;
+    if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)) {
+        x1 = y1 = 0.0;
+        x2 = y2 = 1.0;
+    }
+    result.x1 = from_grid_x(grid_x(x1));
+    result.y1 = from_grid_y(grid_y(y1));
+    result.x2 = from_grid_x(grid_x(x2));
+    result.y2 = from_grid_y(grid_y(y2));
+    return result;
+}
+
+std::uint32_t pack_bezier(const BezierEase& ease) noexcept {
+    return kEasingBezier | grid_x(ease.x1) | (grid_y(ease.y1) << 7) | (grid_x(ease.x2) << 15) |
+           (grid_y(ease.y2) << 22);
+}
+
+bool unpack_bezier(std::uint32_t word, BezierEase& out) noexcept {
+    if ((word & 0xC0000000u) != kEasingBezier)
+        return false;
+    out.on = true;
+    out.x1 = from_grid_x(word & 0x7Fu);
+    out.y1 = from_grid_y((word >> 7) & 0xFFu);
+    out.x2 = from_grid_x((word >> 15) & 0x7Fu);
+    out.y2 = from_grid_y((word >> 22) & 0xFFu);
+    return true;
+}
+
+BezierEase bezier_preset(Easing easing) noexcept {
+    return easing == Easing::Linear ? quantize_bezier(1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)
+                                    : quantize_bezier(1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0);
+}
+
+bool bezier_linear(const BezierEase& ease) noexcept {
+    return ease.x1 == ease.y1 && ease.x2 == ease.y2;
+}
+
+double bezier_ease(double x1, double y1, double x2, double y2, double u) noexcept {
+    if (!std::isfinite(u))
+        return 0.0;
+    u = std::clamp(u, 0.0, 1.0);
+    x1 = std::clamp(std::isfinite(x1) ? x1 : 0.0, 0.0, 1.0);
+    x2 = std::clamp(std::isfinite(x2) ? x2 : 1.0, 0.0, 1.0);
+    if (!std::isfinite(y1))
+        y1 = 0.0;
+    if (!std::isfinite(y2))
+        y2 = 1.0;
+    // B(t) = 3 (1 - t)^2 t p1 + 3 (1 - t) t^2 p2 + t^3, per axis.
+    auto curve = [](double p1, double p2, double t) {
+        const double v = 1.0 - t;
+        return 3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t;
+    };
+    auto slope = [](double p1, double p2, double t) {
+        const double v = 1.0 - t;
+        return 3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2);
+    };
+    constexpr double kEpsilon = 1e-9;
+    double t = u;
+    bool solved = false;
+    for (int step = 0; step < 8; ++step) {
+        const double error = curve(x1, x2, t) - u;
+        if (std::abs(error) < kEpsilon) {
+            solved = true;
+            break;
+        }
+        const double d = slope(x1, x2, t);
+        if (std::abs(d) < 1e-6)
+            break;
+        t -= error / d;
+        if (t < 0.0 || t > 1.0)
+            break;
+    }
+    if (!solved) {
+        double low = 0.0, high = 1.0;
+        t = u;
+        for (int step = 0; step < 60; ++step) {
+            const double x = curve(x1, x2, t);
+            if (std::abs(x - u) < kEpsilon)
+                break;
+            if (x < u)
+                low = t;
+            else
+                high = t;
+            t = 0.5 * (low + high);
+        }
+    }
+    return curve(y1, y2, t);
+}
+
+float ease(Easing easing, const BezierEase& bezier, float u) noexcept {
+    if (!bezier.on)
+        return ease(easing, u);
+    if (!finite(u))
+        return 0.0f;
+    return float(bezier_ease(bezier.x1, bezier.y1, bezier.x2, bezier.y2, double(u)));
 }
 
 float lerp_angle(float a, float b, float u) noexcept {
@@ -638,7 +773,9 @@ bool evaluate_pose(const Timeline& timeline, std::uint32_t uid, double t, rig::P
         return true;
     }
     const double span = double(after->time) - double(before->time);
-    const float u = span > 0.0 ? ease(before->easing, float((t - before->time) / span)) : 1.0f;
+    const float u = span > 0.0
+                        ? ease(before->easing, before->bezier, float((t - before->time) / span))
+                        : 1.0f;
     out = blend_pose(before->pose, after->pose, u);
     return true;
 }
@@ -664,7 +801,9 @@ bool evaluate_cloth(const Timeline& timeline, std::uint32_t uid, double t,
         return true;
     }
     const double span = double(after->time) - double(before->time);
-    const float u = span > 0.0 ? ease(before->easing, float((t - before->time) / span)) : 1.0f;
+    const float u = span > 0.0
+                        ? ease(before->easing, before->bezier, float((t - before->time) / span))
+                        : 1.0f;
     out = blend_cloth(before->pose.cloth, after->pose.cloth, u);
     return true;
 }
@@ -706,7 +845,7 @@ bool evaluate_move(const Timeline& timeline, std::uint32_t uid, double t,
     float u = 0.0f;
     if (before && after) {
         const double span = double(b.time) - double(a.time);
-        u = span > 0.0 ? ease(a.easing, float((t - a.time) / span)) : 1.0f;
+        u = span > 0.0 ? ease(a.easing, a.bezier, float((t - a.time) / span)) : 1.0f;
     }
     for (int axis = 0; axis < 3; ++axis) {
         out.position[axis] = lerp(a.position[axis], b.position[axis], u);
@@ -806,6 +945,15 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
                    std::abs(pose[2]) <= 1.0e6 && (pose[3] == 0.0 || pose[3] == 1.0) &&
                    (pose[3] == 1.0 ? in_time(pose[4]) : pose[4] == 0.0) && pose[5] == 0.0 &&
                    merge_ok(pose[6]);
+        // The Curves dock's Bezier handles: x1, y1, x2, y2 on release.
+        if (op == 5) {
+            auto x_ok = [](double x) { return x >= 0.0 && x <= 1.0; };
+            auto y_ok = [](double y) {
+                return y >= double(kBezierYMin) && y <= double(kBezierYMax);
+            };
+            return x_ok(pose[1]) && y_ok(pose[2]) && x_ok(pose[3]) && y_ok(pose[4]) &&
+                   zero(5, 6);
+        }
         return false;
     default:
         return false;
@@ -908,7 +1056,9 @@ bool sample_curve(const Timeline& timeline, bool face, std::uint32_t uid, unsign
             return true;
         }
         const double span = double(after->time) - double(before->time);
-        const float u = span > 0.0 ? ease(before->easing, float((t - before->time) / span)) : 1.0f;
+        const float u =
+            span > 0.0 ? ease(before->easing, before->bezier, float((t - before->time) / span))
+                       : 1.0f;
         out = lerp(face_channel(before->pose, channel), face_channel(after->pose, channel), u);
         return true;
     }

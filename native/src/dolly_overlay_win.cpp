@@ -245,8 +245,19 @@ void feed_window_input(const InputMessage& message) {
         return;
     }
     // Keyboard, text and focus handling do not change Win32 mouse ownership.
-    if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_SETFOCUS || msg == WM_KILLFOCUS)
+    if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
         ImGui_ImplWin32_WndProcHandler(message.window, msg, message.wparam, message.lparam);
+        // On the DX11 render thread, ImGui's Win32 backend cannot resolve
+        // Left vs Right Alt via thread-local GetKeyState(VK_LMENU). Use the
+        // message's KF_EXTENDED bit (24) directly so Left Alt surface snap
+        // works reliably on every thread.
+        if ((msg == WM_KEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP) &&
+            message.wparam == VK_MENU) {
+            const bool key_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+            const bool right_alt = (message.lparam & (1 << 24)) != 0;
+            io.AddKeyEvent(right_alt ? ImGuiKey_RightAlt : ImGuiKey_LeftAlt, key_down);
+        }
+    }
 }
 void feed_pending_input() {
     std::deque<InputMessage> messages;
@@ -274,6 +285,8 @@ void feed_pending_input() {
                     io.AddKeyEvent(ImGuiMod_Ctrl, (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
                     io.AddKeyEvent(ImGuiMod_Shift, (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
                     io.AddKeyEvent(ImGuiMod_Alt, (GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+                    io.AddKeyEvent(ImGuiKey_LeftAlt, (GetAsyncKeyState(VK_LMENU) & 0x8000) != 0);
+                    io.AddKeyEvent(ImGuiKey_RightAlt, (GetAsyncKeyState(VK_RMENU) & 0x8000) != 0);
                     io.AddKeyEvent(ImGuiMod_Super, (GetAsyncKeyState(VK_LWIN) & 0x8000) ||
                                                        (GetAsyncKeyState(VK_RWIN) & 0x8000));
                 }

@@ -698,7 +698,8 @@ void orbit_pivot(const EditorSnapshot& state, const SandboxUiState& sandbox,
 
 bool OverlayPanel::sandbox_interaction_active() const noexcept {
     return (rail_design_ && rail_design_->sandbox.busy()) || anim_.drag != 0 ||
-           anim_.pan_button >= 0 || anim_.bar_drag != 0 || anim_.vbar_drag;
+           anim_.pan_button >= 0 || anim_.bar_drag != 0 || anim_.vbar_drag ||
+           curve_anim_drag_.active || curve_bezier_drag_.active;
 }
 bool OverlayPanel::sandbox_drag_active() const noexcept {
     return rail_design_ && rail_design_->sandbox.drag_active;
@@ -736,6 +737,8 @@ void OverlayPanel::clear_sandbox_override() noexcept {
 }
 void OverlayPanel::cancel_sandbox_interaction() noexcept {
     cancel_anim_interaction();
+    curve_anim_drag_ = {};
+    curve_bezier_drag_ = {};
     if (!rail_design_)
         return;
     auto& sandbox = rail_design_->sandbox;
@@ -864,6 +867,10 @@ bool OverlayPanel::sandbox_gizmo_trackball() const noexcept {
 bool OverlayPanel::sandbox_gizmo_surface() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active &&
            rail_design_->sandbox.gizmo.surface_snap && rail_design_->sandbox.gizmo.surface_hit;
+}
+unsigned OverlayPanel::sandbox_gizmo_mods() const noexcept {
+    return rail_design_ && rail_design_->sandbox.gizmo.active ? rail_design_->sandbox.gizmo.mods
+                                                              : 0u;
 }
 ImVec4 OverlayPanel::sandbox_modal_hud_rect() const noexcept {
     return rail_design_ ? rail_design_->sandbox.gizmo.hud_rect : ImVec4();
@@ -1434,6 +1441,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     if (cancel_requested) {
         abandon();
         cancel_anim_interaction();
+        curve_anim_drag_ = {};
+        curve_bezier_drag_ = {};
         // A cancel also drops a drawer slider drag (the drawers draw after
         // this; a drawn slider still held re-marks itself this frame).
         clear_drawer_drags(sandbox);
@@ -1569,7 +1578,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const auto push_live = [&] {
             double row[7];
             row_of(gizmo.uid, gizmo.live, row);
-            // Ctrl surface snap: keep the object out of the one depth snapshot
+            // Left Alt surface snap: keep the object out of the one depth snapshot
             // for the frame or two it takes, so it never lands on itself.
             if (gizmo.surface_snap && weather_runtime::surface_snapshot_pending())
                 row[2] -= 16384.0;
@@ -1667,14 +1676,28 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
         };
-        // Move with Ctrl held: the origin lands on the depth surface (or map
-        // ground) under the pointer, through the same drag-start snapshot the
-        // Asset Browser's tile drops use; an X / Y / Z lock only takes that
-        // component. Ctrl's fine pace is off while moving. With no surface
-        // under the pointer the plain move carries on. The anchors follow every
-        // snapped frame, so pressing or releasing Ctrl never jumps.
+        // The gesture's scrub keys: Ctrl is the fine 0.2x pace and Shift the
+        // fast 2.5x pace in every mode. Moving, Left Alt (only the left key, so
+        // Right Alt / AltGr keep the grid snap) lands the object on the surface;
+        // Rotate and Scale keep either Alt as the snap.
+        const auto surface_key = [&] {
+            return gizmo.mode == 0 && ImGui::IsKeyDown(ImGuiKey_LeftAlt);
+        };
+        // Alt is read from the raw key state: the gesture claims Alt until its
+        // release (so ImGui's menu layer never toggles), which would otherwise
+        // hide it from io.KeyAlt on every later frame of the hold.
+        const auto gesture_mods = [&] {
+            const bool alt = ImGui::GetKeyData(ImGuiMod_Alt)->Down;
+            return scrub::FromKeys(io.KeyCtrl, io.KeyShift, alt && !surface_key());
+        };
+        // Move with Left Alt held: the origin lands on the depth surface (or
+        // map ground) under the pointer, through the same drag-start snapshot
+        // the Asset Browser's tile drops use; an X / Y / Z lock only takes that
+        // component. With no surface under the pointer the plain move carries
+        // on (Ctrl still fine). The anchors follow every snapped frame, so
+        // pressing or releasing Left Alt never jumps.
         const auto move_frame = [&](const scrub::Mods& mods) {
-            const bool want = gizmo.mode == 0 && io.KeyCtrl;
+            const bool want = surface_key();
             if (want != gizmo.surface_snap) {
                 gizmo.surface_snap = want;
                 gizmo.surface_hit = false;
@@ -1728,11 +1751,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             // Blender-style modal transform: no button is held. The pointer
             // drives the live pose; X / Y / Z lock an axis (Move / Rotate), a
             // left click or Enter commits once, a right click or Escape
-            // restores the start pose and sends nothing. Moving, Ctrl snaps to
-            // the surface instead of the fine pace.
-            const scrub::Mods mods =
-                scrub::FromKeys(io.KeyCtrl && gizmo.mode != 0, io.KeyShift, io.KeyAlt);
-            if (mods.snap)
+            // restores the start pose and sends nothing. Ctrl is fine; moving,
+            // Left Alt snaps to the surface.
+            const scrub::Mods mods = gesture_mods();
+            if (mods.snap || surface_key())
                 ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
                                    ImGuiInputFlags_LockUntilRelease);
             // Lock confirm/cancel buttons and Enter for this frame (and until
@@ -1907,11 +1929,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         } else if (ImGui::IsMouseDown(0)) {
             // The scrub keys are live (Ctrl fine 0.2x, Shift fast 2.5x, Alt snap):
             // any change mid-drag restarts the gesture anchor at the current pose
-            // so there is never a jump. Moving, Ctrl snaps to the surface.
-            const scrub::Mods mods =
-                scrub::FromKeys(io.KeyCtrl && gizmo.mode != 0, io.KeyShift, io.KeyAlt);
+            // so there is never a jump. Moving, Left Alt snaps to the surface.
+            const scrub::Mods mods = gesture_mods();
             // Claim a snapping Alt until its release so it never toggles ImGui's menu layer.
-            if (mods.snap)
+            if (mods.snap || surface_key())
                 ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-gizmo-snap"),
                                    ImGuiInputFlags_LockUntilRelease);
             if (mods.bits() != gizmo.mods) {
@@ -2187,7 +2208,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // A gesture that ended elsewhere (the drawer, a cancel) leaves no preview.
     if (!sandbox.drag_active) {
         end_drag_preview(sandbox, false);
-        // A Ctrl surface-snapped move keeps its own snapshot.
+        // A Left Alt surface-snapped move keeps its own snapshot.
         if (!(sandbox.gizmo.active && sandbox.gizmo.surface_snap))
             weather_runtime::clear_surface_snapshot();
     }
@@ -3275,7 +3296,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         else if (mode == 0)
             std::snprintf(hint, sizeof(hint),
                           "LMB / Enter Confirm \xC2\xB7 RMB / Esc Cancel \xC2\xB7 %s %s %s Axis "
-                          "\xC2\xB7 Ctrl Surface",
+                          "\xC2\xB7 Ctrl Fine \xC2\xB7 L-Alt Surface",
                           keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
                           keys[2][0] ? keys[2] : "-");
         else

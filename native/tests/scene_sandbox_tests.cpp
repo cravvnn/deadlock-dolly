@@ -1527,7 +1527,7 @@ void test_trackball_rotate() {
             "a zero quaternion is rejected");
 }
 
-// Ctrl surface snap while moving: the origin lands on the surface hit.
+// Left Alt surface snap while moving: the origin lands on the surface hit.
 void test_surface_snap() {
     const double base[3] = {100, 200, 300};
     const double hit[3] = {-50, 75, 12};

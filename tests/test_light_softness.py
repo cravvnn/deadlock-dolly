@@ -108,7 +108,7 @@ class AnimSoftnessTests(unittest.TestCase):
         self.assertNotIn("softness", anim.evaluate_move(legacy, 5, 0.0))
 
     def test_pack_and_unpack(self):
-        self.assertEqual((anim.ABI, anim.MOVE_KEY.size, anim.BLOCK_BYTES), (3, 76, 56624))
+        self.assertEqual((anim.ABI_PRESETS, anim.MOVE_KEY.size, anim.BLOCK_BYTES), (3, 76, 56624))
         light = spot(softness=0.6)
         keyed, _ = anim.capture_move({}, 5, 1.0, light)
         data = anim.pack(2, keyed, [light])

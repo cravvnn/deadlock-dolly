@@ -1,7 +1,8 @@
 #pragma once
 // 3D blocking overlays for the Anim dock: the selected object's Move track as
 // a speed-colored motion trail with a tick at each key, and the onion-skin
-// ghosts of a character's previous / next Pose keys.
+// ghosts of a character's previous / next Pose keys (else Move keys, else its
+// clip a quarter second either side of the playhead).
 //
 // Engine-free and allocation-bounded: sampling reads the decoded DLYANM01
 // timeline (anim::evaluate_move), projection reuses the path guides' clipped
@@ -182,6 +183,81 @@ inline void pose_key_neighbors(const anim::Timeline& timeline, std::uint32_t uid
         if (at > time + kOn && (next < 0 || at < double(timeline.poses[std::size_t(next)].time)))
             next = int(i);
     }
+}
+
+// The Move keys of `uid` either side of `time`, exactly like
+// pose_key_neighbors (a key on the playhead is neither).
+inline void move_key_neighbors(const anim::Timeline& timeline, std::uint32_t uid, double time,
+                               int& previous, int& next) noexcept {
+    previous = next = -1;
+    constexpr double kOn = 1e-4;
+    for (std::size_t i = 0; i < timeline.moves.size(); ++i) {
+        const anim::MoveKey& key = timeline.moves[i];
+        if (key.uid != uid || !std::isfinite(key.time))
+            continue;
+        const double at = double(key.time);
+        if (at < time - kOn &&
+            (previous < 0 || at > double(timeline.moves[std::size_t(previous)].time)))
+            previous = int(i);
+        if (at > time + kOn && (next < 0 || at < double(timeline.moves[std::size_t(next)].time)))
+            next = int(i);
+    }
+}
+
+// Where one onion-skin ghost samples the character: a Pose key, a Move key
+// or (blocking a clip) a fixed offset from the playhead.
+enum class GhostSource : std::uint8_t { None = 0, Pose = 1, Move = 2, Clip = 3 };
+struct GhostTarget {
+    GhostSource source = GhostSource::None;
+    int key = -1;       // the pose / move key's timeline index (-1 for Clip)
+    double time = 0.0;  // the timeline time the ghost shows
+    bool valid() const noexcept { return source != GhostSource::None; }
+    bool same(const GhostTarget& other) const noexcept {
+        return source == other.source && key == other.key && time == other.time;
+    }
+};
+// The clip fallback's offset either side of the playhead (seconds).
+inline constexpr double kClipGhostOffset = 0.25;
+// The previous (cyan) and next (amber) ghosts of `uid` around `time`, each
+// side on its own: the bracketing Pose key first, else the bracketing Move
+// key, else, while the character has clip strips, the playhead -/+ 0.25 s
+// clamped to [0, duration] (none when the clamp lands on the playhead).
+inline void ghost_targets(const anim::Timeline& timeline, std::uint32_t uid, double time,
+                          GhostTarget& previous, GhostTarget& next) noexcept {
+    previous = next = GhostTarget{};
+    if (!uid || !std::isfinite(time))
+        return;
+    int before = -1, after = -1;
+    pose_key_neighbors(timeline, uid, time, before, after);
+    if (before >= 0)
+        previous = {GhostSource::Pose, before, double(timeline.poses[std::size_t(before)].time)};
+    if (after >= 0)
+        next = {GhostSource::Pose, after, double(timeline.poses[std::size_t(after)].time)};
+    if (!previous.valid() || !next.valid()) {
+        move_key_neighbors(timeline, uid, time, before, after);
+        if (!previous.valid() && before >= 0)
+            previous = {GhostSource::Move, before,
+                        double(timeline.moves[std::size_t(before)].time)};
+        if (!next.valid() && after >= 0)
+            next = {GhostSource::Move, after, double(timeline.moves[std::size_t(after)].time)};
+    }
+    if ((previous.valid() && next.valid()) || !timeline.has_strips(uid))
+        return;
+    constexpr double kOn = 1e-4;
+    const double duration = std::isfinite(timeline.duration) && timeline.duration > 0.0f
+                                ? double(timeline.duration)
+                                : double(anim::kDurationDefault);
+    const double early = std::max(0.0, time - kClipGhostOffset);
+    const double late = std::min(duration, time + kClipGhostOffset);
+    if (!previous.valid() && early < time - kOn)
+        previous = {GhostSource::Clip, -1, early};
+    if (!next.valid() && late > time + kOn)
+        next = {GhostSource::Clip, -1, late};
+}
+// Whether `uid` has anything the ghosts can show: Pose keys, Move keys or
+// clip strips.
+inline bool ghost_track(const anim::Timeline& timeline, std::uint32_t uid) noexcept {
+    return uid && (timeline.has_poses(uid) || timeline.has_moves(uid) || timeline.has_strips(uid));
 }
 
 // Bone index pairs (child, parent) of the character's stick figure: its

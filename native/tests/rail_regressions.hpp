@@ -77,6 +77,75 @@ static void rail_motion_regressions() {
         const float scale = size.y / 1080;
         io.AddMousePosEvent(-100, -100);
         frames(3);
+        {
+            // Multi-line info bubbles: every explicit '\n' paragraph (each
+            // word-wrapped) counts toward the height, so the last line of the
+            // four-line Shadows budget tooltip is never clipped, and the
+            // bubble stays inside the display at every corner.
+            namespace rk = dolly::rail_kit;
+            // A kit context of its own: the rail's fonts are its own business,
+            // so the bubble is measured with the atlas default at the rail scale.
+            rk::Context tip_kit;
+            ImFont* const tip_font = io.Fonts->Fonts[0];
+            const float ks = dolly::rail_layout_scale(size);
+            auto tip_scope = [&](auto&& body) {
+                rk::Scope kscope(tip_kit);
+                rk::SetFonts(tip_font, tip_font, tip_font, tip_font, tip_font, 1.0f);
+                rk::SetScale(ks);
+                body();
+            };
+            const char* budget =
+                "Shadow maps the engine renders each frame (budget 32).\n"
+                "Spot: 4  \xC2\xB7  Barn: 2  \xC2\xB7  Omni: 18  \xC2\xB7  Directional: 5\n"
+                "7 of 9 lights cast shadows.\n"
+                "Over budget: turn off Cast shadows on lights that do not need them.";
+            int lines = 0, one = 0, wrapped = 0, blank = 0;
+            ImVec2 box{}, single{};
+            ImGui::NewFrame();
+            tip_scope([&] {
+                box = rk::MeasureTooltip(budget, &lines);
+                single = rk::MeasureTooltip("Shadow maps", &one);
+                rk::MeasureTooltip("Line one\nLine two that is long enough to wrap past three "
+                                   "hundred design pixels of Inter body text in the bubble",
+                                   &wrapped);
+                rk::MeasureTooltip("Above\n\nBelow\n", &blank);
+            });
+            ImGui::Render();
+            require(lines >= 4 && one == 1 && box.y > single.y &&
+                        std::abs(box.y - std::round((16.0f * float(lines) + 12.0f) * ks)) <= 1.0f &&
+                        box.y >= std::round(76.0f * ks) - 1.0f && box.x <= 320.0f * ks + 1.0f,
+                    "Tooltip: a four-line tooltip is not measured for all of its lines");
+            require(wrapped >= 3 && blank == 3,
+                    "Tooltip: explicit paragraphs, wraps and blank lines are miscounted");
+            for (const ImVec2 mouse : {ImVec2(1, 1), ImVec2(size.x - 2, size.y - 2),
+                                       ImVec2(size.x - 2, 2), ImVec2(2, size.y - 2),
+                                       ImVec2(size.x * .5f, size.y * .5f)}) {
+                for (const bool offset : {false, true}) {
+                    io.AddMousePosEvent(mouse.x, mouse.y);
+                    ImGui::NewFrame();
+                    ImRect drawn{};
+                    bool shown = false;
+                    ImVec2 at{};
+                    tip_scope([&] {
+                        rk::Tooltips().atOffset = offset;
+                        rk::Tooltips().offset = ImVec2(14, 18);
+                        at = rk::PlaceTooltip(mouse, box, size);
+                        rk::ShowTooltip(budget);
+                        shown = rk::LastTooltip(&drawn);
+                    });
+                    ImGui::Render();
+                    require(at.x >= 0.0f && at.y >= 0.0f && at.x + box.x <= size.x + .5f &&
+                                at.y + box.y <= size.y + .5f,
+                            "Tooltip: the placed bubble leaves the display");
+                    require(shown && std::abs(drawn.GetHeight() - box.y) <= 1.0f &&
+                                drawn.Min.x >= -.5f && drawn.Min.y >= -.5f &&
+                                drawn.Max.x <= size.x + .5f && drawn.Max.y <= size.y + .5f,
+                            "Tooltip: the drawn four-line bubble is clipped or off screen");
+                }
+            }
+            io.AddMousePosEvent(-100, -100);
+            frames(3);
+        }
         io.AddMousePosEvent(80 * scale, 20 * scale);
         frame(); // hover is resolved after drawing, as in the supplied preview
         frames(6);
@@ -1745,50 +1814,109 @@ static void sandbox_regressions() {
                         "The trackball committed the wrong pose");
         stub.sequence += 2;
         settle();
-        // G with Ctrl held: the origin lands on the surface (here the map
-        // ground fallback) under the pointer; releasing Ctrl carries on the
-        // plain move from there without a jump. Esc restores everything.
+        // G with Left Alt held: the origin lands on the surface (here the map
+        // ground fallback) under the pointer; releasing Left Alt carries on
+        // the plain move from there without a jump. Esc restores everything.
         io.AddMousePosEvent(at.x, at.y);
         frame();
         observed_actions.clear();
         key(ImGuiKey_G);
         require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 0,
                 "G did not start the surface-snap check");
-        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_LeftAlt, true);
+        io.AddKeyEvent(ImGuiMod_Alt, true);
         io.AddMousePosEvent(at.x + 30, at.y + 120);
         frame();
         // The snapshot asked for: while it is pending the plain move carries
         // on; without scene depth (WARP) it gives up and the map ground under
         // the pointer answers instead.
         require(dolly::weather_runtime::surface_snapshot_pending(),
-                "Ctrl surface snap did not ask for the depth snapshot");
+                "Left Alt surface snap did not ask for the depth snapshot");
         for (int present = 0; present < 12 && dolly::weather_runtime::surface_snapshot_pending();
              ++present)
             dolly::weather_runtime::surface_snapshot_present(nullptr, nullptr, nullptr);
         frame();
         const bool surfaced = panel.sandbox_gizmo_surface();
-        require(surfaced, "Ctrl surface snap found no ground under the pointer");
+        require(surfaced, "Left Alt surface snap found no ground under the pointer");
         for (unsigned i = 0; i < 3; ++i)
             require(std::isfinite(panel.sandbox_gizmo_live(i)) &&
                         std::abs(panel.sandbox_gizmo_live(i)) <= 1.0e6,
-                    "Ctrl surface snap produced a non-finite or runaway position");
+                    "Left Alt surface snap produced a non-finite or runaway position");
         if (surfaced)
             require(panel.sandbox_gizmo_live(0) != 300.0 || panel.sandbox_gizmo_live(1) != -150.0,
-                    "Ctrl surface snap found a surface but did not move onto it");
+                    "Left Alt surface snap found a surface but did not move onto it");
         require(!action_seen(dolly::EditorAction::UndoShot) &&
                     !action_seen(dolly::EditorAction::SceneSandboxTransform),
-                "Ctrl during a modal Move sent an action");
+                "Left Alt during a modal Move sent an action");
         const double surf_x = panel.sandbox_gizmo_live(0), surf_y = panel.sandbox_gizmo_live(1),
                      surf_z = panel.sandbox_gizmo_live(2);
-        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        require((panel.sandbox_gizmo_mods() & 4u) == 0,
+                "Left Alt surface snap also grid-snapped the move");
+        io.AddKeyEvent(ImGuiKey_LeftAlt, false);
+        io.AddKeyEvent(ImGuiMod_Alt, false);
         frame();
         require(!panel.sandbox_gizmo_surface() && panel.sandbox_gizmo_live(0) == surf_x &&
                     panel.sandbox_gizmo_live(1) == surf_y && panel.sandbox_gizmo_live(2) == surf_z,
-                "Releasing Ctrl jumped the moved object");
+                "Releasing Left Alt jumped the moved object");
         key(ImGuiKey_Escape);
         require(!panel.sandbox_gizmo_modal() &&
                     count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
                 "Esc did not cancel the surface-snapped move");
+        // Ctrl is the fine pace again while moving (never the surface): the
+        // same pointer travel moves the object far less than a plain move.
+        auto modal_move_travel = [&](bool fine) {
+            io.AddMousePosEvent(at.x, at.y);
+            frame();
+            key(ImGuiKey_G);
+            require(panel.sandbox_gizmo_modal() && panel.sandbox_gizmo_mode() == 0,
+                    "G did not start the Ctrl fine check");
+            const double x0 = panel.sandbox_gizmo_live(0), y0 = panel.sandbox_gizmo_live(1),
+                         z0 = panel.sandbox_gizmo_live(2);
+            if (fine) {
+                io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
+                io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                frame();
+            }
+            io.AddMousePosEvent(at.x + 60, at.y);
+            frame();
+            frame();
+            const double dx = panel.sandbox_gizmo_live(0) - x0,
+                         dy = panel.sandbox_gizmo_live(1) - y0,
+                         dz = panel.sandbox_gizmo_live(2) - z0;
+            if (fine) {
+                require((panel.sandbox_gizmo_mods() & 1u) != 0 && !panel.sandbox_gizmo_surface() &&
+                            !dolly::weather_runtime::surface_snapshot_pending(),
+                        "Ctrl during a modal Move was not the fine pace");
+                io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
+                io.AddKeyEvent(ImGuiMod_Ctrl, false);
+                frame();
+            }
+            key(ImGuiKey_Escape);
+            require(!panel.sandbox_gizmo_modal(), "Esc did not end the Ctrl fine check");
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        const double plain_travel = modal_move_travel(false);
+        const double fine_travel = modal_move_travel(true);
+        require(plain_travel > 1.0 && fine_travel > 0.0 && fine_travel < plain_travel * 0.5,
+                "Ctrl did not slow the modal Move to the fine pace");
+        // Right Alt (AltGr) is not the surface key: it keeps the grid snap.
+        io.AddMousePosEvent(at.x, at.y);
+        frame();
+        key(ImGuiKey_G);
+        io.AddKeyEvent(ImGuiKey_RightAlt, true);
+        io.AddKeyEvent(ImGuiMod_Alt, true);
+        io.AddMousePosEvent(at.x + 40, at.y + 20);
+        frame();
+        frame();
+        require(!panel.sandbox_gizmo_surface() && (panel.sandbox_gizmo_mods() & 4u) != 0,
+                "Right Alt surface-snapped a Move instead of grid snapping");
+        io.AddKeyEvent(ImGuiKey_RightAlt, false);
+        io.AddKeyEvent(ImGuiMod_Alt, false);
+        frame();
+        key(ImGuiKey_Escape);
+        require(!panel.sandbox_gizmo_modal() &&
+                    count_of(dolly::EditorAction::SceneSandboxTransform) == 0,
+                "Esc did not cancel the Right Alt move");
         // S, travel, Enter: one Scale commit.
         io.AddMousePosEvent(at.x, at.y);
         frame();
@@ -2167,6 +2295,43 @@ static void scene_gizmo_regressions(const char* output) {
     }
     panel.set_sandbox_tool(0);
     settle(2);
+    // 4b. A held Move drag: Ctrl is the fine pace (never the surface) and
+    // Left Alt asks for the surface snap; Esc restores and sends nothing.
+    {
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+        const ImVec2 m = marker();
+        io.AddMousePosEvent(m.x + 3.0f * s, m.y);
+        settle(2);
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        require(panel.sandbox_gizmo_active() && panel.sandbox_gizmo_mode() == 0,
+                "Scene gizmo: the centre handle did not start a held Move");
+        io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddMousePosEvent(m.x + 13.0f * s, m.y + 4.0f * s);
+        frame();
+        require((panel.sandbox_gizmo_mods() & 1u) != 0 && !panel.sandbox_gizmo_surface() &&
+                    !dolly::weather_runtime::surface_snapshot_pending(),
+                "Scene gizmo: Ctrl during a held Move was not the fine pace");
+        io.AddKeyEvent(ImGuiKey_LeftCtrl, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddKeyEvent(ImGuiKey_LeftAlt, true);
+        io.AddKeyEvent(ImGuiMod_Alt, true);
+        io.AddMousePosEvent(m.x + 20.0f * s, m.y + 8.0f * s);
+        frame();
+        require((panel.sandbox_gizmo_mods() & 5u) == 0 &&
+                    (dolly::weather_runtime::surface_snapshot_pending() ||
+                     panel.sandbox_gizmo_surface()),
+                "Scene gizmo: Left Alt during a held Move did not snap to the surface");
+        key(ImGuiKey_Escape);
+        io.AddKeyEvent(ImGuiKey_LeftAlt, false);
+        io.AddKeyEvent(ImGuiMod_Alt, false);
+        io.AddMouseButtonEvent(0, false);
+        settle(4);
+        require(!panel.sandbox_gizmo_active() && !dolly::weather_runtime::surface_snapshot_pending(),
+                "Scene gizmo: Esc left the Left Alt surface move live");
+    }
 
     // 5. Ivy stands on Haze's Y arrow: the arrow still moves Haze.
     {

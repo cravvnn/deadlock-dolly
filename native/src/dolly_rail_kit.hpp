@@ -138,6 +138,13 @@ void PaintInfoButton(ImDrawList* dl, ImVec2 topLeft, bool hovered);
 constexpr float kInfoButtonSize = 16.0f;
 void ItemTooltip(const char* text); // call right after any item: Figma info-bubble tooltip on hover
 void ShowTooltip(const char* text); // shows the info-bubble tooltip now (at the mouse)
+// The info bubble's box for `text` (screen px at the current scale): explicit '\n' paragraphs, each word-wrapped, so
+// the height always covers every drawn line; `lineCount` receives the line count.
+ImVec2 MeasureTooltip(const char* text, int* lineCount = nullptr);
+// Where an at-offset info bubble of `size` opens for `mouse`, clamped inside `disp` on all four edges.
+ImVec2 PlaceTooltip(ImVec2 mouse, ImVec2 size, ImVec2 disp);
+// The info bubble drawn this frame (screen px; rendered-UI regressions), false before any.
+bool LastTooltip(ImRect* out);
 
 // A structured help card: short sections (muted Small header) of "gesture  action" rows (BodyMedium gesture
 // column, Body action column), laid out in up to two columns on Kara's bubble (bg/field, border/default, radius 7,

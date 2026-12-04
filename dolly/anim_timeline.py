@@ -10,7 +10,7 @@ track, so older projects load (and save) exactly as before::
                 "start_s": 0.0, "duration_s": 1.2, "trim_in_s": 0.0,
                 "speed": 1.0, "loop": true, "in_place": true}],
      "poses": [{"uid": 3, "time_s": 1.4, "easing": "smooth", "pose": {...},
-                "cloth": {...}}],
+                "cloth": {...}, "bezier": [0.4646, 0.0, 0.252, 1.0]}],
      "moves": [{"uid": 5, "time_s": 0.0, "easing": "linear",
                 "position": [x, y, z], "angles": [p, y, r], "scale": 1.0,
                 "visible": true, "intensity": 4.0, "color": [1, 0.8, 0.6],
@@ -29,6 +29,12 @@ track, so older projects load (and save) exactly as before::
   stepping at the middle); a light's key also carries its intensity, color,
   radius, cone angles and ``softness`` (0..1). Older keys without ``visible``,
   radius or ``softness`` take the object's current values when published.
+* A pose or move key may carry ``bezier``: custom After Effects style handles
+  ``[x1, y1, x2, y2]`` of the eased segment to its next key (the cubic Bezier
+  from ``(0, 0)`` to ``(1, 1)``; ``x`` in ``0..1``, ``y`` in ``-0.5..1.5``).
+  They replace the key's ``easing`` preset (kept as ``"smooth"``), sit on the
+  DLYANM01 wire grid (``quantize_bezier``) and are omitted otherwise, so older
+  projects load unchanged.
 * ``fx`` are Stage FX cues: stock particle effects that play for a span, at a
   world point or riding on a placed object (:mod:`dolly.stage_fx`). They ride
   in their own DLYFX001 block (``stage_fx.pack``) in the Anim page's tail.
@@ -48,7 +54,10 @@ import struct
 from . import rig_pose, stage_fx
 
 MAGIC = b"DLYANM01"
-ABI = 3
+# ABI 4: a key's easing word may carry Bezier handles (``EASING_BEZIER``). An
+# ABI 3 block (presets only) still unpacks.
+ABI = 4
+ABI_PRESETS = 3
 PAGE_BYTES = 65536
 MAX_STRIPS = 64
 MAX_POSE_KEYS = 128
@@ -72,6 +81,13 @@ SAME_TIME = 1e-3
 EASINGS = ("linear", "smooth", "step")
 EASING_LABELS = ("Linear", "Smooth", "Step")
 DEFAULT_EASING = "smooth"
+# Custom Bezier handles (native anim::BezierEase): x1 / x2 in 0..1, y1 / y2 in
+# -0.5..1.5. On the wire the easing word sets bit 31 (bit 30 clear) and packs
+# x1 (bits 0..6, k / 127), y1 (7..14, (k - 64) / 127), x2 (15..21), y2 (22..29).
+BEZIER_X_RANGE = (0.0, 1.0)
+BEZIER_Y_RANGE = (-0.5, 1.5)
+EASING_BEZIER = 0x80000000
+BEZIER_PRESETS = {"linear": (1 / 3, 1 / 3, 2 / 3, 2 / 3), "smooth": (1 / 3, 0.0, 2 / 3, 1.0)}
 
 FLAG_LOOP = 1
 FLAG_AUTOKEY = 2
@@ -103,9 +119,9 @@ assert BLOCK_BYTES == 56624 and BLOCK_BYTES <= PAGE_BYTES
 
 _CLIP_FIELDS = ("uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed",
                 "loop", "in_place")
-_POSE_FIELDS = ("uid", "time_s", "easing", "pose", "cloth")
+_POSE_FIELDS = ("uid", "time_s", "easing", "pose", "cloth", "bezier")
 _MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "visible", "intensity",
-                "color", "radius", "inner_cone", "outer_cone", "softness")
+                "color", "radius", "inner_cone", "outer_cone", "softness", "bezier")
 _SHAPE_FIELDS = ("radius", "inner_cone", "outer_cone")
 RADIUS_RANGE = (16.0, 16384.0)
 INNER_CONE_RANGE = (0.0, 89.0)
@@ -154,6 +170,58 @@ def _easing(value, label):
     if value not in EASINGS:
         raise ValueError(f"{label} easing must be one of {', '.join(EASINGS)}")
     return value
+
+
+# Round half up on both sides (the native side uses floor(v + 0.5)). The y grid
+# keeps to steps 1..254 so every grid point lies inside -0.5..1.5.
+def _grid_x(x):
+    return int(math.floor(min(1.0, max(0.0, x)) * 127.0 + 0.5))
+
+
+def _grid_y(y):
+    return int(min(254, max(1, math.floor(min(1.5, max(-0.5, y)) * 127.0 + 64.5))))
+
+
+def _from_grid_x(k):
+    return k / 127.0
+
+
+def _from_grid_y(k):
+    return (k - 64.0) / 127.0
+
+
+def quantize_bezier(handles) -> list[float]:
+    """``[x1, y1, x2, y2]`` clamped (x 0..1, y -0.5..1.5) onto the DLYANM01
+    grid, rounded for JSON (re-quantizing gives the same grid point)."""
+    if not isinstance(handles, (list, tuple)) or len(handles) != 4:
+        raise ValueError("Bezier handles must be x1, y1, x2 and y2")
+    x1, y1, x2, y2 = (_finite(value, "Bezier handle") for value in handles)
+    return [round(_from_grid_x(_grid_x(x1)), 4) + 0.0, round(_from_grid_y(_grid_y(y1)), 4) + 0.0,
+            round(_from_grid_x(_grid_x(x2)), 4) + 0.0, round(_from_grid_y(_grid_y(y2)), 4) + 0.0]
+
+
+def pack_bezier(handles) -> int:
+    """The DLYANM01 easing word of Bezier ``handles``."""
+    x1, y1, x2, y2 = handles
+    return (EASING_BEZIER | _grid_x(x1) | _grid_y(y1) << 7 | _grid_x(x2) << 15
+            | _grid_y(y2) << 22)
+
+
+def unpack_bezier(word):
+    """The handles of a Bezier easing word, or ``None`` for a preset word."""
+    if word & 0xC0000000 != EASING_BEZIER:
+        return None
+    return quantize_bezier([_from_grid_x(word & 0x7F), _from_grid_y(word >> 7 & 0xFF),
+                            _from_grid_x(word >> 15 & 0x7F), _from_grid_y(word >> 22 & 0xFF)])
+
+
+def _bezier(value, label):
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise ValueError(f"{label} bezier must hold x1, y1, x2 and y2")
+    for index, item in enumerate(value):
+        low, high = BEZIER_X_RANGE if index % 2 == 0 else BEZIER_Y_RANGE
+        _ranged(item, low, high, f"{label} bezier")
+    return quantize_bezier(value)
 
 
 def _vector(value, limit, label):
@@ -215,7 +283,15 @@ def _pose_key(value, label):
               "easing": _easing(value.get("easing"), label), "pose": pose}
     if value.get("cloth") is not None:
         result["cloth"] = rig_pose.validate_cloth(value["cloth"], f"{label} cloth")
+    _key_bezier(result, value, label)
     return result
+
+
+def _key_bezier(result, value, label):
+    """Custom handles replace the easing preset, which reads as ``smooth``."""
+    if value.get("bezier") is not None:
+        result["bezier"] = _bezier(value["bezier"], label)
+        result["easing"] = "smooth"
 
 
 def _move_key(value, label):
@@ -254,6 +330,7 @@ def _move_key(value, label):
             raise ValueError(f"{label} softness belongs on a light key")
         result["softness"] = round(_ranged(value["softness"], *SOFTNESS_RANGE,
                                            f"{label} softness"), 4) + 0.0
+    _key_bezier(result, value, label)
     return result
 
 
@@ -534,7 +611,10 @@ def _capture(result, name, key, limit):
     keys = result.setdefault(name, [])
     for index, existing in enumerate(keys):
         if existing["uid"] == key["uid"] and abs(existing["time_s"] - key["time_s"]) < SAME_TIME:
+            # A recapture keeps the key's ease (preset or custom handles).
             key["easing"] = existing.get("easing", DEFAULT_EASING)
+            if "bezier" in existing:
+                key["bezier"] = list(existing["bezier"])
             keys[index] = key
             return index
     if len(keys) >= limit:
@@ -625,9 +705,21 @@ def retime_key(timeline, name, index, time_s) -> dict:
 
 
 def set_key_easing(timeline, name, index, easing) -> dict:
+    """An easing preset on key ``index`` (it drops any custom Bezier handles)."""
     result = _base(timeline)
     keys = _key_list(result, name, index)
     keys[index]["easing"] = _easing(easing, "Key")
+    keys[index].pop("bezier", None)
+    return _finish(result)
+
+
+def set_key_bezier(timeline, name, index, handles) -> dict:
+    """Custom Bezier ``handles`` ``[x1, y1, x2, y2]`` on key ``index``'s
+    segment to its next key, clamped (x 0..1, y -0.5..1.5) onto the wire grid."""
+    result = _base(timeline)
+    keys = _key_list(result, name, index)
+    keys[index]["bezier"] = quantize_bezier(handles)
+    keys[index]["easing"] = "smooth"
     return _finish(result)
 
 
@@ -787,7 +879,7 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
         if "cloth" in key:
             payload.append((rig_pose.CLOTH_KEY, *rig_pose.encode_cloth_row(key["cloth"])))
         POSE_KEY.pack_into(data, POSES_OFFSET + index * POSE_KEY.size, key["uid"],
-                           EASINGS.index(key["easing"]), len(rows), len(payload), key["time_s"])
+                           _easing_word(key), len(rows), len(payload), key["time_s"])
         rows.extend(payload)
     if len(rows) > MAX_POSE_ROWS:
         raise ValueError("The timeline's pose keys hold too many bones")
@@ -804,7 +896,7 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
             softness = (float(key["softness"]) if "softness" in key
                         else float(now.get("softness", 0.0)))
         MOVE_KEY.pack_into(data, MOVES_OFFSET + index * MOVE_KEY.size, key["uid"],
-                           EASINGS.index(key["easing"]),
+                           _easing_word(key),
                            (MOVE_LIGHT if light else 0) | (0 if visible else MOVE_HIDDEN),
                            key["time_s"], *key["position"], *key["angles"], key["scale"],
                            key.get("intensity", 1.0) if light else 1.0,
@@ -814,6 +906,22 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
     HEADER.pack_into(data, 0, MAGIC, sequence, ABI, flags, len(clips),
                      len(poses), len(moves), len(rows), playhead_epoch, duration, playhead)
     return bytes(data)
+
+
+def _easing_word(key) -> int:
+    if "bezier" in key:
+        return pack_bezier(key["bezier"])
+    return EASINGS.index(key["easing"])
+
+
+def _unpack_easing(word, abi, what):
+    """``(easing, bezier or None)`` of a key's easing word."""
+    handles = unpack_bezier(word) if abi >= ABI else None
+    if handles is not None:
+        return "smooth", handles
+    if word >= len(EASINGS):
+        raise ValueError(f"Anim timeline {what} key is out of range")
+    return EASINGS[word], None
 
 
 def unpack(data) -> dict | None:
@@ -826,7 +934,7 @@ def unpack(data) -> dict | None:
         return None
     (magic, sequence, abi, flags, strip_count, pose_count, move_count, row_count, playhead_epoch,
      duration, playhead) = HEADER.unpack_from(data)
-    if magic != MAGIC or abi != ABI or sequence & 1 or flags & ~(FLAG_LOOP | FLAG_AUTOKEY) \
+    if magic != MAGIC or abi not in (ABI, ABI_PRESETS) or sequence & 1 or flags & ~(FLAG_LOOP | FLAG_AUTOKEY) \
             or strip_count > MAX_STRIPS or pose_count > MAX_POSE_KEYS \
             or move_count > MAX_MOVE_KEYS or row_count > MAX_POSE_ROWS \
             or not math.isfinite(duration) or not DURATION_MIN <= duration <= DURATION_MAX \
@@ -845,7 +953,8 @@ def unpack(data) -> dict | None:
     for index in range(pose_count):
         uid, easing, first, count, time_s = POSE_KEY.unpack_from(
             data, POSES_OFFSET + index * POSE_KEY.size)
-        if easing >= len(EASINGS) or first + count > row_count or count > MAX_ROWS_PER_KEY:
+        easing, handles = _unpack_easing(easing, abi, "pose")
+        if first + count > row_count or count > MAX_ROWS_PER_KEY:
             raise ValueError("Anim timeline pose key is out of range")
         payload = [POSE_ROW.unpack_from(data, ROWS_OFFSET + (first + row) * POSE_ROW.size)
                    for row in range(count)]
@@ -861,18 +970,21 @@ def unpack(data) -> dict | None:
                 rig, object_wire.SCENE_RIG_HEADER.size + row * object_wire.SCENE_RIG_ROW.size,
                 1, key, v0, v1, v2)
         decoded = (object_wire.unpack_rig(bytes(rig)) or {}).get("poses", {}) if payload else {}
-        item = {"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
+        item = {"uid": uid, "time_s": round(time_s, 4), "easing": easing,
                 "pose": rig_pose.validate(decoded.get(1, {}))}
         if cloth:
             item["cloth"] = rig_pose.decode_cloth_row(*cloth[0][1:])
+        if handles is not None:
+            item["bezier"] = handles
         poses.append(item)
     moves = []
     for index in range(move_count):
         values = MOVE_KEY.unpack_from(data, MOVES_OFFSET + index * MOVE_KEY.size)
         uid, easing, mflags, time_s = values[:4]
-        if easing >= len(EASINGS) or mflags & ~(MOVE_LIGHT | MOVE_HIDDEN):
+        easing, handles = _unpack_easing(easing, abi, "move")
+        if mflags & ~(MOVE_LIGHT | MOVE_HIDDEN):
             raise ValueError("Anim timeline move key is out of range")
-        key = {"uid": uid, "time_s": round(time_s, 4), "easing": EASINGS[easing],
+        key = {"uid": uid, "time_s": round(time_s, 4), "easing": easing,
                "position": [round(v, 4) for v in values[4:7]],
                "angles": [round(v, 4) for v in values[7:10]], "scale": round(values[10], 4),
                "visible": not mflags & MOVE_HIDDEN}
@@ -882,6 +994,8 @@ def unpack(data) -> dict | None:
             for name, value in zip(_SHAPE_FIELDS, values[15:18]):
                 key[name] = round(value, 4)
             key["softness"] = round(values[18], 4)
+        if handles is not None:
+            key["bezier"] = handles
         moves.append(key)
     for name, items in (("clips", clips), ("poses", poses), ("moves", moves)):
         if items:
@@ -899,6 +1013,67 @@ def ease(easing, u) -> float:
     if easing == "smooth":
         return u * u * (3.0 - 2.0 * u)
     return 1.0 if u >= 1.0 else 0.0
+
+
+def bezier_ease(handles, u) -> float:
+    """Progress at segment time ``u`` of the cubic Bezier ``(0, 0)``,
+    ``(x1, y1)``, ``(x2, y2)``, ``(1, 1)``: ``x(t) = u`` by Newton steps with a
+    bisection fallback (mirrors ``anim::bezier_ease``)."""
+    if not math.isfinite(u):
+        return 0.0
+    u = min(1.0, max(0.0, float(u)))
+    x1, y1, x2, y2 = (float(v) for v in handles)
+    x1 = min(1.0, max(0.0, x1 if math.isfinite(x1) else 0.0))
+    x2 = min(1.0, max(0.0, x2 if math.isfinite(x2) else 1.0))
+    y1 = y1 if math.isfinite(y1) else 0.0
+    y2 = y2 if math.isfinite(y2) else 1.0
+
+    def curve(p1, p2, t):
+        v = 1.0 - t
+        return 3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t
+
+    def slope(p1, p2, t):
+        v = 1.0 - t
+        return 3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+
+    epsilon = 1e-9
+    t = u
+    solved = False
+    for _step in range(8):
+        error = curve(x1, x2, t) - u
+        if abs(error) < epsilon:
+            solved = True
+            break
+        d = slope(x1, x2, t)
+        if abs(d) < 1e-6:
+            break
+        t -= error / d
+        if t < 0.0 or t > 1.0:
+            break
+    if not solved:
+        low, high = 0.0, 1.0
+        t = u
+        for _step in range(60):
+            x = curve(x1, x2, t)
+            if abs(x - u) < epsilon:
+                break
+            if x < u:
+                low = t
+            else:
+                high = t
+            t = 0.5 * (low + high)
+    return curve(y1, y2, t)
+
+
+def key_ease(key, u) -> float:
+    """A key's segment ease: its custom Bezier (on the wire grid, exactly as
+    the game evaluates it), else its easing preset."""
+    if "bezier" in key:
+        x1, y1, x2, y2 = key["bezier"]
+        grid = (_from_grid_x(_grid_x(x1)), _from_grid_y(_grid_y(y1)),
+                _from_grid_x(_grid_x(x2)), _from_grid_y(_grid_y(y2)))
+        return bezier_ease(grid, u)
+    return ease(key["easing"], u)
 
 
 def lerp_angle(a, b, u) -> float:
@@ -1026,7 +1201,7 @@ def _bracket(keys, uid, t):
 
 def _segment(before, after, t):
     span = after["time_s"] - before["time_s"]
-    return ease(before["easing"], (t - before["time_s"]) / span) if span > 0 else 1.0
+    return key_ease(before, (t - before["time_s"]) / span) if span > 0 else 1.0
 
 
 def evaluate_move(timeline, uid, t):

@@ -5010,6 +5010,29 @@ int main(int argc, char** argv) {
                         std::strcmp(cap, "ALT+Q") == 0 &&
                         !dolly::key_cap_label(0x2d, 0, cap, sizeof(cap)),
                     "Key chip text regressed");
+            // The Anim camera hints name the live Capture binding and fall
+            // back to the right-click menu while it is unbound.
+            char hint[160]{};
+            dolly::anim_capture_hint(dolly::CaptureHint::EmptyLane, "Cam B", 'K', 3, hint,
+                                     sizeof(hint));
+            require(std::strcmp(hint, "Press CTRL+ALT+K to capture Cam B's first angle") == 0,
+                    "Empty-camera hint ignores the Capture binding");
+            dolly::anim_capture_hint(dolly::CaptureHint::EmptyLane, "Cam B", 0x75, 0, hint,
+                                     sizeof(hint));
+            require(std::strcmp(hint, "Press F6 to capture Cam B's first angle") == 0,
+                    "Empty-camera hint ignores a rebound Capture key");
+            dolly::anim_capture_hint(dolly::CaptureHint::EmptyLane, "Cam B", 0, 0, hint,
+                                     sizeof(hint));
+            require(std::strcmp(hint, "Right-click to capture Cam B's first angle") == 0,
+                    "Unbound Capture does not fall back to right-click");
+            dolly::anim_capture_hint(dolly::CaptureHint::LockEmpty, nullptr, 'J', 4, hint,
+                                     sizeof(hint));
+            require(std::strcmp(hint, "Capture a camera (SHIFT+J) first.") == 0,
+                    "Camera lock tip ignores the Capture binding");
+            dolly::anim_capture_hint(dolly::CaptureHint::CameraPill, nullptr, 0, 0, hint,
+                                     sizeof(hint));
+            require(std::strstr(hint, " K ") == nullptr && std::strstr(hint, "Cameras:") == hint,
+                    "Camera pill tip hardcodes K while Capture is unbound");
         }
         dolly::reshade_set_enabled(false);
         require(!dolly::reshade_overlay_pending() && !dolly::reshade_overlay_open() &&

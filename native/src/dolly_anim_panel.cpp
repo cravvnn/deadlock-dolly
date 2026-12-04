@@ -42,6 +42,13 @@ bool anim_camera_flip_key_claimed() noexcept {
     return editor_scene_key_matches(kKeyC, 0);
 }
 
+// The Capture shortcut the camera hints name, read from the live binding
+// every frame so a rebind shows at once (unbound: the right-click fallback).
+void capture_hint(CaptureHint kind, const char* camera, char* out, std::size_t capacity) {
+    const EditorBinding binding = editor_binding_snapshot(EditorAction::Capture);
+    anim_capture_hint(kind, camera, binding.vk, binding.modifiers, out, capacity);
+}
+
 // The dock's four modes share one pill strip (design px from the dock's left).
 constexpr float kModeX[4]{17, 85, 173, 244};
 constexpr float kModeW[4]{64, 84, 67, 56};
@@ -66,36 +73,44 @@ constexpr double kMinSpan = 0.25;  // the narrowest window, seconds
 constexpr float kVBarGutter = 14, kVBarGap = 4, kVThumbMin = 20;
 // The top-edge resize grip pill (design px from the dock's top left).
 constexpr float kGripX0 = 542, kGripX1 = 578, kGripY0 = 3, kGripY1 = 6;
-// The (i) help card: short sections of "gesture  action" rows.
+// The (i) help card: short sections of "gesture  action" rows covering the
+// timeline, the viewport (RMB flight, modal transforms), cameras and cuts,
+// the Graph Editor and the blocking overlays.
 constexpr k::HelpRow kHelpPlayback[]{{"Space", "Play / pause"},
-                                     {"Drag playhead", "Scrub time"},
-                                     {"Shift + Drag playhead", "Snap to clips & keys"}};
-constexpr k::HelpRow kHelpNavigate[]{{"Wheel", "Scroll lanes (or zoom)"},
-                                     {"Shift + Wheel", "Pan timeline"},
+                                     {"Drag playhead", "Scrub (Shift snaps)"},
+                                     {"C", "Camera preview / free view"}};
+constexpr k::HelpRow kHelpNavigate[]{{"Wheel / Shift + Wheel", "Scroll lanes / pan time"},
                                      {"Ctrl / Alt + Wheel", "Zoom at cursor"},
                                      {"Right / Middle drag", "Pan time & lanes"},
-                                     {"Double-click ruler", "Fit all"}};
-constexpr k::HelpRow kHelpDock[]{{"Drag top edge", "Resize height"}};
+                                     {"Double-click ruler", "Fit all"},
+                                     {"Drag top edge", "Resize the dock"}};
+constexpr k::HelpRow kHelpViewport[]{{"RMB hold + W A S D", "Fly the view"},
+                                     {"Q / E, Shift", "Down / up, fast"},
+                                     {"Wheel / Esc (flying)", "Fly pace / stop"},
+                                     {"G / R / S", "Move / rotate / scale"},
+                                     {"R, R", "Trackball rotate"},
+                                     {"Ctrl / Left Alt", "Fine / snap to surface"}};
 constexpr k::HelpRow kHelpClips[]{{"Drag bar / edges", "Move or trim clip / FX"},
-                                  {"Shift + Drag / Trim", "Snap to clips, FX & keys"},
-                                  {"Overlap clips / FX", "Crossfade on the same track"},
-                                  {"Drag empty / Shift+Click", "Multi-select to move or delete"},
-                                  {"Drag diamond", "Retime key"},
+                                  {"Drag diamond", "Retime key (Shift snaps)"},
+                                  {"Drag empty / Shift+Click", "Multi-select"},
                                   {"Right-click", "Easing / strip / FX menu"},
                                   {"Del / Backspace", "Delete selected"}};
-constexpr k::HelpRow kHelpCamera[]{{"Cam A pill", "Edit / add / delete cameras"},
-                                   {"Cam / Free (C)", "Lock view to camera path"},
-                                   {"Guides", "Show / hide viewport overlays"},
-                                   {"Click / Drag gold", "Jump or retime camera"},
-                                   {"Double-click", "View camera"},
-                                   {"Right-click", "View, replace, capture, delete"},
-                                   {"Cuts lane", "+ Cut; double-click edits its cam"}};
+constexpr k::HelpRow kHelpCamera[]{{"Cam pill / gold keys", "Edit cameras / jump, retime"},
+                                   {"Right-click lane", "Capture, view, replace, delete"},
+                                   {"+ Cut", "Cut at the playhead"},
+                                   {"Double-click cut strip", "Edit its camera"}};
+constexpr k::HelpRow kHelpCurves[]{{"Camera | Move | Face", "Choose the graph"},
+                                   {"Normalize, F9", "Fit channels, Easy Ease"},
+                                   {"Drag Bezier handles", "Shape the ease (Esc cancels)"}};
+constexpr k::HelpRow kHelpOverlays[]{{"Trails / Ghosts", "Move path, prev / next pose"}};
 constexpr k::HelpSection kAnimHelp[]{
     {"Playback", kHelpPlayback, int(std::size(kHelpPlayback)), 0},
     {"Navigate", kHelpNavigate, int(std::size(kHelpNavigate)), 0},
-    {"Dock", kHelpDock, int(std::size(kHelpDock)), 0},
+    {"Viewport", kHelpViewport, int(std::size(kHelpViewport)), 0},
     {"Clips & Keys", kHelpClips, int(std::size(kHelpClips)), 1},
-    {"Camera Lane", kHelpCamera, int(std::size(kHelpCamera)), 1},
+    {"Cameras & Cuts", kHelpCamera, int(std::size(kHelpCamera)), 1},
+    {"Curves", kHelpCurves, int(std::size(kHelpCurves)), 1},
+    {"Trails & Ghosts", kHelpOverlays, int(std::size(kHelpOverlays)), 1},
 };
 static_assert(anim::kChainBlendDefault == 0.15f, "SandboxUiState::chain_blend starts at 0.15 s");
 
@@ -238,7 +253,6 @@ constexpr const char* kCameraLockOffTip =
 constexpr const char* kCameraLockOnTip =
     "Camera preview on: scrubbing and Space play follow the camera path. Press C, orbit or "
     "enter Flight to stage freely again.";
-constexpr const char* kCameraLockEmptyTip = "Capture a camera (K) first.";
 constexpr const char* kCameraLockNoTrackTip =
     "Add a clip or keyframe first to preview the camera with Anim.";
 
@@ -247,9 +261,6 @@ constexpr const char* kCameraLockNoTrackTip =
 // The camera selector pill (the Camera lane's label) and the cut strips'
 // calm per-camera colors (Cam A .. Cam H).
 constexpr float kCamPillX0 = 17, kCamPillX1 = 74;
-constexpr const char* kCamPillTip =
-    "Cameras: choose the camera K captures into and the gold diamonds edit, add a new "
-    "camera or delete one.";
 const ImVec4 kCutColors[camera_cuts::kMaxCameras]{
     t::Rgb(0x6F9BD8), t::Rgb(0x58B5A6), t::Rgb(0xD9A55B), t::Rgb(0xA387D9),
     t::Rgb(0xCF7F95), t::Rgb(0x86B86A), t::Rgb(0x8FA0B3), t::Rgb(0xC7B08A)};
@@ -265,9 +276,11 @@ constexpr const char* kTrailsOffTip = "Motion trails off. Click to show the sele
                                       "Move path in the viewport.";
 constexpr const char* kGhostsOnTip =
     "Onion-skin ghosts on: the selected character's previous (cyan) and next (amber) Pose "
-    "keys draw as skeleton ghosts. Click to hide.";
-constexpr const char* kGhostsOffTip = "Onion-skin ghosts off. Click to see the selected "
-                                      "character's previous and next Pose keys as ghosts.";
+    "keys draw as skeleton ghosts; without Pose keys its Move keys do, and a clip shows "
+    "0.25 s either side of the playhead. Click to hide.";
+constexpr const char* kGhostsOffTip =
+    "Onion-skin ghosts off. Click to see the selected character's previous and next Pose "
+    "keys (else Move keys, else its clip 0.25 s either side) as ghosts.";
 const ImVec4 kFxViolet = t::Rgb(0x9B6BFF);
 const ImVec4 kFxAmber = t::Rgb(0xFFB547);
 constexpr float kFxPillX0 = kLockX0, kFxPillX1 = kLockX1;
@@ -2965,8 +2978,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                   t::U32(ink));
             anim_.rects[22] = anim_.rects[26] = ImVec4(lo.x, lo.y, hi.x, hi.y);
             anim_.camera_menu_open = open;
-            if (hot && !open && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
-                k::ShowTooltip(kCamPillTip);
+            if (hot && !open && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+                char pill_tip[160];
+                capture_hint(CaptureHint::CameraPill, nullptr, pill_tip, sizeof(pill_tip));
+                k::ShowTooltip(pill_tip);
+            }
         }
         if (title) {
             if (lane.kind != LaneCamera)
@@ -3068,11 +3084,14 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.camera_lock_shown = on;
                 anim_.rects[19] = ImVec4(lo.x, lo.y, hi.x, hi.y);
                 if (lock_hovered && anim_.drag == DragNone &&
-                    !ImGui::IsPopupOpen("##anim-menu"))
-                    k::ShowTooltip(!camera_count ? kCameraLockEmptyTip
+                    !ImGui::IsPopupOpen("##anim-menu")) {
+                    char empty_tip[96];
+                    capture_hint(CaptureHint::LockEmpty, nullptr, empty_tip, sizeof(empty_tip));
+                    k::ShowTooltip(!camera_count ? empty_tip
                                    : !has_tracks ? kCameraLockNoTrackTip
                                    : on          ? kCameraLockOnTip
                                                  : kCameraLockOffTip);
+                }
                 // Camera Preview's Guides pill: accent while the guides show,
                 // a quiet field while the preview is clean.
                 if (guides_pill) {
@@ -3206,9 +3225,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     if (edited_camera_empty) {
         const Lane& camera = lanes.front();
         const float top = lane_top(camera);
-        char hint[96];
-        std::snprintf(hint, sizeof(hint), "Press K to capture %s's first angle",
-                      cameras.name(cameras.active));
+        char hint[128];
+        capture_hint(CaptureHint::EmptyLane, cameras.name(cameras.active), hint, sizeof(hint));
         const float text_w = k::TextWidth(hint, k::Role::Small);
         const float lane_w = track_end - kTrackX;
         if (text_w + 12 <= lane_w && top + camera.h > kLanesY && top < lanes_bottom) {

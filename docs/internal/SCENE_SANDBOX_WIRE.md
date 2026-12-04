@@ -21,7 +21,7 @@ the replay-event page:
 | replay event sideband | 2,125,824 | 32,768 |
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
-| **Anim timeline** (`DLYANM01` ABI 3, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
+| **Anim timeline** (`DLYANM01` ABI 4, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | total | | **2,269,184** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
@@ -455,10 +455,10 @@ even when complete). Little-endian, packed. Time is shot seconds.
 
 | part | struct | bytes | count | fields |
 | --- | --- | --- | --- | --- |
-| header | `<8s8I2f>` | 48 | 1 | magic `DLYANM01`, sequence, abi `3`, flags (bit 0 loop), strip count, pose key count, move key count, pose row count, reserved `0`, duration (1..300 s), playhead (0..duration) |
+| header | `<8s8I2f>` | 48 | 1 | magic `DLYANM01`, sequence, abi `4` (`3` still read), flags (bit 0 loop), strip count, pose key count, move key count, pose row count, reserved `0`, duration (1..300 s), playhead (0..duration) |
 | strip | `<3I4f>` | 28 | 64 | uid, clip id, flags (1 loop, 2 in place), start, length (>= 0.05 s), trim in (clip seconds), speed |
-| pose key | `<4If>` | 20 | 128 | uid, easing (0 Linear, 1 Smooth, 2 Step), first payload row, row count, time |
-| move key | `<3I16f>` | 76 | 256 | uid, easing, flags (1 light, 2 hidden), time, position xyz, angles pitch / yaw / roll, scale, intensity, color rgb, radius, inner cone, outer cone, softness (0..1, ABI 3) |
+| pose key | `<4If>` | 20 | 128 | uid, easing word (0 Linear, 1 Smooth, 2 Step, or Bezier handles, below), first payload row, row count, time |
+| move key | `<3I16f>` | 76 | 256 | uid, easing word (as a pose key's), flags (1 light, 2 hidden), time, position xyz, angles pitch / yaw / roll, scale, intensity, color rgb, radius, inner cone, outer cone, softness (0..1, ABI 3) |
 | pose row | `<I3f>` | 16 | 2,048 | a `DLYRIG01` row without its uid: key, value[3] |
 
 A pose key's payload holds only the pose layers (quick controls, bone
@@ -470,6 +470,29 @@ playhead or one past the duration, stray flags, reserved non-zero) rejects
 the block; a bad row (zero uid or clip id, a non-finite or out-of-range time,
 length, trim, speed, position, angle, scale, intensity or color, an unknown
 easing, stray flags, a payload out of range) is skipped and counted.
+
+**Easing words (ABI 4).** A key's `u32` easing is a preset (`0..2`) or, with
+bit 31 set and bit 30 clear, custom cubic Bezier handles for its segment to
+the next key (the Curves dock's handles; `anim::pack_bezier` /
+`anim_timeline.pack_bezier`):
+
+| bits | field | grid |
+| --- | --- | --- |
+| 0..6 | x1 | `k / 127` (0..1) |
+| 7..14 | y1 | `(k - 64) / 127`, `k` 1..254 (-0.496..1.496) |
+| 15..21 | x2 | as x1 |
+| 22..29 | y2 | as y1 |
+| 30 | reserved `0` | |
+| 31 | `1`: Bezier | |
+
+Both sides round half up onto the grid, so a handle re-quantizes to itself;
+JSON keeps the grid value to 4 decimals in an optional `"bezier": [x1, y1,
+x2, y2]` (x 0..1, y -0.5..1.5) and the key's `"easing"` reads `"smooth"`.
+Progress at segment time `u` solves `x(t) = u` (8 Newton steps, then
+bisection) and returns `y(t)`, in doubles on both sides. Easy Ease's handles
+`(1/3, 0, 2/3, 1)` are exactly the smoothstep; Linear's draw as `(1/3, 1/3,
+2/3, 2/3)`. An ABI 3 block decodes unchanged (presets only); a Bezier word in
+one, a word with bit 30 set or a preset past `2` is an unknown easing.
 
 Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 
@@ -558,7 +581,7 @@ preset action, 168 before the stage 3 rig actions).
 | 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
 | 180 | `scene_anim_timeline` | `0` | op (`0` duration 1..300 s, `1` playhead, `2` loop 0 / 1), the value, then zeros |
 | 181 | `scene_anim_clip` | placed index (add, chain) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros; op `3` chain: clip id, length, blend (0..1 s), speed, flags, promote length (0 or >= 0.05 s); op `4` duplicate after: blend, zeros |
-| 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete; `4` the Curves dock: face detail index in `pose[1]`, value in `pose[2]`, `pose[3]` `1` also retimes to `pose[4]`, `pose[6]` merge |
+| 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete; `4` the Curves dock: face detail index in `pose[1]`, value in `pose[2]`, `pose[3]` `1` also retimes to `pose[4]`, `pose[6]` merge; `5` the Curves dock's Bezier handles on release: x1, y1, x2, y2 in `pose[1..4]` (x 0..1, y -0.5..1.5), zeros, one Undo step (`2` easing clears them) |
 | 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color); op `4` channel `0..8` (`anim_timeline.MOVE_CHANNELS`: X, Y, Z, Pitch, Yaw, Roll, Scale, Intensity, Softness) |
 | 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius) |
 | 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |

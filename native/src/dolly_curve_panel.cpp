@@ -247,10 +247,12 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             curve_anim_key_ = -1;
             curve_anim_key_at_ = -1;
             curve_anim_drag_ = {};
+            curve_bezier_drag_ = {};
         }
         if (!(curve_sources_mask_ & (1u << curve_source_))) {
             curve_source_ = 0;
             curve_anim_drag_ = {};
+            curve_bezier_drag_ = {};
         }
         if (curve_source_ != 0) {
             cancel_position_graph();
@@ -259,6 +261,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         }
     } else {
         curve_anim_drag_ = {};
+        curve_bezier_drag_ = {};
     }
     const auto graph = visualization_snapshot();
     const bool matching =
@@ -484,7 +487,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                           t::U32(t::border_default));
         draw_curve_source_header(state);
         if (!curve_compare_) {
-            const float x[]{437, 513, 591}, w[]{72, 74, 72};
+            const float x[]{485, 559, 635}, w[]{72, 74, 72};
             for (int i = 0; i < 3; ++i) {
                 k::At(x[i], 17);
                 if (k::Tab(groups[i], curve_group_ == i, w[i]) && curve_group_ != i) {
@@ -494,7 +497,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
             }
         } else {
-            k::At(437, 17);
+            k::At(485, 17);
             if (k::Button("Graphs", 72))
                 OpenPopup("##curve-graphs");
             auto lo = GetItemRectMin(), hi = GetItemRectMax();
@@ -1932,9 +1935,30 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
 
 // ----- Curves dock sources: Camera | Move | Face ------------------------------------
 namespace {
-constexpr const char* kCurveSourceLabels[3]{"Camera", "Move", "Face"};
 constexpr unsigned kAnimCurveColors[9]{0xE5675F, 0x7BC86C, 0x5AA2F0, 0xF08A7E, 0x9ADB8C,
                                        0x86B9F5, 0xB18CFF, 0xF2A65A, 0x6FD3C8};
+
+constexpr float kCurveSourceX[3]{325, 383, 433}, kCurveSourceW[3]{56, 48, 44};
+// Move / Face channel groups (the camera's Position / Rotation / Framing
+// counterpart): group pills on row 1, its channel pills on row 2.
+struct AnimCurveGroup {
+    const char* label;
+    unsigned channels[4];
+    unsigned count;
+    float w;
+};
+constexpr AnimCurveGroup kMoveCurveGroups[4]{
+    {"Position###curve-anim-group-0", {0, 1, 2}, 3, 72},
+    {"Rotation###curve-anim-group-1", {3, 4, 5}, 3, 74},
+    {"Scale###curve-anim-group-2", {6}, 1, 56},
+    {"Light###curve-anim-group-3", {7, 8}, 2, 52}};
+constexpr AnimCurveGroup kFaceCurveGroups[4]{
+    {"Eyes###curve-anim-group-0", {1, 5}, 2, 52},
+    {"Brows###curve-anim-group-1", {3, 4}, 2, 58},
+    {"Mouth###curve-anim-group-2", {2, 6, 7, 8}, 4, 60},
+    {"Strength###curve-anim-group-3", {0}, 1, 72}};
+constexpr const char* kFaceCurvePills[anim::kFaceCurveChannels]{
+    "Strength", "Blink", "Smile", "Brows", "Tilt", "Squint", "Sneer", "Pucker", "Jaw"};
 
 ImVec4 anim_curve_color(bool face, unsigned channel, float alpha = 1.f) {
     if (!face && channel < 3) {
@@ -1966,32 +1990,37 @@ void format_anim_value(char* out, std::size_t size, bool face, unsigned channel,
 void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
     namespace k = rail_kit;
     (void)state;
-    const char* items[3]{};
-    int map[3]{}, count = 0, current = 0;
-    for (int source = 0; source < 3; ++source)
-        if (curve_sources_mask_ & (1u << source)) {
-            if (source == curve_source_)
-                current = count;
-            map[count] = source;
-            items[count++] = kCurveSourceLabels[source];
+    // Camera | Move | Face: a segmented switcher; a source without keys on the
+    // Scene selection is dimmed.
+    static const char* const kIds[3]{"Camera###curve-source-0", "Move###curve-source-1",
+                                     "Face###curve-source-2"};
+    static const char* const kTips[3]{
+        "Camera: the shot camera's position, rotation and framing curves.",
+        "Move: the selected object's Move keys (position, rotation, scale and a light's "
+        "intensity and softness).",
+        "Face: the selected character's face sliders on its Pose keys."};
+    curve_source_rect_ = ImVec4(1e9f, 1e9f, -1e9f, -1e9f);
+    for (int source = 0; source < 3; ++source) {
+        const bool available = (curve_sources_mask_ & (1u << source)) != 0;
+        k::At(kCurveSourceX[source], 17);
+        if (k::Tab(kIds[source], curve_source_ == source, kCurveSourceW[source], !available) &&
+            available && curve_source_ != source) {
+            cancel_position_graph();
+            ImGui::ClearActiveID();
+            curve_anim_drag_ = {};
+            curve_bezier_drag_ = {};
+            curve_source_ = source;
         }
-    int pick = current;
-    k::At(325, 17);
-    if (k::Dropdown("##curve-source", &pick, items, count, 100, count < 2) && pick != current &&
-        pick >= 0 && pick < count) {
-        cancel_position_graph();
-        ImGui::ClearActiveID();
-        curve_anim_drag_ = {};
-        curve_source_ = map[pick];
-    }
-    {
         const auto lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
-        curve_source_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+        curve_source_rect_ = ImVec4(std::min(curve_source_rect_.x, lo.x),
+                                    std::min(curve_source_rect_.y, lo.y),
+                                    std::max(curve_source_rect_.z, hi.x),
+                                    std::max(curve_source_rect_.w, hi.y));
+        k::ItemTooltip(available ? kTips[source]
+                       : source == 1
+                           ? "Move: select an object with Move keys in the Scene drawer."
+                           : "Face: select a character with Pose keys in the Scene drawer.");
     }
-    k::ItemTooltip(count < 2 ? "Graph source. Select a keyed object (Move) or character (Face) "
-                               "in the Scene drawer to graph its keys."
-                             : "Graph source: the shot camera, the selected object's Move keys "
-                               "or the selected character's face (Pose keys).");
     k::At(800, 23);
     k::Checkbox("Normalize", &curve_normalize_);
     {
@@ -2035,13 +2064,6 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     dl->AddRectFilled(ImVec2(o.x + 312 * s, o.y + 22 * s), ImVec2(o.x + 313 * s, o.y + 42 * s),
                       t::U32(t::border_default));
     draw_curve_source_header(state);
-    if (item) {
-        char who[96];
-        std::snprintf(who, sizeof(who), "%s | %s", face ? "Face" : "Move",
-                      item->name[0] ? item->name : "Selected object");
-        k::At(437, 23);
-        k::Text(who, t::text_muted);
-    }
 
     // The uid's keys, by time (the editor keeps its own order; indices are its).
     std::vector<int> keys;
@@ -2081,6 +2103,17 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     if (curve_anim_drag_.active &&
         (!editable || std::find(keys.begin(), keys.end(), curve_anim_drag_.key) == keys.end()))
         curve_anim_drag_ = {};
+    if (curve_bezier_drag_.active &&
+        (!editable || curve_bezier_drag_.key != curve_anim_key_))
+        curve_bezier_drag_ = {};
+    // The selected key's segment to its next key (the one its ease shapes).
+    int next_key = -1;
+    if (curve_anim_key_ >= 0) {
+        const auto at = std::find(keys.begin(), keys.end(), curve_anim_key_);
+        if (at != keys.end() && at + 1 != keys.end())
+            next_key = *(at + 1);
+    }
+    curve_bezier_points_[0] = curve_bezier_points_[1] = ImVec2();
     auto key_value = [&](int index) -> double {
         return face ? anim::face_channel(timeline->poses[std::size_t(index)].pose, channel)
                     : anim::move_channel(timeline->moves[std::size_t(index)], channel);
@@ -2089,10 +2122,15 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         return face ? timeline->poses[std::size_t(index)].easing
                     : timeline->moves[std::size_t(index)].easing;
     };
+    auto key_bezier = [&](int index) {
+        return face ? timeline->poses[std::size_t(index)].bezier
+                    : timeline->moves[std::size_t(index)].bezier;
+    };
     const EditorAction key_action =
         face ? EditorAction::SceneAnimPoseKey : EditorAction::SceneAnimMoveKey;
     auto send_easing = [&](anim::Easing easing) {
-        if (!editable || curve_anim_key_ < 0 || key_easing(curve_anim_key_) == easing)
+        if (!editable || curve_anim_key_ < 0 ||
+            (key_easing(curve_anim_key_) == easing && !key_bezier(curve_anim_key_).on))
             return;
         CameraPose p{};
         p[0] = 2;
@@ -2102,35 +2140,78 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
 
     // Row 2: channel, context, Ease bar and the value pill.
     {
-        const char* labels[anim::kMoveCurveChannels]{};
-        for (unsigned i = 0; i < channel_count; ++i)
-            labels[i] = face ? anim::kFaceCurveLabels[i] : anim::kMoveCurveLabels[i];
-        int pick = int(channel);
-        k::At(17, 57);
-        if (k::Dropdown("##curve-anim-channel", &pick, labels, int(channel_count), 130,
-                        keys.empty()) &&
-            pick >= 0 && unsigned(pick) < channel_count) {
-            channel_slot = unsigned(pick);
+        const AnimCurveGroup* groups = face ? kFaceCurveGroups : kMoveCurveGroups;
+        const unsigned group_count = face || light ? 4u : 3u;
+        unsigned group = 0;
+        for (unsigned g = 0; g < group_count; ++g)
+            for (unsigned c = 0; c < groups[g].count; ++c)
+                if (groups[g].channels[c] == channel)
+                    group = g;
+        auto pick_channel = [&](unsigned picked) {
+            if (picked == channel_slot)
+                return;
+            channel_slot = picked;
             curve_anim_drag_ = {};
+            curve_bezier_drag_ = {};
+            ClearActiveID();
+        };
+        float gx = 485;
+        for (unsigned g = 0; g < group_count; ++g) {
+            k::At(gx, 17);
+            if (k::Tab(groups[g].label, g == group, groups[g].w, keys.empty()) && g != group)
+                pick_channel(groups[g].channels[0]);
+            gx += groups[g].w + 2;
         }
-        k::ItemTooltip(face ? "Face channel: one of the character's face sliders."
-                            : "Move channel: position, rotation, scale (and a light's intensity "
-                              "and softness).");
+        float cx = 17;
+        for (unsigned c = 0; c < groups[group].count; ++c) {
+            const unsigned ch = groups[group].channels[c];
+            const char* name = face ? kFaceCurvePills[ch] : anim::kMoveCurveLabels[ch];
+            char id[48];
+            std::snprintf(id, sizeof(id), "%s###curve-anim-channel-%u", name, ch);
+            const float w = std::max(34.f, std::ceil(k::TextWidth(name, k::Role::Body)) + 20.f);
+            k::At(cx, 57);
+            if (k::Tab(id, ch == channel, w, keys.empty()))
+                pick_channel(ch);
+            k::ItemTooltip(face ? anim::kFaceCurveLabels[ch] : anim::kMoveCurveLabels[ch]);
+            cx += w + 2;
+        }
+        // The object's name and the selected key (elided before the Ease bar at x = 556).
+        char name[24];
+        std::snprintf(name, sizeof(name), "%s",
+                      item && item->name[0] ? item->name : "Selected object");
         char context[96];
         if (keys.empty())
-            std::snprintf(context, sizeof(context), "No keys yet");
+            std::snprintf(context, sizeof(context), "%s | No keys yet", name);
         else if (curve_anim_key_ >= 0) {
             const auto at = std::find(keys.begin(), keys.end(), curve_anim_key_) - keys.begin();
-            std::snprintf(context, sizeof(context), "Key %d of %zu | %.2f s", int(at) + 1,
-                          keys.size(), key_time(curve_anim_key_));
+            std::snprintf(context, sizeof(context), "%s | Key %d of %zu | %.2f s", name,
+                          int(at) + 1, keys.size(), key_time(curve_anim_key_));
         } else
-            std::snprintf(context, sizeof(context), "%zu keys | click a key", keys.size());
-        k::At(157, 64);
-        k::Text(context, t::text_muted);
+            std::snprintf(context, sizeof(context), "%s | %zu keys", name, keys.size());
+        const float max_ctx = std::max(0.f, 548.f - (cx + 10.f));
+        if (max_ctx > 12.f) {
+            if (k::TextWidth(context, k::Role::Body) > max_ctx) {
+                std::size_t len = std::strlen(context);
+                while (len > 3) {
+                    context[--len] = '\0';
+                    char ell[100];
+                    std::snprintf(ell, sizeof(ell), "%s...", context);
+                    if (k::TextWidth(ell, k::Role::Body) <= max_ctx) {
+                        std::snprintf(context, sizeof(context), "%s", ell);
+                        break;
+                    }
+                }
+            }
+            k::At(cx + 10, 64);
+            k::Text(context, t::text_muted);
+        }
         k::At(556, 64);
         k::Text("Ease", t::text_muted);
-        const anim::Easing current =
-            curve_anim_key_ >= 0 ? key_easing(curve_anim_key_) : anim::Easing::Count;
+        // A key with custom Bezier handles lights none of the presets ("Custom").
+        const bool custom = curve_anim_key_ >= 0 && key_bezier(curve_anim_key_).on;
+        const anim::Easing current = curve_anim_key_ >= 0 && !custom
+                                         ? key_easing(curve_anim_key_)
+                                         : anim::Easing::Count;
         struct EaseButton {
             const char* label;
             anim::Easing easing;
@@ -2153,6 +2234,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             curve_ease_rects_[i] = ImVec4(lo.x, lo.y, hi.x, hi.y);
             k::ItemTooltip(curve_anim_key_ < 0 ? "Select a key to set its easing."
                                                : buttons[i].tip);
+        }
+        if (custom || curve_bezier_drag_.active) {
+            k::At(800, 64);
+            k::Text("Custom", kEaseGold);
         }
         char number[48];
         const double shown =
@@ -2197,7 +2282,20 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     // The draft timeline: the dragged key's live value and time.
     anim::Timeline draft_storage;
     const anim::Timeline* plotted = timeline.get();
-    if (curve_anim_drag_.active && timeline) {
+    if (curve_bezier_drag_.active && timeline) {
+        draft_storage = *timeline;
+        const auto index = std::size_t(curve_bezier_drag_.key);
+        const float* h = curve_bezier_drag_.handles;
+        const anim::BezierEase draft = anim::quantize_bezier(h[0], h[1], h[2], h[3]);
+        if (face) {
+            draft_storage.poses[index].bezier = draft;
+            draft_storage.poses[index].easing = anim::Easing::Smooth;
+        } else {
+            draft_storage.moves[index].bezier = draft;
+            draft_storage.moves[index].easing = anim::Easing::Smooth;
+        }
+        plotted = &draft_storage;
+    } else if (curve_anim_drag_.active && timeline) {
         draft_storage = *timeline;
         const auto index = std::size_t(curve_anim_drag_.key);
         if (face) {
@@ -2350,12 +2448,88 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         default:
             dl->AddCircleFilled(p, r, fill, 16);
             dl->AddCircle(p, r, edge, 16, s);
+            if (key_bezier(index).on)
+                dl->AddCircleFilled(p, 1.6f * s, edge, 8);
             break;
         }
         if (hovered && std::hypot(io.MousePos.x - p.x, io.MousePos.y - p.y) < 8 * s)
             hit = index;
     }
     dl->PopClipRect();
+    // Bezier ease handles on the selected key's segment (not a Step hold): x is
+    // the share of the segment's time, y its progress to the next key's value.
+    // A flat segment uses a signed 48 px span inside the plot box anchored to
+    // each endpoint (seg0 for handle 0, seg1 for handle 1) so Easy Ease arms
+    // stay horizontal on both ends and never clip outside [a.y, b.y].
+    int handle_hit = -1;
+    ImVec2 seg0, seg1;
+    float seg_dy = 0;
+    bool flat_seg = false;
+    const bool handles_shown =
+        next_key >= 0 && !curve_anim_drag_.active &&
+        (key_bezier(curve_anim_key_).on || key_easing(curve_anim_key_) != anim::Easing::Step);
+    if (handles_shown) {
+        seg0 = curve_anim_points_[std::size_t(curve_anim_key_)];
+        seg1 = curve_anim_points_[std::size_t(next_key)];
+        flat_seg = std::abs(seg1.y - seg0.y) < 24 * s;
+        if (flat_seg)
+            seg_dy = (seg0.y - a.y < 64 * s) ? 48 * s : -48 * s;
+        else
+            seg_dy = seg1.y - seg0.y;
+    }
+    auto handle_screen = [&](int idx, float hx, float hy) {
+        const float px = seg0.x + hx * (seg1.x - seg0.x);
+        const float py = !flat_seg   ? seg0.y + hy * seg_dy
+                         : idx == 0  ? seg0.y + hy * seg_dy
+                                     : seg1.y + (hy - 1.f) * seg_dy;
+        return ImVec2(px, py);
+    };
+    if (handles_shown && seg1.x - seg0.x >= 12 * s) {
+        anim::BezierEase shown = key_bezier(curve_anim_key_);
+        if (!shown.on)
+            shown = anim::bezier_preset(key_easing(curve_anim_key_));
+        float h[4]{shown.x1, shown.y1, shown.x2, shown.y2};
+        if (curve_bezier_drag_.active)
+            std::copy(curve_bezier_drag_.handles, curve_bezier_drag_.handles + 4, h);
+        const ImVec2 points[2]{handle_screen(0, h[0], h[1]), handle_screen(1, h[2], h[3])};
+        const ImU32 arm = t::U32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
+        dl->PushClipRect(box0, box1, true);
+        for (unsigned i = 0; i < 2; ++i) {
+            curve_bezier_points_[i] = points[i];
+            const ImVec2 anchor = i == 0 ? seg0 : seg1;
+            dl->AddLine(anchor, points[i], arm, s);
+            const bool hot = (curve_bezier_drag_.active && curve_bezier_drag_.handle == int(i)) ||
+                             (hovered && !curve_bezier_drag_.active &&
+                              std::hypot(io.MousePos.x - points[i].x,
+                                         io.MousePos.y - points[i].y) < 7 * s);
+            if (hot && !curve_bezier_drag_.active)
+                handle_hit = int(i);
+            dl->AddCircleFilled(points[i], (hot ? 4.5f : 3.5f) * s,
+                                t::U32(hot ? ImVec4(1, 1, 1, 1) : kEaseGold), 12);
+            dl->AddCircle(points[i], (hot ? 4.5f : 3.5f) * s, t::U32(ImVec4(0, 0, 0, .6f)), 12,
+                          s);
+        }
+        dl->PopClipRect();
+        if (handle_hit >= 0) {
+            hit = -1;
+            k::ShowTooltip(handle_hit == 0
+                               ? "Ease out of this key: drag to shape the segment "
+                                 "(snaps to Linear and Easy Ease).\nEsc or right-click cancels."
+                               : "Ease into the next key: drag to shape the segment "
+                                 "(snaps to Linear and Easy Ease).\nEsc or right-click cancels.");
+        }
+        if (hovered && handle_hit >= 0 && editable && IsMouseClicked(ImGuiMouseButton_Left)) {
+            auto& drag = curve_bezier_drag_;
+            drag.active = true;
+            drag.key = curve_anim_key_;
+            drag.handle = handle_hit;
+            std::copy(h, h + 4, drag.handles);
+            std::copy(h, h + 4, drag.original);
+            drag.mouse = io.MousePos;
+        }
+    } else {
+        curve_bezier_drag_ = {};
+    }
     if (keys.empty()) {
         const char* empty = face ? "Key a pose (+ Key Pose in Anim) to graph the face."
                                  : "Key a move (+ Key Move in Anim) to graph it.";
@@ -2364,19 +2538,73 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                     t::U32(t::text_dim), empty);
     }
     // Hover tooltip.
-    if (hit >= 0 && !curve_anim_drag_.active) {
+    if (hit >= 0 && !curve_anim_drag_.active && !curve_bezier_drag_.active) {
         char number[48], tip[160];
         format_anim_value(number, sizeof(number), face, channel, key_value(hit));
+        const char* ease_name = key_bezier(hit).on ? "Custom"
+                                : key_easing(hit) == anim::Easing::Smooth
+                                    ? "Easy Ease"
+                                    : anim::kEasingLabels[std::size_t(key_easing(hit))];
         std::snprintf(tip, sizeof(tip), "%s %s at %.2f s (%s)\nDrag: value and time; Shift snaps.",
                       face ? anim::kFaceCurveLabels[channel] : anim::kMoveCurveLabels[channel],
-                      number, key_time(hit),
-                      key_easing(hit) == anim::Easing::Smooth
-                          ? "Easy Ease"
-                          : anim::kEasingLabels[std::size_t(key_easing(hit))]);
+                      number, key_time(hit), ease_name);
         k::ShowTooltip(tip);
     }
+    // A handle drag: the draft follows the mouse; release commits once.
+    if (curve_bezier_drag_.active) {
+        auto& drag = curve_bezier_drag_;
+        if (IsMouseClicked(ImGuiMouseButton_Right) || IsKeyPressed(ImGuiKey_Escape, false)) {
+            drag = {};
+        } else {
+            const float span_x = std::max(1.f, seg1.x - seg0.x);
+            float hx = std::clamp((io.MousePos.x - seg0.x) / span_x, 0.f, 1.f);
+            const float raw_hy = !flat_seg          ? (io.MousePos.y - seg0.y) / seg_dy
+                                 : drag.handle == 0 ? (io.MousePos.y - seg0.y) / seg_dy
+                                                    : 1.f + (io.MousePos.y - seg1.y) / seg_dy;
+            float hy = std::clamp(raw_hy, anim::kBezierYMin, anim::kBezierYMax);
+            // Snap to the Linear and Easy Ease handle points (6 px).
+            const float third = drag.handle == 0 ? 1.f / 3 : 2.f / 3;
+            const float snaps[2][2]{{third, third}, {third, drag.handle == 0 ? 0.f : 1.f}};
+            for (const auto& snap : snaps) {
+                const ImVec2 at = handle_screen(drag.handle, snap[0], snap[1]);
+                if (std::hypot(io.MousePos.x - at.x, io.MousePos.y - at.y) < 6 * s) {
+                    hx = snap[0];
+                    hy = snap[1];
+                }
+            }
+            drag.handles[drag.handle * 2] = hx;
+            drag.handles[drag.handle * 2 + 1] = hy;
+            if (IsMouseReleased(ImGuiMouseButton_Left)) {
+                const float* h = drag.handles;
+                const anim::BezierEase result = anim::quantize_bezier(h[0], h[1], h[2], h[3]);
+                const float* o0 = drag.original;
+                const bool changed =
+                    !result.same(anim::quantize_bezier(o0[0], o0[1], o0[2], o0[3]));
+                if (editable && changed) {
+                    // Back on a preset: the preset itself (op 2), no handles.
+                    if (anim::bezier_linear(result))
+                        send_easing(anim::Easing::Linear);
+                    else if (result.same(anim::bezier_preset(anim::Easing::Smooth)))
+                        send_easing(anim::Easing::Smooth);
+                    else {
+                        CameraPose p{};
+                        p[0] = 5;
+                        p[1] = result.x1;
+                        p[2] = result.y1;
+                        p[3] = result.x2;
+                        p[4] = result.y2;
+                        d.send(key_action, double(drag.key), &p);
+                    }
+                }
+                drag = {};
+            } else if (!IsMouseDown(ImGuiMouseButton_Left)) {
+                drag = {};
+            }
+        }
+    }
     // Click selects a key (and starts a drag); empty space clears the selection.
-    if (hovered && IsMouseClicked(ImGuiMouseButton_Left) && !curve_anim_drag_.active) {
+    if (hovered && IsMouseClicked(ImGuiMouseButton_Left) && !curve_anim_drag_.active &&
+        !curve_bezier_drag_.active && handle_hit < 0) {
         if (hit >= 0) {
             curve_anim_key_ = hit;
             curve_anim_key_at_ = key_time(hit);
@@ -2482,7 +2710,9 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                          : !state.paused || state.playing ? "Pause playback to edit curves"
                          : curve_anim_drag_.active
                              ? "Release applies | Shift snaps time | Right-click cancels"
-                             : "Drag keys: up/down value, sideways time | F9 Easy Ease";
+                         : curve_bezier_drag_.active
+                             ? "Release applies the ease | Esc or right-click cancels"
+                             : "Drag keys: value / time | Drag handles: ease | F9 Easy Ease";
     draw_curve_rail_footer(state, list, reason, can_select, matching, locked);
 }
 } // namespace dolly

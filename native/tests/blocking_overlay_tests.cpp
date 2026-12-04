@@ -1,5 +1,6 @@
 // 3D blocking overlays: the motion trail sampler / projector, its speed heat,
-// the onion-skin key bracketing and the ghost stick-figure projection.
+// the onion-skin ghost targets (Pose keys, Move keys, clip -/+ 0.25 s) and the
+// ghost stick-figure projection.
 #include "dolly_blocking_overlay.hpp"
 
 #include <cmath>
@@ -160,6 +161,83 @@ void test_pose_neighbors() {
     require(previous == -1 && next == -1, "Another character's keys bracketed the playhead");
 }
 
+anim::Strip strip(std::uint32_t uid, float start, float length) {
+    anim::Strip clip;
+    clip.uid = uid;
+    clip.clip_id = 3;
+    clip.start = start;
+    clip.length = length;
+    return clip;
+}
+
+void test_ghost_targets() {
+    using Source = blocking::GhostSource;
+    blocking::GhostTarget previous, next;
+    // Tier 1: Pose keys bracket the playhead (Move keys and clips wait).
+    anim::Timeline timeline;
+    timeline.duration = 10.0f;
+    timeline.poses = {pose(7, 1.0f), pose(7, 3.0f)};
+    timeline.moves = {move(7, 0.5f, 0, 0, 0), move(7, 2.5f, 10, 0, 0), move(7, 4.0f, 20, 0, 0)};
+    timeline.strips = {strip(7, 0.0f, 5.0f)};
+    blocking::ghost_targets(timeline, 7, 2.0, previous, next);
+    require(previous.source == Source::Pose && previous.key == 0 && close(previous.time, 1.0) &&
+                next.source == Source::Pose && next.key == 1 && close(next.time, 3.0),
+            "Pose keys are not the first ghost tier");
+    // Past the last Pose key: the next side falls to the next Move key.
+    blocking::ghost_targets(timeline, 7, 3.5, previous, next);
+    require(previous.source == Source::Pose && previous.key == 1 &&
+                next.source == Source::Move && next.key == 2 && close(next.time, 4.0),
+            "A side without a Pose key did not fall back to a Move key");
+    // Past every key with a clip strip: the next side samples the clip 0.25 s on.
+    blocking::ghost_targets(timeline, 7, 4.5, previous, next);
+    require(previous.source == Source::Pose && next.source == Source::Clip && next.key == -1 &&
+                close(next.time, 4.75),
+            "A side past every key did not fall back to the clip");
+    // Tier 2: Move keys only (no Pose keys, no clip).
+    anim::Timeline moving;
+    moving.moves = {move(8, 0.0f, 0, 0, 0), move(8, 2.0f, 10, 0, 0), move(9, 1.0f, 0, 0, 0),
+                    move(8, 1.0f, 5, 0, 0)};
+    blocking::ghost_targets(moving, 8, 1.5, previous, next);
+    require(previous.source == Source::Move && previous.key == 3 && close(previous.time, 1.0) &&
+                next.source == Source::Move && next.key == 1 && close(next.time, 2.0),
+            "Move-only keys do not ghost");
+    blocking::ghost_targets(moving, 8, 1.0, previous, next);
+    require(previous.key == 0 && next.key == 1, "A Move key on the playhead counted as a ghost");
+    blocking::ghost_targets(moving, 8, 3.0, previous, next);
+    require(previous.source == Source::Move && !next.valid(),
+            "Past the last Move key without a clip has a next ghost");
+    require(blocking::ghost_track(moving, 8) && !blocking::ghost_track(moving, 7),
+            "A Move-only character does not count as ghostable");
+    // Tier 3: a clip strip only, -/+ 0.25 s clamped to [0, duration].
+    anim::Timeline clip;
+    clip.duration = 4.0f;
+    clip.strips = {strip(5, 0.0f, 3.0f)};
+    blocking::ghost_targets(clip, 5, 2.0, previous, next);
+    require(previous.source == Source::Clip && close(previous.time, 1.75) &&
+                next.source == Source::Clip && close(next.time, 2.25),
+            "A clip-only character does not ghost 0.25 s either side");
+    blocking::ghost_targets(clip, 5, 0.1, previous, next);
+    require(previous.source == Source::Clip && close(previous.time, 0.0) &&
+                close(next.time, 0.35),
+            "The clip ghost before the playhead is not clamped to 0");
+    blocking::ghost_targets(clip, 5, 0.0, previous, next);
+    require(!previous.valid() && next.valid(), "A clip ghost sat on the playhead at 0 s");
+    blocking::ghost_targets(clip, 5, 3.9, previous, next);
+    require(close(previous.time, 3.65) && close(next.time, 4.0),
+            "The clip ghost after the playhead is not clamped to the duration");
+    blocking::ghost_targets(clip, 5, 4.0, previous, next);
+    require(previous.valid() && !next.valid(), "A clip ghost sat on the playhead at the end");
+    require(blocking::ghost_track(clip, 5), "A clip-only character does not count as ghostable");
+    // Nothing for another character, uid 0 or a non-finite clock.
+    blocking::ghost_targets(clip, 6, 2.0, previous, next);
+    require(!previous.valid() && !next.valid() && !blocking::ghost_track(clip, 6),
+            "Another character's clip produced ghosts");
+    blocking::ghost_targets(clip, 0, 2.0, previous, next);
+    require(!previous.valid() && !next.valid(), "uid 0 produced ghosts");
+    blocking::ghost_targets(clip, 5, std::numeric_limits<double>::quiet_NaN(), previous, next);
+    require(!previous.valid() && !next.valid(), "A non-finite clock produced ghosts");
+}
+
 void test_ghost() {
     // A four-bone creature chain (no humanoid roles): every bone is kept.
     const std::vector<std::int16_t> parents{-1, 0, 1, 2};
@@ -190,6 +268,7 @@ int main() {
         test_projection();
         test_heat_color();
         test_pose_neighbors();
+        test_ghost_targets();
         test_ghost();
         std::puts("Native blocking overlay tests passed");
         return 0;

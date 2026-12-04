@@ -1500,6 +1500,27 @@ def _scene_anim_key(app, event, publish, name):
         _scene_changed(app, publish, f"Edited a {noun} key of {_anim_label(app, uid)}.",
                        merge_key=f"anim:{noun}:value:{index}:{uid}" if merge else None)
         return
+    # Op 5 (the Curves dock's Bezier handles, on release): pose[1..4] = x1,
+    # y1, x2, y2 of key `value`'s segment to its next key; one Undo step.
+    if op == 5:
+        handles = (a, rest[0], rest[1], rest[2])
+        if rest[3] or merge \
+                or not all(anim_timeline.BEZIER_X_RANGE[0] <= x <= anim_timeline.BEZIER_X_RANGE[1]
+                           for x in handles[0::2]) \
+                or not all(anim_timeline.BEZIER_Y_RANGE[0] <= y <= anim_timeline.BEZIER_Y_RANGE[1]
+                           for y in handles[1::2]):
+            raise ValueError("The Bezier handles are invalid")
+        timeline = _anim_of(app)
+        noun = "pose" if name == "poses" else "move"
+        index = _anim_index(event, len(timeline.get(name, [])))
+        uid = timeline[name][index]["uid"]
+        updated = anim_timeline.set_key_bezier(timeline, name, index, handles)
+        if updated == timeline:
+            return
+        _anim_set(app, updated)
+        _scene_changed(app, publish,
+                       f"Shaped the ease of a {noun} key of {_anim_label(app, uid)}.")
+        return
     if op not in (0, 1, 2, 3) or any(rest[1 if with_cloth else 0:-1]) or merge not in (0, 1) \
             or (merge and op != 1):
         raise ValueError("The keyframe edit is invalid")
@@ -1574,6 +1595,23 @@ def _camera_commit(app, publish, candidate, message, *, merge_key=None):
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
+def _capture_key_label(app) -> str:
+    settings = getattr(app, "settings", None)
+    if settings is None:
+        return ""
+    bindings = getattr(settings, "bindings", None)
+    binding = bindings.get("capture") if isinstance(bindings, dict) else None
+    if binding is None:
+        binding = getattr(settings, "capture_binding", None)
+    if binding is None:
+        return ""
+    vk = binding.vk() if callable(getattr(binding, "vk", None)) else 0
+    if not vk:
+        return ""
+    label = binding.label() if callable(getattr(binding, "label", None)) else ""
+    return label.strip() if isinstance(label, str) else ""
+
+
 def _scene_anim_camera(app, event, publish):
     """Edit / add / delete a camera of the shot (scene_anim_camera, 195)."""
     from . import camera_cuts
@@ -1583,16 +1621,21 @@ def _scene_anim_camera(app, event, publish):
         raise ValueError("The camera request is invalid")
     cam_id, op = int(raw), int(values[0])
     project = app.project
+    capture_key = _capture_key_label(app)
     if op == camera_cuts.CAMERA_SELECT:
         if cam_id == project.active_camera_id:
             return
         candidate = camera_cuts.select_camera(project, cam_id)
+        hint = (f"{capture_key} captures into it." if capture_key
+                else "Right-click the camera lane to capture into it.")
         _camera_commit(app, publish, candidate,
-                       f"Editing {candidate.camera_name(cam_id)}: K captures into it.")
+                       f"Editing {candidate.camera_name(cam_id)}: {hint}")
     elif op == camera_cuts.CAMERA_ADD:
         candidate, cam_id = camera_cuts.add_camera(project)
+        hint = (f"Press {capture_key} to capture its first key." if capture_key
+                else "Right-click the camera lane to capture its first key.")
         _camera_commit(app, publish, candidate,
-                       f"Added {candidate.camera_name(cam_id)}. Press K to capture its first key.")
+                       f"Added {candidate.camera_name(cam_id)}. {hint}")
     else:
         name = project.camera_name(cam_id)
         candidate = camera_cuts.delete_camera(project, cam_id)
