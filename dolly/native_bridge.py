@@ -287,6 +287,7 @@ class NativeBridge(MediaTransport):
         self._editor_scene_rig_sequence = 0
         self._editor_scene_anim_sequence = 0
         self._editor_stage_fx_sequence = 0
+        self._editor_camera_cuts_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -664,7 +665,7 @@ class NativeBridge(MediaTransport):
             raise ValueError("Replay name is too long for the native camera protocol")
         payload = compile_shot(project)
         if type(pov) is not bool or (pov and (frozen or project.tracks or project.setup_values
-                                             or any(key.source != "free" for key in project.keyframes))):
+                                             or any(key.source != "free" for key in project.all_camera_keys()))):
             raise ValueError("POV segments cannot override the game's camera or effects")
         if start > project.duration:
             raise ValueError("Native start time exceeds the shot duration")
@@ -1116,7 +1117,7 @@ class NativeBridge(MediaTransport):
 
     def configure_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                 prewarmed=False, anim=None, anim_playhead=0.0,
-                                anim_playhead_epoch=0, anim_autokey=False):
+                                anim_playhead_epoch=0, anim_autokey=False, cameras=None):
         """Optional Scene sandbox v2 block: stable-uid rows plus the thumbnail cache.
 
         The block lives in its own appended 32 KiB page
@@ -1149,6 +1150,11 @@ class NativeBridge(MediaTransport):
             cues = (anim or {}).get("fx", [])
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
+            # The shot's cameras and cut strips (DLYCUT01) sit in the gap
+            # between DLYANM01 and DLYFX001 of the same page.
+            from . import camera_cuts
+            self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence",
+                                lambda odd: camera_cuts.pack(odd, cameras))
 
     def configure_stage_fx(self, fx_cues):
         """Optional Stage FX block (DLYFX001) in the Anim page's tail: the

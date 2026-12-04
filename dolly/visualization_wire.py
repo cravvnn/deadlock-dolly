@@ -12,11 +12,17 @@ from __future__ import annotations
 import math
 import struct
 
-from .native_path import MAX_CAMERA_KEYS, compile_project
+from .native_path import MAX_CAMERA_KEYS, compile_master, compile_project
 from .path import POSITION_CHANNELS, TANGENT_MODES, Project, channel_value
 
 MAGIC = b"DLYVIS01"
 ABI = 4
+# ABI 5 appends the cut-assembled camera path (native_path.compile_master) of
+# a shot with cut strips after the edited camera's path: header flag bit 2
+# marks it and the reserved last header word holds its byte length. Shots
+# without cut strips keep ABI 4 and their exact bytes.
+MASTER_ABI = 5
+FLAG_MASTER = 4
 MAPPING_BYTES = 2 * 1024 * 1024
 HEADER = struct.Struct("<8s9IQ3I")
 # ABI 4 retains the authored values/source prefix and appends XYZ tangent
@@ -66,10 +72,12 @@ def build_visualization(project: Project | None, *, sequence=2, enabled=True,
     if selected_camera >= len(keys):
         raise ValueError("Selected camera is outside this shot")
     budget = max(sample_budget, len(keys))
-    result = bytearray(HEADER.pack(MAGIC, sequence, ABI, 1, selected_camera,
+    master = compile_master(project) if project.camera_cuts else b""
+    flags = int(project.rotation_mode == "unwrapped") | int(project.interpolation == "smooth") << 1
+    result = bytearray(HEADER.pack(MAGIC, sequence, MASTER_ABI if master else ABI, 1, selected_camera,
                          len(keys), len(payload), budget, marker_budget, revision, session_id,
                          len(keys) * KEY_METADATA.size,
-                         int(project.rotation_mode == "unwrapped") | int(project.interpolation == "smooth") << 1, 0))
+                         flags | (FLAG_MASTER if master else 0), len(master)))
     result += struct.pack(f"<{len(keys)}d", *(float(key.time) for key in keys))
     from .native_path import CHANNELS
     # Prepare each channel once rather than evaluating/validating a whole shot
@@ -104,7 +112,7 @@ def build_visualization(project: Project | None, *, sequence=2, enabled=True,
             tangents.extend((TANGENT_MODES.index(tangent.mode), 0, incoming, outgoing))
         result += KEY_METADATA.pack(*(float(channel_value(key, name)) for name in CHANNELS),
                                     int(key.source == "attach"), 0, *tangents)
-    result += payload
+    result += payload + master
     if len(result) > MAPPING_BYTES:
         raise ValueError("Viewer packet exceeds its fixed mapping size")
     return bytes(result)

@@ -1,23 +1,23 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 1608,
+  "accounted_units": 1614,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 4,
-    "no independent lifecycle": 52,
+    "no independent lifecycle": 53,
     "stateful partial/open": 127,
     "generated data/schema": 11,
     "child-job contract open": 4,
-    "native owner/delegated contract open": 182,
+    "native owner/delegated contract open": 184,
     "offline-tool scope": 29
   },
   "families": {
     "L05": 24,
     "L03": 29,
-    "value": 52,
+    "value": 53,
     "generated": 11,
-    "L01": 131,
+    "L01": 133,
     "L02": 55,
     "L04": 76,
     "L06": 29
@@ -534,8 +534,58 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/camera_cuts.py",
+      "sha256": "0f82883b684ffd9c9bacd6460a74cd63e0e8d013751bcaf9de8a5901632ca40e",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_camera_cuts.py",
+        "native/tests/camera_cuts_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Multi-camera cut switcher: camera and cut-strip edits and the DLYCUT01 block.",
+        "classes": [],
+        "functions": [
+          "_round",
+          "_number",
+          "_known",
+          "_cameras",
+          "_normalized",
+          "select_camera",
+          "add_camera",
+          "rename_camera",
+          "delete_camera",
+          "_free_span",
+          "_sorted",
+          "add_cut",
+          "_cut",
+          "edit_cut",
+          "switch_cut",
+          "split_cut",
+          "delete_cut",
+          "pack",
+          "unpack",
+          "valid_action"
+        ],
+        "imports": [
+          "__future__",
+          "math",
+          "struct",
+          "dataclasses",
+          "path"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+    },
+    {
       "path": "dolly/camera_export.py",
-      "sha256": "b1d4f84d3b5d256caf0a4b73a3de38449d5ced2a490cac21b69d417b92fb73cc",
+      "sha256": "12835c12b6297e06ea119cbd554e67afa456821d48b3030fb3f4012a1ea8b11b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -568,6 +618,8 @@
           "horizontal_fov",
           "comp_size",
           "sample_camera",
+          "_sample_master",
+          "take_cuts",
           "_read_camera_json",
           "sample_camera_data",
           "sample_camera_bundle",
@@ -576,6 +628,7 @@
           "key_markers",
           "arrival_at",
           "native_lens",
+          "_rack_focus",
           "depth_of_field",
           "ae_vector",
           "ae_rotation",
@@ -584,6 +637,7 @@
           "continuous",
           "ae_rotations",
           "build_jsx",
+          "_jsx_cuts",
           "export_jsx",
           "usd_rotation",
           "usd_rotations",
@@ -598,12 +652,12 @@
         ],
         "imports": [
           "__future__",
-          "camera_bundle",
-          "file_ops",
-          "itertools",
-          "path",
+          "json",
+          "math",
           "pathlib",
-          "typing"
+          "typing",
+          "file_ops",
+          "path"
         ],
         "persistent_state_signals": [
           "file/process"
@@ -611,7 +665,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261122": "2026-11-22: no-overwrite publish now calls file_ops.publish_new (same rename/link semantics, cleanup kept in the caller). ExportCleanup scope unchanged.",
-      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model."
+      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/capture_estimate.py",
@@ -897,7 +952,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a",
+      "sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1014,50 +1069,52 @@
           "_dof_shader_compile_failed",
           "_diagnostics_destination",
           "_writable",
+          "_diagnostic_file_text",
           "_write_diagnostics_archive",
+          "_fill_diagnostics_archive",
           "_mount_listing",
           "_reported_forward_seek"
         ],
         "imports": [
-          "",
           "__future__",
-          "camera_commands",
-          "collections",
-          "console",
           "contextlib",
-          "convar_response",
+          "collections",
           "copy",
-          "crash_dumps",
           "dataclasses",
           "datetime",
-          "demo_packets",
-          "display",
-          "editing_session",
-          "export_timing",
-          "file_ops",
-          "follow_camera",
-          "follow_capabilities",
-          "follow_target",
-          "game_logging",
-          "game_ui_handoff",
-          "graphics_profiles",
-          "layer_modes",
-          "movie_audio",
-          "native_effects",
-          "pacing",
-          "path",
+          "json",
+          "logging",
+          "math",
+          "os",
           "pathlib",
+          "re",
+          "stat",
+          "tempfile",
+          "threading",
+          "time",
+          "zipfile",
+          "convar_response",
+          "debug_view",
+          "file_ops",
+          "path",
+          "camera_commands",
+          "export_timing",
+          "layer_modes",
+          "game_ui_handoff",
           "paused_flight",
+          "console",
+          "replays",
+          "demo_packets",
           "playback",
-          "player_layer",
+          "smoothing",
+          "display",
+          "pacing",
+          "runtime",
+          "native_effects",
           "preload",
           "replay_camera",
-          "replay_player_focus",
           "replay_warmup",
-          "replays",
-          "runtime",
-          "session_cleanup",
-          "smoothing"
+          "stage_mode"
         ],
         "persistent_state_signals": [
           "mutable instance",
@@ -1084,7 +1141,8 @@
       "reconciliation_20261201stageui": "2026-12-01 Phase C.2 home page Replay | Stage: library.json keeps session_mode and stage_map beside the replay sort (settings.json unchanged), the Launch Setup title-line switch and Stage Map card, START dispatch to start_stage with the Replay worker/cancel/progress lifecycle, the Console-driver refusal, replay-only seek and reconstructed-audio guards on a stage and stage startup wording; Python tests only (tests/test_stage_ui.py), no new TLA model.",
       "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
-      "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model."
+      "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/convar_response.py",
@@ -1253,7 +1311,7 @@
     },
     {
       "path": "dolly/curve_preview.py",
-      "sha256": "bd879429892b1c6f2c54d6c7593782d39dacc0f332888eaef4e4816af8fd4e4a",
+      "sha256": "30231c782792cf3fddb1358685371f8c6831304c1e802bcd96c2ba0b6751ca45",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1284,9 +1342,13 @@
           "configure"
         ],
         "imports": [
-          "",
           "__future__",
+          "copy",
           "dataclasses",
+          "logging",
+          "math",
+          "secrets",
+          "time",
           "native_bridge",
           "native_path",
           "path",
@@ -1299,7 +1361,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
-      "reconciliation_20261123": "2026-11-23: busy admission read is non-terminal"
+      "reconciliation_20261123": "2026-11-23: busy admission read is non-terminal",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/curve_workspace.py",
@@ -1914,7 +1977,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "542c52723b981ef033045de96438591de25cfb71f77f3d5d3fdeaca75a7ad508",
+      "sha256": "feb2653801649b489b7c80a61e8126accb777e6e69dfec26837f3f0b8541d371",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1941,34 +2004,121 @@
           "_object_select",
           "_object_delete",
           "_object_transform",
+          "_scene_catalog",
+          "_scene_index",
+          "_scene_point",
+          "_scene_drop_angles",
+          "_scene_position",
+          "_scene_changed",
+          "_scene_uid",
+          "_scene_merge_key",
+          "_scene_sandbox_active",
+          "_scene_place_prop",
+          "_scene_place_light",
+          "_scene_select",
+          "_scene_delete",
+          "_shown_move_project",
+          "_scene_transform",
+          "_scene_pose_values",
+          "_scene_set",
+          "_scene_set_light_type",
+          "_scene_set_color",
+          "_scene_set_intensity",
+          "_scene_set_radius",
+          "_scene_set_softness",
+          "_scene_set_cone",
+          "_scene_set_flags",
+          "_scene_set_model",
+          "_scene_request_thumbnail",
+          "_scene_prewarm",
+          "_scene_duplicate",
+          "_scene_clear_all",
+          "_scene_toggle_favorite",
+          "_scene_focus_camera",
+          "_scene_aim_from_camera",
+          "_scene_rig_key",
+          "_scene_rig_control",
+          "_scene_rig_bone",
+          "_scene_rig_reset",
+          "_scene_rig_preset",
+          "_scene_clip_name",
+          "_scene_clip_path",
+          "_scene_rig_clip",
+          "_scene_rig_freeze",
+          "_scene_rig_cloth",
+          "_scene_rig_detail",
+          "_scene_rig_ik",
+          "_scene_rig_mesh_groups",
+          "_scene_rig_prop",
+          "_scene_attach",
+          "_scene_add_three_point_rig",
+          "_scene_rig_target",
+          "_scene_rig_mirror",
+          "_scene_rig_pose_lib",
+          "_cinema_uid",
+          "_cinema_target",
+          "_cinema_anchor",
+          "_cinema_commit",
+          "_set_framing_guide",
+          "_set_camera_look_at",
+          "_set_camera_focus_target",
+          "_set_camera_shake",
+          "_cinema_name",
+          "_anim_of",
+          "_anim_playhead",
+          "_anim_set",
+          "_anim_prune",
+          "_anim_autokey_on",
+          "_shown_rig_pose",
+          "_autokeyed",
+          "_commit_edit",
+          "_anim_autokey",
+          "_anim_index",
+          "_anim_label",
+          "_scene_anim_timeline",
+          "_anim_chain",
+          "_anim_duplicate_after",
+          "_scene_anim_clip",
+          "_scene_anim_key",
+          "_camera_commit",
+          "_scene_anim_camera",
+          "_scene_anim_cut",
+          "_stage_fx_catalog",
+          "_stage_fx_target",
+          "_stage_fx_anchor",
+          "_stage_fx_world",
+          "_scene_anim_fx_add",
+          "_scene_anim_fx_edit",
           "_native_operation",
           "_pose_matches_key",
+          "_replay_tick",
+          "_tick_matches_key",
           "dispatch",
           "_dispatch",
+          "_request_snap",
+          "_panel_gate",
+          "_selected_matches",
           "_edit_camera_position_tangents",
           "_edit_camera_curve",
-          "_edit_camera_position",
+          "_check_full_shot_target",
           "_edit_camera_value",
           "_attach_edit"
         ],
         "imports": [
-          "",
           "__future__",
-          "bone_picker",
-          "curve_preview",
           "dataclasses",
-          "editor_actions",
-          "editor_dof",
-          "editor_publication",
-          "editor_view",
+          "weather",
+          "particles",
+          "copy",
+          "logging",
+          "math",
+          "time",
           "editor_wire",
-          "follow_camera",
           "native_effects",
-          "native_path",
-          "object_library",
           "path",
-          "replay_player_focus",
-          "video_export"
+          "video_export",
+          "editor_view",
+          "editor_publication"
         ],
         "persistent_state_signals": [],
         "includes": []
@@ -1995,7 +2145,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2032,7 +2183,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "369bbdccd2888e8cf3a05d9abf160854c078e0bfa439489a4689ecb238c96179",
+      "sha256": "68c3186a67e2940b434528a1ab6edad49a4b332b818108995bf808e6d082b776",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2060,21 +2211,14 @@
           "_pov_duration",
           "_attach_state",
           "visualization_session",
+          "_camera_signature",
           "_configure_visualization",
           "configure"
         ],
         "imports": [
-          "",
           "__future__",
-          "bone_picker",
-          "editor_actions",
-          "editor_dof",
-          "editor_wire",
-          "follow_camera",
-          "native_path",
-          "path",
-          "replay_camera",
-          "replay_events"
+          "logging",
+          "secrets"
         ],
         "persistent_state_signals": []
       },
@@ -2088,11 +2232,12 @@
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
-      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model."
+      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/editor_session.py",
-      "sha256": "b27cdda3083cd4e9897f8080d565832eb75b26daf16d95073629c50343523a25",
+      "sha256": "50bbe76229bc81396f51a0bf86493ed7e6e31fccc8a93b882cc317f164577093",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2123,18 +2268,17 @@
         "functions": [
           "configure",
           "dispatch",
-          "_dispatch",
           "snap_is_current",
+          "snap_result_current",
           "cancel_snap",
           "poll",
-          "close",
-          "snap_result_current"
+          "close"
         ],
         "imports": [
-          "",
-          "editor_publication",
-          "editor_view",
-          "native_bridge"
+          "logging",
+          "time",
+          "native_bridge",
+          "editor_publication"
         ],
         "persistent_state_signals": []
       },
@@ -2143,7 +2287,8 @@
       "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261121snapfail": "2026-11-21: 2026-11-21 Attach here reports why it could not keep the view",
-      "reconciliation_20261123": "2026-11-23: poll leaves a busy event queued; drops/errors keyed by bridge; close clears the curve preview and marks the editor closed; snap results correlated to the snap publication"
+      "reconciliation_20261123": "2026-11-23: poll leaves a busy event queued; drops/errors keyed by bridge; close clears the curve preview and marks the editor closed; snap results correlated to the snap publication",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/editor_view.py",
@@ -2184,7 +2329,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "b8694f7dcf76169e98a37997c8bc36b0b5608bfa56dd8fad3f6091cc65d29cce",
+      "sha256": "59385f3ebb4fb013c57f5933bf98ca82befc811d81b566ebf2d4b74ff215ec88",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2200,6 +2345,8 @@
         "functions": [
           "pack_prop_probe",
           "unpack_prop_probe_status",
+          "pack_debug_view",
+          "pack_scene_keys",
           "pack_framing_grid",
           "pack_level_view",
           "pack_camera_list",
@@ -2214,17 +2361,17 @@
           "_text",
           "_finite",
           "_uint",
+          "stage_step_bits",
+          "stage_step_fps",
           "pack_config",
           "unpack_status"
         ],
         "imports": [
           "__future__",
-          "_runtime_generated",
-          "editor_actions",
+          "math",
+          "struct",
           "editor_dof",
-          "follow_camera",
-          "native_effects",
-          "settings"
+          "_runtime_generated"
         ],
         "persistent_state_signals": [],
         "includes": []
@@ -2248,7 +2395,8 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -3714,7 +3862,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71",
+      "sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3765,28 +3913,41 @@
       "source_structure": {
         "module_purpose": "Bounded Windows shared-memory transport for the native render camera.",
         "classes": [
+          "NativeStatusBusy",
+          "NativeEditorStatusBusy",
           "NativeBridge"
         ],
         "functions": [
           "_intensity_bits",
+          "_next_even_sequence",
           "_winerror_from",
           "_load_atomic_library",
+          "_check_stage_name",
           "_number",
           "_pid"
         ],
         "imports": [
-          "",
           "__future__",
+          "ctypes",
           "collections",
           "copy",
-          "lite_mode",
-          "media_transport",
-          "native_capabilities",
+          "hashlib",
+          "json",
+          "math",
+          "mmap",
+          "os",
+          "re",
+          "struct",
+          "threading",
+          "time",
+          "uuid",
           "native_effects",
           "native_errors",
-          "particles",
           "path",
-          "runtime"
+          "particles",
+          "runtime",
+          "weather",
+          "media_transport"
         ],
         "persistent_state_signals": [
           "mutable instance",
@@ -3809,7 +3970,8 @@
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -3837,7 +3999,7 @@
     },
     {
       "path": "dolly/native_effects.py",
-      "sha256": "7ae73e70f5a1d66dabd5463377ff7f2d4f70387170f0a79de31b7d477ed9b8c7",
+      "sha256": "7b75b271aa6a5d44c319c1a167cfd6bc890507aa8d56f89f7d60ed08d9502407",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3856,17 +4018,21 @@
           "model_token",
           "compile_attach",
           "compile_effects",
+          "compile_cinema",
           "compile_shot",
           "supported_effects_catalog"
         ],
         "imports": [
+          "math",
+          "struct",
           "native_path",
           "path"
         ],
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model."
+      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/native_errors.py",
@@ -3893,7 +4059,7 @@
     },
     {
       "path": "dolly/native_path.py",
-      "sha256": "7e520b8208f4f3cb447d13bf6a3dd8fface183b4941b76b12cdf1df4e32c6c8e",
+      "sha256": "bf02bd6184737ed3d42644f81ea54b76dd1d9c76e4652b9718e0c72f3f68b04e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3909,16 +4075,20 @@
         "functions": [
           "compile_project",
           "_piece",
-          "_compile_track"
+          "_compile_track",
+          "compile_master",
+          "evaluate_blob"
         ],
         "imports": [
           "__future__",
           "bisect",
+          "struct",
           "path"
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/navigation.py",
@@ -4182,7 +4352,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "39c5d5a38b4b8c78434ad4c42f53d7dbab884dd2950e0e7eb48079790e513061",
+      "sha256": "a4910ae274f8f34c09df1f9b277b24ac94f53960b2e1d67298fe5743ac7e4592",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4230,6 +4400,8 @@
           "Keyframe",
           "TrackKey",
           "CvarTrack",
+          "ShotCamera",
+          "CameraCut",
           "CameraChannelSamples",
           "Project"
         ],
@@ -4252,22 +4424,38 @@
           "channel_value",
           "_validate_times",
           "_unwrap",
+          "branch_values",
           "_wrap",
           "_position_tangents",
           "_monotone_tangents",
           "_spline_tangents",
           "_validate_authored_segment",
-          "_sample"
+          "_auto_tangents",
+          "_sample",
+          "_parse_keyframes",
+          "default_camera_name",
+          "_camera_id",
+          "validate_camera_name",
+          "_cut_dict",
+          "_validate_cuts",
+          "_parse_cameras",
+          "_parse_cuts"
         ],
         "imports": [
           "__future__",
           "bisect",
           "dataclasses",
-          "file_ops",
-          "object_model",
-          "particles",
+          "json",
+          "math",
           "pathlib",
-          "typing"
+          "re",
+          "typing",
+          "particles",
+          "object_model",
+          "track_path",
+          "weather",
+          "cinema",
+          "file_ops"
         ],
         "persistent_state_signals": [
           "mutable instance",
@@ -4283,7 +4471,8 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: Project.weather (default off) is validated and written as format version 14 only when a preset is on.",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/paused_flight.py",
@@ -7038,7 +7227,7 @@
     },
     {
       "path": "dolly/ui/shot_commands.py",
-      "sha256": "c6a1430324a9e1fa334dcb3323984011abe55d9599f0a828acd0d6f472cf009c",
+      "sha256": "43114897b4da5ba3f384d5959bd88a4f4dab4dff9ee2b5287b592559a903b09b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -7065,6 +7254,7 @@
           "commit_camera",
           "delete_camera",
           "_rebase_track",
+          "anim_capture_plan",
           "finish_capture",
           "reset_rotation",
           "reset_aspect",
@@ -7072,6 +7262,8 @@
           "move_history"
         ],
         "imports": [
+          "copy",
+          "math",
           "path"
         ],
         "persistent_state_signals": []
@@ -7080,7 +7272,8 @@
       "reconciliation_20261118": "2026-11-18: Deleting the first camera moves the start by whole ticks and keeps every replay tick.",
       "reconciliation_20261120e": "2026-11-20: Replacing a camera's view keeps its source blend, like its tangents.",
       "reconciliation_20261120d3": "2026-11-20: Replace selected on an attached camera keeps its attach target, point, bone, offsets and options; the captured free pose replaces only the saved pose. A captured key that is itself attached keeps its own attach data.",
-      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model."
+      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/ui/sidebar.py",
@@ -7819,7 +8012,7 @@
     },
     {
       "path": "dolly/visualization_wire.py",
-      "sha256": "45f4b9941f21fe8844c57abc53a33329f23d19779e6e5edf63e8b107a4c964e2",
+      "sha256": "634d351d49c9aa1ca7bc63d5459e486f096851c5151405ff1d0a015a29ddc24f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -7838,12 +8031,15 @@
         ],
         "imports": [
           "__future__",
+          "math",
+          "struct",
           "native_path",
           "path"
         ],
         "persistent_state_signals": []
       },
-      "full_formal_signoff": false
+      "full_formal_signoff": false,
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "dolly/vpk_models.py",
@@ -8123,6 +8319,35 @@
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
     },
     {
+      "path": "native/include/dolly_blocking_overlay.hpp",
+      "sha256": "391770e809cbf6513614dd25ccd194ce42eb2986e3fbad06752a81858a46a519",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "native/tests/blocking_overlay_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "algorithm",
+          "array",
+          "cmath",
+          "cstddef",
+          "cstdint",
+          "vector",
+          "dolly_anim_timeline.hpp",
+          "dolly_clip_browse.hpp",
+          "dolly_visualization.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+    },
+    {
       "path": "native/include/dolly_bone_picker.hpp",
       "sha256": "e1a1570b7d5b540aa39d7a57dd5f3242d1fb752228739bb6e7243ee22cd12e0a",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -8148,6 +8373,34 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log"
+    },
+    {
+      "path": "native/include/dolly_camera_cuts.hpp",
+      "sha256": "ea1dafbc453ab63bf7acb83ca4c37cfbbb4a6ee8408b5b1bc094d402c1230d20",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L01",
+      "disposition": "native owner/delegated contract open",
+      "reason": "Native header/implementation participates in Camera/session/native command ownership. Declarations/value layouts delegate to implementation owners; inline atomics, callbacks and resource owners are not assumed stateless. Exact platform/native tests remain separate from TLA coverage.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_camera_cuts.py",
+        "native/tests/camera_cuts_tests.cpp"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [
+          "algorithm",
+          "cmath",
+          "cstddef",
+          "cstdint",
+          "cstring",
+          "vector",
+          "dolly_anim_timeline.hpp"
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/include/dolly_capabilities.hpp",
@@ -8430,7 +8683,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "4b207cb6f3f191b731b0768fc63b1ea788aa9f5ad484b8ef545dc96edf8ce487",
+      "sha256": "91621c3b18c13809290ad177efac7e730676be35e33cd2419b78d5cc6b44b175",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -8458,6 +8711,7 @@
           "dolly_anim_timeline.hpp",
           "dolly_cinema.hpp",
           "dolly_stage_fx.hpp",
+          "dolly_camera_cuts.hpp",
           "windows.h"
         ],
         "persistent_state_signals": [
@@ -8483,7 +8737,8 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -9737,7 +9992,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "ea55fa5cfdf9dfb4ead716a5a2b1b1b2262189069349a9587e51db7aed163508",
+      "sha256": "6e3136b5f8d7f85a72d0f3a67eed0395ef67ceaf674331f5765084c810fa0199",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9771,7 +10026,8 @@
       "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -9993,7 +10249,7 @@
     },
     {
       "path": "native/include/dolly_visualization.hpp",
-      "sha256": "d1ea41736dc9b863aec42167ea471403eb13d951741928d3a94da82960a9f3d7",
+      "sha256": "43afc004e26bd4a1ec355a7d8f841fbd355f4415ee121cddcc06ccf64326340b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10016,7 +10272,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model."
+      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/include/dolly_visualization_runtime.hpp",
@@ -10272,7 +10529,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "ef5499ef1df18ff05a855822c52dfb8b83548b5f15053d3975a0ae0ab3156db8",
+      "sha256": "02cdf9c566c156ecb1da6d284f9173ab3f95c8284d3783abdd4a5da2014b2fa4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10381,7 +10638,8 @@
       "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",
@@ -10408,7 +10666,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "3df5bfbd56aeb3e20cfda5ece92e005503aeab52e24d72c63bd98f6888bff26d",
+      "sha256": "4895aba54933e8bd919cc942406a8a1f030cbcc0006407e63d2777569cdbe84d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10444,7 +10702,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -11003,7 +11262,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "bf935bf25edc7268a0c16a6e32fc268c78944a529707eb4b072a1a597c49484a",
+      "sha256": "0350dbbd5f7b9240ab52e91c38a48e91b1f4eb8328e728c5de59b196ef3ae1b6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11072,7 +11331,8 @@
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -11564,7 +11824,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.cpp",
-      "sha256": "51ecc62d8dbf8aca3c95da3ddcb3974ca99a43c214703a99c3f524566f128173",
+      "sha256": "a228e469e47e80c6c2dc19a4afe4b8623ec6772e764915702532f2a3bc246d9b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11586,6 +11846,10 @@
           "dolly_visualization_runtime.hpp",
           "dolly_video.hpp",
           "dolly_reshade.hpp",
+          "dolly_scene_sandbox_runtime.hpp",
+          "dolly_anim_timeline.hpp",
+          "dolly_blocking_overlay.hpp",
+          "dolly_cinema.hpp",
           "algorithm",
           "cmath",
           "cstdio",
@@ -11601,11 +11865,12 @@
       "reconciliation_20261121attach": "2026-11-21: 2026-11-21 Attach here keeps the view and replaces Snap",
       "reconciliation_20261201stage": "2026-12-01 Phase C.1 Stage mode: stage:<map> identity in the existing demo_name fields (no ABI or mapping growth), session_matches after the heartbeat check, a QPC / fixed-step stage shot clock, EditorConfig.reserved bit 28 and EditorStatus.flags bit 7, the Hideout local-hero hide and the reserved sandbox Players owner; native/Python tests only, no new TLA model (prepared identity and identity-miss abstractions unchanged).",
       "reconciliation_20261201stageplay": "2026-12-01 Phase C.3 Stage playable hero: Midtown spawns selecthero hero_atlas plus spawn_hero_testing_controller (Esc -> SWAP HERO) after the NPC preamble with no spectator overlook, both maps open on owner game_ui with the normal HUD, toggle_game_ui(True) in Stage is Play hero (release, playable HUD with hud_free_cursor 0, NPCs kept off, no replay spectator/health checks), the configured Panel/GameUI/Flight bindings are the only in-game shortcuts in GameUI/Disabled owners, Stage Panel close and level view accept state.stage, the Play hero label, and the local-hero hide held through an armed take's pre-roll via stage::hides_local_hero; native/Python tests only, no new TLA model.",
-      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model."
+      "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "17a27f2325beffb4b365f9c959d72971cd13ecf8cfea64ccc6bbaec83f056aeb",
+      "sha256": "a0686b3f01230abfee3e2405a4e95c430a965ee53d29a91a8f118883a1536f9e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11648,11 +11913,12 @@
       "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock).",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "4be71f35369bab88bcef7e1c47d0d2c5ff417817633196cc57e769d7b0a62c6f",
+      "sha256": "777775262230960c4908b0c0350fe9a67847067151bee595ae77c8e74e79b230",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11680,6 +11946,7 @@
           "dolly_weather_runtime.hpp",
           "dolly_lens_rain_runtime.hpp",
           "dolly_retry_backoff.hpp",
+          "dolly_scene_sandbox_runtime.hpp",
           "MinHook.h",
           "d3d11_1.h",
           "dxgi.h",
@@ -11710,7 +11977,8 @@
       "reconciliation_20261201clippopup": "2026-12-01 Step 2b Browse clips popup: floating three-pane clip browser of the Rig drawer (scope, favorites, category and OK / RETARGET / ADDITIVE / STATIC status facets with live counts, multi-word search over a virtualized list, hover / selection / keyboard previews in game through scene_sandbox_runtime::set_clip_preview with a held time and In place, a 3D stick-figure preview sampled through scene_sandbox_runtime::sample_clip_pose, Apply as one action 173 and Freeze to pose as action 174). Pure badge, filter and stick projection math in dolly_clip_browse, covered by native/tests/clip_browse_tests.cpp and the overlay_smoke Rig tab regression.",
       "reconciliation_20261202stage36": "2026-12-02 Stage 36 drag / delete / scroll: Surface tile drags sample one drag-start full-screen depth snapshot (weather_runtime begin / pending / sample / clear, decoded per row for R24G8, R32 and R32G8X24, staging released at once, unavailable after four Presents with no depth) instead of the per-frame live probe, so the 3D drag preview can never occlude itself; the preview waits for the snapshot. Delete over a selected Anim clip or key (or over the dock) never fires SceneSandboxDelete; the dock deletes on Delete or Backspace and owns both keys. Backspace is not Stop while the Anim dock is open (overlay_anim_dock_open) or in an idle Stage. The Anim dock gains a vertical lane scrollbar in a 14 px gutter, NLE wheel rules (lanes scroll, Ctrl / Alt / ruler / bar zoom), 2D right / middle pan and a top resize grip pill. Covered by overlay_smoke --rail-check (surface snapshot and drag regressions) and --rail-rig (Anim dock).",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
-      "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model."
+      "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -12735,7 +13003,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "ad2587bca3e9d948423e74d695cb4928f2809184cd5ba650cdaada09416c7cff",
+      "sha256": "668df0040d9338a6d8b7a4bb8c59f30bd0fb2a2d584435142013d6c119604ad6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12763,11 +13031,13 @@
           "vector",
           "MinHook.h",
           "dolly_anim_timeline.hpp",
+          "dolly_blocking_overlay.hpp",
           "dolly_clip_service.hpp",
           "dolly_rig_appearance.hpp",
           "dolly_rig_cloth.hpp",
           "dolly_rig_expressions.hpp",
           "dolly_rig_ik.hpp",
+          "dolly_rig_morphs.hpp",
           "dolly_player_capture.hpp",
           "dolly_scene_sandbox_runtime.hpp",
           "dolly_weather_runtime.hpp"
@@ -12790,7 +13060,8 @@
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -13168,7 +13439,7 @@
     },
     {
       "path": "native/src/dolly_visualization.cpp",
-      "sha256": "1c4f647e7abc6a67a5a9d6b93510520f62e2d6841f49a8081266386a72b6c37d",
+      "sha256": "4a8d57c3900e0c0503690de86b52b1096d378bb5b8d25fef64f43ce2eebe6d68",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13193,11 +13464,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: native hardening/simplification (2026-11-23 sweep); see commit log",
-      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model."
+      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
     },
     {
       "path": "native/src/dolly_visualization_runtime_win.cpp",
-      "sha256": "eea44b8201b5f5df3d2a64caa81a1c45797906bcb261bd68fa3c63d40364f77b",
+      "sha256": "c4135826d5b6f9d8082392fb216692b053f2b9d0d9ab4357a0217ff2efd7ab18",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14800,7 +15072,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -14834,7 +15106,7 @@
       "instances": [
         "AttachObservationApi"
       ],
-      "owner_utf8_lf_sha256": "b27cdda3083cd4e9897f8080d565832eb75b26daf16d95073629c50343523a25"
+      "owner_utf8_lf_sha256": "50bbe76229bc81396f51a0bf86493ed7e6e31fccc8a93b882cc317f164577093"
     },
     "dolly/AudioWorkRetirement.tla": {
       "path": "dolly/clip_audio.py",
@@ -14877,7 +15149,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71"
+      "owner_utf8_lf_sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -14886,7 +15158,7 @@
         "dolly/CameraSessionJoin.cfg",
         "dolly/CameraSessionJoin-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -14898,7 +15170,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -14970,7 +15242,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -15027,7 +15299,7 @@
         "dolly/DollyRoot.cfg",
         "dolly/DollyRoot-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -15038,7 +15310,7 @@
       "instances": [
         "EditorEventQueueApi"
       ],
-      "owner_utf8_lf_sha256": "b27cdda3083cd4e9897f8080d565832eb75b26daf16d95073629c50343523a25"
+      "owner_utf8_lf_sha256": "50bbe76229bc81396f51a0bf86493ed7e6e31fccc8a93b882cc317f164577093"
     },
     "dolly/EncoderUnwind.tla": {
       "path": "dolly/player_layer.py",
@@ -15061,7 +15333,7 @@
       "instances": [
         "ExportCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "b1d4f84d3b5d256caf0a4b73a3de38449d5ced2a490cac21b69d417b92fb73cc"
+      "owner_utf8_lf_sha256": "12835c12b6297e06ea119cbd554e67afa456821d48b3030fb3f4012a1ea8b11b"
     },
     "dolly/FollowLens.tla": {
       "path": "dolly/follow_camera.py",
@@ -15079,7 +15351,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -15088,7 +15360,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71"
+      "owner_utf8_lf_sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -15128,7 +15400,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71"
+      "owner_utf8_lf_sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -15171,7 +15443,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -15267,7 +15539,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -15278,7 +15550,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -15326,7 +15598,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -15403,7 +15675,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71",
+      "owner_utf8_lf_sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -15439,7 +15711,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "39c5d5a38b4b8c78434ad4c42f53d7dbab884dd2950e0e7eb48079790e513061"
+      "owner_utf8_lf_sha256": "a4910ae274f8f34c09df1f9b277b24ac94f53960b2e1d67298fe5743ac7e4592"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",
@@ -15470,7 +15742,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "owner_utf8_lf_sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -15526,7 +15798,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71"
+      "owner_utf8_lf_sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -15628,7 +15900,7 @@
       "instances": [
         "CameraOwnershipApi"
       ],
-      "owner_utf8_lf_sha256": "c6a1430324a9e1fa334dcb3323984011abe55d9599f0a828acd0d6f472cf009c"
+      "owner_utf8_lf_sha256": "43114897b4da5ba3f384d5959bd88a4f4dab4dff9ee2b5287b592559a903b09b"
     },
     "dolly/ui/FadeSurface.tla": {
       "path": "dolly/ui/fade.py",
@@ -15703,7 +15975,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "ef5499ef1df18ff05a855822c52dfb8b83548b5f15053d3975a0ae0ab3156db8"
+      "owner_utf8_lf_sha256": "02cdf9c566c156ecb1da6d284f9173ab3f95c8284d3783abdd4a5da2014b2fa4"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -15751,7 +16023,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "ef5499ef1df18ff05a855822c52dfb8b83548b5f15053d3975a0ae0ab3156db8"
+      "owner_utf8_lf_sha256": "02cdf9c566c156ecb1da6d284f9173ab3f95c8284d3783abdd4a5da2014b2fa4"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -18944,10 +19216,16 @@
       "sha256": "74f164f9b7457f22be3d57d41643cad0c5343333a6bac8836c1eb8b68294e6cd"
     },
     {
+      "path": "dolly/camera_cuts.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "0f82883b684ffd9c9bacd6460a74cd63e0e8d013751bcaf9de8a5901632ca40e"
+    },
+    {
       "path": "dolly/camera_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b1d4f84d3b5d256caf0a4b73a3de38449d5ced2a490cac21b69d417b92fb73cc"
+      "sha256": "c120560ad51bb07dc9ce584ec7be74326fc58e1b79941ae07349f089716aea9f"
     },
     {
       "path": "dolly/capture_estimate.py",
@@ -18983,7 +19261,7 @@
       "path": "dolly/controller.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4cb373fcf26973aee7a2b58f237cdb9d5c4dcad03cd42853623a0a81d216b28a"
+      "sha256": "4099d348021a58edad948a5b528dd82e33cc4e8f9386097362c7f1feda828456"
     },
     {
       "path": "dolly/convar_response.py",
@@ -19031,7 +19309,7 @@
       "path": "dolly/curve_preview.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bd879429892b1c6f2c54d6c7593782d39dacc0f332888eaef4e4816af8fd4e4a"
+      "sha256": "30231c782792cf3fddb1358685371f8c6831304c1e802bcd96c2ba0b6751ca45"
     },
     {
       "path": "dolly/curve_workspace.py",
@@ -19127,7 +19405,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "542c52723b981ef033045de96438591de25cfb71f77f3d5d3fdeaca75a7ad508"
+      "sha256": "feb2653801649b489b7c80a61e8126accb777e6e69dfec26837f3f0b8541d371"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -19139,13 +19417,13 @@
       "path": "dolly/editor_publication.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "369bbdccd2888e8cf3a05d9abf160854c078e0bfa439489a4689ecb238c96179"
+      "sha256": "f13a139730eb099fc8122b3ad8e7d8d6fec7e582d20da16469cad27bc5d11c52"
     },
     {
       "path": "dolly/editor_session.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b27cdda3083cd4e9897f8080d565832eb75b26daf16d95073629c50343523a25"
+      "sha256": "50bbe76229bc81396f51a0bf86493ed7e6e31fccc8a93b882cc317f164577093"
     },
     {
       "path": "dolly/editor_view.py",
@@ -19157,7 +19435,7 @@
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b8694f7dcf76169e98a37997c8bc36b0b5608bfa56dd8fad3f6091cc65d29cce"
+      "sha256": "59385f3ebb4fb013c57f5933bf98ca82befc811d81b566ebf2d4b74ff215ec88"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -19361,7 +19639,7 @@
       "path": "dolly/native_bridge.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c0708f6ecd6f6db8d75735bec396b30e9a9ae0f918dcc912ae177a984c5c7e71"
+      "sha256": "a08848f8b0cb1c6bc90093128d2102d6f14960c01012743a30849f8c708b6e3f"
     },
     {
       "path": "dolly/native_capabilities.py",
@@ -19373,7 +19651,7 @@
       "path": "dolly/native_effects.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7ae73e70f5a1d66dabd5463377ff7f2d4f70387170f0a79de31b7d477ed9b8c7"
+      "sha256": "7b75b271aa6a5d44c319c1a167cfd6bc890507aa8d56f89f7d60ed08d9502407"
     },
     {
       "path": "dolly/native_errors.py",
@@ -19385,7 +19663,7 @@
       "path": "dolly/native_path.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7e520b8208f4f3cb447d13bf6a3dd8fface183b4941b76b12cdf1df4e32c6c8e"
+      "sha256": "0f6e83af564e13beac37850dcaf8e9fdaab83a1ae0c175c3b2ba336c86705450"
     },
     {
       "path": "dolly/navigation.py",
@@ -19439,7 +19717,7 @@
       "path": "dolly/path.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "39c5d5a38b4b8c78434ad4c42f53d7dbab884dd2950e0e7eb48079790e513061"
+      "sha256": "b2ec08c6a8cca8618c86c904dc80fedfdb16587a8254ef9e105fdaa59ae5a723"
     },
     {
       "path": "dolly/paused_flight.py",
@@ -19559,7 +19837,7 @@
       "path": "dolly/rig_pose.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ceceb200eabfb5f2e02da145762eb264b53b86c169d6528e24ad38e23cee32d9"
+      "sha256": "b7d0c22ef8cab2814e686fc2d4edf0af76e3b3ca0815f75a96f8ad508d097db4"
     },
     {
       "path": "dolly/runtime.py",
@@ -19975,7 +20253,7 @@
       "path": "dolly/ui/shot_commands.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c6a1430324a9e1fa334dcb3323984011abe55d9599f0a828acd0d6f472cf009c"
+      "sha256": "43114897b4da5ba3f384d5959bd88a4f4dab4dff9ee2b5287b592559a903b09b"
     },
     {
       "path": "dolly/ui/sidebar.py",
@@ -20071,7 +20349,7 @@
       "path": "dolly/visualization_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "45f4b9941f21fe8844c57abc53a33329f23d19779e6e5edf63e8b107a4c964e2"
+      "sha256": "634d351d49c9aa1ca7bc63d5459e486f096851c5151405ff1d0a015a29ddc24f"
     },
     {
       "path": "dolly/vpk_models.py",
@@ -20175,10 +20453,22 @@
       "sha256": "5f97ee5c8d6eb47586a99de72b9e0efc53a036cc4f6712d3b023b840838896f0"
     },
     {
+      "path": "native/include/dolly_blocking_overlay.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "391770e809cbf6513614dd25ccd194ce42eb2986e3fbad06752a81858a46a519"
+    },
+    {
       "path": "native/include/dolly_bone_picker.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "e1a1570b7d5b540aa39d7a57dd5f3242d1fb752228739bb6e7243ee22cd12e0a"
+    },
+    {
+      "path": "native/include/dolly_camera_cuts.hpp",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "ea1dafbc453ab63bf7acb83ca4c37cfbbb4a6ee8408b5b1bc094d402c1230d20"
     },
     {
       "path": "native/include/dolly_capabilities.hpp",
@@ -20256,7 +20546,7 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4b207cb6f3f191b731b0768fc63b1ea788aa9f5ad484b8ef545dc96edf8ce487"
+      "sha256": "91621c3b18c13809290ad177efac7e730676be35e33cd2419b78d5cc6b44b175"
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -20568,7 +20858,7 @@
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ea55fa5cfdf9dfb4ead716a5a2b1b1b2262189069349a9587e51db7aed163508"
+      "sha256": "6e3136b5f8d7f85a72d0f3a67eed0395ef67ceaf674331f5765084c810fa0199"
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -20628,7 +20918,7 @@
       "path": "native/include/dolly_visualization.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d1ea41736dc9b863aec42167ea471403eb13d951741928d3a94da82960a9f3d7"
+      "sha256": "6b119c276265b5df2b9d37ab37475f79353116f641fbfc026e29b93d72f9faad"
     },
     {
       "path": "native/include/dolly_visualization_runtime.hpp",
@@ -21411,7 +21701,7 @@
       "path": "native/src/bridge_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ef5499ef1df18ff05a855822c52dfb8b83548b5f15053d3975a0ae0ab3156db8"
+      "sha256": "02cdf9c566c156ecb1da6d284f9173ab3f95c8284d3783abdd4a5da2014b2fa4"
     },
     {
       "path": "native/src/dolly_anim_keys.hpp",
@@ -21423,7 +21713,7 @@
       "path": "native/src/dolly_anim_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "baa09f03f52d77818618c35d979c4234891ab1ced7ec0bc28a636c639c8904f5"
+      "sha256": "f65ae4b50ff82b275cab9a128e704ff25e03fdbbd483c66c15c314d34a532ccb"
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -21477,7 +21767,7 @@
       "path": "native/src/dolly_clip_service.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "39567f17fc15ee64b54b0889d4eea067efd643dd70ebe8b2071bf2414af38901"
+      "sha256": "923f86ed4f4ed4989621af343f7bf307e6d6b679924cdcf1379091e133af883c"
     },
     {
       "path": "native/src/dolly_clip_ui.hpp",
@@ -21543,7 +21833,7 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bf935bf25edc7268a0c16a6e32fc268c78944a529707eb4b072a1a597c49484a"
+      "sha256": "5a57ccc12afb640ea7b8c5e893bb4e19a2841901fdb3f8b235760820cac79441"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -21650,19 +21940,19 @@
       "path": "native/src/dolly_overlay_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2cc8ad12cd6f8896dcf46007f77a2a228979c1a51f2c48b3b192e0b6f583363c"
+      "sha256": "37bdb0083188f151df40c388f9bf9a65683fbc8dac2b076283be6a2d506075e9"
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "17a27f2325beffb4b365f9c959d72971cd13ecf8cfea64ccc6bbaec83f056aeb"
+      "sha256": "a0686b3f01230abfee3e2405a4e95c430a965ee53d29a91a8f118883a1536f9e"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4be71f35369bab88bcef7e1c47d0d2c5ff417817633196cc57e769d7b0a62c6f"
+      "sha256": "777775262230960c4908b0c0350fe9a67847067151bee595ae77c8e74e79b230"
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -21698,7 +21988,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c0c77451ee2a9a25eba8e5d7803bfa2378255d2df6a63b5fa6efe3e820cd5e0a"
+      "sha256": "eb805e3d538c386483534efac40c4012caf68285e578bf2191a74df80051be1c"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -21836,7 +22126,7 @@
       "path": "native/src/dolly_rig_pose.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ffdba10d17fe08793b8a18a463ba89f848d6cb36f92403af91243c5611dbfc13"
+      "sha256": "f0d94aed77be636ecaa4d0b99d9d515cbb47c0927686d6483f15c7c822ca65d9"
     },
     {
       "path": "native/src/dolly_rig_presets_generated.hpp",
@@ -21860,7 +22150,7 @@
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d2d6dac9e8a881bbdae73e127aa099c20e89fd4e9715df9b861add40aece5527"
+      "sha256": "81267329093737f206e57e5d3d8c57c86227cb89dfd542e42622308c4d07ef33"
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
@@ -21872,7 +22162,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "df0ccde9e741327da4536516f4410d292959220938e9cf5aa335d09be234b51c"
+      "sha256": "1d77d566133d9c3388b5329ddb10188dbf9648f06895a485fe1d197207342e47"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -21908,7 +22198,7 @@
       "path": "native/src/dolly_stage_fx_meta.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c7569167b729be0789d71eda2d6d120a2da342be7b282603829e4eaa4a890666"
+      "sha256": "6e490f5c6cc2adce178d976f5388bc67d85a4562f4ab353a5fa92b848f402c61"
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
@@ -21950,7 +22240,7 @@
       "path": "native/src/dolly_visualization.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "76ca6aff6c8c8bb0a935a428fe2c279897f5f0bf217ec8cffd652195b8a82dab"
+      "sha256": "d54da8ca5ef68ab9401aa9663a6a411283b640a64b803a0a0f5b2ee3f715472c"
     },
     {
       "path": "native/src/dolly_visualization_runtime_win.cpp",
@@ -22064,12 +22354,22 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/tests/blocking_overlay_tests.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/tests/bone_picker_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/tests/bridge_smoke.cpp",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/camera_cuts_tests.cpp",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -22736,6 +23036,11 @@
     },
     {
       "path": "tests/test_build_tooling.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_camera_cuts.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

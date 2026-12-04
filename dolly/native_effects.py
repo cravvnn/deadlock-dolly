@@ -9,7 +9,7 @@ block after the (possibly empty) attach block.
 """
 import math
 import struct
-from .native_path import compile_project, CHANNEL_RECORD, SEGMENT_TIMES
+from .native_path import compile_master, CHANNEL_RECORD, SEGMENT_TIMES
 from .path import Project, TrackKey, _monotone_tangents, CVAR_COMPONENTS, validate_cvar_value
 
 # ID order is stable across bridge versions. Native binding also checks the game's type.
@@ -76,30 +76,38 @@ def compile_attach(project):
     if not isinstance(project, Project):
         raise ValueError("Native attach compilation requires a Project")
     project.validate()
-    keys = project.keyframes
+    master = project.master_spans()
+    keys = project.all_camera_keys() if master else project.keyframes
     if not keys or not any(key.source == "attach" for key in keys):
         return b""
-    boundaries = sorted({0.0, *[float(key.time) for key in keys], float(project.duration)})
     blended = any(key.source_blend for key in keys)
+    # Cut strips: each span follows its own camera's attach keys.
+    spans = ([(begin, end, project.camera_keys(cam)) for begin, end, cam in master] if master
+             else [(0.0, float(project.duration), keys)])
     segments = []
-    next_key = 0
-    governing = None
-    for begin, end in zip(boundaries, boundaries[1:]):
-        if end <= begin:
-            continue
-        while next_key < len(keys) and float(keys[next_key].time) <= begin + 1e-9:
-            governing = keys[next_key]
-            next_key += 1
-        if governing is not None and governing.source == "attach":
-            attach = governing.attach
-            segments.append((begin, end, 1 | (2 if attach.hide_body else 0) |
-                             (4 if attach.clearance_mode == "auto" else 0) |
-                             (8 if attach.orientation_mode == "rigid" else 0) |
-                             (16 if attach.lock_vertical_aim else 0),
-                             attach, governing.source_blend))
-        else:
-            segments.append((begin, end, 0, None, governing.source_blend if governing else 0))
-    if blended and project.duration > 0 and float(keys[-1].time) == float(project.duration):
+    for span_begin, span_end, span_keys in spans:
+        times = [float(key.time) for key in span_keys]
+        boundaries = sorted({span_begin, *[time for time in times
+                                           if span_begin < time < span_end], span_end})
+        next_key = 0
+        governing = None
+        for begin, end in zip(boundaries, boundaries[1:]):
+            if end <= begin:
+                continue
+            while next_key < len(span_keys) and times[next_key] <= begin + 1e-9:
+                governing = span_keys[next_key]
+                next_key += 1
+            if governing is not None and governing.source == "attach":
+                attach = governing.attach
+                segments.append((begin, end, 1 | (2 if attach.hide_body else 0) |
+                                 (4 if attach.clearance_mode == "auto" else 0) |
+                                 (8 if attach.orientation_mode == "rigid" else 0) |
+                                 (16 if attach.lock_vertical_aim else 0),
+                                 attach, governing.source_blend))
+            else:
+                segments.append((begin, end, 0, None, governing.source_blend if governing else 0))
+    if (not master and blended and project.duration > 0
+            and float(keys[-1].time) == float(project.duration)):
         last = keys[-1]
         attach = last.attach if last.source == "attach" else None
         segments.append((float(project.duration), float(project.duration),
@@ -201,7 +209,9 @@ def compile_cinema(project):
 
 
 def compile_shot(project):
-    camera, effects, attach = (compile_project(project), compile_effects(project),
+    # Cut strips play the cut-assembled camera (compile_master); a shot
+    # without them compiles exactly as before.
+    camera, effects, attach = (compile_master(project), compile_effects(project),
                                compile_attach(project))
     cinema_block = compile_cinema(project)
     if cinema_block:

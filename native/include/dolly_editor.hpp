@@ -13,6 +13,7 @@
 #include "dolly_anim_timeline.hpp"
 #include "dolly_cinema.hpp"
 #include "dolly_stage_fx.hpp"
+#include "dolly_camera_cuts.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -292,7 +293,15 @@ enum class EditorAction : std::uint32_t {
     // and socket / bone target (rig::encode_attach_request); the pose is the
     // prop's new position, angles and scale (bone-local on attach, world on
     // detach). One Undo step either way.
-    SceneSandboxAttach
+    SceneSandboxAttach,
+    // Multi-camera cut switcher, appended strictly after 194 (editor_wire.
+    // CAMERA_CUT_ACTIONS, camera_cuts::valid_action). SceneAnimCamera: value
+    // the camera id, pose[0] op (0 edit it, 1 add the next camera, 2 delete
+    // it). SceneAnimCut: pose[0] op (0 add a cut of camera `value` at pose[1]
+    // for pose[2] s, 1 move / trim cut `value`, 2 switch it to camera pose[1],
+    // 3 split it at pose[1], 4 delete it). Each one Undo step.
+    SceneAnimCamera,
+    SceneAnimCut
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -389,8 +398,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxAdd) == 192 &&
               "Stable Stage FX action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxAttach) == 194,
               "Stable prop attachment action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxAttach;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 194, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimCamera) == 195 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimCut) == 196,
+              "Stable camera cut switcher action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimCut;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 196, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
@@ -756,6 +768,15 @@ static_assert(sizeof(EditorStageFxConfig) == 7704 &&
                       kEditorSceneAnimOffset + kEditorSceneAnimPageBytes &&
                   kEditorStageFxOffset + sizeof(EditorStageFxConfig) <= kMappingBytes,
               "DLYFX001 fits the Anim page's tail");
+// DLYCUT01: the shot's cameras and cut strips, in the gap between DLYANM01
+// (56,624) and DLYFX001 (57,344) of the Anim page.
+using EditorCameraCutsConfig = camera_cuts::WireBlock;
+constexpr std::size_t kEditorCameraCutsOffset = kEditorSceneAnimOffset + 56640;
+static_assert(kEditorCameraCutsOffset == kEditorSceneAnimOffset + camera_cuts::kPageOffset,
+              "DLYCUT01 offset matches dolly/camera_cuts.py PAGE_OFFSET");
+static_assert(kEditorCameraCutsOffset >= kEditorSceneAnimOffset + sizeof(anim::WireBlock) &&
+                  kEditorCameraCutsOffset + sizeof(EditorCameraCutsConfig) <= kEditorStageFxOffset,
+              "DLYCUT01 sits between DLYANM01 and DLYFX001");
 // ABI 2 rows (396 bytes) run over the retired ABI 1 rig slot at page + 25,600,
 // which nothing reads; the block still ends before the status tail at 28,672.
 static_assert(sizeof(SceneSandboxWireBlock) <= 28672, "DLYSCN01 ends before the status tail");
@@ -1046,6 +1067,11 @@ bool editor_apply_orbit_view(CameraPose& pose) noexcept;
 // touches saved cameras, camera sessions, recording or Replay playback.
 void editor_set_anim_camera_lock(bool locked) noexcept;
 bool editor_anim_camera_lock() noexcept;
+// Camera preview with cut strips: off (the default) follows the cut-assembled
+// camera (VisualizationPath::evaluate_master); on previews only the camera
+// being edited. Session state, lock-free.
+void editor_set_anim_camera_solo(bool solo) noexcept;
+bool editor_anim_camera_solo() noexcept;
 // Published level-view config (binding and normal framing); false while no
 // valid block has arrived.
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
@@ -1070,6 +1096,8 @@ std::shared_ptr<const rig::PoseConfig> editor_scene_rig_snapshot() noexcept;
 std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept;
 // The last accepted DLYFX001 Stage FX cues (null before the first block).
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept;
+// The last accepted DLYCUT01 cameras and cut strips (null before the first).
+std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept;
 // Live sandbox runtime diagnostics for the overlay: module availability, world,
 // spawned props/lights, loading and failed models, and the last error.
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;

@@ -104,7 +104,7 @@ def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float,
     left = min(max(bisect_right(times, begin) - 1, 0), len(times) - 2)
     t0, t1 = times[left], times[left + 1]
     if samples.interpolation == "step":
-        return 0, values[left], values[left], 0.0, 0.0
+        return 0, values[left], samples.evaluate(end), 0.0, 0.0
     if samples.tangents is None:
         return 1, samples.evaluate(begin), samples.evaluate(end), 0.0, 0.0
     outgoing = samples.outgoing_tangents or samples.tangents
@@ -151,3 +151,124 @@ def _compile_track(project: Project) -> bytes:
             kind, left, right, d0, d1 = _piece(channel, begin, end)
             result.extend(CHANNEL_RECORD.pack(kind, flags, left, right, d0, d1))
     return bytes(result)
+
+
+def compile_master(project: Project) -> bytes:
+    """The cut-assembled camera of a shot with cut strips as one path blob.
+
+    Each :meth:`Project.master_spans` span restricts its camera's exact
+    curves to the span (the same exact Hermite restriction Track uses; held
+    endpoints outside a camera's keys are constant). A cut is one step
+    segment ``[cut - CUT_HOLD, cut]`` holding the outgoing camera, so the
+    native evaluator (which keeps segments connected) switches cameras at
+    the cut time itself and never blends two cameras. A shot without cut
+    strips compiles exactly like :func:`compile_project`.
+    """
+    from .path import CUT_HOLD
+    if not isinstance(project, Project):
+        raise ValueError("Native camera compilation requires a Project")
+    project.validate()
+    spans = project.master_spans()
+    if not spans:
+        return compile_project(project)
+    lens = project.master_has_lens()
+    names = CHANNELS + (("lens_scale",) if lens else ())
+    flags = [int(name not in ("x", "y", "z") and (
+        project.lens_interpolation if name in ("aspect_ratio", "lens_scale")
+        else project.interpolation) != "spline") for name in names]
+    views = {}
+
+    def channels(cam):
+        if cam not in views:
+            view = project.camera_view(cam)
+            has_lens = any(key.lens_scale is not None for key in view.keyframes)
+            samples = {}
+            for name in names:
+                if name == "lens_scale" and not has_lens:
+                    samples[name] = None  # the default lens, held constant
+                else:
+                    samples[name] = view._camera_channel_samples(name)
+            views[cam] = samples
+        return views[cam]
+
+    def piece(samples, begin, end):
+        if samples is None:
+            return 1, .75, .75, 0.0, 0.0
+        times = samples.times
+        if len(times) == 1 or end <= times[0] or begin >= times[-1]:
+            held = samples.evaluate(begin)
+            return 1, held, held, 0.0, 0.0
+        return _piece(samples, begin, end)
+
+    pieces = []  # per span: [(begin, end, [(kind, left, right, d0, d1)] per channel)]
+    for index, (begin, end, cam) in enumerate(spans):
+        samples = channels(cam)
+        stop = end if index + 1 == len(spans) else end - CUT_HOLD
+        knots = {begin, stop}
+        for name in names:
+            channel = samples[name]
+            if channel is not None:
+                knots.update(t for t in channel.times if begin < t < stop)
+        knots = sorted(knots)
+        pieces.append([(left, right, [piece(samples[name], left, right) for name in names])
+                       for left, right in zip(knots, knots[1:])])
+    records = []
+    for index, span_pieces in enumerate(pieces):
+        records.extend(span_pieces)
+        if index + 1 < len(pieces):
+            # The cut: hold the outgoing camera's exact last value, then land
+            # on the incoming camera's exact first value at the cut time.
+            outgoing, incoming = span_pieces[-1], pieces[index + 1][0]
+            records.append((outgoing[1], incoming[0], [
+                (0, before[2], after[1], 0.0, 0.0)
+                for before, after in zip(outgoing[2], incoming[2])]))
+    if len(records) > MAX_CAMERA_KEYS - 1:
+        raise ValueError("These camera cuts need too many native segments; use fewer cameras")
+    first = [entry[1] for entry in records[0][2]]
+    last = [entry[2] for entry in records[-1][2]]
+    result = bytearray((LENS_HEADER if lens else HEADER).pack(
+        MAGIC, 2 if lens else VERSION, len(records), len(names), 0,
+        max(project.duration, records[-1][1]), records[0][0], records[-1][1], *first, *last,
+    ))
+    for begin, end, entries in records:
+        result.extend(SEGMENT_TIMES.pack(begin, end))
+        for flag, (kind, left, right, d0, d1) in zip(flags, entries):
+            result.extend(CHANNEL_RECORD.pack(kind, flag, left, right, d0, d1))
+    return bytes(result)
+
+
+def evaluate_blob(blob: bytes, time: float) -> tuple[float, ...]:
+    """Evaluate a compiled path blob like ``NativePath::evaluate`` (tests, tools)."""
+    version = struct.unpack_from("<I", blob, 8)[0]
+    header = LENS_HEADER if version == 2 else HEADER
+    channels = 8 if version == 2 else 7
+    fields = header.unpack_from(blob, 0)
+    count = fields[2]
+    first_time, last_time = fields[6], fields[7]
+    first, last = fields[8:8 + channels], fields[8 + channels:8 + 2 * channels]
+    if time <= first_time or not count:
+        return tuple(first)
+    if time >= last_time:
+        return tuple(last)
+    size = SEGMENT_TIMES.size + channels * CHANNEL_RECORD.size
+    begins = [SEGMENT_TIMES.unpack_from(blob, header.size + i * size)[0] for i in range(count)]
+    index = bisect_right(begins, time) - 1
+    offset = header.size + index * size
+    begin, end = SEGMENT_TIMES.unpack_from(blob, offset)
+    span = end - begin
+    u = (time - begin) / span
+    u2, u3 = u * u, u * u * u
+    result = []
+    for channel in range(channels):
+        kind, flags, left, right, d0, d1 = CHANNEL_RECORD.unpack_from(
+            blob, offset + SEGMENT_TIMES.size + channel * CHANNEL_RECORD.size)
+        value = left
+        if kind == 1:
+            value = (1 - u) * left + u * right
+        elif kind == 2:
+            value = ((2 * u3 - 3 * u2 + 1) * left + (u3 - 2 * u2 + u) * span * d0
+                     + (-2 * u3 + 3 * u2) * right + (u3 - u2) * span * d1)
+            if flags & 1:
+                value = max(min(left, right), min(max(left, right), value))
+        result.append(value)
+    return tuple(result)

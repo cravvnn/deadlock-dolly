@@ -59,7 +59,11 @@ CINEMA_FORMAT_VERSION = 18
 # "fx" list of anim_timeline). Written only while a cue exists, so every other
 # shot keeps its older version and its exact bytes.
 STAGE_FX_FORMAT_VERSION = 19
-LATEST_FORMAT_VERSION = STAGE_FX_FORMAT_VERSION
+# Multi-camera cut switcher (extra named cameras, cut strips and the camera
+# being edited). Written only while a shot holds more than the default Cam A
+# (or a cut strip), so every single-camera shot keeps its exact bytes.
+MULTICAM_FORMAT_VERSION = 20
+LATEST_FORMAT_VERSION = MULTICAM_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -586,6 +590,188 @@ def _sample(times: list[float], values: list[float], time: float,
     return value
 
 
+def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
+    """Parse one camera's saved keyframe list (validated later by Project)."""
+    keyframes: list[Keyframe] = []
+    for i, raw in enumerate(_array(raw_keys, "Camera keyframes")):
+        key = _object(raw, f"Camera keyframe {i}")
+        fields = CAMERA_FIELDS if version >= FORMAT_VERSION else _LEGACY_CAMERA_FIELDS
+        allowed = ("time", *fields)
+        if version >= ATTACH_FORMAT_VERSION:
+            allowed += ("source", "attach")
+        if version >= ROTATION_FORMAT_VERSION:
+            allowed += tuple("curve_" + channel for channel in CURVE_CHANNELS)
+        if version >= BLEND_FORMAT_VERSION:
+            allowed += ("source_blend",)
+        if version >= LENS_FORMAT_VERSION:
+            allowed += ("lens_scale",)
+        if version >= TANGENTS_FORMAT_VERSION:
+            allowed += ("tangents",)
+        _members(key, allowed, "camera keyframe")
+        # A corrupt v2 shot must never silently lose its authored zoom.
+        if version >= FORMAT_VERSION and "aspect_ratio" not in key:
+            raise ValueError(f"Camera keyframe {i} is missing required field: aspect_ratio")
+        if version == 1 and "fov" not in key:
+            raise ValueError(f"Camera keyframe {i} is missing required field: fov")
+        source = key.get("source", "free")
+        attach = None
+        raw_attach = key.get("attach")
+        if raw_attach is not None:
+            target = _object(raw_attach, f"Camera keyframe {i} attach")
+            attach_members = ("handle", "entity_id", "model", "point", "bone", "offset",
+                              "smoothing", "hide_body", "clearance_mode")
+            if version >= RIGID_ATTACH_FORMAT_VERSION:
+                attach_members += ("orientation_mode", "lock_vertical_aim")
+            _members(target, attach_members, "attach key")
+            offset = target.get("offset")
+            if isinstance(offset, list):
+                offset = tuple(offset)
+            try:
+                attach = AttachKey(**{**target, "offset": offset})
+            except TypeError as exc:
+                raise ValueError(f"Camera keyframe {i} attach has invalid fields") from exc
+        try:
+            # No FOV-to-aspect conversion is valid for the unreliable
+            # legacy free-camera FOV controls. Keep the old value as
+            # metadata and start migrated zoom keys at standard aspect.
+            pose = {name: key[name] for name in fields if name in key}
+            if "source_blend" in key:
+                pose["source_blend"] = key["source_blend"]
+            if "lens_scale" in key:
+                pose["lens_scale"] = key["lens_scale"]
+            if "tangents" in key:
+                raw_tangents = _object(key["tangents"], f"Camera keyframe {i} tangents")
+                _members(raw_tangents, POSITION_CHANNELS, "camera tangent channel")
+                tangents = {}
+                for channel, raw_tangent in raw_tangents.items():
+                    tangent_data = _object(raw_tangent, f"Camera keyframe {i}.{channel} tangent")
+                    _members(tangent_data, ("mode", "incoming", "outgoing"), "camera tangent")
+                    if "mode" not in tangent_data:
+                        raise ValueError("Camera tangent is missing required field: mode")
+                    tangent = CameraTangent(**tangent_data)
+                    _validate_camera_tangent(tangent, f"Camera keyframe {i}.{channel} tangent")
+                    if tangent.mode != "auto":
+                        tangents[channel] = tangent
+                pose["tangents"] = tangents
+            for channel in CURVE_CHANNELS:
+                field_name = "curve_" + channel
+                if field_name in key:
+                    pose[field_name] = key[field_name]
+            keyframes.append(Keyframe(time=key["time"], source=source, attach=attach, **pose))
+        except TypeError as exc:
+            raise ValueError(f"Camera keyframe {i} is missing required fields") from exc
+    return keyframes
+
+
+# -- multi-camera cut switcher ---------------------------------------------------
+# Camera 0 ("Cam A") is the shot's primary camera: its keys are the saved
+# "keyframes". Extra cameras 1..7 carry their own keys with the same schema.
+# Whichever camera is being edited (``Project.active_camera_id``) keeps its
+# keys in ``Project.keyframes`` so every existing camera tool edits it; its
+# ``ShotCamera`` entry then holds no keys. Saving always writes Cam A's keys
+# as "keyframes".
+MAX_CAMERAS = 8
+CAMERA_LETTERS = "ABCDEFGH"
+CAMERA_NAME_BYTES = 24   # the DLYCUT01 name field, UTF-8 with a NUL
+MAX_CAMERA_CUTS = 32
+CUT_MIN = 0.05
+CUT_TIME_LIMIT = 86400.0
+# The cut-assembled camera holds the outgoing camera for this long before a
+# cut, so the native path (which needs connected segments) switches with one
+# step segment and never blends two cameras.
+CUT_HOLD = 1e-6
+
+
+def default_camera_name(cam_id: int) -> str:
+    return f"Cam {CAMERA_LETTERS[cam_id]}"
+
+
+@dataclass
+class ShotCamera:
+    id: int
+    name: str
+    keyframes: list[Keyframe] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class CameraCut:
+    """One cut strip: ``cam_id`` owns ``[start_s, start_s + duration_s]``."""
+    cam_id: int
+    start_s: float
+    duration_s: float
+
+    @property
+    def end_s(self) -> float:
+        return self.start_s + self.duration_s
+
+
+def _camera_id(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < MAX_CAMERAS:
+        raise ValueError(f"{label} must be a camera id from 0 to {MAX_CAMERAS - 1}")
+    return value
+
+
+def validate_camera_name(name: Any) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Camera names must be nonempty text")
+    if any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF for c in name):
+        raise ValueError("Camera names cannot contain control characters")
+    if len(name.encode("utf-8")) >= CAMERA_NAME_BYTES:
+        raise ValueError(f"Camera names must be shorter than {CAMERA_NAME_BYTES} UTF-8 bytes")
+    return name
+
+
+def _cut_dict(cut: CameraCut) -> dict[str, Any]:
+    return {"cam_id": cut.cam_id, "start_s": cut.start_s, "duration_s": cut.duration_s}
+
+
+def _validate_cuts(cuts: Any, ids: Iterable[int]) -> None:
+    if not isinstance(cuts, list) or len(cuts) > MAX_CAMERA_CUTS:
+        raise ValueError(f"A shot holds at most {MAX_CAMERA_CUTS} camera cuts")
+    known = set(ids)
+    previous_end = -math.inf
+    for index, cut in enumerate(cuts):
+        if not isinstance(cut, CameraCut):
+            raise ValueError(f"Camera cut {index} must be a CameraCut")
+        if _camera_id(cut.cam_id, f"Camera cut {index} camera") not in known:
+            raise ValueError(f"Camera cut {index} names a camera that is not in the shot")
+        start = _finite(cut.start_s, f"Camera cut {index} start")
+        length = _finite(cut.duration_s, f"Camera cut {index} length")
+        if start < 0 or length < CUT_MIN - 1e-9 or start + length > CUT_TIME_LIMIT:
+            raise ValueError(f"Camera cut {index} must start at 0 s or later and last at least "
+                             f"{CUT_MIN:g} s")
+        if start < previous_end - 1e-9:
+            raise ValueError("Camera cuts must be sorted and must not overlap")
+        previous_end = start + length
+
+
+def _parse_cameras(raw: Any, version: int) -> list[ShotCamera]:
+    cameras = []
+    for index, item in enumerate(_array(raw, "Cameras")):
+        entry = _object(item, f"Camera {index}")
+        _members(entry, ("id", "name", "keyframes"), "camera")
+        if "id" not in entry or "name" not in entry:
+            raise ValueError(f"Camera {index} is missing its id or name")
+        cam_id = _camera_id(entry["id"], f"Camera {index} id")
+        if cam_id == 0 and "keyframes" in entry:
+            raise ValueError("Cam A keeps its keys in the shot's keyframes")
+        cameras.append(ShotCamera(cam_id, entry["name"],
+                                  _parse_keyframes(entry.get("keyframes", []), version)))
+    return cameras
+
+
+def _parse_cuts(raw: Any) -> list[CameraCut]:
+    cuts = []
+    for index, item in enumerate(_array(raw, "Camera cuts")):
+        entry = _object(item, f"Camera cut {index}")
+        _members(entry, ("cam_id", "start_s", "duration_s"), "camera cut")
+        try:
+            cuts.append(CameraCut(entry["cam_id"], entry["start_s"], entry["duration_s"]))
+        except KeyError as exc:
+            raise ValueError(f"Camera cut {index} is missing required fields") from exc
+    return cuts
+
+
 @dataclass(frozen=True)
 class CameraChannelSamples:
     """Immutable camera-only evaluator for a validated batch of graph samples.
@@ -631,6 +817,12 @@ class Project:
     anim_timeline: dict = field(default_factory=dict)
     # dolly.cinema settings; CINEMA_DEFAULT keeps the saved file unchanged.
     cinema: CinemaSettings = CINEMA_DEFAULT
+    # Multi-camera cut switcher (see ShotCamera). Empty for a single-camera
+    # shot; otherwise one entry per camera, Cam A (id 0) first.
+    cameras: list[ShotCamera] = field(default_factory=list)
+    camera_cuts: list[CameraCut] = field(default_factory=list)
+    # The camera being edited; its keys are ``keyframes``.
+    active_camera_id: int = 0
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -669,6 +861,45 @@ class Project:
             raise ValueError("Start tick must be a nonnegative integer")
         if _finite(self.tick_rate, "Tick rate") <= 0:
             raise ValueError("Tick rate must be positive")
+        self._validate_keyframes()
+
+        _array(self.tracks, "Cvar tracks")
+        seen: set[str] = set()
+        for i, track in enumerate(self.tracks):
+            if not isinstance(track, CvarTrack):
+                raise ValueError(f"Cvar track {i} must be a CvarTrack")
+            validate_cvar_name(track.name)
+            if track.name in seen:
+                raise ValueError(f"Duplicate cvar track: {track.name}")
+            seen.add(track.name)
+            _choice(track.interpolation, ("linear", "smooth", "step"), f"{track.name} interpolation")
+            _array(track.keys, f"{track.name} keys")
+            for index, key in enumerate(track.keys):
+                if not isinstance(key, TrackKey):
+                    raise ValueError(f"{track.name} key {index} must be a TrackKey")
+                validate_cvar_value(track.name, key.value, f"{track.name} key {index}.value")
+            _validate_times(track.keys, track.name)
+            if track.restore_value is not None:
+                validate_cvar_value(track.name, track.restore_value, f"{track.name} restore value")
+
+        _object(self.setup_values, "Setup values")
+        for name, value in self.setup_values.items():
+            validate_cvar_name(name)
+            validate_cvar_value(name, value, f"{name} setup value")
+
+        if not isinstance(self.objects, list) or len(self.objects) > MAX_OBJECTS:
+            raise ValueError(f"A shot can hold at most {MAX_OBJECTS} placed objects")
+        validate_objects(self.objects, "Placed objects")
+        anim_timeline.validate(self.anim_timeline)
+        if not isinstance(self.cinema, CinemaSettings):
+            raise ValueError("Cinematography settings are invalid")
+        # A target uid whose object is gone simply resolves to nothing; deleting
+        # an object clears it in the same Undo step (object_picker.remove).
+        self.cinema.validate()
+        self._validate_cameras()
+
+    def _validate_keyframes(self) -> None:
+        """Validate ``keyframes`` (the camera being edited)."""
         _array(self.keyframes, "Camera keyframes")
         for i, key in enumerate(self.keyframes):
             if not isinstance(key, Keyframe):
@@ -721,45 +952,175 @@ class Project:
                             f"Authored {channel.upper()} segment {index + 1}",
                         )
 
-        _array(self.tracks, "Cvar tracks")
-        seen: set[str] = set()
-        for i, track in enumerate(self.tracks):
-            if not isinstance(track, CvarTrack):
-                raise ValueError(f"Cvar track {i} must be a CvarTrack")
-            validate_cvar_name(track.name)
-            if track.name in seen:
-                raise ValueError(f"Duplicate cvar track: {track.name}")
-            seen.add(track.name)
-            _choice(track.interpolation, ("linear", "smooth", "step"), f"{track.name} interpolation")
-            _array(track.keys, f"{track.name} keys")
-            for index, key in enumerate(track.keys):
-                if not isinstance(key, TrackKey):
-                    raise ValueError(f"{track.name} key {index} must be a TrackKey")
-                validate_cvar_value(track.name, key.value, f"{track.name} key {index}.value")
-            _validate_times(track.keys, track.name)
-            if track.restore_value is not None:
-                validate_cvar_value(track.name, track.restore_value, f"{track.name} restore value")
+    def _validate_cameras(self) -> None:
+        """The multi-camera fields: camera list, cut strips and the active camera."""
+        if not isinstance(self.cameras, list) or len(self.cameras) > MAX_CAMERAS:
+            raise ValueError(f"A shot holds at most {MAX_CAMERAS} cameras")
+        ids = []
+        for index, camera in enumerate(self.cameras):
+            if not isinstance(camera, ShotCamera):
+                raise ValueError(f"Camera {index} must be a ShotCamera")
+            ids.append(_camera_id(camera.id, f"Camera {index} id"))
+            validate_camera_name(camera.name)
+        if ids and (ids[0] != 0 or ids != sorted(set(ids))):
+            raise ValueError("Cameras must start with Cam A and have unique, ascending ids")
+        active = _camera_id(self.active_camera_id, "Active camera")
+        if active not in (ids or [0]):
+            raise ValueError("The active camera is not in the shot")
+        for camera in self.cameras:
+            if camera.id == active:
+                if camera.keyframes:
+                    raise ValueError("The active camera keeps its keys in the shot's keyframes")
+                continue
+            if not isinstance(camera.keyframes, list):
+                raise ValueError(f"{camera.name} keyframes must be a list")
+            try:
+                self.camera_view(camera.id)._validate_keyframes()
+            except ValueError as exc:
+                raise ValueError(f"{camera.name}: {exc}") from exc
+        _validate_cuts(self.camera_cuts, ids or [0])
 
-        _object(self.setup_values, "Setup values")
-        for name, value in self.setup_values.items():
-            validate_cvar_name(name)
-            validate_cvar_value(name, value, f"{name} setup value")
+    # -- multi-camera views ------------------------------------------------------
 
-        if not isinstance(self.objects, list) or len(self.objects) > MAX_OBJECTS:
-            raise ValueError(f"A shot can hold at most {MAX_OBJECTS} placed objects")
-        validate_objects(self.objects, "Placed objects")
-        anim_timeline.validate(self.anim_timeline)
-        if not isinstance(self.cinema, CinemaSettings):
-            raise ValueError("Cinematography settings are invalid")
-        # A target uid whose object is gone simply resolves to nothing; deleting
-        # an object clears it in the same Undo step (object_picker.remove).
-        self.cinema.validate()
+    @property
+    def multicam(self) -> bool:
+        """Whether the shot uses more than the default single Cam A."""
+        return bool(self.camera_cuts) or len(self.cameras) > 1 or (
+            len(self.cameras) == 1 and self.cameras[0].name != default_camera_name(0))
+
+    def camera_ids(self) -> list[int]:
+        return [camera.id for camera in self.cameras] or [0]
+
+    def camera_entry(self, cam_id: int) -> ShotCamera | None:
+        return next((camera for camera in self.cameras if camera.id == cam_id), None)
+
+    def camera_name(self, cam_id: int) -> str:
+        camera = self.camera_entry(cam_id)
+        return camera.name if camera is not None else default_camera_name(cam_id)
+
+    def camera_keys(self, cam_id: int) -> list[Keyframe]:
+        """One camera's keys (the active camera's are ``keyframes``)."""
+        if cam_id == self.active_camera_id:
+            return self.keyframes
+        camera = self.camera_entry(cam_id)
+        if camera is None:
+            raise ValueError("That camera is not in the shot")
+        return camera.keyframes
+
+    def all_camera_keys(self) -> list[Keyframe]:
+        """Every camera's keys, the edited camera's first."""
+        keys = list(self.keyframes)
+        for camera in self.cameras:
+            if camera.id != self.active_camera_id:
+                keys.extend(camera.keyframes)
+        return keys
+
+    def camera_view(self, cam_id: int) -> "Project":
+        """A single-camera shot evaluating only ``cam_id`` (shared settings)."""
+        return replace(self, keyframes=list(self.camera_keys(cam_id)), cameras=[],
+                       camera_cuts=[], active_camera_id=0)
+
+    def with_active_camera(self, cam_id: int) -> "Project":
+        """A copy editing ``cam_id``: its keys move into ``keyframes``."""
+        if cam_id not in self.camera_ids():
+            raise ValueError("That camera is not in the shot")
+        if cam_id == self.active_camera_id:
+            return replace(self)
+        cameras = []
+        for camera in self.cameras:
+            if camera.id == self.active_camera_id:
+                cameras.append(replace(camera, keyframes=list(self.keyframes)))
+            elif camera.id == cam_id:
+                cameras.append(replace(camera, keyframes=[]))
+            else:
+                cameras.append(replace(camera, keyframes=list(camera.keyframes)))
+        return replace(self, keyframes=list(self.camera_keys(cam_id)), cameras=cameras,
+                       active_camera_id=cam_id)
+
+    def cut_at(self, time: float) -> CameraCut | None:
+        """The cut strip owning ``time``; a cut owns its end unless the next starts there."""
+        starts = [cut.start_s for cut in self.camera_cuts]
+        index = bisect_right(starts, time) - 1
+        if index < 0:
+            return None
+        cut = self.camera_cuts[index]
+        return cut if time <= cut.end_s + 1e-9 else None
+
+    def _playable(self, cam_id: int) -> int | None:
+        """``cam_id`` if it has keys, else Cam A, else any camera with keys."""
+        ids = self.camera_ids()
+        for candidate in (cam_id, 0, self.active_camera_id, *ids):
+            if candidate in ids and self.camera_keys(candidate):
+                return candidate
+        return None
+
+    def playback_camera_at(self, time: float) -> int | None:
+        """The camera playback shows at ``time``.
+
+        Without cut strips that is the camera being edited (single-camera
+        shots play exactly as before). With cuts, the strip covering ``time``
+        decides; uncovered time plays Cam A. A camera without keys falls back
+        to Cam A (then to any camera with keys).
+        """
+        if not self.camera_cuts:
+            return self.active_camera_id if self.keyframes else None
+        cut = self.cut_at(time)
+        return self._playable(cut.cam_id if cut is not None else 0)
+
+    def master_spans(self) -> list[tuple[float, float, int]]:
+        """The cut-assembled camera as contiguous ``(begin, end, camera)`` spans.
+
+        Spans cover ``0 .. duration`` (the last span holds past it); adjacent
+        spans of one camera merge. Empty without cut strips.
+        """
+        if not self.camera_cuts:
+            return []
+        end = self.duration
+        edges = sorted({0.0, end, *(t for cut in self.camera_cuts
+                                    for t in (cut.start_s, cut.end_s) if 0.0 <= t <= end)})
+        spans: list[tuple[float, float, int]] = []
+        for begin, finish in zip(edges, edges[1:]):
+            if finish - begin <= 4 * CUT_HOLD:
+                continue
+            cam = self.playback_camera_at((begin + finish) / 2)
+            if cam is None:
+                continue
+            if spans and spans[-1][2] == cam:
+                spans[-1] = (spans[-1][0], finish, cam)
+            elif spans:
+                spans[-1] = (spans[-1][0], begin, spans[-1][2])
+                spans.append((begin, finish, cam))
+            else:
+                spans.append((0.0, finish, cam))
+        return spans
+
+    def master_camera_at(self, time: float) -> tuple[int, float]:
+        """``(camera, evaluation time)`` of the cut-assembled camera at ``time``.
+
+        Within :data:`CUT_HOLD` before a cut the outgoing camera holds its
+        pose, exactly like the compiled native path's step segment.
+        """
+        spans = self.master_spans()
+        if not spans:
+            cam = self.playback_camera_at(time)
+            if cam is None:
+                raise ValueError("Add a camera keyframe before evaluating the shot")
+            return cam, time
+        index = max(0, bisect_right([span[0] for span in spans], time) - 1)
+        begin, end, cam = spans[index]
+        if index + 1 < len(spans) and time > end - CUT_HOLD:
+            return cam, end - CUT_HOLD
+        return cam, time
 
     @property
     def duration(self) -> float:
         """Last authored timestamp, including independent cvar tracks."""
         ends = [self.keyframes[-1].time] if self.keyframes else [0.0]
         ends.extend(track.keys[-1].time for track in self.tracks if track.keys)
+        # A multi-camera shot runs until its last camera key or cut strip.
+        ends.extend(camera.keyframes[-1].time for camera in self.cameras
+                    if camera.id != self.active_camera_id and camera.keyframes)
+        ends.extend(cut.end_s for cut in self.camera_cuts)
         return float(max(ends))
 
     def retime(self, tick_rate: float) -> None:
@@ -800,13 +1161,37 @@ class Project:
                   for track in self.tracks]
         # The animation timeline runs on the same shot seconds.
         anim = anim_timeline.retime(self.anim_timeline, factor)
-        replace(self, keyframes=keys, tracks=tracks, tick_rate=rate, anim_timeline=anim).validate()
+        # Every other camera and the cut strips move with the shot clock.
+        cameras = []
+        for camera in self.cameras:
+            if camera.id == self.active_camera_id or not camera.keyframes:
+                cameras.append(replace(camera, keyframes=list(camera.keyframes)))
+                continue
+            view = replace(self.camera_view(camera.id), tracks=[], anim_timeline={})
+            view.keyframes = [replace(key, tangents=dict(key.tangents)) for key in view.keyframes]
+            try:
+                view.retime(rate)
+            except ValueError as exc:
+                raise ValueError(f"{camera.name}: {exc}") from exc
+            cameras.append(replace(camera, keyframes=view.keyframes))
+        cuts = [CameraCut(cut.cam_id, round(cut.start_s * factor, 4) + 0.0,
+                          max(CUT_MIN, round(cut.duration_s * factor, 4)))
+                for cut in self.camera_cuts]
+        for index in range(1, len(cuts)):
+            previous = cuts[index - 1]
+            if cuts[index].start_s < previous.end_s:
+                cuts[index - 1] = replace(previous, duration_s=round(
+                    cuts[index].start_s - previous.start_s, 4))
+        replace(self, keyframes=keys, tracks=tracks, tick_rate=rate, anim_timeline=anim,
+                cameras=cameras, camera_cuts=cuts).validate()
         for key, retimed in zip(self.keyframes, keys):
             key.time, key.tangents, key.source_blend = retimed.time, retimed.tangents, retimed.source_blend
         for track, retimed in zip(self.tracks, tracks):
             for key, retimed_key in zip(track.keys, retimed.keys):
                 key.time = retimed_key.time
         self.anim_timeline = anim
+        self.cameras = cameras
+        self.camera_cuts = cuts
         self.tick_rate = rate
 
     def camera_channel_samples(self, name: str) -> CameraChannelSamples:
@@ -935,12 +1320,31 @@ class Project:
         """
         self.validate()
         time = _finite(time, "Evaluation time")
+        if self.camera_cuts:
+            # Cut strips: the cut-assembled camera, switching instantly.
+            return self._evaluate_master(time)
         if not self.keyframes:
             raise ValueError("Add a camera keyframe before evaluating the shot")
         result: dict[str, Any] = {}
         fields = CAMERA_FIELDS + (("lens_scale",) if any(k.lens_scale is not None for k in self.keyframes) else ())
         for name in fields:
             result[name] = self._camera_channel_samples(name).evaluate(time)
+        result["cvars"] = self._evaluate_cvars(time)
+        return result
+
+    def master_has_lens(self) -> bool:
+        return any(key.lens_scale is not None for key in self.all_camera_keys())
+
+    def _evaluate_master(self, time: float) -> dict[str, Any]:
+        """The cut-assembled camera of an already validated shot at ``time``."""
+        cam, at = self.master_camera_at(time)
+        view = self.camera_view(cam)
+        result: dict[str, Any] = {name: view._camera_channel_samples(name).evaluate(at)
+                                  for name in CAMERA_FIELDS}
+        if self.master_has_lens():
+            result["lens_scale"] = (view._camera_channel_samples("lens_scale").evaluate(at)
+                                    if any(k.lens_scale is not None for k in view.keyframes)
+                                    else channel_value(view.keyframes[0], "lens_scale"))
         result["cvars"] = self._evaluate_cvars(time)
         return result
 
@@ -1021,6 +1425,10 @@ class Project:
         if anim.get("fx"):
             version = STAGE_FX_FORMAT_VERSION
             particles_used = True
+        multicam = self.multicam
+        if multicam:
+            version = MULTICAM_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1039,14 +1447,25 @@ class Project:
             **({"weather": self.weather.to_dict()} if weather_used else {}),
             **({"anim_timeline": anim} if anim else {}),
             **({"cinema": self.cinema.to_dict()} if cinema_used else {}),
+            **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
             "setup_values": {name: _json_cvar_value(value) for name, value in self.setup_values.items()},
-            "keyframes": [_keyframe_dict(key) for key in self.keyframes],
+            "keyframes": [_keyframe_dict(key) for key in self.camera_keys(0)],
             "tracks": [{"name": track.name, "interpolation": track.interpolation,
                         "restore_value": _json_cvar_value(track.restore_value),
                         "keys": [{"time": key.time, "value": _json_cvar_value(key.value)} for key in track.keys]}
                        for track in self.tracks],
+        }
+
+    def _multicam_dict(self) -> dict[str, Any]:
+        cameras = self.cameras or [ShotCamera(0, default_camera_name(0))]
+        return {
+            "cameras": [{"id": camera.id, "name": camera.name, **(
+                {"keyframes": [_keyframe_dict(key) for key in self.camera_keys(camera.id)]}
+                if camera.id else {})} for camera in cameras],
+            "camera_cuts": [_cut_dict(cut) for cut in self.camera_cuts],
+            **({"active_camera": self.active_camera_id} if self.active_camera_id else {}),
         }
 
     @classmethod
@@ -1086,75 +1505,10 @@ class Project:
             allowed += ("anim_timeline",)
         if version >= CINEMA_FORMAT_VERSION:
             allowed += ("cinema",)
+        if version >= MULTICAM_FORMAT_VERSION:
+            allowed += ("cameras", "camera_cuts", "active_camera")
         _members(obj, allowed, "project")
-        keyframes: list[Keyframe] = []
-        for i, raw in enumerate(_array(obj.get("keyframes", []), "Camera keyframes")):
-            key = _object(raw, f"Camera keyframe {i}")
-            fields = CAMERA_FIELDS if version >= FORMAT_VERSION else _LEGACY_CAMERA_FIELDS
-            allowed = ("time", *fields)
-            if version >= ATTACH_FORMAT_VERSION:
-                allowed += ("source", "attach")
-            if version >= ROTATION_FORMAT_VERSION:
-                allowed += tuple("curve_" + channel for channel in CURVE_CHANNELS)
-            if version >= BLEND_FORMAT_VERSION:
-                allowed += ("source_blend",)
-            if version >= LENS_FORMAT_VERSION:
-                allowed += ("lens_scale",)
-            if version >= TANGENTS_FORMAT_VERSION:
-                allowed += ("tangents",)
-            _members(key, allowed, "camera keyframe")
-            # A corrupt v2 shot must never silently lose its authored zoom.
-            if version >= FORMAT_VERSION and "aspect_ratio" not in key:
-                raise ValueError(f"Camera keyframe {i} is missing required field: aspect_ratio")
-            if version == 1 and "fov" not in key:
-                raise ValueError(f"Camera keyframe {i} is missing required field: fov")
-            source = key.get("source", "free")
-            attach = None
-            raw_attach = key.get("attach")
-            if raw_attach is not None:
-                target = _object(raw_attach, f"Camera keyframe {i} attach")
-                attach_members = ("handle", "entity_id", "model", "point", "bone", "offset",
-                                  "smoothing", "hide_body", "clearance_mode")
-                if version >= RIGID_ATTACH_FORMAT_VERSION:
-                    attach_members += ("orientation_mode", "lock_vertical_aim")
-                _members(target, attach_members, "attach key")
-                offset = target.get("offset")
-                if isinstance(offset, list):
-                    offset = tuple(offset)
-                try:
-                    attach = AttachKey(**{**target, "offset": offset})
-                except TypeError as exc:
-                    raise ValueError(f"Camera keyframe {i} attach has invalid fields") from exc
-            try:
-                # No FOV-to-aspect conversion is valid for the unreliable
-                # legacy free-camera FOV controls. Keep the old value as
-                # metadata and start migrated zoom keys at standard aspect.
-                pose = {name: key[name] for name in fields if name in key}
-                if "source_blend" in key:
-                    pose["source_blend"] = key["source_blend"]
-                if "lens_scale" in key:
-                    pose["lens_scale"] = key["lens_scale"]
-                if "tangents" in key:
-                    raw_tangents = _object(key["tangents"], f"Camera keyframe {i} tangents")
-                    _members(raw_tangents, POSITION_CHANNELS, "camera tangent channel")
-                    tangents = {}
-                    for channel, raw_tangent in raw_tangents.items():
-                        tangent_data = _object(raw_tangent, f"Camera keyframe {i}.{channel} tangent")
-                        _members(tangent_data, ("mode", "incoming", "outgoing"), "camera tangent")
-                        if "mode" not in tangent_data:
-                            raise ValueError("Camera tangent is missing required field: mode")
-                        tangent = CameraTangent(**tangent_data)
-                        _validate_camera_tangent(tangent, f"Camera keyframe {i}.{channel} tangent")
-                        if tangent.mode != "auto":
-                            tangents[channel] = tangent
-                    pose["tangents"] = tangents
-                for channel in CURVE_CHANNELS:
-                    field_name = "curve_" + channel
-                    if field_name in key:
-                        pose[field_name] = key[field_name]
-                keyframes.append(Keyframe(time=key["time"], source=source, attach=attach, **pose))
-            except TypeError as exc:
-                raise ValueError(f"Camera keyframe {i} is missing required fields") from exc
+        keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
         for i, raw in enumerate(_array(obj.get("tracks", []), "Cvar tracks")):
             track = _object(raw, f"Cvar track {i}")
@@ -1199,6 +1553,17 @@ class Project:
                       anim_timeline=anim_timeline.validate(obj.get("anim_timeline")),
                       cinema=(CinemaSettings.from_dict(obj["cinema"])
                               if "cinema" in obj else CINEMA_DEFAULT))
+        cameras = _parse_cameras(obj.get("cameras", []), version)
+        cuts = _parse_cuts(obj.get("camera_cuts", []))
+        active = obj.get("active_camera", 0)
+        if cameras or cuts or "active_camera" in obj:
+            project.cameras = cameras
+            project.camera_cuts = cuts
+            project._validate_cameras_saved()
+            if "active_camera" in obj:
+                active_id = _camera_id(active, "Active camera")
+                if active_id:
+                    project = project.with_active_camera(active_id)
         project.validate()
         if version < TRACK_FORMAT_VERSION and project.interpolation == "track":
             raise ValueError("Track interpolation requires project version 15")
@@ -1209,6 +1574,14 @@ class Project:
                 or any(track.name in CVAR_COMPONENTS for track in project.tracks)):
             raise ValueError("Multi-component camera variables require project version 3")
         return project
+
+    def _validate_cameras_saved(self) -> None:
+        """Checks of a saved camera list before the active camera moves in."""
+        ids = [camera.id for camera in self.cameras]
+        if self.camera_cuts and not ids:
+            ids = [0]
+        if ids and (ids[0] != 0 or ids != sorted(set(ids))):
+            raise ValueError("Cameras must start with Cam A and have unique, ascending ids")
 
     def save(self, path: str | Path) -> None:
         """Write validated JSON atomically beside the destination."""

@@ -344,7 +344,12 @@ def configure(app, bridge, *, active, selected):
         if now-state.last_sent < CADENCE:
             return
         if state.compiled_project != draft.project:
-            state.compiled = build_visualization(draft.project, selected_camera=draft.index,
+            # The render-only preview draws the edited camera alone (ABI 4).
+            edited = (copy.copy(draft.project) if getattr(draft.project, "camera_cuts", None)
+                      else draft.project)
+            if edited is not draft.project:
+                edited.camera_cuts = []
+            state.compiled = build_visualization(edited, selected_camera=draft.index,
                 revision=draft.revision, session_id=draft.session)
             state.compiled_project = copy.deepcopy(draft.project)
         publish = getattr(bridge, "publish_visualization_preview", None)

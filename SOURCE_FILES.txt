@@ -1610,3 +1610,9 @@ native/include/dolly_stage_fx_meta.hpp
 native/src/dolly_stage_fx_meta.cpp
 native/tests/stage_fx_meta_tests.cpp
 tests/test_stage_fx.py
+dolly/camera_cuts.py
+native/include/dolly_camera_cuts.hpp
+native/include/dolly_blocking_overlay.hpp
+native/tests/camera_cuts_tests.cpp
+native/tests/blocking_overlay_tests.cpp
+tests/test_camera_cuts.py

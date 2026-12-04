@@ -273,11 +273,26 @@ STAGE_FX_ACTIONS = ("scene_anim_fx_add", "scene_anim_fx_edit")
 #                         One Undo step either way.
 # Exact id: 194 scene_sandbox_attach.
 SANDBOX_ATTACH_ACTIONS = ("scene_sandbox_attach",)
+# Multi-camera cut switcher (the Anim dock's Camera lane, dolly.camera_cuts),
+# appended strictly after 194:
+#   scene_anim_camera: value = camera id 0..7, pose[0] = op: 0 edit that
+#                      camera (its keys become the edited path), 1 add the
+#                      next camera and edit it (value 0), 2 delete that camera
+#                      (never Cam A) with its cut strips; pose[1..6] = 0
+#   scene_anim_cut: pose[0] = op: 0 add a cut of camera `value` at pose[1] s
+#                   for pose[2] s; 1 move / trim cut `value` (0..31) to
+#                   pose[1] start, pose[2] length, pose[6] = 1 merges a drag;
+#                   2 switch cut `value` to camera pose[1]; 3 split cut
+#                   `value` at pose[1] s; 4 delete cut `value`. Unused 0.
+# Every edit is one Undo step (a merged drag included).
+# Exact ids: 195 scene_anim_camera, 196 scene_anim_cut.
+CAMERA_CUT_ACTIONS = ("scene_anim_camera", "scene_anim_cut")
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
                   + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
                   + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
-                  + CINEMA_ACTIONS + STAGE_FX_ACTIONS + SANDBOX_ATTACH_ACTIONS)
+                  + CINEMA_ACTIONS + STAGE_FX_ACTIONS + SANDBOX_ATTACH_ACTIONS
+                  + CAMERA_CUT_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

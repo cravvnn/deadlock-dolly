@@ -21,7 +21,7 @@ the replay-event page:
 | replay event sideband | 2,125,824 | 32,768 |
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
-| **Anim timeline** (`DLYANM01` ABI 3, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
+| **Anim timeline** (`DLYANM01` ABI 3, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | total | | **2,269,184** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
@@ -513,7 +513,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 194` (193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 196` (194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -564,6 +564,8 @@ preset action, 168 before the stage 3 rig actions).
 | 192 | `scene_anim_fx_add` | `vpk_particles.idx` row id | attach uid in `pose[0]` (`0` world), anchor `0..5` in `pose[1]`, start in `pose[2]`, length in `pose[3]`, world point or offset in `pose[4..6]` |
 | 193 | `scene_anim_fx_edit` | cue index `0..31` | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`), then zeros |
 | 194 | `scene_sandbox_attach` | `index + 64 * op + 4096 * parent + 262144 * target` (`rig_pose.encode_attach_request`): prop index, op `0` detach / `1` attach, character index, socket `0..4` or bone key | position, angles, scale in `pose[0..6]`: bone-local on attach (Snap to bone zeroes the offset, Keep world pose keeps the prop in place), world on detach (baked so it never jumps) |
+| 195 | `scene_anim_camera` | camera id `0..7` (Cam A..H) | op in `pose[0]` (`0` edit this camera, `1` + New Cam, `2` delete it; Cam A cannot be deleted), then zeros |
+| 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`; `4` delete), then zeros |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -687,6 +689,52 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
 Deleting an object drops the cues attached to it in the same Undo step; a
 retime scales the cues with the timeline. The project JSON is version 19 only
 while a cue exists.
+
+### Camera cuts (`DLYCUT01`, 640 bytes)
+
+The multi-camera cut switcher: up to eight named cameras (Cam A..H, ids
+`0..7`) and up to 32 cut strips on the Anim dock's Cuts lane. Cam A is the
+shot's own `keyframes`; the camera being edited (`active_camera`) swaps its
+keys into `Project.keyframes`, so capture, Replace, Delete, the gold diamonds
+and the path viewer edit it unchanged. Published at
+`kEditorCameraCutsOffset = kEditorSceneAnimOffset + 56640`
+(`camera_cuts.CUTS_OFFSET`, 2,260,288) in the gap between `DLYANM01` and
+`DLYFX001`, so `kMappingBytes` does not change. Seqlocked like the other
+editor blocks; a block that fails validation is ignored whole. Packed
+little-endian:
+
+```
+char     magic[8]          "DLYCUT01"
+uint32   sequence          seqlock, odd while writing
+uint32   abi               1
+uint32   active            the edited camera id (its bit is set in camera_mask)
+uint32   camera_mask       bit per camera; bit 0 (Cam A) always set
+uint32   cut_count         0..32
+uint32   flags             0
+uint32   keys[8]           key count per camera (0 for a missing one)
+char     names[8][24]      NUL-terminated camera names
+struct { uint32 cam_id; float start; float duration; } cuts[32]
+```
+
+Cuts are sorted and never overlap; each is at least 0.05 s. Playback rule:
+with no cuts the edited camera plays; with cuts the cut owning the time
+decides (a cut owns its end unless the next one starts there) and time no
+cut covers plays Cam A; a camera without keys falls back to Cam A. Cuts are
+instant: the path viewer carries the cut-assembled camera as an extra
+`NativePath` (viewer ABI 5: header flag bit 2, its byte size in the header's
+last word, appended after the edited camera's path), each cut a 1 us step
+segment from the outgoing camera's exact last value to the incoming camera's
+first, so playback, Camera Lock, the free-cam frustum and video export never
+smear between cameras. A shot without cuts keeps viewer ABI 4 and is
+byte-identical to before. The After Effects `.jsx` holds the key before
+each cut (HOLD interpolation, plus a comp marker per cut) and the Blender
+`.usda` writes a held sample 1/1000 frame before each cut (`cameraCuts` in
+its `customLayerData`).
+
+The project JSON is version 20 only while the shot has more than Cam A, a
+renamed Cam A or a cut (`cameras`, `camera_cuts`, `active_camera`); a
+single-camera shot saves exactly as before. Every camera and cut edit is one
+Undo step; a cut drag merges into one.
 
 ### Stage FX block (`DLYFX001`, 7,704 bytes)
 

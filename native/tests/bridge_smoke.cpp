@@ -3125,6 +3125,52 @@ void editor_framing_checks() {
                     "A malformed attachment action entered the event ring");
             dolly::gAcknowledged = dolly::gLastEvent;
         }
+        // Multi-camera cut switcher (195 cameras, 196 cut strips).
+        {
+            const AnimCase camera_cases[] = {
+                {EditorAction::SceneAnimCamera, 2, {0, 0, 0, 0, 0, 0, 0}, "edit Cam C"},
+                {EditorAction::SceneAnimCamera, 0, {1, 0, 0, 0, 0, 0, 0}, "+ New Cam"},
+                {EditorAction::SceneAnimCamera, 3, {2, 0, 0, 0, 0, 0, 0}, "delete Cam D"},
+                {EditorAction::SceneAnimCut, 1, {0, 1.25, 2.0, 0, 0, 0, 0}, "cut to Cam B"},
+                {EditorAction::SceneAnimCut, 0, {1, 0.5, 1.5, 0, 0, 0, 1}, "cut move/trim"},
+                {EditorAction::SceneAnimCut, 0, {2, 3, 0, 0, 0, 0, 0}, "switch camera"},
+                {EditorAction::SceneAnimCut, 0, {3, 1.0, 0, 0, 0, 0, 0}, "split at playhead"},
+                {EditorAction::SceneAnimCut, 31, {4, 0, 0, 0, 0, 0, 0}, "delete cut"},
+            };
+            for (const auto& c : camera_cases) {
+                dolly::gAcknowledged = dolly::gLastEvent;
+                const auto serial = dolly::gLastEvent;
+                const bool queued = editor_enqueue(c.action, c.value, &c.pose);
+                const auto& event = dolly::gEvents[serial % kEditorEventCount];
+                if (!queued || dolly::gLastEvent != serial + 1 ||
+                    event.action != std::uint32_t(c.action) || event.value != c.value ||
+                    event.pose[0] != c.pose[0] || event.pose[1] != c.pose[1] ||
+                    event.pose[6] != c.pose[6])
+                    throw std::runtime_error(
+                        std::string("Camera cut action was dropped by editor_enqueue: ") + c.what);
+            }
+            require(std::uint32_t(EditorAction::SceneAnimCamera) == 195 &&
+                        std::uint32_t(EditorAction::SceneAnimCut) == 196,
+                    "Camera cut action ids moved");
+            dolly::gAcknowledged = dolly::gLastEvent;
+            CameraPose camera_junk{0, 1, 0, 0, 0, 0, 0};
+            CameraPose cut_short{0, 1.0, 0.01, 0, 0, 0, 0};
+            CameraPose cut_add_merge{0, 1.0, 1.0, 0, 0, 0, 1};
+            CameraPose cut_switch_far{2, 8, 0, 0, 0, 0, 0};
+            CameraPose cut_bad_op{5, 0, 0, 0, 0, 0, 0};
+            CameraPose camera_select{0, 0, 0, 0, 0, 0, 0};
+            require(!editor_enqueue(EditorAction::SceneAnimCamera, 1, &camera_junk) &&
+                        !editor_enqueue(EditorAction::SceneAnimCamera, 8, &camera_select) &&
+                        !editor_enqueue(EditorAction::SceneAnimCamera, 1) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 1, &cut_short) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 1, &cut_add_merge) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 0, &cut_switch_far) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 0, &cut_bad_op) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 32, &camera_select) &&
+                        !editor_enqueue(EditorAction::SceneAnimCut, 0.5, &camera_select),
+                    "A malformed camera cut action entered the event ring");
+            dolly::gAcknowledged = dolly::gLastEvent;
+        }
     }
     dolly::gAcknowledged = dolly::gLastEvent;
     const auto preparation_serial = dolly::gLastEvent;

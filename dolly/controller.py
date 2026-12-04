@@ -2687,7 +2687,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 raise RuntimeError("Player POV recording requires a replay session.")
             self._recording_warmup = None
             project.validate()
-            if project.tracks or project.setup_values or any(k.source != "free" for k in project.keyframes):
+            if project.tracks or project.setup_values or any(k.source != "free" for k in project.all_camera_keys()):
                 raise ValueError("POV export requires a segment without camera/effect overrides.")
             if self._recorder_active():
                 raise RuntimeError("Finish the current recording before preparing another.")
@@ -3231,11 +3231,11 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def _validate_project(self, project):
         project.validate()
-        if any(k.lens_scale is not None for k in project.keyframes) and self._native_bridge() is None:
+        if any(k.lens_scale is not None for k in project.all_camera_keys()) and self._native_bridge() is None:
             raise ValueError("This shot contains a captured lens and requires the Native camera backend.")
-        if not project.keyframes:
+        if not (project.keyframes or project.camera_cuts and project.all_camera_keys()):
             raise ValueError("Add at least one camera keyframe.")
-        for key in project.keyframes:
+        for key in project.all_camera_keys():
             frame_commands(project.evaluate(key.time), self.lens_cvar)
         names = set(project.setup_values)
         for track in project.tracks:
@@ -3245,7 +3245,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             for key in track.keys:
                 frame_commands(project.evaluate(key.time), self.lens_cvar)
             if track.restore_value is not None:
-                restore_frame = project.evaluate(project.keyframes[0].time)
+                restore_frame = project.evaluate(project.all_camera_keys()[0].time)
                 restore_frame["cvars"] = {track.name: track.restore_value}
                 frame_commands(restore_frame, self.lens_cvar)
         if names.intersection(LEGACY_FOV_CONTROLS | {ASPECT_CVAR}):
@@ -3791,6 +3791,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         template.curve_pitch = template.curve_yaw = template.curve_roll = None
         template.tangents = {}
         view.keyframes = [template]
+        view.cameras, view.camera_cuts, view.active_camera_id = [], [], 0
         view.tracks = []
         view.objects = []
         from .cinema import CINEMA_DEFAULT
@@ -4074,6 +4075,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             # A private constant camera replaces only the runtime preview. The
             # user's saved camera positions/times remain in their project.
             preview.keyframes = [Keyframe(time=shot_time, **pose)]
+            preview.cameras, preview.camera_cuts, preview.active_camera_id = [], [], 0
             if current.get("applied_fov") is not None:
                 preview.keyframes[0].lens_scale = math.tan(math.radians(current["applied_fov"] / 2)) / pose["aspect_ratio"]
             self._snapshot(project)
@@ -5647,7 +5649,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     self._require_native_demo(self._native_last_status)
                     if positioned_demo.get("replay_warmup", {}).get("performed"):
                         self._check_warmed_native_view(self._native_last_status, frame, positioned_demo["tick"],
-                            attached=any(key.source != "free" for key in project.keyframes))
+                            attached=any(key.source != "free" for key in project.all_camera_keys()))
                     if frozen and (not self._native_last_status.get("paused") or
                                    int(self._native_last_status["tick"]) != positioned_demo["tick"]):
                         raise RuntimeError("The replay moved while preparing frozen native preview. Pause it and retry.")

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from dolly import anim_timeline, editor_session, editor_wire, media_wire, stage_fx
+from dolly import anim_timeline, camera_cuts, editor_session, editor_wire, media_wire, stage_fx
 from dolly import native_bridge as nb
 
 
@@ -226,9 +226,13 @@ class BlockPublishTests(unittest.TestCase):
              + bytes(object_wire.SCENE_ANIM_OFFSET - object_wire.SCENE_RIG_OFFSET
                      - object_wire.SCENE_RIG.size)
              + anim_timeline.pack(4, {}, [])
-             # The DLYFX001 Stage FX cues sit in the Anim page's tail (none, 4).
-             + bytes(stage_fx.FX_OFFSET - object_wire.SCENE_ANIM_OFFSET
+             # DLYCUT01 (the shot's cameras and cut strips: Cam A only, 4)
+             # sits in the gap before the Anim page's tail.
+             + bytes(camera_cuts.CUTS_OFFSET - object_wire.SCENE_ANIM_OFFSET
                      - len(anim_timeline.pack(4, {}, [])))
+             + camera_cuts.pack(4, None)
+             # The DLYFX001 Stage FX cues sit in the Anim page's tail (none, 4).
+             + bytes(stage_fx.FX_OFFSET - camera_cuts.CUTS_OFFSET - camera_cuts.BLOCK_BYTES)
              + stage_fx.pack(4, [])),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),

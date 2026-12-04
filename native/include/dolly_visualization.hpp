@@ -14,12 +14,15 @@ constexpr std::size_t kVisualizationMappingBytes = 2 * 1024 * 1024;
 constexpr std::size_t kVisualizationHeaderBytes = 64;
 constexpr std::size_t kVisualizationMaxSamples = 4096;
 constexpr std::size_t kVisualizationMaxMarkers = 128;
-constexpr std::uint32_t kVisualizationAbi = 4;
+constexpr std::uint32_t kVisualizationAbi = 5;
 
 // Header offsets match dolly.visualization_wire. The caller checks its
 // seqlock, then passes precisely header + times + metadata + camera-path bytes.
 // ABI3 adds full-shot authoring/source metadata and an opened-shot identity.
 // ABI4 adds saved/effective XYZ slope modes/pairs and the Smooth-position flag.
+// ABI5 (only a shot with camera cut strips) appends the cut-assembled camera
+// path after the edited camera's: flag bit 2 marks it, the last header word
+// holds its byte length.
 #pragma pack(push, 1)
 struct VisualizationHeader {
     char magic[8];
@@ -31,6 +34,11 @@ struct VisualizationHeader {
 };
 #pragma pack(pop)
 static_assert(sizeof(VisualizationHeader) == kVisualizationHeaderBytes, "Viewer header layout");
+
+// Validates a DLYVIS01 header (ABI 1..kVisualizationAbi) and computes the total
+// packet size in bytes (including ABI 5's trailing master camera path).
+bool visualization_header_packet_bytes(const VisualizationHeader& header,
+                                       std::size_t& bytes) noexcept;
 
 struct VisualizationCamera {
     CameraPose pose{};
@@ -60,6 +68,17 @@ public:
     // supported aspect/framing channel. Lock-free and allocation-free.
     bool evaluate_pose(double time, CameraPose& out,
                        double* lens_scale = nullptr) const noexcept;
+    // Camera cut strips: the cut-assembled camera (every camera, switching
+    // instantly at each cut), evaluated like evaluate_pose. False without it.
+    bool has_master() const noexcept { return has_master_; }
+    bool evaluate_master(double time, CameraPose& out,
+                         double* lens_scale = nullptr) const noexcept;
+    // evaluate_master when present (and `solo` is off), else evaluate_pose.
+    bool evaluate_playback(double time, CameraPose& out, double* lens_scale = nullptr,
+                           bool solo = false) const noexcept {
+        return has_master_ && !solo ? evaluate_master(time, out, lens_scale)
+                                    : evaluate_pose(time, out, lens_scale);
+    }
     const std::vector<CameraPose>& points() const noexcept { return points_; }
     const std::vector<double>& point_times() const noexcept { return point_times_; }
     // Every authored key, independent of the world-guide marker budget.
@@ -87,6 +106,8 @@ private:
     std::vector<std::uint8_t> channel_breaks_;
     std::vector<VisualizationCamera> cameras_;
     NativePath path_;
+    NativePath master_;
+    bool has_master_ = false;
 };
 
 // Full-shot graph actions use viewer metadata rather than weakening the

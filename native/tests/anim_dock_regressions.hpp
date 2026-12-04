@@ -1595,6 +1595,118 @@ static void anim_dock_regressions(const char* output) {
             move(ImVec2(-100, -100));
             settle(2);
             capture("anim_camera_lock_off_warp");
+            // Multi-camera cut switcher: the Camera lane's label is the camera
+            // selector pill (Cam A), clear of Guides / Cam and the 0 s diamond;
+            // a single-camera shot shows no Cuts lane.
+            {
+                auto press = [&](ImGuiKey key) {
+                    io.AddKeyEvent(key, true);
+                    frame();
+                    io.AddKeyEvent(key, false);
+                    frame();
+                };
+                const ImVec4 cam_pill = panel.anim_rect(26);
+                require(!empty(cam_pill) && cam_pill.x >= dock->Pos.x &&
+                            cam_pill.z + 3.0f * s <= pill.x && cam_pill.z < first.x - 2.0f * s &&
+                            std::abs(center(cam_pill).y - camera_y) <= 2.0f * s,
+                        "Cut switcher: the camera selector pill is missing or overlaps the lane");
+                require(panel.anim_rect(22).x == cam_pill.x && panel.anim_rect(22).z == cam_pill.z,
+                        "Cut switcher: the Camera label rect is not the selector pill");
+                require(!panel.anim_cuts_lane_shown() && panel.anim_cut_strips_drawn() == 0,
+                        "Cut switcher: a single-camera shot shows the Cuts lane");
+                click(center(cam_pill));
+                settle(2);
+                require(panel.anim_camera_menu_open(),
+                        "Cut switcher: the camera pill did not open its menu");
+                capture("multicam_camera_menu_warp");
+                // A click outside (here the pill itself) closes it again.
+                click(center(cam_pill));
+                settle(2);
+                require(!panel.anim_camera_menu_open(),
+                        "Cut switcher: a click outside left the camera menu open");
+                // Two cameras and two cut strips: the Cuts lane under Camera.
+                auto cuts = std::make_shared<dolly::camera_cuts::Config>();
+                cuts->sequence = 2;
+                cuts->camera_mask = 0b11;
+                cuts->keys[0] = 4;
+                cuts->keys[1] = 2;
+                std::snprintf(cuts->names[0], sizeof(cuts->names[0]), "Cam A");
+                std::snprintf(cuts->names[1], sizeof(cuts->names[1]), "Cam B");
+                cuts->cuts = {{1, 0.5f, 1.0f}, {0, 2.0f, 0.8f}};
+                dolly::camera_cuts_stub = cuts;
+                move(ImVec2(-100, -100));
+                settle(4);
+                require(panel.anim_cuts_lane_shown() && panel.anim_cut_strips_drawn() == 2,
+                        "Cut switcher: the Cuts lane or its two strips are missing");
+                // The extra lane can overflow the lanes (a vertical scrollbar
+                // then narrows the track): place times on the current ruler.
+                const ImVec4 track = panel.anim_rect(9);
+                auto cut_x = [&](double time) {
+                    return track.x + float(time / 4.0) * (track.z - track.x);
+                };
+                const ImVec4 strip = panel.anim_rect(27);
+                require(!empty(strip) && strip.y > first.w - 1.0f &&
+                            std::abs(strip.x - cut_x(0.5)) <= 1.5f &&
+                            std::abs(strip.z - cut_x(1.5)) <= 1.5f,
+                        "Cut switcher: the first cut strip is out of place");
+                capture("multicam_cuts_lane_warp");
+                // Click selects (no edit); dragging the body sends one move.
+                observed_actions.clear();
+                click(center(strip));
+                require(panel.anim_cut_selected() == 0,
+                        "Cut switcher: a click did not select the cut strip");
+                settle(20);
+                const ImVec2 grab = center(strip);
+                move(grab);
+                button(0, true);
+                move(ImVec2(grab.x + (cut_x(0.75) - cut_x(0.5)) * .5f, grab.y));
+                move(ImVec2(grab.x + (cut_x(0.75) - cut_x(0.5)), grab.y));
+                observed_actions.clear();
+                button(0, false);
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimCut &&
+                            observed_actions[0].value == 0 && observed_actions[0].pose[0] == 1 &&
+                            std::abs(observed_actions[0].pose[1] - 0.75) <= 0.02 &&
+                            std::abs(observed_actions[0].pose[2] - 1.0) <= 1e-4,
+                        "Cut switcher: dragging a cut strip did not move it once");
+                // Delete removes the selected strip, not a Scene object.
+                move(ImVec2(config.size.x * .5f, config.size.y * .35f));
+                observed_actions.clear();
+                press(ImGuiKey_Delete);
+                require(observed_actions.size() == 1 &&
+                            observed_actions[0].action == dolly::EditorAction::SceneAnimCut &&
+                            observed_actions[0].value == 0 && observed_actions[0].pose[0] == 4,
+                        "Cut switcher: Delete did not delete the selected cut strip once");
+                dolly::camera_cuts_stub.reset();
+                observed_actions.clear();
+                move(ImVec2(-100, -100));
+                settle(4);
+                require(!panel.anim_cuts_lane_shown() && panel.anim_cut_selected() == -1,
+                        "Cut switcher: the Cuts lane outlived its cuts");
+            }
+            // The ruler gutter's Trails / Ghosts pills: inside the gutter, clear
+            // of each other and of the ruler; Trails on, Ghosts off by default.
+            {
+                const ImVec4 trails = panel.anim_rect(28), ghosts = panel.anim_rect(29);
+                const ImVec4 ruler = panel.anim_rect(9);
+                require(!empty(trails) && !empty(ghosts) && trails.x >= dock->Pos.x &&
+                            trails.z + 2.0f * s <= ghosts.x && ghosts.z + 2.0f * s <= ruler.x &&
+                            trails.y >= ruler.y - 1.0f && trails.w <= ruler.w + 1.0f &&
+                            ghosts.y >= ruler.y - 1.0f && ghosts.w <= ruler.w + 1.0f,
+                        "Blocking: the Trails / Ghosts pills overflow the ruler gutter");
+                require(panel.anim_motion_trails() && !panel.anim_onion_ghosts(),
+                        "Blocking: Trails should start on and Ghosts off");
+                click(center(ghosts));
+                require(panel.anim_onion_ghosts(), "Blocking: the Ghosts pill did not turn on");
+                click(center(ghosts));
+                click(center(trails));
+                require(!panel.anim_onion_ghosts() && !panel.anim_motion_trails(),
+                        "Blocking: the pills did not toggle off");
+                click(center(trails));
+                require(panel.anim_motion_trails(), "Blocking: the Trails pill did not turn on");
+                move(ImVec2(-100, -100));
+                settle(20);
+            }
             // C flips Cam / Free with no modifier, never with Shift held and
             // never when the user bound plain C to another action.
             {

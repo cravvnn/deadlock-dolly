@@ -54,6 +54,12 @@ public:
     void draw_path_guides(const EditorSnapshot& state,
                           const std::shared_ptr<const VisualizationPath>& path, bool desktop_preview = false);
     void draw_framing_grid(const EditorSnapshot& state);
+    // The Anim dock's 3D blocking overlays (Trails / Ghosts pills): the
+    // selected object's motion trail and the selected character's onion-skin
+    // ghosts. Hidden while recording, playing, in a clean Camera Preview or
+    // with the dock shut; `blocking_visible` is that gate.
+    bool blocking_visible(const EditorSnapshot& state) noexcept;
+    void draw_blocking_overlays(const EditorSnapshot& state);
     bool shader_notice_visible(const EditorSnapshot& state) const noexcept;
     void draw_shader_notice();
     bool lite_campaths_visible(const EditorSnapshot& state) const noexcept;
@@ -259,6 +265,7 @@ public:
     ImVec4 sandbox_orbit_pivot() const noexcept;
     void reset_guides() noexcept {
         guide_geometry.line_count = guide_geometry.label_count = 0;
+        blocking_ = BlockingDrawn{};
         anim_frustum_.line_count = 0;
         anim_frustum_.tag_visible = false;
     }
@@ -294,7 +301,10 @@ public:
     // lane's Camera Lock pill, 20 the first camera diamond drawn, 21 the
     // Camera lane's Guides pill (empty unless the Cam lock is on), 22 the
     // Camera lane's label text, 23 the Stage FX lane's + FX pill, 24 the first
-    // FX strip drawn, 25 the Browse FX popup; and what the last frame painted.
+    // FX strip drawn, 25 the Browse FX popup, 26 the Camera lane's camera
+    // selector pill (the edited camera, 22 is the same pill), 27 the first cut strip
+    // drawn on the Cuts lane, 28 the ruler gutter's Trails pill and 29 its
+    // Ghosts pill; and what the last frame painted.
     ImVec4 anim_rect(unsigned index) const noexcept {
         return index == 12 ? anim_.overlap_rect : index < kAnimRects ? anim_.rects[index] : ImVec4();
     }
@@ -354,6 +364,27 @@ public:
     bool anim_guides_shown() const noexcept { return anim_.guides_shown; }
     bool camera_preview_clean() const noexcept;
     int anim_camera_diamonds_drawn() const noexcept { return anim_.camera_diamonds_drawn; }
+    // Multi-camera cut switcher: whether the Cuts lane shows (more than Cam A
+    // or a cut strip), the cut strips painted last frame, the selected cut
+    // (-1 none) and whether the camera selector popover is open.
+    bool anim_cuts_lane_shown() const noexcept { return anim_.cuts_lane_shown; }
+    int anim_cut_strips_drawn() const noexcept { return anim_.cut_strips_drawn; }
+    int anim_cut_selected() const noexcept { return anim_.sel_kind == 8 ? anim_.sel_index : -1; }
+    bool anim_camera_menu_open() const noexcept { return anim_.camera_menu_open; }
+    // 3D blocking overlays (the ruler gutter's Trails / Ghosts pills): motion
+    // trails of the selected object's Move track (on by default) and onion-
+    // skin ghosts of the selected character's previous / next Pose keys (off
+    // by default). Both hide while recording, playing or in a clean Camera
+    // preview.
+    bool anim_motion_trails() const noexcept { return anim_.motion_trails; }
+    void set_anim_motion_trails(bool on) noexcept { anim_.motion_trails = on; }
+    bool anim_onion_ghosts() const noexcept { return anim_.onion_ghosts; }
+    void set_anim_onion_ghosts(bool on) noexcept { anim_.onion_ghosts = on; }
+    // What the viewport drew last frame: trail segments, key ticks and ghost
+    // bones (both ghosts together).
+    int blocking_trail_segments() const noexcept { return blocking_.trail_segments; }
+    int blocking_trail_ticks() const noexcept { return blocking_.trail_ticks; }
+    int blocking_ghost_bones() const noexcept { return blocking_.ghost_bones; }
     float anim_dock_height() const noexcept;
     // The bottom dock's rect the scene viewport refuses input over, at `scale`.
     ImVec4 scene_transport_guard(const EditorSnapshot& state, ImVec2 display, float scale) const;
@@ -599,7 +630,7 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 26;
+    static constexpr unsigned kAnimRects = 30;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
@@ -712,7 +743,27 @@ private:
         std::uint32_t fx_menu_sequence = 0;
         float fx_menu_scale = 1, fx_menu_cp1 = 0;
         int fx_menu_track = 0;
+        // Camera cut strips (sel_kind 8): a body drag moves, either edge
+        // trims (hover shows the edge grip); drafts commit on release.
+        float cut_origin_start = 0, cut_origin_length = 0;
+        float cut_draft_start = 0, cut_draft_length = 0;
+        float cut_low = 0, cut_high = 0;  // the neighbours' bounds
+        int cut_strips_drawn = 0;
+        bool cuts_lane_shown = false;
+        bool camera_menu_open = false;
+        // 3D blocking overlays: motion trails on, onion-skin ghosts off.
+        bool motion_trails = true;
+        bool onion_ghosts = false;
     } anim_;
+    // The viewport's blocking overlays (motion trail and onion-skin ghosts)
+    // as drawn last frame.
+    struct BlockingDrawn {
+        int trail_segments = 0, trail_ticks = 0, ghost_bones = 0;
+    } blocking_;
+    // The trail sampled for one object of one timeline (re-sampled only when
+    // either changes) and last frame's projected trail and ghost.
+    struct BlockingCache;
+    std::shared_ptr<BlockingCache> blocking_cache_;
     unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;
     static void roster_label(const EditorRosterEntry& entry, char* out, std::size_t capacity);

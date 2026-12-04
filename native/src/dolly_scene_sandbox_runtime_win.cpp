@@ -17,6 +17,7 @@
 #include <vector>
 #include "MinHook.h"
 #include "dolly_anim_timeline.hpp"
+#include "dolly_blocking_overlay.hpp"
 #include "dolly_clip_service.hpp"
 #include "dolly_rig_appearance.hpp"
 #include "dolly_rig_cloth.hpp"
@@ -3330,11 +3331,150 @@ void follow_attached(const Config& config) noexcept {
     gAttachedProps.store(attached, std::memory_order_relaxed);
 }
 
-// The tick's last pass: bodygroups, then held props on their bones.
+// ----- Onion-skin ghosts ------------------------------------------------------------
+// The overlay names a character; the tick solves its previous and next Pose
+// keys only when the bracketing keys, the timeline, the character or its
+// published pose change, and publishes them under gOnionMutex.
+std::atomic<std::uint32_t> gOnionTarget{0};
+std::mutex gOnionMutex;
+std::shared_ptr<const OnionSkinSnapshot> gOnion;
+struct OnionCache {
+    std::uint32_t uid = 0;
+    const anim::Timeline* timeline = nullptr;
+    std::uint32_t timeline_sequence = 0;
+    std::uint32_t scene_sequence = 0;
+    const RigState* rig = nullptr;
+    std::uint32_t pose_revision = 0;
+    int previous = -1, next = -1;
+    bool published = false;
+} gOnionCache;
+
+void publish_onion(std::shared_ptr<const OnionSkinSnapshot> snapshot) noexcept {
+    std::lock_guard<std::mutex> lock(gOnionMutex);
+    gOnion = std::move(snapshot);
+}
+
+// One ghost: the key's pose layers over the published pose (as shown_pose
+// layers them), solved FK on the character's base at the Move track's root
+// for the key's time (the placed transform without move keys).
+bool solve_ghost(const RigState& state, const Item& item, const anim::PoseKey& key,
+                 std::vector<float>& origins) {
+    Item placed = item;
+    anim::MoveSample sample;
+    if (gAnim && anim::evaluate_move(*gAnim, item.uid, double(key.time), sample)) {
+        for (int axis = 0; axis < 3; ++axis) {
+            if (!std::isfinite(sample.position[axis]) || !std::isfinite(sample.angles[axis]))
+                return false;
+            placed.position[axis] = std::clamp(sample.position[axis], -scene_sandbox::kPositionLimit,
+                                               scene_sandbox::kPositionLimit);
+            placed.angles[axis] = std::clamp(sample.angles[axis], -scene_sandbox::kAngleLimit,
+                                             scene_sandbox::kAngleLimit);
+        }
+        if (std::isfinite(sample.scale) && sample.scale > 0.0f)
+            placed.scale =
+                std::clamp(sample.scale, scene_sandbox::kScaleMin, scene_sandbox::kScaleMax);
+    }
+    scene_sandbox::Transform transform{};
+    if (!scene_sandbox::build_transform(placed, transform))
+        return false;
+    rig::BoneTransform root{};
+    for (int axis = 0; axis < 3; ++axis)
+        root.position[axis] = transform.position[axis];
+    root.scale = transform.scale;
+    root.rotation = rig::quat_normalize(
+        {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]});
+    const rig::Pose* published = gAppliedPose ? gAppliedPose->find(item.uid) : nullptr;
+    rig::Pose pose = published ? *published : rig::Pose{};
+    pose.controls = key.pose.controls;
+    pose.bones = key.pose.bones;
+    pose.details = key.pose.details;
+    pose.ik = key.pose.ik;
+    const bool idle = pose.preset == rig::Preset::Idle && state.has_idle();
+    const rig::Skeleton& base = idle ? state.idle : state.skeleton;
+    auto deltas = pose.edited()
+                      ? rig::character_deltas(base, state.map, nullptr, pose, nullptr)
+                      : std::vector<rig::Quat>{};
+    static const std::vector<rig::Attachment> kNone;
+    const auto& attach = idle ? state.attach : kNone;
+    const rig::Skeleton* posed_on = &base;
+    rig::Skeleton lifted;
+    if (state.ik.fits(base) && pose.ik.active() &&
+        rig::apply_limb_ik(base, attach, state.ik, pose.ik, deltas, lifted, nullptr))
+        posed_on = &lifted;
+    std::vector<rig::BoneTransform> model;
+    if (!rig::solve_model(*posed_on, deltas, attach, model))
+        return false;
+    origins.resize(model.size() * 3);
+    for (std::size_t bone = 0; bone < model.size(); ++bone) {
+        const rig::BoneTransform frame = rig::concat(root, model[bone]);
+        for (int axis = 0; axis < 3; ++axis)
+            origins[bone * 3 + std::size_t(axis)] = frame.position[axis];
+    }
+    return true;
+}
+
+void update_onion_skin(const Config& config) noexcept {
+    const std::uint32_t uid = gOnionTarget.load(std::memory_order_acquire);
+    const Owned* owned = nullptr;
+    const Item* item = uid ? config.find(uid) : nullptr;
+    for (std::size_t index = 0; item && index < gLiveCount; ++index)
+        if (gLive[index].state.uid == uid && gLive[index].object && gLive[index].rig)
+            owned = &gLive[index];
+    int previous = -1, next = -1;
+    if (owned && gAnim && gAnim->has_poses(uid))
+        blocking::pose_key_neighbors(*gAnim, uid, gAnimTime, previous, next);
+    if (!owned || (previous < 0 && next < 0)) {
+        if (gOnionCache.published) {
+            publish_onion(nullptr);
+            gOnionCache = OnionCache{};
+        }
+        return;
+    }
+    const OnionCache want{uid,
+                          gAnim.get(),
+                          gAnim->sequence,
+                          config.sequence,
+                          owned->rig.get(),
+                          gAppliedPoseRevision,
+                          previous,
+                          next,
+                          true};
+    if (gOnionCache.published && want.uid == gOnionCache.uid &&
+        want.timeline == gOnionCache.timeline &&
+        want.timeline_sequence == gOnionCache.timeline_sequence &&
+        want.scene_sequence == gOnionCache.scene_sequence && want.rig == gOnionCache.rig &&
+        want.pose_revision == gOnionCache.pose_revision && want.previous == gOnionCache.previous &&
+        want.next == gOnionCache.next)
+        return;
+    try {
+        auto snapshot = std::make_shared<OnionSkinSnapshot>();
+        snapshot->uid = uid;
+        snapshot->links = blocking::ghost_links(owned->rig->skeleton.parents, owned->rig->classes);
+        auto fill = [&](int index, OnionGhost& ghost) {
+            if (index < 0)
+                return;
+            const anim::PoseKey& key = gAnim->poses[std::size_t(index)];
+            ghost.key = std::uint32_t(index);
+            ghost.time = key.time;
+            ghost.valid = solve_ghost(*owned->rig, *item, key, ghost.origins);
+        };
+        fill(previous, snapshot->previous);
+        fill(next, snapshot->next);
+        publish_onion(std::move(snapshot));
+        gOnionCache = want;
+    } catch (...) {
+        publish_onion(nullptr);
+        gOnionCache = OnionCache{};
+    }
+}
+
+// The tick's last pass: bodygroups, then held props on their bones, then the
+// onion-skin ghosts.
 void sync_appearance(const Config& config) noexcept {
     for (std::size_t index = 0; index < gLiveCount; ++index)
         sync_mesh_mask(gLive[index]);
     follow_attached(config);
+    update_onion_skin(config);
 }
 
 void count_rigs() noexcept {
@@ -4426,6 +4566,14 @@ AnimClock anim_clock() noexcept {
     return gAnimClockOut;
 }
 
+void set_onion_skin_target(std::uint32_t uid) noexcept {
+    gOnionTarget.store(uid, std::memory_order_release);
+}
+std::shared_ptr<const OnionSkinSnapshot> onion_skin() noexcept {
+    std::lock_guard<std::mutex> lock(gOnionMutex);
+    return gOnion;
+}
+
 void set_session_clock(double replay_time, bool moving) noexcept {
     gReplayTime.store(std::isfinite(replay_time) ? replay_time : 0.0, std::memory_order_release);
     gReplayMoving.store(moving && std::isfinite(replay_time), std::memory_order_release);
@@ -4463,6 +4611,8 @@ void tick_on_game_thread() noexcept {
         gFreezeUid.store(0, std::memory_order_release);
         gClothResetUid.store(0, std::memory_order_release);
         clear_drag_preview();
+        publish_onion(nullptr);
+        gOnionCache = OnionCache{};
         void* dying = gWorld.load(std::memory_order_acquire);
         destroy_drag_preview(!(gDragPreview.world && gDragPreview.world == dying &&
                                world_alive(dying)));
@@ -4679,6 +4829,9 @@ void tick_on_game_thread() noexcept {
 }
 
 void shutdown() noexcept {
+    publish_onion(nullptr);
+    gOnionTarget.store(0, std::memory_order_release);
+    gOnionCache = OnionCache{};
     if (!gReady.exchange(false, std::memory_order_acq_rel)) {
         gShutdownRequested.store(0, std::memory_order_release);
         gShutdownDone.store(0, std::memory_order_release);

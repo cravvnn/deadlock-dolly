@@ -28,7 +28,8 @@ def delete_camera(project, index, *, rebase: bool = True):
     removed offset and advance the anchor by the same number of ticks, so each
     camera and effect keeps its replay tick. In Stage + Anim mode the Anim
     clock owns shot time zero, so callers pass ``rebase=False`` to keep the
-    remaining cameras aligned with clips and keys.
+    remaining cameras aligned with clips and keys. A multi-camera shot never
+    rebases: the other cameras and the cut strips keep their times.
     """
     if not isinstance(index, int) or isinstance(index, bool) \
             or not 0 <= index < len(project.keyframes):
@@ -37,7 +38,8 @@ def delete_camera(project, index, *, rebase: bool = True):
     candidate.keyframes = sorted(
         (key for i, key in enumerate(candidate.keyframes) if i != index),
         key=lambda key: key.time)
-    if rebase and index == 0 and candidate.keyframes:
+    multicam = bool(candidate.camera_cuts) or len(candidate.cameras) > 1
+    if rebase and index == 0 and candidate.keyframes and not multicam:
         # Shift by whole ticks; any sub-tick remainder stays on the new first
         # camera so no camera moves off its replay tick.
         ticks = round(candidate.keyframes[0].time * candidate.tick_rate)

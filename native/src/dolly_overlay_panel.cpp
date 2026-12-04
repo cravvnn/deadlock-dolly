@@ -13,6 +13,7 @@
 #include "dolly_reshade.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_anim_timeline.hpp"
+#include "dolly_blocking_overlay.hpp"
 #include "dolly_cinema.hpp"
 #include <algorithm>
 #include <cmath>
@@ -905,7 +906,8 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     }
     CameraPose pose{};
     double lens = 0.0;
-    if (!path.evaluate_pose(time, pose, &lens))
+    // Camera cut strips: the cut-assembled camera on screen at this time.
+    if (!path.evaluate_playback(time, pose, &lens, editor_anim_camera_solo()))
         return;
     double matte = 0.0;
     if (editor_framing_grid_enabled()) {
@@ -917,7 +919,9 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     if (!visualization_frustum_lens(lens, pose[6], state.horizontal_fov,
                                     double(size.x) / double(size.y), matte, frustum_lens))
         return;
-    constexpr double kFocalDepth = 64.0;
+    // A compact focal plane (52 u deep) that frames the subject without
+    // crowding the free-cam view; FOV, matte and roll stay exact.
+    constexpr double kFocalDepth = 52.0;
     const VisualizationView view{state.pose, state.horizontal_fov, double(size.x),
                                  double(size.y), 1};
     if (!project_visualization_frustum(pose, frustum_lens, kFocalDepth, view, anim_frustum_))
@@ -945,6 +949,132 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
             ImVec2(point.x + measured.x + 4 * panel_scale, point.y + measured.y + 2 * panel_scale),
             IM_COL32(14, 19, 26, 215), 3 * panel_scale);
         draw->AddText(point, ink, tag);
+    }
+    draw->PopClipRect();
+}
+struct OverlayPanel::BlockingCache {
+    blocking::TrailSamples samples;
+    const anim::Timeline* timeline = nullptr;
+    std::uint32_t sequence = 0;
+    bool sampled = false;
+    blocking::TrailGeometry trail;
+    blocking::GhostGeometry ghost;
+};
+bool OverlayPanel::blocking_visible(const EditorSnapshot& state) noexcept {
+    return rail_enabled() && timeline_mode() == 3 && !camera_preview_clean() && state.enabled &&
+           state.ready && state.paused && state.manual_active && !state.playing && !state.busy &&
+           state.view_width > 0 && state.view_height > 0 && !state.attach_preview &&
+           !state.bone_picker && !state.object_picker &&
+           !editor_recording_locks_cameras(editor_recording_status().state) &&
+           !scene_sandbox_runtime::anim_clock().playing &&
+           (state.owner == EditorOwner::Flight || state.owner == EditorOwner::Panel ||
+            state.owner == EditorOwner::Unfocused);
+}
+// The selected object's Move track as a 3D trail (cool when slow, warm when
+// fast, a tick at each key, the dock's selected key highlighted) and the
+// selected character's previous (cyan) / next (amber) Pose keys as stick
+// ghosts. The dock's selected key names the object first, else the Scene
+// selection does.
+void OverlayPanel::draw_blocking_overlays(const EditorSnapshot& state) {
+    blocking_ = BlockingDrawn{};
+    const bool visible = blocking_visible(state);
+    const bool want_trails = visible && anim_.motion_trails;
+    const bool want_ghosts = visible && anim_.onion_ghosts;
+    const auto timeline = (want_trails || want_ghosts) ? editor_scene_anim_snapshot() : nullptr;
+    std::uint32_t uid = 0;
+    int selected_move = -1;
+    if (timeline && anim_.sel_index >= 0) {
+        const auto index = std::size_t(anim_.sel_index);
+        if (anim_.sel_kind == 3 && index < timeline->moves.size()) {
+            uid = timeline->moves[index].uid;
+            selected_move = anim_.sel_index;
+        } else if (anim_.sel_kind == 2 && index < timeline->poses.size()) {
+            uid = timeline->poses[index].uid;
+        }
+    }
+    if (timeline && !uid) {
+        const auto scene = editor_scene_sandbox_snapshot();
+        const unsigned selected = sandbox_selection();
+        if (scene && selected < std::min<unsigned>(scene->count, scene_sandbox::kMaxItems))
+            uid = scene->items[selected].uid;
+    }
+    scene_sandbox_runtime::set_onion_skin_target(want_ghosts && timeline && uid &&
+                                                         timeline->has_poses(uid)
+                                                     ? uid
+                                                     : 0u);
+    if (!timeline || !uid)
+        return;
+    const auto size = ImGui::GetIO().DisplaySize;
+    if (size.x <= 0 || size.y <= 0)
+        return;
+    if (!blocking_cache_)
+        blocking_cache_ = std::make_shared<BlockingCache>();
+    auto& cache = *blocking_cache_;
+    const VisualizationView view{state.pose, state.horizontal_fov, double(size.x),
+                                 double(size.y), 1};
+    auto* draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect(ImVec2(0, 0), size, true);
+    const ImU32 halo = IM_COL32(8, 12, 17, 150);
+    bool trail_attached = false;
+    if (want_trails) {
+        if (const auto rigs = editor_scene_rig_snapshot())
+            if (const rig::Pose* p = rigs->find(uid))
+                trail_attached = p->attach.active();
+    }
+    if (want_trails && !trail_attached) {
+        if (!cache.sampled || cache.timeline != timeline.get() ||
+            cache.sequence != timeline->sequence || cache.samples.uid != uid) {
+            blocking::sample_trail(*timeline, uid, cache.samples);
+            cache.timeline = timeline.get();
+            cache.sequence = timeline->sequence;
+            cache.sampled = true;
+        }
+        if (cache.samples.count &&
+            blocking::project_trail(cache.samples, view, selected_move, cache.trail)) {
+            const float width = 1.6f * panel_scale;
+            for (std::size_t i = 0; i < cache.trail.line_count; ++i) {
+                const auto& line = cache.trail.lines[i];
+                const auto rgb = blocking::heat_color(line.heat);
+                const ImVec2 a(line.a.x, line.a.y), b(line.b.x, line.b.y);
+                draw->AddLine(a, b, halo, width + 2 * panel_scale);
+                draw->AddLine(a, b, ImGui::GetColorU32(ImVec4(rgb.r, rgb.g, rgb.b, .9f)), width);
+            }
+            for (std::size_t i = 0; i < cache.trail.tick_count; ++i) {
+                const auto& tick = cache.trail.ticks[i];
+                const ImVec2 c(tick.at.x, tick.at.y);
+                const float r = (tick.selected ? 5.0f : 3.5f) * panel_scale;
+                const ImU32 ink = tick.selected ? IM_COL32(255, 205, 115, 255)
+                                                : IM_COL32(226, 232, 240, 235);
+                draw->AddQuadFilled(ImVec2(c.x, c.y - r - panel_scale),
+                                    ImVec2(c.x + r + panel_scale, c.y),
+                                    ImVec2(c.x, c.y + r + panel_scale),
+                                    ImVec2(c.x - r - panel_scale, c.y), halo);
+                draw->AddQuadFilled(ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
+                                    ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y), ink);
+            }
+            blocking_.trail_segments = int(cache.trail.line_count);
+            blocking_.trail_ticks = int(cache.trail.tick_count);
+        }
+    }
+    if (want_ghosts) {
+        const auto ghosts = scene_sandbox_runtime::onion_skin();
+        if (ghosts && ghosts->uid == uid) {
+            auto paint = [&](const scene_sandbox_runtime::OnionGhost& ghost, ImU32 ink) {
+                if (!ghost.valid ||
+                    !blocking::project_ghost(ghost.origins, ghosts->links, view, cache.ghost))
+                    return;
+                const float width = 1.5f * panel_scale;
+                for (std::size_t i = 0; i < cache.ghost.line_count; ++i) {
+                    const auto& line = cache.ghost.lines[i];
+                    const ImVec2 a(line.a.x, line.a.y), b(line.b.x, line.b.y);
+                    draw->AddLine(a, b, halo, width + 2 * panel_scale);
+                    draw->AddLine(a, b, ink, width);
+                }
+                blocking_.ghost_bones += int(cache.ghost.line_count);
+            };
+            paint(ghosts->previous, IM_COL32(96, 214, 236, 200));  // cyan: the previous key
+            paint(ghosts->next, IM_COL32(255, 186, 92, 200));      // amber: the next key
+        }
     }
     draw->PopClipRect();
 }

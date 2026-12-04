@@ -1053,6 +1053,18 @@ void editor_set_anim_camera_lock(bool locked) noexcept {
 bool editor_anim_camera_lock() noexcept {
     return anim_camera_lock_stub;
 }
+// DLYCUT01 cameras and cuts the Anim dock reads back (empty unless a test sets it).
+std::shared_ptr<const camera_cuts::Config> camera_cuts_stub;
+std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept {
+    return camera_cuts_stub;
+}
+bool anim_camera_solo_stub = false;
+void editor_set_anim_camera_solo(bool solo) noexcept {
+    anim_camera_solo_stub = solo;
+}
+bool editor_anim_camera_solo() noexcept {
+    return anim_camera_solo_stub;
+}
 bool editor_request_orbit(const OrbitStep& step) noexcept {
     if (orbit_refused || step.empty())
         return false;
@@ -1088,6 +1100,12 @@ void clear_anim_overrides() noexcept {
     anim_clock_stub.playing = anim_clock_stub.scrubbing = false;
 }
 AnimClock anim_clock() noexcept { return anim_clock_stub; }
+// Onion-skin ghosts the overlay reads back (null unless a test sets them) and
+// the character it last asked for.
+std::shared_ptr<const OnionSkinSnapshot> onion_skin_stub;
+std::uint32_t onion_skin_target_stub = 0;
+void set_onion_skin_target(std::uint32_t uid) noexcept { onion_skin_target_stub = uid; }
+std::shared_ptr<const OnionSkinSnapshot> onion_skin() noexcept { return onion_skin_stub; }
 // Live gizmo drag override: the overlay's real calls are observable so the rail
 // regression can assert the engine pose follows the cursor and is cleared.
 std::uint32_t drag_override_uid = 0;

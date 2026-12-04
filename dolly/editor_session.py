@@ -159,7 +159,7 @@ def poll(app):
         events = status.get("events", ())
         _anim_batch_actions = {"scene_anim_clip", "scene_anim_pose_key",
                                "scene_anim_move_key", "scene_anim_fx_add",
-                               "scene_anim_fx_edit"}
+                               "scene_anim_fx_edit", "scene_anim_cut"}
         anim_batch_count = sum(1 for ev in events if ev.get("action") in _anim_batch_actions)
         batch_key = (("anim:batch", events[0].get("sequence"))
                      if anim_batch_count >= 2 else None)

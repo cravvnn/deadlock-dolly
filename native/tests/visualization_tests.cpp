@@ -543,7 +543,75 @@ void test_anim_camera_frustum() {
     (void)pi;
 }
 
+// ABI 5: the cut-assembled master camera rides after the edited camera's
+// path (flag bit 2, its size in the last header word). Camera Lock and the
+// free-cam frustum play it; solo keeps the edited camera.
+void test_master_contract() {
+    const auto base = tangent_packet();
+    const auto five = packet(5);
+    const std::vector<unsigned char> master(five.begin() + 64 + 5 * 8, five.end());
+    auto bytes = base;
+    change_u32(bytes, 12, 5);
+    change_u32(bytes, 56, 2 | 4);
+    change_u32(bytes, 60, std::uint32_t(master.size()));
+    bytes.insert(bytes.end(), master.begin(), master.end());
+    dolly::VisualizationPath path;
+    std::string error;
+    require(path.load(bytes.data(), bytes.size(), error) && path.has_master() &&
+                path.smooth_position(),
+            "ABI5 master camera rejected");
+    dolly::CameraPose pose{}, edited{};
+    require(path.evaluate_master(3.5, pose) && close(pose[0], 135),
+            "Master camera evaluated off its own path");
+    require(path.evaluate_playback(3.5, pose) && close(pose[0], 135),
+            "Playback did not follow the master camera");
+    require(path.evaluate_playback(3.5, pose, nullptr, true) && path.evaluate_pose(3.5, edited) &&
+                close(pose[0], edited[0]) && close(edited[0], 120),
+            "Solo playback left the edited camera");
+    require(path.points().size() > 1 && path.graph_keys().size() == 3,
+            "The master camera changed the edited camera's guides");
+    // Single-camera shots stay ABI 4: no master, playback is the path.
+    dolly::VisualizationPath plain;
+    require(plain.load(base.data(), base.size(), error) && !plain.has_master() &&
+                !plain.evaluate_master(1.0, pose) && plain.evaluate_playback(1.0, pose) &&
+                plain.evaluate_pose(1.0, edited) && close(pose[0], edited[0]),
+            "An ABI4 packet grew a master camera");
+    auto flagless = bytes;
+    change_u32(flagless, 56, 2);
+    require(!path.load(flagless.data(), flagless.size(), error), "Master bytes without the flag accepted");
+    auto empty = base;
+    change_u32(empty, 12, 5);
+    change_u32(empty, 56, 2 | 4);
+    require(!path.load(empty.data(), empty.size(), error), "Master flag without bytes accepted");
+    auto old = base;
+    change_u32(old, 60, 8);
+    require(!path.load(old.data(), old.size(), error), "ABI4 accepted a master size");
+    auto old_flag = base;
+    change_u32(old_flag, 56, 2 | 4);
+    require(!path.load(old_flag.data(), old_flag.size(), error), "ABI4 accepted the master flag");
+    auto truncated = bytes;
+    truncated.resize(truncated.size() - 8);
+    require(!path.load(truncated.data(), truncated.size(), error), "Truncated master accepted");
+    auto corrupt = bytes;
+    corrupt[base.size()] ^= 0xff;
+    require(!path.load(corrupt.data(), corrupt.size(), error), "Corrupt master path accepted");
+    // Runtime header reader must accept ABI 5 (with trailing master bytes) and reject malformed headers.
+    auto header_ok = [](const std::vector<unsigned char>& pkt, std::size_t& out) {
+        dolly::VisualizationHeader hdr{};
+        std::memcpy(&hdr, pkt.data(), sizeof(hdr));
+        return dolly::visualization_header_packet_bytes(hdr, out);
+    };
+    std::size_t expected = 0;
+    require(header_ok(bytes, expected) && expected == bytes.size(),
+            "Runtime header check rejected valid ABI 5 packet");
+    require(header_ok(base, expected) && expected == base.size(),
+            "Runtime header check rejected valid ABI 4 packet");
+    require(!header_ok(empty, expected), "Runtime header check accepted ABI 5 flag without bytes");
+    require(!header_ok(old, expected), "Runtime header check accepted ABI 4 reserved master bytes");
+    require(!header_ok(old_flag, expected), "Runtime header check accepted ABI 4 master flag");
+}
 void self_test() {
+    test_master_contract();
     test_evaluate_pose();
     test_split_camera_intervals();
     test_projection();

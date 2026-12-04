@@ -1678,7 +1678,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             }
             CameraPose evaluated{};
             double lens = 0.0;
-            if (viz && viz->camera_count() && viz->evaluate_pose(time, evaluated, &lens) &&
+            // Camera cut strips: the cut-assembled camera, cutting instantly
+            // at each strip (unless the dock previews the edited camera only).
+            if (viz && viz->camera_count() &&
+                viz->evaluate_playback(time, evaluated, &lens, editor_anim_camera_solo()) &&
                 pose_valid(evaluated)) {
                 if (have_manual_cine) {
                     double xyz_d[3]{evaluated[0], evaluated[1], evaluated[2]};

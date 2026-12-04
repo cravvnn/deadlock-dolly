@@ -40,6 +40,7 @@ std::atomic<bool> gConnected{false}, gOverlay{false}, gInput{false}, gFocused{fa
 std::atomic<std::uint32_t> gStageStepFps{0};
 std::atomic<EditorOwner> gOwner{EditorOwner::Disabled};
 std::atomic<bool> gAnimCameraLock{false};
+std::atomic<bool> gAnimCameraSolo{false};
 // Unfocused is never an assigned owner and marks an inactive menu handoff.
 std::atomic<EditorOwner> gReShadePriorOwner{EditorOwner::Unfocused};
 // Deferred F7/F8/F9 transitions run only after the actual ReShade menu closes.
@@ -78,6 +79,9 @@ std::shared_ptr<const anim::Timeline> gSceneAnimDecoded;
 // DLYFX001: the Stage FX cues in the Anim page's tail.
 std::shared_ptr<const stage_fx::Config> gStageFxConfig;
 std::uint32_t gStageFxSequence = 0;
+// DLYCUT01: the shot's cameras and cut strips, between DLYANM01 and DLYFX001.
+std::shared_ptr<const camera_cuts::Config> gCameraCutsConfig;
+std::uint32_t gCameraCutsSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
 std::shared_ptr<const EditorReplayEvents> gReplayEvents;
@@ -1064,6 +1068,12 @@ void editor_set_anim_camera_lock(bool locked) noexcept {
 bool editor_anim_camera_lock() noexcept {
     return gAnimCameraLock.load(std::memory_order_acquire);
 }
+void editor_set_anim_camera_solo(bool solo) noexcept {
+    gAnimCameraSolo.store(solo, std::memory_order_release);
+}
+bool editor_anim_camera_solo() noexcept {
+    return gAnimCameraSolo.load(std::memory_order_acquire);
+}
 bool editor_framing_grid_enabled() noexcept {
     return cinema::decode_framing_flags(editor_framing_grid_flags()).active();
 }
@@ -1109,6 +1119,12 @@ std::shared_ptr<const anim::Timeline> editor_scene_anim_snapshot() noexcept {
 }
 std::shared_ptr<const stage_fx::Config> editor_stage_fx_snapshot() noexcept {
     auto config = std::atomic_load(&gStageFxConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept {
+    auto config = std::atomic_load(&gCameraCutsConfig);
     if (!config || !gConnected.load())
         return {};
     return config;
@@ -1449,6 +1465,18 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
          !stage_fx::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimFxAdd), value,
                                  pose_override->data())))
+        return false;
+    // Camera cut switcher (195, 196): the camera id or cut index in `value`,
+    // the op and times in the pose; the desktop re-validates both against
+    // the shot. Never while playing, recording or exporting.
+    const bool camera_cut_action =
+        action == EditorAction::SceneAnimCamera || action == EditorAction::SceneAnimCut;
+    if (camera_cut_action &&
+        (!state.ready || state.busy || state.playing || state.attach_preview ||
+         state.renderlock_exporting ||
+         editor_recording_locks_cameras(editor_recording_status().state) || !pose_override ||
+         !camera_cuts::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimCamera),
+                                    value, pose_override->data())))
         return false;
     // Prop attachment (194): the packed request in `value`, the prop's new
     // position / angles / scale in the pose (local on attach, world on
@@ -1876,7 +1904,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                action != EditorAction::FinishBonePicker &&
                action != EditorAction::StartGameFollow && action != EditorAction::ObjectPlace &&
                action != EditorAction::ObjectTransform &&
-               !sandbox_pose_action && !anim_action && !stage_fx_action &&
+               !sandbox_pose_action && !anim_action && !stage_fx_action && !camera_cut_action &&
                action != EditorAction::SceneSandboxAttach &&
                action != EditorAction::ClearCameraPath &&
                action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
@@ -1957,6 +1985,8 @@ void editor_set_owner(EditorOwner owner) noexcept {
     // Flight, game UI, console or ReShade own the camera or input now.
     if (owner != EditorOwner::Panel)
         gAnimCameraLock.store(false, std::memory_order_release);
+    if (owner == EditorOwner::Disabled)
+        gAnimCameraSolo.store(false, std::memory_order_release);
     if (gOwner.exchange(owner) == owner)
         return;
     gGameMenu = false;  // any owner change ends the game-menu handoff
@@ -2515,6 +2545,28 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYCUT01: the shot's cameras and cut strips (dock only).
+            {
+                auto* cut_source = memory + kEditorCameraCutsOffset;
+                auto* cut_sequence = reinterpret_cast<volatile LONG*>(cut_source + 8);
+                const LONG cut_first = InterlockedCompareExchange(cut_sequence, 0, 0);
+                if (!(cut_first & 1) && cut_first &&
+                    std::uint32_t(cut_first) != gCameraCutsSequence) {
+                    try {
+                        auto cut_block = std::make_unique<EditorCameraCutsConfig>();
+                        std::memcpy(cut_block.get(), cut_source, sizeof(EditorCameraCutsConfig));
+                        MemoryBarrier();
+                        if (cut_first == InterlockedCompareExchange(cut_sequence, 0, 0)) {
+                            gCameraCutsSequence = std::uint32_t(cut_first);
+                            auto cuts = std::make_shared<camera_cuts::Config>();
+                            if (camera_cuts::decode(*cut_block, *cuts))
+                                std::atomic_store(&gCameraCutsConfig,
+                                                  std::shared_ptr<const camera_cuts::Config>(cuts));
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             if (anim_changed) {
                 try {
                     anim::Timeline timeline =
@@ -2711,6 +2763,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             gSceneAnimDecoded.reset();
             std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
             gStageFxSequence = 0;
+            std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
+            gCameraCutsSequence = 0;
             stage_fx_runtime::disable();
             gSceneSandboxCleared = true;
         }

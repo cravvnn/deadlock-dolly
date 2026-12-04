@@ -379,6 +379,28 @@ struct AnimClock {
 };
 AnimClock anim_clock() noexcept;
 
+// Onion-skin ghosts (the Anim dock's Ghosts pill): the character's previous
+// and next Pose keys around the timeline clock, solved on the game thread at
+// the Move track's root for each key's time. `links` are the stick figure's
+// bone pairs (blocking::ghost_links); `origins` x, y, z per skeleton bone.
+struct OnionGhost {
+    bool valid = false;
+    std::uint32_t key = 0;  // the pose key's timeline index
+    float time = 0.0f;
+    std::vector<float> origins;
+};
+struct OnionSkinSnapshot {
+    std::uint32_t uid = 0;
+    std::vector<std::uint16_t> links;
+    OnionGhost previous, next;
+};
+// Overlay thread: the character whose ghosts to solve (0 stops). Cheap; the
+// game thread re-solves only when the bracketing keys, the timeline or the
+// character change.
+void set_onion_skin_target(std::uint32_t uid) noexcept;
+// Overlay thread: the last published ghosts, or null.
+std::shared_ptr<const OnionSkinSnapshot> onion_skin() noexcept;
+
 // Bridge worker / session release: delete every owned object through the scene
 // system, release cached model references, join the loader and remove the hook.
 void shutdown() noexcept;

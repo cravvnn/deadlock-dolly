@@ -1532,6 +1532,84 @@ def _scene_anim_key(app, event, publish, name):
             _scene_changed(app, publish, f"Removed a {noun} key of {_anim_label(app, uid)}.")
 
 
+# -- Multi-camera cut switcher (editor_wire.CAMERA_CUT_ACTIONS) ----------------
+
+def _camera_commit(app, publish, candidate, message, *, merge_key=None):
+    """One Undo step for a camera / cut edit; a new edited camera refreshes
+    the camera list, guides and Camera lane."""
+    switched = candidate.active_camera_id != app.project.active_camera_id
+    app.project = candidate
+    if switched:
+        app._native_camera_selected = None
+        app._native_camera_page = 0
+        refresh = getattr(app, "_refresh_keys", None)
+        if callable(refresh):
+            refresh(None)
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
+def _scene_anim_camera(app, event, publish):
+    """Edit / add / delete a camera of the shot (scene_anim_camera, 195)."""
+    from . import camera_cuts
+    values = _scene_pose_values(event, 7)
+    raw = event.get("value")
+    if not camera_cuts.valid_action(0, raw, values):
+        raise ValueError("The camera request is invalid")
+    cam_id, op = int(raw), int(values[0])
+    project = app.project
+    if op == camera_cuts.CAMERA_SELECT:
+        if cam_id == project.active_camera_id:
+            return
+        candidate = camera_cuts.select_camera(project, cam_id)
+        _camera_commit(app, publish, candidate,
+                       f"Editing {candidate.camera_name(cam_id)}: K captures into it.")
+    elif op == camera_cuts.CAMERA_ADD:
+        candidate, cam_id = camera_cuts.add_camera(project)
+        _camera_commit(app, publish, candidate,
+                       f"Added {candidate.camera_name(cam_id)}. Press K to capture its first key.")
+    else:
+        name = project.camera_name(cam_id)
+        candidate = camera_cuts.delete_camera(project, cam_id)
+        _camera_commit(app, publish, candidate, f"Deleted {name} and its cut strips.")
+
+
+def _scene_anim_cut(app, event, publish):
+    """Add / move / trim / switch / split / delete a cut strip (scene_anim_cut, 196)."""
+    from . import camera_cuts
+    values = _scene_pose_values(event, 7)
+    raw = event.get("value")
+    if not camera_cuts.valid_action(1, raw, values):
+        raise ValueError("The cut strip edit is invalid")
+    index, op = int(raw), int(values[0])
+    project = app.project
+    if op == camera_cuts.CUT_ADD:
+        candidate, _index = camera_cuts.add_cut(project, index, values[1], values[2])
+        _camera_commit(app, publish, candidate,
+                       f"Cut to {candidate.camera_name(index)} at {values[1]:.2f} s.")
+        return
+    if op == camera_cuts.CUT_EDIT:
+        candidate = camera_cuts.edit_cut(project, index, values[1], values[2])
+        if candidate is project:
+            return
+        cut = candidate.camera_cuts[index]
+        _camera_commit(app, publish, candidate,
+                       f"{candidate.camera_name(cut.cam_id)} plays {cut.start_s:.2f} s to "
+                       f"{cut.end_s:.2f} s.",
+                       merge_key=f"anim:cut:{index}" if values[6] else None)
+    elif op == camera_cuts.CUT_SWITCH:
+        candidate = camera_cuts.switch_cut(project, index, int(values[1]))
+        if candidate is project:
+            return
+        _camera_commit(app, publish, candidate,
+                       f"Cut switched to {candidate.camera_name(int(values[1]))}.")
+    elif op == camera_cuts.CUT_SPLIT:
+        candidate, _index = camera_cuts.split_cut(project, index, values[1])
+        _camera_commit(app, publish, candidate, f"Split the cut at {values[1]:.2f} s.")
+    else:
+        candidate = camera_cuts.delete_cut(project, index)
+        _camera_commit(app, publish, candidate, "Deleted the cut strip.")
+
+
 # -- Stage FX (editor_wire.STAGE_FX_ACTIONS) ------------------------------------
 
 def _stage_fx_catalog(app):
@@ -2142,6 +2220,10 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_fx_edit(app, event, publish)
     elif action == "scene_sandbox_attach":
         _scene_attach(app, event, publish)
+    elif action == "scene_anim_camera":
+        _scene_anim_camera(app, event, publish)
+    elif action == "scene_anim_cut":
+        _scene_anim_cut(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide

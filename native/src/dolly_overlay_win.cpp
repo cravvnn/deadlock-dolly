@@ -18,6 +18,7 @@
 #include "dolly_weather_runtime.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_retry_backoff.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #include "MinHook.h"
 #include <d3d11_1.h>
 #include <dxgi.h>
@@ -851,6 +852,7 @@ void render_overlay(IDXGISwapChain* chain) {
     if (!panel) {
         anim_dock_open.store(false, std::memory_order_release);
         editor_set_anim_camera_lock(false);
+        scene_sandbox_runtime::set_onion_skin_target(0);
         clear_pending_input();
         io.ClearEventsQueue();
         editor_text_input_active(false);
@@ -874,6 +876,9 @@ void render_overlay(IDXGISwapChain* chain) {
     // suppresses the editing guides so the scene reads cleanly.
     if (draw_guides && !state.bone_picker && !state.object_picker)
         panel_ui.draw_path_guides(state, guides,desktop_preview);
+    // The Anim dock's motion trail and onion-skin ghosts (its own gate).
+    if (panel)
+        panel_ui.draw_blocking_overlays(state);
     if (draw_grid && !state.bone_picker && !state.object_picker) {
         panel_ui.draw_framing_grid(state);
         diagnostic_grid.fetch_add(1, std::memory_order_relaxed);

@@ -74,6 +74,19 @@ def visualization_session(app):
     return app._native_curve_readonly_session
 
 
+def _camera_signature(project):
+    """Primitives of the shot's cameras and cut strips (DLYCUT01 and the
+    cut-assembled guide path change with them)."""
+    cameras = getattr(project, "cameras", None) or ()
+    cuts = getattr(project, "camera_cuts", None) or ()
+    active_keys = len(getattr(project, "keyframes", None) or ())
+    if not cameras and not cuts:
+        return (active_keys,)
+    return (getattr(project, "active_camera_id", 0), active_keys,
+            tuple((camera.id, camera.name, repr(camera.keyframes)) for camera in cameras),
+            tuple((cut.cam_id, cut.start_s, cut.duration_s) for cut in cuts))
+
+
 def _configure_visualization(app, bridge, active, selected):
     publish = getattr(bridge, "publish_visualization", None)
     if publish is None:
@@ -92,7 +105,8 @@ def _configure_visualization(app, bridge, active, selected):
                   for key in project.keyframes)
             if len(project.keyframes) <= MAX_CAMERA_KEYS else len(project.keyframes))
     signature = (active, selected, revision, session_id, project.interpolation, project.rotation_mode,
-                 project.lens_interpolation, project.standard_aspect, project.duration, keys)
+                 project.lens_interpolation, project.standard_aspect, project.duration, keys,
+                 _camera_signature(project))
     if (getattr(app, "_native_visualization_bridge", None) is bridge
             and getattr(app, "_native_visualization_cache", None) == signature):
         return
@@ -361,7 +375,8 @@ def configure(app):
                            for obj in objects),
                      sandbox_active, selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),
-                     repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey)
+                     repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey,
+                     _camera_signature(app.project))
         if (getattr(app, "_native_sandbox_bridge", None) is not bridge
                 or getattr(app, "_native_sandbox_cache", None) != signature):
             publish_sandbox(objects, active=sandbox_active, selected=selected,
@@ -369,7 +384,7 @@ def configure(app):
                             prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)),
                             anim=anim, anim_playhead=anim_playhead,
                             anim_playhead_epoch=anim_playhead_epoch,
-                            anim_autokey=anim_autokey)
+                            anim_autokey=anim_autokey, cameras=app.project)
             app._native_sandbox_bridge, app._native_sandbox_cache = bridge, signature
     publish_follow = getattr(bridge, "configure_editor_follow", None)
     if callable(publish_follow):

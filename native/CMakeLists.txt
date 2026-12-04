@@ -488,6 +488,22 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_stage_fx_tests COMMAND stage_fx_tests)
     set_tests_properties(native_stage_fx_tests PROPERTIES TIMEOUT 15)
+    # Multi-camera cut switcher: DLYCUT01 decode and the 195 / 196 payloads.
+    add_executable(camera_cuts_tests tests/camera_cuts_tests.cpp)
+    target_link_libraries(camera_cuts_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(camera_cuts_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_camera_cuts_tests COMMAND camera_cuts_tests)
+    set_tests_properties(native_camera_cuts_tests PROPERTIES TIMEOUT 15)
+    # 3D blocking overlays: motion trail sampler / projector and onion-skin ghosts.
+    add_executable(blocking_overlay_tests tests/blocking_overlay_tests.cpp)
+    target_link_libraries(blocking_overlay_tests PRIVATE dolly_scene_sandbox dolly_path)
+    if(MSVC)
+        target_compile_options(blocking_overlay_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_blocking_overlay_tests COMMAND blocking_overlay_tests)
+    set_tests_properties(native_blocking_overlay_tests PROPERTIES TIMEOUT 15)
 endif()
 
 # AnimGraph2 `.vnmclip_c` clips: reader, quantized track decoder, sampler,

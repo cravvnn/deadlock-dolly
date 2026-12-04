@@ -144,6 +144,29 @@ Vec3 position(const CameraPose& p) noexcept {
 }
 } // namespace
 
+bool visualization_header_packet_bytes(const VisualizationHeader& h,
+                                       std::size_t& bytes) noexcept {
+    if (std::memcmp(h.magic, "DLYVIS01", 8) || (h.abi < 1 || h.abi > kVisualizationAbi) ||
+        h.enabled > 1 || h.camera_count > NativePath::max_camera_keys ||
+        h.path_bytes > NativePath::max_bytes || h.sequence == 0 || (h.sequence & 1))
+        return false;
+    const std::size_t times = std::size_t(h.camera_count) * sizeof(double);
+    const std::size_t metadata = h.abi >= 3 ? h.key_metadata_bytes : 0;
+    const std::uint32_t master_bytes = h.abi == 5 ? h.reserved : 0;
+    if (h.abi >= 3) {
+        const std::size_t key_bytes = h.abi >= 4 ? 136 : 64;
+        const std::uint32_t allowed = h.abi == 5 ? 7u : h.abi == 4 ? 3u : 1u;
+        if (metadata != std::size_t(h.camera_count) * key_bytes || (h.flags & ~allowed) ||
+            (h.abi < 5 && h.reserved) ||
+            (h.abi == 5 &&
+             (!(h.flags & 4u) != !master_bytes || master_bytes > NativePath::max_bytes)))
+            return false;
+    }
+    bytes = kVisualizationHeaderBytes + times + metadata + std::size_t(h.path_bytes) +
+            std::size_t(master_bytes);
+    return bytes <= kVisualizationMappingBytes;
+}
+
 bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& error) {
     error.clear();
     const auto fail = [&error](const char* message) {
@@ -166,27 +189,37 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     const std::uint64_t session_id = abi >= 3 ? u64(raw + 44) : 0;
     const std::uint32_t metadata_bytes = abi >= 3 ? u32(raw + 52) : 0;
     const std::uint32_t flags = abi >= 3 ? u32(raw + 56) : 0;
-    const std::size_t key_bytes = abi == 4 ? 136 : 64;
+    const std::size_t key_bytes = abi >= 4 ? 136 : 64;
+    // ABI 5: the cut-assembled camera's byte length in the last header word.
+    const std::uint32_t master_bytes = abi == 5 ? u32(raw + 60) : 0;
     if (abi >= 3) {
-        if (u32(raw + 60) || (flags & ~(abi == 4 ? 3u : 1u)) || metadata_bytes != count * key_bytes)
+        const std::uint32_t allowed = abi == 5 ? 7u : abi == 4 ? 3u : 1u;
+        if ((abi < 5 && u32(raw + 60)) || (flags & ~allowed) ||
+            metadata_bytes != count * key_bytes ||
+            (abi == 5 && (!(flags & 4u) != !master_bytes || master_bytes > NativePath::max_bytes)))
             return fail("Viewer packet has invalid curve metadata fields");
     } else for (std::size_t i = abi == 1 ? 40 : 44; i < kVisualizationHeaderBytes; ++i)
         if (raw[i])
             return fail("Viewer packet has unknown reserved fields");
     if (!enabled) {
-        if (count || path_bytes || selected || flags || metadata_bytes || bytes != kVisualizationHeaderBytes)
+        if (count || path_bytes || selected || flags || metadata_bytes || master_bytes ||
+            bytes != kVisualizationHeaderBytes)
             return fail("A cleared viewer packet must not contain a camera path");
         *this = VisualizationPath{};
         return true;
     }
     if (!count || selected >= count || samples < count || path_bytes > NativePath::max_bytes ||
-        bytes != kVisualizationHeaderBytes + std::size_t(count) * 8 + metadata_bytes + path_bytes)
+        bytes != kVisualizationHeaderBytes + std::size_t(count) * 8 + metadata_bytes + path_bytes +
+                     master_bytes)
         return fail("Viewer packet lengths or selected camera do not match");
     const auto* times = raw + kVisualizationHeaderBytes;
     const auto* metadata = times + std::size_t(count) * 8;
     const auto* blob = metadata + metadata_bytes;
     NativePath path;
     if (!path.load(blob, path_bytes, error))
+        return false;
+    NativePath master;
+    if (master_bytes && !master.load(blob + path_bytes, master_bytes, error))
         return false;
     const bool captured_lens = u32(blob + 8) == 2;
     const auto header_bytes =
@@ -231,7 +264,7 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
     candidate.project_revision_ = abi >= 2 ? u32(raw + 40) : 0;
     candidate.session_id_ = session_id;
     candidate.unwrapped_rotation_ = flags & 1u;
-    candidate.smooth_position_ = abi == 4 && (flags & 2u);
+    candidate.smooth_position_ = abi >= 4 && (flags & 2u);
     try {
         const std::size_t segments = count - 1;
         const std::size_t edges = segments ? std::min<std::size_t>(samples - 1, segments * 32) : 0;
@@ -290,7 +323,7 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
                     if (std::abs(difference) > 1e-6)
                         return fail("Viewer graph authoring metadata does not match playback");
                 }
-                if (abi == 4) for (unsigned channel = 0; channel < 3; ++channel) {
+                if (abi >= 4) for (unsigned channel = 0; channel < 3; ++channel) {
                     const auto* part = entry + 64 + channel * 24;
                     auto& tangent = key.tangents[channel];
                     tangent.mode = u32(part);
@@ -333,7 +366,23 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
         return fail("Could not allocate bounded viewer geometry");
     }
     candidate.path_ = std::move(path);
+    candidate.master_ = std::move(master);
+    candidate.has_master_ = master_bytes != 0;
     *this = std::move(candidate);
+    return true;
+}
+
+bool VisualizationPath::evaluate_master(double time, CameraPose& out,
+                                        double* lens_scale) const noexcept {
+    if (!enabled_ || !has_master_ || !std::isfinite(time))
+        return false;
+    CameraPose pose{};
+    double lens = 0.0;
+    if (!master_.evaluate(std::max(0.0, time), pose, &lens) || !valid_pose(pose))
+        return false;
+    out = pose;
+    if (lens_scale)
+        *lens_scale = lens;
     return true;
 }
 

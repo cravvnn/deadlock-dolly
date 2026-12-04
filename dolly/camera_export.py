@@ -73,6 +73,9 @@ class Take(NamedTuple):
     first_qpc: int | None = None
     fixed_step: bool | None = None
     depth: bool = False
+    # Multi-camera cut strips: (first frame, camera name) of every camera the
+    # take cuts to after its first frame. Empty for a single-camera shot.
+    cuts: tuple[tuple[int, str], ...] = ()
 
 
 def angle_vectors(pitch: float, yaw: float, roll: float):
@@ -111,6 +114,8 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
         raise ValueError(f"Invalid frame count ({video_frames})")
 
     project.validate()
+    if project.camera_cuts:
+        return _sample_master(project, fps, speed, video_frames)
     if not project.keyframes:
         raise ValueError("Add a camera keyframe before exporting the camera.")
 
@@ -149,6 +154,67 @@ def sample_camera(project: Project, fps: float, speed: float = 1.0,
         warnings.append("No captured lens, assuming a standard 90-degree lens.")
 
     return Take(frames, video_frames or len(frames), warnings)
+
+
+def _sample_master(project: Project, fps: float, speed: float,
+                   video_frames: int | None) -> Take:
+    """Sample the cut-assembled camera once per video frame (cut strips).
+
+    Each frame evaluates the camera its cut strip names, so a cut lands on
+    exactly one frame and no frame blends two cameras.
+    """
+    if not project.all_camera_keys():
+        raise ValueError("Add a camera keyframe before exporting the camera.")
+    duration = project.duration / speed
+    count = int(math.floor(duration * fps + 1e-9)) + 1
+    if video_frames is not None:
+        count = min(count, video_frames)
+    has_lens = project.master_has_lens()
+    from . import cinema
+    settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
+    shaped = settings.look_at_enabled or settings.shake_enabled
+    channels = {}
+    frames = []
+    for index in range(count):
+        time = index / fps
+        phase = time * speed
+        cam, at = project.master_camera_at(phase)
+        if cam not in channels:
+            view = project.camera_view(cam)
+            lens = (view._camera_channel_samples("lens_scale")
+                    if any(key.lens_scale is not None for key in view.keyframes) else None)
+            channels[cam] = ([view._camera_channel_samples(name) for name in POSITION_CHANNELS],
+                             [view._camera_channel_samples(name) for name in CURVE_CHANNELS],
+                             view._camera_channel_samples("aspect_ratio"), lens)
+        position, angles, aspect, lens = channels[cam]
+        lens_scale = lens.evaluate(at) if lens is not None else DEFAULT_LENS
+        xyz = tuple(channel.evaluate(at) for channel in position)
+        pitch_yaw_roll = tuple(channel.evaluate(at) for channel in angles)
+        if shaped:
+            xyz, pitch_yaw_roll = cinema.apply_camera(project, settings, phase, xyz,
+                                                      pitch_yaw_roll)
+        frames.append(Frame(index, time, xyz, pitch_yaw_roll,
+                            horizontal_fov(lens_scale, aspect.evaluate(at)), phase))
+    warnings = []
+    if any(key.source == "attach" for key in project.all_camera_keys()):
+        warnings.append("Attach keys are currently unsupported; their markers are left out.")
+    if not has_lens:
+        warnings.append("No captured lens, assuming a standard 90-degree lens.")
+    return Take(frames, video_frames or len(frames), warnings, cuts=take_cuts(project, frames))
+
+
+def take_cuts(project: Project, frames: list[Frame]) -> tuple[tuple[int, str], ...]:
+    """Every frame where the cut-assembled camera switches (after the first)."""
+    if not project.camera_cuts or not frames:
+        return ()
+    cuts = []
+    previous = project.master_camera_at(frames[0].phase)[0]
+    for frame in frames[1:]:
+        cam = project.master_camera_at(frame.phase)[0]
+        if cam != previous:
+            cuts.append((frame.frame, project.camera_name(cam)))
+        previous = cam
+    return tuple(cuts)
 
 
 def _read_camera_json(path):
@@ -282,19 +348,29 @@ def load_take(project: Project, fps: float, camera_data: str | Path | None = Non
     elif pov or require_recorded:
         raise ValueError("Recording saved no camera data; video is preserved")
     else:
-        if any(key.source == "attach" for key in project.keyframes):
+        if any(key.source == "attach" for key in project.all_camera_keys()):
             raise ValueError("Attached camera export needs recorded camera data")
         take = sample_camera(project, fps, speed, video_frames)
         take.warnings.append("Camera sampled from authored keys, not a recorded view.")
     if video_frames is not None and take.video_frames != video_frames:
         raise ValueError("Camera and video frame counts disagree")
-    return take if pov else take._replace(markers=key_markers(project, take.frames, take.source != "authored"))
+    if pov:
+        return take
+    if project.camera_cuts and not take.cuts:
+        take = take._replace(cuts=take_cuts(project, take.frames))
+    return take._replace(markers=key_markers(project, take.frames, take.source != "authored"))
 
 
 def key_markers(project: Project, frames: list[Frame], recorded: bool) -> tuple[Marker, ...]:
     """A marker for every keyframe in the take."""
     markers = []
-    for number, key in enumerate(project.keyframes, start=1):
+    keys = project.keyframes
+    if project.camera_cuts:
+        # Cut strips: the keys of the camera on screen at each key's time.
+        keys = sorted((key for cam in project.camera_ids() for key in project.camera_keys(cam)
+                       if project.master_camera_at(float(key.time))[0] == cam),
+                      key=lambda key: key.time)
+    for number, key in enumerate(keys, start=1):
         if recorded:
             arrival = arrival_at(frames, float(key.time))
             if arrival is not None:
@@ -395,7 +471,7 @@ def depth_of_field(project: Project, frames: list[Frame]):
     rendered. These are authored lens conversions rather than effective
     renderer readback; Native DOF ranges are approximate.
     """
-    if not project.keyframes or not frames:
+    if not project.all_camera_keys() or not frames:
         return None, []
 
     project.validate()
@@ -533,6 +609,7 @@ def build_jsx(project: Project, fps: float, *, camera_data: str | Path | None = 
     }
     name = json.dumps(project.name, ensure_ascii=True)
     video_name = json.dumps(video, ensure_ascii=True) if video else "null"
+    cut_data, cut_holds = _jsx_cuts(take)
     script = f"""// Dolly camera for After Effects.
 // Camera source: {take.source}; timing: encoded-frame conform; projection: stable camera.
 // Run with File > Scripts > Run Script File...
@@ -555,7 +632,7 @@ def build_jsx(project: Project, fps: float, *, camera_data: str | Path | None = 
     var fovs = {data["fovs"]};
     var dollyKeys = {data["keys"]};
     var dof = {data["dof"]}; // null, or per frame [focus distance, aperture]; aperture 0 is off
-
+{cut_data}
     function importVideo() {{
         var file = SCRIPT_FOLDER ? new File(SCRIPT_FOLDER.fsName + "/" + VIDEO_FILE) : null;
         if (!file || !file.exists) {{
@@ -631,7 +708,7 @@ def build_jsx(project: Project, fps: float, *, camera_data: str | Path | None = 
             options.property("ADBE Camera Focus Distance").setValuesAtTimes(times, focuses);
             options.property("ADBE Camera Aperture").setValuesAtTimes(times, apertures);
         }}
-        comp.openInViewer();
+{cut_holds}        comp.openInViewer();
         if (footageError) {{
             var message = "Dolly camera imported, but After Effects could not import " + VIDEO_FILE + ".\\n\\n" +
                 "Convert the video to an After Effects-supported format, keeping its dimensions, frame count and " +
@@ -647,6 +724,39 @@ def build_jsx(project: Project, fps: float, *, camera_data: str | Path | None = 
 }})();
 """
     return script, take.warnings + dof_warnings
+
+
+def _jsx_cuts(take: Take) -> tuple[str, str]:
+    """Hold keys and comp markers for a cut-strip take (both empty otherwise).
+
+    Every frame has its own key, so holding the key before each cut keeps
+    After Effects (and its motion blur) from blending the two cameras.
+    """
+    if not take.cuts:
+        return "", ""
+    cuts = array(array([str(frame), json.dumps(name, ensure_ascii=True)])
+                 for frame, name in take.cuts)
+    data = f"    var cutFrames = {cuts}; // [first frame, camera] of every camera cut\n"
+    holds = """        // Camera cuts: hold the frame before each cut and mark it on the comp.
+        var held = [transform.property("ADBE Position"), transform.property("ADBE Rotate X"),
+                    transform.property("ADBE Rotate Y"), transform.property("ADBE Rotate Z"),
+                    options.property("ADBE Camera Zoom")];
+        if (dof) {
+            held.push(options.property("ADBE Camera Focus Distance"));
+            held.push(options.property("ADBE Camera Aperture"));
+        }
+        for (var c = 0; c < cutFrames.length; c++) {
+            var before = cutFrames[c][0]; // 1-based key of the frame before the cut
+            for (var h = 0; h < held.length; h++) {
+                if (before >= 1 && before <= held[h].numKeys)
+                    held[h].setInterpolationTypeAtKey(before, KeyframeInterpolationType.LINEAR,
+                                                      KeyframeInterpolationType.HOLD);
+            }
+            comp.markerProperty.setValueAtTime(cutFrames[c][0] / FPS,
+                                               new MarkerValue("Cut to " + cutFrames[c][1]));
+        }
+"""
+    return data, holds
 
 
 def export_jsx(project: Project, path: str | Path, fps: float, **options) -> list[str]:
@@ -700,10 +810,23 @@ def usd_tuple(values) -> str:
     return "(" + ", ".join(map(number, values)) + ")"
 
 
-def usd_samples(frames: list[Frame], values) -> str:
-    """Samples keyed by video frame."""
-    rows = "".join(f"            {f.frame}: {v},\n" for f, v in zip(frames, values))
-    return "{\n" + rows + "        }"
+USD_HOLD = 1e-3  # frames: a held sample just before each camera cut
+
+
+def usd_samples(frames: list[Frame], values, holds=()) -> str:
+    """Samples keyed by video frame. A frame in ``holds`` starts a camera cut:
+    the previous value is repeated just before it, so linear interpolation
+    (and motion blur) never blends the two cameras."""
+    if not holds:
+        rows = "".join(f"            {f.frame}: {v},\n" for f, v in zip(frames, values))
+        return "{\n" + rows + "        }"
+    rows, previous = [], None
+    for f, v in zip(frames, values):
+        if f.frame in holds and previous is not None:
+            rows.append(f"            {number(f.frame - USD_HOLD)}: {previous},\n")
+        rows.append(f"            {f.frame}: {v},\n")
+        previous = v
+    return "{\n" + "".join(rows) + "        }"
 
 
 def build_usda(project: Project, fps: float, *, camera_data: str | Path | None = None,
@@ -722,6 +845,7 @@ def build_usda(project: Project, fps: float, *, camera_data: str | Path | None =
     def offset(position):
         return tuple(value - base for value, base in zip(position, origin))
 
+    holds = frozenset(frame for frame, _name in take.cuts)
     translations = (usd_tuple(offset(f.position)) for f in frames)
     rotations = (usd_tuple(r) for r in usd_rotations(frames))
     focals = [USD_APERTURE / 2 / math.tan(math.radians(f.fov) / 2) for f in frames]
@@ -732,8 +856,8 @@ def build_usda(project: Project, fps: float, *, camera_data: str | Path | None =
         # fStop 0 turns depth of field off.
         stops = (number(focal / 10 / aperture) if aperture else "0"
                  for focal, (_focus, aperture) in zip(focals, lenses))
-        dof = (f"        float focusDistance.timeSamples = {usd_samples(frames, (number(focus) for focus, _ in lenses))}\n"
-               f"        float fStop.timeSamples = {usd_samples(frames, stops)}\n")
+        dof = (f"        float focusDistance.timeSamples = {usd_samples(frames, (number(focus) for focus, _ in lenses), holds)}\n"
+               f"        float fStop.timeSamples = {usd_samples(frames, stops, holds)}\n")
     keys = "".join(f'''
         def Xform "Key_{marker.key:02d}" (
             doc = "Dolly key {marker.key} @ {marker.time:.3f}s"
@@ -743,16 +867,20 @@ def build_usda(project: Project, fps: float, *, camera_data: str | Path | None =
             uniform token[] xformOpOrder = ["xformOp:translate"]
         }}
 ''' for marker in take.markers)
-    transform = (f"        double3 xformOp:translate.timeSamples = {usd_samples(frames, translations)}\n"
-                 f"        float3 xformOp:rotateXYZ.timeSamples = {usd_samples(frames, rotations)}\n"
+    transform = (f"        double3 xformOp:translate.timeSamples = {usd_samples(frames, translations, holds)}\n"
+                 f"        float3 xformOp:rotateXYZ.timeSamples = {usd_samples(frames, rotations, holds)}\n"
                  '        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
     if all(frame.basis is not None for frame in frames):
         def matrix(frame):
             basis = frame.basis
             rows = [(*basis[i:i+3], 0) for i in (0, 3, 6)] + [(*offset(frame.position), 1)]
             return "(" + ", ".join(usd_tuple(row) for row in rows) + ")"
-        transform = (f"        matrix4d xformOp:transform.timeSamples = {usd_samples(frames, map(matrix, frames))}\n"
+        transform = (f"        matrix4d xformOp:transform.timeSamples = {usd_samples(frames, map(matrix, frames), holds)}\n"
                      '        uniform token[] xformOpOrder = ["xformOp:transform"]')
+    cut_meta = ""
+    if take.cuts:
+        names = ", ".join(usd_string(f"{frame}: {name}") for frame, name in take.cuts)
+        cut_meta = f"\n        string[] cameraCuts = [{names}]"
     layer = f"""#usda 1.0
 (
     defaultPrim = "Dolly"
@@ -762,7 +890,7 @@ def build_usda(project: Project, fps: float, *, camera_data: str | Path | None =
         string cameraSource = {usd_string(take.source)}
         string timing = "encoded-frame-conform"
         string projectionPolicy = "stable-camera"
-        double3 origin = {usd_tuple(origin)}
+        double3 origin = {usd_tuple(origin)}{cut_meta}
     }}
     metersPerUnit = {number(USD_METERS_PER_UNIT)}
     upAxis = "Z"
@@ -780,7 +908,7 @@ def Xform "Dolly"
         float2 clippingRange = (1, 1000000)
         float horizontalAperture = {number(USD_APERTURE)}
         float verticalAperture = {number(vertical_aperture)}
-        float focalLength.timeSamples = {usd_samples(frames, map(number, focals))}
+        float focalLength.timeSamples = {usd_samples(frames, map(number, focals), holds)}
 {dof}{transform}
     }}
 
