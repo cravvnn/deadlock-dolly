@@ -91,10 +91,12 @@ constexpr char kBuild6793EngineHash[] =
 // Build 6801: independently reviewed named tables and complete accessor bodies.
 constexpr char kBuild6801EngineHash[] =
     "f7dd5763050e203361809360b4354ef3f768753bb6e43fb314d4822065d28da6";
+constexpr char kBuild6897EngineHash[] = "bba0ad33349fe9fc67034e45e4966e97648f73bed51935f3916d07e81ab586a7";
 constexpr char kBuild6866EngineHash[] = "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f";
 constexpr char kBuild6864EngineHash[] = "179c1b91bf6555d22b0b991b5f8d3fbdc4536b6b8d8def0310fb9d26ee5e8cd2";
 constexpr char kBuild6861EngineHash[] = "cd066b699ac8cc2d74371f45d2854e562f52c9b66d8ccf1ed1b50cf49f8bd010";
 constexpr char kBuild6853EngineHash[] = "e5c84fc8f18a136858af9ec9fc1b2d5ddc745712f63988d58999def32426dcd9";
+constexpr char kSound6897Hash[] = "2746385b85f7d709e0b68462494d1e9d7bd84a3dd1985f8d9ad7801250a5d569";
 constexpr char kSound6866Hash[] = "dd412055c28ac69bd4b28e3269ffd2906c5d97389aecd5a947b0069fdc3390ee";
 constexpr char kSound6864Hash[] = "f4dd8b65101495c89ba5e97a87b698bd051c80387d392eda1b50c163c7cebe2e";
 constexpr char kSound6861Hash[] = "1c8c499b7e1ad14bafddb657a956a7f6223ae0fbe046ba3f087102f4ed280acf";
@@ -450,7 +452,7 @@ static bool module_matches(HMODULE module, const char* expected, std::uint32_t i
 static bool exact_sound_profile(HMODULE module) {
     return module_matches(module, kSoundSystemHash, 0x678000) ||
            module_matches(module, kSound6853Hash, 0x6c1000) ||
-           module_matches(module, kSound6866Hash, 0x6c0000);
+           module_matches(module, kSound6897Hash, 0x6c0000);
 }
 // Definitions published on the repository's default branch and cached by the
 // editor. Loaded once in the worker; everything else only reads it. Declared
@@ -477,7 +479,8 @@ camera_view::Cache gCameraCache;
 // published definitions entry may add another accepted engine identity that
 // reuses a named layout, but it can never override a compiled one.
 static bool resolve_engine_layout(HMODULE engine, EngineLayout& layout) {
-    if (module_matches(engine, kBuild6866EngineHash, 0x906000)) {
+    if (module_matches(engine, kBuild6897EngineHash, 0x906000) ||
+        module_matches(engine, kBuild6866EngineHash, 0x906000)) {
         layout = kEngine6866Layout;
         gReviewedMovieAudioEngine = true;
         return true;
@@ -2028,11 +2031,14 @@ static DWORD WINAPI worker(void*) {
                 (module_matches(engine, kBuild6864EngineHash, 0x905000) &&
                  module_matches(sound_module, kSound6864Hash, 0x6c0000)) ||
                 (module_matches(engine, kBuild6866EngineHash, 0x906000) &&
-                 module_matches(sound_module, kSound6866Hash, 0x6c0000)),
+                 module_matches(sound_module, kSound6866Hash, 0x6c0000)) ||
+                (module_matches(engine, kBuild6897EngineHash, 0x906000) &&
+                 module_matches(sound_module, kSound6897Hash, 0x6c0000)),
                 module_matches(engine, kBuild6853EngineHash, 0x906000),
                 module_matches(engine, kBuild6861EngineHash, 0x905000),
                 module_matches(engine, kBuild6864EngineHash, 0x905000),
-                module_matches(engine, kBuild6866EngineHash, 0x906000));
+                module_matches(engine, kBuild6866EngineHash, 0x906000) ||
+                module_matches(engine, kBuild6897EngineHash, 0x906000));
         };
         install_movie_audio(sound);
         // Hook and original trampoline remain resident until process exit. Losing

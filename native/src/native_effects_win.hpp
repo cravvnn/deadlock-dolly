@@ -340,8 +340,9 @@ struct CvarLayout {
 };
 
 static bool resolve_cvar_layout(HMODULE tier0, CvarLayout& layout) {
-    // Build 6866 keeps the reviewed table, lookup and data RVAs; only the setter moved.
-    if (module_matches(tier0, "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7", 0x3fa000)) {
+    // Builds 6897 and 6866 share the reviewed CCvar table, lookup, data and setter RVAs.
+    if (module_matches(tier0, "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e", 0x3fa000) ||
+        module_matches(tier0, "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7", 0x3fa000)) {
         layout.table = 0x313208; layout.setter = 0x20fd10;
         layout.find = 0x6c710; layout.data = 0x6c650;
         layout.data_slot = 41; layout.extended = true;

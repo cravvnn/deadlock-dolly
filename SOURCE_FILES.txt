@@ -1473,6 +1473,7 @@ docs/RELEASE_NOTES_0.7.73-beta.md
 docs/RELEASE_NOTES_0.7.74-beta.md
 docs/RELEASE_NOTES_0.7.75-beta.md
 docs/RELEASE_NOTES_0.7.76-beta.md
+docs/RELEASE_NOTES_0.7.77-beta.md
 dolly/debug_view.py
 native/profiles/deadlock-2026-11-26-6871-complete.json
 tests/test_debug_view.py
@@ -1502,3 +1503,7 @@ native/profiles/deadlock-2026-12-01-6894-complete.json
 third_party/cvar_unlocker/unlocker-build-6894.patch
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch
+native/profiles/deadlock-2026-12-04-6897-complete.json
+native/profiles/scenesystem-2026-12-04-6897.json
+native/profiles/soundsystem-2026-12-04-6897.json
+third_party/cvar_unlocker/unlocker-build-6897.patch
