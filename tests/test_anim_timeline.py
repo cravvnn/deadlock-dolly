@@ -339,6 +339,11 @@ class EvaluatorTests(unittest.TestCase):
         self.assertAlmostEqual(anim.lerp_angle(10, 350, 0.5), 0.0)
         self.assertAlmostEqual(anim.wrap_time(12.5, 10.0, True), 2.5)
         self.assertAlmostEqual(anim.wrap_time(12.5, 10.0, False), 10.0)
+        # End holds the end with Loop on; only times past it wrap.
+        self.assertEqual(anim.seek_time(10.0, 10.0, True), 10.0)
+        self.assertEqual(anim.seek_time(0.0, 10.0, True), 0.0)
+        self.assertAlmostEqual(anim.seek_time(12.5, 10.0, True), 2.5)
+        self.assertEqual(anim.seek_time(NAN, 10.0, True), 0.0)
 
     def test_crossfade(self):
         value = anim.validate({"clips": [strip(clip_id=100, length=1.0),

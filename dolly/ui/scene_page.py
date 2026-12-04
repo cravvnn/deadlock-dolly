@@ -61,14 +61,8 @@ LENS_MOTION_INFO = ("Camera moves push the drops: dolly forward for more hits, s
 WET_GROUND_INFO = ("Darkens flat ground with a glossy sky and sun sheen and fills puddles; hero "
                    "footsteps ripple and splash. Works with or without a weather preset; wetter in "
                    "rain. 0 is off.")
-LIGHT_MODE_INFO = ("Directional and ortho lights only: splits how the light renders in Source 2. "
-                   "Both lights surfaces as usual, Reflections adds only specular highlights and "
-                   "reflections, Diffuse adds only the matte light without highlights.")
-SOFT_REFLECTION_INFO = ("Spot, omni and barn lights always light diffuse and specular together in "
-                        "Source 2. Soft reflection sets a broad, soft luminaire at a subtler "
-                        "intensity, so highlights stay wide and gentle. One Undo step.")
-LIGHT_MODE_LABELS = (("both", "Both"), ("reflections_only", "Reflections"),
-                     ("diffuse_only", "Diffuse"))
+SOFT_REFLECTION_INFO = ("Sets a broad, soft highlight look with gentle intensity \u2014 great for "
+                        "subtle rim and specular reflections. One Undo step.")
 HERO_INFO = "Heroes part the wind, haze and flakes around them."
 EFFECTS_INFO = "Weather is always in Color and World, never in Players or Depth."
 ATMOSPHERE_INFO = ("A fog layer and a swapped sky for the shot. Both work with the weather Off: "
@@ -435,7 +429,6 @@ class ScenePage:
             ("intensity", tk.DoubleVar, 3.0), ("radius", tk.DoubleVar, 640.0),
             ("inner_cone", tk.DoubleVar, 22.0), ("outer_cone", tk.DoubleVar, 42.0),
             ("softness", tk.DoubleVar, 0.0),
-            ("light_mode", tk.StringVar, "Both"),
             ("cast_shadows", tk.BooleanVar, True),
             ("include_in_players", tk.BooleanVar, False),
             ("visible", tk.BooleanVar, True),
@@ -556,19 +549,10 @@ class ScenePage:
         self.softness_key_button = row.button("\u25c6", lambda: commands.key_object("softness"),
                                               width=30)
 
-        # Directional / ortho: Both | Reflections | Diffuse (the Source 2
-        # diffuse / specular split). Spot, omni and barn have no split, so
-        # they get the one-click Soft reflection look instead.
+        # Spot, omni and barn: the one-click Soft reflection look.
         row = inspector.row(top=ROW_GAP)
-        row.label("Lights", width=80, info=LIGHT_MODE_INFO)
+        row.label("Look", width=80)
         row.gap(10)
-        self.light_mode_combo = row.widget(
-            ttk.Combobox(row.host, textvariable=variables["light_mode"],
-                         values=tuple(label for _mode, label in LIGHT_MODE_LABELS),
-                         state="readonly", style="Kit.TCombobox"), width=110)
-        self.light_mode_combo.bind("<<ComboboxSelected>>",
-                                   lambda _event: commands.object_changed("light_mode"), add="+")
-        row.gap(CLUSTER_GAP)
         self.soft_reflection_button = row.button(
             "Soft reflection", lambda: commands.object_changed("soft_reflection"))
         row.gap(6)
@@ -577,8 +561,7 @@ class ScenePage:
         self._inspector_controls = [self.name_entry, self.light_combo, self.visible_checkbox,
                                     self.shadows_checkbox, self.players_checkbox,
                                     self.focus_camera_button, self.aim_from_camera_button,
-                                    self.softness_key_button, self.light_mode_combo,
-                                    self.soft_reflection_button, *self._entries.values()]
+                                    self.softness_key_button, self.soft_reflection_button, *self._entries.values()]
         self._inspector_sliders = sliders
         self.catalog_rows = []
         self._set_inspector_enabled(False)
@@ -829,11 +812,10 @@ class ScenePage:
                 self._fill_object(obj)
                 self._set_inspector_enabled(True)
                 is_light = bool(getattr(obj, "is_light", False))
-                splits = bool(getattr(obj, "splits_light", False))
+                sun = getattr(obj, "light_type", "") in ("directional", "ortho")
                 try:
-                    self.light_mode_combo.configure(state="readonly" if splits else "disabled")
                     self.soft_reflection_button.configure(
-                        state="normal" if (is_light and not splits) else "disabled")
+                        state="normal" if (is_light and not sun) else "disabled")
                 except tk.TclError:
                     pass
             else:
@@ -870,8 +852,6 @@ class ScenePage:
             "inner_cone": getattr(obj, "inner_cone", 22.0),
             "outer_cone": getattr(obj, "outer_cone", 42.0),
             "softness": round(float(getattr(obj, "softness", 0.0) or 0.0) * 100.0, 2),
-            "light_mode": dict(LIGHT_MODE_LABELS).get(
-                getattr(obj, "light_mode", "both") or "both", "Both"),
             "cast_shadows": getattr(obj, "cast_shadows", True),
             "include_in_players": getattr(obj, "include_in_players", False),
             "visible": getattr(obj, "visible", True),

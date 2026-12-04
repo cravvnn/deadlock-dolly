@@ -104,17 +104,67 @@ class ClipboardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_anim_clipboard", PASTE, [2.0, 0, 0, 0, 0, 0, 0])
 
-    def test_duplicate_fx_past_end_grows_duration(self):
+    def set_cues(self, cues):
         from dataclasses import replace
+        self.app.project = replace(self.app.project,
+                                   anim_timeline=anim.set_fx(self.app.project.anim_timeline, cues))
+
+    def test_duplicate_fx_stacks_on_a_new_track_at_the_same_time(self):
         from dolly import stage_fx
         app = self.app
         cues, _ = stage_fx.add_cue([], "particles/test.vpcf", start_s=9.0, duration_s=1.0)
-        app.project = replace(app.project, anim_timeline=anim.set_fx(app.project.anim_timeline, cues))
+        self.set_cues(cues)
+        duration = app.project.anim_timeline["duration_s"]
+        steps = len(app.history_keys)
         self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
         self.stage(app, 5, 0b1)
         self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
-        self.assertGreaterEqual(app.project.anim_timeline["duration_s"], 11.0)
-        self.assertEqual(len(app.project.anim_timeline["fx"]), 2)
+        self.assertEqual(len(app.history_keys), steps + 1)
+        fx = app.project.anim_timeline["fx"]
+        self.assertEqual([(c["start_s"], c.get("track", 0)) for c in fx], [(9.0, 0), (9.0, 1)])
+        self.assertNotEqual(fx[0]["id"], fx[1]["id"])
+        self.assertEqual(app.project.anim_timeline["duration_s"], duration)
+        # Duplicating both stacks them above every track in use, order kept.
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(app, 5, 0b11)
+        self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+        tracks = [c.get("track", 0) for c in app.project.anim_timeline["fx"]]
+        self.assertEqual(tracks, [0, 1, 2, 3])
+        self.assertTrue(all(c["start_s"] == 9.0 for c in app.project.anim_timeline["fx"]))
+
+    def test_duplicate_fx_tracks_are_per_target(self):
+        from dolly import stage_fx
+        cues, _ = stage_fx.add_cue([], "particles/a.vpcf", start_s=1.0, duration_s=1.0)
+        cues, _ = stage_fx.add_cue(cues, "particles/b.vpcf", start_s=2.0, duration_s=1.0,
+                                   uid=self.hero_uid())
+        cues = stage_fx.update_cue(cues, 1, track=4)
+        stacked = stage_fx.stack_cues(cues, cues)
+        self.assertEqual([(c["uid"] != 0, c.get("track", 0), c["start_s"]) for c in stacked],
+                         [(False, 0, 1.0), (True, 4, 2.0), (False, 1, 1.0), (True, 5, 2.0)])
+        # No free track left: Ctrl+D places the copy after the selection instead.
+        full = stage_fx.update_cue(cues, 1, track=stage_fx.TRACK_MAX)
+        self.assertIsNone(stage_fx.stack_cues(full, [full[1]]))
+        self.set_cues(full)
+        self.dispatch(self.app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(self.app, 5, 0b10)
+        self.dispatch(self.app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+        last = self.app.project.anim_timeline["fx"][-1]
+        self.assertEqual((last["start_s"], last["track"]), (3.0, stage_fx.TRACK_MAX))
+
+    def test_duplicate_fx_with_a_strip_stacks_the_fx_and_follows_the_strip(self):
+        from dolly import stage_fx
+        cues, _ = stage_fx.add_cue([], "particles/test.vpcf", start_s=0.5, duration_s=4.0)
+        self.set_cues(cues)
+        self.dispatch(self.app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(self.app, 1, 0b10)
+        self.stage(self.app, 5, 0b1)
+        self.dispatch(self.app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+        self.assertIn((1.5, 0.5, 0x1002), self.clips(self.app))
+        fx = self.app.project.anim_timeline["fx"]
+        self.assertEqual([(c["start_s"], c.get("track", 0)) for c in fx], [(0.5, 0), (0.5, 1)])
+
+    def hero_uid(self):
+        return int(self.app.project.objects[self.hero].uid)
 
 
 class EmptyTimelineTests(unittest.TestCase):

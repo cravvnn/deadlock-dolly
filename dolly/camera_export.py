@@ -204,16 +204,18 @@ def _sample_master(project: Project, fps: float, speed: float,
 
 
 def take_cuts(project: Project, frames: list[Frame]) -> tuple[tuple[int, str], ...]:
-    """Every frame where the cut-assembled camera switches (after the first)."""
+    """Every frame where the cut-assembled camera cuts (after the first),
+    including a cut between two strips of one camera (it replays from its
+    start)."""
     if not project.camera_cuts or not frames:
         return ()
     cuts = []
-    previous = project.master_camera_at(frames[0].phase)[0]
+    previous = project.master_locate(frames[0].phase)[0]
     for frame in frames[1:]:
-        cam = project.master_camera_at(frame.phase)[0]
-        if cam != previous:
+        span, cam, _at = project.master_locate(frame.phase)
+        if span != previous:
             cuts.append((frame.frame, project.camera_name(cam)))
-        previous = cam
+        previous = span
     return tuple(cuts)
 
 
@@ -364,19 +366,26 @@ def load_take(project: Project, fps: float, camera_data: str | Path | None = Non
 def key_markers(project: Project, frames: list[Frame], recorded: bool) -> tuple[Marker, ...]:
     """A marker for every keyframe in the take."""
     markers = []
-    keys = project.keyframes
+    timed = [(float(key.time), key) for key in project.keyframes]
     if project.camera_cuts:
-        # Cut strips: the keys of the camera on screen at each key's time.
-        keys = sorted((key for cam in project.camera_ids() for key in project.camera_keys(cam)
-                       if project.master_camera_at(float(key.time))[0] == cam),
-                      key=lambda key: key.time)
-    for number, key in enumerate(keys, start=1):
+        # Cut strips: every key of the camera on screen, at the shot time
+        # its span plays it (a camera cut twice shows its keys twice).
+        timed = []
+        spans = project.master_spans()
+        for index, (begin, end, cam, offset) in enumerate(spans):
+            last = index + 1 == len(spans)
+            for key in project.camera_keys(cam):
+                time = float(key.time) - offset
+                if begin - 1e-9 <= time and (time < end - 1e-9 or (last and time <= end + 1e-9)):
+                    timed.append((time, key))
+        timed.sort(key=lambda entry: entry[0])
+    for number, (time, key) in enumerate(timed, start=1):
         if recorded:
-            arrival = arrival_at(frames, float(key.time))
+            arrival = arrival_at(frames, time)
             if arrival is not None:
                 markers.append(Marker(number, *arrival))
         elif key.source != "attach":
-            arrival = arrival_at(frames, float(key.time))
+            arrival = arrival_at(frames, time)
             if arrival is not None:  # An early finish never reaches the later keys.
                 markers.append(Marker(number, arrival[0], (key.x, key.y, key.z)))
     return tuple(markers)

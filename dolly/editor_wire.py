@@ -350,8 +350,9 @@ EXTRA_ACTIONS += CAMERA_EASE_ACTIONS
 #                         pose[1] + 48 j + b); 2 copy the staged items into
 #                         the editor clipboard; 3 paste the clipboard at
 #                         pose[0] seconds; 4 duplicate the staged items
-#                         (strips right after the selection end, keys at the
-#                         playhead pose[0] or 0.25 s later). Unused values 0.
+#                         (FX cues at their own times on new FX tracks, strips
+#                         right after the selection end, keys at the playhead
+#                         pose[0] or 0.25 s later). Unused values 0.
 #                         Paste and duplicate are each one Undo step.
 # Exact id: 208 scene_anim_clipboard.
 ANIM_CLIPBOARD_ACTIONS = ("scene_anim_clipboard",)
@@ -762,8 +763,10 @@ def pack_citadel_dof(sequence, available, enabled, sensor_size, focus_distance):
 
 
 def _text(value, capacity):
-    # The in-game fonts carry only Latin-1 glyphs; an ellipsis would render as "?".
-    return str(value).replace("\0", "").replace("…", "...").encode("utf-8")[:capacity - 1].decode("utf-8", errors="ignore").encode("utf-8")
+    # The in-game fonts carry only Latin-1 glyphs; fold common Unicode punctuation to ASCII.
+    text = (str(value).replace("\0", "").replace("\u2026", "...").replace("\u2014", "--")
+            .replace("\u2013", "-").replace("\u2192", "->").replace("\u2019", "'"))
+    return text.encode("utf-8")[:capacity - 1].decode("utf-8", errors="ignore").encode("utf-8")
 
 
 def _finite(value, low, high, name):

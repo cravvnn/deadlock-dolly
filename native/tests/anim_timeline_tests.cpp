@@ -343,6 +343,19 @@ void test_easing_and_angles() {
     require(near(anim::wrap_time(12.5, 10.0, false), 10.0), "no loop clamps");
     require(anim::wrap_time(std::numeric_limits<double>::infinity(), 10.0, true) == 0.0,
             "non-finite time is 0");
+    // End (a jump or scrub to the duration) holds the end with Loop on;
+    // only times past it wrap. Home stays at the front.
+    require(anim::seek_time(10.0, 10.0, true) == 10.0, "End holds the end with Loop on");
+    require(anim::seek_time(0.0, 10.0, true) == 0.0, "Home holds the front");
+    require(anim::seek_time(7.25, 10.0, true) == 7.25, "a scrub inside the duration is kept");
+    require(near(anim::seek_time(12.5, 10.0, true), 2.5), "past the end still wraps");
+    require(near(anim::seek_time(-0.5, 10.0, false), 0.0), "no loop clamps");
+    require(anim::seek_time(std::numeric_limits<double>::quiet_NaN(), 10.0, true) == 0.0,
+            "non-finite seek is 0");
+    // Playback running onto its end still loops to the front.
+    bool ended = false;
+    require(anim::advance_playback(9.9, 0.1, 10.0, 10.0, true, ended) < 1e-9 && !ended,
+            "looping playback wraps at the end");
 }
 
 void test_crossfade() {

@@ -40,40 +40,17 @@ inline constexpr std::uint32_t kHeaderFlagMask = 3;
 // bit 3 is_light (derived from the library index by the editor), bit 4 rig (a
 // character model the runtime spawns as a posable CSceneAnimatableObject; the
 // editor derives it from the model path, never on a light).
-// Bits 5..6 are the render mode of a directional / ortho light
-// (CLightObjectDesc +0x78 diffuse, +0x79 specular, +0x7A transmissive):
-// neither bit = both (the legacy light), bit 5 = reflections only (specular
-// alone), bit 6 = diffuse only. Both bits together are invalid. The bits are
-// legal only on a light row; spot, omni and barn rows ignore them, since
-// CBarnLightObjectDesc_t has no diffuse / specular split.
+// Bits 5..6 once carried a directional / ortho light's diffuse / specular
+// split; Source 2's dynamic light binner ignores those desc bytes on live
+// lights, so the split was retired. A row may still carry them: decode_row
+// accepts and drops them, and every light renders diffuse and specular.
 inline constexpr std::uint32_t kRowVisible = 1;
 inline constexpr std::uint32_t kRowShadows = 2;
 inline constexpr std::uint32_t kRowPlayers = 4;
 inline constexpr std::uint32_t kRowLight = 8;
 inline constexpr std::uint32_t kRowRig = 16;
-inline constexpr std::uint32_t kRowReflectionsOnly = 32;
-inline constexpr std::uint32_t kRowDiffuseOnly = 64;
-inline constexpr std::uint32_t kRowLightModeMask = kRowReflectionsOnly | kRowDiffuseOnly;
-inline constexpr std::uint32_t kRowFlagMask = 127;
-
-// Directional / ortho light render mode, decoded from the row flags.
-enum class LightMode : std::uint8_t { Both = 0, ReflectionsOnly = 1, DiffuseOnly = 2 };
-
-// CLightObjectDesc render bytes (+0x78 diffuse, +0x79 specular, +0x7A
-// transmissive) for a light mode. A hidden light writes all three as 0.
-struct LightRenderBytes {
-    std::uint8_t diffuse = 0;
-    std::uint8_t specular = 0;
-    std::uint8_t transmissive = 0;
-};
-constexpr LightRenderBytes light_render_bytes(LightMode mode, bool visible) noexcept {
-    const std::uint8_t on = visible ? 1 : 0;
-    if (mode == LightMode::ReflectionsOnly)
-        return {0, on, 0};
-    if (mode == LightMode::DiffuseOnly)
-        return {on, 0, 0};
-    return {on, on, on};
-}
+inline constexpr std::uint32_t kRowFlagMask = 31;
+inline constexpr std::uint32_t kRowRetiredLightMode = 96;
 
 // Library order from dolly/object_library.py; light types from
 // dolly/object_model.py LIGHT_TYPES. Both are protocol-stable.
@@ -113,6 +90,8 @@ inline constexpr float kIntensityMin = 0.0f;
 inline constexpr float kIntensityMax = 100.0f;
 inline constexpr float kRadiusMin = 16.0f;
 inline constexpr float kRadiusMax = 16384.0f;
+// A Directional light's beam length (its ortho beam ignores Radius).
+inline constexpr float kDirectionalReach = kRadiusMax;
 inline constexpr float kInnerConeMin = 0.0f;
 inline constexpr float kInnerConeMax = 89.0f;
 inline constexpr float kOuterConeMin = 1.0f;
@@ -238,13 +217,6 @@ struct Item {
     bool include_in_players() const noexcept { return (flags & kRowPlayers) != 0; }
     bool has_model() const noexcept { return model[0] != '\0'; }
     bool rig() const noexcept { return (flags & kRowRig) != 0; }
-    LightMode light_mode() const noexcept {
-        if (flags & kRowReflectionsOnly)
-            return LightMode::ReflectionsOnly;
-        if (flags & kRowDiffuseOnly)
-            return LightMode::DiffuseOnly;
-        return LightMode::Both;
-    }
 };
 
 struct Config {

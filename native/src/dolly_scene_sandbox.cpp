@@ -204,7 +204,8 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "row uid is zero";
         return false;
     }
-    if (row.flags & ~kRowFlagMask) {
+    // Retired light-mode bits (5..6) are tolerated and dropped below.
+    if (row.flags & ~(kRowFlagMask | kRowRetiredLightMode)) {
         if (error)
             *error = "row flags are unknown";
         return false;
@@ -228,12 +229,6 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     if (light && (row.flags & kRowRig)) {
         if (error)
             *error = "a light row cannot be a rig";
-        return false;
-    }
-    if ((row.flags & kRowLightModeMask) == kRowLightModeMask ||
-        (!light && (row.flags & kRowLightModeMask) != 0)) {
-        if (error)
-            *error = "row light mode is invalid";
         return false;
     }
     if (!finite3(row.position) || !finite3(row.angles) || !finite3(row.color) ||
@@ -279,7 +274,7 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     }
     Item item{};
     item.uid = row.uid;
-    item.flags = row.flags;
+    item.flags = row.flags & kRowFlagMask;
     item.library_index = row.library_index;
     item.light_type = row.light_type;
     for (int index = 0; index < 3; ++index) {
@@ -483,7 +478,12 @@ std::uint8_t engine_light_type(std::uint32_t wire_type) noexcept {
     case kWireSpot:
         return kEngineSpot;
     case kWireDirectional:
-        return kEngineDirectional;
+        // An engine directional light (type 2) made through CreateLightObject
+        // only reaches the particle light list: live, the world, props and
+        // heroes stayed unlit (SHADOW_RE_NOTES 4.2). Directional is a broad
+        // ortho beam instead (light_aperture, kDirectionalReach), the parallel
+        // path that lights the world.
+        return kEngineOrtho;
     case kWireOrtho:
         return kEngineOrtho;
     case kWireBarn:
@@ -496,6 +496,13 @@ std::uint8_t engine_light_type(std::uint32_t wire_type) noexcept {
 LightAperture light_aperture(std::uint32_t wire_type, float radius, float inner_cone,
                              float outer_cone) noexcept {
     LightAperture aperture{};
+    if (wire_type == kWireDirectional) {
+        // The sun-like beam: the widest square aperture, one full-size
+        // shadow map; the cones and radius do not narrow it.
+        aperture.width = aperture.height = kLightApertureMax;
+        aperture.shadow_width = aperture.shadow_height = kLightShadowResolution;
+        return aperture;
+    }
     if (wire_type != kWireOrtho && wire_type != kWireBarn)
         return aperture;
     const auto side = [radius](float degrees) noexcept {
@@ -552,7 +559,9 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
         store_f32(out, offset + 4, green);
         store_f32(out, offset + 8, blue);
     }
-    store_f32(out, kDescRange, item.radius);
+    // Directional reaches as far as the longest light (its ortho beam's length).
+    const float reach = item.light_type == kWireDirectional ? kDirectionalReach : item.radius;
+    store_f32(out, kDescRange, reach);
     // Softness widens the parallel (directional / ortho) beam falloff; local
     // lights soften through their barn-light path instead.
     store_f32(out, kDescFalloff, parallel ? directional_falloff(item.softness) : 1.0f);
@@ -587,15 +596,9 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
     store_i32(out, kDescBakeIndex, -1);
     store_u8(out, kDescLayerMask, kLightShadowChannelDynamic);
     store_u8(out, kDescWorldDirect, 1);
-    // The diffuse / specular split exists only on the directional and ortho
-    // CLightObjectDesc path; every other type (barn included, though its
-    // fallback desc is an ortho one) keeps the legacy bytes.
-    const bool splits = item.light_type == kWireDirectional || item.light_type == kWireOrtho;
-    const LightRenderBytes render =
-        light_render_bytes(splits ? item.light_mode() : LightMode::Both, visible);
-    store_u8(out, kDescRenderDiffuse, render.diffuse);
-    store_u8(out, kDescRenderSpecular, render.specular);
-    store_u8(out, kDescRenderTransmissive, render.transmissive);
+    store_u8(out, kDescRenderDiffuse, visible ? 1 : 0);
+    store_u8(out, kDescRenderSpecular, visible ? 1 : 0);
+    store_u8(out, kDescRenderTransmissive, visible ? 1 : 0);
     store_u8(out, kDescLightEnabled, 0);
     store_f32(out, kDescIntensityScale, 1.0f);
     store_f32(out, kDescBrightness, 1.0f);
@@ -615,10 +618,8 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
         store_f32(out, kDescPosition + std::size_t(index) * 4, item.position[index]);
         store_f32(out, kDescDirection + std::size_t(index) * 4, direction[index]);
         store_f32(out, kDescUp + std::size_t(index) * 4, up_vec[index]);
-        store_f32(out, kDescBoundsMins + std::size_t(index) * 4,
-                  item.position[index] - item.radius);
-        store_f32(out, kDescBoundsMaxs + std::size_t(index) * 4,
-                  item.position[index] + item.radius);
+        store_f32(out, kDescBoundsMins + std::size_t(index) * 4, item.position[index] - reach);
+        store_f32(out, kDescBoundsMaxs + std::size_t(index) * 4, item.position[index] + reach);
     }
     const float axes[3][3] = {{transform.forward[0], transform.forward[1],
                                transform.forward[2]},
@@ -1382,10 +1383,7 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
         bool updated_light = false;
         if (item->is_light) {
             if (!same_transform(current, *item) || !same_light(current, *item) ||
-                ((current.flags ^ item->flags) &
-                 (kRowShadows | kRowVisible | kRowLightModeMask)) != 0) {
-                // A light-mode change re-applies the whole desc on the live
-                // object (update_light_object copies +0x78..+0x7A in place).
+                ((current.flags ^ item->flags) & (kRowShadows | kRowVisible)) != 0) {
                 add_light(plan, current.uid);
                 updated_light = true;
             }

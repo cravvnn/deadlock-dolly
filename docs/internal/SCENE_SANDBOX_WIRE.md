@@ -62,7 +62,7 @@ then copy rows.
 | byte | field | type | meaning |
 | --- | --- | --- | --- |
 | 0 | `uid` | `uint32` | stable non-zero identity; reconcile transforms/params by uid |
-| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3), bit5 reflections only, bit6 diffuse only (directional / ortho light mode; light rows only, never both; neither bit is the legacy "both") |
+| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3); bits 5..6 are retired (a former directional / ortho light mode): never written, accepted and dropped when read |
 | 8 | `library_index` | `uint32` | index in `object_library.OBJECT_IDS` |
 | 12 | `light_type` | `uint32` | 0 omni, 1 spot, 2 directional, 3 ortho, 4 barn |
 | 16 | `position[0]` | `float` | world X |
@@ -87,22 +87,9 @@ Row block: `296 + 64 * 396 = 25,640` bytes, inside the 32,768-byte page and
 before the status tail at page + 28,672. ABI 1 (392-byte rows, 25,384 bytes)
 is rejected whole by an ABI 2 reader.
 
-Light mode (`PlacedObject.light_mode`, row flag bits 5..6, no ABI change:
-a legacy row never sets them) splits a directional or ortho light's
-`CLightObjectDesc` render bytes:
-
-| mode | flags | `+0x78` diffuse | `+0x79` specular | `+0x7A` transmissive |
-| --- | --- | --- | --- | --- |
-| `both` (default, omitted from JSON) | neither | visible | visible | visible |
-| `reflections_only` | bit 5 (`32`) | `0` | visible | `0` |
-| `diffuse_only` | bit 6 (`64`) | visible | `0` | `0` |
-
-Spot, omni and barn rows go through `CBarnLightObjectDesc_t`, whose flag
-byte `+0xED` has only the box and lit bits, so there is no split to write:
-the editor never sets the bits on them and native ignores them there. Their
-inspector offers a one-click Soft reflection look instead (softness 0.85,
-intensity capped at 1.5). A mode change re-applies the desc on the live
-light, like a shadow or visibility toggle.
+Spot, omni and barn lights offer a one-click Soft reflection look in the
+inspector (softness 0.85, intensity capped at 1.5), committed in one Undo
+step.
 
 `softness` works like Blender's light radius and spot blend
 (`dolly_scene_sandbox.cpp`): a barn light's range fade skirt grows from 10 %

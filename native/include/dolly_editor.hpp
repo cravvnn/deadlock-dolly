@@ -472,6 +472,79 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetLensMotionReaction) ==
               "Stable weather surface extras action IDs");
 constexpr EditorAction kEditorActionLast = EditorAction::SetWetGround;
 static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 210, "Last editor action ID");
+// Actions whose request may carry a pose payload. editor_enqueue() rejects a
+// pose on any other action before its per-action checks run, so a new
+// pose-carrying action must be listed here or every send of it is dropped.
+constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
+    using A = EditorAction;
+    if ((a >= A::SelectCamera && a <= A::SetCameraRoll) || a == A::SeekCamera)
+        return true;
+    if (a >= A::SceneAnimTimeline && a <= A::SceneAnimMoveKey)
+        return true;
+    switch (a) {
+    case A::SetFraming:
+    case A::SetAttachOffsets:
+    case A::SetAttachBone:
+    case A::SetAttachVerticalAimLock:
+    case A::FinishBonePicker:
+    case A::StartGameFollow:
+    case A::ObjectPlace:
+    case A::ObjectTransform:
+    case A::SceneSandboxPlaceProp:
+    case A::SceneSandboxPlaceLight:
+    case A::SceneSandboxTransform:
+    case A::SceneSandboxSetLightType:
+    case A::SceneSandboxSetColor:
+    case A::SceneSandboxSetIntensity:
+    case A::SceneSandboxSetRadius:
+    case A::SceneSandboxSetSoftness:
+    case A::SceneSandboxSetCone:
+    case A::SceneSandboxSetFlags:
+    case A::SceneSandboxSetModel:
+    case A::SceneSandboxAimFromCamera:
+    case A::SceneSandboxRigControl:
+    case A::SceneSandboxRigBone:
+    case A::SceneSandboxRigReset:
+    case A::SceneSandboxRigPreset:
+    case A::SceneSandboxRigClip:
+    case A::SceneSandboxRigFreeze:
+    case A::SceneSandboxRigCloth:
+    case A::SceneSandboxRigDetail:
+    case A::SceneSandboxRigIk:
+    case A::SceneSandboxRigMeshGroups:
+    case A::SceneSandboxRigProp:
+    case A::SceneSandboxAddThreePointRig:
+    case A::SceneSandboxRigMirror:
+    case A::SceneSandboxRigPoseLib:
+    case A::SetFramingGuide:
+    case A::SetCameraLookAt:
+    case A::SetDofFocusTarget:
+    case A::SetCameraShake:
+    case A::SceneAnimFxAdd:
+    case A::SceneAnimFxEdit:
+    case A::SceneSandboxAttach:
+    case A::SceneAnimCamera:
+    case A::SceneAnimCut:
+    case A::SetFogColor:
+    case A::SetCameraEase:
+    case A::SceneAnimClipboard:
+    case A::ClearCameraPath:
+    case A::PrepareCinematic:
+    case A::SetCameraPosition:
+    case A::SetCameraCurveValue:
+    case A::SelectCurveCamera:
+    case A::SetCameraPositionTangents:
+    case A::PreviewCameraCurveValue:
+    case A::PreviewCameraPositionTangents:
+    case A::ClearCameraCurvePreview:
+        return true;
+    default:
+        return false;
+    }
+}
+static_assert(editor_action_accepts_pose(EditorAction::SetCameraEase) &&
+                  editor_action_accepts_pose(EditorAction::SceneAnimClipboard),
+              "Camera ease and the Anim clipboard carry a pose");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;

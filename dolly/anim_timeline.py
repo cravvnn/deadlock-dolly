@@ -1175,6 +1175,15 @@ def wrap_time(time_s, duration, loop) -> float:
     return time_s % duration
 
 
+def seek_time(time_s, duration, loop) -> float:
+    """A placed clock (a jump, scrub or camera shot time): inside
+    ``[0, duration]`` it stays put (End holds the end with Loop on), else
+    :func:`wrap_time`. Mirrors ``anim::seek_time``."""
+    if math.isfinite(time_s) and math.isfinite(duration) and duration > 0 and 0.0 <= time_s <= duration:
+        return float(time_s)
+    return wrap_time(time_s, duration, loop)
+
+
 def strip_end(strip) -> float:
     return strip["start_s"] + strip["duration_s"]
 

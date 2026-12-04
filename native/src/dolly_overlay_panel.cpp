@@ -778,8 +778,11 @@ void OverlayPanel::replay_badge(const EditorSnapshot& state) {
         }
     }
 }
+// Guides off (the Anim Camera lane's Guides pill): no path guides, framing
+// grid, blocking overlays or scene gizmos. Camera Preview and free staging
+// each keep their own Guides choice.
 bool OverlayPanel::camera_preview_clean() const noexcept {
-    return editor_anim_camera_lock() && !anim_.camera_preview_guides;
+    return editor_anim_camera_lock() ? !anim_.camera_preview_guides : !anim_.free_guides;
 }
 bool OverlayPanel::guides_visible(const EditorSnapshot& state,bool) noexcept {
     return show_path_guides && !camera_preview_clean() && state.enabled && state.ready && state.paused &&
@@ -2050,7 +2053,7 @@ void OverlayPanel::draw_controls(const EditorSnapshot& state) {
             if (!focus_editing)
                 focus_draft = focus_to_slider(state.citadel_dof_focus);
             char focus_label[64]{};
-            std::snprintf(focus_label, sizeof(focus_label), "Focus distance · %.0f in",
+            std::snprintf(focus_label, sizeof(focus_label), "Focus distance \xC2\xB7 %.0f in",
                           slider_to_focus(focus_draft));
             ImGui::TextDisabled("%s", focus_label);
             if (compact_controls_ && layout_columns_ < 3) ImGui::SameLine(0,8*panel_scale);

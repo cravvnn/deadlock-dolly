@@ -648,7 +648,6 @@ class DollyApp:
             "intensity": tk.DoubleVar(value=3.0), "radius": tk.DoubleVar(value=640.0),
             "inner_cone": tk.DoubleVar(value=22.0), "outer_cone": tk.DoubleVar(value=42.0),
             "softness": tk.DoubleVar(value=0.0),
-            "light_mode": tk.StringVar(value="Both"),
             "cast_shadows": tk.BooleanVar(value=True),
             "include_in_players": tk.BooleanVar(value=False),
             "visible": tk.BooleanVar(value=True),
@@ -4487,24 +4486,9 @@ class DollyApp:
                 percent = self._scene_number("softness", "Softness", 0.0, 100.0)
                 candidate = picks.set_properties(
                     candidate, index, softness=round(percent / 100.0, 4) + 0.0)
-            elif field == "light_mode":
-                from .ui.scene_page import LIGHT_MODE_LABELS
-                if not item.is_light:
-                    return
-                label = str(self.scene_object_vars["light_mode"].get())
-                mode = {text: name for name, text in LIGHT_MODE_LABELS}.get(label)
-                if mode is None:
-                    raise ValueError("Choose Both, Reflections or Diffuse")
-                if mode != "both" and not item.splits_light:
-                    raise ValueError("Only directional and ortho lights split diffuse and "
-                                     "reflections in Source 2; try Soft reflection instead")
-                candidate = picks.set_properties(self.project, index, light_mode=mode)
             elif field == "soft_reflection":
-                if not item.is_light:
+                if not item.is_light or item.light_type in ("directional", "ortho"):
                     return
-                if item.splits_light:
-                    raise ValueError("Directional and ortho lights split reflections directly: "
-                                     "set Lights to Reflections instead")
                 shown = base.objects[index]
                 from .object_model import SOFT_REFLECTION_INTENSITY_CAP, SOFT_REFLECTION_SOFTNESS
                 changes = {"softness": SOFT_REFLECTION_SOFTNESS}

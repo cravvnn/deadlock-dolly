@@ -128,5 +128,25 @@ Path(data['output']).write_bytes(b'staged')
                 self.assertEqual(reshade_setup._install_presets(config, preset)[1], [])
             self.assertEqual(target.read_bytes(), b'user edits')
 
+    def test_prepare_config_disables_reshade_home_hotkey(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / 'ReShade.ini'
+            with patch.object(reshade_setup, 'bundled_shader_paths', return_value=(None, None)), \
+                 patch.object(reshade_setup, 'bundled_preset', return_value=None):
+                first = reshade_setup.prepare_config(config)
+                self.assertTrue(first['changed'])
+                text = config.read_text(encoding='utf-8')
+                self.assertIn('[INPUT]', text)
+                self.assertIn('KeyOverlay=0,0,0,0', text)
+                # Idempotent once disabled.
+                self.assertFalse(reshade_setup.prepare_config(config)['changed'])
+                # Replaces default Home (36,0,0,0) while preserving other [INPUT] keys.
+                config.write_text('[INPUT]\nKeyEffects=120,0,0,0\nKeyOverlay=36,0,0,0\n', encoding='utf-8')
+                self.assertTrue(reshade_setup.prepare_config(config)['changed'])
+                updated = config.read_text(encoding='utf-8')
+                self.assertIn('KeyEffects=120,0,0,0', updated)
+                self.assertIn('KeyOverlay=0,0,0,0', updated)
+                self.assertNotIn('KeyOverlay=36,0,0,0', updated)
+
 
 if __name__ == '__main__': unittest.main()

@@ -385,13 +385,23 @@ def camera_key_ease(key: "Keyframe"):
     return key.ease
 
 
-def camera_ease_handles(key: "Keyframe") -> tuple[float, float, float, float]:
+def camera_ease_handles(key: "Keyframe", *, plays_linear: bool = False
+                        ) -> tuple[float, float, float, float]:
     """The handles a key's outgoing segment draws with (gridded). A key without
-    an authored ease, or with Step, reads as Easy Ease's so a drag starts smooth."""
+    an authored ease, or with Step, reads as Easy Ease's so a drag starts smooth;
+    ``plays_linear`` (a two-key or linear-interpolation shot, whose unauthored
+    segment plays linearly) shows an unauthored ease as Linear instead."""
     ease = camera_key_ease(key)
     if isinstance(ease, tuple):
         return ease
-    return _grid_bezier(CAMERA_EASE_PRESETS["linear" if ease == "linear" else "smooth"])
+    linear = ease == "linear" or (ease is None and plays_linear)
+    return _grid_bezier(CAMERA_EASE_PRESETS["linear" if linear else "smooth"])
+
+
+def camera_plays_linear(project) -> bool:
+    """Whether a segment without an authored ease plays linearly: a two-key
+    camera or a linear-interpolation shot (``_sample``)."""
+    return len(project.keyframes) == 2 or project.interpolation == "linear"
 
 
 def camera_ease_progress(ease, u: float) -> float:
@@ -1215,35 +1225,45 @@ class Project:
         cut = self.cut_at(time)
         return self._playable(cut.cam_id if cut is not None else 0)
 
-    def master_spans(self) -> list[tuple[float, float, int]]:
-        """The cut-assembled camera as contiguous ``(begin, end, camera)`` spans.
+    def master_spans(self) -> list[tuple[float, float, int, float]]:
+        """The cut-assembled camera as contiguous ``(begin, end, camera, offset)``
+        spans; the camera plays its own time ``t + offset`` at shot time ``t``.
 
-        Spans cover ``0 .. duration`` (the last span holds past it); adjacent
-        spans of one camera merge. Empty without cut strips.
+        Every cut strip replays its camera from that camera's first key
+        (``offset = first key time - cut start``), so two strips of one
+        camera each play it from its start. Uncovered time plays Cam A at the
+        shot time (``offset`` 0). Spans cover ``0 .. duration`` (the last span
+        holds past it); adjacent spans merge only when they play one camera
+        at one offset. Empty without cut strips.
         """
         if not self.camera_cuts:
             return []
         end = self.duration
         edges = sorted({0.0, end, *(t for cut in self.camera_cuts
                                     for t in (cut.start_s, cut.end_s) if 0.0 <= t <= end)})
-        spans: list[tuple[float, float, int]] = []
+        spans: list[tuple[float, float, int, float]] = []
         for begin, finish in zip(edges, edges[1:]):
             if finish - begin <= 4 * CUT_HOLD:
                 continue
-            cam = self.playback_camera_at((begin + finish) / 2)
+            cut = self.cut_at((begin + finish) / 2)
+            cam = self._playable(cut.cam_id if cut is not None else 0)
             if cam is None:
                 continue
-            if spans and spans[-1][2] == cam:
-                spans[-1] = (spans[-1][0], finish, cam)
+            offset = 0.0
+            if cut is not None:
+                offset = float(self.camera_keys(cam)[0].time) - cut.start_s
+            if spans and spans[-1][2] == cam and spans[-1][3] == offset:
+                spans[-1] = (spans[-1][0], finish, cam, offset)
             elif spans:
-                spans[-1] = (spans[-1][0], begin, spans[-1][2])
-                spans.append((begin, finish, cam))
+                spans[-1] = (spans[-1][0], begin, spans[-1][2], spans[-1][3])
+                spans.append((begin, finish, cam, offset))
             else:
-                spans.append((0.0, finish, cam))
+                spans.append((0.0, finish, cam, offset))
         return spans
 
-    def master_camera_at(self, time: float) -> tuple[int, float]:
-        """``(camera, evaluation time)`` of the cut-assembled camera at ``time``.
+    def master_locate(self, time: float) -> tuple[int, int, float]:
+        """``(span index, camera, evaluation time)`` of the cut-assembled camera
+        at ``time`` (span index -1 without cut strips).
 
         Within :data:`CUT_HOLD` before a cut the outgoing camera holds its
         pose, exactly like the compiled native path's step segment.
@@ -1253,12 +1273,18 @@ class Project:
             cam = self.playback_camera_at(time)
             if cam is None:
                 raise ValueError("Add a camera keyframe before evaluating the shot")
-            return cam, time
+            return -1, cam, time
         index = max(0, bisect_right([span[0] for span in spans], time) - 1)
-        begin, end, cam = spans[index]
+        begin, end, cam, offset = spans[index]
         if index + 1 < len(spans) and time > end - CUT_HOLD:
-            return cam, end - CUT_HOLD
-        return cam, time
+            return index, cam, end - CUT_HOLD + offset
+        return index, cam, time + offset
+
+    def master_camera_at(self, time: float) -> tuple[int, float]:
+        """``(camera, evaluation time)`` of the cut-assembled camera at ``time``
+        (the camera's own time; see :meth:`master_locate`)."""
+        _index, cam, at = self.master_locate(time)
+        return cam, at
 
     @property
     def duration(self) -> float:

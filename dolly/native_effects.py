@@ -81,14 +81,16 @@ def compile_attach(project):
     if not keys or not any(key.source == "attach" for key in keys):
         return b""
     blended = any(key.source_blend for key in keys)
-    # Cut strips: each span follows its own camera's attach keys.
-    spans = ([(begin, end, project.camera_keys(cam)) for begin, end, cam in master] if master
-             else [(0.0, float(project.duration), keys)])
+    # Cut strips: each span follows its own camera's attach keys, at the
+    # shot times the span plays them (a cut replays its camera from its start).
+    spans = ([(begin, end, project.camera_keys(cam), offset)
+              for begin, end, cam, offset in master] if master
+             else [(0.0, float(project.duration), keys, 0.0)])
     segments = []
-    for span_begin, span_end, span_keys in spans:
-        times = [float(key.time) for key in span_keys]
+    for span_begin, span_end, span_keys, offset in spans:
+        times = [float(key.time) - offset for key in span_keys]
         boundaries = sorted({span_begin, *[time for time in times
-                                           if span_begin < time < span_end], span_end})
+                                           if span_begin + 1e-9 < time < span_end - 1e-9], span_end})
         next_key = 0
         governing = None
         for begin, end in zip(boundaries, boundaries[1:]):

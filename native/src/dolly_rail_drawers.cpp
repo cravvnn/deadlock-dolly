@@ -33,16 +33,11 @@ namespace t = rail_theme;
 namespace sc = sandbox_catalog;
 namespace ss = scene_sandbox;
 namespace {
-// Directional / ortho light mode (Both | Reflections | Diffuse).
-constexpr const char* kLightModeTip =
-    "Splits how a directional or ortho light renders in Source 2: Both lights "
-    "surfaces as usual, Reflections adds only specular highlights and "
-    "reflections, Diffuse adds only the matte light without highlights.";
-// Spot / omni / barn Soft reflection preset.
+// Spot / omni / barn Soft reflection preset (the rail font is Latin-1: ASCII
+// punctuation only).
 constexpr const char* kSoftReflectionTip =
-    "Spot, omni and barn lights always light diffuse and specular together in "
-    "Source 2. Soft reflection sets a broad, soft luminaire at a subtler "
-    "intensity, so highlights stay wide and gentle. One Undo step.";
+    "Sets a broad, soft highlight look with gentle intensity -- great for "
+    "subtle rim and specular reflections. One Undo step.";
 // The Light inspector's Softness tooltip (Blender's light radius / spot blend).
 constexpr const char* kLightSoftnessTip =
     "Softness feathers the light, like Blender's light Radius and spot Blend. "
@@ -4785,8 +4780,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             p[0] = double((make_visible ? ss::kRowVisible : 0u) |
                                           (placed.cast_shadows() ? ss::kRowShadows : 0u) |
                                           (placed.include_in_players() ? ss::kRowPlayers : 0u) |
-                                          (placed.is_light ? ss::kRowLight : 0u) |
-                                          (placed.flags & ss::kRowLightModeMask));
+                                          (placed.is_light ? ss::kRowLight : 0u));
                             d.send(EditorAction::SceneSandboxSetFlags, index, &p);
                         } else {
                             sandbox.selected = index;
@@ -4897,21 +4891,13 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             n.pending_until = ImGui::GetTime() + 1;
                     }
                 };
-                // `mode` is the directional / ortho light-mode bits; every
-                // other edit carries the row's current mode unchanged.
-                auto send_mode_flags = [&](bool visible, bool shadows, bool players,
-                                           std::uint32_t mode) {
+                auto send_flags = [&](bool visible, bool shadows, bool players) {
                     CameraPose p{};
                     p[0] = double((visible ? ss::kRowVisible : 0u) |
                                   (shadows ? ss::kRowShadows : 0u) |
                                   (players ? ss::kRowPlayers : 0u) |
-                                  (item->is_light ? ss::kRowLight : 0u) |
-                                  (mode & ss::kRowLightModeMask));
+                                  (item->is_light ? ss::kRowLight : 0u));
                     d.send(EditorAction::SceneSandboxSetFlags, selected_index, &p);
-                };
-                auto send_flags = [&](bool visible, bool shadows, bool players) {
-                    send_mode_flags(visible, shadows, players,
-                                    item->flags & ss::kRowLightModeMask);
                 };
                 char kind_detail[32];
                 std::snprintf(kind_detail, sizeof(kind_detail), "%s",
@@ -5247,9 +5233,23 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                           ss::kIntensityMax, "%.1f", EditorAction::SceneSandboxSetIntensity,
                           f::Opts(f::Map::Log1p));
                     k::VGap(10);
-                    param("Radius###sandbox-radius", item->radius, ss::kRadiusMin,
-                          ss::kRadiusMax, "%.0f u", EditorAction::SceneSandboxSetRadius,
-                          f::Opts(f::Map::Log));
+                    {
+                        // A Directional light always reaches across the map.
+                        const bool sun = item->light_type == ss::kWireDirectional;
+                        const ImVec2 row_min = ImGui::GetCursorScreenPos();
+                        const float row_w = ImGui::GetContentRegionAvail().x;
+                        {
+                            f::Greyed reach(sun);
+                            param("Radius###sandbox-radius", item->radius, ss::kRadiusMin,
+                                  ss::kRadiusMax, "%.0f u", EditorAction::SceneSandboxSetRadius,
+                                  f::Opts(f::Map::Log));
+                        }
+                        const ImVec2 row_max(row_min.x + row_w, ImGui::GetCursorScreenPos().y);
+                        if (sun && ImGui::IsWindowHovered() &&
+                            ImGui::IsMouseHoveringRect(row_min, row_max))
+                            k::ShowTooltip("A directional light lights the whole scene, like "
+                                           "the sun, so Radius does not apply.");
+                    }
                     k::VGap(10);
                     // Softness 0..100 % (Blender's light radius / spot blend),
                     // with its own Anim key diamond. `item` is the evaluated
@@ -5317,32 +5317,10 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             k::ItemTooltip(ss::light_shadow_hint(item->light_type));
                         }
                         k::VGap(10);
-                        if (item->light_type == ss::kWireDirectional ||
-                            item->light_type == ss::kWireOrtho) {
-                            // Both | Reflections | Diffuse: the CLightObjectDesc
-                            // diffuse / specular split (row flag bits 5..6).
-                            k::Label("Lights", 76);
-                            k::VGap(4);
-                            constexpr const char* labels[3]{"Both##sandbox-mode-both",
-                                                            "Reflections##sandbox-mode-spec",
-                                                            "Diffuse##sandbox-mode-diffuse"};
-                            constexpr std::uint32_t modes[3]{0u, ss::kRowReflectionsOnly,
-                                                             ss::kRowDiffuseOnly};
-                            const std::uint32_t current = item->flags & ss::kRowLightModeMask;
-                            k::BeginRow(30, 4);
-                            const float tab = std::floor((k::Avail() - 2.0f * 4.0f) / 3.0f);
-                            for (int mode = 0; mode < 3; ++mode) {
-                                if (k::Tab(labels[mode], current == modes[mode], tab) &&
-                                    !measuring && current != modes[mode])
-                                    send_mode_flags(item->visible(), item->cast_shadows(),
-                                                    item->include_in_players(), modes[mode]);
-                                k::ItemTooltip(kLightModeTip);
-                            }
-                            k::EndRow();
-                        } else {
-                            // Barn-backed lights (spot, omni, barn) have no
-                            // diffuse / specular split: a one-click broad,
-                            // subtle look keeps highlights soft instead.
+                        if (item->light_type != ss::kWireDirectional &&
+                            item->light_type != ss::kWireOrtho) {
+                            // Spot, omni and barn: a one-click broad, subtle
+                            // look keeps highlights soft.
                             k::BeginRow(30, 6);
                             if (k::Button("Soft reflection##sandbox-soft-reflection") &&
                                 !measuring) {
@@ -5353,8 +5331,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             }
                             k::ItemTooltip(kSoftReflectionTip);
                             k::EndRow();
+                            k::VGap(10);
                         }
-                        k::VGap(10);
                         if (cone) {
                             constexpr const char* labels[]{"Inner cone###sandbox-inner",
                                                            "Outer cone###sandbox-outer"};

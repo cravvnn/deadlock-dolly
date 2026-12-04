@@ -278,5 +278,33 @@ int main() {
         require(!orbit_apply(untouched, broken) && untouched == camera);
         require(OrbitStep{}.empty() && !turn.empty());
     }
+    {
+        // editor_enqueue() rejects a pose on any action outside
+        // editor_action_accepts_pose() before its own checks. Every action
+        // the rail sends with a pose must stay admitted, or the request is
+        // silently dropped (camera ease and the Anim clipboard once were).
+        const EditorAction posed[] = {
+            EditorAction::SetCameraEase, EditorAction::SceneAnimClipboard,
+            EditorAction::SetFramingGuide, EditorAction::SetCameraLookAt,
+            EditorAction::SetDofFocusTarget, EditorAction::SetCameraShake,
+            EditorAction::SceneAnimTimeline, EditorAction::SceneAnimClip,
+            EditorAction::SceneAnimPoseKey, EditorAction::SceneAnimMoveKey,
+            EditorAction::SceneAnimFxAdd, EditorAction::SceneAnimFxEdit,
+            EditorAction::SceneAnimCamera, EditorAction::SceneAnimCut,
+            EditorAction::SceneSandboxAttach, EditorAction::SetFogColor,
+            EditorAction::SetCameraTime, EditorAction::SetCameraRoll,
+            EditorAction::UndoShot, EditorAction::RedoShot,
+            EditorAction::SetCameraCurveValue, EditorAction::SetCameraPositionTangents,
+            EditorAction::ClearCameraCurvePreview, EditorAction::PrepareCinematic,
+            EditorAction::ObjectTransform, EditorAction::SceneSandboxRigPoseLib};
+        for (EditorAction action : posed)
+            require(editor_action_accepts_pose(action));
+        // Plain value actions never take a pose.
+        require(!editor_action_accepts_pose(EditorAction::PlayPause) &&
+                !editor_action_accepts_pose(EditorAction::SetFogOpacity) &&
+                !editor_action_accepts_pose(EditorAction::SetLensMotionReaction) &&
+                !editor_action_accepts_pose(EditorAction::SetWetGround) &&
+                !editor_action_accepts_pose(EditorAction::ReShade));
+    }
     std::cout << "Native flight integration tests passed.\n";
 }

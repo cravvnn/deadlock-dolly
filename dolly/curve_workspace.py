@@ -29,7 +29,8 @@ from tkinter import ttk
 from . import anim_timeline, rig_pose, ui_theme
 from .curve import POSITION_LIMIT, PositionBounds, TimelineView, hit_key, sample_channel
 from .path import (ASPECT_MAX, ASPECT_MIN, CAMERA_EASE_PRESETS, CURVE_CHANNELS, TANGENT_MODES, Project,
-                   branch_values, camera_ease_handles, camera_key_ease, channel_value)
+                   branch_values, camera_ease_handles, camera_key_ease, camera_plays_linear,
+                   channel_value)
 from .ui import art, fonts, kit_styles
 from .ui.kit_controls import KitButton
 from .ui.scale import chars, even_px, px, scaler, ui_scale
@@ -1114,7 +1115,7 @@ class CameraCurveLane(tk.Frame):
             elif camera_key_ease(key) == "step":
                 continue
             else:
-                handles = camera_ease_handles(key)
+                handles = camera_ease_handles(key, plays_linear=camera_plays_linear(project))
             p0, p1, flat, dy = self._segment_screen(project, first, bounds, offset)
             if p1[0]-p0[0] < 12.0*scale:
                 continue
@@ -1147,7 +1148,8 @@ class CameraCurveLane(tk.Frame):
         for (side, first), (x, y) in self._handle_points.items():
             if (event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 and self.ease_editable():
                 key = self.project.keyframes[first]
-                self._ease_drag = {"side": side, "first": first, "handles": list(camera_ease_handles(key)),
+                handles = camera_ease_handles(key, plays_linear=camera_plays_linear(self.project))
+                self._ease_drag = {"side": side, "first": first, "handles": list(handles),
                                    "original": (key.ease, key.ease_bezier), "result": None}
                 self._drag_bounds, self._drag_press_y = self._bounds, event.y
                 return "break"

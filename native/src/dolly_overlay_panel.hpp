@@ -464,6 +464,8 @@ public:
     // off: no camera path guides and no scene overlays).
     bool anim_camera_preview_guides() const noexcept { return anim_.camera_preview_guides; }
     void set_anim_camera_preview_guides(bool on) noexcept { anim_.camera_preview_guides = on; }
+    bool anim_free_guides() const noexcept { return anim_.free_guides; }
+    void set_anim_free_guides(bool on) noexcept { anim_.free_guides = on; }
     bool anim_guides_shown() const noexcept { return anim_.guides_shown; }
     bool camera_preview_clean() const noexcept;
     int anim_camera_diamonds_drawn() const noexcept { return anim_.camera_diamonds_drawn; }
@@ -742,7 +744,7 @@ private:
     bool stage_ui_ = false;
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
-    static constexpr unsigned kAnimRects = 31;
+    static constexpr unsigned kAnimRects = 32;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
@@ -757,9 +759,12 @@ private:
         // A dragged camera key: its time at the press and the draft (shot s).
         double camera_origin = 0, camera_draft = 0;
         bool camera_lock_shown = false;
-        // Camera Preview guides: off hides the camera path guides and every
-        // scene viewport overlay while the Cam lock is on.
+        // The Camera lane's Guides pill: off hides the camera path guides and
+        // every scene viewport overlay. Camera Preview (Cam lock) and free
+        // staging keep their own choice: the preview starts clean, free
+        // staging starts with guides.
         bool camera_preview_guides = false;
+        bool free_guides = true;
         bool guides_shown = false;
         int camera_diamonds_drawn = 0;
         float press_x = 0;

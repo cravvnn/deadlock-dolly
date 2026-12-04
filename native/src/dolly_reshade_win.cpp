@@ -232,10 +232,15 @@ bool on_open_overlay(Runtime* source, bool open, reshade::api::input_source) noe
     if (applying_request)
         return false;
     // ReShade's notification is BEFORE a state change, and another add-on can
-    // veto it. Defer external Home/close-button requests through open_overlay's
+    // veto it. Dolly opens the menu only with its own ReShade key
+    // (reshade_request_overlay), so ReShade's own overlay key (Home by
+    // default; Dolly's private config clears it) never opens it. External
+    // close requests (the close button) are deferred through open_overlay's
     // returned result instead of treating that notification as confirmation.
+    if (open)
+        return true;
     unsigned expected = 0;
-    requested.compare_exchange_strong(expected, open ? 2u : 1u, std::memory_order_acq_rel);
+    requested.compare_exchange_strong(expected, 1u, std::memory_order_acq_rel);
     return true;
 }
 

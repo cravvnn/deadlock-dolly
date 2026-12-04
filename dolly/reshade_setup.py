@@ -19,7 +19,10 @@ from .file_ops import publish_new, replace_retrying
 PRESET_NAME = "Deadlock-Dolly.ini"
 _SHADER_RELATIVE = Path("third_party") / "reshade_shaders"
 _PRESET_RELATIVE = Path("assets") / "reshade" / PRESET_NAME
-_GENERAL_SECTION = "[general]"
+# ReShade's menu key (``[INPUT] KeyOverlay``: virtual key, Ctrl, Shift, Alt).
+# Its default 36,0,0,0 is Home. Dolly opens the menu through the add-on API
+# with its own key, so its private config turns ReShade's key off.
+OVERLAY_KEY_OFF = "0,0,0,0"
 
 
 def _candidate_roots() -> list[Path]:
@@ -239,8 +242,11 @@ def prepare_config(config_path, library_root=None) -> dict:
     The existing file is preserved; only the ``[GENERAL]`` search paths are
     extended and ``PresetPath`` is filled in when it is still empty. A chosen
     ``library_root`` lets the user point ReShade at their own effect library
-    when the bundled one is missing. Returns a summary and never raises when
-    neither library is present.
+    when the bundled one is missing. ``[INPUT] KeyOverlay`` is always set to
+    :data:`OVERLAY_KEY_OFF`: Dolly opens the ReShade menu with its own key, so
+    ReShade's default Home key must not open it as well. Other ``[INPUT]``
+    keys are left alone. Returns a summary and never raises when neither
+    library is present.
     """
     shaders, textures = bundled_shader_paths()
     preset = bundled_preset()
@@ -253,8 +259,7 @@ def prepare_config(config_path, library_root=None) -> dict:
                "library": Path(str(library_root)).expanduser() if library_root is not None else None,
                "library_shaders": library_shaders, "library_textures": library_textures,
                "changed": False}
-    if not shader_paths and not texture_paths and preset is None:
-        return summary
+    has_library = bool(shader_paths or texture_paths or preset is not None)
 
     path = Path(config_path)
     try:
@@ -262,31 +267,65 @@ def prepare_config(config_path, library_root=None) -> dict:
     except FileNotFoundError:
         original_bytes = b""
     original = original_bytes.decode("utf-8-sig")
-    preset, installed = _install_presets(path, preset)
-    summary["preset"] = preset
-    summary["installed_presets"] = installed
+    if has_library:
+        preset, installed = _install_presets(path, preset)
+        summary["preset"] = preset
+        summary["installed_presets"] = installed
     newline = "\r\n" if "\r\n" in original else ("\n" if original else "\r\n")
     lines = original.splitlines()
 
-    header = next((i for i, line in enumerate(lines)
-                   if line.strip().lower() == _GENERAL_SECTION), None)
+    if has_library:
+        _merge_library(lines, shader_paths, texture_paths, preset)
+
+    header, end = _section(lines, "INPUT")
+    index, existing = _find_field(lines, header, end, "KeyOverlay")
+    if index is None:
+        lines.insert(end, f"KeyOverlay={OVERLAY_KEY_OFF}")
+    elif existing.replace(" ", "") != OVERLAY_KEY_OFF:
+        lines[index] = f"KeyOverlay={OVERLAY_KEY_OFF}"
+
+    result = newline.join(lines) + newline
+    if result != original:
+        bom = b"\xef\xbb\xbf" if original_bytes.startswith(b"\xef\xbb\xbf") else b""
+        _write_config(path, bom + result.encode("utf-8"))
+        summary["changed"] = True
+    return summary
+
+
+def _section(lines: list[str], name: str) -> tuple[int, int]:
+    """``(header, end)`` of INI section ``[name]`` in ``lines`` (``end`` one
+    past its last line), appending the section when it is missing."""
+    wanted = f"[{name}]".lower()
+    header = next((i for i, line in enumerate(lines) if line.strip().lower() == wanted), None)
     if header is None:
         if lines and lines[-1].strip():
             lines.append("")
-        lines.append("[GENERAL]")
+        lines.append(f"[{name}]")
         header = len(lines) - 1
     end = len(lines)
     for index in range(header + 1, len(lines)):
         if lines[index].lstrip().startswith("["):
             end = index
             break
+    while end > header + 1 and not lines[end - 1].strip():
+        end -= 1
+    return header, end
+
+
+def _find_field(lines: list[str], header: int, end: int, name: str) -> tuple[int | None, str]:
+    for index in range(header + 1, end):
+        text = lines[index].strip()
+        if "=" in text and text.split("=", 1)[0].strip().lower() == name.lower():
+            return index, text.split("=", 1)[1]
+    return None, ""
+
+
+def _merge_library(lines: list[str], shader_paths, texture_paths, preset) -> None:
+    """Extend ``[GENERAL]``'s search paths and fill an empty ``PresetPath``."""
+    header, end = _section(lines, "GENERAL")
 
     def find_field(name: str) -> tuple[int | None, str]:
-        for index in range(header + 1, end):
-            text = lines[index].strip()
-            if "=" in text and text.split("=", 1)[0].strip().lower() == name.lower():
-                return index, text.split("=", 1)[1]
-        return None, ""
+        return _find_field(lines, header, end, name)
 
     desired: list[tuple[str, list[Path]]] = []
     if shader_paths:
@@ -308,10 +347,3 @@ def prepare_config(config_path, library_root=None) -> dict:
             lines.insert(end, f"PresetPath={preset}")
         elif not existing.strip():
             lines[index] = f"PresetPath={preset}"
-
-    result = newline.join(lines) + newline
-    if result != original:
-        bom = b"\xef\xbb\xbf" if original_bytes.startswith(b"\xef\xbb\xbf") else b""
-        _write_config(path, bom + result.encode("utf-8"))
-        summary["changed"] = True
-    return summary

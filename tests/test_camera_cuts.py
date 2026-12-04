@@ -26,7 +26,7 @@ def single():
 
 def two_cameras():
     """Cam A moves along x from 0 to 40; Cam B sits far away at x 1000..1040.
-    Cam B plays 2..3 s."""
+    Cam B's strip plays 2..3 s, replaying Cam B from its first key (1000..1010)."""
     project, cam_b = camera_cuts.add_camera(single())
     project = camera_cuts.select_camera(project, cam_b)
     project.keyframes = [key(0.0, 1000.0, 90.0), key(4.0, 1040.0, 90.0)]
@@ -79,12 +79,13 @@ class ModelTests(unittest.TestCase):
 
     def test_instant_cut_playback(self):
         project, _ = two_cameras()
-        # Uncovered time plays Cam A; the cut plays Cam B; no blend between.
+        # Uncovered time plays Cam A; the cut plays Cam B from its own start
+        # (its first key at 0 s); no blend between.
         self.assertAlmostEqual(project.evaluate(1.0)["x"], 10.0, places=6)
         self.assertAlmostEqual(project.evaluate(2.0 - 1e-4)["x"], 19.999, places=3)
-        self.assertAlmostEqual(project.evaluate(2.0)["x"], 1020.0, places=6)
-        self.assertAlmostEqual(project.evaluate(2.5)["x"], 1025.0, places=6)
-        self.assertAlmostEqual(project.evaluate(3.0 - 1e-4)["x"], 1029.999, places=3)
+        self.assertAlmostEqual(project.evaluate(2.0)["x"], 1000.0, places=6)
+        self.assertAlmostEqual(project.evaluate(2.5)["x"], 1005.0, places=6)
+        self.assertAlmostEqual(project.evaluate(3.0 - 1e-4)["x"], 1009.999, places=3)
         # The cut back to Cam A is just as instant at the strip's end.
         self.assertAlmostEqual(project.evaluate(3.0)["x"], 30.0, places=6)
         self.assertEqual(project.master_camera_at(2.5)[0], 1)
@@ -104,8 +105,49 @@ class ModelTests(unittest.TestCase):
                 self.assertAlmostEqual(native[0], expected["x"], places=6)
                 self.assertAlmostEqual(native[4], expected["yaw"], places=6)
         # The switch is exactly at the cut on both sides.
-        self.assertAlmostEqual(native_path.evaluate_blob(blob, 2.0)[0], 1020.0, places=6)
+        self.assertAlmostEqual(native_path.evaluate_blob(blob, 2.0)[0], 1000.0, places=6)
         self.assertLess(native_path.evaluate_blob(blob, 2.0 - 2e-6)[0], 21.0)
+
+    def test_each_cut_strip_replays_its_camera_from_the_start(self):
+        """Two back-to-back Cam B strips: each plays Cam B's motion from its
+        first key, so the second never sits on Cam B's last pose."""
+        project, cam_b = camera_cuts.add_camera(single())
+        project = camera_cuts.select_camera(project, cam_b)
+        project.keyframes = [key(0.5, 1000.0, 90.0), key(2.5, 1040.0, 110.0)]
+        project = camera_cuts.select_camera(project, 0)
+        project, _ = camera_cuts.add_cut(project, cam_b, 0.0, 2.12)
+        project, _ = camera_cuts.add_cut(project, cam_b, 2.12, 2.98)
+        self.assertEqual([(c.start_s, c.end_s) for c in project.camera_cuts],
+                         [(0.0, 2.12), (2.12, 5.1)])
+        spans = project.master_spans()
+        self.assertEqual([(cam, offset) for _b, _e, cam, offset in spans],
+                         [(cam_b, 0.5), (cam_b, 0.5 - 2.12)])
+        # Both strips start on Cam B's first key and move the same way.
+        for start in (0.0, 2.12):
+            with self.subTest(start=start):
+                self.assertAlmostEqual(project.evaluate(start)["x"], 1000.0, places=9)
+                self.assertAlmostEqual(project.evaluate(start + 1.0)["x"],
+                                       project.camera_view(cam_b).evaluate(1.5)["x"], places=9)
+        self.assertNotAlmostEqual(project.evaluate(3.5)["x"], 1040.0, places=3)
+        # The second strip reaches Cam B's last key 2 s in, then holds it.
+        self.assertAlmostEqual(project.evaluate(4.12)["x"], 1040.0, places=9)
+        # The cut between them is instant: the first strip holds its last
+        # frame, the second lands on Cam B's first key.
+        self.assertGreater(project.evaluate(2.12 - 1e-4)["x"], 1030.0)
+        # Python and native evaluation agree to 1e-12 across the whole shot.
+        blob = native_path.compile_master(project)
+        for step in range(0, 521):
+            time = step / 100.0
+            native = native_path.evaluate_blob(blob, time)
+            expected = project.evaluate(time)
+            with self.subTest(time=time):
+                for channel, name in ((0, "x"), (1, "y"), (4, "yaw")):
+                    self.assertLessEqual(abs(native[channel] - expected[name]),
+                                         1e-12 * max(1.0, abs(expected[name])))
+        # Exports mark both cuts, the second one included (Cam B to Cam B).
+        take = camera_export.load_take(project, 24)
+        self.assertEqual([name for _frame, name in take.cuts], ["Cam B"])
+        self.assertEqual(take.cuts[0][0], round(2.12 * 24 + 0.5))
 
     def test_retime_moves_every_camera_and_cut(self):
         project, _ = two_cameras()
@@ -249,7 +291,7 @@ class ExportTests(unittest.TestCase):
         # Per-frame samples jump at the cut instead of blending.
         xs = [frame.position[0] for frame in take.frames]
         self.assertAlmostEqual(xs[47], 47 / 24 * 10, places=4)
-        self.assertAlmostEqual(xs[48], 1020.0, places=4)
+        self.assertAlmostEqual(xs[48], 1000.0, places=4)
         jsx, _ = camera_export.build_jsx(project, 24, take=take)
         self.assertIn("var cutFrames = ", jsx)
         self.assertIn("KeyframeInterpolationType.HOLD", jsx)
@@ -345,6 +387,44 @@ class DispatchTests(unittest.TestCase):
         bad["active_camera"] = False
         with self.assertRaises(ValueError):
             Project.from_dict(bad)
+
+    def test_cut_compile_master_handles_ieee754_offset_knots_and_eases(self):
+        kf = lambda t, x, ease=None: Keyframe(time=t, x=x, y=0.0, z=64.0, pitch=0.0, yaw=0.0,
+                                              roll=0.0, ease=ease)
+        # Non-power-of-two cut start (1.3 s) with interior key at 0.2 s where
+        # (0.2 - (-1.3)) + (-1.3) = 0.19999999999999996 != 0.2 in IEEE-754.
+        p = Project(keyframes=[kf(0.0, 0.0), kf(5.0, 50.0)])
+        p, cam_b = camera_cuts.add_camera(p)
+        p = camera_cuts.select_camera(p, cam_b)
+        p.keyframes = [kf(0.0, 100.0), kf(0.2, 200.0), kf(1.0, 400.0)]
+        p, cam_c = camera_cuts.add_camera(p)
+        p = camera_cuts.select_camera(p, cam_c)
+        p.keyframes = [kf(0.1, 1000.0, ease="smooth"), kf(2.1, 1400.0)]
+        p = camera_cuts.select_camera(p, 0)
+        p, _ = camera_cuts.add_cut(p, cam_b, 1.3, 1.0)
+        p, _ = camera_cuts.add_cut(p, cam_c, 2.6, 2.0)
+        blob = native_path.compile_master(p)
+        magic, ver, seg_count, ch_count, _ = struct.unpack_from("<8sIIII", blob, 0)
+        self.assertEqual(magic, native_path.MAGIC)
+        header_size = native_path.LENS_HEADER.size if ver == 2 else native_path.HEADER.size
+        seg_size = native_path.SEGMENT_TIMES.size + ch_count * native_path.CHANNEL_RECORD.size
+        prev_right = None
+        for i in range(seg_count):
+            off = header_size + i * seg_size
+            t0, t1 = native_path.SEGMENT_TIMES.unpack_from(blob, off)
+            self.assertGreater(t1, t0)
+            rights = []
+            for ch in range(ch_count):
+                _kind, _flags, left, right, _d0, _d1 = native_path.CHANNEL_RECORD.unpack_from(
+                    blob, off + native_path.SEGMENT_TIMES.size + ch * native_path.CHANNEL_RECORD.size)
+                if prev_right is not None:
+                    self.assertEqual(left, prev_right[ch])
+                rights.append(right)
+            prev_right = rights
+        for sample_t in (1.35, 1.5, 1.9, 2.65, 3.6, 4.5):
+            py_pose = p.evaluate(sample_t)
+            native_pose = native_path.evaluate_blob(blob, sample_t)
+            self.assertAlmostEqual(native_pose[0], py_pose["x"], places=5)
 
 
 if __name__ == "__main__":

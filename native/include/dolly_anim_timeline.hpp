@@ -254,6 +254,11 @@ bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std:
 // The timeline clock: `time` wrapped into [0, duration) when looping, else
 // clamped to [0, duration]. Non-finite time is 0.
 double wrap_time(double time, double duration, bool loop) noexcept;
+// A placed clock (a playhead jump, a scrub, a camera shot's time, the idle
+// clock): a time inside [0, duration] stays where it is, so End (== duration)
+// holds the end even with Loop on; outside it, wrap_time. Only playback
+// running past its end wraps to the front (advance_playback).
+double seek_time(double time, double duration, bool loop) noexcept;
 
 // Where the animation ends: the latest clip strip end, pose key, move key or
 // Stage FX cue end (fx_end), clamped to [0, duration]. 0 for an empty

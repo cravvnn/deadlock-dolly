@@ -239,16 +239,17 @@ void test_model_paths() {
 void test_light_type_mapping() {
     require(engine_light_type(kWireOmni) == kEngineOmni && kEngineOmni == 1, "omni 0 -> 1");
     require(engine_light_type(kWireSpot) == kEngineSpot && kEngineSpot == 3, "spot 1 -> 3");
-    require(engine_light_type(kWireDirectional) == kEngineDirectional &&
-                kEngineDirectional == 2,
-            "directional 2 -> 2");
+    // An engine directional (2) only lights particles; Directional is an
+    // ortho beam so the world, props and heroes are lit.
+    require(engine_light_type(kWireDirectional) == kEngineOrtho && kEngineDirectional == 2,
+            "directional 2 -> ortho 4, never particle-only 2");
     require(engine_light_type(kWireOrtho) == kEngineOrtho && kEngineOrtho == 4, "ortho 3 -> 4");
     require(engine_light_type(kWireBarn) == kEngineOrtho, "barn 4 -> ortho 4, never env box 5");
     require(kEngineEnvironmentBox == 5, "type 5 is the env-map box light");
     require(engine_light_type(kWireLightTypeCount) == 0, "unknown type has no engine value");
     require(engine_light_type(0xFFFFFFFFu) == 0, "huge type has no engine value");
 
-    const std::uint32_t expected[5] = {1, 3, 2, 4, 4};
+    const std::uint32_t expected[5] = {1, 3, 4, 4, 4};
     for (std::uint32_t wire = 0; wire < 5; ++wire) {
         const auto item = decoded_item(light_row(1, wire));
         unsigned char desc[kLightDescBytes]{};
@@ -434,14 +435,32 @@ void test_light_desc() {
     close_to(clamped_cos, std::cos(89.9 * 3.14159265358979323846 / 180.0),
              "clamped cosine uses 89.9", 1e-6);
 
-    // Directional stores constant attenuation (bit 0) and negated forward direction.
+    // Directional is a sun-like ortho beam: constant attenuation, the forward
+    // (beam) direction, the widest square aperture, one full shadow map and
+    // the longest reach whatever its Radius.
     const auto directional = decoded_item(light_row(4, kWireDirectional));
     require(build_light_desc(directional, desc), "directional desc builds");
     normalize_light_desc(desc);
     std::memcpy(direction, desc + 0xA4, sizeof(direction));
-    close_to(direction[0], -1, "directional negates forward");
+    close_to(direction[0], 1, "directional keeps the forward beam direction");
     std::memcpy(&flags, desc + 0xD0, 4);
     require((flags & 0x7) == 0x1, "directional uses constant attenuation");
+    {
+        float width = 0, height = 0, range = 0, red = 0;
+        std::int32_t shadow_w = 0, shadow_h = 0;
+        std::memcpy(&width, desc + kLightDescOrthoWidth, 4);
+        std::memcpy(&height, desc + kLightDescOrthoHeight, 4);
+        std::memcpy(&shadow_w, desc + kLightDescShadowWidth, 4);
+        std::memcpy(&shadow_h, desc + kLightDescShadowHeight, 4);
+        std::memcpy(&range, desc + 0x1C, 4);
+        std::memcpy(&red, desc + 0x04, 4);
+        require(width == kLightApertureMax && height == kLightApertureMax,
+                "directional uses the widest aperture");
+        require(shadow_w == kLightShadowResolution && shadow_h == kLightShadowResolution,
+                "directional renders one full shadow map");
+        require(range == kDirectionalReach, "directional reaches the longest range");
+        require(red > 0.0f, "a visible directional light emits");
+    }
 
     // Ortho and barn are parallel beams: constant attenuation, the forward
     // (beam) direction, and a non-zero aperture at +0x84/+0x88.
@@ -553,84 +572,49 @@ void test_drag_override() {
             "override ignores an unknown uid");
 }
 
-// Directional / ortho light mode: row flag bits 5..6 split CLightObjectDesc
-// +0x78 diffuse / +0x79 specular / +0x7A transmissive; barn-backed types
-// ignore the bits; invalid combinations are refused at decode.
+// Retired light-mode bits 5..6: Source 2's dynamic light binner ignores the
+// desc's diffuse / specular split on live lights, so a row carrying the bits
+// (an older shot) still decodes, the bits are dropped, and every light writes
+// diffuse, specular and transmissive together.
 void test_light_mode() {
-    require(kRowFlagMask == 127 && kRowLightModeMask == 96, "light mode bits 5..6");
-    struct Expect {
-        std::uint32_t bits;
-        LightMode mode;
-        unsigned char diffuse, specular, transmissive;
-    };
-    const Expect cases[] = {{0u, LightMode::Both, 1, 1, 1},
-                            {kRowReflectionsOnly, LightMode::ReflectionsOnly, 0, 1, 0},
-                            {kRowDiffuseOnly, LightMode::DiffuseOnly, 1, 0, 0}};
+    require(kRowFlagMask == 31 && kRowRetiredLightMode == 96, "bits 5..6 are retired");
     alignas(16) unsigned char desc[kLightDescBytes]{};
     alignas(16) unsigned char legacy[kLightDescBytes]{};
-    for (std::uint32_t wire : {kWireDirectional, kWireOrtho}) {
+    for (std::uint32_t wire : {kWireDirectional, kWireOrtho, kWireSpot, kWireOmni, kWireBarn}) {
         const auto base_row = light_row(3, wire);
-        require(build_light_desc(decoded_item(base_row), legacy), "legacy desc builds");
-        for (const Expect& expect : cases) {
+        require(build_light_desc(decoded_item(base_row), legacy), "light desc builds");
+        require(legacy[0x78] == 1 && legacy[0x79] == 1 && legacy[0x7A] == 1,
+                "a visible light renders diffuse and specular");
+        for (std::uint32_t bits : {32u, 64u, 96u}) {
             auto row = base_row;
-            row.flags |= expect.bits;
-            const Item item = decoded_item(row);
-            require(item.light_mode() == expect.mode, "light mode decodes");
-            require(build_light_desc(item, desc), "light mode desc builds");
-            require(desc[0x78] == expect.diffuse && desc[0x79] == expect.specular &&
-                        desc[0x7A] == expect.transmissive,
-                    "light mode writes +0x78/+0x79/+0x7A");
-            // Every other byte matches the legacy desc exactly.
-            for (std::size_t offset = 0; offset < kLightDescBytes; ++offset)
-                if (offset < 0x78 || offset > 0x7A)
-                    require(desc[offset] == legacy[offset], "light mode touches only 0x78..0x7A");
-            if (!expect.bits)
-                require(std::memcmp(desc, legacy, kLightDescBytes) == 0,
-                        "Both is byte-identical to the legacy desc");
-            // Hidden: every render byte is off, whatever the mode.
-            row.flags &= ~kRowVisible;
-            require(build_light_desc(decoded_item(row), desc), "hidden mode desc builds");
-            require(desc[0x78] == 0 && desc[0x79] == 0 && desc[0x7A] == 0,
-                    "a hidden light renders nothing");
+            row.flags |= bits;
+            Item item{};
+            require(decode_row(row, item), "retired light-mode bits still decode");
+            require((item.flags & kRowRetiredLightMode) == 0, "retired bits are dropped");
+            require(build_light_desc(item, desc), "retired-bit desc builds");
+            require(std::memcmp(desc, legacy, kLightDescBytes) == 0,
+                    "retired bits never change the desc");
         }
+        auto hidden = base_row;
+        hidden.flags &= ~kRowVisible;
+        require(build_light_desc(decoded_item(hidden), desc), "hidden desc builds");
+        require(desc[0x78] == 0 && desc[0x79] == 0 && desc[0x7A] == 0,
+                "a hidden light renders nothing");
     }
-    // Spot / omni / barn ignore the split: the desc stays the legacy one.
-    for (std::uint32_t wire : {kWireSpot, kWireOmni, kWireBarn}) {
-        auto row = light_row(4, wire);
-        require(build_light_desc(decoded_item(row), legacy), "barn-type legacy desc builds");
-        row.flags |= kRowReflectionsOnly;
-        require(build_light_desc(decoded_item(row), desc), "barn-type mode desc builds");
-        require(std::memcmp(desc, legacy, kLightDescBytes) == 0,
-                "non-directional lights ignore the light mode");
-        require(desc[0x78] == 1 && desc[0x79] == 1 && desc[0x7A] == 1,
-                "non-directional lights keep diffuse and specular");
-    }
-    // Both bits together, or a mode on a prop, are refused.
     Item item{};
-    auto both = light_row(5, kWireDirectional);
-    both.flags |= kRowLightModeMask;
-    require(!decode_row(both, item), "both light-mode bits are refused");
-    auto prop = prop_row(6, "models/props_street/crate.vmdl_c");
-    prop.flags |= kRowDiffuseOnly;
-    require(!decode_row(prop, item), "a prop cannot carry a light mode");
     auto stray = light_row(7, kWireDirectional);
     stray.flags |= 128u;
     require(!decode_row(stray, item), "bit 7 stays unknown");
-    static_assert(light_render_bytes(LightMode::ReflectionsOnly, true).specular == 1 &&
-                      light_render_bytes(LightMode::ReflectionsOnly, true).diffuse == 0,
-                  "reflections only is specular alone");
 
-    // A live light re-applies its desc when only the mode changes.
+    // A retired bit alone never re-applies a live light.
     Config desired{};
     desired.items[0] = decoded_item(light_row(1, kWireDirectional));
     desired.count = 1;
     LiveItem live[1] = {applied(desired.items[0])};
-    require(reconcile(desired, live, 1, 7, 7).empty(), "unchanged mode is a no-op");
-    desired.items[0].flags |= kRowReflectionsOnly;
-    Plan plan = reconcile(desired, live, 1, 7, 7);
-    require(plan.light_count == 1 && plan.lights[0] == 1 && plan.delete_count == 0 &&
-                plan.create_count == 0 && plan.flags_count == 0,
-            "a mode toggle updates the live light in place");
+    auto retired = light_row(1, kWireDirectional);
+    retired.flags |= 32u;
+    desired.items[0] = decoded_item(retired);
+    require(reconcile(desired, live, 1, 7, 7).empty(), "retired bits are a no-op");
 
     // Soft reflection preset: capped, stable on repeat, 0 keeps a dark light.
     close_to(soft_reflection_intensity(9.0f), kSoftReflectionIntensityCap, "cap applies");
@@ -921,11 +905,18 @@ void test_shadow_flags() {
 
     // Aperture: point lights have none; ortho is square; barn is a rectangle
     // from radius*sin(outer) x radius*sin(inner), long side at full shadow res.
-    for (std::uint32_t wire : {kWireOmni, kWireSpot, kWireDirectional}) {
+    for (std::uint32_t wire : {kWireOmni, kWireSpot}) {
         const auto none = light_aperture(wire, 640, 22, 42);
         require(none.width == 0 && none.height == 0 && none.shadow_width == 1024 &&
                     none.shadow_height == 1024,
                 "non-rect lights keep a zero aperture and the default shadow size");
+    }
+    {
+        // Directional: the widest square ortho beam, whatever its cones.
+        const auto sun = light_aperture(kWireDirectional, 640, 22, 42);
+        require(sun.width == kLightApertureMax && sun.height == kLightApertureMax &&
+                    sun.shadow_width == 1024 && sun.shadow_height == 1024,
+                "directional is the widest square beam at full shadow size");
     }
     const auto ortho = light_aperture(kWireOrtho, 640, 22, 42);
     close_to(ortho.width, 640 * std::sin(42 * 3.14159265358979323846 / 180.0), "ortho width", 1e-3);

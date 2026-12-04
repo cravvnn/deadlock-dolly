@@ -1627,13 +1627,13 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if ((*pose_override)[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxSetFlags) {
-            // pose[0] is the row flag word (visible, shadows, players, light,
-            // and a directional / ortho light mode in bits 5..6, never both).
+            // pose[0] is the row flag word (visible, shadows, players, light;
+            // retired bits 5..6 are accepted and dropped by the editor).
             const double raw = (*pose_override)[0];
             if (raw < 0 || raw > 127 || raw != std::floor(raw))
                 return false;
             const unsigned bits = unsigned(raw);
-            if ((bits & 0x10u) || (bits & 0x60u) == 0x60u)
+            if (bits & 0x10u)
                 return false;
             for (unsigned i = 1; i < 7; ++i)
                 if ((*pose_override)[i] != 0.0)
@@ -1990,16 +1990,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         for (double component : *pose_override)
             if (!std::isfinite(component))
                 return false;
-    } else if (pose_override && action != EditorAction::SetAttachOffsets &&
-               action != EditorAction::SetAttachBone && action != EditorAction::SetAttachVerticalAimLock &&
-               action != EditorAction::FinishBonePicker &&
-               action != EditorAction::StartGameFollow && action != EditorAction::ObjectPlace &&
-               action != EditorAction::ObjectTransform &&
-               !sandbox_pose_action && !anim_action && !stage_fx_action && !camera_cut_action &&
-               action != EditorAction::SceneSandboxAttach &&
-               action != EditorAction::SetFogColor &&
-               action != EditorAction::ClearCameraPath &&
-               action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
+    } else if (pose_override && !editor_action_accepts_pose(action))
+        // One shared list (dolly_editor.hpp): an action missing from it is
+        // dropped here before any of its own checks run.
         return false;
     if (action == EditorAction::SetSpeed) {
         if (value < 1 || value > 10000)

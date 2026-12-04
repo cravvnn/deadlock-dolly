@@ -1147,20 +1147,15 @@ void apply_visibility(void* object, const Item& item) noexcept {
     if (item.is_light) {
         // +0x74 stays the dynamic shadow channel (0xFF): any other value is a
         // baked channel that still allocates a shadow map. Hidden lights stop
-        // contributing through +0x78..+0x7A and release their shadow (+0x3D);
-        // visible directional/ortho lights preserve their diffuse/specular split.
+        // contributing through +0x78..+0x7A and release their shadow (+0x3D).
         const bool shadows = visible && item.cast_shadows();
-        const bool splits = item.light_type == scene_sandbox::kWireDirectional ||
-                            item.light_type == scene_sandbox::kWireOrtho;
-        const scene_sandbox::LightRenderBytes render = scene_sandbox::light_render_bytes(
-            splits ? item.light_mode() : scene_sandbox::LightMode::Both, visible);
         bytes[kObjectLightDesc + scene_sandbox::kLightDescShadowChannel] =
             scene_sandbox::kLightShadowChannelDynamic;
         bytes[kObjectLightDesc + kLightDescCastShadows] = shadows ? 1 : 0;
         bytes[kObjectLightCastShadows] = shadows ? 1 : 0;
-        bytes[kObjectLightDesc + 0x78] = render.diffuse;
-        bytes[kObjectLightDesc + 0x79] = render.specular;
-        bytes[kObjectLightDesc + 0x7A] = render.transmissive;
+        bytes[kObjectLightDesc + 0x78] = visible ? 1 : 0;
+        bytes[kObjectLightDesc + 0x79] = visible ? 1 : 0;
+        bytes[kObjectLightDesc + 0x7A] = visible ? 1 : 0;
         return;
     }
     // Props: the render byte alone is ignored for model objects; object flag
@@ -3100,9 +3095,9 @@ void advance_anim_clock(const StageStep& step) noexcept {
     // the whole duration.
     const double play_end = anim::playback_end(*gAnim);
     if (shot_live) {
-        gAnimTime = anim::wrap_time(shot, duration, gAnim->loop);
+        gAnimTime = anim::seek_time(shot, duration, gAnim->loop);
     } else if (scrubbing) {
-        gAnimTime = anim::wrap_time(scrub, duration, gAnim->loop);
+        gAnimTime = anim::seek_time(scrub, duration, gAnim->loop);
     } else if (step.moving) {
         bool ended = false;
         gAnimTime = anim::advance_playback(gAnimTime, step.replay, play_end, duration,
@@ -3125,7 +3120,8 @@ void advance_anim_clock(const StageStep& step) noexcept {
             gAnimPlaying = playing = false;
         }
     } else {
-        gAnimTime = anim::wrap_time(gAnimTime, duration, gAnim->loop);
+        // An explicit jump (End == duration) keeps its place with Loop on.
+        gAnimTime = anim::seek_time(gAnimTime, duration, gAnim->loop);
     }
     publish_anim_clock(playing, scrubbing, shot_live, step.moving);
 }

@@ -30,6 +30,44 @@ unsigned channel_color(unsigned channel) {
            : channel < 6  ? ui::CURVE_ROTATION
                           : ui::ACCENT;
 }
+// The Curves dock's vivid channel palette (Move, Face and the rail's
+// Camera graph): X / Y / Z the rail's axis colours, then rotation, scale /
+// aspect and light channels.
+constexpr unsigned kAnimCurveColors[9]{0xE5675F, 0x7BC86C, 0x5AA2F0, 0xF08A7E, 0x9ADB8C,
+                                       0x86B9F5, 0xB18CFF, 0xF2A65A, 0x6FD3C8};
+unsigned rail_curve_rgb(unsigned channel) {
+    return channel == 0   ? ui::rail::CURVE_X
+           : channel == 1 ? ui::rail::CURVE_Y
+           : channel == 2 ? ui::rail::CURVE_Z
+                          : kAnimCurveColors[channel % 9];
+}
+// Key and Bezier handle dots shared by the Camera, Move and Face graphs.
+// Radii never change on hover (no jump); every dot has a crisp dark rim and
+// a clean fill, and the selected key is gold inside a white ring.
+constexpr float kKeyDot = 4.5f, kKeyDotChosen = 5.5f, kHandleDot = 3.5f;
+void key_circle(ImDrawList* draw, ImVec2 p, float s, ImU32 fill, bool chosen) {
+    const float r = (chosen ? kKeyDotChosen : kKeyDot) * s;
+    draw->AddCircleFilled(p, r + s, ImGui::GetColorU32(ImVec4(0, 0, 0, .55f)), 20);
+    draw->AddCircleFilled(p, r, chosen ? ImGui::GetColorU32(kEaseGold) : fill, 20);
+    if (chosen)
+        draw->AddCircle(p, r, ImGui::GetColorU32(ImVec4(1, 1, 1, 1)), 20, 1.25f * s);
+}
+// A gold Bezier handle. Hover or a drag adds a focus ring outside the dot;
+// a handle resting on its own key draws hollow so the key stays readable.
+void handle_dot(ImDrawList* draw, ImVec2 p, ImVec2 key, float s, bool hot, bool grabbed) {
+    const float r = kHandleDot * s;
+    const ImU32 gold = ImGui::GetColorU32(kEaseGold);
+    if (hot || grabbed)
+        draw->AddCircle(p, r + 2.5f * s,
+                        ImGui::GetColorU32(ImVec4(1, 1, 1, grabbed ? 1.f : .8f)), 20, 1.25f * s);
+    if (std::hypot(p.x - key.x, p.y - key.y) < (kKeyDotChosen + kHandleDot) * s) {
+        draw->AddCircle(p, r, gold, 16, 1.5f * s);
+        return;
+    }
+    draw->AddCircleFilled(p, r + s, ImGui::GetColorU32(ImVec4(0, 0, 0, .6f)), 16);
+    draw->AddCircleFilled(p, r, grabbed ? ImGui::GetColorU32(ImVec4(1.f, .87f, .55f, 1.f)) : gold,
+                          16);
+}
 double channel_min(unsigned channel) {
     return channel == 6 ? .5 : -1e8;
 }
@@ -397,10 +435,15 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     };
     // Cancel before DragScalar can blur/commit a typed value. The same right
     // click must not turn into a horizontal pan after the edit is cleared.
-    const bool right_cancelled = curve_editing() && IsMouseClicked(ImGuiMouseButton_Right);
+    const bool right_cancelled =
+        (curve_editing() || curve_camera_ease_drag_.active) &&
+        IsMouseClicked(ImGuiMouseButton_Right);
     if (right_cancelled) {
-        position_graph_draft_ = position_graph_original_;
-        cancel_position_graph();
+        curve_camera_ease_drag_ = {};
+        if (curve_editing()) {
+            position_graph_draft_ = position_graph_original_;
+            cancel_position_graph();
+        }
         ClearActiveID();
     }
     auto refit = [&] {
@@ -1373,16 +1416,20 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
             }
             draw->PushClipRect(a, b, true);
+            // The rail's Camera graph shares the Move / Face look: the vivid
+            // channel palette and a crisp 2 px stroke.
+            const unsigned curve_rgb = rail_drawing_ ? rail_curve_rgb(channel) : channel_color(channel);
+            const float stroke = (rail_drawing_ ? 2.0f : 1.7f) * s;
             auto line = [&](const VisualizationPath& path, bool before) {
                 const auto& times = path.point_times();
                 const double offset = before ? curve_before_offsets_[channel] : 0;
-                const ImU32 color = GetColorU32(curve_color(channel_color(channel)));
+                const ImU32 color = GetColorU32(curve_color(curve_rgb));
                 float phase = 0;
                 std::vector<ImVec2> strip;
                 auto flush = [&] {
                     if (strip.size() >= 2)
                         draw->AddPolyline(strip.data(), int(strip.size()), color,
-                                          ImDrawFlags_None, 1.7f * s);
+                                          ImDrawFlags_None, stroke);
                     strip.clear();
                 };
                 for (std::size_t i = 1; i < times.size(); ++i) {
@@ -1436,7 +1483,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     const auto& range = curve_scales_[other];
                     const double span = std::max(1e-9, range.high - range.low);
                     const auto& times = draw_graph->point_times();
-                    const ImU32 faint = GetColorU32(curve_color(channel_color(other), .3f));
+                    const ImU32 faint = GetColorU32(curve_color(rail_curve_rgb(other), .32f));
                     std::vector<ImVec2> strip;
                     auto flush = [&] {
                         if (strip.size() >= 2)
@@ -1500,12 +1547,12 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 const auto& to = graph->graph_keys()[std::size_t(override_segment) + 1];
                 // The published curve outside the segment.
                 const auto& times = graph->point_times();
-                const ImU32 color = GetColorU32(curve_color(channel_color(channel)));
+                const ImU32 color = GetColorU32(curve_color(curve_rgb));
                 std::vector<ImVec2> strip;
                 auto flush = [&] {
                     if (strip.size() >= 2)
                         draw->AddPolyline(strip.data(), int(strip.size()), color,
-                                          ImDrawFlags_None, 1.7f * s);
+                                          ImDrawFlags_None, stroke);
                     strip.clear();
                 };
                 for (std::size_t i = 1; i < times.size(); ++i) {
@@ -1556,7 +1603,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         strip.push_back(p), strip.push_back(q);
                 }
                 for (std::size_t j = 0; j + 1 < strip.size(); j += 2)
-                    draw->AddLine(strip[j], strip[j + 1], color, 1.7f * s);
+                    draw->AddLine(strip[j], strip[j + 1], color, stroke);
                 strip.clear();
             }
             const float playhead_x = screen(lite_shot_time_, scale.low).x;
@@ -1582,14 +1629,20 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
                 if (p.y < a.y || p.y > b.y)
                     continue;
-                const float r = (active ? 4.f : 3.f) * s;
-                const ImVec2 diamond[]{ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y),
-                                       ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)};
-                draw->AddConvexPolyFilled(diamond, 4,
-                                          active ? GetColorU32(curve_color(ui::TEXT))
-                                                 : GetColorU32(curve_color(ui::FIELD)));
-                draw->AddPolyline(diamond, 4, GetColorU32(curve_color(channel_color(channel))),
-                                  ImDrawFlags_Closed, s);
+                if (rail_drawing_) {
+                    // Move / Face key dots: a clean channel circle, the
+                    // selected key gold.
+                    key_circle(draw, p, s, GetColorU32(curve_color(curve_rgb)), active);
+                } else {
+                    const float r = (active ? 4.f : 3.f) * s;
+                    const ImVec2 diamond[]{ImVec2(p.x, p.y - r), ImVec2(p.x + r, p.y),
+                                           ImVec2(p.x, p.y + r), ImVec2(p.x - r, p.y)};
+                    draw->AddConvexPolyFilled(diamond, 4,
+                                              active ? GetColorU32(curve_color(ui::TEXT))
+                                                     : GetColorU32(curve_color(ui::FIELD)));
+                    draw->AddPolyline(diamond, 4, GetColorU32(curve_color(curve_rgb)),
+                                      ImDrawFlags_Closed, s);
+                }
                 const float distance = std::sqrt((io.MousePos.x - p.x) * (io.MousePos.x - p.x) +
                                                  (io.MousePos.y - p.y) * (io.MousePos.y - p.y));
                 if (hovered && distance < nearest) {
@@ -1797,7 +1850,12 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         std::copy(ease_drag.handles, ease_drag.handles + 4, h);
                         return;
                     }
-                    const CameraEase shown = camera_ease_shown(ease_word(*graph, from));
+                    // No authored ease on a two-key shot: the segment plays
+                    // linearly, so its handles read Linear until edited.
+                    const std::uint32_t word = ease_word(*graph, from);
+                    const CameraEase shown = word == 0 && gkeys.size() == 2
+                                                 ? camera_ease_preset(0)
+                                                 : camera_ease_shown(word);
                     h[0] = shown.x1;
                     h[1] = shown.y1;
                     h[2] = shown.x2;
@@ -1831,6 +1889,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
                 int ease_hit = -1, drag_shown = -1;
                 const ImU32 arm = GetColorU32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
+                // Widen clip to the lane field so overshoot handles and hover
+                // rings stay intact at the plot edges, matching Move / Face.
+                draw->PopClipRect();
+                draw->PushClipRect(origin, ImVec2(origin.x + extent.x, origin.y + extent.y), true);
                 for (int i = 0; i < shown_count; ++i) {
                     const auto& sh = shown_handles[i];
                     double h[4];
@@ -1843,19 +1905,18 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     const bool grabbed = ease_drag.active && ease_drag.slot == sh.slot;
                     if (grabbed)
                         drag_shown = i;
-                    const bool in_plot =
-                        point.x >= a.x && point.x <= b.x && point.y >= a.y && point.y <= b.y;
+                    const bool in_plot = point.x >= a.x && point.x <= b.x &&
+                                         point.y >= origin.y && point.y <= origin.y + extent.y;
                     const bool hot =
                         grabbed || (hovered && in_plot && !ease_drag.active && !curve_editing() &&
                                     std::hypot(io.MousePos.x - point.x, io.MousePos.y - point.y) <
                                         7 * s);
                     if (hot && !ease_drag.active && ease_hit < 0)
                         ease_hit = i;
-                    draw->AddCircleFilled(point, (hot ? 4.5f : 3.5f) * s,
-                                          GetColorU32(hot ? ImVec4(1, 1, 1, 1) : kEaseGold), 12);
-                    draw->AddCircle(point, (hot ? 4.5f : 3.5f) * s,
-                                    GetColorU32(ImVec4(0, 0, 0, .6f)), 12, s);
+                    handle_dot(draw, point, anchor, s, hot, grabbed);
                 }
+                draw->PopClipRect();
+                draw->PushClipRect(a, b, true);
                 if (ease_hit >= 0) {
                     hit = ~0u;
                     const auto& hit_sh = shown_handles[ease_hit];
@@ -1918,7 +1979,9 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                             if (choice >= 0)
                                 word = kCameraEasePreset | unsigned(choice);
                             const unsigned segment = unsigned(ease_drag.segment);
-                            const bool changed = word != ease_drag.original &&
+                            const bool unauthored_linear =
+                                ease_drag.original == 0 && gkeys.size() == 2 && choice == 0;
+                            const bool changed = word != ease_drag.original && !unauthored_linear &&
                                                  !(ease_drag.original &&
                                                    ease_choice(ease_drag.original) == choice &&
                                                    choice >= 0);
@@ -2012,10 +2075,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 const auto draft = screen(position_graph_time_, displayed);
                 curve_draft_outside_ = draft.y < a.y || draft.y > b.y;
                 curve_draft_point_ = ImVec2(draft.x, std::clamp(draft.y, a.y + 8 * s, b.y - 8 * s));
-                const auto color = GetColorU32(curve_color(channel_color(channel)));
+                const auto color = GetColorU32(curve_color(curve_rgb));
                 if (curve_snapped_neighbor_ >= 0 && draft.y >= a.y && draft.y <= b.y)
                     draw->AddLine(ImVec2(a.x, draft.y), ImVec2(b.x, draft.y),
-                                  GetColorU32(curve_color(channel_color(channel), .45f)), s);
+                                  GetColorU32(curve_color(curve_rgb, .45f)), s);
                 draw->AddCircle(curve_draft_point_, 6 * s, color, 16, 2 * s);
                 if (curve_draft_outside_) {
                     const float direction = draft.y < a.y ? -1.f : 1.f;
@@ -2120,6 +2183,9 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         : !state.paused || state.playing ? "Pause playback to edit curves"
         : curve_show_before_ && curve_before_
             ? "Solid: Current | Dashed: Original | Wheel: zoom | Right-drag: pan"
+        : rail_drawing_
+            ? "Drag keys: value | Drag gold handles: ease | F9 Easy Ease | Wheel zooms | "
+              "Right-drag pans"
             : "Drag vertically | Alt aligns | Wheel zooms | Right-drag pans";
     if (rail_drawing_) {
         draw_curve_rail_footer(state, list, reason, can_select, matching, locked);
@@ -2386,9 +2452,6 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
 
 // ----- Curves dock sources: Camera | Move | Face ------------------------------------
 namespace {
-constexpr unsigned kAnimCurveColors[9]{0xE5675F, 0x7BC86C, 0x5AA2F0, 0xF08A7E, 0x9ADB8C,
-                                       0x86B9F5, 0xB18CFF, 0xF2A65A, 0x6FD3C8};
-
 constexpr float kCurveSourceX[3]{325, 383, 433}, kCurveSourceW[3]{56, 48, 44};
 // Move / Face channel groups (the camera's Position / Rotation / Framing
 // counterpart): group pills on row 1, its channel pills on row 2.
@@ -3029,9 +3092,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                         edge, 0, 0, s);
             break;
         default:
-            dl->AddCircleFilled(p, r, fill, 16);
-            dl->AddCircle(p, r, edge, 16, s);
-            if (key_bezier(index).on)
+            key_circle(dl, p, s, fill, chosen);
+            // Custom handles: a small pip on an unselected key (the selected
+            // key shows its handles instead, so no dot sits on the gold one).
+            if (key_bezier(index).on && !chosen)
                 dl->AddCircleFilled(p, 1.6f * s, edge, 8);
             break;
         }
@@ -3126,9 +3190,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                             std::hypot(io.MousePos.x - point.x, io.MousePos.y - point.y) < 7 * s);
             if (hot && !curve_bezier_drag_.active && handle_hit < 0)
                 handle_hit = i;
-            dl->AddCircleFilled(point, (hot ? 4.5f : 3.5f) * s,
-                                t::U32(hot ? ImVec4(1, 1, 1, 1) : kEaseGold), 12);
-            dl->AddCircle(point, (hot ? 4.5f : 3.5f) * s, t::U32(ImVec4(0, 0, 0, .6f)), 12, s);
+            handle_dot(dl, point, anchor, s, hot, grabbed);
         }
         dl->PopClipRect();
         if (handle_hit >= 0) {

@@ -521,39 +521,26 @@ def _scene_set_cone(app, event, publish):
 
 
 def _scene_set_flags(app, event, publish):
-    from .object_wire import (SCENE_SANDBOX_ROW_FLAG_DIFFUSE_ONLY,
-                              SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE,
-                              SCENE_SANDBOX_ROW_FLAG_PLAYERS,
-                              SCENE_SANDBOX_ROW_FLAG_REFLECTIONS_ONLY,
+    from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
+                              SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE,
                               SCENE_SANDBOX_ROW_FLAG_SHADOWS,
                               SCENE_SANDBOX_ROW_FLAG_VISIBLE)
     raw = _scene_pose_values(event, 1)[0]
-    if raw != int(raw) or int(raw) < 0 or (int(raw) & ~0b1101111):
+    # Retired light-mode bits (5..6) are tolerated and ignored.
+    if raw != int(raw) or int(raw) < 0 or (
+            int(raw) & ~(0b1111 | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE)):
         raise ValueError("Unknown scene sandbox flags")
     flags = int(raw)
-    if flags & SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE == SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE:
-        raise ValueError("A light is either reflections only or diffuse only, not both")
     visible = bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE)
     index = _scene_index(event)
     shown_proj = _shown_move_project(app, app.project, index)
     shown_objs = list(getattr(shown_proj, "objects", None) or ())
     visible_changed = (0 <= index < len(shown_objs)
                        and bool(shown_objs[index].visible) != visible)
-    changes = {}
-    # Bits 5..6 carry a directional / ortho light's render mode; any other
-    # object keeps its stored mode (a spot never clears a saved split).
-    if 0 <= index < len(shown_objs) and shown_objs[index].splits_light:
-        changes["light_mode"] = (
-            "reflections_only" if flags & SCENE_SANDBOX_ROW_FLAG_REFLECTIONS_ONLY
-            else "diffuse_only" if flags & SCENE_SANDBOX_ROW_FLAG_DIFFUSE_ONLY
-            else "both")
-    elif flags & SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE:
-        raise ValueError("Only a directional or ortho light splits diffuse and reflections")
     _scene_set(app, event, publish, kind="flags", move=visible_changed,
                visible=visible,
                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
-               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS),
-               **changes)
+               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS))
 
 
 def _scene_set_model(app, event, publish):
@@ -1870,9 +1857,10 @@ def _clipboard_span(name, item):
     return anim_timeline.item_span(name, item)
 
 
-def _clipboard_paste(app, publish, items, target, *, duplicate=False):
+def _clipboard_paste(app, publish, items, target, *, duplicate=False, stack_fx=False):
     """Paste ``items`` (``(name, item)``) as one Undo step, the group's start
-    at ``target`` seconds."""
+    at ``target`` seconds. ``stack_fx`` (Ctrl+D) keeps FX cues at their own
+    times on new FX tracks instead; ``target`` then places the rest."""
     from . import anim_timeline, camera_cuts, stage_fx
     if not items:
         raise ValueError("Copy a clip, key, effect or cut first")
@@ -1901,16 +1889,22 @@ def _clipboard_paste(app, publish, items, target, *, duplicate=False):
     items = valid
     timeline = _anim_of(app)
     duration, _loop = anim_timeline.settings(timeline)
-    spans = [_clipboard_span(name, item) for name, item in items]
+    cues = [item for name, item in items if name == "fx"]
+    stacked_fx = stage_fx.stack_cues(timeline.get("fx", []), cues) if stack_fx and cues else None
+    shifted = [(name, item) for name, item in items
+               if stacked_fx is None or name != "fx"]
+    spans = [_clipboard_span(name, item) for name, item in shifted]
     offset = anim_timeline.paste_offset(spans, target, duration, grow=duplicate)
     anim_items = [(name, item) for name, item in items if name in anim_timeline.CLIPBOARD_LISTS]
-    cues = [item for name, item in items if name == "fx"]
     cuts = [item for name, item in items if name == "cuts"]
     updated = timeline
     if anim_items:
         updated = anim_timeline.paste_items(updated, anim_items, offset, grow=duplicate)
     if cues:
-        pasted_fx = stage_fx.paste_cues(updated.get("fx", []), cues, offset)
+        if stacked_fx is not None:
+            pasted_fx = stacked_fx
+        else:
+            pasted_fx = stage_fx.paste_cues(updated.get("fx", []), cues, offset)
         updated = anim_timeline.set_fx(updated, pasted_fx)
         if duplicate:
             fx_end = stage_fx.content_end(pasted_fx)
@@ -1928,7 +1922,10 @@ def _clipboard_paste(app, publish, items, target, *, duplicate=False):
         publish()
         return
     count = len(items)
-    start = offset + min(start for start, _end in spans)
+    if spans:
+        start = offset + min(start for start, _end in spans)
+    else:
+        start = min(float(item["start_s"]) for item in cues)
     _camera_commit(app, publish, project,
                    f"{'Duplicated' if duplicate else 'Pasted'} {count} timeline "
                    f"item{'s' if count != 1 else ''} at {start:.2f} s.")
@@ -1987,16 +1984,26 @@ def _scene_anim_clipboard(app, event, publish):
     app._anim_clip_staged = []
     if not staged:
         raise ValueError("Select a clip, key, effect or cut to duplicate")
-    spans = [_clipboard_span(name, item) for name, item in staged]
+    # FX cues stack on new FX tracks at their own times (a duplicated layer);
+    # when a target has no free track they fall back to following the strips.
+    from . import stage_fx
+    timeline = _anim_of(app)
+    cues = [item for name, item in staged if name == "fx"]
+    fx_stacks = bool(cues) and stage_fx.stack_cues(timeline.get("fx", []), cues) is not None
+    placed = [(name, item) for name, item in staged if not (fx_stacks and name == "fx")]
+    if not placed:
+        _clipboard_paste(app, publish, staged, 0.0, duplicate=True, stack_fx=True)
+        return
+    spans = [_clipboard_span(name, item) for name, item in placed]
     first = min(start for start, _end in spans)
-    if any(name in ("clips", "fx", "cuts") for name, _item in staged):
+    if any(name in ("clips", "fx", "cuts") for name, _item in placed):
         # Strips land right after the selection's end; keys keep their place in it.
         target = max(end for _start, end in spans)
     elif all(abs(playhead - start) >= anim_timeline.SAME_TIME for start, _end in spans):
         target = playhead
     else:
         target = first + anim_timeline.DUPLICATE_NUDGE
-    _clipboard_paste(app, publish, staged, target, duplicate=True)
+    _clipboard_paste(app, publish, staged, target, duplicate=True, stack_fx=fx_stacks)
 
 
 # -- Stage FX (editor_wire.STAGE_FX_ACTIONS) ------------------------------------

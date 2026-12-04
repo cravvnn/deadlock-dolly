@@ -1329,6 +1329,10 @@ stage_fx::SpecState size_spec(const char*, stage_fx::SizeSpec& out) noexcept {
 
 namespace dolly {
 bool editor_enqueue(EditorAction action, double value, const CameraPose* pose) noexcept {
+    // The real enqueue drops a pose on any action outside the shared list;
+    // mirror it so a rail gesture the bridge would discard fails here too.
+    if (pose && !editor_action_accepts_pose(action))
+        return false;
     try {
         const bool preview = action >= EditorAction::PreviewCameraCurveValue &&
                              action <= EditorAction::ClearCameraCurvePreview;

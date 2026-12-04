@@ -242,13 +242,19 @@ std::atomic<std::uint32_t> gDockPlayheadSequence{0};
 // The Camera lane's Camera Lock pill, left of the lane in the label gutter
 // with clear breathing room before a 0.00 s camera diamond at kTrackX.
 constexpr float kLockX0 = kTrackX - 49, kLockX1 = kTrackX - 13;
-// Camera Preview's Guides pill, just left of the Cam pill (only while Cam is
-// on), clear of the "Camera" label at x = 17.
+// The Guides pill, just left of the Cam pill (always shown), clear of the
+// "Camera" label at x = 17. Camera preview and free staging keep their own
+// choice.
 constexpr float kGuidesX1 = kLockX0 - 4, kGuidesX0 = kGuidesX1 - 42;
 constexpr const char* kGuidesOffTip =
     "Viewport guides hidden in Camera preview. Click to show camera path and scene gizmos.";
 constexpr const char* kGuidesOnTip =
     "Showing viewport guides in Camera preview. Click to hide for a clean preview.";
+constexpr const char* kFreeGuidesOffTip =
+    "Viewport guides hidden. Click to show the camera path, gizmos and scene helpers again.";
+constexpr const char* kFreeGuidesOnTip =
+    "Showing viewport guides: camera path, gizmos and scene helpers. Click to hide them for "
+    "a clean view.";
 // Camera keys on the Camera lane: amber / gold diamonds.
 constexpr ImU32 kCameraGold = IM_COL32(0xE8, 0xB4, 0x4A, 0xFF);
 constexpr ImU32 kCameraGoldBright = IM_COL32(0xFF, 0xD7, 0x7A, 0xFF);
@@ -270,8 +276,15 @@ const ImVec4 kCutColors[camera_cuts::kMaxCameras]{
 ImVec4 cut_color(std::uint32_t cam_id) {
     return kCutColors[cam_id % camera_cuts::kMaxCameras];
 }
-// The ruler gutter's blocking overlay pills (Trails, Ghosts).
+// The ruler gutter's overlay pills (Trails, Ghosts, Bones), clear of the
+// ruler at kTrackX.
 constexpr float kTrailsX0 = 17, kTrailsX1 = 63, kGhostsX0 = 67, kGhostsX1 = 119;
+constexpr float kBonesX0 = 123, kBonesX1 = 169;
+constexpr const char* kBonesOnTip =
+    "Bones on: the selected character's bone dots show for posing (the Rig drawer's Show "
+    "bones). Click to hide.";
+constexpr const char* kBonesOffTip =
+    "Bones off. Click to show the selected character's bone dots for posing.";
 constexpr const char* kTrailsOnTip =
     "Motion trails on: the selected object's Move track draws as a 3D path (cool when slow, "
     "warm when fast) with a tick at each key. Click to hide.";
@@ -1664,8 +1677,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool lock_hovered = hovered && lock_visible && mouse_x >= kLockX0 &&
                               mouse_x <= kLockX1 && mouse_y >= std::max(lock_top, kLanesY) &&
                               mouse_y <= std::min(lock_bottom, lanes_bottom);
-    // The Guides pill shows only while Camera Preview is on.
-    const bool guides_pill = lock_visible && lock_live && lock_on;
+    // The Guides pill is always on the Camera lane (Camera Preview and free
+    // staging each keep their own choice).
+    const bool guides_pill = lock_visible;
     const bool guides_hovered = hovered && guides_pill && mouse_x >= kGuidesX0 &&
                                 mouse_x <= kGuidesX1 && mouse_y >= std::max(lock_top, kLanesY) &&
                                 mouse_y <= std::min(lock_bottom, lanes_bottom);
@@ -1763,6 +1777,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool gutter_row = hovered && mouse_y >= kRulerY && mouse_y <= kRulerY + kRulerH;
     const bool trails_hovered = gutter_row && mouse_x >= kTrailsX0 && mouse_x <= kTrailsX1;
     const bool ghosts_hovered = gutter_row && mouse_x >= kGhostsX0 && mouse_x <= kGhostsX1;
+    const bool bones_hovered = gutter_row && mouse_x >= kBonesX0 && mouse_x <= kBonesX1;
     // The + FX pill in the first Stage FX world lane's gutter.
     const Lane* fx_world_lane_ptr = &lanes.back();
     for (const Lane& lane : lanes)
@@ -1889,6 +1904,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.motion_trails = !anim_.motion_trails;
         } else if (ghosts_hovered) {
             anim_.onion_ghosts = !anim_.onion_ghosts;
+        } else if (bones_hovered) {
+            // The Rig drawer's Show bones, one click away while posing.
+            set_sandbox_rig_show_bone(!sandbox_rig_show_bone());
         } else if (cut_pill_hovered) {
             // + Cut: split the strip under the playhead to the next camera,
             // or cut to the edited camera in a gap (one Undo step either way).
@@ -1928,9 +1946,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             if (lock_live)
                 editor_set_anim_camera_lock(!lock_on);
         } else if (guides_hovered) {
-            // Camera Preview's Guides: show or hide the camera path guides
-            // and the scene's viewport overlays.
-            anim_.camera_preview_guides = !anim_.camera_preview_guides;
+            // Guides: show or hide the camera path guides and the scene's
+            // viewport overlays, for Camera Preview or free staging.
+            if (lock_on)
+                anim_.camera_preview_guides = !anim_.camera_preview_guides;
+            else
+                anim_.free_guides = !anim_.free_guides;
         } else if (fx_pill_hovered) {
             anim_.fx_add_override = false;
             open_fx_browser();
@@ -2717,7 +2738,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const int index = anim_.menu_index;
             const auto& cut = cameras.cuts[std::size_t(index)];
             char title[64];
-            std::snprintf(title, sizeof(title), "%s \xC2\xB7 %.2f\xE2\x80\x93%.2f s",
+            std::snprintf(title, sizeof(title), "%s \xC2\xB7 %.2f - %.2f s",
                           cameras.name(cut.cam_id), double(cut.start), cut.end());
             ImGui::TextDisabled("%s", title);
             ImGui::Separator();
@@ -2939,7 +2960,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const bool can_cut = !inside_cut && length >= camera_cuts::kCutMin &&
                                      cut_count < camera_cuts::kMaxCuts;
                 char item[64];
-                std::snprintf(item, sizeof(item), "Cut here \xE2\x86\x92 %s",
+                std::snprintf(item, sizeof(item), "Cut here -> %s",
                               cameras.name(cameras.active));
                 if (ImGui::MenuItem(item, nullptr, false, can_cut)) {
                     CameraPose p{};
@@ -3236,7 +3257,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     dl->AddRectFilled(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH),
                       t::U32(t::bg_field), 4 * s);
     // The blocking overlay pills in the ruler gutter: accent while on.
-    anim_.rects[28] = anim_.rects[29] = ImVec4();
+    anim_.rects[28] = anim_.rects[29] = anim_.rects[31] = ImVec4();
     {
         auto overlay_pill = [&](float x0, float x1, const char* text, bool on, bool over,
                                 int rect, const char* tip) {
@@ -3265,6 +3286,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                      anim_.motion_trails ? kTrailsOnTip : kTrailsOffTip);
         overlay_pill(kGhostsX0, kGhostsX1, "Ghosts", anim_.onion_ghosts, ghosts_hovered, 29,
                      anim_.onion_ghosts ? kGhostsOnTip : kGhostsOffTip);
+        const bool bones_on = sandbox_rig_show_bone();
+        overlay_pill(kBonesX0, kBonesX1, "Bones", bones_on, bones_hovered, 31,
+                     bones_on ? kBonesOnTip : kBonesOffTip);
     }
     const ImVec2 track_clip_min = screen(kTrackX, kRulerY);
     const ImVec2 track_clip_max = screen(track_end, lanes_bottom);
@@ -3473,10 +3497,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                    : on          ? kCameraLockOnTip
                                                  : kCameraLockOffTip);
                 }
-                // Camera Preview's Guides pill: accent while the guides show,
-                // a quiet field while the preview is clean.
+                // The Guides pill: accent while the guides show, a quiet
+                // field while the view is clean.
                 if (guides_pill) {
-                    const bool guides_on = anim_.camera_preview_guides;
+                    const bool guides_on =
+                        lock_on ? anim_.camera_preview_guides : anim_.free_guides;
                     const bool guides_hot = guides_hovered && anim_.drag == DragNone;
                     ImVec4 g_fill = t::bg_field, g_edge = t::border_default,
                            g_ink = t::text_muted;
@@ -3502,7 +3527,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     anim_.rects[21] = ImVec4(g_lo.x, g_lo.y, g_hi.x, g_hi.y);
                     if (guides_hovered && anim_.drag == DragNone &&
                         !ImGui::IsPopupOpen("##anim-menu"))
-                        k::ShowTooltip(guides_on ? kGuidesOnTip : kGuidesOffTip);
+                        k::ShowTooltip(lock_on ? (guides_on ? kGuidesOnTip : kGuidesOffTip)
+                                               : (guides_on ? kFreeGuidesOnTip
+                                                            : kFreeGuidesOffTip));
                 } else {
                     anim_.guides_shown = false;
                     anim_.rects[21] = ImVec4();
@@ -3666,7 +3693,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                   unsigned(i + 1), time);
                 else
                     std::snprintf(tip, sizeof(tip),
-                                  "Camera %02u \xC2\xB7 %.2f s \xE2\x80\x94 drag to retime, "
+                                  "Camera %02u \xC2\xB7 %.2f s - drag to retime, "
                                   "double-click to view, right-click for options",
                                   unsigned(i + 1), time);
                 k::ShowTooltip(tip);
@@ -4013,7 +4040,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                       double(shown_fx[i].end()));
                     else
                         std::snprintf(tip, sizeof(tip),
-                                      "%s \xC2\xB7 %.2f s to %.2f s \xC2\xB7 %s \xE2\x80\x94 "
+                                      "%s \xC2\xB7 %.2f s to %.2f s \xC2\xB7 %s - "
                                       "drag to move, drag edges to trim, Shift snaps",
                                       name.c_str(), double(shown_fx[i].start),
                                       double(shown_fx[i].end()), where);
@@ -4461,10 +4488,10 @@ bool key_diamond(RailDesignState& d, const char* id, const KeyState& key, Editor
     if (hovered) {
         char tip[96];
         if (key.mark == KeyMark::Keyed)
-            std::snprintf(tip, sizeof(tip), "Keyed at %.2f s \xE2\x80\x94 click to remove",
+            std::snprintf(tip, sizeof(tip), "Keyed at %.2f s - click to remove",
                           key.key_time);
         else if (key.mark == KeyMark::Animated)
-            std::snprintf(tip, sizeof(tip), "Animated \xE2\x80\x94 click to key at %.2f s",
+            std::snprintf(tip, sizeof(tip), "Animated - click to key at %.2f s",
                           key.time);
         else
             std::snprintf(tip, sizeof(tip), "Click to key at %.2f s", key.time);

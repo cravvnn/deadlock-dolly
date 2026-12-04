@@ -153,7 +153,7 @@ def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float,
     eased = _eased_piece(samples, begin, end)
     if eased is not None:
         return eased
-    left = min(max(bisect_right(times, begin) - 1, 0), len(times) - 2)
+    left = min(max(bisect_right(times, 0.5 * (begin + end)) - 1, 0), len(times) - 2)
     t0, t1 = times[left], times[left + 1]
     if samples.interpolation == "step":
         return 0, values[left], samples.evaluate(end), 0.0, 0.0, None
@@ -210,8 +210,10 @@ def compile_master(project: Project) -> bytes:
     """The cut-assembled camera of a shot with cut strips as one path blob.
 
     Each :meth:`Project.master_spans` span restricts its camera's exact
-    curves to the span (the same exact Hermite restriction Track uses; held
-    endpoints outside a camera's keys are constant). A cut is one step
+    curves to the span, shifted by the span's offset so a cut strip replays
+    its camera from that camera's first key (the same exact Hermite
+    restriction Track uses; held endpoints outside a camera's keys are
+    constant). A time shift leaves every rate unchanged. A cut is one step
     segment ``[cut - CUT_HOLD, cut]`` holding the outgoing camera, so the
     native evaluator (which keeps segments connected) switches cameras at
     the cut time itself and never blends two cameras. A shot without cut
@@ -254,17 +256,22 @@ def compile_master(project: Project) -> bytes:
         return _piece(samples, begin, end)
 
     pieces = []  # per span: [(begin, end, [(kind, left, right, d0, d1, word)] per channel)]
-    for index, (begin, end, cam) in enumerate(spans):
+    for index, (begin, end, cam, offset) in enumerate(spans):
         samples = channels(cam)
         stop = end if index + 1 == len(spans) else end - CUT_HOLD
-        knots = {begin, stop}
+        cam_begin, cam_stop = begin + offset, stop + offset
+        cam_knots = {cam_begin, cam_stop}
         for name in names:
             channel = samples[name]
             if channel is not None:
-                knots.update(t for t in channel.times if begin < t < stop)
-        knots = sorted(knots)
-        pieces.append([(left, right, [piece(samples[name], left, right) for name in names])
-                       for left, right in zip(knots, knots[1:])])
+                cam_knots.update(t for t in channel.times if cam_begin + 1e-9 < t < cam_stop - 1e-9)
+        cam_knots = sorted(cam_knots)
+        shot_knots = [begin if i == 0 else stop if i + 1 == len(cam_knots) else k - offset
+                      for i, k in enumerate(cam_knots)]
+        pieces.append([(s_left, s_right, [piece(samples[name], c_left, c_right)
+                                          for name in names])
+                       for (s_left, s_right), (c_left, c_right)
+                       in zip(zip(shot_knots, shot_knots[1:]), zip(cam_knots, cam_knots[1:]))])
     records = []
     for index, span_pieces in enumerate(pieces):
         records.extend(span_pieces)

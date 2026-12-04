@@ -69,6 +69,22 @@ class ModelTests(unittest.TestCase):
         for u in (0.1, 0.3, 0.6, 0.9):
             self.assertAlmostEqual(custom.evaluate(2.0 * u)["x"], 100.0 * camera_ease_progress(grid, u), places=9)
 
+    def test_unauthored_handles_match_how_the_segment_plays(self):
+        from dolly.path import camera_ease_handles, camera_plays_linear
+        linear_grid = tuple(anim_timeline.quantize_bezier(list(CAMERA_EASE_PRESETS["linear"])))
+        two = Project(interpolation="smooth", keyframes=[_key(0.0, 0.0), _key(2.0, 100.0)])
+        three = _shot(interpolation="smooth")
+        self.assertTrue(camera_plays_linear(two))
+        self.assertTrue(camera_plays_linear(_shot(interpolation="linear")))
+        self.assertFalse(camera_plays_linear(three))
+        # A two-key shot plays linearly, so its unauthored handles read Linear.
+        self.assertAlmostEqual(two.evaluate(1.0)["x"], 50.0)
+        self.assertEqual(camera_ease_handles(two.keyframes[0], plays_linear=True), linear_grid)
+        self.assertEqual(camera_ease_handles(three.keyframes[0]), SMOOTH_GRID)
+        # An authored ease always shows as authored.
+        three.set_camera_ease(0, "smooth", None)
+        self.assertEqual(camera_ease_handles(three.keyframes[0], plays_linear=True), SMOOTH_GRID)
+
     def test_words_round_trip(self):
         self.assertEqual(camera_ease_word(_key(0.0)), 0)
         for ease in ("linear", "smooth", "step"):

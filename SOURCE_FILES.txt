@@ -1008,6 +1008,7 @@ dolly/ScratchStatusApi.tla
 tests/test_player_scratch.py
 tests/test_replay_repair.py
 tests/test_replay_tracks.py
+tests/test_reshade_setup.py
 tests/test_source2viewer.py
 tests/test_update_handoff_process.py
 docs/RELEASE_NOTES_0.7.9-beta.md

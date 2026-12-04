@@ -18,7 +18,7 @@ import re
 from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, OBJECT_LABELS,
                              STOCK_PROP_ID, is_light_id, light_library_id, light_type_for)
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
-                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_MODES, NAME_MAX,
+                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, NAME_MAX,
                            POSITION_LIMIT, PlacedObject, assign_uids)
 
 DISTANCE_MIN = 10.0
@@ -440,7 +440,7 @@ def detach(project, index, *, position, angles, scale):
 
 _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
-                           "name", "softness", "light_mode"))
+                           "name", "softness"))
 
 
 def set_properties(project, index, **changes):
@@ -481,12 +481,6 @@ def set_properties(project, index, **changes):
             if not item.is_light:
                 raise ValueError("A placed prop is not a light")
             item.softness = float(value)
-        elif name == "light_mode":
-            if not item.is_light:
-                raise ValueError("A placed prop is not a light")
-            if value not in LIGHT_MODES:
-                raise ValueError("Choose Both, Reflections or Diffuse")
-            item.light_mode = value
         else:
             raise ValueError(f"Unsupported object property: {name}")
     candidate.validate()

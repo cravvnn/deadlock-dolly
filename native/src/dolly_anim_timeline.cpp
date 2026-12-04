@@ -411,6 +411,13 @@ double wrap_time(double time, double duration, bool loop) noexcept {
     return wrapped;
 }
 
+double seek_time(double time, double duration, bool loop) noexcept {
+    if (std::isfinite(time) && std::isfinite(duration) && duration > 0.0 && time >= 0.0 &&
+        time <= duration)
+        return time;
+    return wrap_time(time, duration, loop);
+}
+
 double content_end(const Timeline& timeline) noexcept {
     double end = 0.0;
     for (const Strip& strip : timeline.strips) {

@@ -1530,6 +1530,31 @@ static void anim_dock_regressions(const char* output) {
                 button(0, false);
                 settle(2);
             };
+            // Free staging: the Guides pill is on the Camera lane too (guides
+            // shown by default) and hides the path guides and scene overlays.
+            {
+                const ImVec4 guides = panel.anim_rect(21), label = panel.anim_rect(22);
+                require(!empty(guides) && guides.x >= label.z + 3.0f * s &&
+                            guides.z <= pill.x - 2.0f * s &&
+                            std::abs(center(guides).y - camera_y) <= 2.0f * s,
+                        "Camera lane: the free-staging Guides pill is missing or overlaps");
+                require(panel.anim_free_guides() && panel.anim_guides_shown() &&
+                            !panel.camera_preview_clean() && panel.guides_visible(snapshot),
+                        "Camera lane: free staging does not start with guides");
+                click(center(guides));
+                require(!panel.anim_free_guides() && !panel.anim_guides_shown() &&
+                            panel.camera_preview_clean() && !panel.guides_visible(snapshot) &&
+                            !dolly::anim_camera_lock_stub && !find("##sandbox-scene"),
+                        "Camera lane: Guides off did not hide the free-staging guides");
+                require(!panel.anim_camera_preview_guides(),
+                        "Camera lane: free-staging Guides changed the Camera Preview choice");
+                click(center(guides));
+                require(panel.anim_free_guides() && panel.guides_visible(snapshot) &&
+                            find("##sandbox-scene") != nullptr,
+                        "Camera lane: Guides on did not bring the free-staging guides back");
+                move(ImVec2(-100, -100));
+                settle(20);  // out of the double-click window
+            }
             // The pill toggles the lock: on (Cam), then off (Free).
             click(center(pill));
             require(dolly::anim_camera_lock_stub && panel.anim_camera_lock_shown(),
@@ -1593,9 +1618,9 @@ static void anim_dock_regressions(const char* output) {
             click(center(pill));
             require(!dolly::anim_camera_lock_stub && !panel.anim_camera_lock_shown(),
                     "Camera lane: the pill did not turn the camera lock off");
-            require(empty(panel.anim_rect(21)) && !panel.camera_preview_clean() &&
-                        find("##sandbox-scene") != nullptr,
-                    "Camera lane: Free still shows Guides or hides the scene overlays");
+            require(!empty(panel.anim_rect(21)) && panel.anim_guides_shown() &&
+                        !panel.camera_preview_clean() && find("##sandbox-scene") != nullptr,
+                    "Camera lane: Free did not keep Guides visible and restore the scene overlays");
             move(ImVec2(-100, -100));
             settle(2);
             capture("anim_camera_lock_off_warp");
@@ -1759,16 +1784,29 @@ static void anim_dock_regressions(const char* output) {
                 require(!panel.anim_cuts_lane_shown() && panel.anim_cut_selected() == -1,
                         "Cut switcher: the Cuts lane outlived its cuts");
             }
-            // The ruler gutter's Trails / Ghosts pills: inside the gutter, clear
-            // of each other and of the ruler; Trails on, Ghosts off by default.
+            // The ruler gutter's Trails / Ghosts / Bones pills: inside the
+            // gutter, clear of each other and of the ruler; Trails on, Ghosts
+            // off by default; Bones mirrors the Rig drawer's Show bones.
             {
                 const ImVec4 trails = panel.anim_rect(28), ghosts = panel.anim_rect(29);
+                const ImVec4 bones = panel.anim_rect(31);
                 const ImVec4 ruler = panel.anim_rect(9);
-                require(!empty(trails) && !empty(ghosts) && trails.x >= dock->Pos.x &&
-                            trails.z + 2.0f * s <= ghosts.x && ghosts.z + 2.0f * s <= ruler.x &&
+                require(!empty(trails) && !empty(ghosts) && !empty(bones) &&
+                            trails.x >= dock->Pos.x && trails.z + 2.0f * s <= ghosts.x &&
+                            ghosts.z + 2.0f * s <= bones.x && bones.z + 2.0f * s <= ruler.x &&
                             trails.y >= ruler.y - 1.0f && trails.w <= ruler.w + 1.0f &&
-                            ghosts.y >= ruler.y - 1.0f && ghosts.w <= ruler.w + 1.0f,
-                        "Blocking: the Trails / Ghosts pills overflow the ruler gutter");
+                            ghosts.y >= ruler.y - 1.0f && ghosts.w <= ruler.w + 1.0f &&
+                            bones.y >= ruler.y - 1.0f && bones.w <= ruler.w + 1.0f,
+                        "Blocking: the Trails / Ghosts / Bones pills overflow the ruler gutter");
+                {
+                    const bool bones_before = panel.sandbox_rig_show_bone();
+                    click(center(bones));
+                    require(panel.sandbox_rig_show_bone() != bones_before,
+                            "Bones: the pill did not toggle the Rig drawer's Show bones");
+                    click(center(bones));
+                    require(panel.sandbox_rig_show_bone() == bones_before,
+                            "Bones: the pill did not toggle Show bones back");
+                }
                 require(panel.anim_motion_trails() && !panel.anim_onion_ghosts(),
                         "Blocking: Trails should start on and Ghosts off");
                 click(center(ghosts));

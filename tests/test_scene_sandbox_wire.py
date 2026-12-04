@@ -709,73 +709,46 @@ class DispatchTests(unittest.TestCase):
 
 
 class LightModeTests(DispatchTests):
-    """Directional / ortho Both | Reflections | Diffuse and the barn-type
-    Soft reflection preset."""
+    """The retired directional / ortho light mode (Source 2's dynamic light
+    binner ignores the split on live lights) still loads cleanly, and the
+    barn-type Soft reflection preset."""
 
-    def test_json_round_trip_omits_the_default(self):
-        sun = light("directional_light")
-        self.assertNotIn("light_mode", sun.to_dict())
-        sun.light_mode = "reflections_only"
-        data = sun.to_dict()
-        self.assertEqual(data["light_mode"], "reflections_only")
-        self.assertEqual(PlacedObject.from_dict(data).light_mode, "reflections_only")
-        legacy = light("ortho_light").to_dict()
-        self.assertEqual(PlacedObject.from_dict(legacy).light_mode, "both")
+    def test_saved_light_modes_load_and_are_dropped(self):
+        for mode in ("both", "reflections_only", "diffuse_only"):
+            with self.subTest(mode=mode):
+                data = light("directional_light").to_dict()
+                data["light_mode"] = mode
+                sun = PlacedObject.from_dict(data)
+                self.assertFalse(hasattr(sun, "light_mode"))
+                self.assertNotIn("light_mode", sun.to_dict())
+                self.assertEqual(sun.to_dict(), light("directional_light").to_dict())
+        data = light("directional_light").to_dict()
+        data["light_mode"] = "specular"
         with self.assertRaises(ValueError):
-            light("directional_light", light_mode="specular")
-        prop = PlacedObject(library_id="stock_prop", model="models/props_street/crate.vmdl_c",
-                            uid=9, light_mode="diffuse_only")
-        with self.assertRaises(ValueError):
-            prop.validate()
+            PlacedObject.from_dict(data)
 
-    def test_wire_packs_bits_five_and_six_for_directional_and_ortho_only(self):
-        rows = [light("directional_light", uid=1, light_mode="reflections_only"),
-                light("ortho_light", uid=2, light_mode="diffuse_only"),
-                light("directional_light", uid=3),
-                light("spot_light", uid=4, light_mode="reflections_only")]
-        block = object_wire.unpack_sandbox(object_wire.pack_sandbox(2, rows))
-        flags = [row["flags"] for row in block["objects"]]
-        modes = [row["light_mode"] for row in block["objects"]]
-        self.assertEqual(flags[0] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 32)
-        self.assertEqual(flags[1] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 64)
-        self.assertEqual(flags[2] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 0)
-        # A spot has no diffuse / specular split, so nothing is published.
-        self.assertEqual(flags[3] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 0)
-        self.assertEqual(modes, ["reflections_only", "diffuse_only", "both", "both"])
-        # The default row keeps its exact legacy bytes.
-        self.assertEqual(object_wire.scene_row_flags(rows[2]), 0b1011)
-
-    def test_unpack_refuses_both_bits_or_a_mode_on_a_prop(self):
-        data = bytearray(object_wire.pack_sandbox(2, [light("directional_light", uid=1)]))
+    def test_wire_never_writes_and_drops_retired_bits(self):
+        rows = [light("directional_light", uid=1), light("ortho_light", uid=2)]
+        data = bytearray(object_wire.pack_sandbox(2, rows))
+        block = object_wire.unpack_sandbox(bytes(data))
+        self.assertEqual([row["flags"] for row in block["objects"]], [0b1011, 0b1011])
         offset = object_wire.SCENE_SANDBOX_HEADER.size + 4
         data[offset] |= 96
-        with self.assertRaises(ValueError):
-            object_wire.unpack_sandbox(bytes(data))
-        prop = PlacedObject(library_id="stock_prop", model="models/props_street/crate.vmdl_c",
-                            uid=2)
-        data = bytearray(object_wire.pack_sandbox(2, [prop]))
-        data[offset] |= 32
-        with self.assertRaises(ValueError):
-            object_wire.unpack_sandbox(bytes(data))
+        block = object_wire.unpack_sandbox(bytes(data))
+        self.assertEqual(block["objects"][0]["flags"], 0b1011)
+        self.assertNotIn("light_mode", block["objects"][0])
 
-    def test_set_flags_carries_the_light_mode(self):
+    def test_set_flags_ignores_retired_bits(self):
         app = self.make_app()
         self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
         self.dispatch(app, "scene_sandbox_set_light_type", 0, [2, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].light_type, "directional")
-        self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 32, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].light_mode, "reflections_only")
-        self.assertTrue(app.project.objects[0].visible)
-        self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 64, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].light_mode, "diffuse_only")
-        self.dispatch(app, "scene_sandbox_set_flags", 0, [11, 0, 0, 0, 0, 0, 0])
-        self.assertEqual(app.project.objects[0].light_mode, "both")
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [9 | 32, 0, 0, 0, 0, 0, 0])
+        sun = app.project.objects[0]
+        self.assertTrue(sun.visible)
+        self.assertFalse(sun.cast_shadows)
+        self.assertNotIn("light_mode", sun.to_dict())
         with self.assertRaises(ValueError):
-            self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 96, 0, 0, 0, 0, 0, 0])
-        # A spot keeps its stored mode and refuses a split it cannot render.
-        self.dispatch(app, "scene_sandbox_set_light_type", 0, [1, 0, 0, 0, 0, 0, 0])
-        with self.assertRaises(ValueError):
-            self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 32, 0, 0, 0, 0, 0, 0])
+            self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 128, 0, 0, 0, 0, 0, 0])
 
     def test_soft_reflection_rides_on_set_softness_in_one_step(self):
         from dolly.object_model import SOFT_REFLECTION_INTENSITY_CAP, SOFT_REFLECTION_SOFTNESS

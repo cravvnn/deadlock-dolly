@@ -299,6 +299,43 @@ def paste_cues(cues, items, offset) -> list:
     return validate(result)
 
 
+def stack_cues(cues, items) -> list | None:
+    """``cues`` with copies of ``items`` at their own start times, each on a
+    new FX track of its target above every track in use (the Anim dock's
+    Ctrl+D: duplicated effects stack on a fresh lane, as a duplicated layer
+    does). Copies of one target keep their relative track order. ``None``
+    when a target has no free track left (:data:`TRACK_MAX`)."""
+    result = copy.deepcopy(validate(cues))
+    copies = [copy.deepcopy(validate_cue(item)) for item in items]
+    used: dict[int, int] = {}
+    for cue in result:
+        uid = int(cue.get("uid", 0))
+        used[uid] = max(used.get(uid, -1), int(cue.get("track", 0)))
+    moved: dict[tuple[int, int], int] = {}
+    for cue in copies:
+        uid = int(cue.get("uid", 0))
+        source = int(cue.get("track", 0))
+        if (uid, source) not in moved:
+            moved[(uid, source)] = -1
+    for uid in sorted({uid for uid, _source in moved}):
+        top = used.get(uid, -1)
+        for key in sorted(k for k in moved if k[0] == uid):
+            top += 1
+            if top > TRACK_MAX:
+                return None
+            moved[key] = top
+    for cue in copies:
+        if len(result) >= MAX_FX_CUES:
+            raise ValueError(f"The timeline holds at most {MAX_FX_CUES} effects")
+        cue["id"] = next_id(result)
+        track = moved[(int(cue.get("uid", 0)), int(cue.get("track", 0)))]
+        cue.pop("track", None)
+        if track:
+            cue["track"] = track
+        result.append(cue)
+    return validate(result)
+
+
 def _at(result, index):
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(result):
         raise ValueError("Choose an effect on the timeline first")

@@ -983,7 +983,7 @@ the editor. Its preview never changes your project.
   heroes & shared), status and length. The status is one word:
   - **OK**: the character's own clip.
   - **RETARGET**: another hero's or a shared clip, played by bone name.
-  - **ADDITIVE**: a layer clip with no full-body version. (Build 6891 ships
+  - **ADDITIVE**: a layer clip with no full-body version. (Current Deadlock builds ship
     every layer clip with a full-body version, so none show up today.)
   - **STATIC**: a single frame (a pose).
 - **Hover** a row to preview it, live on the character in the replay and on
@@ -1080,7 +1080,7 @@ Undo step and is saved with the shot. Changing a character's model clears its
 pose. **Cast shadows** uses the same switch as every other prop, and toggling it
 keeps the character posable.
 
-On Deadlock build 6891, a placed prop or character with **Cast shadows** on
+On supported Deadlock builds, a placed prop or character with **Cast shadows** on
 also gets the game's own ground shadow, the one heroes have. It starts at the
 object's base and follows moves, rotation, scale, gizmo drags and pose edits.
 Stand the object on the ground. An object floating above the street gets no

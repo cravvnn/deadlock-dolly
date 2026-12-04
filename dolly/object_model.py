@@ -43,13 +43,10 @@ DEFAULT_OUTER_CONE = 42.0
 DEFAULT_SOFTNESS = 0.0
 KINDS = ("prop", "light")
 LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
-# Directional / ortho render split (CLightObjectDesc +0x78 diffuse, +0x79
-# specular): "both" is the legacy light, "reflections_only" lights only the
-# specular term, "diffuse_only" only the diffuse one. Spot, omni and barn
-# lights have no such split in Source 2 and ignore the setting.
-LIGHT_MODES = ("both", "reflections_only", "diffuse_only")
-SPLIT_LIGHT_TYPES = ("directional", "ortho")
-DEFAULT_LIGHT_MODE = "both"
+# A retired directional / ortho "light_mode" (Both | Reflections | Diffuse):
+# Source 2's dynamic light binner ignores that split on live lights. Shots
+# saved with it still load; the key is accepted and dropped.
+RETIRED_LIGHT_MODES = ("both", "reflections_only", "diffuse_only")
 # The barn-backed lights' "Soft reflection" look (scene_sandbox.hpp
 # kSoftReflectionSoftness / kSoftReflectionIntensityCap): a broad luminaire
 # at a subtler intensity, capped so a repeat click changes nothing.
@@ -59,8 +56,7 @@ SOFT_REFLECTION_INTENSITY_CAP = 1.5
 _LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
 _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
-                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
-                   "light_mode")
+                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness")
 # Stock model folders whose skinned models are posable characters (heroes, their
 # work-in-progress and staging variants, NPCs). A model here that turns out to
 # carry no character skeleton is spawned as an ordinary static prop.
@@ -94,9 +90,6 @@ class PlacedObject:
     # range fade, a larger luminaire, feathered barn doors and spot edges.
     # Omitted from the saved JSON while 0, so older shots stay byte-identical.
     softness: float = DEFAULT_SOFTNESS
-    # Directional / ortho render mode (LIGHT_MODES). Omitted from the saved
-    # JSON while "both", so older shots stay byte-identical.
-    light_mode: str = DEFAULT_LIGHT_MODE
     cast_shadows: bool = True
     include_in_players: bool = False
     visible: bool = True
@@ -119,11 +112,6 @@ class PlacedObject:
     @property
     def is_light(self) -> bool:
         return self.resolved_kind == "light"
-
-    @property
-    def splits_light(self) -> bool:
-        """Whether this light's type honours ``light_mode`` (directional / ortho)."""
-        return self.is_light and self.light_type in SPLIT_LIGHT_TYPES
 
     @property
     def is_attached(self) -> bool:
@@ -166,10 +154,6 @@ class PlacedObject:
         if outer < inner:
             raise ValueError(f"{label} outer cone must be at least its inner cone")
         _number(self.softness, SOFTNESS_MIN, SOFTNESS_MAX, label + " softness")
-        if not isinstance(self.light_mode, str) or self.light_mode not in LIGHT_MODES:
-            raise ValueError(f"{label} light mode must be one of " + ", ".join(LIGHT_MODES))
-        if self.light_mode != DEFAULT_LIGHT_MODE and not self.is_light:
-            raise ValueError(f"{label} only a light can carry a light mode")
         for name in ("cast_shadows", "include_in_players", "visible"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{label} {name.replace('_', ' ')} must be true or false")
@@ -231,8 +215,6 @@ class PlacedObject:
             result["attach_bone"] = self.attach_bone
         if self.softness:
             result["softness"] = float(self.softness)
-        if self.light_mode != DEFAULT_LIGHT_MODE:
-            result["light_mode"] = self.light_mode
         return result
 
     @classmethod
@@ -240,6 +222,11 @@ class PlacedObject:
         if not isinstance(value, dict):
             raise ValueError("Object entry must be a JSON object")
         allowed = set(_LEGACY_FIELDS) | set(_SANDBOX_FIELDS)
+        if "light_mode" in value:
+            # Retired: a known value is dropped, anything else is still refused.
+            if value["light_mode"] not in RETIRED_LIGHT_MODES:
+                raise ValueError("Invalid object entry: unknown light mode")
+            value = {name: item for name, item in value.items() if name != "light_mode"}
         extra = set(value) - allowed
         if extra:
             raise ValueError("Unknown object field: " + ", ".join(sorted(str(k) for k in extra)))
