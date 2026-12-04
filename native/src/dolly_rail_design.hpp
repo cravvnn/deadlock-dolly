@@ -630,6 +630,12 @@ struct RailDesignState {
     std::uint32_t guide_opacity = 75;
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
     bool lens_open = false; // Weather: Lens folded shut by default so the footer stays visible
+    // Weather: Sky and fog folded shut by default (same 1080p budget as Lens). The fog
+    // colour picker shows its own value while a drag is committed at a bounded rate.
+    bool atmo_open = false;
+    double fog_edit[3]{};
+    bool fog_dirty = false;
+    double fog_commit_at = 0, fog_hold_until = -1;
     bool reset = false, clear = false, remove = false;
     unsigned selected = ~0u;
     std::uint32_t revision = 0, confirm_revision = 0, confirm_selected = 0;

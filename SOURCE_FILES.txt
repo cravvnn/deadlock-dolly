@@ -1571,10 +1571,14 @@ native/tests/rig_morphs_tests.cpp
 dolly/hero_props.py
 tests/test_rig_appearance.py
 native/include/dolly_anim_timeline.hpp
+native/include/dolly_atmosphere.hpp
+native/include/dolly_atmosphere_dx11.hpp
 native/src/dolly_anim_timeline.cpp
 native/src/dolly_anim_panel.cpp
 native/tests/anim_timeline_tests.cpp
 native/tests/anim_dock_regressions.hpp
+native/tests/atmosphere_tests.cpp
+native/tests/atmosphere_warp_tests.cpp
 dolly/anim_timeline.py
 tests/test_anim_timeline.py
 native/include/dolly_stage.hpp
@@ -1587,6 +1591,8 @@ tests/test_stage_ui.py
 native/profiles/deadlock-2026-12-02-6895-complete.json
 third_party/cvar_unlocker/unlocker-build-6895.patch
 native/src/dolly_anim_keys.hpp
+native/src/dolly_atmosphere.cpp
+native/src/dolly_atmosphere_dx11.cpp
 tests/test_anim_left_panel.py
 tests/test_light_softness.py
 tests/test_focus_manual.py
@@ -1611,6 +1617,7 @@ native/src/dolly_stage_fx_meta.cpp
 native/tests/stage_fx_meta_tests.cpp
 tests/test_stage_fx.py
 dolly/camera_cuts.py
+dolly/skybox.py
 native/include/dolly_camera_cuts.hpp
 native/include/dolly_blocking_overlay.hpp
 native/tests/camera_cuts_tests.cpp
@@ -1620,6 +1627,7 @@ dolly/source2_assets.py
 dolly/vpk_clip_events.py
 dolly/stage_sfx.py
 tests/stage_asset_fixtures.py
+tests/test_atmosphere.py
 tests/test_source2_assets.py
 tests/test_vpk_clip_events.py
 tests/test_stage_sfx.py

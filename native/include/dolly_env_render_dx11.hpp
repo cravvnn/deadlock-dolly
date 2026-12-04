@@ -106,6 +106,10 @@ struct EnvRenderParams {
     int march_steps = 64;
     // High quality adds richer ripples, splashes and puddle reflections; exports always set it.
     bool high_quality = false;
+    // The shot's fog layer (atmosphere::Settings): its colour tints the preset's haze by its
+    // opacity, and a ground fog thickens with it. 0 (the default) changes nothing.
+    float fog_tint[3] = {0.0f, 0.0f, 0.0f};
+    float fog_tint_alpha = 0.0f;
 };
 
 class EnvRendererDX11 {

@@ -1,5 +1,6 @@
 #include "dolly_weather_runtime.hpp"
 
+#include "dolly_atmosphere_dx11.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_env_render_dx11.hpp"
 #include "dolly_map_grid.hpp"
@@ -23,7 +24,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -39,6 +42,8 @@ namespace {
 
 // ---- editor block (worker -> Present) ----
 std::shared_ptr<const weather::Wire> gBlock;
+// The shot's atmosphere (fog layer and sky swap): drawn with the weather or on its own.
+std::shared_ptr<const atmosphere::Wire> gAtmoBlock;
 // ---- hero trails (bridge worker + view thread -> Present) ----
 std::shared_ptr<const weather::trails::Wire> gTrailsBlock;
 // This replay's hero track store: filled while the replay plays (the view thread), saved by
@@ -371,8 +376,32 @@ private:
     ULONGLONG checked_ = 0, since_ = 0;
 };
 
+// A sky image read or built off the Present thread (files can take a while to decode).
+struct LoadedSky {
+    bool ok = false;
+    bool cube = false;
+    bool hdr = false;
+    atmosphere::Cube cube_data;
+    atmosphere::Image image;
+    atmosphere::PackedPanorama packed;
+    std::string error;
+};
+struct SkyLoad {
+    std::string key;
+    std::future<LoadedSky> result;
+};
+
 struct Gpu {
     ID3D11Device* device = nullptr; // identity only; resources hold their own references
+    // The view builder and atmosphere passes need no shader prep or map grid, so the fog
+    // layer and sky swap also draw with the weather Off.
+    bool base_ready = false;
+    bool weather_ready = false;
+    atmosphere::RendererDX11 atmo;
+    std::string sky_key;  // the sky uploaded to `atmo` ("" none)
+    std::string sky_failed; // a sky whose load failed, retried after sky_retry
+    ULONGLONG sky_retry = 0;
+    std::unique_ptr<SkyLoad> sky_load;
     env::WindFluidSolverDX11 solver;
     env::EnvRendererDX11 env;
     env::PrecipitationRendererDX11 precip;
@@ -543,14 +572,19 @@ bool shaders_ready() noexcept {
     return env::EnvRendererDX11::precompiled() && env::WindFluidSolverDX11::precompiled();
 }
 
-bool ensure_gpu(ID3D11Device* device) {
-    if (gGpu && gGpu->device == device)
-        return !gGpu->failed;
-    gGpu = std::make_unique<Gpu>();
-    gGpu->device = device;
+// The view builder, the atmosphere passes and the profiler: everything the fog layer and
+// sky swap need.
+bool ensure_base(ID3D11Device* device) {
+    if (!gGpu || gGpu->device != device) {
+        gGpu = std::make_unique<Gpu>();
+        gGpu->device = device;
+    }
+    if (gGpu->base_ready)
+        return true;
+    if (gGpu->failed)
+        return false;
     std::string error;
-    if (!gGpu->solver.initialize(device, &error) || !gGpu->env.initialize(device, &error) ||
-        !gGpu->precip.initialize(device, &error) || !gGpu->view.initialize(device, &error)) {
+    if (!gGpu->view.initialize(device, &error) || !gGpu->atmo.initialize(device, &error)) {
         gGpu->failed = true;
         char text[192];
         std::snprintf(text, sizeof(text), "weather unavailable: %.150s", error.c_str());
@@ -558,6 +592,144 @@ bool ensure_gpu(ID3D11Device* device) {
         return false;
     }
     gGpu->profiler.initialize(device);
+    gGpu->base_ready = true;
+    return true;
+}
+
+bool ensure_gpu(ID3D11Device* device) {
+    if (!ensure_base(device))
+        return false;
+    if (gGpu->weather_ready)
+        return true;
+    if (gGpu->failed)
+        return false;
+    std::string error;
+    if (!gGpu->solver.initialize(device, &error) || !gGpu->env.initialize(device, &error) ||
+        !gGpu->precip.initialize(device, &error)) {
+        gGpu->failed = true;
+        char text[192];
+        std::snprintf(text, sizeof(text), "weather unavailable: %.150s", error.c_str());
+        set_status(text);
+        return false;
+    }
+    gGpu->weather_ready = true;
+    return true;
+}
+
+std::wstring widen(const std::string& utf8) {
+    if (utf8.empty())
+        return {};
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                      int(utf8.size()), nullptr, 0);
+    if (n <= 0)
+        return {};
+    std::wstring out(std::size_t(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), int(utf8.size()), out.data(),
+                        n);
+    return out;
+}
+
+LoadedSky load_sky(atmosphere::SkyKind kind, std::uint32_t index, std::string path) {
+    LoadedSky out;
+    try {
+        if (kind == atmosphere::SkyKind::Procedural) {
+            atmosphere::Image img = atmosphere::procedural_sky(index);
+            out.ok = atmosphere::pack_panorama_half(img, out.packed, &out.error);
+        } else if (kind == atmosphere::SkyKind::Stock) {
+            std::ifstream file(widen(path), std::ios::binary | std::ios::ate);
+            if (!file) {
+                out.error = "the stock sky cache is not ready yet";
+                return out;
+            }
+            const std::streamoff size = file.tellg();
+            if (size <= 0 || size > 64LL * 1024LL * 1024LL) {
+                out.error = "the stock sky cache is invalid";
+                return out;
+            }
+            std::vector<std::uint8_t> bytes;
+            bytes.resize(static_cast<std::size_t>(size));
+            file.seekg(0, std::ios::beg);
+            if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+                out.error = "the stock sky cache could not be read";
+                return out;
+            }
+            out.cube = true;
+            out.ok = atmosphere::parse_cache(bytes.data(), bytes.size(), out.cube_data, &out.error);
+        } else if (kind == atmosphere::SkyKind::Custom) {
+            atmosphere::Image img;
+            if (atmosphere::load_image_file(widen(path), img, out.hdr, &out.error))
+                out.ok = atmosphere::pack_panorama_half(img, out.packed, &out.error);
+        }
+    } catch (const std::exception& e) {
+        out.ok = false;
+        out.error = e.what();
+    } catch (...) {
+        out.ok = false;
+        out.error = "the sky could not be loaded";
+    }
+    return out;
+}
+
+// Keeps the shot's sky uploaded: loads a new choice on a worker, then uploads it here (on
+// the Present thread). An export waits for the load so every recorded frame has its sky.
+// Returns whether the requested sky is ready to draw.
+bool ensure_sky(Gpu& gpu, ID3D11DeviceContext* ctx, const atmosphere::Settings& atmo,
+                bool exporting) {
+    (void)ctx;
+    if (!atmo.sky_on()) {
+        if (!gpu.sky_key.empty())
+            gpu.atmo.clear_sky();
+        gpu.sky_key.clear();
+        return false;
+    }
+    char head[32];
+    std::snprintf(head, sizeof(head), "%u:%u:", unsigned(atmo.sky_kind), atmo.sky_index);
+    const std::string key = head + atmo.sky_path;
+    if (key == gpu.sky_key && gpu.atmo.has_sky())
+        return true;
+    if (!gpu.sky_load || gpu.sky_load->key != key) {
+        if (gpu.sky_load) {
+            if (exporting) {
+                gpu.sky_load->result.wait();
+                gpu.sky_load.reset();
+            } else if (gpu.sky_load->result.wait_for(std::chrono::seconds(0)) !=
+                       std::future_status::ready) {
+                return false; // let the load in flight finish first (never block on it)
+            }
+        }
+        if (!exporting && key == gpu.sky_failed && GetTickCount64() < gpu.sky_retry)
+            return false;
+        auto load = std::make_unique<SkyLoad>();
+        load->key = key;
+        try {
+            load->result = std::async(std::launch::async, load_sky, atmo.sky_kind, atmo.sky_index,
+                                      atmo.sky_path);
+        } catch (...) {
+            return false;
+        }
+        gpu.sky_load = std::move(load);
+    }
+    if (exporting)
+        gpu.sky_load->result.wait();
+    else if (gpu.sky_load->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return false;
+    LoadedSky loaded = gpu.sky_load->result.get();
+    gpu.sky_load.reset();
+    std::string error = loaded.error;
+    const bool uploaded =
+        loaded.ok && (loaded.cube ? gpu.atmo.set_cube(loaded.cube_data, &error)
+                                  : gpu.atmo.set_panorama_packed(loaded.packed, loaded.hdr, &error));
+    if (!uploaded) {
+        gpu.sky_failed = key;
+        const bool pending_cache = error == "the stock sky cache is not ready yet";
+        gpu.sky_retry = GetTickCount64() + (pending_cache ? 250 : 2000);
+        char text[200];
+        std::snprintf(text, sizeof(text), "sky: %.180s", error.c_str());
+        set_status(text);
+        return false;
+    }
+    gpu.sky_key = key;
+    gpu.sky_failed.clear();
     return true;
 }
 
@@ -834,6 +1006,8 @@ void poll_editor_block(const unsigned char* memory) noexcept {
                          return weather::trails::decode(w).has_value();
                      });
     update_trail_recording();
+    accept_seqlocked(memory + atmosphere::kWireOffset, gAtmoBlock,
+                     [](const atmosphere::Wire& w) { return atmosphere::decode(w).has_value(); });
     weather::Wire wire{};
     if (accept_seqlocked(
             memory + weather::kWireOffset, gBlock,
@@ -1738,6 +1912,19 @@ bool panel_settings(weather::Settings& out) noexcept {
     return true;
 }
 
+bool panel_atmosphere(atmosphere::Settings& out) noexcept {
+    try {
+        const auto block = std::atomic_load(&gAtmoBlock);
+        const auto settings = block ? atmosphere::decode(*block) : std::nullopt;
+        if (!settings)
+            return false;
+        out = *settings;
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 bool wants_heroes() noexcept {
     if (gTracksOn.load(std::memory_order_relaxed))
         return true; // hero tracks are kept whenever a replay is open
@@ -1758,6 +1945,13 @@ bool wants_scene_depth() noexcept {
     // Ready (or given up) the scene target is no longer requested for it.
     if (surface_snapshot_pending())
         return true;
+    try {
+        const auto atmo = std::atomic_load(&gAtmoBlock);
+        const auto look = atmo ? atmosphere::decode(*atmo) : std::nullopt;
+        if (look && look->active())
+            return true;
+    } catch (...) {
+    }
     const auto block = std::atomic_load(&gBlock);
     if (!block)
         return false;
@@ -1845,7 +2039,15 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         surface_snapshot_present(device, ctx, frame);
         const auto block = std::atomic_load(&gBlock);
         const auto settings = block ? weather::decode(*block) : std::nullopt;
-        if (!settings || !settings->enabled()) {
+        const auto atmo_block = std::atomic_load(&gAtmoBlock);
+        const auto atmo = atmo_block ? atmosphere::decode(*atmo_block) : std::nullopt;
+        const bool weather_on = settings && settings->enabled();
+        const bool atmo_on = atmo && atmo->active();
+        if (gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
+            gGpu->atmo.clear_sky();
+            gGpu->sky_key.clear();
+        }
+        if (!weather_on && !atmo_on) {
             set_status("weather off");
             return;
         }
@@ -1853,30 +2055,40 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             return;
         // Layered takes: weather belongs in Color and World, in the Effects passes only when
         // the shot includes it, and never in Players (or the depth master, which it never
-        // writes).
+        // writes). The fog layer and sky swap belong in Color and World only.
         const auto plate = video::current_plate();
-        if (plate == video::Plate::Players || plate == video::Plate::Depth ||
-            ((plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite) &&
-             !settings->include_in_effects))
+        if (plate == video::Plate::Players || plate == video::Plate::Depth)
             return;
+        const bool effects_plate =
+            plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite;
+        bool draw_weather = weather_on && !(effects_plate && !settings->include_in_effects);
+        const bool draw_atmo = atmo_on && !effects_plate;
+        if (!draw_weather && !draw_atmo)
+            return;
+        const auto recorder_state = video::status().state;
+        const bool recording = recorder_state == video::State::starting ||
+                               recorder_state == video::State::recording;
         const double time = gReplayTime.load(std::memory_order_relaxed);
-        if (time < 0.0) {
+        if (draw_weather && time < 0.0) {
             set_status("weather: waiting for the replay clock");
-            return;
+            draw_weather = false;
         }
-        if (!shaders_ready()) {
+        if (draw_weather && !shaders_ready()) {
             // An export never skips a frame's weather: it waits for the shaders instead.
-            const auto state = video::status().state;
-            if (state == video::State::starting || state == video::State::recording) {
+            if (recording) {
                 env::EnvRendererDX11::precompile();
                 env::WindFluidSolverDX11::precompile();
             } else {
                 start_shader_prep();
                 set_status("weather: preparing shaders");
-                return;
+                draw_weather = false;
             }
         }
-        if (!ensure_gpu(device) || !ensure_grid(weather::map_name(*block)))
+        if (draw_weather && (!ensure_gpu(device) || !ensure_grid(weather::map_name(*block))))
+            draw_weather = false;
+        if (!draw_weather && !draw_atmo)
+            return;
+        if (!ensure_base(device))
             return;
         if (!frame || frame->result != depth::SceneResult::ready || !frame->texture()) {
             char text[96];
@@ -1939,7 +2151,43 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             return;
         }
 
+        // The sky swap goes first: the weather's haze, flakes and the fog layer then draw over
+        // the new sky, and puddles reflect it.
+        bool sky_drawn = false;
+        if (draw_atmo && ensure_sky(gpu, ctx, *atmo, recording)) {
+            D3D11_RENDER_TARGET_VIEW_DESC rd{};
+            target->GetDesc(&rd);
+            atmosphere::SkyParams sky;
+            sky.yaw_degrees = atmo->sky_yaw;
+            sky.exposure = atmo->sky_exposure;
+            sky.encode_srgb = atmosphere::format_needs_encode(rd.Format);
+            sky_drawn = gpu.atmo.render_sky(ctx, gpu.depth_srv.Get(), target, camera, sky);
+        }
+        if (!draw_weather) {
+            // Atmosphere only: no wind, flakes or coating, so no replay clock or map grid.
+            if (draw_atmo && atmo->fog_on()) {
+                atmosphere::FogParams fog;
+                std::memcpy(fog.color, atmo->fog_color, sizeof(fog.color));
+                fog.alpha = atmo->fog_alpha;
+                fog.start = atmo->fog_start;
+                fog.end = atmo->fog_end;
+                gpu.atmo.render_fog(ctx, gpu.depth_srv.Get(), target, camera, fog);
+            }
+            profiler.end(ctx);
+            char text[160];
+            std::snprintf(text, sizeof(text), "atmosphere on: sky %s, fog %.0f%%, output %ux%u",
+                          sky_drawn ? "swapped" : (atmo->sky_on() ? "loading" : "map"),
+                          atmo->fog_alpha * 100.0f, camera.width, camera.height);
+            set_status(text);
+            return;
+        }
+        if (sky_drawn)
+            ctx->CopyResource(gpu.color.Get(), back_buffer.Get()); // the weather reads the new sky
         weather::Resolved resolved = weather::resolve(*settings);
+        if (draw_atmo && atmo->fog_on()) {
+            std::memcpy(resolved.render.fog_tint, atmo->fog_color, sizeof(resolved.render.fog_tint));
+            resolved.render.fog_tint_alpha = atmo->fog_alpha;
+        }
         const double start =
             static_cast<double>(block->start_tick) * gTickInterval.load(std::memory_order_relaxed);
         // The shot start anchors the wind's history, so playback, scrubbing and every export
@@ -2020,6 +2268,14 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         profiler.mark(ctx);
         gpu.precip.render(ctx, gpu.depth_srv.Get(), target, camera, resolved.precipitation,
                           gpu.solver, gpu.color_srv.Get());
+        if (draw_atmo && atmo->fog_on()) {
+            atmosphere::FogParams fog;
+            std::memcpy(fog.color, atmo->fog_color, sizeof(fog.color));
+            fog.alpha = atmo->fog_alpha;
+            fog.start = atmo->fog_start;
+            fog.end = atmo->fog_end;
+            gpu.atmo.render_fog(ctx, gpu.depth_srv.Get(), target, camera, fog);
+        }
         profiler.mark(ctx);
         profiler.end(ctx);
         maybe_snapshot(device, ctx, back_buffer.Get(), block->sequence);

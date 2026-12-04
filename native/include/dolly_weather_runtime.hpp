@@ -14,6 +14,7 @@ namespace dolly::depth {
 struct SceneFrame;
 struct Projection;
 }
+#include "dolly_atmosphere.hpp"
 #include "dolly_weather_state.hpp"
 
 #include <cstddef>
@@ -45,6 +46,10 @@ bool wants_scene_depth() noexcept;
 // The shot's weather as last published by the editor, for the in-game Scene drawer.
 // False before the editor has published any weather.
 bool panel_settings(weather::Settings& out) noexcept;
+
+// The shot's atmosphere (fog layer and sky swap) as last published, for the Scene drawer.
+// False before the editor has published one.
+bool panel_atmosphere(atmosphere::Settings& out) noexcept;
 
 // How much of the ten seconds up to the moment on screen the replay's hero track store has
 // seen (0..1), or -1 when no replay's store is open. For the Scene drawer's tracks line.

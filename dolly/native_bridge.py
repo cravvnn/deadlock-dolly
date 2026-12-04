@@ -27,7 +27,8 @@ from .path import (CONFETTI_SPAWN_HEIGHT_DEFAULT, CONFETTI_SPAWN_HEIGHT_MAX,
 from .particles import (PARTICLE_DEFAULT, PARTICLE_IDS, PARTICLE_INTENSITY_DEFAULT,
                         PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN)
 from .runtime import resource_root
-from .weather import (LENS_WIRE_OFFSET, TRAILS_WIRE_OFFSET, WEATHER_OFF,
+from . import skybox
+from .weather import (ATMO_WIRE_OFFSET, LENS_WIRE_OFFSET, TRAILS_WIRE_OFFSET, WEATHER_OFF,
                       WIRE_OFFSET as WEATHER_OFFSET, WeatherSettings, pack_trails_wire)
 from .media_transport import MediaTransport
 
@@ -259,6 +260,7 @@ class NativeBridge(MediaTransport):
         self._weather_start = 0
         self._weather_sequence = 0
         self._lens_sequence = 0
+        self._atmosphere_sequence = 0
         self._trails_sequence = 0
         self._trails = ("", 0.0, 0.0)  # track store, shot window start and end (s)
         self._start = 0.0
@@ -759,6 +761,11 @@ class NativeBridge(MediaTransport):
         self._publish_block(
             LENS_WIRE_OFFSET, "_lens_sequence",
             lambda sequence: self._weather.pack_lens_wire(sequence, self._weather_start))
+        # So do the fog layer and the sky swap (they also draw with the weather Off).
+        sky_file = skybox.sky_file(self._weather)
+        self._publish_block(
+            ATMO_WIRE_OFFSET, "_atmosphere_sequence",
+            lambda sequence: self._weather.pack_atmosphere_wire(sequence, sky_file))
 
     def set_weather(self, settings, start_tick=None):
         """Apply the shot's weather immediately to the active native view."""

@@ -313,6 +313,21 @@ EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIO
 # Exact id: 198 set_video_sfx_ref.
 STAGE_EXPORT_ACTIONS = ("set_video_sfx_ref",)
 EXTRA_ACTIONS += STAGE_EXPORT_ACTIONS
+# Scene drawer Sky and fog (weather.WeatherSettings fog_* and sky_* fields), appended
+# strictly after 198 (dolly_editor.hpp SetFogColor..ResetAtmosphere):
+#   set_fog_color: value 0, pose[0..2] the colour (0..1), pose[3] 1 merges a
+#                  picker drag into one Undo step
+#   set_fog_opacity: value 0..100 (percent)
+#   set_fog_start / set_fog_end: value in world units
+#   set_sky: value the sky choice (skybox.SKY_IDS order)
+#   set_sky_yaw: value 0..360 degrees; set_sky_exposure: value 0.1..4
+#   reset_atmosphere: value 0 resets the fog layer, 1 the sky
+# Exact ids: 199 set_fog_color, 200 set_fog_opacity, 201 set_fog_start,
+# 202 set_fog_end, 203 set_sky, 204 set_sky_yaw, 205 set_sky_exposure,
+# 206 reset_atmosphere.
+ATMOSPHERE_ACTIONS = ("set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end",
+                      "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere")
+EXTRA_ACTIONS += ATMOSPHERE_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

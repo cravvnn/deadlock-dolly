@@ -139,6 +139,43 @@ TRACK_STORE_MAGIC = b"DLYTRK03"
 TRACK_STEP = 1.0 / 15.0
 TRACK_CELL_FORMAT = "<iI3f"
 
+# Atmosphere: an RGBA fog layer and a swapped sky, saved with the weather but independent
+# of its preset (both work with the weather Off). Every default is a no-op: a shot that
+# never touches them renders, saves and publishes exactly as before. Mirrors
+# native/include/dolly_atmosphere.hpp.
+FOG_COLOR_DEFAULT = (0.72, 0.78, 0.86)
+FOG_ALPHA_MIN, FOG_ALPHA_MAX = 0.0, 1.0
+FOG_START_MIN, FOG_START_MAX = 0.0, 20000.0
+FOG_END_MIN, FOG_END_MAX = 100.0, 40000.0
+FOG_START_DEFAULT, FOG_END_DEFAULT = 200.0, 4000.0
+SKY_YAW_MIN, SKY_YAW_MAX = 0.0, 360.0
+SKY_EXPOSURE_MIN, SKY_EXPOSURE_MAX = 0.1, 4.0
+SKY_DEFAULT = "off"
+SKY_CUSTOM = "custom"
+# Atmosphere fields and their defaults, in JSON order. Each is written only when it differs
+# from its default, so saved shots keep their bytes.
+ATMOSPHERE_DEFAULTS = {
+    "fog_color": FOG_COLOR_DEFAULT, "fog_alpha": 0.0,
+    "fog_start": FOG_START_DEFAULT, "fog_end": FOG_END_DEFAULT,
+    "sky": SKY_DEFAULT, "sky_path": "", "sky_yaw": 0.0, "sky_exposure": 1.0,
+}
+FOG_FIELDS = ("fog_color", "fog_alpha", "fog_start", "fog_end")
+SKY_FIELDS = ("sky", "sky_path", "sky_yaw", "sky_exposure")
+# The block sits in the mapping tail after the cinematography block (DLYCINE1 ends at
+# 2 MiB + 60204) and before the scene sandbox page at 2 MiB + 61440. The weather block
+# (DLYWTHR1) fills its own slot exactly, so the atmosphere rides in this one, the way
+# lens rain does; DLYWTHR1 and its ABI are unchanged.
+ATMO_WIRE_OFFSET = 2 * 1024 * 1024 + 60416
+ATMO_WIRE_MAGIC = b"DLYATMO1"
+ATMO_WIRE_ABI = 1
+ATMO_PATH_BYTES = 520
+ATMO_WIRE_FORMAT = f"<8sIIIII4f2f2f{ATMO_PATH_BYTES}s"
+ATMO_WIRE_BYTES = struct.calcsize(ATMO_WIRE_FORMAT)
+ATMO_FLAG_FOG = 1
+ATMO_FLAG_SKY = 2
+# Sky kinds on the wire.
+ATMO_SKY_OFF, ATMO_SKY_PROCEDURAL, ATMO_SKY_STOCK, ATMO_SKY_CUSTOM = 0, 1, 2, 3
+
 
 def _number(value: Any, name: str, low: float, high: float) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -172,6 +209,30 @@ class WeatherSettings:
     lens_trails: float = LENS_RANGES["lens_trails"][2]
     lens_refraction: float = LENS_RANGES["lens_refraction"][2]
     lens_softness: float = LENS_RANGES["lens_softness"][2]
+    fog_color: tuple = FOG_COLOR_DEFAULT
+    fog_alpha: float = 0.0
+    fog_start: float = FOG_START_DEFAULT
+    fog_end: float = FOG_END_DEFAULT
+    sky: str = SKY_DEFAULT
+    sky_path: str = ""
+    sky_yaw: float = 0.0
+    sky_exposure: float = 1.0
+
+    @property
+    def fog_on(self) -> bool:
+        """Whether the RGBA fog layer draws (any opacity above zero)."""
+        return self.fog_alpha > 0.0
+
+    @property
+    def sky_on(self) -> bool:
+        """Whether the sky is swapped (a custom sky needs its image)."""
+        return self.sky != SKY_DEFAULT and (self.sky != SKY_CUSTOM or bool(self.sky_path))
+
+    @property
+    def atmosphere_used(self) -> bool:
+        """Whether any atmosphere field differs from its default (it is then saved)."""
+        return any(getattr(self, name) != default
+                   for name, default in ATMOSPHERE_DEFAULTS.items())
 
     @property
     def tracks_shown(self) -> bool:
@@ -201,6 +262,36 @@ class WeatherSettings:
             raise ValueError("Weather quality must be standard or high")
         for name, (low, high, _default) in LENS_RANGES.items():
             _number(getattr(self, name), name.replace("_", " "), low, high)
+        self._validate_atmosphere()
+
+    def _validate_atmosphere(self) -> None:
+        color = self.fog_color
+        if not isinstance(color, tuple) or len(color) != 3:
+            raise ValueError("Fog colour must be three numbers")
+        for channel in color:
+            _number(channel, "fog colour", 0.0, 1.0)
+        _number(self.fog_alpha, "fog opacity", FOG_ALPHA_MIN, FOG_ALPHA_MAX)
+        start = _number(self.fog_start, "fog start", FOG_START_MIN, FOG_START_MAX)
+        end = _number(self.fog_end, "fog end", FOG_END_MIN, FOG_END_MAX)
+        if end <= start:
+            raise ValueError("Fog end must be farther than fog start")
+        from .skybox import SKY_IDS, validate_custom_path
+        if not isinstance(self.sky, str) or self.sky not in SKY_IDS:
+            raise ValueError("Choose a sky from the list")
+        if not isinstance(self.sky_path, str):
+            raise ValueError("Sky image path must be text")
+        if self.sky_path:
+            validate_custom_path(self.sky_path)
+        _number(self.sky_yaw, "sky yaw", SKY_YAW_MIN, SKY_YAW_MAX)
+        _number(self.sky_exposure, "sky exposure", SKY_EXPOSURE_MIN, SKY_EXPOSURE_MAX)
+
+    def with_fog_reset(self) -> "WeatherSettings":
+        """The fog layer back to its defaults (off)."""
+        return replace(self, **{name: ATMOSPHERE_DEFAULTS[name] for name in FOG_FIELDS})
+
+    def with_sky_reset(self) -> "WeatherSettings":
+        """The map's own sky again, with the yaw and exposure at their defaults."""
+        return replace(self, **{name: ATMOSPHERE_DEFAULTS[name] for name in SKY_FIELDS})
 
     def with_preset(self, preset: str) -> "WeatherSettings":
         """The preset's defaults, keeping intensity, direction and the toggles."""
@@ -222,7 +313,16 @@ class WeatherSettings:
                 "lens_rain": self.lens_rain,
                 "hero_tracks": self.hero_tracks,
                 "quality": self.quality,
-                **{name: getattr(self, name) for name in LENS_RANGES}}
+                **{name: getattr(self, name) for name in LENS_RANGES},
+                **self._atmosphere_dict()}
+
+    def _atmosphere_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for name, default in ATMOSPHERE_DEFAULTS.items():
+            value = getattr(self, name)
+            if value != default:
+                out[name] = list(value) if name == "fog_color" else value
+        return out
 
     @classmethod
     def from_dict(cls, value: Any) -> "WeatherSettings":
@@ -232,7 +332,9 @@ class WeatherSettings:
                   "height_ceiling", "build_up", "flake_size", "density", "hero_wakes",
                   "include_in_effects")
         # Lens rain, hero tracks and quality came after the first weather shots: optional.
-        optional = ("lens_rain", "hero_tracks", "quality") + tuple(LENS_RANGES)
+        # The atmosphere (fog layer and sky) came later still, and is written only when used.
+        optional = ("lens_rain", "hero_tracks", "quality") + tuple(LENS_RANGES) \
+            + tuple(ATMOSPHERE_DEFAULTS)
         unknown = sorted(set(value) - set(fields) - set(optional))
         if unknown:
             raise ValueError(f"Unknown weather field: {unknown[0]}")
@@ -246,9 +348,10 @@ class WeatherSettings:
                 raise ValueError(f"Weather {name.replace('_', ' ')} must be a number")
         switches = {name: value[name] for name in ("lens_rain", "hero_tracks") if name in value}
         quality = value.get("quality", WEATHER_QUALITY_DEFAULT)
+        atmosphere = _atmosphere_from_dict(value)
         settings = cls(preset=value["preset"], hero_wakes=value["hero_wakes"],
                        include_in_effects=value["include_in_effects"], quality=quality, **switches,
-                       **{name: float(number) for name, number in numbers.items()})
+                       **{name: float(number) for name, number in numbers.items()}, **atmosphere)
         settings.validate()
         return settings
 
@@ -285,6 +388,51 @@ class WeatherSettings:
         flags = LENS_WIRE_FLAG_ENABLED if self.lens_rain else 0
         return struct.pack(LENS_WIRE_FORMAT, LENS_WIRE_MAGIC, sequence & 0xffffffff, LENS_WIRE_ABI,
                            flags, start_tick, *(getattr(self, name) for name in LENS_RANGES))
+
+
+    def pack_atmosphere_wire(self, sequence: int, sky_file: str = "") -> bytes:
+        """The native atmosphere block (fog layer and sky).
+
+        ``sky_file`` is the image the game loads: the stock sky's cache file
+        (skybox.stock_cache_path) or the custom image; procedural skies need none.
+        """
+        self.validate()
+        from .skybox import sky_wire_choice
+        kind, index = sky_wire_choice(self.sky) if self.sky_on else (ATMO_SKY_OFF, 0)
+        path = b""
+        if kind in (ATMO_SKY_STOCK, ATMO_SKY_CUSTOM):
+            path = str(sky_file or "").encode("utf-8")
+            if not path or len(path) >= ATMO_PATH_BYTES or 0 in path:
+                # No file yet (a stock cache still building) or one the game cannot
+                # open: it keeps the map's sky and still draws the fog.
+                kind, index, path = ATMO_SKY_OFF, 0, b""
+        flags = ((ATMO_FLAG_FOG if self.fog_on else 0) |
+                 (ATMO_FLAG_SKY if kind != ATMO_SKY_OFF else 0))
+        return struct.pack(ATMO_WIRE_FORMAT, ATMO_WIRE_MAGIC, sequence & 0xffffffff,
+                           ATMO_WIRE_ABI, flags, kind, index, *self.fog_color, self.fog_alpha,
+                           self.fog_start, self.fog_end, self.sky_yaw, self.sky_exposure, path)
+
+
+def _atmosphere_from_dict(value: dict) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "fog_color" in value:
+        color = value["fog_color"]
+        if not isinstance(color, list) or len(color) != 3 or any(
+                isinstance(c, bool) or not isinstance(c, (int, float)) for c in color):
+            raise ValueError("Fog colour must be three numbers")
+        out["fog_color"] = tuple(float(c) for c in color)
+    for name in ("fog_alpha", "fog_start", "fog_end", "sky_yaw", "sky_exposure"):
+        if name in value:
+            number = value[name]
+            if isinstance(number, bool) or not isinstance(number, (int, float)):
+                raise ValueError(f"Weather {name.replace('_', ' ')} must be a number")
+            out[name] = float(number)
+    for name in ("sky", "sky_path"):
+        if name in value:
+            if not isinstance(value[name], str):
+                raise ValueError(f"Weather {name.replace('_', ' ')} must be text")
+            out[name] = value[name]
+    return out
 
 
 WEATHER_OFF = WeatherSettings()

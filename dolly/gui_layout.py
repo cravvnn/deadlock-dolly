@@ -173,6 +173,7 @@ def build_look(app):
 
 def build_scene(app):
     """The Scene page: the shot's weather or its objects and lights, mirroring the in-game drawer."""
+    from . import skybox
     from . import weather as w
     from .ui.scene_page import BUILD_UP_INFO, Control, SceneActions, ScenePage, SceneState
 
@@ -218,6 +219,21 @@ def build_scene(app):
         catalog_status=app.scene_catalog_status,
         object_count=app.scene_object_count,
         object_vars=app.scene_object_vars,
+        atmosphere=app.atmosphere_values,
+        atmosphere_controls=(
+            Control("fog_alpha", "Opacity", 0.0, 100.0, "{:.0f}", "%", widest="000",
+                    info="0% turns the fog layer off."),
+            Control("fog_start", "Start", w.FOG_START_MIN, w.FOG_START_MAX, "{:.0f}", " u",
+                    widest="00000", info="No fog nearer than this."),
+            Control("fog_end", "End", w.FOG_END_MIN, w.FOG_END_MAX, "{:.0f}", " u", widest="00000",
+                    info="The fog is nearly full at this distance."),
+            Control("sky_yaw", "Yaw", w.SKY_YAW_MIN, w.SKY_YAW_MAX, "{:.0f}", "\u00b0", widest="000"),
+            Control("sky_exposure", "Exposure", w.SKY_EXPOSURE_MIN, w.SKY_EXPOSURE_MAX, "{:.2f}", "x",
+                    widest="0.00")),
+        fog_color=app.fog_color_text,
+        sky=app.sky_choice,
+        sky_labels=tuple(skybox.SKY_LABELS[sky] for sky in skybox.SKY_IDS),
+        sky_status=app.sky_status,
     )
     view = ScenePage(app.scene_tab, state, SceneActions(
         weather_changed=app._weather_changed,
@@ -237,6 +253,11 @@ def build_scene(app):
         key_object=app._scene_key_object,
         request_thumbnails=app._scene_request_thumbnails,
         thumbnail_file=app._scene_thumbnail_file,
+        atmosphere_changed=app._atmosphere_changed,
+        fog_color_pick=app._fog_color_pick,
+        fog_reset=lambda: app._atmosphere_reset(sky=False),
+        sky_browse=app._sky_browse,
+        sky_reset=lambda: app._atmosphere_reset(sky=True),
     ))
     app.scene_view = view
     app.scene_page = view.scene_page

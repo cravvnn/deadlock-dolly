@@ -1254,6 +1254,14 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::SetVideoSfxRef &&
         (!state.stage || state.busy || pose_override || (value != 0 && value != 1)))
         return false;
+    // Sky and fog: only the fog colour carries a pose (the colour and the merge flag).
+    if (std::uint32_t(action) >= std::uint32_t(EditorAction::SetFogColor) &&
+        std::uint32_t(action) <= std::uint32_t(EditorAction::ResetAtmosphere) &&
+        (!atmosphere::valid_panel_value(unsigned(action) - unsigned(EditorAction::SetFogColor),
+                                        value) ||
+         (action == EditorAction::SetFogColor) != bool(pose_override) ||
+         (pose_override && !atmosphere::valid_fog_color(pose_override->data()))))
+        return false;
     const bool camera_mutation =
         action == EditorAction::Capture || action == EditorAction::Replace ||
         action == EditorAction::ResetCameraPath || action == EditorAction::ClearCameraPath ||
@@ -1924,6 +1932,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                action != EditorAction::ObjectTransform &&
                !sandbox_pose_action && !anim_action && !stage_fx_action && !camera_cut_action &&
                action != EditorAction::SceneSandboxAttach &&
+               action != EditorAction::SetFogColor &&
                action != EditorAction::ClearCameraPath &&
                action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
         return false;

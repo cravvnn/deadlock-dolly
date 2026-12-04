@@ -311,7 +311,22 @@ enum class EditorAction : std::uint32_t {
     // STAGE_EXPORT_ACTIONS). SetVideoSfxRef: value 1 writes the reference
     // SFX .wav (and its cue sheet) beside a Stage take, 0 skips it; no pose.
     // Published back as camera_export_flags bit 2.
-    SetVideoSfxRef
+    SetVideoSfxRef,
+    // Sky and fog (Scene drawer Weather page), appended strictly after 198
+    // (editor_wire.ATMOSPHERE_ACTIONS, atmosphere::valid_panel_value). SetFogColor:
+    // value 0, pose[0..2] the colour (0..1), pose[3] 1 merges a picker drag.
+    // SetFogOpacity / SetFogStart / SetFogEnd / SetSkyYaw / SetSkyExposure: value the
+    // new value. SetSky: value the sky choice (dolly/skybox.py SKY_IDS order).
+    // ResetAtmosphere: value 0 resets the fog layer, 1 the sky. Each one Undo step;
+    // a slider drag merges into one.
+    SetFogColor,
+    SetFogOpacity,
+    SetFogStart,
+    SetFogEnd,
+    SetSky,
+    SetSkyYaw,
+    SetSkyExposure,
+    ResetAtmosphere
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -415,8 +430,17 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetStageMapEvents) == 197
               "Stable Stage settings action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SetVideoSfxRef) == 198,
               "Stable Stage export action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SetVideoSfxRef;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 198, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetFogColor) == 199 &&
+                  static_cast<std::uint32_t>(EditorAction::SetFogOpacity) == 200 &&
+                  static_cast<std::uint32_t>(EditorAction::SetFogStart) == 201 &&
+                  static_cast<std::uint32_t>(EditorAction::SetFogEnd) == 202 &&
+                  static_cast<std::uint32_t>(EditorAction::SetSky) == 203 &&
+                  static_cast<std::uint32_t>(EditorAction::SetSkyYaw) == 204 &&
+                  static_cast<std::uint32_t>(EditorAction::SetSkyExposure) == 205 &&
+                  static_cast<std::uint32_t>(EditorAction::ResetAtmosphere) == 206,
+              "Stable sky and fog action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::ResetAtmosphere;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 206, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;

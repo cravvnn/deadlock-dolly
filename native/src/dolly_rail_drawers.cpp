@@ -5700,21 +5700,213 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
                 weather_split();
+                // Sky and fog: an RGBA fog layer and a swapped sky. Both work with the
+                // weather Off, so they are greyed only while nothing is published.
+                atmosphere::Settings atmo;
+                const bool atmo_published = weather_runtime::panel_atmosphere(atmo);
                 lens_rain::Controls lens;
                 const bool lens_published = lens_rain_runtime::panel_settings(lens);
                 const bool raining = on && preset == int(weather::Preset::RainStorm);
-                // Lens is a staging extra, so it collapses to one summary row:
-                // the Weather page then fits 1080p with the footer always visible.
-                char lens_detail[64];
-                std::snprintf(lens_detail, sizeof(lens_detail), "%s",
-                              lens_published && lens.enabled
-                                  ? (raining ? "Rain on lens" : "Waiting for rain")
-                                  : "Dry lens");
-                k::BeginRow(18, 6);
-                disclosure_row("Lens", &d.lens_open, lens_detail);
-                k::EndRow();
+                {
+                    const unsigned sky_choice = atmosphere::choice_of(atmo.sky_kind, atmo.sky_index);
+                    // Sky and fog and Lens are staging extras: both fold into one summary
+                    // row, so the Weather page fits 1080p with the footer always visible.
+                    char atmo_detail[32];
+                    if (!atmo_published || (!atmo.sky_on() && !atmo.fog_on()))
+                        std::snprintf(atmo_detail, sizeof(atmo_detail), "Map sky");
+                    else if (!atmo.fog_on())
+                        std::snprintf(atmo_detail, sizeof(atmo_detail), "Sky swapped");
+                    else
+                        std::snprintf(atmo_detail, sizeof(atmo_detail), "%sFog %.0f%%",
+                                      atmo.sky_on() ? "Sky \xC2\xB7 " : "",
+                                      atmo.fog_alpha * 100.0);
+                    const char* lens_detail = lens_published && lens.enabled
+                                                  ? (raining ? "Rain on lens" : "Waiting for rain")
+                                                  : "Dry lens";
+                    k::BeginRow(18, 6);
+                    k::Disclosure("Sky and fog", &d.atmo_open);
+                    const float atmo_width = std::ceil(k::TextWidth(atmo_detail, k::Role::Small));
+                    const float lens_width = std::ceil(k::TextWidth(lens_detail, k::Role::Small));
+                    const float lens_toggle = std::ceil(14 + k::TextWidth("Lens", k::Role::Body));
+                    const float trailing = lens_toggle + 6 + lens_width;
+                    // The sky and fog summary is dropped first when the drawer is narrow.
+                    if (k::Avail() >= atmo_width + 6 + 24 + trailing)
+                        k::Text(atmo_detail, t::text_dim, k::Role::Small, 18, atmo_width);
+                    k::Spring(trailing);
+                    k::Disclosure("Lens", &d.lens_open);
+                    k::Text(lens_detail, t::text_dim, k::Role::Small, 18, lens_width);
+                    k::EndRow();
+                    if (d.atmo_open) {
+                        k::VGap(10);
+                        f::Greyed none(!atmo_published);
+                        const double now = ImGui::GetTime();
+                        if (!d.fog_dirty && now >= d.fog_hold_until)
+                            for (int c = 0; c < 3; ++c)
+                                d.fog_edit[c] = atmo.fog_color[c];
+                        auto send_fog = [&](const double colour[3]) {
+                            CameraPose p{};
+                            for (int c = 0; c < 3; ++c)
+                                p[c] = std::clamp(colour[c], 0.0, 1.0);
+                            p[3] = 1; // a picker drag merges into one Undo step
+                            if (d.send(EditorAction::SetFogColor, 0, &p))
+                                d.fog_hold_until = now + 1;
+                        };
+                        k::BeginRow(30, 6);
+                        k::Label("Fog", 76);
+                        const float scale = k::Scale();
+                        const ImRect swatch = k::Place(78, 30);
+                        ImGui::SetCursorScreenPos(swatch.Min);
+                        const ImGuiID swatch_id = ImGui::GetID("##fog-color-swatch");
+                        ImGui::ItemAdd(swatch, swatch_id);
+                        bool hovered = false, held = false;
+                        const bool pressed = !measuring && ImGui::ButtonBehavior(
+                                                               swatch, swatch_id, &hovered, &held);
+                        auto* dl = ImGui::GetWindowDrawList();
+                        const ImVec4 fill(float(d.fog_edit[0]), float(d.fog_edit[1]),
+                                          float(d.fog_edit[2]), 1);
+                        dl->AddRectFilled(swatch.Min, swatch.Max, t::U32(fill), 4 * scale);
+                        dl->AddRect(ImVec2(swatch.Min.x + .5f * scale, swatch.Min.y + .5f * scale),
+                                    ImVec2(swatch.Max.x - .5f * scale, swatch.Max.y - .5f * scale),
+                                    t::U32(hovered ? t::accent_default : t::border_default),
+                                    4 * scale, 0, scale);
+                        char hex[16];
+                        std::snprintf(hex, sizeof(hex), "#%02X%02X%02X",
+                                      int(std::lround(d.fog_edit[0] * 255.0)),
+                                      int(std::lround(d.fog_edit[1] * 255.0)),
+                                      int(std::lround(d.fog_edit[2] * 255.0)));
+                        const float luminance =
+                            float(.2126 * fill.x + .7152 * fill.y + .0722 * fill.z);
+                        k::PaintText(dl, k::Role::Small, hex,
+                                     ImVec2(swatch.Min.x + 9 * scale, swatch.Min.y + 7 * scale), 16,
+                                     t::U32(luminance > .55f ? t::bg_window : t::text_primary));
+                        if (pressed && !(GImGui->CurrentItemFlags & ImGuiItemFlags_Disabled))
+                            ImGui::OpenPopup("##fog-color-popup");
+                        if (hovered)
+                            k::ShowTooltip("Pick the fog colour");
+                        {
+                            constexpr float kFogPopupW = 240;
+                            constexpr float kFogPopupH = 264;
+                            const float pw = kFogPopupW * scale;
+                            const float ph = kFogPopupH * scale;
+                            const ImVec2 display = ImGui::GetIO().DisplaySize;
+                            float px = swatch.Min.x;
+                            float py = swatch.Max.y + 6 * scale;
+                            if (py + ph > display.y - 4 * scale)
+                                py = std::max(4 * scale, swatch.Min.y - 6 * scale - ph);
+                            if (px + pw > display.x - 4 * scale)
+                                px = std::max(4 * scale, display.x - pw - 4 * scale);
+                            ImGui::SetNextWindowPos(ImVec2(px, py), ImGuiCond_Appearing);
+                        }
+                        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,
+                                            ImVec2(10 * scale, 10 * scale));
+                        ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * scale);
+                        ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+                        ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+                        if (ImGui::BeginPopup("##fog-color-popup")) {
+                            const ImVec2 display = ImGui::GetIO().DisplaySize;
+                            const ImVec2 psz = ImGui::GetWindowSize();
+                            const ImVec2 ppos = ImGui::GetWindowPos();
+                            if (psz.y > 0 && ppos.y + psz.y > display.y - 4 * scale)
+                                ImGui::SetWindowPos(
+                                    ImVec2(ppos.x,
+                                           std::max(4 * scale, display.y - psz.y - 4 * scale)));
+                            float rgb[3] = {float(d.fog_edit[0]), float(d.fog_edit[1]),
+                                            float(d.fog_edit[2])};
+                            ImGui::SetNextItemWidth(220 * scale);
+                            if (ImGui::ColorPicker3("##fog-hsv", rgb,
+                                                    ImGuiColorEditFlags_NoSidePreview |
+                                                        ImGuiColorEditFlags_NoSmallPreview |
+                                                        ImGuiColorEditFlags_NoLabel |
+                                                        ImGuiColorEditFlags_NoOptions |
+                                                        ImGuiColorEditFlags_PickerHueBar |
+                                                        ImGuiColorEditFlags_DisplayHex)) {
+                                for (int c = 0; c < 3; ++c)
+                                    d.fog_edit[c] = rgb[c];
+                                d.fog_dirty = true;
+                            }
+                            if (!measuring && d.fog_dirty &&
+                                (now >= d.fog_commit_at || ImGui::IsItemDeactivatedAfterEdit() ||
+                                 !ImGui::IsMouseDown(0))) {
+                                send_fog(d.fog_edit);
+                                d.fog_dirty = false;
+                                d.fog_commit_at = now + .08;
+                            }
+                            ImGui::EndPopup();
+                        } else if (d.fog_dirty && !measuring) {
+                            send_fog(d.fog_edit);
+                            d.fog_dirty = false;
+                        }
+                        ImGui::PopStyleColor(2);
+                        ImGui::PopStyleVar(2);
+                        k::Spring(72);
+                        if (k::Button("Reset##fog-reset", 72, k::Btn::Secondary,
+                                      !atmo.fog_on() &&
+                                          atmo.fog_start == atmosphere::kFogStartDefault &&
+                                          atmo.fog_end == atmosphere::kFogEndDefault &&
+                                          atmo.fog_color[0] == atmosphere::kFogColorDefault[0] &&
+                                          atmo.fog_color[1] == atmosphere::kFogColorDefault[1] &&
+                                          atmo.fog_color[2] == atmosphere::kFogColorDefault[2])) {
+                            d.fog_hold_until = -1;
+                            d.fog_dirty = false;
+                            d.send(EditorAction::ResetAtmosphere, 0);
+                        }
+                        k::ItemTooltip("Turns the fog layer off and restores its colour and reach.");
+                        k::EndRow();
+                        k::VGap(10);
+                        line("Opacity###fog-opacity", atmo.fog_alpha * 100.0, 0, 100, "%.0f%%",
+                             EditorAction::SetFogOpacity, f::Resets(0));
+                        k::ItemTooltip("0% turns the fog layer off. It draws over the sky and the "
+                                       "map, with or without weather.");
+                        k::VGap(10);
+                        {
+                            f::Greyed fog_off(!atmo.fog_on());
+                            line("Start###fog-start", atmo.fog_start, atmosphere::kFogStartMin,
+                                 atmosphere::kFogStartMax, "%.0f u", EditorAction::SetFogStart,
+                                 f::Resets(atmosphere::kFogStartDefault, f::Map::Log1p));
+                            k::VGap(10);
+                            line("End###fog-end", atmo.fog_end, atmosphere::kFogEndMin,
+                                 atmosphere::kFogEndMax, "%.0f u", EditorAction::SetFogEnd,
+                                 f::Resets(atmosphere::kFogEndDefault, f::Map::Log));
+                        }
+                        k::VGap(10);
+                        static const auto sky_labels = [] {
+                            std::array<const char*, atmosphere::kSkyChoiceCount> out{};
+                            for (std::uint32_t i = 0; i < atmosphere::kSkyChoiceCount; ++i)
+                                out[i] = atmosphere::choice_label(i);
+                            return out;
+                        }();
+                        int choice = int(sky_choice);
+                        if (row_dropdown("Sky", "##sky-choice", &choice, sky_labels.data(),
+                                         int(sky_labels.size()), false, 0, 76) &&
+                            unsigned(choice) != sky_choice)
+                            d.send(EditorAction::SetSky, choice);
+                        k::ItemTooltip("Replaces only the far sky. Custom images are chosen on the "
+                                       "desktop Scene page.");
+                        k::VGap(10);
+                        {
+                            f::Greyed sky_off(!atmo.sky_on());
+                            line("Yaw###sky-yaw", atmo.sky_yaw, atmosphere::kSkyYawMin,
+                                 atmosphere::kSkyYawMax, "%.0f\xC2\xB0", EditorAction::SetSkyYaw,
+                                 f::Resets(0));
+                            k::VGap(10);
+                            line("Exposure###sky-exposure", atmo.sky_exposure,
+                                 atmosphere::kSkyExposureMin, atmosphere::kSkyExposureMax, "%.2fx",
+                                 EditorAction::SetSkyExposure, f::Resets(1, f::Map::Log));
+                            k::VGap(10);
+                            k::BeginRow(30, 6);
+                            k::Spring(110);
+                            if (k::Button("Reset sky##sky-reset", 110, k::Btn::Secondary))
+                                d.send(EditorAction::ResetAtmosphere, 1);
+                            k::ItemTooltip("Back to the map's own sky.");
+                            k::EndRow();
+                        }
+                    }
+                }
                 if (d.lens_open) {
-                    k::VGap(10);
+                    if (d.atmo_open)
+                        weather_split();
+                    else
+                        k::VGap(10);
                     f::Greyed off(!on || !lens_published);
                     check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
                     k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "

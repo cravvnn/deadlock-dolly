@@ -252,11 +252,11 @@ class WireTests(unittest.TestCase):
     def test_action_ids_are_appended_after_the_cinematography_pack(self):
         self.assertEqual(editor_wire.STAGE_FX_ACTIONS, ("scene_anim_fx_add", "scene_anim_fx_edit"))
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-7:-5], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-15:-13], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 198", header)
+        self.assertIn("kEditorActionLast) == 206", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")

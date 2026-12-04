@@ -202,6 +202,97 @@ def _scene_position(app):
              key.y + math.sin(radians) * forward, key.z], key.yaw)
 
 
+ATMOSPHERE_ACTIONS = ("set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end",
+                      "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere")
+# Slider actions and the WeatherSettings field each sets (opacity arrives in percent).
+_ATMOSPHERE_SLIDERS = {"set_fog_opacity": "fog_alpha", "set_fog_start": "fog_start",
+                       "set_fog_end": "fog_end", "set_sky_yaw": "sky_yaw",
+                       "set_sky_exposure": "sky_exposure"}
+
+
+def prepare_sky(app, settings=None):
+    """Builds the shot's stock sky cache in the background (read-only VPK access); the
+    game keeps the map's sky until the file appears. Nothing for other skies."""
+    from . import skybox
+    settings = settings if settings is not None else app.project.weather
+    if not settings.sky_on or not skybox.is_stock(settings.sky):
+        return False
+    game_path = getattr(app, "game_path", None)
+    path = game_path.get() if hasattr(game_path, "get") else game_path
+    return skybox.prepare_async(settings.sky, path or None)
+
+
+def _atmosphere_action(app, action, event, publish):
+    """Sky and fog: one Undo step per change; a continuous slider or picker drag merges
+    into one step (ShotHistory merges a stream with the same key)."""
+    from . import skybox
+    value = event.get("value")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("Sky and fog values must be numbers.")
+    current = app.project.weather
+    merge_key = None
+    if action == "set_fog_color":
+        pose = event.get("pose") or ()
+        if value != 0 or len(pose) < 4:
+            raise ValueError("Choose a fog colour.")
+        channels = []
+        for channel in pose[:3]:
+            if isinstance(channel, bool) or not isinstance(channel, (int, float)) \
+                    or not math.isfinite(channel) or not 0.0 <= channel <= 1.0:
+                raise ValueError("Fog colour channels must be between 0 and 1.")
+            channels.append(float(channel))
+        if pose[3] not in (0, 1):
+            raise ValueError("Fog colour merge flag must be 0 or 1.")
+        settings = replace(current, fog_color=tuple(channels))
+        merge_key = "weather:fog_color" if pose[3] else None
+        message = "Fog colour changed."
+    elif action in _ATMOSPHERE_SLIDERS:
+        field = _ATMOSPHERE_SLIDERS[action]
+        number = float(value) / 100.0 if field == "fog_alpha" else float(value)
+        changes = {field: number}
+        # A start dragged past the end (or an end before the start) moves the other.
+        if field == "fog_start" and number >= current.fog_end:
+            changes["fog_end"] = min(40000.0, max(number + 100.0, 100.0))
+        elif field == "fog_end" and number <= current.fog_start:
+            changes["fog_start"] = max(0.0, number - 100.0)
+        settings = replace(current, **changes)
+        merge_key = f"weather:{field}"
+        message = None
+    elif action == "set_sky":
+        index = int(value)
+        if index != value or not 0 <= index < len(skybox.SKY_IDS):
+            raise ValueError("Choose a sky from the list.")
+        sky = skybox.SKY_IDS[index]
+        settings = replace(current, sky=sky)
+        if sky == skybox.SKY_CUSTOM and not settings.sky_path:
+            message = "Choose a custom sky image on the desktop Scene page."
+        else:
+            message = f"Sky: {skybox.sky_label(sky)}."
+    else:  # reset_atmosphere
+        if value not in (0, 1):
+            raise ValueError("Choose the fog or the sky to reset.")
+        settings = current.with_sky_reset() if value else current.with_fog_reset()
+        message = "Sky reset to the map's own sky." if value else "Fog layer reset."
+    settings.validate()
+    if settings == current:
+        publish()
+        return
+    app.project = replace(app.project, weather=settings)
+    previous = getattr(app, "_history_edit_group", None)
+    app._history_edit_group = merge_key
+    try:
+        if hasattr(app, "_refresh_weather"):
+            app._refresh_weather()  # the desktop Scene page follows the drawer
+        app._mark_dirty()
+    finally:
+        app._history_edit_group = previous
+    prepare_sky(app, settings)
+    app.controller.set_native_weather(settings, app.project.start_tick)
+    if message:
+        app.status_text.set(message)
+    publish()
+
+
 def _scene_changed(app, publish, message=None, merge_key=None):
     """Record one sandbox edit in ShotHistory, refresh and republish.
 
@@ -2278,6 +2369,8 @@ def _dispatch(app, event, bridge, *, publish):
         app.controller.set_native_weather(settings, app.project.start_tick)
         app.status_text.set(f"Weather: {weather_label(settings.preset)}.")
         publish()
+    elif action in ATMOSPHERE_ACTIONS:
+        _atmosphere_action(app, action, event, publish)
     elif action == "set_replay_hud":
         if event['value'] not in (0, 1):
             raise ValueError('Choose whether to show the replay HUD.')

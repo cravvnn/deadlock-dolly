@@ -2481,7 +2481,12 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.style_a[0] = static_cast<float>(static_cast<uint32_t>(params.preset));
     cb.style_a[1] = std::max(0.0f, params.intensity);
     cb.style_a[2] = std::max(24.0f, params.height_ceiling);
-    cb.style_a[3] = std::max(0.0f, params.density_scale);
+    // The shot's fog layer thickens a ground fog volume with its opacity.
+    const float fog_tint = std::clamp(params.fog_tint_alpha, 0.0f, 1.0f);
+    cb.style_a[3] = std::max(0.0f, params.density_scale) *
+                    (fog_tint > 0.0f && params.preset == AtmospherePreset::GroundFog
+                         ? 1.0f + 0.6f * fog_tint
+                         : 1.0f);
 
     const uint32_t clamped_emitters = (params.enable_emitter_plumes && emitters)
                                           ? std::min(emitter_count, kMaxFluidEmitters)
@@ -2509,6 +2514,14 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
 
     float thin[3]{}, dense[3]{};
     preset_colors(params.preset, thin, dense);
+    if (fog_tint > 0.0f) {
+        // The fog layer's colour tints the preset's own haze by its opacity.
+        for (int i = 0; i < 3; ++i) {
+            const float tint = std::clamp(params.fog_tint[i], 0.0f, 1.0f);
+            thin[i] += (tint - thin[i]) * fog_tint;
+            dense[i] += (tint - dense[i]) * fog_tint;
+        }
+    }
     cb.thin_color[0] = thin[0];
     cb.thin_color[1] = thin[1];
     cb.thin_color[2] = thin[2];

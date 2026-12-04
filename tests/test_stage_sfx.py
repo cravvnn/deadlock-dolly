@@ -322,7 +322,7 @@ class WiringTests(unittest.TestCase):
     def test_editor_action_and_flag(self):
         from dolly import editor_wire
         self.assertEqual(editor_wire.STAGE_EXPORT_ACTIONS, ("set_video_sfx_ref",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1], "set_video_sfx_ref")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-9], "set_video_sfx_ref")
         root = Path(__file__).resolve().parents[1]
         header = (root / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SetVideoSfxRef) == 198", header)

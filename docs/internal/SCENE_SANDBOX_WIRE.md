@@ -543,7 +543,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 198` (197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 206` (198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -598,6 +598,14 @@ preset action, 168 before the stage 3 rig actions).
 | 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`, `pose[2]` the second half's camera + 1 (`0` keeps it); `4` delete), then zeros |
 | 197 | `set_stage_map_events` | `1` pause (the default) / `0` resume the live map's events | no pose; Stage sessions only (never sent or applied in Replay); published back as bit 3 of `scene_appearance_flags` |
 | 198 | `set_video_sfx_ref` | `1` write / `0` skip the reference SFX track | no pose; Stage sessions only, refused while busy; published back as bit 2 (`4`) of `camera_export_flags` |
+| 199 | `set_fog_color` | `0` | colour in `pose[0..2]` (`0..1`), `pose[3]` `1` merges a picker drag into one Undo step, then zeros |
+| 200 | `set_fog_opacity` | opacity `0..100` (percent; `0` turns the fog layer off) | no pose |
+| 201 | `set_fog_start` | fog start `0..20000` units | no pose; a start past the end moves the end |
+| 202 | `set_fog_end` | fog end `100..40000` units | no pose; an end before the start moves the start |
+| 203 | `set_sky` | sky choice `0..19` (`skybox.SKY_IDS` order) | no pose |
+| 204 | `set_sky_yaw` | yaw `0..360` degrees | no pose |
+| 205 | `set_sky_exposure` | exposure `0.1..4` | no pose |
+| 206 | `reset_atmosphere` | `0` resets the fog layer / `1` the sky | no pose |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -684,7 +692,32 @@ uint32   shake_seed
 ```
 
 The magic differs from the cinematic completion block (`DLYCIN01`, 2 MiB +
-60000). `DLYSHOT4` (`<8s6I>`: magic, version 1, camera, effect, attach and
+60000).
+
+### Sky and fog block (`DLYATMO1`, 580 bytes)
+
+Published at `atmosphere::kWireOffset = 2 MiB + 60416` (`weather.ATMO_WIRE_OFFSET`,
+after the cinematography block, which ends at 2 MiB + 60204, and before the
+sandbox page at 2 MiB + 61440). The weather block (`DLYWTHR1`, 96 bytes at
+2 MiB + 24480) fills its slot exactly, so the fog layer and the sky swap ride in
+this separate block and `DLYWTHR1` keeps ABI 1. Seqlocked like the other editor
+blocks; a block that fails validation is ignored whole. Packed little-endian:
+
+```text
+char     magic[8]          "DLYATMO1"
+uint32   sequence, abi (1), flags (bit 0 fog, bit 1 sky; must match the values)
+uint32   sky_kind (0 off, 1 procedural, 2 stock, 3 custom), sky_index
+float32  fog_color[3], fog_alpha (0..1)
+float32  fog_start, fog_end (end > start)
+float32  sky_yaw (0..360), sky_exposure (0.1..4)
+char     sky_path[520]     UTF-8, NUL-terminated: the stock sky cache file
+                           (.dlysky) or the custom .png / .jpg / .hdr; empty for
+                           off and procedural skies
+```
+
+The shot JSON writes the `fog_*` / `sky_*` keys under `weather` only when they
+differ from the defaults (fog opacity `0`, sky `off`), so a shot without them
+keeps its older bytes. `DLYSHOT4` (`<8s6I>`: magic, version 1, camera, effect, attach and
 cinema byte counts, reserved) is written only while `Project.cinema` differs
 from `CINEMA_DEFAULT`; the attach block may then be empty and the cinema
 block is always 76 bytes. Every other shot keeps its `DLYSHOT2` / `DLYSHOT3`
@@ -733,6 +766,12 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
   `m_szMuzzleFlashEffectName`, else the generic flash) on character uid
   `pose[1]` at `pose[2]` s, on muzzle anchor `pose[3]` (`6..8`) for
   `pose[4]` s (the dock sends `0.25`).
+- **199..206 sky and fog**: the Weather page's *Sky and fog* section
+  (`weather.WeatherSettings` `fog_*` / `sky_*` fields). Each is one Undo step;
+  a slider drag or a fog colour picker drag (`pose[3]` `1`) merges into one
+  (`ShotHistory` merge key `weather:<field>`). Both layers work with the
+  weather preset Off. Native refuses an out-of-range value, a pose on any
+  action but `set_fog_color`, and a fog colour without one.
 - **198 set_video_sfx_ref**: the Stage Export drawer's *Export reference SFX
   (.wav)* check. `value` `1` writes, after a Stage take with clips or FX,
   `<stem>_sfx_ref.wav` (48 kHz 16-bit stereo, peak-normalized to -1 dBFS)

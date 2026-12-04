@@ -243,7 +243,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_lens_rain_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp src/dolly_prop_runtime.cpp
@@ -415,6 +415,23 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_weather_state_tests COMMAND weather_state_tests)
     set_tests_properties(native_weather_state_tests PROPERTIES TIMEOUT 10)
+endif()
+
+# Atmosphere: the fog layer and sky swap settings, their editor block and the sky
+# images (procedural skies, Radiance .hdr, the stock sky cache). Engine-free.
+add_library(dolly_atmosphere STATIC src/dolly_atmosphere.cpp)
+target_include_directories(dolly_atmosphere PUBLIC include)
+if(MSVC)
+    target_compile_options(dolly_atmosphere PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(atmosphere_tests tests/atmosphere_tests.cpp)
+    target_link_libraries(atmosphere_tests PRIVATE dolly_atmosphere dolly_weather)
+    if(MSVC)
+        target_compile_options(atmosphere_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_atmosphere_tests COMMAND atmosphere_tests)
+    set_tests_properties(native_atmosphere_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # Cinematography pack (Look-At, rack focus, shake, viewport guide flags); pure
@@ -751,5 +768,22 @@ if(WIN32)
         endif()
         add_test(NAME native_lens_rain_warp_tests COMMAND lens_rain_warp_tests)
         set_tests_properties(native_lens_rain_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
+    add_library(dolly_atmosphere_dx11 STATIC src/dolly_atmosphere_dx11.cpp)
+    target_include_directories(dolly_atmosphere_dx11 PUBLIC include)
+    target_link_libraries(dolly_atmosphere_dx11 PUBLIC dolly_atmosphere d3d11 d3dcompiler
+        windowscodecs ole32)
+    if(MSVC)
+        target_compile_options(dolly_atmosphere_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(atmosphere_warp_tests tests/atmosphere_warp_tests.cpp)
+        target_link_libraries(atmosphere_warp_tests PRIVATE dolly_atmosphere_dx11 dolly_env_dx11)
+        if(MSVC)
+            target_compile_options(atmosphere_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_atmosphere_warp_tests COMMAND atmosphere_warp_tests)
+        set_tests_properties(native_atmosphere_warp_tests PROPERTIES TIMEOUT 120)
     endif()
 endif()

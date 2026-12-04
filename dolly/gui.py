@@ -46,6 +46,7 @@ from dolly.controller import (Controller, PreloadUnavailableError, StartupAcknow
 from dolly.clip_audio import ClipAudioCapture
 from dolly.curve import POSITION_CHANNELS, POSITION_LIMIT
 from dolly.display import focus_window
+from dolly import skybox
 from dolly import weather as weather_model
 from dolly import encoder_select
 from dolly.ffmpeg_color import REC709_FRAME_TAGS, REC709_OUTPUT_ARGS, REC709_SCALE
@@ -301,6 +302,12 @@ WEATHER_SLIDERS = {"intensity": 2, "build_up": 0, "gusts": 2, "wind_direction": 
                    "flake_size": 2, "density": 2, "coating": 2, "height_ceiling": 0,
                    "lens_amount": 2, "lens_size": 2, "lens_slide": 2, "lens_trails": 2,
                    "lens_refraction": 2, "lens_softness": 2}
+# Scene page Sky and fog sliders (fog_alpha is shown in percent and kept to 0.01).
+ATMOSPHERE_SLIDERS = {"fog_alpha": 2, "fog_start": 0, "fog_end": 0, "sky_yaw": 0, "sky_exposure": 2}
+
+
+def _hex_colour(colour) -> str:
+    return "#" + "".join(f"{max(0, min(255, round(float(c) * 255))):02X}" for c in colour[:3])
 
 
 def _number(value: object) -> str:
@@ -604,6 +611,11 @@ class DollyApp:
         self.weather_quality = tk.StringVar(
             value=weather_model.WEATHER_QUALITY_LABELS[weather_model.WEATHER_QUALITY_DEFAULT])
         self.weather_lens_rain = tk.BooleanVar(value=weather_model.WEATHER_OFF.lens_rain)
+        # Scene page: Sky and fog (fog opacity shown in percent).
+        self.atmosphere_values = {name: tk.DoubleVar(value=0.0) for name in ATMOSPHERE_SLIDERS}
+        self.fog_color_text = tk.StringVar(value="")
+        self.sky_choice = tk.StringVar(value=skybox.SKY_LABELS[skybox.SKY_OFF])
+        self.sky_status = tk.StringVar(value="")
         # Scene page: Objects and lights (stock VPK props plus Dolly's five lights).
         self.scene_mode = tk.StringVar(value="weather")
         self.scene_object_search = tk.StringVar()
@@ -3979,6 +3991,8 @@ class DollyApp:
             self.weather_quality.set(
                 weather_model.WEATHER_QUALITY_LABELS.get(settings.quality, "Standard"))
         self.weather_lens_rain.set(settings.lens_rain)
+        if hasattr(self, "atmosphere_values"):
+            self._refresh_atmosphere()
         view = getattr(self, "scene_view", None)
         if view is not None:
             view.set_enabled(settings.enabled)
@@ -4526,6 +4540,110 @@ class DollyApp:
         except Exception:  # a status line never stops the editor
             LOG.debug("Hero tracks status failed", exc_info=True)
         self.root.after(1500, self._tick_tracks_status)
+
+    def _refresh_atmosphere(self):
+        """Show the shot's sky and fog on the Scene page (an embedder without them skips it)."""
+        if not hasattr(self, "atmosphere_values"):
+            return
+        settings = self.project.weather
+        for name, variable in self.atmosphere_values.items():
+            value = getattr(settings, name)
+            variable.set(value * 100.0 if name == "fog_alpha" else value)
+        self.fog_color_text.set(_hex_colour(settings.fog_color))
+        self.sky_choice.set(skybox.SKY_LABELS[settings.sky])
+        if settings.sky == skybox.SKY_CUSTOM:
+            status = (f"Custom: {Path(settings.sky_path).name}" if settings.sky_path
+                      else "Browse for a .png, .jpg or .hdr panorama.")
+        elif skybox.is_stock(settings.sky):
+            status = "Read from the game's files (cached on first use)."
+        else:
+            status = ""
+        self.sky_status.set(status)
+
+    def _apply_atmosphere(self, settings, message, merge_key=None):
+        """One Undo step for a sky or fog change, sent to the game as the weather is."""
+        settings.validate()
+        current = self.project.weather
+        if settings == current:
+            return
+        self.project = replace(self.project, weather=settings)
+        previous = getattr(self, "_history_edit_group", None)
+        self._history_edit_group = merge_key
+        try:
+            self._mark_dirty()
+        finally:
+            self._history_edit_group = previous
+        from .editor_dispatch import prepare_sky
+        prepare_sky(self, settings)
+        self.controller.set_native_weather(settings, self.project.start_tick)
+        if message:
+            self.status_text.set(message)
+
+    def _atmosphere_changed(self):
+        """Apply the Sky and fog card's values to the shot."""
+        def operation():
+            current = self.project.weather
+            values = {}
+            for name, digits in ATMOSPHERE_SLIDERS.items():
+                try:
+                    number = float(self.atmosphere_values[name].get())
+                except (tk.TclError, ValueError):
+                    continue
+                if name == "fog_alpha":
+                    number /= 100.0
+                if round(number, digits) != round(getattr(current, name), digits):
+                    values[name] = round(number, digits)
+            if values.get("fog_start", current.fog_start) >= values.get("fog_end", current.fog_end):
+                if "fog_start" in values:
+                    values["fog_end"] = min(weather_model.FOG_END_MAX, values["fog_start"] + 100.0)
+                else:
+                    values["fog_start"] = max(weather_model.FOG_START_MIN, values["fog_end"] - 100.0)
+            sky = skybox.SKY_LABEL_TO_ID.get(self.sky_choice.get(), current.sky)
+            settings = replace(current, sky=sky, **values)
+            message = None
+            if sky != current.sky:
+                message = (f"Sky: {skybox.sky_label(sky)}." if sky != skybox.SKY_CUSTOM or settings.sky_path
+                           else "Browse for a custom sky image.")
+            self._apply_atmosphere(settings, message)
+        self._guard("Sky and fog", operation)
+        self._refresh_atmosphere()
+
+    def _fog_color_pick(self):
+        from tkinter import colorchooser
+
+        def operation():
+            current = self.project.weather
+            chosen = colorchooser.askcolor(color=_hex_colour(current.fog_color), parent=self.root,
+                                           title="Fog colour")
+            if not chosen or chosen[0] is None:
+                return
+            colour = tuple(round(max(0.0, min(255.0, float(c))) / 255.0, 4) for c in chosen[0][:3])
+            self._apply_atmosphere(replace(current, fog_color=colour), "Fog colour changed.")
+        self._guard("Fog colour", operation)
+        self._refresh_atmosphere()
+
+    def _sky_browse(self):
+        def operation():
+            path = filedialog.askopenfilename(
+                parent=self.root, title="Custom sky image",
+                filetypes=(("Sky images", "*.png *.jpg *.jpeg *.hdr"), ("All files", "*.*")))
+            if not path:
+                return
+            path = os.path.normpath(os.path.abspath(path))
+            skybox.validate_custom_path(path)
+            settings = replace(self.project.weather, sky=skybox.SKY_CUSTOM, sky_path=path)
+            self._apply_atmosphere(settings, f"Sky: {Path(path).name}.")
+        self._guard("Custom sky", operation)
+        self._refresh_atmosphere()
+
+    def _atmosphere_reset(self, sky=False):
+        def operation():
+            current = self.project.weather
+            settings = current.with_sky_reset() if sky else current.with_fog_reset()
+            self._apply_atmosphere(settings, "Sky reset to the map's own sky." if sky
+                                   else "Fog layer reset.")
+        self._guard("Sky and fog", operation)
+        self._refresh_atmosphere()
 
     def _weather_changed(self):
         """Apply the Scene page's values to the shot and send them to the game."""
@@ -6484,6 +6602,11 @@ class DollyApp:
                                                           self.project.particles_preset))
             self.particles_intensity.set(_number(self.project.particles_intensity))
         self._refresh_weather()
+        try:   # a stock sky's cache is built in the background (read-only game files)
+            from .editor_dispatch import prepare_sky
+            prepare_sky(self)
+        except Exception:
+            LOG.debug("Sky cache preparation failed", exc_info=True)
         self.controller.standard_aspect = self.project.standard_aspect
         self._refresh_keys()
         self._refresh_tracks()

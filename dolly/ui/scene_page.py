@@ -57,6 +57,9 @@ SOFTNESS_INFO = ("Feathers the light, like Blender's light Radius and spot Blend
                  "light. \u25c6 keys the light's look at the Anim playhead.")
 HERO_INFO = "Heroes part the wind, haze and flakes around them."
 EFFECTS_INFO = "Weather is always in Color and World, never in Players or Depth."
+ATMOSPHERE_INFO = ("A fog layer and a swapped sky for the shot. Both work with the weather Off: "
+                   "the fog tints the far scene (and any weather haze), the sky replaces only "
+                   "the map's far sky. Saved with the shot.")
 LENS_INFO = ("Water drops land on the lens while the shot rains, run down and leave trails. "
              "Under a roof no new drops land. Drawn on Color and World only.")
 TRAILS_INFO = ("Heroes leave footprints in snow, sand, dust and ash. Dolly reads where they walk "
@@ -114,6 +117,13 @@ class SceneState:
                               "Vehicles", "Foliage", "Misc")
     light_labels: tuple = ("Omni", "Spot", "Directional", "Ortho", "Barn")
     max_objects: int = 64
+    # Sky and fog (optional: without them the page has no Sky and fog card).
+    atmosphere: dict = field(default_factory=dict)   # Control.key -> tk.DoubleVar
+    atmosphere_controls: tuple = ()
+    fog_color: tk.Variable | None = None             # "#RRGGBB" shown on the card
+    sky: tk.Variable | None = None
+    sky_labels: tuple = ()
+    sky_status: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -135,6 +145,11 @@ class SceneActions:
     key_object: Callable[..., object] = lambda *_a: None
     request_thumbnails: Callable[..., object] = lambda *_a: None
     thumbnail_file: Callable[..., object] = lambda *_a: ""
+    atmosphere_changed: Callable[..., object] = lambda *_a: None
+    fog_color_pick: Callable[..., object] = lambda *_a: None
+    fog_reset: Callable[..., object] = lambda *_a: None
+    sky_browse: Callable[..., object] = lambda *_a: None
+    sky_reset: Callable[..., object] = lambda *_a: None
 
 
 class ScenePage:
@@ -175,10 +190,13 @@ class ScenePage:
             widest = max(body.measure(self._caption(c, c.widest or c.fmt.format(c.high))) for c in controls)
             return max(CAPTION_MIN, math.ceil(widest / s))
 
-        def sliders(card, controls, first_top=None):
+        def sliders(card, controls, first_top=None, values=None, target=None, changed=None):
+            values = state.values if values is None else values
+            target = self.sliders if target is None else target
+            changed = commands.weather_changed if changed is None else changed
             width = caption_width(controls)
             for index, control in enumerate(controls):
-                variable = state.values[control.key]
+                variable = values[control.key]
                 text = self.captions[control.key] = tk.StringVar(page, self._caption(control, variable.get()))
                 variable.trace_add("write", lambda *_a, c=control, v=variable, t=text:
                                    t.set(self._caption(c, self._safe(v, c))))
@@ -188,9 +206,9 @@ class ScenePage:
                 slider = row.widget(
                     KitSlider(row.host, from_=control.low, to=control.high, variable=variable,
                               command=lambda _value: None), width="fill")
-                slider.bind("<ButtonRelease-1>", lambda _event: commands.weather_changed(), add="+")
-                slider.bind("<KeyRelease>", lambda _event: commands.weather_changed(), add="+")
-                self.sliders[control.key] = slider
+                slider.bind("<ButtonRelease-1>", lambda _event: changed(), add="+")
+                slider.bind("<KeyRelease>", lambda _event: changed(), add="+")
+                target[control.key] = slider
 
         weather = self.weather_card = main.add_card("Weather", info=WEATHER_INFO)
         row = weather.row()
@@ -249,7 +267,42 @@ class ScenePage:
                             command=commands.weather_changed, style="Kit.TCheckbutton"))
         sliders(lens, state.controls["Lens"], first_top=10)
 
-        page.bento([((mode_card, weather), (precip,)), ((wind, lens), (ground,))])
+        # Sky and fog: kept out of self.sliders, which grey while the weather is Off.
+        self.atmosphere_sliders: dict[str, KitSlider] = {}
+        self.atmosphere_card = None
+        if state.atmosphere_controls and state.sky is not None and state.fog_color is not None:
+            atmo = self.atmosphere_card = side.add_card("Sky and Fog", info=ATMOSPHERE_INFO)
+            row = atmo.row()
+            row.label("Fog", width=55)
+            row.gap(10)
+            row.label(textvariable=state.fog_color, tone="muted")
+            row.gap(10)
+            self.fog_color_button = row.button("Colour\u2026", lambda: commands.fog_color_pick())
+            row.gap(CLUSTER_GAP)
+            self.fog_reset_button = row.button("Reset", lambda: commands.fog_reset())
+            fog_controls = tuple(c for c in state.atmosphere_controls if c.key.startswith("fog_"))
+            sky_controls = tuple(c for c in state.atmosphere_controls if c.key.startswith("sky_"))
+            sliders(atmo, fog_controls, first_top=8, values=state.atmosphere,
+                    target=self.atmosphere_sliders, changed=commands.atmosphere_changed)
+            row = atmo.row(top=12)
+            row.label("Sky", width=55)
+            row.gap(10)
+            self.sky_combo = row.widget(
+                ttk.Combobox(row.host, textvariable=state.sky, values=tuple(state.sky_labels),
+                             state="readonly", style="Kit.TCombobox"), width="fill")
+            self.sky_combo.bind("<<ComboboxSelected>>", lambda _event: commands.atmosphere_changed(),
+                                add="+")
+            row.gap(CLUSTER_GAP)
+            self.sky_browse_button = row.button("Browse\u2026", lambda: commands.sky_browse())
+            if state.sky_status is not None:
+                atmo.row(top=5, height=18).label(textvariable=state.sky_status, tone="dim")
+            sliders(atmo, sky_controls, first_top=8, values=state.atmosphere,
+                    target=self.atmosphere_sliders, changed=commands.atmosphere_changed)
+            row = atmo.row(top=10)
+            self.sky_reset_button = row.button("Reset sky", lambda: commands.sky_reset())
+            page.bento([((mode_card, weather), (precip,)), ((wind, lens), (ground, atmo))])
+        else:
+            page.bento([((mode_card, weather), (precip,)), ((wind, lens), (ground,))])
 
         self._build_objects(page, state, commands)
         self.playback_host = page.host_card("Shot Playback", where="dock", art=art.playback_art)
@@ -522,8 +575,9 @@ class ScenePage:
         self._mode = mode
         objects = mode == MODE_OBJECTS
         for card in (self.weather_card, self.precip_card, self.wind_card, self.ground_card,
-                     self.lens_card):
-            card.set_visible(not objects)
+                     self.lens_card, self.atmosphere_card):
+            if card is not None:
+                card.set_visible(not objects)
         for card in (self.catalog_card, self.placed_card, self.inspector_card):
             card.set_visible(objects)
         try:
