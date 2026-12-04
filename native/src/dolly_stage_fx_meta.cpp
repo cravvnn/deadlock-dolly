@@ -3,6 +3,7 @@
 #include "dolly_source2_kv3.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string_view>
@@ -494,3 +495,145 @@ bool load_size_spec(const std::uint8_t* data, std::size_t size, const ParticleRe
 }
 
 }  // namespace dolly::stage_fx
+
+namespace dolly::stage_fx {
+namespace {
+
+void json_string(std::string& out, const std::string& text) {
+    out.push_back('"');
+    for (const char raw : text) {
+        const auto ch = static_cast<unsigned char>(raw);
+        switch (ch) {
+        case '"':
+            out += "\\\"";
+            break;
+        case '\\':
+            out += "\\\\";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (ch < 0x20) {
+                char escaped[8];
+                std::snprintf(escaped, sizeof(escaped), "\\u%04x", unsigned(ch));
+                out += escaped;
+            } else {
+                out.push_back(raw);
+            }
+        }
+    }
+    out.push_back('"');
+}
+
+// One KV3 value as JSON (blobs and non-finite numbers become null).
+bool json_value(std::string& out, const source2::Kv3& value, int depth) {
+    using Type = source2::Kv3::Type;
+    if (depth > 64 || out.size() > kResourceJsonMax)
+        return false;
+    char number[40];
+    switch (value.type) {
+    case Type::Bool:
+        out += value.b ? "true" : "false";
+        return true;
+    case Type::Int:
+        std::snprintf(number, sizeof(number), "%lld", static_cast<long long>(value.i));
+        out += number;
+        return true;
+    case Type::UInt:
+        std::snprintf(number, sizeof(number), "%llu", static_cast<unsigned long long>(value.u));
+        out += number;
+        return true;
+    case Type::Double:
+        if (!std::isfinite(value.d)) {
+            out += "null";
+            return true;
+        }
+        std::snprintf(number, sizeof(number), "%.9g", value.d);
+        out += number;
+        return true;
+    case Type::String:
+        json_string(out, value.s);
+        return true;
+    case Type::Array:
+        out.push_back('[');
+        for (std::size_t i = 0; i < value.arr.size(); ++i) {
+            if (i)
+                out.push_back(',');
+            if (!json_value(out, value.arr[i], depth + 1))
+                return false;
+        }
+        out.push_back(']');
+        return true;
+    case Type::Object:
+        out.push_back('{');
+        for (std::size_t i = 0; i < value.obj.size(); ++i) {
+            if (i)
+                out.push_back(',');
+            json_string(out, value.obj[i].first);
+            out.push_back(':');
+            if (!json_value(out, value.obj[i].second, depth + 1))
+                return false;
+        }
+        out.push_back('}');
+        return true;
+    default:
+        out += "null";
+        return true;
+    }
+}
+
+}  // namespace
+
+bool resource_json(const std::uint8_t* data, std::size_t size, const char block[4],
+                   std::uint32_t index, std::string& out) noexcept {
+    try {
+        out.clear();
+        if (!data || size < 16 || !block || size > kResourceBytesMax)
+            return false;
+        source2::CompiledResource resource(std::vector<std::uint8_t>(data, data + size));
+        const std::uint32_t want = std::uint32_t(std::uint8_t(block[0])) |
+                                   (std::uint32_t(std::uint8_t(block[1])) << 8) |
+                                   (std::uint32_t(std::uint8_t(block[2])) << 16) |
+                                   (std::uint32_t(std::uint8_t(block[3])) << 24);
+        std::uint32_t seen = 0;
+        for (const auto& candidate : resource.blocks()) {
+            if (candidate.type != want || candidate.size == 0)
+                continue;
+            if (seen++ != index)
+                continue;
+            const source2::Kv3Doc doc = resource.decode_kv3_block(candidate, false);
+            std::string text;
+            if (!json_value(text, doc.root, 0) || text.size() > kResourceJsonMax)
+                return false;
+            out = std::move(text);
+            return true;
+        }
+    } catch (...) {
+    }
+    out.clear();
+    return false;
+}
+
+}  // namespace dolly::stage_fx
+
+DOLLY_STAGE_FX_EXPORT long long dolly_resource_kv3_json(const std::uint8_t* data,
+                                                        std::size_t size, const char* block,
+                                                        std::uint32_t index, char* out,
+                                                        std::size_t capacity) noexcept {
+    std::string text;
+    if (!block || std::strlen(block) != 4 ||
+        !dolly::stage_fx::resource_json(data, size, block, index, text))
+        return -1;
+    if (out && text.size() < capacity) {
+        std::memcpy(out, text.data(), text.size());
+        out[text.size()] = '\0';
+    }
+    return static_cast<long long>(text.size());
+}

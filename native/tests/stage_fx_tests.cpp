@@ -102,6 +102,7 @@ void test_roundtrip_and_rejection() {
     rejects([](WireBlock& b) { b.cues[1].id = b.cues[0].id; }, "repeated id");
     rejects([](WireBlock& b) { b.cues[0].anchor = 2; }, "world cue with a body anchor");
     rejects([](WireBlock& b) { b.cues[1].anchor = kAnchorCount; }, "anchor");
+    rejects([](WireBlock& b) { b.cues[0].anchor = 6; }, "world cue with a muzzle anchor");
     rejects([](WireBlock& b) { b.cues[1].flags = 1; }, "cue flags");
     rejects([](WireBlock& b) { b.cues[0].duration = 0.05f; }, "short duration");
     rejects([](WireBlock& b) { b.cues[0].start = 301.0f; }, "late start");
@@ -148,7 +149,9 @@ void test_actions() {
     require(valid_action(0, 12, add_world) && valid_action(0, 12, add_hand), "adds");
     require(valid_action(0, double(kAddSentinel), add_world), "the sentinel passes the shape check");
     const double add_far[7]{4242, 4, 0, 3, 1500, 0, 0};
-    const double add_anchor[7]{4242, 6, 0, 3, 0, 0, 0};
+    const double add_anchor[7]{4242, 9, 0, 3, 0, 0, 0};
+    const double add_muzzle[7]{4242, 6, 0, 3, 0, 0, 0};
+    require(valid_action(0, 12, add_muzzle), "a muzzle anchor adds");
     const double add_short[7]{0, 0, 0, 0.05, 0, 0, 0};
     require(!valid_action(0, 12, add_far) && !valid_action(0, 12, add_anchor) &&
                 !valid_action(0, 12, add_short) && !valid_action(0, 1.5, add_world) &&
@@ -164,7 +167,7 @@ void test_actions() {
             "edits");
     const double move_junk[7]{0, 2.0, 1.5, 1, 0, 0, 0};
     const double del_junk[7]{1, 1, 0, 0, 0, 0, 0};
-    const double op_bad[7]{3, 0, 0, 0, 0, 0, 0};
+    const double op_bad[7]{9, 0, 0, 0, 0, 0, 0};
     const double retarget_scale[7]{2, 0, 0, 20, 0, 0, 0};
     require(!valid_action(1, 32, del) && !valid_action(1, 0, move_junk) &&
                 !valid_action(1, 0, del_junk) && !valid_action(1, 0, op_bad) &&
@@ -174,6 +177,87 @@ void test_actions() {
     double nan_pose[7]{1, 0, 0, 0, 0, 0, 0};
     nan_pose[6] = NAN;
     require(!valid_action(1, 0, nan_pose), "non-finite pose");
+
+    // Place (3): an offset or angles (a drag merges with pose[6] 1), or a reset.
+    const double offset[7]{3, 12.5, -4, 30, 0, 0, 0};
+    const double offset_merge[7]{3, 12.5, -4, 30, 0, 0, 1};
+    const double angles[7]{3, 90, -45, 180, 1, 0, 0};
+    const double reset[7]{3, 0, 0, 0, 2, 0, 0};
+    require(valid_action(1, 4, offset) && valid_action(1, 4, offset_merge) &&
+                valid_action(1, 4, angles) && valid_action(1, 4, reset),
+            "place edits");
+    const double reset_values[7]{3, 1, 0, 0, 2, 0, 0};
+    const double place_kind[7]{3, 0, 0, 0, 3, 0, 0};
+    const double place_merge[7]{3, 0, 0, 0, 0, 0, 2};
+    const double place_junk[7]{3, 0, 0, 0, 0, 1, 0};
+    const double angles_far[7]{3, 3601, 0, 0, 1, 0, 0};
+    require(!valid_action(1, 4, reset_values) && !valid_action(1, 4, place_kind) &&
+                !valid_action(1, 4, place_merge) && !valid_action(1, 4, place_junk) &&
+                !valid_action(1, 4, angles_far),
+            "bad place edits");
+    // Add clip FX (4): value 0, a strip index.
+    const double clip_fx[7]{4, 63, 0, 0, 0, 0, 0};
+    const double clip_far[7]{4, 64, 0, 0, 0, 0, 0};
+    const double clip_junk[7]{4, 1, 1, 0, 0, 0, 0};
+    require(valid_action(1, 0, clip_fx) && !valid_action(1, 1, clip_fx) &&
+                !valid_action(1, 0, clip_far) && !valid_action(1, 0, clip_junk),
+            "clip FX requests");
+    // + Muzzle flash (5): value 0, a character uid, a start, a muzzle anchor.
+    const double muzzle[7]{5, 4242, 1.5, 6, kMuzzleBurst, 0, 0};
+    const double muzzle_r[7]{5, 4242, 1.5, 8, kMuzzleBurst, 0, 0};
+    const double muzzle_world[7]{5, 0, 1.5, 6, kMuzzleBurst, 0, 0};
+    const double muzzle_hand[7]{5, 4242, 1.5, 4, kMuzzleBurst, 0, 0};
+    const double muzzle_short[7]{5, 4242, 1.5, 6, 0.05, 0, 0};
+    require(valid_action(1, 0, muzzle) && valid_action(1, 0, muzzle_r) &&
+                !valid_action(1, 3, muzzle) && !valid_action(1, 0, muzzle_world) &&
+                !valid_action(1, 0, muzzle_hand) && !valid_action(1, 0, muzzle_short),
+            "muzzle flash requests");
+}
+
+bool near(float a, float b, float tolerance = 1e-3f) {
+    return std::abs(a - b) <= tolerance;
+}
+
+void test_placement() {
+    // A frame turned 90 degrees of yaw: +X (forward) points along world +Y.
+    const float base[3]{100, 200, 50};
+    const float facing[3]{0, 90, 0};
+    float rotation[4]{};
+    angles_rotation(facing, rotation);
+    Cue c = cue(1, "particles/a/one.vpcf", 0, 1, 7, Anchor::Muzzle);
+    c.position[0] = 10;
+    float origin[3]{}, turned[3]{};
+    require(place_on_frame(base, rotation, c, origin, turned), "places");
+    require(near(origin[0], 100) && near(origin[1], 210) && near(origin[2], 50),
+            "+X runs along the frame's forward axis");
+    require(near(turned[0], 0) && near(turned[1], 90) && near(turned[2], 0),
+            "zero cue angles keep the frame's facing");
+    c.position[0] = 0;
+    c.position[2] = 8;
+    c.angles[1] = 90;
+    require(place_on_frame(base, rotation, c, origin, turned), "places again");
+    require(near(origin[2], 58) && near(origin[0], 100) && near(origin[1], 200),
+            "+Z stays up under a yaw");
+    require(near(turned[1], 180) || near(turned[1], -180), "the cue's yaw adds to the frame's");
+    // A pitched frame: +X tilts down (Source pitch), so the offset dips.
+    const float pitched[3]{90, 0, 0};
+    angles_rotation(pitched, rotation);
+    c.position[0] = 10;
+    c.position[2] = 0;
+    c.angles[1] = 0;
+    require(place_on_frame(base, rotation, c, origin, turned), "places pitched");
+    require(near(origin[0], 100) && near(origin[2], 40), "a pitched barrel points down");
+    const float bad[4]{NAN, 0, 0, 1};
+    require(!place_on_frame(base, bad, c, origin, turned), "a non-finite frame is refused");
+    require(is_muzzle(Anchor::MuzzleL) && !is_muzzle(Anchor::HandR) &&
+                kAnchorCount == 9 && std::string(kAnchorLabels[6]) == "Muzzle",
+            "muzzle anchors follow Hand L");
+    Config decoded;
+    const WireBlock block =
+        wire_of(config_of({cue(3, "particles/weapon_fx/haze/haze_muzzle_flash.vpcf", 1.0f,
+                               kMuzzleBurst, 77, Anchor::MuzzleR)}));
+    require(decode(block, decoded) && decoded.cues[0].anchor == Anchor::MuzzleR,
+            "an attached muzzle cue round-trips");
 }
 
 struct Recorder final : Backend {
@@ -471,6 +555,7 @@ int main() {
         test_roundtrip_and_rejection();
         test_evaluator();
         test_actions();
+        test_placement();
         test_reconciler();
         test_size();
     } catch (const std::exception& error) {

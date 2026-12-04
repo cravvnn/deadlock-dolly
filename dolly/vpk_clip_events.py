@@ -1,0 +1,324 @@
+"""Stock clip events for Stage FX: a clip's particle and sound cues, and muzzle flashes.
+
+A compiled AnimGraph clip (``.vnmclip_c``) keeps its events in the DATA
+block's ``m_events``. Checked against every hero clip in the stock
+``pak01_dir.vpk`` (11,822 clips):
+
+* ``CNmParticleEvent`` (265 events, 177 clips; mostly reloads and casts):
+  ``m_hParticleSystem`` the ``.vpcf``, ``m_type`` ``Create`` (with
+  ``m_attachmentPoint0``, usually ``muzzle_fx``) or ``Create_CFG`` (no
+  attachment), ``m_target`` ``Self``.
+* ``CNmTaggedSoundEvent`` (9,199 events): ``m_name`` a tag (``footstep``,
+  ``reload_mid``, ``melee_swing``) the hero's ``scripts/tagged_sounds``
+  ``.vdata`` maps to a sound event (:mod:`dolly.stage_sfx`).
+* ``CNmLegacyEvent``, ``CNmFootEvent``, ``CNmIDEvent``, ``CNmTransitionEvent``
+  and ``CNmBodyGroupEvent`` carry no stageable effect.
+
+Every event's ``m_flStartTime`` / ``m_flDuration`` is ``{"m_flValue": u}``
+with ``u`` a fraction of the clip (0..1, never above 1 in the stock files);
+seconds are ``u * m_flDuration`` of the clip. No shooting clip carries a
+particle event: the weapon spawns its muzzle flash in code. The weapon's
+effect is ``m_szMuzzleFlashEffectName`` of the hero's primary weapon in
+``scripts/abilities.vdata``; :data:`MUZZLE_FLASHES` is that table, read from
+the stock ``heroes.vdata`` and ``abilities.vdata`` and checked to exist in the
+archive. A model it does not list tries ``particles/weapon_fx/<hero>/
+<hero>_muzzle_flash.vpcf`` and then :data:`GENERIC_MUZZLE_FLASH`.
+
+``strip_times`` places one clip-local event on the timeline the way the
+native sampler plays a strip: clip time ``trim_in + (t - start) * speed``,
+wrapped by the clip's length when the strip loops, clamped otherwise.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import PurePosixPath
+
+from . import source2_assets, stage_fx, vpk_particles
+
+# An instant event (duration 0) stays on the FX track this long, so its burst
+# plays out before the reconciler releases it softly.
+INSTANT_FX_SECONDS = 1.5
+MAX_EVENTS = 256
+# The particle event types that create an effect.
+CREATE_TYPES = frozenset(("Create", "Create_CFG"))
+
+GENERIC_MUZZLE_FLASH = "particles/weapon_fx/default_muzzle_flash.vpcf"
+# model (source path) -> its primary weapon's muzzle flash (heroes.vdata ->
+# abilities.vdata m_szMuzzleFlashEffectName). Models several heroes share
+# (gen_man) and weapons without a flash are left to the fallbacks.
+MUZZLE_FLASHES = {
+    "models/heroes_staging/archer/archer.vmdl": "particles/weapon_fx/archer/archer_muzzle_flash.vpcf",
+    "models/heroes_staging/astro/astro.vmdl": "particles/weapon_fx/astro/astro_muzzle_flash.vpcf",
+    "models/heroes_staging/bebop/bebop.vmdl": "particles/weapon_fx/bebop/bebop_muzzle_flash.vpcf",
+    "models/heroes_staging/chrono/chrono.vmdl": "particles/weapon_fx/chrono/chrono_muzzle_flash.vpcf",
+    "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl":
+        "particles/weapon_fx/gigawatt/gigawatt_muzzle_flash.vpcf",
+    "models/heroes_staging/haze/haze.vmdl": "particles/weapon_fx/haze/haze_muzzle_flash.vpcf",
+    "models/heroes_staging/hornet_v3/hornet.vmdl": "particles/weapon_fx/hornet/hornet_muzzle_flash.vpcf",
+    "models/heroes_staging/kelvin_v2/kelvin.vmdl": "particles/weapon_fx/kelvin/kelvin_muzzle_flash.vpcf",
+    "models/heroes_staging/magician_v2/magician.vmdl":
+        "particles/weapon_fx/magician/magician_muzzle_flash_wand.vpcf",
+    "models/heroes_staging/mirage_v2/mirage.vmdl": "particles/weapon_fx/mirage/mirage_muzzle_flash.vpcf",
+    "models/heroes_staging/nano/nano_v2/nano.vmdl": "particles/weapon_fx/nano/nano_muzzle_flash.vpcf",
+    "models/heroes_staging/operative/operative.vmdl":
+        "particles/weapon_fx/operative/operative_muzzle_flash.vpcf",
+    "models/heroes_staging/shiv/shiv.vmdl": "particles/weapon_fx/shiv/shiv_shotgun_muzzle_flash.vpcf",
+    "models/heroes_staging/viper/viper.vmdl": "particles/weapon_fx/haze/haze_muzzle_flash.vpcf",
+    "models/heroes_staging/viscous/viscous.vmdl": "particles/weapon_fx/viscous/viscous_muzzle_flash.vpcf",
+    "models/heroes_staging/warden/warden.vmdl": "particles/weapon_fx/warden/warden_muzzle_flash.vpcf",
+    "models/heroes_wip/abrams/abrams.vmdl": "particles/weapon_fx/bull/bull_muzzle_flash.vpcf",
+    "models/heroes_wip/artist/artist.vmdl": "particles/weapon_fx/artist/artist_weapon_firing.vpcf",
+    "models/heroes_wip/baba/baba.vmdl": "particles/weapon_fx/baba/baba_muzzle_flash.vpcf",
+    "models/heroes_wip/bookworm/bookworm.vmdl": "particles/weapon_fx/bookworm/bookworm_muzzle_flash.vpcf",
+    "models/heroes_wip/chessmaster/chessmaster.vmdl":
+        "particles/weapon_fx/chessmaster/chessmaster_muzzle_flash.vpcf",
+    "models/heroes_wip/deadpack/deadpack.vmdl": "particles/weapon_fx/airheart/airheart_muzzle_flash.vpcf",
+    "models/heroes_wip/doorman_v2/doorman.vmdl": "particles/weapon_fx/doorman/doorman_muzzle_flash.vpcf",
+    "models/heroes_wip/drifter/drifter.vmdl": "particles/weapon_fx/drifter/drifter_muzzle_flash.vpcf",
+    "models/heroes_wip/dynamo/dynamo.vmdl": "particles/weapon_fx/dynamo/dynamo_muzzle_flash.vpcf",
+    "models/heroes_wip/familiar/familiar_wip.vmdl":
+        "particles/weapon_fx/familiar/familiar_muzzle_flash.vpcf",
+    "models/heroes_wip/fencer/fencer.vmdl": "particles/weapon_fx/fencer/fencer_firing.vpcf",
+    "models/heroes_wip/frank/frank.vmdl": "particles/weapon_fx/frank/frank_muzzle_flash.vpcf",
+    "models/heroes_wip/geist/geist.vmdl": "particles/weapon_fx/ghost/ghost_muzzle_flash.vpcf",
+    "models/heroes_wip/inferno/inferno.vmdl": "particles/weapon_fx/inferno/inferno_muzzle_flash.vpcf",
+    "models/heroes_wip/ivy/ivy.vmdl": "particles/weapon_fx/tengu/tengu_muzzle_flash.vpcf",
+    "models/heroes_wip/lash/lash.vmdl": "particles/weapon_fx/lash/lash_muzzle_flash.vpcf",
+    "models/heroes_wip/mcginnis/mcginnis.vmdl": "particles/weapon_fx/mcginnis/mcginnis_muzzle_flash.vpcf",
+    "models/heroes_wip/nurse/nurse.vmdl": "particles/weapon_fx/nurse/nurse_muzzle_flash.vpcf",
+    "models/heroes_wip/pocket/pocket.vmdl": "particles/weapon_fx/pocket/pocket_muzzle_flash.vpcf",
+    "models/heroes_wip/priest/priest.vmdl": "particles/weapon_fx/priest/priest_muzzle_flash.vpcf",
+    "models/heroes_wip/punkgoat/punkgoat.vmdl": "particles/weapon_fx/punkgoat/punkgoat_muzzle_flash.vpcf",
+    "models/heroes_wip/ratking/ratking.vmdl": "particles/weapon_fx/ratking/ratking_muzzle_flash.vpcf",
+    "models/heroes_wip/unicorn/unicorn.vmdl": "particles/weapon_fx/unicorn/unicorn_muzzle_flash.vpcf",
+    "models/heroes_wip/vampirebat/vampirebat.vmdl":
+        "particles/weapon_fx/vampirebat/vampirebat_muzzle_flash.vpcf",
+    "models/heroes_wip/werewolf/werewolf.vmdl":
+        "particles/weapon_fx/werewolf/werewolf_shotgun_muzzle_flash.vpcf",
+    "models/heroes_wip/wraith/wraith.vmdl": "particles/weapon_fx/wraith/wraith_muzzle_flash.vpcf",
+}
+
+
+@dataclass(frozen=True)
+class ParticleEvent:
+    """One stageable particle event, in clip seconds."""
+    time_s: float
+    duration_s: float
+    path: str
+    attachment: str = ""
+
+
+@dataclass(frozen=True)
+class SoundEvent:
+    """One tagged sound event (``m_name`` a tag), in clip seconds."""
+    time_s: float
+    name: str
+    attachment: str = ""
+
+
+@dataclass(frozen=True)
+class ClipEvents:
+    duration_s: float
+    particles: tuple[ParticleEvent, ...] = ()
+    sounds: tuple[SoundEvent, ...] = ()
+
+
+def _fraction(value) -> float | None:
+    if isinstance(value, dict):
+        value = value.get("m_flValue")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value):
+        return None
+    return min(1.0, max(0.0, float(value)))
+
+
+def _resource_path(value) -> str:
+    """``resource:"x"`` decodes to its plain string; anything else is empty."""
+    return value.strip() if isinstance(value, str) else ""
+
+
+def stageable_particle(path) -> bool:
+    """A stock effect the timeline may stamp: a valid ``particles/...vpcf``
+    outside the HUD, UI, preview, debug and indicator effects."""
+    if not isinstance(path, str) or not stage_fx.valid_path(path):
+        return False
+    return vpk_particles.is_stageable(path + "_c")
+
+
+def parse_clip_events(root) -> ClipEvents | None:
+    """The events of one decoded ``.vnmclip_c`` DATA block (``None`` when it
+    has no positive ``m_flDuration``). Non-stageable effects are dropped."""
+    if not isinstance(root, dict):
+        return None
+    duration = root.get("m_flDuration")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) \
+            or not math.isfinite(duration) or duration <= 0:
+        return None
+    duration = float(duration)
+    particles, sounds = [], []
+    events = root.get("m_events")
+    for event in (events if isinstance(events, list) else ())[:MAX_EVENTS]:
+        if not isinstance(event, dict):
+            continue
+        start = _fraction(event.get("m_flStartTime"))
+        if start is None:
+            continue
+        length = _fraction(event.get("m_flDuration")) or 0.0
+        kind = event.get("_class")
+        if kind == "CNmParticleEvent":
+            path = _resource_path(event.get("m_hParticleSystem"))
+            if path.endswith(".vpcf_c"):
+                path = path[:-2]
+            if event.get("m_type") not in CREATE_TYPES or not stageable_particle(path):
+                continue
+            particles.append(ParticleEvent(round(start * duration, 4),
+                                           round(length * duration, 4), path,
+                                           _resource_path(event.get("m_attachmentPoint0"))))
+        elif kind == "CNmTaggedSoundEvent":
+            name = event.get("m_name")
+            if isinstance(name, str) and name.strip():
+                sounds.append(SoundEvent(round(start * duration, 4), name.strip(),
+                                         _resource_path(event.get("m_attachmentName"))))
+    particles.sort(key=lambda item: (item.time_s, item.path))
+    sounds.sort(key=lambda item: (item.time_s, item.name))
+    return ClipEvents(duration, tuple(particles), tuple(sounds))
+
+
+def read_clip_events(archive, clip_path, decoder=None) -> ClipEvents | None:
+    """The events of stock clip ``clip_path`` (``None`` when unreadable)."""
+    path = str(clip_path or "")
+    if not path.endswith(".vnmclip_c"):
+        return None
+    try:
+        payload = archive.read(path)
+    except (OSError, ValueError):
+        return None
+    return parse_clip_events(source2_assets.kv3_block(payload, "DATA", 0, decoder))
+
+
+def anchor_for(attachment) -> str:
+    """The Stage FX anchor nearest a clip event's attachment point."""
+    name = str(attachment or "").casefold()
+    if not name:
+        return "origin"
+    if "muzzle" in name:
+        return "muzzle_l" if name.endswith(("_l", "_left", "_l_fx")) else "muzzle"
+    if "hand_l" in name or name.endswith("_l_fx"):
+        return "hand_l"
+    if any(token in name for token in ("weapon", "gun", "sword", "pommel", "book", "hand")):
+        return "hand_r"
+    if any(token in name for token in ("head", "eye", "mouth")):
+        return "head"
+    if any(token in name for token in ("chest", "spine", "jetpack", "back", "port")):
+        return "chest"
+    if any(token in name for token in ("foot", "pelvis", "hip")):
+        return "pelvis"
+    return "origin"
+
+
+def strip_times(strip, clip_duration, event_time) -> list[float]:
+    """The timeline seconds clip-local ``event_time`` plays at inside ``strip``
+    (``start_s``, ``duration_s``, ``trim_in_s``, ``speed``, ``loop``)."""
+    if not (math.isfinite(clip_duration) and clip_duration > 0 and math.isfinite(event_time)):
+        return []
+    start = float(strip["start_s"])
+    length = float(strip["duration_s"])
+    trim = float(strip.get("trim_in_s", 0.0))
+    speed = float(strip.get("speed", 1.0))
+    if not (all(math.isfinite(v) for v in (start, length, trim, speed))
+            and speed > 0 and length > 0):
+        return []
+    begin, end = trim, trim + length * speed  # clip-time span the strip plays
+    times = []
+    if strip.get("loop", True):
+        first = math.floor((begin - event_time) / clip_duration)
+        k = max(first, 0)
+        while len(times) < MAX_EVENTS:
+            clip_time = event_time + k * clip_duration
+            if clip_time >= end - 1e-9:
+                break
+            if clip_time >= begin - 1e-9:
+                times.append(start + (clip_time - trim) / speed)
+            k += 1
+    elif begin - 1e-9 <= event_time < min(end, clip_duration + 1e-9):
+        times.append(start + (event_time - trim) / speed)
+    rounded = [round(t, 4) for t in times if math.isfinite(t)]
+    return [r for r in rounded if stage_fx.START_RANGE[0] <= r <= stage_fx.START_RANGE[1]]
+
+
+def clip_fx_cues(strip, events: ClipEvents, *, limit=stage_fx.MAX_FX_CUES) -> list[dict]:
+    """``add_cue`` arguments for every particle event ``strip`` plays, in
+    timeline order (at most ``limit``)."""
+    speed = float(strip.get("speed", 1.0)) or 1.0
+    cues = []
+    for event in events.particles:
+        length = event.duration_s / speed if event.duration_s > 0 else INSTANT_FX_SECONDS
+        length = min(stage_fx.DURATION_RANGE[1], max(stage_fx.DURATION_RANGE[0], length))
+        for time_s in strip_times(strip, events.duration_s, event.time_s):
+            cues.append({"path": event.path, "start_s": time_s,
+                         "duration_s": round(length, 4), "anchor": anchor_for(event.attachment)})
+    cues.sort(key=lambda cue: (cue["start_s"], cue["path"]))
+    return cues[:max(0, int(limit))]
+
+
+def clip_label(clip_path) -> str:
+    """``Haze Shoot Idle R`` from ``models/heroes_staging/haze/clips/shoot_idle_r.vnmclip_c``."""
+    path = PurePosixPath(str(clip_path or ""))
+    parts = path.parts
+    hero = ""
+    if len(parts) >= 3 and parts[0] == "models":
+        hero = parts[2]
+        for suffix in ("_v2", "_v3", "_v4", "_wip"):
+            hero = hero[:-len(suffix)] if hero.endswith(suffix) else hero
+    stem = path.name.split(".", 1)[0]
+    if not stem:
+        return "Clip"
+    return stage_fx.display_name(f"{hero}_{stem}" if hero else stem)
+
+
+def model_source(model) -> str:
+    """A model path as its source ``.vmdl`` (lowercase, forward slashes)."""
+    path = str(model or "").replace("\\", "/").casefold()
+    return path[:-2] if path.endswith(".vmdl_c") else path
+
+
+def hero_names(model) -> list[str]:
+    """Folder and file stems of a hero model, without version suffixes."""
+    path = PurePosixPath(model_source(model))
+    names = []
+    for raw in (path.parent.name, path.stem):
+        name = raw
+        for suffix in ("_v2", "_v3", "_v4", "_wip"):
+            if name.endswith(suffix):
+                name = name[:-len(suffix)]
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def muzzle_flash_for(model, exists=None) -> str:
+    """The stock muzzle flash of the gun ``model`` holds. ``exists(path)``
+    (a compiled-path check against the archive) filters every candidate;
+    without it the table is trusted."""
+    def present(path):
+        return exists is None or exists(path + "_c")
+
+    source = model_source(model)
+    listed = MUZZLE_FLASHES.get(source)
+    if listed and present(listed):
+        return listed
+    if exists is not None:
+        for name in hero_names(source):
+            candidate = f"particles/weapon_fx/{name}/{name}_muzzle_flash.vpcf"
+            if stage_fx.valid_path(candidate) and present(candidate):
+                return candidate
+    return GENERIC_MUZZLE_FLASH
+
+
+__all__ = [
+    "CREATE_TYPES", "ClipEvents", "GENERIC_MUZZLE_FLASH", "INSTANT_FX_SECONDS",
+    "MUZZLE_FLASHES", "ParticleEvent", "SoundEvent", "anchor_for", "clip_fx_cues",
+    "clip_label", "hero_names", "model_source", "muzzle_flash_for", "parse_clip_events",
+    "read_clip_events", "stageable_particle", "strip_times",
+]

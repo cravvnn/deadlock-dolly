@@ -48,4 +48,32 @@ SizeSpec size_spec_from_tree(const source2::Kv3& root, const ParticleTree& child
 bool load_size_spec(const std::uint8_t* data, std::size_t size, const ParticleReader& read,
                     SizeSpec& out, std::string* why = nullptr) noexcept;
 
+// ----- Resource KV3 as JSON (the desktop's stock asset readers) -----------------
+// The stock clip events, muzzle attachments, tagged sounds and sound events the
+// desktop reads (dolly/source2_assets.py) live in binary KV3 blocks (LZ4 or
+// ZSTD) that Python cannot decode on its own. `resource_json` decodes the
+// `index`-th block tagged `block` ("DATA", "MDAT", "CTRL") of one compiled
+// resource into JSON text: objects keep their member order, blobs and
+// non-finite numbers become null. False for anything that is not a compiled
+// resource, a missing block, or output past kResourceJsonMax.
+inline constexpr std::size_t kResourceBytesMax = 64u << 20;
+inline constexpr std::size_t kResourceJsonMax = 48u << 20;
+bool resource_json(const std::uint8_t* data, std::size_t size, const char block[4],
+                   std::uint32_t index, std::string& out) noexcept;
+
 }  // namespace dolly::stage_fx
+
+#if defined(_WIN32)
+#define DOLLY_STAGE_FX_EXPORT extern "C" __declspec(dllexport)
+#else
+#define DOLLY_STAGE_FX_EXPORT extern "C"
+#endif
+
+// C ABI for ctypes (dolly/source2_assets.py): the JSON length (without the
+// terminating NUL), or -1 when the block cannot be decoded. The text and a NUL
+// are written to `out` only when the length is below `capacity`, so a call
+// with capacity 0 asks for the size.
+DOLLY_STAGE_FX_EXPORT long long dolly_resource_kv3_json(const std::uint8_t* data,
+                                                        std::size_t size, const char* block,
+                                                        std::uint32_t index, char* out,
+                                                        std::size_t capacity) noexcept;

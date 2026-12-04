@@ -94,6 +94,7 @@ constexpr k::HelpRow kHelpClips[]{{"Drag bar / edges", "Move or trim clip / FX"}
                                   {"Drag diamond", "Retime key (Shift snaps)"},
                                   {"Drag empty / Shift+Click", "Multi-select"},
                                   {"Right-click", "Easing / strip / FX menu"},
+                                  {"Right-click strip / FX", "Clip FX, Muzzle flash, Offset"},
                                   {"Del / Backspace", "Delete selected"}};
 constexpr k::HelpRow kHelpCamera[]{{"Cam pill / gold keys", "Edit cameras / jump, retime"},
                                    {"Right-click lane", "Capture, view, replace, delete"},
@@ -296,6 +297,23 @@ constexpr const char* kCutPillNoneTip =
 constexpr const char* kFxPillTip =
     "Browse FX: add a stock particle effect at the playhead, on the selected object or in "
     "front of the camera.";
+constexpr const char* kClipFxTip =
+    "Add clip FX: stamps this clip's own stock particle events (reload sparks, cast glows) "
+    "onto the FX track, timed to the strip's start, trim, speed and loop. One Undo step.";
+constexpr const char* kMuzzleFlashTip =
+    "+ Muzzle flash: the hero's stock muzzle flash at the playhead, anchored to the gun's "
+    "Muzzle (a 0.25 s burst). One Undo step.";
+constexpr const char* kMuzzleAnchorTip =
+    "Muzzle: the gun barrel's tip from the model's muzzle attachment (+X along the barrel); "
+    "a hero without one uses its weapon bone or right hand.";
+constexpr const char* kFxOffsetTip =
+    "Offset along the anchor's axes: on a Muzzle +X runs down the barrel; elsewhere +X is "
+    "the object's facing, +Y its left and +Z up. Drag to preview; one Undo step per drag.";
+constexpr const char* kFxPositionTip =
+    "The effect's world point. Drag to preview; one Undo step per drag.";
+constexpr const char* kFxAnglesTip =
+    "Turns the effect within its anchor (world for a world effect): pitch, yaw, roll in "
+    "degrees. Drag to preview; one Undo step per drag.";
 
 double nice_step(double seconds_per_px) {
     static constexpr double steps[]{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60};
@@ -482,6 +500,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                         std::memory_order_release);
             gDockPlayheadPending.store(true, std::memory_order_release);
         }
+    };
+    // + Muzzle flash: the editor picks the hero's stock flash and stamps a
+    // short burst on its Muzzle at `time` (one Undo step).
+    auto send_muzzle_flash = [&](std::uint32_t uid, double time) {
+        CameraPose p{};
+        p[0] = stage_fx::kEditMuzzle;
+        p[1] = double(uid);
+        p[2] = std::round(std::clamp(time, 0.0, double(stage_fx::kStartMax)) * 10000.0) / 10000.0;
+        p[3] = double(stage_fx::Anchor::Muzzle);
+        p[4] = double(stage_fx::kMuzzleBurst);
+        d.send(EditorAction::SceneAnimFxEdit, 0.0, &p);
     };
     // A camera request addressed by its full-shot index: the list revision in
     // pose[0], the camera's own time in pose[3] and the full-shot marker in
@@ -2352,6 +2381,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.fx_menu_sequence = fx->sequence;
             anim_.fx_menu_scale = cue.scale;
             anim_.fx_menu_cp1 = cue.cp1_radius;
+            for (int axis = 0; axis < 3; ++axis) {
+                anim_.fx_menu_offset[axis] = cue.position[axis];
+                anim_.fx_menu_angles[axis] = cue.angles[axis];
+            }
+            anim_.fx_menu_placing = false;
             ImGui::OpenPopup("##anim-fx-menu");
         } else if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind > 0 &&
                    kind != 6) {
@@ -2507,6 +2541,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.fx_add_track = anim_.fx_lane_menu_track;
                 open_fx_browser();
             }
+            const auto* lane_owner =
+                anim_.fx_lane_menu_uid && scene ? scene->find(anim_.fx_lane_menu_uid) : nullptr;
+            if (lane_owner && lane_owner->rig()) {
+                char muzzle[64];
+                std::snprintf(muzzle, sizeof(muzzle), "+ Muzzle flash (%.2f s)", anim_.menu_time);
+                if (ImGui::MenuItem(muzzle, nullptr, false, fx_count < stage_fx::kMaxCues))
+                    send_muzzle_flash(lane_owner->uid, anim_.menu_time);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    k::ShowTooltip(kMuzzleFlashTip);
+            }
             const int cur_tracks =
                 fx_track_count(anim_.fx_lane_menu_uid, anim_.fx_lane_menu_uid ? 1 : 1);
             if (cur_tracks <= int(stage_fx::kTrackMax)) {
@@ -2559,6 +2603,22 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 p[1] = d.sandbox.chain_blend;
                 d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
             }
+            ImGui::Separator();
+            // Stage FX from the clip: its stock particle events (timed to this
+            // strip's start, trim, speed and loop) or a muzzle flash.
+            const bool fx_room = fx_count < stage_fx::kMaxCues;
+            if (ImGui::MenuItem("Add clip FX", nullptr, false, fx_room)) {
+                CameraPose p{};
+                p[0] = stage_fx::kEditClipFx;
+                p[1] = double(anim_.menu_index);
+                d.send(EditorAction::SceneAnimFxEdit, 0.0, &p);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kClipFxTip);
+            if (ImGui::MenuItem("+ Muzzle flash", nullptr, false, fx_room))
+                send_muzzle_flash(strip.uid, now);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kMuzzleFlashTip);
             ImGui::Separator();
             if (ImGui::MenuItem("Delete")) {
                 CameraPose p{};
@@ -2666,11 +2726,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
             };
             const ImGuiID active_id = ImGui::GetActiveID();
+            const bool placing = anim_.fx_menu_placing;
             if (fx->sequence != anim_.fx_menu_sequence &&
-                active_id != ImGui::GetID("Size##fx-size")) {
+                active_id != ImGui::GetID("Size##fx-size") && !placing) {
                 anim_.fx_menu_scale = cue->scale;
                 anim_.fx_menu_cp1 = cue->cp1_radius;
                 anim_.fx_menu_track = int(cue->track);
+                for (int axis = 0; axis < 3; ++axis) {
+                    anim_.fx_menu_offset[axis] = cue->position[axis];
+                    anim_.fx_menu_angles[axis] = cue->angles[axis];
+                }
                 anim_.fx_menu_sequence = fx->sequence;
             }
             const std::uint32_t anchor = std::uint32_t(cue->anchor);
@@ -2721,8 +2786,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             if (target && target->rig()) {
                 ImGui::TextDisabled("Anchor");
+                // Muzzle always (it falls back to a weapon bone or the hand);
+                // Muzzle L / R only on a model that authors them.
+                const auto info = sr::rig_info(target->uid);
+                const std::uint32_t authored = info ? info->muzzle_authored : 0u;
+                int shown = 0;
                 for (std::uint32_t a = 0; a < stage_fx::kAnchorCount; ++a) {
-                    if (a % 3)
+                    const bool side = a == std::uint32_t(stage_fx::Anchor::MuzzleL) ||
+                                      a == std::uint32_t(stage_fx::Anchor::MuzzleR);
+                    const std::uint32_t slot = a - std::uint32_t(stage_fx::Anchor::Muzzle);
+                    if (side && anchor != a && !(authored & (1u << slot)))
+                        continue;
+                    if (shown++ % 3)
                         ImGui::SameLine();
                     char label[40];
                     std::snprintf(label, sizeof(label), "%s##fx-anchor-%u",
@@ -2732,7 +2807,57 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                           ImVec2(64 * s, 0)) &&
                         anchor != a)
                         retarget(cue->uid, a, anim_.fx_menu_scale, anim_.fx_menu_cp1, cur_track);
+                    if (a == std::uint32_t(stage_fx::Anchor::Muzzle) && ImGui::IsItemHovered())
+                        k::ShowTooltip(kMuzzleAnchorTip);
                 }
+            }
+            // Offset and Angles in the anchor's own axes (a world effect:
+            // its world point). A drag previews live and is one Undo step.
+            {
+                ImGui::TextDisabled(cue->uid ? "Offset (anchor axes)" : "Position");
+                const float limit = cue->uid ? stage_fx::kOffsetLimit : stage_fx::kPositionLimit;
+                auto place = [&](const float values[3], std::uint32_t which, bool merge) {
+                    CameraPose p{};
+                    p[0] = stage_fx::kEditPlace;
+                    for (int axis = 0; axis < 3; ++axis)
+                        p[std::size_t(1 + axis)] =
+                            std::round(double(values[axis]) * 1000.0) / 1000.0;
+                    p[4] = double(which);
+                    p[6] = merge ? 1.0 : 0.0;
+                    d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                };
+                bool now_placing = false;
+                ImGui::SetNextItemWidth(236 * s);
+                if (ImGui::DragFloat3("##fx-offset", anim_.fx_menu_offset, 0.5f, -limit, limit,
+                                      "%.1f", ImGuiSliderFlags_AlwaysClamp))
+                    place(anim_.fx_menu_offset, stage_fx::kPlaceOffset, true);
+                if (ImGui::IsItemActive())
+                    now_placing = true;
+                if (ImGui::IsItemHovered())
+                    k::ShowTooltip(cue->uid ? kFxOffsetTip : kFxPositionTip);
+                ImGui::TextDisabled("Angles (pitch, yaw, roll)");
+                ImGui::SetNextItemWidth(236 * s);
+                if (ImGui::DragFloat3("##fx-angles", anim_.fx_menu_angles, 0.5f,
+                                      -stage_fx::kAngleLimit, stage_fx::kAngleLimit,
+                                      "%.1f\xC2\xB0", ImGuiSliderFlags_AlwaysClamp))
+                    place(anim_.fx_menu_angles, stage_fx::kPlaceAngles, true);
+                if (ImGui::IsItemActive())
+                    now_placing = true;
+                if (ImGui::IsItemHovered())
+                    k::ShowTooltip(kFxAnglesTip);
+                anim_.fx_menu_placing = now_placing;
+                bool placed_any = false;
+                for (int axis = 0; axis < 3; ++axis)
+                    placed_any = placed_any || cue->angles[axis] != 0.0f ||
+                                 (cue->uid && cue->position[axis] != 0.0f);
+                ImGui::BeginDisabled(!placed_any);
+                if (ImGui::Selectable(cue->uid ? "Reset offset & angles##fx-place-reset"
+                                               : "Reset angles##fx-place-reset",
+                                      false, ImGuiSelectableFlags_DontClosePopups)) {
+                    const float zero[3]{};
+                    place(zero, stage_fx::kPlaceReset, false);
+                }
+                ImGui::EndDisabled();
             }
             ImGui::Separator();
             // One Size slider over the effect's authored size. Only effects

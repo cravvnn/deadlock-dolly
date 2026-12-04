@@ -450,6 +450,12 @@ struct RigState {
     // bit per point that resolved: what attached props ride on.
     rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
     std::uint32_t attach_valid = 0;
+    // The model's muzzle sockets (bound by the worker with the constraints)
+    // and their world frames on the last solve: Stage FX muzzle anchors.
+    rig::BoundMuzzle muzzles[rig::kMuzzleCount]{};
+    rig::BoneTransform muzzle_frames[rig::kMuzzleCount]{};
+    std::uint32_t muzzle_valid = 0;
+    std::uint32_t muzzle_authored = 0;
     // Every bone's world frame on the last solve (props on any bone).
     std::vector<rig::BoneTransform> world_frames;
     double look_camera[3]{};
@@ -2364,8 +2370,15 @@ bool poll_constraints(RigState& state) noexcept {
         break;
     }
     state.constraints_pending = false;
+    bool muzzles = false;
+    if (bound && bound->fits(state.skeleton))
+        for (std::size_t slot = 0; slot < rig::kMuzzleCount; ++slot) {
+            state.muzzles[slot] = bound->muzzles[slot];
+            if (bound->muzzles[slot].bone >= 0)
+                muzzles = true;
+        }
     const bool rules = bound && !bound->empty() && bound->fits(state.skeleton);
-    if (!rules && !fe)
+    if (!rules && !fe && !muzzles)
         return false;
     if (rules) {
         state.constraints = std::move(bound);
@@ -2768,6 +2781,24 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             state.attach_frames[point] = frame;
             state.attach_valid |= 1u << point;
         }
+        // Muzzle sockets: the bone's world frame times the authored offset.
+        state.muzzle_valid = state.muzzle_authored = 0;
+        for (std::size_t slot = 0; slot < rig::kMuzzleCount; ++slot) {
+            const rig::BoundMuzzle& muzzle = state.muzzles[slot];
+            if (muzzle.bone < 0 || std::size_t(muzzle.bone) >= constrained.model.size())
+                continue;
+            rig::BoneTransform local{};
+            for (int axis = 0; axis < 3; ++axis)
+                local.position[axis] = muzzle.position[axis];
+            local.rotation = muzzle.rotation;
+            rig::BoneTransform frame = rig::concat(
+                rig::concat(world_root, constrained.model[std::size_t(muzzle.bone)]), local);
+            frame.rotation = rig::quat_normalize(frame.rotation);
+            state.muzzle_frames[slot] = frame;
+            state.muzzle_valid |= 1u << slot;
+            if (muzzle.authored)
+                state.muzzle_authored |= 1u << slot;
+        }
         std::vector<rig::Quat> frames;
         if (want_info) {
             frames.resize(constrained.frames.size());
@@ -2830,6 +2861,9 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         info->root_scale = world_root.scale;
         std::memcpy(info->attach_frames, state.attach_frames, sizeof(info->attach_frames));
         info->attach_valid = state.attach_valid;
+        std::memcpy(info->muzzle_frames, state.muzzle_frames, sizeof(info->muzzle_frames));
+        info->muzzle_valid = state.muzzle_valid;
+        info->muzzle_authored = state.muzzle_authored;
         info->bone_frames = state.world_frames;
         info->mesh_supported = gMeshMaskReady;
         if (state.mesh) {

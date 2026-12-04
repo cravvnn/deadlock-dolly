@@ -1616,3 +1616,10 @@ native/include/dolly_blocking_overlay.hpp
 native/tests/camera_cuts_tests.cpp
 native/tests/blocking_overlay_tests.cpp
 tests/test_camera_cuts.py
+dolly/source2_assets.py
+dolly/vpk_clip_events.py
+dolly/stage_sfx.py
+tests/stage_asset_fixtures.py
+tests/test_source2_assets.py
+tests/test_vpk_clip_events.py
+tests/test_stage_sfx.py

@@ -543,7 +543,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 197` (196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 198` (197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -591,12 +591,13 @@ preset action, 168 before the stage 3 rig actions).
 | 189 | `set_camera_look_at` | `PlacedObject.uid` (`0` off) | anchor `0..3` in `pose[0]`, blend `0..1` in `pose[1]`, world offset in `pose[2..4]`, then zeros |
 | 190 | `set_camera_focus_target` | `PlacedObject.uid` (`0` manual) | anchor `0..3` in `pose[0]`, offset `-500..500` in in `pose[1]`, pull smoothing `0..2` s in `pose[2]`, then zeros |
 | 191 | `set_camera_shake` | preset `0..4` | intensity `0..3` in `pose[0]`, speed `0.25..4` in `pose[1]`, seed `1..9999` in `pose[2]`, then zeros |
-| 192 | `scene_anim_fx_add` | `vpk_particles.idx` row id | attach uid in `pose[0]` (`0` world), anchor `0..5` in `pose[1]`, start in `pose[2]`, length in `pose[3]`, world point or offset in `pose[4..6]` |
-| 193 | `scene_anim_fx_edit` | cue index `0..31` | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`), then zeros |
+| 192 | `scene_anim_fx_add` | `vpk_particles.idx` row id | attach uid in `pose[0]` (`0` world), anchor `0..8` in `pose[1]`, start in `pose[2]`, length in `pose[3]`, world point or offset in `pose[4..6]` |
+| 193 | `scene_anim_fx_edit` | cue index `0..31` (`0` for ops 4, 5) | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`; `3` place: values in `pose[1..3]`, `pose[4]` `0` offset / `1` angles / `2` reset, `pose[6]` `1` merges a drag; `4` Add clip FX: strip index `0..63` in `pose[1]`; `5` + Muzzle flash: uid, start, muzzle anchor `6..8`, length in `pose[1..4]`), then zeros |
 | 194 | `scene_sandbox_attach` | `index + 64 * op + 4096 * parent + 262144 * target` (`rig_pose.encode_attach_request`): prop index, op `0` detach / `1` attach, character index, socket `0..4` or bone key | position, angles, scale in `pose[0..6]`: bone-local on attach (Snap to bone zeroes the offset, Keep world pose keeps the prop in place), world on detach (baked so it never jumps) |
 | 195 | `scene_anim_camera` | camera id `0..7` (Cam A..H) | op in `pose[0]` (`0` edit this camera, `1` + New Cam, `2` delete it; Cam A cannot be deleted), then zeros |
 | 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`, `pose[2]` the second half's camera + 1 (`0` keeps it); `4` delete), then zeros |
 | 197 | `set_stage_map_events` | `1` pause (the default) / `0` resume the live map's events | no pose; Stage sessions only (never sent or applied in Replay); published back as bit 3 of `scene_appearance_flags` |
+| 198 | `set_video_sfx_ref` | `1` write / `0` skip the reference SFX track | no pose; Stage sessions only, refused while busy; published back as bit 2 (`4`) of `camera_export_flags` |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -703,7 +704,7 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
 - **192 scene_anim_fx_add**: Browse FX. `value` is a row id of
   `vpk_particles.idx` (its line order; `0xFFFFFFFF` is a reserved sentinel the
   native validation lets through and the desktop refuses). `pose[0]` attach
-  uid (`0` world), `pose[1]` anchor `0..5`, `pose[2]` start `0..300` s,
+  uid (`0` world), `pose[1]` anchor `0..8`, `pose[2]` start `0..300` s,
   `pose[3]` length `0.1..300` s, `pose[4..6]` the world point for uid `0`
   (`|v| <= 1e6`) or an offset within `1000` units of the anchor. The desktop
   looks the row up, appends one cue to `Project.anim_timeline["fx"]` (one
@@ -716,6 +717,31 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
   zero. Attaching zeroes the offset; detaching keeps the effect where it was
   (the object's shown position plus the offset). A scale / CP1 tune merges
   into one Undo step per cue.
+
+  Op `3` places the cue: `pose[4]` `0` sets the offset (`pose[1..3]`, X Y Z
+  within `1e6` here, `1000` once stored on an attached cue), `1` the angles
+  (pitch, yaw, roll within `3600`), `2` resets both (`pose[1..3]` zero; a
+  world cue keeps its point and resets its turn). `pose[5]` is zero and
+  `pose[6]` `1` marks a drag that merges into one Undo step per cue and
+  axis group. Op `4` (Add clip FX, `value` `0`) reads the `CNmParticleEvent`
+  events of clip strip `pose[1]` from the stock VPK
+  (`dolly/vpk_clip_events.py`) and adds one cue per event the strip plays,
+  aligned to its start, trim, speed and loop, on the strip's character, in
+  one Undo step (status `Added N FX cues from <clip>`, or `No stock FX
+  events in this clip` with no change). Op `5` (+ Muzzle flash, `value` `0`)
+  adds the hero's stock muzzle flash (`heroes.vdata` weapon ->
+  `m_szMuzzleFlashEffectName`, else the generic flash) on character uid
+  `pose[1]` at `pose[2]` s, on muzzle anchor `pose[3]` (`6..8`) for
+  `pose[4]` s (the dock sends `0.25`).
+- **198 set_video_sfx_ref**: the Stage Export drawer's *Export reference SFX
+  (.wav)* check. `value` `1` writes, after a Stage take with clips or FX,
+  `<stem>_sfx_ref.wav` (48 kHz 16-bit stereo, peak-normalized to -1 dBFS)
+  and `<stem>_sfx_cues.json` beside the video (`dolly/stage_sfx.py`); `0`
+  skips them. No pose. Native refuses it outside a Stage session or while
+  busy. The desktop publishes the choice as bit 2 (`4`) of
+  `camera_export_flags` (bit 0 USD camera, bit 1 RenderLock exporting).
+  A cue that cannot be found or decoded is skipped and counted; the track
+  never fails a take.
 
 Deleting an object drops the cues attached to it in the same Undo step; a
 retime scales the cues with the timeline. The project JSON is version 19 only
@@ -782,14 +808,23 @@ header (24 bytes, "<8s4I")
 char     magic[8]          "DLYFX001"
 uint32   sequence, abi (1), flags (0), count (0..32)
 cue (240 bytes, "<4I10f184s"), 32 slots
-uint32   id (1..0xFFFFFFFF, unique), uid (0 world), anchor (0..5), flags (0)
+uint32   id (1..0xFFFFFFFF, unique), uid (0 world), anchor (0..8), flags (0)
 float32  start (0..300), duration (0.1..300), position[3], angles[3]
 float32  scale (0.1..10), cp1_radius (0..2000)
 char     path[184]          "particles/....vpcf", NUL padded
 ```
 
 Anchors: `0` origin, `1` pelvis, `2` chest, `3` head, `4` right hand, `5`
-left hand (a world cue is always `0`). A path is ASCII `[A-Za-z0-9_./-]`,
+left hand, `6` muzzle, `7` left muzzle, `8` right muzzle (a world cue is
+always `0`). The muzzle anchors were appended, so the ABI stays `1` and a
+block written before them still loads. A muzzle anchor rides the model's
+authored muzzle attachment (`muzzle_flash` / `muzzle_fx`, `muzzle_flash_l`,
+`muzzle_flash_r`; read from the model's `m_attachments`), its frame turning
+with the weapon bone so +X runs down the barrel; without one it uses a
+`weapon*` bone, then the hand. An attached cue's offset and angles are
+local to the anchor frame (`stage_fx::place_on_frame`): the muzzle frame for
+muzzle anchors, the object's facing (+X forward, +Y left, +Z up) for every
+other anchor. A path is ASCII `[A-Za-z0-9_./-]`,
 starts with `particles/`, ends with `.vpcf`, has no `..` or `//`, and is at
 most 183 bytes. A world position is within `1e6`; an attached offset within
 `1000` per axis; angles within `3600`.

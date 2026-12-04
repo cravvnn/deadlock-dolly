@@ -1,12 +1,12 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 1614,
+  "accounted_units": 1621,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.7.35 combined main and CRAV camera-only producer; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
     "entrypoint delegated contract open": 4,
-    "no independent lifecycle": 53,
-    "stateful partial/open": 127,
+    "no independent lifecycle": 55,
+    "stateful partial/open": 128,
     "generated data/schema": 11,
     "child-job contract open": 4,
     "native owner/delegated contract open": 184,
@@ -15,10 +15,10 @@
   "families": {
     "L05": 24,
     "L03": 29,
-    "value": 53,
+    "value": 55,
     "generated": 11,
     "L01": 133,
-    "L02": 55,
+    "L02": 56,
     "L04": 76,
     "L06": 29
   },
@@ -1977,7 +1977,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "c9000c0fb173a4c409419fb78ff612b6b29224d66d40434c7cbb68c1f58f95b4",
+      "sha256": "973de82c34f9dc3025fde12fe4fd2d25cfbbb72e66dde4ae40b189b43a87c108",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2146,7 +2146,8 @@
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/editor_dof.py",
@@ -2183,7 +2184,7 @@
     },
     {
       "path": "dolly/editor_publication.py",
-      "sha256": "68c3186a67e2940b434528a1ab6edad49a4b332b818108995bf808e6d082b776",
+      "sha256": "035673e5e5ca77e6d0828cc6e15d7d4a121b812b29edf8632856dc9dc45b914d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2233,7 +2234,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/editor_session.py",
@@ -2292,7 +2294,7 @@
     },
     {
       "path": "dolly/editor_view.py",
-      "sha256": "cafef144ea617f59ae420947c107229fe095530d25861cc7b848a7a72e1053d2",
+      "sha256": "5c23d4ce8777259c885bac645371637c9e14a4553e2875645ac9de9f9a255ab1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2325,11 +2327,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
-      "reconciliation_20261123weather": "2026-11-23 weather branch: editor_values publishes the particle preset and intensity for the Look drawer."
+      "reconciliation_20261123weather": "2026-11-23 weather branch: editor_values publishes the particle preset and intensity for the Look drawer.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "dfa1649ab94529bd47703bd44ae66c5eac8837231818a98d5fc3fe18ea0d4dfa",
+      "sha256": "ff33447ac1193c9a6b5c3dd87eacc850ebb13d8104363b689260cc5189165b27",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2396,7 +2399,8 @@
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/encoder_select.py",
@@ -3055,7 +3059,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "09bf85429b9da110f2280a190d62592565a9571ada94f8b164f4d178b72ae6b3",
+      "sha256": "963a4f81187be38c17fce97ff35956e2b4d1a00343a60be1c19c14093d2712f4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3222,11 +3226,12 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "466bc918cea48b83a1de1eef500a01e35e057879d233f17ea633d66d7305a2b3",
+      "sha256": "7df9a3e81ccf5c872f96ae99bf8adf7b9b7721391f85cedea592d62f7bdd6f22",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3269,7 +3274,8 @@
       "reconciliation_20261123weather": "2026-11-23 weather branch: build_scene wires the desktop Scene page.",
       "reconciliation_20261126debugview": "2026-11-26 debug-view: wired debug_view state/action and debug_card/debug_view_combo in build_look.",
       "reconciliation_20261201stageui": "2026-12-01 Phase C.2 home page Replay | Stage: library.json keeps session_mode and stage_map beside the replay sort (settings.json unchanged), the Launch Setup title-line switch and Stage Map card, START dispatch to start_stage with the Replay worker/cancel/progress lifecycle, the Console-driver refusal, replay-only seek and reconstructed-audio guards on a stage and stage startup wording; Python tests only (tests/test_stage_ui.py), no new TLA model.",
-      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model."
+      "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/gui_theme.py",
@@ -5774,7 +5780,7 @@
     },
     {
       "path": "dolly/stage_fx.py",
-      "sha256": "ef026915429c690e083f742b1da726cecdc168a8882fa7b0ef7e019fda4ae7d3",
+      "sha256": "f1fdca4f4d741ecb837a4c1f31eeabe2079d291c8054bd9a23b98fe133593c4a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5826,7 +5832,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model."
+      "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/stage_mode.py",
@@ -6460,7 +6467,7 @@
     },
     {
       "path": "dolly/ui/export_page.py",
-      "sha256": "edd61cec44324af54800db9a5ab972b47c0eea71f5ffa86fd8ce7acfc2053195",
+      "sha256": "389401a42b550cfc1294f1c9de526bb75ec0b63a271bda424a7ff58f9602c4d8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -6494,7 +6501,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation": "0.7.35 CRAV integration: reviewed feature delta retained alongside main ownership/heartbeat contracts; bounded scopes only; no full-file signoff.",
-      "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes"
+      "reconciliation_20261121sweep": "2026-11-21: overnight sweep 2026-11-21 hardening and simplification fixes",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "dolly/ui/fade.py",
@@ -8683,7 +8691,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "462f1323e0910c8a558c8deba29b4b5abd002a966f96826ddc17c39f95dd53b7",
+      "sha256": "7c1476f39c0858481d5e9b7cc92e89a29731ddd6b3f76cf0e6ece3f042e061d4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -8738,7 +8746,8 @@
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -9766,7 +9775,7 @@
     },
     {
       "path": "native/include/dolly_rig_constraints.hpp",
-      "sha256": "8619db040acf652e64b24790c01ab9f1f736aa80595190c2178c3f688bc3e29e",
+      "sha256": "ae70809b8ab2ccf386a9784627bb3b42ac47536e127b275142c3e9523aa94dd3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -9792,7 +9801,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: added. each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
-      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/include/dolly_rig_expressions.hpp",
@@ -9992,7 +10002,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
-      "sha256": "c9e00d01cfbe3b558e7003bdda9657ffbbb34b1bfbda1be1f48d2b656ebea493",
+      "sha256": "4cd8e6097de314f9004660c4b603e61fe05b1d0e7e9cdeab908c2ed2f999c2a0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10027,7 +10037,8 @@
       "reconciliation_20261201anim": "2026-12-01 Phase D Anim timeline: DLYANM01 64 KiB page after DLYRIG01 (mapping 2,269,184), actions 180..183, the dock's Anim mode and its evaluator; native/Python tests only, no new TLA model.",
       "reconciliation_20261202stage34": "2026-12-02 Stage 34 cloth / retarget / left-panel anim: FE cloth simulated around the goal pose with sheet node rotations, floor contact and a coherent gust; anatomical tails as ClothKind::Tail behind ClothSettings::tails (DLYRIG01 flag 4); model-space bind-delta retargeting with a clamped pelvis ratio; DLYANM01 ABI 2 (72-byte move keys with visibility, light radius and cones; cloth rows in pose keys; Auto-Key header flag, SceneAnimTimeline op 3); left Rig / Scene drawers show and edit the frame the timeline evaluates at the Anim clock, with key diamonds. Covered by native rig_cloth_tests, vnmclip_tests, anim_timeline_tests, overlay_smoke --rail-check / --rail-rig and tests/test_anim_left_panel.py.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -10143,7 +10154,7 @@
     },
     {
       "path": "native/include/dolly_stage_fx.hpp",
-      "sha256": "f0db10174daf317f6b8aca23668e8d07d2263b6049f5bbfaf5983f633c24ac2d",
+      "sha256": "57dbf25397548e85478015a1919296817826ccc58580c1184982e142611154c8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10165,11 +10176,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/include/dolly_stage_fx_meta.hpp",
-      "sha256": "7b83c23d01e4e0fc4b149e9b6f3931f9f5eba313e09fb4ea9080c0a799a4b196",
+      "sha256": "d4175d382b665a0c3a41f40fa2f05248a5d4d79adf74d438057fe109fd24027d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10191,7 +10203,8 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/include/dolly_video.hpp",
@@ -10666,7 +10679,7 @@
     },
     {
       "path": "native/src/dolly_anim_panel.cpp",
-      "sha256": "afa69ed02ff40ec3c72fead959801bfa0fbcb4b7eaa17df02bffa05c25addff9",
+      "sha256": "713f5b31d8a50f352fe1048da5fc443f6bea0be00611363f71e6f9e3cb629eb4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -10703,7 +10716,8 @@
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -11262,7 +11276,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "2d839b7f898ee7818a5180458a1b5501148c98e2b48225ecab02b4a6a72e6871",
+      "sha256": "a34a62354a553f71b485adaa3a4954aef626d7209d6ec9120a9aaccd95359ede",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11332,7 +11346,8 @@
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -11870,7 +11885,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "274b29ab7ff0bf692b09a46513b694399038633c50a1a765eb9d940d2ab4497a",
+      "sha256": "679451c6fa4364b4345a688e5f93d82d3152540996818045423caf535d88dd22",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11914,7 +11929,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261202stage38": "2026-12-02 Stage 38 softness, Focus and Blender-style controls: generate_omni2_descs widens a luminaire spot to at least a hemisphere (client 0x22DEA2D..0x22DEA3B, port_omni2.py:35) and kSoftSpotBlend is 1.0 (softness 0 stays bit-identical); Focus lands in the panel-owned native manual camera (prepare, then start_flight owner panel) so orbit / pan / dolly / Flight keep working and the project keyframes are untouched; modal G / R / S viewport transforms with X / Y / Z axis locks reuse the gizmo live override and commit one SceneSandboxTransform (left click / Enter) or restore (right click / Escape), with an axis guide and a HUD pill; six rebindable Scene Builder actions (viewport duplicate scope, ACTION_ORDER untouched) published in the DLYSCNK1 block at 2 MiB + 60064 (ABI 1, six vk / modifier pairs, G / R / S / X / Y / Z when unpublished); the key dispatcher leaves those chords to the Scene viewport while overlay_scene_transform_keys_active; Controls page Replay | Scene Builder tabs; File menu shot / scene labels; Scene drawer Save and in-game Ctrl+S emit SaveShot. Covered by native/tests/scene_sandbox_tests.cpp, object_picker_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check, tests/test_focus_manual.py, tests/test_scene_builder_keys.py, tests/test_controls_scene_builder.py and tests/test_bridge_close.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -12179,7 +12195,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "c3cad0cca813eae289748fea1894a4ed3a6a784478c06f815cbfa516fc5fc6f3",
+      "sha256": "c9d19a6f9209d8ddfc20b68b6bdc1d2170ff1b9cb160069cb244b68e3e19e05a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -12242,7 +12258,8 @@
       "reconciliation_20261203stage43": "2026-12-03 Stage 43 filmmaker pack: Kelvin colour temperature (Tanner Helland Planckian fit, 2000..10000 K) as scene_sandbox::kelvin_to_rgb / rgb_to_kelvin and object_model.kelvin_to_rgb, driving the Light inspector Temp slider (commits the existing SceneSandboxSetColor, no new wire action) and Planckian temperature presets; editor actions 185 scene_sandbox_add_three_point_rig (object_picker.add_three_point_rig: Key barn, Fill and Rim spots aimed from the character yaw and scale in three moods, one undo step), 186 scene_sandbox_rig_mirror (rig_pose.mirror_pose: left / right controls, hands, IK limbs and sided bones via a cached token lookup) and 187 scene_sandbox_rig_pose_lib (dolly/pose_library.py: six built-in poses, atomic poses.json user library, the DLYPLIB1 poses.idx index the Rig drawer reads through sandbox_catalog::poses::PoseCache); kEditorActionLast 187. Covered by native/tests/scene_sandbox_tests.cpp, sandbox_catalog_tests.cpp, bridge_smoke.cpp, overlay_smoke --rail-check / --rail-left / --rail-rig and tests/test_pose_library.py; no new TLA model.",
       "reconciliation_20261203stage44": "2026-12-03 Stage 44 cinematography pack: dolly/cinema.py and native dolly_cinema (camera Look-At with shortest-angle blend that keeps roll, deterministic three-octave value-noise shake with splitmix32 lattice hashing and handheld / breath / walk / impact presets applied in the camera basis after Look-At, rack-focus distance with an exponential pull filter), Project.cinema (format 18 only when non-default), DLYCINE1 editor block at 2 MiB + 60128 and the optional DLYSHOT4 shot envelope, extended DLYGRID1 guide flags (thirds, centre cross, safe frames, aspect matte and opacity; legacy flags 1 unchanged), editor actions 188..191, object removal clearing Look-At / focus targets in the same Undo step, AE / USD export parity and the rack-focus Citadel focus override in playback. Covered by native/tests/cinema_tests.cpp, overlay_smoke --rail-stage / --rail-check and tests/test_cinema.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -12708,7 +12725,7 @@
     },
     {
       "path": "native/src/dolly_rig_constraints.cpp",
-      "sha256": "937717e424ed846e16b61273888d9a8c1a9aeac1e70cd62cbf69bc57d4a61069",
+      "sha256": "84425a8a3d79dc99e541f605e7e0127a50ac8cccd0ee13bfadf3f7aeaf2ffe31",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12732,7 +12749,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261130constraints": "2026-11-30 Step 2a bone constraints: added. each character's VMDL BoneConstraintList (tilt/twist, orient, aim, point, parent) read on the clip worker (dolly_clip_service::constraints) and solved natively after FK in Idle, Bind, the quick pose, bone rings and clip playback (dolly_rig_constraints), fallback twists for models without rules, Freeze to pose skipping constrained bones, prefixed body classification (Baba, Midboss, Walker). Covered by native/tests/rig_constraints_tests.cpp, native/tests/clip_service_tests.cpp and native/tests/rig_pose_tests.cpp.",
-      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions."
+      "reconciliation_20261201appearance": "2026-12-01 Step 6 appearance: hero bodygroups parsed from the model's m_meshGroups / m_nDefaultMeshGroupMask on the clip worker (cached per model) and applied natively as a uint64 mesh group mask through the reviewed scenesystem getter / setter layout (SEH guarded, build gated); DLYRIG01 mesh row 0x105 with a valid flag and editor action 178; curated hero props (dolly_rig_appearance, dolly/hero_props.py) held on hand / head / chest / pelvis frames solved after FK, IK, constraints and cloth, DLYRIG01 attach row 0x106 on the prop's uid and editor action 179 toggling one prop in one undo step; held props stay editable (gizmo in bone space, shadows, hide, delete cascade). Covered by native/tests/rig_appearance_tests.cpp (56-character audit), native/tests/bridge_smoke.cpp, tests/test_rig_appearance.py, tests/test_rig_pose.py and the overlay_smoke Rig tab and rail UI regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_rig_expressions.cpp",
@@ -13003,7 +13021,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "40a3e62bc21da4ac442174416abd8f9e23066fb77887f432901609ca93ca3c3c",
+      "sha256": "855d31d0f3795f959b7b613cf12a29129522dcc218c004405621c4f80dcf8fde",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13061,7 +13079,8 @@
       "reconciliation_20261202stage37": "2026-12-02 Stage 37 camera track and light softness: VisualizationPath::evaluate_pose samples the published guide path at any time; the Anim dock Camera lane gains a Cam / Free Camera Lock pill (a lock-free atomic the Present thread reads to drive the Panel camera from the path at the Anim clock, auto-cleared by Flight, leaving Panel, orbit / pan / dolly, Level view, leaving the dock, release_device, play, attach preview, Stop and zero cameras) and gold camera diamonds (click jumps the playhead, double-click views, drag retimes with one full-shot SetCameraTime carrying the list revision, the camera time in pose[3] and kEditorFullShotCameraTarget in pose[4], right-click View / Replace / Delete and Capture camera here, Delete / Backspace delete the camera, never a Scene object); a Stage + Anim capture lands at the Anim playhead sorted by time or updates a camera within 0.02 s in place (Replay and Stage without tracks unchanged); light softness 0..1 in the model, DLYSCN01 ABI 2 (396-byte rows), DLYANM01 ABI 3 (76-byte move keys), editor action 184, the native drawer and desktop Scene tab slider with a key diamond, mapped onto the barn-light range fade skirt, luminaire size, feathered barn doors, the spot inner cone and the parallel-light falloff (softness 0 is bit-identical to the hard light). Covered by native/tests/visualization_tests.cpp, scene_sandbox_tests.cpp, anim_timeline_tests.cpp, overlay_smoke --rail-check / --rail-rig, tests/test_light_softness.py, tests/test_stage_ui.py and tests/test_scene_sandbox_ui.py; no new TLA model.",
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
       "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
-      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions."
+      "reconciliation_20261203multicam": "2026-12-03 multi-camera cut switcher and 3D blocking overlays: named cameras Cam A..H with cut strips (DLYCUT01, actions 195 / 196, viewer ABI 5 master path with instant cuts in playback, Camera Lock, the free-cam frustum and exports), the Anim dock's camera selector pill and Cuts lane, the selected object's motion trail and the selected character's onion-skin ghosts. Covered by tests/test_camera_cuts.py, native/tests/camera_cuts_tests.cpp, native/tests/blocking_overlay_tests.cpp, native/tests/visualization_tests.cpp, native/tests/bridge_smoke.cpp and the overlay smoke rail regressions.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -13180,7 +13199,7 @@
     },
     {
       "path": "native/src/dolly_stage_fx.cpp",
-      "sha256": "4c6b0e2f7444599011ebe16f1a91633f97b054040c6e49892bcc36f81fe41105",
+      "sha256": "1d3a9bd8f3a3b24c0d31214ad10a05df86f3d9ac572e050a05e7c096797a9200",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13203,11 +13222,12 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_stage_fx_meta.cpp",
-      "sha256": "6e490f5c6cc2adce178d976f5388bc67d85a4562f4ab353a5fa92b848f402c61",
+      "sha256": "a7c1e6c7c86140b6aa3dbb7eb1bbdb42d871e054e714f74d57c36d5e200b332a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13231,11 +13251,12 @@
         "persistent_state_signals": []
       },
       "full_formal_signoff": false,
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
-      "sha256": "6ee68dff166d2cc2e0e254005764ad1d2756b28279950f75b4bb6715d7005c80",
+      "sha256": "b0bbfd7bab678e11b7a48ddf9ae41eb146ba2dbcaaf303f331cb6c1cdaaff096",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13260,7 +13281,8 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261203stage45": "2026-12-03 Stage 45 Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py, native dolly_stage_fx), the Browse FX catalog (dolly/vpk_particles.py writing DLYVPIDX vpk_particles.idx, native sandbox_catalog::particles), the DLYFX001 block in the Anim page's tail (kEditorSceneAnimOffset + 57344), editor actions 192..193, project format 19 only with cues, the timeline's fx_end, single-effect particle calls beside the classic camera particles and the per-frame Stage FX reconciler on the main view. Covered by native/tests/stage_fx_tests.cpp, sandbox_catalog_tests, bridge_smoke, overlay_smoke --rail-stage and tests/test_stage_fx.py; no new TLA model.",
-      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model."
+      "reconciliation_20261203sizemorphs": "2026-12-03 Stage FX size, bodygroup pills and face morphs: one Size control per Stage FX cue, driven from each effect's authored size control point (dolly_stage_fx_meta parses the .vpcf_c tree on the clip worker, cached per effect; fixed-size effects grey the control and write no control point; the DLYFX001 wire format is unchanged); the bodygroup row lights one pill per group and a ~0 spawn mask falls back to the model default; MRPH flex controllers on Billy, Victor and Rem driven from the shared face channels (dolly_rig_morphs) through a SHA-pinned, fail-closed meshsystem/scenesystem flex value path, with the jaw opening through jawOpen instead of the jaw bone. Covered by native/tests/stage_fx_meta_tests.cpp, native/tests/stage_fx_tests.cpp, native/tests/rig_appearance_tests.cpp, native/tests/rig_morphs_tests.cpp and overlay_smoke --rail-stage / --rail-rig; no new TLA model.",
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -15060,6 +15082,165 @@
       },
       "full_formal_signoff": false,
       "reconciliation_20261123": "2026-11-23: build/release tooling hardening (2026-11-23 sweep, group b); see commit log"
+    },
+    {
+      "path": "dolly/source2_assets.py",
+      "sha256": "671bfdb1d38a0f257015a023ad219e3f0568268957aa4897872644bf2e7699b5",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_source2_assets.py",
+        "tests/test_stage_sfx.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Read-only stock Source 2 assets for Stage FX and Stage SFX.",
+        "classes": [
+          "StockArchive"
+        ],
+        "functions": [
+          "open_archive",
+          "resource_blocks",
+          "trailing_payload",
+          "_native_decoder",
+          "native_kv3",
+          "kv3_block",
+          "_numbers",
+          "_attachment_list",
+          "model_attachments",
+          "muzzle_sockets",
+          "read_model_attachments"
+        ],
+        "imports": [
+          "__future__",
+          "binascii",
+          "ctypes",
+          "json",
+          "logging",
+          "math",
+          "pathlib",
+          "struct",
+          "threading",
+          "",
+          "vpk_thumbnails"
+        ],
+        "persistent_state_signals": [
+          "file/process",
+          "thread/lock"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+    },
+    {
+      "path": "dolly/vpk_clip_events.py",
+      "sha256": "e0d3076df6ff63aea019a86d93d90098ad237cc42d38726a78c2f7369f1e1f84",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Schema/value/compiler/parser/read-only or synchronous caller-owned transform; no independent pending worker/session/retry state. Validation and numerical/file-input behavior stay with owner tests.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_vpk_clip_events.py",
+        "tests/test_stage_fx.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Stock clip events for Stage FX: a clip's particle and sound cues, and muzzle flashes.",
+        "classes": [
+          "ParticleEvent",
+          "SoundEvent",
+          "ClipEvents"
+        ],
+        "functions": [
+          "_fraction",
+          "_resource_path",
+          "stageable_particle",
+          "parse_clip_events",
+          "read_clip_events",
+          "anchor_for",
+          "strip_times",
+          "clip_fx_cues",
+          "clip_label",
+          "model_source",
+          "hero_names",
+          "muzzle_flash_for"
+        ],
+        "imports": [
+          "__future__",
+          "dataclasses",
+          "math",
+          "pathlib",
+          ""
+        ],
+        "persistent_state_signals": []
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
+    },
+    {
+      "path": "dolly/stage_sfx.py",
+      "sha256": "1a6ca17e16f5a78c87a5ed978fa32361a9f94962f2c20e1b70c41266c0f15f81",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "L02",
+      "disposition": "stateful partial/open",
+      "reason": "Persistent/context/transaction state belongs to this source family. Retain any bounded scopes and tests; full caller/lifecycle contract is tracked under L02.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_stage_sfx.py"
+      ],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "module_purpose": "Reference SFX for Stage takes: a scratch ``.wav`` of the shot's stock sounds.",
+        "classes": [
+          "SoundCue",
+          "StockSounds",
+          "Result"
+        ],
+        "functions": [
+          "_volume_gain",
+          "_vsnd_path",
+          "_objects_by_uid",
+          "_model_of",
+          "has_sources",
+          "collect_cues",
+          "_ffmpeg",
+          "_resample",
+          "_pcm_from_wav",
+          "_pcm_with_ffmpeg",
+          "decode_vsnd",
+          "mix",
+          "write_wav",
+          "export_reference"
+        ],
+        "imports": [
+          "__future__",
+          "array",
+          "dataclasses",
+          "json",
+          "logging",
+          "math",
+          "os",
+          "pathlib",
+          "sys",
+          "subprocess",
+          "tempfile",
+          "wave",
+          "",
+          "io",
+          "ffmpeg_run",
+          "runtime",
+          "clip_audio"
+        ],
+        "persistent_state_signals": [
+          "file/process"
+        ]
+      },
+      "full_formal_signoff": false,
+      "reconciliation_20261204stagefx2": "2026-12-04 Stage FX offsets, muzzle anchors, clip-linked FX and reference SFX: anchor-local offset / angles for Stage FX cues (stage_fx::place_on_frame), muzzle anchors 6..8 from the model's authored muzzle attachments with weapon-bone and hand fallbacks (DLYFX001 ABI unchanged), scene_anim_fx_edit ops 3 place, 4 Add clip FX (CNmParticleEvent cues read through dolly/vpk_clip_events.py) and 5 + Muzzle flash, the native KV3 JSON export dolly_resource_kv3_json for dolly/source2_assets.py, and action 198 set_video_sfx_ref (camera_export_flags bit 2) with the dolly/stage_sfx.py reference track (<stem>_sfx_ref.wav + <stem>_sfx_cues.json). Covered by native/tests/stage_fx_tests.cpp, rig_constraints_tests, bridge_smoke, overlay_smoke --rail-stage, tests/test_stage_fx.py, tests/test_source2_assets.py, tests/test_vpk_clip_events.py and tests/test_stage_sfx.py; no new TLA model."
     }
   ],
   "models": {
@@ -15220,7 +15401,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "09bf85429b9da110f2280a190d62592565a9571ada94f8b164f4d178b72ae6b3"
+      "owner_utf8_lf_sha256": "963a4f81187be38c17fce97ff35956e2b4d1a00343a60be1c19c14093d2712f4"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",
@@ -15282,7 +15463,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "09bf85429b9da110f2280a190d62592565a9571ada94f8b164f4d178b72ae6b3"
+      "owner_utf8_lf_sha256": "963a4f81187be38c17fce97ff35956e2b4d1a00343a60be1c19c14093d2712f4"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -15622,7 +15803,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "09bf85429b9da110f2280a190d62592565a9571ada94f8b164f4d178b72ae6b3"
+      "owner_utf8_lf_sha256": "963a4f81187be38c17fce97ff35956e2b4d1a00343a60be1c19c14093d2712f4"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -19405,7 +19586,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "feb2653801649b489b7c80a61e8126accb777e6e69dfec26837f3f0b8541d371"
+      "sha256": "9f509822cd5148f1740b039c9ac9e7a33ebd8718462db037f501fc8a8e52f806"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -19417,7 +19598,7 @@
       "path": "dolly/editor_publication.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f13a139730eb099fc8122b3ad8e7d8d6fec7e582d20da16469cad27bc5d11c52"
+      "sha256": "ce48ef43a360caa8198a82722d48cc5437e97c98e753fe946228a960332ceaaa"
     },
     {
       "path": "dolly/editor_session.py",
@@ -19429,13 +19610,13 @@
       "path": "dolly/editor_view.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "cafef144ea617f59ae420947c107229fe095530d25861cc7b848a7a72e1053d2"
+      "sha256": "5c23d4ce8777259c885bac645371637c9e14a4553e2875645ac9de9f9a255ab1"
     },
     {
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "59385f3ebb4fb013c57f5933bf98ca82befc811d81b566ebf2d4b74ff215ec88"
+      "sha256": "ff33447ac1193c9a6b5c3dd87eacc850ebb13d8104363b689260cc5189165b27"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -19543,13 +19724,13 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "09bf85429b9da110f2280a190d62592565a9571ada94f8b164f4d178b72ae6b3"
+      "sha256": "047e77deb45dd4bc6aa67488d17c8ecac3ac8a6c96b3d3e11c5d35220ba5e744"
     },
     {
       "path": "dolly/gui_layout.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "466bc918cea48b83a1de1eef500a01e35e057879d233f17ea633d66d7305a2b3"
+      "sha256": "7df9a3e81ccf5c872f96ae99bf8adf7b9b7721391f85cedea592d62f7bdd6f22"
     },
     {
       "path": "dolly/gui_theme.py",
@@ -19897,7 +20078,7 @@
       "path": "dolly/stage_fx.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ef026915429c690e083f742b1da726cecdc168a8882fa7b0ef7e019fda4ae7d3"
+      "sha256": "f1fdca4f4d741ecb837a4c1f31eeabe2079d291c8054bd9a23b98fe133593c4a"
     },
     {
       "path": "dolly/stage_mode.py",
@@ -20145,7 +20326,7 @@
       "path": "dolly/ui/export_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "edd61cec44324af54800db9a5ab972b47c0eea71f5ffa86fd8ce7acfc2053195"
+      "sha256": "389401a42b550cfc1294f1c9de526bb75ec0b63a271bda424a7ff58f9602c4d8"
     },
     {
       "path": "dolly/ui/fade.py",
@@ -20546,7 +20727,7 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "91621c3b18c13809290ad177efac7e730676be35e33cd2419b78d5cc6b44b175"
+      "sha256": "7c1476f39c0858481d5e9b7cc92e89a29731ddd6b3f76cf0e6ece3f042e061d4"
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -20810,7 +20991,7 @@
       "path": "native/include/dolly_rig_constraints.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8619db040acf652e64b24790c01ab9f1f736aa80595190c2178c3f688bc3e29e"
+      "sha256": "ae70809b8ab2ccf386a9784627bb3b42ac47536e127b275142c3e9523aa94dd3"
     },
     {
       "path": "native/include/dolly_rig_expressions.hpp",
@@ -20858,7 +21039,7 @@
       "path": "native/include/dolly_scene_sandbox_runtime.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6e3136b5f8d7f85a72d0f3a67eed0395ef67ceaf674331f5765084c810fa0199"
+      "sha256": "4cd8e6097de314f9004660c4b603e61fe05b1d0e7e9cdeab908c2ed2f999c2a0"
     },
     {
       "path": "native/include/dolly_scrub_math.hpp",
@@ -20894,13 +21075,13 @@
       "path": "native/include/dolly_stage_fx.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f0db10174daf317f6b8aca23668e8d07d2263b6049f5bbfaf5983f633c24ac2d"
+      "sha256": "57dbf25397548e85478015a1919296817826ccc58580c1184982e142611154c8"
     },
     {
       "path": "native/include/dolly_stage_fx_meta.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7b83c23d01e4e0fc4b149e9b6f3931f9f5eba313e09fb4ea9080c0a799a4b196"
+      "sha256": "d4175d382b665a0c3a41f40fa2f05248a5d4d79adf74d438057fe109fd24027d"
     },
     {
       "path": "native/include/dolly_video.hpp",
@@ -21713,7 +21894,7 @@
       "path": "native/src/dolly_anim_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f65ae4b50ff82b275cab9a128e704ff25e03fdbbd483c66c15c314d34a532ccb"
+      "sha256": "2d99162f0ff923576107defbf681575f0ec62580033c3771dddc54511f453225"
     },
     {
       "path": "native/src/dolly_anim_timeline.cpp",
@@ -21833,7 +22014,7 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5a57ccc12afb640ea7b8c5e893bb4e19a2841901fdb3f8b235760820cac79441"
+      "sha256": "a34a62354a553f71b485adaa3a4954aef626d7209d6ec9120a9aaccd95359ede"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -21946,7 +22127,7 @@
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a0686b3f01230abfee3e2405a4e95c430a965ee53d29a91a8f118883a1536f9e"
+      "sha256": "5dccaba884a64aa84f3558961f40c4b9c9775df6a7bb32a91d7978284d766b96"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
@@ -21988,7 +22169,7 @@
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eb805e3d538c386483534efac40c4012caf68285e578bf2191a74df80051be1c"
+      "sha256": "c9d19a6f9209d8ddfc20b68b6bdc1d2170ff1b9cb160069cb244b68e3e19e05a"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -22102,7 +22283,7 @@
       "path": "native/src/dolly_rig_constraints.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "937717e424ed846e16b61273888d9a8c1a9aeac1e70cd62cbf69bc57d4a61069"
+      "sha256": "cbfdadd6fcfd4032576cf81d2f95cf30fb8a0a51e32f2aa7fb594a2a69130d57"
     },
     {
       "path": "native/src/dolly_rig_expressions.cpp",
@@ -22162,7 +22343,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1d77d566133d9c3388b5329ddb10188dbf9648f06895a485fe1d197207342e47"
+      "sha256": "64857fd49d5510eafff69a32ac1cb254930e76640b3450d71257ee537101758a"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -22192,19 +22373,19 @@
       "path": "native/src/dolly_stage_fx.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4c6b0e2f7444599011ebe16f1a91633f97b054040c6e49892bcc36f81fe41105"
+      "sha256": "1d3a9bd8f3a3b24c0d31214ad10a05df86f3d9ac572e050a05e7c096797a9200"
     },
     {
       "path": "native/src/dolly_stage_fx_meta.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6e490f5c6cc2adce178d976f5388bc67d85a4562f4ab353a5fa92b848f402c61"
+      "sha256": "a7c1e6c7c86140b6aa3dbb7eb1bbdb42d871e054e714f74d57c36d5e200b332a"
     },
     {
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6ee68dff166d2cc2e0e254005764ad1d2756b28279950f75b4bb6715d7005c80"
+      "sha256": "b0bbfd7bab678e11b7a48ddf9ae41eb146ba2dbcaaf303f331cb6c1cdaaff096"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
@@ -24540,14 +24721,52 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "6128cfc6c9f07629890515459a1bb3839c8012ae20c2f9fc8075e0dae1d7228f"
+    },
+    {
+      "path": "dolly/source2_assets.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "fda59dbf87b1346875f9b9eb789bfd3d127178d28563c9b796ed64dc81e3947d"
+    },
+    {
+      "path": "dolly/vpk_clip_events.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "b5378035ebe987926947fc36f7f62f5c429ed0f70f00bf1f81d4c264be4e78b9"
+    },
+    {
+      "path": "dolly/stage_sfx.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "257b2f474b2646c7330d8518c3521f964a5d0a34a2c722a7a4b3b073e5065065"
+    },
+    {
+      "path": "tests/stage_asset_fixtures.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_source2_assets.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_vpk_clip_events.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_stage_sfx.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
     }
   ],
   "export_categories": {
     "metadata/configuration/documentation input": 632,
-    "implementation/tool": 408,
+    "implementation/tool": 411,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 152,
+    "test/support input": 156,
     "external dependency/resource": 218
   },
   "unclassified": 0,

@@ -1749,20 +1749,114 @@ def _scene_anim_fx_add(app, event, publish):
     _scene_changed(app, publish, f"Added {row.name}{where} at {start:.2f} s.")
 
 
+def _stage_archive(app):
+    """The stock VPK of the session's catalog (None when it cannot be read)."""
+    from . import source2_assets
+    try:
+        vpk = getattr(_scene_catalog(app), "vpk", None)
+    except (OSError, ValueError):
+        return None
+    return source2_assets.open_archive(vpk)
+
+
+def _stage_fx_add_many(app, publish, timeline, rows, message):
+    """Append ``rows`` (``stage_fx.add_cue`` keyword sets) as one Undo step."""
+    from . import anim_timeline, stage_fx
+    cues = timeline.get("fx", [])
+    room = stage_fx.MAX_FX_CUES - len(cues)
+    if room <= 0:
+        raise ValueError(f"The timeline holds at most {stage_fx.MAX_FX_CUES} effects")
+    added = min(len(rows), room)
+    for row in rows[:added]:
+        path = row.pop("path")
+        cues, _index = stage_fx.add_cue(cues, path, name=stage_fx.display_name(path), **row)
+    _anim_set(app, anim_timeline.set_fx(timeline, cues))
+    text = message(added) if callable(message) else message
+    if len(rows) > room:
+        text += f" ({len(rows) - room} more did not fit)"
+    _scene_changed(app, publish, text + ".")
+
+
+def _scene_anim_clip_fx(app, publish, strip_index):
+    """Add clip FX: one cue per stock particle event the strip plays."""
+    from . import stage_fx, vpk_clip_events
+    timeline = _anim_of(app)
+    strips = timeline.get("clips", [])
+    if strip_index >= len(strips):
+        raise ValueError("Choose a clip strip first")
+    strip = strips[strip_index]
+    obj = _stage_fx_target(app, int(strip["uid"]))
+    path = strip.get("path") or _scene_clip_path(app, strip.get("clip_id"))
+    label = vpk_clip_events.clip_label(path) if path else "this clip"
+    archive = _stage_archive(app) if path else None
+    if archive is None:
+        raise ValueError("The stock Deadlock VPK is needed to read the clip's FX events")
+    events = vpk_clip_events.read_clip_events(archive, path)
+    rows = (vpk_clip_events.clip_fx_cues(strip, events, limit=vpk_clip_events.MAX_EVENTS)
+            if events is not None else [])
+    rows = [row for row in rows if archive.exists(row["path"] + "_c")]
+    if not rows:
+        app.status_text.set("No stock FX events in this clip.")
+        publish()
+        return
+    for row in rows:
+        row["uid"] = obj.uid
+        row["anchor"] = _stage_fx_anchor(obj, stage_fx.ANCHORS.index(row["anchor"]))
+    _stage_fx_add_many(
+        app, publish, timeline, rows,
+        lambda n: f"Added {n} FX {'cue' if n == 1 else 'cues'} from {label}")
+
+
+def _scene_anim_muzzle(app, publish, values):
+    """+ Muzzle flash: the character's stock flash on its muzzle at ``start``."""
+    from . import stage_fx, vpk_clip_events
+    _op, uid, start, anchor, length, *_rest = values
+    obj = _stage_fx_target(app, int(uid))
+    if not getattr(obj, "is_character", False):
+        raise ValueError("A muzzle flash rides a character")
+    archive = _stage_archive(app)
+    path = vpk_clip_events.muzzle_flash_for(getattr(obj, "model", ""),
+                                            archive.exists if archive is not None else None)
+    row = {"path": path, "start_s": start, "duration_s": length, "uid": obj.uid,
+           "anchor": stage_fx.ANCHORS[int(anchor)]}
+    name = obj.name or "the character"
+    _stage_fx_add_many(app, publish, _anim_of(app), [row],
+                       f"Added a muzzle flash on {name} at {start:.2f} s")
+
+
 def _scene_anim_fx_edit(app, event, publish):
-    """An FX strip: move / trim (op 0), delete (op 1), retarget / tune (op 2)."""
+    """An FX strip: move / trim (op 0), delete (op 1), retarget / tune (op 2),
+    place (op 3); add a clip strip's FX (op 4) or a muzzle flash (op 5)."""
     from . import anim_timeline, stage_fx
     values = _scene_pose_values(event, 7)
     raw = event.get("value")
     if not stage_fx.valid_action(1, raw, values):
         raise ValueError("The effect edit is invalid")
+    op = int(values[0])
+    if op == stage_fx.EDIT_CLIP_FX:
+        _scene_anim_clip_fx(app, publish, int(values[1]))
+        return
+    if op == stage_fx.EDIT_MUZZLE:
+        _scene_anim_muzzle(app, publish, values)
+        return
     timeline = _anim_of(app)
     cues = timeline.get("fx", [])
     index = int(raw)
     if index >= len(cues):
         raise ValueError("Choose an effect on the timeline first")
     cue = cues[index]
-    op = int(values[0])
+    if op == stage_fx.EDIT_PLACE:
+        which = int(values[4])
+        updated = stage_fx.place_cue(cues, index, which, values[1:4])
+        if updated == cues:
+            return
+        _anim_set(app, anim_timeline.set_fx(timeline, updated))
+        if which == stage_fx.PLACE_RESET:
+            _scene_changed(app, publish, f"{cue['name']} is back on its anchor.")
+        else:
+            _scene_changed(app, publish, merge_key=(f"fx:{cue['id']}:place:{which}"
+                                                    if values[6] else None))
+        return
     if op == stage_fx.EDIT_DELETE:
         _anim_set(app, anim_timeline.set_fx(timeline, stage_fx.delete_cue(cues, index)))
         _scene_changed(app, publish, f"Removed {cue['name']} from the timeline.")
@@ -2619,6 +2713,13 @@ def _dispatch(app, event, bridge, *, publish):
         if event["value"] not in (0, 1):
             raise ValueError("USD camera export must be on or off.")
         app.video_usd_camera.set(bool(event["value"]))
+        publish()
+    elif action == "set_video_sfx_ref":
+        if event["value"] not in (0, 1):
+            raise ValueError("Reference SFX export must be on or off.")
+        if not getattr(app.controller, "_stage_map", None):
+            raise ValueError("Reference SFX export belongs to Stage takes.")
+        app.video_sfx_ref.set(bool(event["value"]))
         publish()
     elif action == "set_video_fixed_step":
         app.video_fixed_step.set(bool(event["value"]))

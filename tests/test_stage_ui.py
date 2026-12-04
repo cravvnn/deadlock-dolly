@@ -441,7 +441,10 @@ class StageSessionGuardTests(AppCase):
         self.assertEqual(app.renderlock_status_text.get(), self.gui.STAGE_RENDERLOCK_HINT)
         self.assertEqual(app.video_start_button.cget("text"), "Record video")
         # The camera files and every other export setting stay available.
+        # Reference SFX reads the Stage Anim timeline: offered (on) for Stage takes.
+        self.assertTrue(app.video_sfx_ref.get())
         for widget in (app.video_ae_camera_check, app.video_usd_camera_check,
+                       app.video_sfx_ref_check,
                        app.video_game_audio_check, app.video_depth_checkbox,
                        app.video_fixed_checkbox, *app.video_layer_checkboxes):
             self.assertNotEqual(state(widget), "disabled")

@@ -2,7 +2,8 @@
 
 A cue plays one stock Deadlock effect (``particles/.../x.vpcf``) for a span of
 the Anim timeline's shot seconds, either at a world point or riding on a
-placed object (a character's origin, pelvis, chest, head or a hand). The
+placed object (a character's origin, pelvis, chest, head, a hand or the muzzle
+of the gun it holds). The
 project stores the cues as the optional ``"fx"`` list of
 ``Project.anim_timeline`` (omitted while empty, so other shots keep their
 bytes and their format version)::
@@ -12,10 +13,15 @@ bytes and their format version)::
      "uid": 0, "anchor": "origin", "position": [x, y, z],
      "angles": [pitch, yaw, roll], "scale": 1.0, "cp1_radius": 0.0}
 
-``uid`` 0 spawns at the world ``position``; any other uid follows that
-object and ``position`` is an offset (at most 1000 u on each axis) from the
-anchor. ``cp1_radius`` > 0 sets the effect's control point 1 to
-``(cp1_radius, scale, 0)``, the radius most stock area effects read.
+``uid`` 0 spawns at the world ``position`` turned by the world ``angles``;
+any other uid follows that object and ``position`` is an offset (at most
+1000 u on each axis) along the anchor's own axes, ``angles`` a turn within
+them (``dolly_stage_fx.cpp`` ``place_on_frame``): a muzzle anchor
+(``"muzzle"``, ``"muzzle_l"``, ``"muzzle_r"``) rides the model's muzzle
+attachment, so +X runs down the barrel; every other anchor rides the object's
+facing (+X forward, +Y left, +Z up). A model without a muzzle attachment uses
+its weapon bone, else the hand. ``cp1_radius`` > 0 sets the effect's control
+point 1 to ``(cp1_radius, scale, 0)``, the radius most stock area effects read.
 
 ``pack`` writes the seqlocked DLYFX001 block into the unused tail of the
 64 KiB Anim page (``FX_OFFSET`` = Anim page + 57,344; the DLYANM01 block ends
@@ -55,12 +61,25 @@ ANGLE_LIMIT = 3600.0
 # A rewind of more than this restarts every live effect (scrub, seek, loop).
 REWIND_TOLERANCE = 0.05
 
-ANCHORS = ("origin", "pelvis", "chest", "head", "hand_r", "hand_l")
-ANCHOR_LABELS = ("Origin", "Pelvis", "Chest", "Head", "Hand R", "Hand L")
+# The muzzle anchors were appended after "hand_l": a block written before them
+# never names them, so DLYFX001 keeps its ABI and every saved shot loads.
+ANCHORS = ("origin", "pelvis", "chest", "head", "hand_r", "hand_l", "muzzle", "muzzle_l",
+           "muzzle_r")
+ANCHOR_LABELS = ("Origin", "Pelvis", "Chest", "Head", "Hand R", "Hand L", "Muzzle", "Muzzle L",
+                 "Muzzle R")
+MUZZLE_ANCHORS = ("muzzle", "muzzle_l", "muzzle_r")
+# The short burst "+ Muzzle flash" spawns.
+MUZZLE_BURST = 0.25
 
 # Editor actions (editor_wire.STAGE_FX_ACTIONS): 192 add, 193 edit.
 ADD_SENTINEL = 0xFFFFFFFF
 EDIT_MOVE, EDIT_DELETE, EDIT_RETARGET = 0, 1, 2
+# 3 places a cue (its offset, its angles, or a reset of both), 4 adds a clip
+# strip's stock FX events, 5 adds a muzzle flash on a character.
+EDIT_PLACE, EDIT_CLIP_FX, EDIT_MUZZLE = 3, 4, 5
+PLACE_OFFSET, PLACE_ANGLES, PLACE_RESET = 0, 1, 2
+# anim_timeline.MAX_STRIPS (the strip index an Add clip FX request names).
+CLIP_STRIP_MAX = 64
 TRACK_MAX = 7
 CUE_TRACK_SHIFT = 8
 CUE_TRACK_MASK = 0x700
@@ -282,6 +301,24 @@ def update_cue(cues, index, **changes) -> list:
     return validate(result)
 
 
+def place_cue(cues, index, which, values=(0.0, 0.0, 0.0)) -> list:
+    """Cue ``index`` with a new anchor-local offset (``PLACE_OFFSET``; a world
+    cue's world point), new angles (``PLACE_ANGLES``) or both reset
+    (``PLACE_RESET``: a world cue keeps its point and resets its angles)."""
+    result = copy.deepcopy(validate(cues))
+    cue = _at(result, index)
+    if which == PLACE_OFFSET:
+        return update_cue(result, index, position=list(values))
+    if which == PLACE_ANGLES:
+        return update_cue(result, index, angles=list(values))
+    if which == PLACE_RESET:
+        changes = {"angles": [0.0, 0.0, 0.0]}
+        if cue["uid"]:
+            changes["position"] = [0.0, 0.0, 0.0]
+        return update_cue(result, index, **changes)
+    raise ValueError("Choose an offset, angles or a reset")
+
+
 def delete_cue(cues, index) -> list:
     result = copy.deepcopy(validate(cues))
     _at(result, index)
@@ -368,6 +405,24 @@ def valid_action(kind, value, pose) -> bool:
                     and CP1_RANGE[0] <= values[4] <= CP1_RANGE[1]
                     and _whole(values[5], 0, TRACK_MAX)
                     and not values[6])
+        if op == EDIT_PLACE:
+            which = values[4]
+            if not _whole(which, 0, PLACE_RESET) or values[5] or values[6] not in (0.0, 1.0):
+                return False
+            if which == PLACE_RESET:
+                return not any(values[1:4])
+            limit = ANGLE_LIMIT if which == PLACE_ANGLES else POSITION_LIMIT
+            return all(abs(v) <= limit for v in values[1:4])
+        if op == EDIT_CLIP_FX:
+            return value == 0 and _whole(values[1], 0, CLIP_STRIP_MAX - 1) \
+                and not any(values[2:])
+        if op == EDIT_MUZZLE:
+            first = ANCHORS.index(MUZZLE_ANCHORS[0])
+            return (value == 0 and _whole(values[1], 1, 0xFFFFFFFF)
+                    and START_RANGE[0] <= values[2] <= START_RANGE[1]
+                    and _whole(values[3], first, first + len(MUZZLE_ANCHORS) - 1)
+                    and DURATION_RANGE[0] <= values[4] <= DURATION_RANGE[1]
+                    and not any(values[5:]))
     return False
 
 
@@ -423,11 +478,12 @@ def unpack(data) -> dict | None:
 
 
 __all__ = [
-    "ABI", "ADD_SENTINEL", "ANCHORS", "ANCHOR_LABELS", "BLOCK_BYTES", "CP1_RANGE",
-    "DURATION_DEFAULT", "DURATION_RANGE", "EDIT_DELETE", "EDIT_MOVE", "EDIT_RETARGET",
-    "FX_OFFSET", "MAGIC", "MAX_FX_CUES", "OFFSET_LIMIT", "PAGE_OFFSET", "SCALE_RANGE",
-    "START_RANGE", "active", "add_cue", "anchor_index", "content_end", "cue_end",
-    "delete_cue", "display_name", "effect_path", "live", "next_id", "pack", "prune",
-    "retime", "unpack", "update_cue", "valid_action", "valid_path", "validate",
-    "validate_cue",
+    "ABI", "ADD_SENTINEL", "ANCHORS", "ANCHOR_LABELS", "BLOCK_BYTES", "CLIP_STRIP_MAX",
+    "CP1_RANGE", "DURATION_DEFAULT", "DURATION_RANGE", "EDIT_CLIP_FX", "EDIT_DELETE",
+    "EDIT_MOVE", "EDIT_MUZZLE", "EDIT_PLACE", "EDIT_RETARGET", "FX_OFFSET", "MAGIC",
+    "MAX_FX_CUES", "MUZZLE_ANCHORS", "MUZZLE_BURST", "OFFSET_LIMIT", "PAGE_OFFSET",
+    "PLACE_ANGLES", "PLACE_OFFSET", "PLACE_RESET", "SCALE_RANGE", "START_RANGE", "active",
+    "add_cue", "anchor_index", "content_end", "cue_end", "delete_cue", "display_name",
+    "effect_path", "live", "next_id", "pack", "place_cue", "prune", "retime", "unpack",
+    "update_cue", "valid_action", "valid_path", "validate", "validate_cue",
 ]

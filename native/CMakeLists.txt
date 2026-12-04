@@ -262,7 +262,8 @@ if(WIN32)
             "/INCLUDE:dolly_extract_vmat_color"
             "/INCLUDE:dolly_decode_vtex_mip"
             "/INCLUDE:dolly_render_vmdl_thumbnail_textured"
-            "/INCLUDE:dolly_render_vtex_card")
+            "/INCLUDE:dolly_render_vtex_card"
+            "/INCLUDE:dolly_resource_kv3_json")
     endif()
     target_compile_definitions(DollyNative PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     set_target_properties(DollyNative PROPERTIES

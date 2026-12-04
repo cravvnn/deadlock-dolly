@@ -364,12 +364,12 @@ class FilmmakerDispatchTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_FILMMAKER_ACTIONS,
                          ("scene_sandbox_add_three_point_rig", "scene_sandbox_rig_mirror",
                           "scene_sandbox_rig_pose_lib"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-13:-10], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14:-11], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxAddThreePointRig) == 185", header)
         self.assertIn("SceneSandboxRigMirror) == 186", header)
         self.assertIn("SceneSandboxRigPoseLib) == 187", header)
-        self.assertIn("kEditorActionLast) == 197", header)
+        self.assertIn("kEditorActionLast) == 198", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         for name in ("SceneSandboxAddThreePointRig", "SceneSandboxRigMirror",
                      "SceneSandboxRigPoseLib"):

@@ -96,9 +96,49 @@ struct ModelAttachment {
     Quat rotation{};
 };
 
+// ----- Muzzle sockets ---------------------------------------------------------------
+// Where the gun a character holds fires from. Deadlock heroes carry a
+// `muzzle_flash` or `muzzle_fx` attachment (a few dual wielders add
+// `muzzle_flash_l` / `_r`, `_left` / `_right`), each riding one bone with an
+// authored offset and rotation whose +X runs along the barrel. Stage FX cues
+// anchored to Muzzle ride that frame.
+enum class Muzzle : std::uint8_t { Main = 0, Left, Right, Count };
+inline constexpr std::size_t kMuzzleCount = std::size_t(Muzzle::Count);
+
+// One picked attachment (`valid` false when the model has none for that slot).
+struct MuzzleSocket {
+    bool valid = false;
+    std::string name;
+    std::string influence;
+    float position[3]{};
+    Quat rotation{};
+};
+
+// A socket bound to a skeleton: the bone it rides and its frame on that bone.
+// `authored` false is a fallback (a weapon or muzzle bone found by name, no
+// offset); `bone` -1 leaves the slot to the runtime (a hand).
+struct BoundMuzzle {
+    int bone = -1;
+    bool authored = false;
+    float position[3]{};
+    Quat rotation{};
+};
+
+// The muzzle attachments of one model, by name priority (Main: muzzle_flash,
+// muzzle_fx, then the right / first / top muzzle, then any muzzle*; Left:
+// muzzle_flash_l / _left / muzzle_fx_l; Right: muzzle_flash_r / _right).
+void pick_muzzles(const std::vector<ModelAttachment>& attachments,
+                  MuzzleSocket out[kMuzzleCount]);
+// Binds the picked sockets to `skeleton` by their influence bone. A slot with
+// no socket falls back to a weapon bone found by name (Main: muzzle / weapon
+// tip / gun bones, Left: weapon_hand_L), Right to Main. Case-insensitive.
+void bind_muzzles(const MuzzleSocket sockets[kMuzzleCount], const Skeleton& skeleton,
+                  BoundMuzzle out[kMuzzleCount]);
+
 struct ConstraintList {
     std::vector<ConstraintDef> defs;  // authored order, repeats kept
     std::vector<ModelAttachment> attachments;
+    MuzzleSocket muzzles[kMuzzleCount];  // always read (Stage FX muzzle anchors)
     std::uint32_t unknown = 0;    // entries of a class this module does not run
     std::uint32_t malformed = 0;  // entries missing a slave, target or value
     bool has_list = false;        // the model carries a BoneConstraintList key
@@ -179,6 +219,7 @@ struct BoundConstraint {
 
 struct ConstraintRig {
     std::vector<BoundConstraint> items;
+    BoundMuzzle muzzles[kMuzzleCount];  // bound even when `items` is empty
     std::vector<int> descendants;
     std::vector<char> constrained;  // per bone: 1 when a slave of any item
     std::size_t bone_count = 0;

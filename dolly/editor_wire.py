@@ -305,6 +305,14 @@ EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIO
                   + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
                   + CINEMA_ACTIONS + STAGE_FX_ACTIONS + SANDBOX_ATTACH_ACTIONS
                   + CAMERA_CUT_ACTIONS + STAGE_SETTING_ACTIONS)
+# Stage Export drawer:
+#   set_video_sfx_ref: value 1 writes the reference SFX track
+#                      (<stem>_sfx_ref.wav + <stem>_sfx_cues.json, stage_sfx)
+#                      after a Stage take, 0 skips it; no pose. Stage only.
+#                      Published back as bit 2 of camera_export_flags.
+# Exact id: 198 set_video_sfx_ref.
+STAGE_EXPORT_ACTIONS = ("set_video_sfx_ref",)
+EXTRA_ACTIONS += STAGE_EXPORT_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -796,11 +804,14 @@ def pack_config(sequence, owner_sequence, ack_event, values):
         raise ValueError("After Effects camera export must be a boolean")
     if type(values.get("video_usd_camera", False)) is not bool:
         raise ValueError("USD camera export must be a boolean")
+    if type(values.get("video_sfx_ref", False)) is not bool:
+        raise ValueError("Reference SFX export must be a boolean")
     # The video flags byte is full; further camera formats use their own byte.
     if type(values.get("renderlock_exporting", False)) is not bool:
         raise ValueError("RenderLock export state must be a boolean")
     camera_export_flags = ((1 if values.get("video_usd_camera") else 0)
-                           | (2 if values.get("renderlock_exporting") else 0))
+                           | (2 if values.get("renderlock_exporting") else 0)
+                           | (4 if values.get("video_sfx_ref") else 0))
     video_flags = ((1 if values.get("video_fixed_step") else 0)
                    | (2 if values.get("video_depth") else 0)
                    | (4 if values.get("video_depth_exr") else 0)

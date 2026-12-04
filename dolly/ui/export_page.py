@@ -76,6 +76,8 @@ class ExportState:
     codec_choices: tuple[str, ...]
     format_choices: tuple[str, ...]
     bitrate_choices: tuple[str, ...]
+    # Stage takes only: the app shows the check while a Stage is live.
+    video_sfx_ref: "tk.Variable | None" = None
 
 
 @dataclass(frozen=True)
@@ -134,6 +136,10 @@ class ExportPage:
         self.video_ae_camera_check = _check(row, "Export After Effects camera (.jsx)", state.video_ae_camera)
         row.gap(20)
         self.video_usd_camera_check = _check(row, "Export USD camera (.usda)", state.video_usd_camera)
+        self.video_sfx_ref_check = None
+        if state.video_sfx_ref is not None:
+            row.gap(20)
+            self.video_sfx_ref_check = _check(row, "Export reference SFX (.wav)", state.video_sfx_ref)
 
         # Keep camera-file exports together using the kit's group label, info
         # bubble and row spacing. The section retains the app's reveal target.

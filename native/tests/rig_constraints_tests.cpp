@@ -284,6 +284,60 @@ void test_binding() {
     require(!apply_constraints(rig, model), "size mismatch refused");
 }
 
+// ----- muzzle sockets ---------------------------------------------------------------------
+
+ModelAttachment socket(const char* name, const char* bone, float x) {
+    ModelAttachment a;
+    a.name = name;
+    a.hash = bone_hash(name);
+    a.influence = bone;
+    a.position[0] = x;
+    a.rotation = {0.0f, 0.0f, 0.70710678f, 0.70710678f};
+    return a;
+}
+
+void test_muzzles() {
+    const Skeleton s = arm();
+    // Authored sockets: muzzle_flash wins over muzzle_fx; dual wielders add L / R.
+    MuzzleSocket picked[kMuzzleCount];
+    pick_muzzles({socket("WeaponIK_L", "hand_L", 1), socket("muzzle_fx", "hand_L", 2),
+                  socket("Muzzle_Flash", "hand_L", 19.7f), socket("muzzle_flash_l", "hand_L", 4)},
+                 picked);
+    require(picked[0].valid && picked[0].name == "Muzzle_Flash" && picked[0].position[0] == 19.7f,
+            "muzzle_flash (any case) is the main socket");
+    require(picked[1].valid && picked[1].name == "muzzle_flash_l", "the left muzzle");
+    require(!picked[2].valid, "no right muzzle authored");
+    BoundMuzzle bound[kMuzzleCount];
+    bind_muzzles(picked, s, bound);
+    require(bound[0].bone == 3 && bound[0].authored && bound[0].position[0] == 19.7f &&
+                std::abs(bound[0].rotation.z - 0.70710678f) < 1e-6f,
+            "the main socket rides its influence bone with its frame");
+    require(bound[2].bone == bound[0].bone && !bound[2].authored,
+            "Right falls back to Main without marking an authored Right socket");
+    // An empty influence is skipped (archer_v2's muzzle_flash); any muzzle* is a last resort.
+    pick_muzzles({socket("muzzle_flash", "", 1), socket("muzzle_static_fx", "hand_L", 3)}, picked);
+    require(picked[0].valid && picked[0].name == "muzzle_static_fx", "any muzzle socket");
+    // No socket and no weapon bone: every slot stays to the runtime (the hands).
+    pick_muzzles({}, picked);
+    bind_muzzles(picked, s, bound);
+    require(bound[0].bone < 0 && bound[1].bone < 0 && bound[2].bone < 0, "no muzzle anywhere");
+    // A weapon bone found by name is an unauthored fallback.
+    Skeleton gun = s;
+    gun.names.push_back("weapon_hand_R");
+    gun.parents.push_back(3);
+    gun.bind_local.push_back(BoneTransform{});
+    bind_muzzles(picked, gun, bound);
+    require(bound[0].bone == int(gun.size()) - 1 && !bound[0].authored &&
+                bound[2].bone == bound[0].bone,
+            "weapon_hand_R stands in for a missing muzzle");
+    // bind_constraints binds the sockets even with no constraint.
+    ConstraintList list;
+    pick_muzzles({socket("muzzle_fx", "hand_L", 2)}, list.muzzles);
+    const ConstraintRig rig = bind_constraints(list, s);
+    require(rig.items.empty() && rig.muzzles[0].bone == 3 && rig.muzzles[0].authored,
+            "sockets bind without constraints");
+}
+
 // ----- kernels ---------------------------------------------------------------------------
 
 void test_twist_angle() {
@@ -721,7 +775,7 @@ void test_installed() {
     const PresetEntry* presets = idle_presets(preset_count);
     std::size_t kinds[std::size_t(ConstraintKind::Count)]{};
     std::size_t unknown = 0, constrained_models = 0, disabled = 0, fallback_models = 0;
-    std::size_t disabled_stripped = 0;
+    std::size_t disabled_stripped = 0, muzzle_models = 0, dual_models = 0;
     std::vector<std::string> disabled_by;
     for (std::size_t p = 0; p < preset_count; ++p) {
         const PresetEntry& entry = presets[p];
@@ -743,6 +797,10 @@ void test_installed() {
             ++fallback_models;
         const ConstraintRig rig = bind_constraints(list, model.skeleton);
         disabled += rig.disabled;
+        if (rig.muzzles[0].bone >= 0 && rig.muzzles[0].authored)
+            ++muzzle_models;
+        if (rig.muzzles[1].bone >= 0 && rig.muzzles[1].authored)
+            ++dual_models;
         // Every disabled rule is one whose slave the compiled model stripped
         // (twist, pec, scapula, jowl and nape helpers the source rig had): no
         // name, hash or case mismatch drops a rule whose bones exist.
@@ -836,6 +894,9 @@ void test_installed() {
                 preset_count, disabled, disabled_stripped, breakdown.c_str());
     require(disabled == disabled_stripped && disabled == 94,
             "94 disabled constraints, each on a stripped slave bone");
+    std::printf("installed: %zu characters author a muzzle socket, %zu a left muzzle\n",
+                muzzle_models, dual_models);
+    require(muzzle_models >= preset_count * 3 / 4, "most heroes author a muzzle socket");
 }
 
 }  // namespace
@@ -845,6 +906,7 @@ int main() {
         test_bone_hash();
         test_text_parser();
         test_binding();
+        test_muzzles();
         test_twist_angle();
         test_continue_twist();
         test_tilt_twist();

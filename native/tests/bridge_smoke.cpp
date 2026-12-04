@@ -4632,10 +4632,17 @@ void run() {
                     editor_snapshot().renderlock_exporting && editor_snapshot().video_usd_camera,
                 "RenderLock export state flag was rejected with the whole config");
         config->sequence += 2;
-        config->camera_export_flags = 4;
+        config->camera_export_flags = 7;  // bit 2: the reference SFX .wav
         std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
         editor_worker_tick(f.mapping.data(), true);
-        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == 3,
+        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == 7 &&
+                    editor_snapshot().video_sfx_ref,
+                "The reference SFX flag was rejected with the whole config");
+        config->sequence += 2;
+        config->camera_export_flags = 8;
+        std::memcpy(f.mapping.data() + kEditorConfigOffset, config.get(), sizeof(*config));
+        editor_worker_tick(f.mapping.data(), true);
+        require(std::atomic_load(&dolly::gConfig)->camera_export_flags == 7,
                 "An unknown camera export flag was accepted");
         config->sequence += 2;
         config->video_flags = 0;

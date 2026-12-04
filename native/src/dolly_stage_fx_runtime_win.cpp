@@ -48,11 +48,16 @@ struct Context {
     const anim::Timeline* timeline;
 };
 
+// A body anchor's attach point; a muzzle without a socket falls back to the
+// hand that holds the gun.
 rig::AttachPoint attach_point(stage_fx::Anchor anchor) noexcept {
     switch (anchor) {
     case stage_fx::Anchor::HandR:
+    case stage_fx::Anchor::Muzzle:
+    case stage_fx::Anchor::MuzzleR:
         return rig::AttachPoint::HandR;
     case stage_fx::Anchor::HandL:
+    case stage_fx::Anchor::MuzzleL:
         return rig::AttachPoint::HandL;
     case stage_fx::Anchor::Head:
         return rig::AttachPoint::Head;
@@ -76,48 +81,81 @@ float fallback_height(stage_fx::Anchor anchor) noexcept {
     case stage_fx::Anchor::HandR:
     case stage_fx::Anchor::HandL:
         return 42.0f;
+    case stage_fx::Anchor::Muzzle:
+    case stage_fx::Anchor::MuzzleL:
+    case stage_fx::Anchor::MuzzleR:
+        return 50.0f;
     default:
         return 0.0f;
     }
 }
 
-// The world point of one cue at `t`: its own position for a world cue, else
-// the target's shown position (move keys win), its body anchor and the offset.
+// The muzzle socket a muzzle anchor rides (rig::Muzzle order).
+std::size_t muzzle_slot(stage_fx::Anchor anchor) noexcept {
+    return anchor == stage_fx::Anchor::MuzzleL   ? 1u
+           : anchor == stage_fx::Anchor::MuzzleR ? 2u
+                                                 : 0u;
+}
+
+// Where one cue sits at `t`: its own position and angles for a world cue,
+// else on its anchor frame (stage_fx::place_on_frame). The frame is the
+// target's shown position (move keys win) and facing, a body anchor's bone
+// moved onto that root, or a muzzle socket's full frame (its +X along the
+// barrel) on the same root.
 bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
              float angles[3]) noexcept {
     const auto& context = *static_cast<const Context*>(raw);
-    for (int i = 0; i < 3; ++i)
-        angles[i] = cue.angles[i];
     if (!cue.uid) {
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 3; ++i) {
             origin[i] = cue.position[i];
+            angles[i] = cue.angles[i];
+        }
         return true;
     }
     const auto* item = context.scene ? context.scene->find(cue.uid) : nullptr;
     if (!item)
         return false;
     float position[3]{item->position[0], item->position[1], item->position[2]};
+    float facing[3]{item->angles[0], item->angles[1], item->angles[2]};
     float scale = item->scale;
     anim::MoveSample moved{};
     if (context.timeline && anim::evaluate_move(*context.timeline, cue.uid, t, moved)) {
-        for (int i = 0; i < 3; ++i)
+        for (int i = 0; i < 3; ++i) {
             position[i] = moved.position[i];
+            facing[i] = moved.angles[i];
+        }
         scale = moved.scale;
     }
     float base[3]{position[0], position[1], position[2]};
+    float rotation[4]{};
+    stage_fx::angles_rotation(facing, rotation);
     if (cue.anchor != stage_fx::Anchor::Origin && item->rig()) {
         bool placed = false;
         if (const auto info = scene_sandbox_runtime::rig_info(cue.uid)) {
-            const auto point = std::size_t(attach_point(cue.anchor));
-            if (info->attach_valid & (1u << point)) {
-                const auto& frame = info->attach_frames[point];
-                placed = true;
+            // The bone relative to the solved root, on the shown root: exact
+            // while the clock matches, and it follows move keys.
+            auto on_root = [&](const rig::BoneTransform& frame) {
+                bool finite = true;
                 for (int i = 0; i < 3; ++i) {
-                    // The bone relative to the solved root, on the shown root:
-                    // exact while the clock matches, and it follows move keys.
                     base[i] = position[i] + (frame.position[i] - info->root_position[i]);
-                    placed = placed && std::isfinite(base[i]);
+                    finite = finite && std::isfinite(base[i]);
                 }
+                return finite;
+            };
+            const std::size_t slot = muzzle_slot(cue.anchor);
+            if (stage_fx::is_muzzle(cue.anchor) && (info->muzzle_valid & (1u << slot))) {
+                const auto& frame = info->muzzle_frames[slot];
+                placed = on_root(frame);
+                if (placed) {
+                    rotation[0] = frame.rotation.x;
+                    rotation[1] = frame.rotation.y;
+                    rotation[2] = frame.rotation.z;
+                    rotation[3] = frame.rotation.w;
+                }
+            } else {
+                const auto point = std::size_t(attach_point(cue.anchor));
+                if (info->attach_valid & (1u << point))
+                    placed = on_root(info->attach_frames[point]);
             }
         }
         if (!placed) {
@@ -126,12 +164,7 @@ bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
             base[2] += fallback_height(cue.anchor) * scale;
         }
     }
-    for (int i = 0; i < 3; ++i) {
-        origin[i] = base[i] + cue.position[i];
-        if (!std::isfinite(origin[i]))
-            return false;
-    }
-    return true;
+    return stage_fx::place_on_frame(base, rotation, cue, origin, angles);
 }
 
 // Characters a cue rides by a body anchor skip the rig-info throttle.

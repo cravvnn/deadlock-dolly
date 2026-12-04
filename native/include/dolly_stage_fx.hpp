@@ -3,9 +3,15 @@
 //
 // A cue plays one stock effect ("particles/.../x.vpcf") from `start` for
 // `duration` timeline seconds, at a world point (uid 0) or riding on a placed
-// object (its origin, or a character's pelvis, chest, head or a hand, plus an
-// offset). The editor publishes the cues as DLYFX001 in the unused tail of
-// the 64 KiB Anim page (kPageOffset), so the shared mapping does not grow.
+// object (its origin, a character's pelvis, chest, head or a hand, or the
+// muzzle of the gun it holds, plus an offset). The editor publishes the cues
+// as DLYFX001 in the unused tail of the 64 KiB Anim page (kPageOffset), so the
+// shared mapping does not grow.
+//
+// An attached cue's offset and angles are local to its anchor frame (see
+// place_on_frame): a muzzle anchor uses the model's muzzle attachment, so +X
+// runs along the barrel; every other anchor uses the object's facing (+X
+// forward, +Y left, +Z up). A world cue (uid 0) keeps world values.
 //
 // This unit is engine-free: the wire decode / encode, the active-cue
 // evaluator and the Reconciler that decides, frame by frame, which effects to
@@ -40,10 +46,28 @@ inline constexpr double kRewindTolerance = 0.05;
 // The row id Browse FX never sends (reserved; the editor refuses it).
 inline constexpr std::uint32_t kAddSentinel = 0xFFFFFFFFu;
 
-enum class Anchor : std::uint32_t { Origin = 0, Pelvis, Chest, Head, HandR, HandL, Count };
+// Muzzle, MuzzleL and MuzzleR were appended after Hand L: a block written
+// before them never names them, so every older block still decodes.
+enum class Anchor : std::uint32_t {
+    Origin = 0,
+    Pelvis,
+    Chest,
+    Head,
+    HandR,
+    HandL,
+    Muzzle,
+    MuzzleL,
+    MuzzleR,
+    Count
+};
 inline constexpr std::uint32_t kAnchorCount = std::uint32_t(Anchor::Count);
-inline constexpr const char* kAnchorLabels[kAnchorCount] = {"Origin", "Pelvis", "Chest",
-                                                           "Head",   "Hand R", "Hand L"};
+inline constexpr const char* kAnchorLabels[kAnchorCount] = {
+    "Origin", "Pelvis", "Chest", "Head", "Hand R", "Hand L", "Muzzle", "Muzzle L", "Muzzle R"};
+inline constexpr bool is_muzzle(Anchor anchor) noexcept {
+    return anchor == Anchor::Muzzle || anchor == Anchor::MuzzleL || anchor == Anchor::MuzzleR;
+}
+// The short burst "+ Muzzle flash" spawns.
+inline constexpr float kMuzzleBurst = 0.25f;
 
 #pragma pack(push, 1)
 struct WireHeader {
@@ -143,6 +167,15 @@ bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexce
 std::uint32_t active_mask(const Config& config, double t) noexcept;
 // The latest cue end (0 without cues): the Anim timeline's fx_end.
 double content_end(const Config& config) noexcept;
+// Where an attached cue sits on its anchor frame: `base` is the frame's world
+// origin and `rotation` its world rotation (unit quaternion x, y, z, w). The
+// cue's position is an offset along the frame's axes and its angles (pitch,
+// yaw, roll) turn the effect within the frame, so +X follows a barrel or the
+// object's facing. False (outputs untouched) on a non-finite input.
+bool place_on_frame(const float base[3], const float rotation[4], const Cue& cue,
+                    float origin[3], float angles[3]) noexcept;
+// A frame's rotation from Source angles (pitch, yaw, roll in degrees).
+void angles_rotation(const float angles[3], float rotation[4]) noexcept;
 // "Dynamo Singularity" from ".../dynamo_singularity.vpcf".
 std::string display_name(const char* path);
 
@@ -151,8 +184,17 @@ std::string display_name(const char* path);
 // world point for uid 0, else an offset within kOffsetLimit), 1
 // SceneAnimFxEdit (value the cue index; pose[0] op: 0 move / trim pose[1]
 // start, pose[2] length; 1 delete; 2 retarget pose[1] uid, pose[2] anchor,
-// pose[3] scale, pose[4] CP1 radius; unused values 0).
+// pose[3] scale, pose[4] CP1 radius, pose[5] track; 3 place pose[1..3] the
+// offset (pose[4] 0) or the angles (pose[4] 1), or a reset of both (pose[4]
+// 2, values 0), pose[6] 1 merges a drag into the previous step; 4 add the
+// stock FX events of clip strip pose[1] (value 0); 5 add a muzzle flash on
+// character pose[1] at pose[2] s on anchor pose[3] (a muzzle) for pose[4] s
+// (value 0); unused values 0).
 inline constexpr std::uint32_t kEditMove = 0, kEditDelete = 1, kEditRetarget = 2;
+inline constexpr std::uint32_t kEditPlace = 3, kEditClipFx = 4, kEditMuzzle = 5;
+inline constexpr std::uint32_t kPlaceOffset = 0, kPlaceAngles = 1, kPlaceReset = 2;
+// The Anim timeline's strip cap (anim_timeline.MAX_STRIPS).
+inline constexpr std::uint32_t kClipStripMax = 64;
 inline constexpr std::uint32_t kTrackMax = 7;
 inline constexpr std::uint32_t kCueTrackShift = 8;
 inline constexpr std::uint32_t kCueTrackMask = 0x700u;

@@ -5901,6 +5901,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::VGap(10);
                 check("Export USD camera (.usda)", s.video_usd_camera,
                       EditorAction::SetVideoUsdCamera);
+                if (s.stage) {
+                    // A scratch mix of the Stage clips' and FX cues' stock
+                    // sounds for the edit (never the final audio).
+                    k::VGap(10);
+                    check("Export reference SFX (.wav)", s.video_sfx_ref,
+                          EditorAction::SetVideoSfxRef);
+                    k::ItemTooltip("Writes <take>_sfx_ref.wav (48 kHz stereo) and a cue sheet "
+                                   "of the Stage clips' and FX cues' stock sounds beside the "
+                                   "video, for After Effects or Premiere. Never blocks the take.");
+                }
             }
             {
                 // RenderLock camera: a subheader under Camera source's camera files. It

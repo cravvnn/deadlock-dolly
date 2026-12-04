@@ -306,7 +306,12 @@ enum class EditorAction : std::uint32_t {
     // STAGE_SETTING_ACTIONS). SetStageMapEvents: value 1 pauses the live
     // map's events (the default), 0 resumes them; no pose. Stage sessions
     // only: a Replay session never sends or applies it.
-    SetStageMapEvents
+    SetStageMapEvents,
+    // Stage export, appended strictly after 197 (editor_wire.
+    // STAGE_EXPORT_ACTIONS). SetVideoSfxRef: value 1 writes the reference
+    // SFX .wav (and its cue sheet) beside a Stage take, 0 skips it; no pose.
+    // Published back as camera_export_flags bit 2.
+    SetVideoSfxRef
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -408,8 +413,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimCamera) == 195 &
               "Stable camera cut switcher action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SetStageMapEvents) == 197,
               "Stable Stage settings action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SetStageMapEvents;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 197, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetVideoSfxRef) == 198,
+              "Stable Stage export action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SetVideoSfxRef;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 198, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
@@ -995,6 +1002,7 @@ struct EditorSnapshot {
     bool video_ae_camera = false;
     bool video_usd_camera = false;
     bool renderlock_exporting = false; // camera_export_flags bit 1, published by Dolly
+    bool video_sfx_ref = false;        // camera_export_flags bit 2: reference SFX .wav
     double video_speed = 1;
     double horizontal_fov = 0;
     std::uint32_t view_width = 0, view_height = 0;

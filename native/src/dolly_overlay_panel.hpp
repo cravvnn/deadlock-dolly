@@ -805,6 +805,11 @@ private:
         std::uint32_t fx_menu_sequence = 0;
         float fx_menu_scale = 1, fx_menu_cp1 = 0;
         int fx_menu_track = 0;
+        // The FX menu's Offset / Angles drags (anchor-local): the values shown
+        // while a drag runs, and whether this gesture already sent a step (the
+        // rest of the drag merges into it, so one release is one Undo step).
+        float fx_menu_offset[3]{}, fx_menu_angles[3]{};
+        bool fx_menu_placing = false;
         // Camera cut strips (sel_kind 8): a body drag moves, either edge
         // trims (hover shows the edge grip); drafts commit on release.
         float cut_origin_start = 0, cut_origin_length = 0;

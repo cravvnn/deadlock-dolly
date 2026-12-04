@@ -8,7 +8,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from dolly import anim_timeline, editor_wire, object_wire, stage_fx, vpk_particles
+from dataclasses import replace
+
+from dolly import (anim_timeline, editor_dispatch, editor_wire, object_wire, rig_pose,
+                   stage_fx, vpk_clip_events, vpk_particles)
 from dolly.path import (CINEMA_FORMAT_VERSION, LATEST_FORMAT_VERSION, STAGE_FX_FORMAT_VERSION,
                         Project)
 
@@ -80,6 +83,43 @@ class ModelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage_fx.retime([cue(start_s=200.0)], 2.0)
 
+    def test_place_offsets_angles_and_reset(self):
+        cues = [cue(uid=7, anchor="muzzle", position=(1, 2, 3), angles=(10, 20, 30)),
+                {**cue(position=(100, 0, 64), angles=(0, 90, 0)), "id": 2}]
+        placed = stage_fx.place_cue(cues, 0, stage_fx.PLACE_OFFSET, (19.7, -2, 0.5))
+        self.assertEqual(placed[0]["position"], [19.7, -2.0, 0.5])
+        self.assertEqual(placed[0]["angles"], [10.0, 20.0, 30.0])
+        self.assertEqual(cues[0]["position"], [1.0, 2.0, 3.0])  # a new list for Undo
+        turned = stage_fx.place_cue(placed, 0, stage_fx.PLACE_ANGLES, (0, -90, 0))
+        self.assertEqual(turned[0]["angles"], [0.0, -90.0, 0.0])
+        reset = stage_fx.place_cue(turned, 0, stage_fx.PLACE_RESET)
+        self.assertEqual((reset[0]["position"], reset[0]["angles"]),
+                         ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+        # A world cue keeps its point on a reset; only its turn goes.
+        world = stage_fx.place_cue(cues, 1, stage_fx.PLACE_RESET)
+        self.assertEqual((world[1]["position"], world[1]["angles"]),
+                         ([100.0, 0.0, 64.0], [0.0, 0.0, 0.0]))
+        with self.assertRaises(ValueError):
+            stage_fx.place_cue(cues, 0, stage_fx.PLACE_OFFSET, (1001, 0, 0))  # past the offset limit
+        with self.assertRaises(ValueError):
+            stage_fx.place_cue(cues, 0, 7, (0, 0, 0))
+        with self.assertRaises(ValueError):
+            stage_fx.place_cue(cues, 5, stage_fx.PLACE_RESET)
+
+    def test_muzzle_anchors_are_appended(self):
+        self.assertEqual(stage_fx.ANCHORS[:6],
+                         ("origin", "pelvis", "chest", "head", "hand_r", "hand_l"))
+        self.assertEqual(stage_fx.ANCHORS[6:], stage_fx.MUZZLE_ANCHORS)
+        self.assertEqual(len(stage_fx.ANCHOR_LABELS), len(stage_fx.ANCHORS))
+        self.assertEqual(stage_fx.MUZZLE_BURST, 0.25)
+        for anchor in stage_fx.MUZZLE_ANCHORS:
+            with self.subTest(anchor=anchor):
+                self.assertEqual(cue(uid=3, anchor=anchor)["anchor"], anchor)
+        header = (ROOT / "native" / "include" / "dolly_stage_fx.hpp").read_text(encoding="utf-8")
+        for text in ("MuzzleL", "MuzzleR", "kMuzzleBurst = 0.25f", "kEditPlace = 3",
+                     "kEditClipFx = 4", "kEditMuzzle = 5", "kClipStripMax = 64"):
+            self.assertIn(text, header)
+
     def test_evaluator(self):
         cues = [cue(start_s=1.0, duration_s=2.0), cue(DYNAMO, start_s=2.5, duration_s=0.5)]
         cues[1]["id"] = 2
@@ -92,6 +132,17 @@ class ModelTests(unittest.TestCase):
 
 
 class WireTests(unittest.TestCase):
+    def test_muzzle_cue_roundtrips_and_old_blocks_still_load(self):
+        cues = [cue(DYNAMO, uid=9, anchor="muzzle_r", position=(19.7, 0, 0), angles=(0, 0, 45)),
+                {**cue(FIRE, uid=9, anchor="hand_l"), "id": 2}]
+        block = stage_fx.pack(4, cues)
+        decoded = stage_fx.unpack(block)
+        self.assertEqual([(c["anchor"], c["position"]) for c in decoded["cues"]],
+                         [("muzzle_r", [19.7, 0.0, 0.0]), ("hand_l", [0.0, 0.0, 0.0])])
+        # The ABI and header are unchanged: a block of the first anchors only is
+        # byte-identical to what earlier builds wrote.
+        self.assertEqual(stage_fx.HEADER.unpack_from(block)[:3], (stage_fx.MAGIC, 4, 1))
+
     def test_layout_matches_native(self):
         self.assertEqual((stage_fx.HEADER.size, stage_fx.CUE.size, stage_fx.BLOCK_BYTES),
                          (24, 240, 7704))
@@ -144,7 +195,9 @@ class WireTests(unittest.TestCase):
             (True, 12, [4242, 4, 0, 3, 0, 0, 8]),
             (True, stage_fx.ADD_SENTINEL, [0, 0, 0, 3, 0, 0, 0]),
             (False, 12, [4242, 4, 0, 3, 1500, 0, 0]),
-            (False, 12, [4242, 6, 0, 3, 0, 0, 0]),
+            (True, 12, [4242, 6, 0, 3, 0, 0, 0]),
+            (True, 12, [4242, 8, 0, 3, 0, 0, 0]),
+            (False, 12, [4242, 9, 0, 3, 0, 0, 0]),
             (False, 12, [0, 0, 0, 0.05, 0, 0, 0]),
             (False, 1.5, [0, 0, 0, 3, 0, 0, 0]),
             (False, -1, [0, 0, 0, 3, 0, 0, 0]),
@@ -161,7 +214,33 @@ class WireTests(unittest.TestCase):
             (False, 32, [1, 0, 0, 0, 0, 0, 0]),
             (False, 0, [0, 2.0, 1.5, 1, 0, 0, 0]),
             (False, 0, [1, 1, 0, 0, 0, 0, 0]),
-            (False, 0, [3, 0, 0, 0, 0, 0, 0]),
+            (False, 0, [9, 0, 0, 0, 0, 0, 0]),
+            # Place: offset / angles (pose[6] merges a drag), reset with no values.
+            (True, 0, [3, 0, 0, 0, 0, 0, 0]),
+            (True, 4, [3, 12.5, -3, 900, 0, 0, 1]),
+            (True, 4, [3, 0, 90, 3600, 1, 0, 0]),
+            (True, 4, [3, 0, 0, 0, 2, 0, 0]),
+            (False, 4, [3, 1, 0, 0, 2, 0, 0]),
+            (False, 4, [3, 0, 3601, 0, 1, 0, 0]),
+            (False, 4, [3, 0, 0, 0, 3, 0, 0]),
+            (False, 4, [3, 0, 0, 0, 0, 1, 0]),
+            (False, 4, [3, 0, 0, 0, 0, 0, 2]),
+            # Add clip FX: value 0, a strip index.
+            (True, 0, [4, 0, 0, 0, 0, 0, 0]),
+            (True, 0, [4, 63, 0, 0, 0, 0, 0]),
+            (False, 0, [4, 64, 0, 0, 0, 0, 0]),
+            (False, 1, [4, 0, 0, 0, 0, 0, 0]),
+            (False, 0, [4, 1.5, 0, 0, 0, 0, 0]),
+            (False, 0, [4, 0, 1, 0, 0, 0, 0]),
+            # + Muzzle flash: a character uid, the start, a muzzle anchor, the length.
+            (True, 0, [5, 4242, 1.5, 6, 0.25, 0, 0]),
+            (True, 0, [5, 4242, 0, 8, 3, 0, 0]),
+            (False, 0, [5, 0, 1.5, 6, 0.25, 0, 0]),
+            (False, 0, [5, 4242, 1.5, 5, 0.25, 0, 0]),
+            (False, 0, [5, 4242, 1.5, 9, 0.25, 0, 0]),
+            (False, 0, [5, 4242, 1.5, 6, 0.05, 0, 0]),
+            (False, 2, [5, 4242, 1.5, 6, 0.25, 0, 0]),
+            (False, 0, [5, 4242, 1.5, 6, 0.25, 1, 0]),
             (False, 0, [2, 0, 0, 20, 0, 0, 0]),
             (False, 0, [1, 0, 0, 0, 0, 0, float("nan")]),
         ]
@@ -173,11 +252,11 @@ class WireTests(unittest.TestCase):
     def test_action_ids_are_appended_after_the_cinematography_pack(self):
         self.assertEqual(editor_wire.STAGE_FX_ACTIONS, ("scene_anim_fx_add", "scene_anim_fx_edit"))
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-6:-4], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-7:-5], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 197", header)
+        self.assertIn("kEditorActionLast) == 198", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
@@ -383,6 +462,103 @@ class DispatchTests(unittest.TestCase):
                             (32, [1, 0, 0, 0, 0, 0, 0])):
             with self.subTest(value=value, pose=pose), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_fx_edit", value, pose)
+
+    def test_place_drags_merge_into_one_undo_step_and_reset(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_fx_add", 0, [hero.uid, 6, 0, 3, 0, 0, 0])
+        steps = len(app.history_keys)
+        for x in (2.0, 6.0, 19.5):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [3, x, 0, 1, 0, 0, 1])
+        self.assertEqual(self.fx(app)[0]["position"], [19.5, 0.0, 1.0])
+        self.assertEqual(len(set(app.history_keys[steps:])), 1)
+        for yaw in (10.0, 45.0):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [3, 0, yaw, 0, 1, 0, 1])
+        self.assertEqual(self.fx(app)[0]["angles"], [0.0, 45.0, 0.0])
+        self.assertEqual(len(set(app.history_keys[steps:])), 2)
+        self.dispatch(app, "scene_anim_fx_edit", 0, [3, 0, 0, 0, 2, 0, 0])
+        self.assertEqual((self.fx(app)[0]["position"], self.fx(app)[0]["angles"]),
+                         ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]))
+        self.assertIn("back on its anchor", app.status)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [3, 1, 0, 0, 2, 0, 0])
+
+    def add_strip(self, app, hero, **fields):
+        path = "models/heroes_staging/haze/clips/reload_mid.vnmclip_c"
+        timeline, index = anim_timeline.add_strip(
+            app.project.anim_timeline or {}, hero.uid, rig_pose.clip_id(path),
+            fields.get("start", 1.0),
+            fields.get("length", 2.0), path=path, speed=fields.get("speed", 1.0),
+            loop=fields.get("loop", False))
+        app.project = replace(app.project, anim_timeline=timeline)
+        return index
+
+    class Archive:
+        def __init__(self, present=()):
+            self.present = set(present)
+
+        def exists(self, path):
+            return path in self.present
+
+    def test_add_clip_fx_adds_every_event_as_one_undo_step(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        strip = self.add_strip(app, hero, start=1.0, length=2.0)
+        events = vpk_clip_events.ClipEvents(2.0, (
+            vpk_clip_events.ParticleEvent(0.5, 0.0, DYNAMO, "muzzle_fx"),
+            vpk_clip_events.ParticleEvent(1.25, 0.5, FIRE, "hand_L")))
+        archive = self.Archive({DYNAMO + "_c", FIRE + "_c"})
+        steps = len(app.history_keys)
+        with mock.patch.object(editor_dispatch, "_stage_archive", return_value=archive), \
+                mock.patch.object(vpk_clip_events, "read_clip_events", return_value=events):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [4, strip, 0, 0, 0, 0, 0])
+        cues = self.fx(app)
+        self.assertEqual([(c["path"], c["start_s"], c["duration_s"], c["anchor"], c["uid"])
+                          for c in cues],
+                         [(DYNAMO, 1.5, vpk_clip_events.INSTANT_FX_SECONDS, "muzzle",
+                           hero.uid),
+                          (FIRE, 2.25, 0.5, "hand_l", hero.uid)])
+        self.assertEqual(len(app.history_keys) - steps, 1)
+        self.assertIn("Added 2 FX cues from Haze Reload Mid", app.status)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.anim_timeline.get("fx", []), [])
+
+    def test_add_clip_fx_reports_a_clip_without_events(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        strip = self.add_strip(app, hero)
+        steps = len(app.history_keys)
+        with mock.patch.object(editor_dispatch, "_stage_archive", return_value=self.Archive()), \
+                mock.patch.object(vpk_clip_events, "read_clip_events",
+                                  return_value=vpk_clip_events.ClipEvents(2.0)):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [4, strip, 0, 0, 0, 0, 0])
+        self.assertEqual(self.fx(app), [])
+        self.assertEqual(len(app.history_keys), steps)
+        self.assertEqual(app.status, "No stock FX events in this clip.")
+        with mock.patch.object(editor_dispatch, "_stage_archive", return_value=None), \
+                self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [4, strip, 0, 0, 0, 0, 0])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [4, strip + 1, 0, 0, 0, 0, 0])
+
+    def test_muzzle_flash_rides_the_characters_muzzle(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        flash = vpk_clip_events.muzzle_flash_for(hero.model)
+        archive = self.Archive({flash + "_c"})
+        with mock.patch.object(editor_dispatch, "_stage_archive", return_value=archive):
+            self.dispatch(app, "scene_anim_fx_edit", 0,
+                          [5, hero.uid, 2.5, 6, stage_fx.MUZZLE_BURST, 0, 0])
+        added = self.fx(app)[0]
+        self.assertEqual((added["path"], added["uid"], added["anchor"], added["start_s"],
+                          added["duration_s"]), (flash, hero.uid, "muzzle", 2.5, 0.25))
+        self.assertIn("muzzle flash", app.status)
+        # Without the VPK the table (or the generic flash) still answers.
+        with mock.patch.object(editor_dispatch, "_stage_archive", return_value=None):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [5, hero.uid, 3.0, 8, 0.25, 0, 0])
+        self.assertEqual(self.fx(app)[1]["anchor"], "muzzle_r")
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_fx_edit", 0, [5, 999, 3.0, 6, 0.25, 0, 0])
 
     def test_deleting_the_object_drops_its_cues(self):
         app = self.make_app()

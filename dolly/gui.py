@@ -694,6 +694,9 @@ class DollyApp:
         self.video_reconstructed_audio = tk.BooleanVar(value=False)
         self.video_ae_camera = tk.BooleanVar(value=False)
         self.video_usd_camera = tk.BooleanVar(value=False)
+        # Stage takes with clips or FX: a reference SFX track beside the video.
+        self.video_sfx_ref = tk.BooleanVar(value=True)
+        self._sfx_ref_take = None
         self.clip_audio = None
         self._pending_auto_play = False
         self._take_play_speed = 1.0
@@ -1457,6 +1460,78 @@ class DollyApp:
 
         self._submit("Exporting recorded camera", export_recorded_camera, exported)
 
+    def _stage_sfx_take(self, stage, speed, project):
+        """What the reference SFX of a Stage take needs, frozen at record
+        start (None when the option is off or the shot has no clips or FX)."""
+        from . import stage_sfx
+        ticked = getattr(self, "video_sfx_ref", None)
+        timeline = getattr(self.project, "anim_timeline", None)
+        if not stage or ticked is None or not ticked.get() or not stage_sfx.has_sources(timeline):
+            return None
+        objects = [{"uid": obj.uid, "model": getattr(obj, "model", "") or ""}
+                   for obj in getattr(self.project, "objects", ())]
+        game_path = getattr(self, "game_path", None)
+        game = game_path.get() if game_path is not None else None
+        ffmpeg_var = getattr(self, "ffmpeg_path", None)
+        ffmpeg = ffmpeg_var.get().strip() if ffmpeg_var is not None else ""
+        return {"timeline": copy.deepcopy(timeline), "objects": objects, "speed": float(speed),
+                "duration_s": float(getattr(project, "duration", 0.0) or 0.0), "game": game,
+                "ffmpeg": ffmpeg or "auto"}
+
+    def _export_stage_sfx(self, video):
+        """Write the reference SFX of the finished Stage take on a tracked worker.
+        Never fails the export: every problem is a log line."""
+        take, self._sfx_ref_take = getattr(self, "_sfx_ref_take", None), None
+        if take is None or video is None:
+            return
+        video = Path(video)
+        cancel = getattr(self, "_sfx_ref_cancel", None)
+        if cancel is None:
+            cancel = threading.Event()
+            self._sfx_ref_cancel = cancel
+        if cancel.is_set():
+            return
+        threads = getattr(self, "_sfx_ref_threads", None)
+        if threads is None:
+            threads = []
+            self._sfx_ref_threads = threads
+        threads[:] = [t for t in threads if t.is_alive()]
+
+        def export_reference():
+            # Its own thread: the recorded-camera export may hold the worker,
+            # and a reference track must never block or fail the take.
+            from . import stage_sfx, vpk_models
+            try:
+                try:
+                    vpk = vpk_models.resolve_vpk(take["game"]) if take["game"] else None
+                except (OSError, ValueError):
+                    vpk = None
+                clip_paths = None
+                clips = take["timeline"].get("clips") if isinstance(take["timeline"], dict) else ()
+                if vpk is not None and any(isinstance(c, dict) and not c.get("path") for c in clips or ()):
+                    try:
+                        clip_paths = vpk_models.clip_paths(vpk)
+                    except (OSError, ValueError):
+                        clip_paths = None
+                result = stage_sfx.export_reference(
+                    take["timeline"], take["objects"], video, duration_s=take["duration_s"],
+                    speed=take["speed"], vpk_path=vpk, ffmpeg=take.get("ffmpeg", "auto"),
+                    clip_paths=clip_paths, cancel=cancel)
+                if cancel.is_set():
+                    return
+                self._enqueue_log(result.message())
+                if result.cues is not None:
+                    self._enqueue_log("Reference SFX cue sheet saved to " + str(result.cues))
+                for problem in result.problems[:5]:
+                    self._enqueue_log("Reference SFX: " + problem)
+            except Exception as exc:  # a reference track never fails the export
+                LOG.exception("Reference SFX failed")
+                self._enqueue_log(f"Reference SFX was not written: {exc}")
+
+        worker = threading.Thread(target=export_reference, name="dolly-stage-sfx", daemon=True)
+        threads.append(worker)
+        worker.start()
+
     def _remember_export_folder(self, _event=None):
         """Persist explicit destination edits, never generated per-layer paths."""
         settings = getattr(self, "app_settings", None)
@@ -1819,6 +1894,7 @@ class DollyApp:
                                     ("_usd_camera_take", "video_usd_camera")):
             ticked = getattr(self, variable, None)
             setattr(self, attribute, camera_take if ticked is not None and ticked.get() else None)
+        self._sfx_ref_take = self._stage_sfx_take(stage, speed, camera_project)
         self._pending_auto_play = project is not None
         # Every take that plays an authored project ends with that shot: the path
         # clamps at its last camera, so nothing further can be captured for it.
@@ -1981,6 +2057,7 @@ class DollyApp:
             elif getattr(self, "_active_layer_take", None) is None:
                 self._log("Video saved to " + str(self.video_export.output_path))
                 self._export_camera(self.video_export.output_path, status)
+                self._export_stage_sfx(self.video_export.output_path)
             directory = self._next_take_directory()
             if not directory.is_dir():
                 directory = Path(self.video_path.get()).parent
@@ -1994,7 +2071,7 @@ class DollyApp:
                 # the selected pass takes start immediately afterwards.
                 self.status_text.set("Color take saved. Recording the selected passes…")
         elif state in ("failed", "cancelled"):
-            self._ae_camera_take = self._usd_camera_take = None
+            self._ae_camera_take = self._usd_camera_take = self._sfx_ref_take = None
             screenshot_ui.abandon(self)
             layered = self.layer_pipeline.failed()
             if layered:
@@ -2593,6 +2670,10 @@ class DollyApp:
                        getattr(self, "video_usd_camera_check", None)):
             if widget is not None:
                 _set_widget_state(widget, check_state)
+        sfx_check = getattr(self, "video_sfx_ref_check", None)
+        if sfx_check is not None:
+            # Reference SFX reads the Stage Anim timeline: Stage takes only.
+            _set_widget_state(sfx_check, check_state if self._stage_export else "disabled")
         if self._stage_export:
             # Reconstructed audio rebuilds a replay's voices: a live stage has none.
             _set_var(self.video_reconstructed_audio, False)
@@ -6776,6 +6857,12 @@ class DollyApp:
                 LOG.exception("Capture shortcut cleanup failed during editor shutdown")
             self.capture_hotkey = None
         self.closed = True
+        sfx_cancel = getattr(self, "_sfx_ref_cancel", None)
+        if sfx_cancel is not None:
+            sfx_cancel.set()
+        for worker in getattr(self, "_sfx_ref_threads", ()):
+            if worker.is_alive():
+                worker.join(timeout=2.0)
         self.operations.shutdown()
         # A page switch may still have its window fit waiting for idle.
         for name in ("_fit_job", "_refit_job"):

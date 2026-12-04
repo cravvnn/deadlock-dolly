@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "dolly_rig_pose.hpp"
+
 namespace dolly::stage_fx {
 namespace {
 
@@ -173,6 +175,47 @@ double content_end(const Config& config) noexcept {
     return end;
 }
 
+void angles_rotation(const float angles[3], float rotation[4]) noexcept {
+    rig::BoneAngles turn;
+    turn.pitch = angles && std::isfinite(angles[0]) ? angles[0] : 0.0f;
+    turn.yaw = angles && std::isfinite(angles[1]) ? angles[1] : 0.0f;
+    turn.roll = angles && std::isfinite(angles[2]) ? angles[2] : 0.0f;
+    const rig::Quat q = rig::angles_quat(turn);
+    rotation[0] = q.x;
+    rotation[1] = q.y;
+    rotation[2] = q.z;
+    rotation[3] = q.w;
+}
+
+bool place_on_frame(const float base[3], const float rotation[4], const Cue& cue,
+                    float origin[3], float angles[3]) noexcept {
+    if (!base || !rotation || !origin || !angles)
+        return false;
+    for (int i = 0; i < 4; ++i)
+        if (!std::isfinite(rotation[i]) || (i < 3 && !std::isfinite(base[i])))
+            return false;
+    const rig::Quat frame =
+        rig::quat_normalize({rotation[0], rotation[1], rotation[2], rotation[3]});
+    float offset[3]{};
+    rig::quat_rotate(frame, cue.position, offset);
+    float local_rotation[4]{};
+    angles_rotation(cue.angles, local_rotation);
+    const rig::Quat turn{local_rotation[0], local_rotation[1], local_rotation[2],
+                         local_rotation[3]};
+    const rig::BoneAngles world = rig::quat_angles(rig::quat_multiply(frame, turn));
+    float placed[3]{}, turned[3]{world.pitch, world.yaw, world.roll};
+    for (int i = 0; i < 3; ++i) {
+        placed[i] = base[i] + offset[i];
+        if (!std::isfinite(placed[i]) || !std::isfinite(turned[i]))
+            return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        origin[i] = placed[i];
+        angles[i] = turned[i];
+    }
+    return true;
+}
+
 std::string display_name(const char* path) {
     if (!path)
         return "Effect";
@@ -258,6 +301,24 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
         return whole(pose[1], 0, 4294967295.0) && whole(pose[2], 0, kAnchorCount - 1) &&
                pose[3] >= kScaleMin && pose[3] <= kScaleMax && pose[4] >= 0 &&
                pose[4] <= kCp1Max && whole(pose[5], 0, kTrackMax) && zero_from(6);
+    if (pose[0] == kEditPlace) {
+        if (!whole(pose[4], 0, kPlaceReset) || pose[5] != 0.0 || !whole(pose[6], 0, 1))
+            return false;
+        if (pose[4] == kPlaceReset)
+            return pose[1] == 0.0 && pose[2] == 0.0 && pose[3] == 0.0;
+        // The cue's own limit (an offset or a world point) is the editor's check.
+        const double limit = pose[4] == kPlaceAngles ? kAngleLimit : kPositionLimit;
+        for (int i = 1; i <= 3; ++i)
+            if (std::abs(pose[i]) > limit)
+                return false;
+        return true;
+    }
+    if (pose[0] == kEditClipFx)
+        return value == 0.0 && whole(pose[1], 0, kClipStripMax - 1) && zero_from(2);
+    if (pose[0] == kEditMuzzle)
+        return value == 0.0 && whole(pose[1], 1, 4294967295.0) && pose[2] >= 0 &&
+               pose[2] <= kStartMax && whole(pose[3], double(Anchor::Muzzle), double(Anchor::MuzzleR)) &&
+               pose[4] >= kDurationMin && pose[4] <= kDurationMax && zero_from(5);
     return false;
 }
 

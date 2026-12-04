@@ -157,6 +157,7 @@ def configure(app):
     playhead = float(_value(app, "shot_time", 0) or 0)
     playback_speed, playback_rate = _playback_values(app)
     video_fps, video_bitrate, video_encoder, video_fixed_step, video_speed, video_depth, video_depth_exr = _video_values(app)
+    stage_active = bool(status.get("stage_map"))
     values = editor_view.editor_values(
         active=active, settings=settings, project=app.project, selected=selected,
         count=count, playhead=playhead, status=status, busy=app.busy,
@@ -168,11 +169,11 @@ def configure(app):
         layers={layer: _value(app, "video_layer_" + layer, False) for layer in ("world", "players", "effects")},
         video_ae_camera=bool(_value(app, "video_ae_camera", False)),
         video_usd_camera=bool(_value(app, "video_usd_camera", False)),
+        video_sfx_ref=stage_active and bool(_value(app, "video_sfx_ref", False)),
         renderlock_exporting=bool(getattr(app, "_renderlock_cancel", None) is not None and app.busy),
     )
     # A Stage session (no replay) hides the native Replay-only controls and
     # keeps the stage fixed-step rate in sync with controller export timing.
-    stage_active = bool(status.get("stage_map"))
     values["stage"] = stage_active
     # One snapshot of the export timing, read and published under its lock so
     # the worker's suspend / resume can never be overwritten by a stale read.

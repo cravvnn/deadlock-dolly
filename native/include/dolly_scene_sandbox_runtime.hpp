@@ -147,6 +147,13 @@ struct RigInfo {
     // prop's offset in this frame.
     rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
     std::uint32_t attach_valid = 0;
+    // World frame of each muzzle socket (rig::Muzzle: main, left, right) on
+    // the last solve, bit per socket that resolved; `muzzle_authored` marks
+    // the sockets the model authors (a clear bit with a set valid bit rides a
+    // weapon bone found by name). Stage FX muzzle anchors ride these.
+    rig::BoneTransform muzzle_frames[3]{};
+    std::uint32_t muzzle_valid = 0;
+    std::uint32_t muzzle_authored = 0;
     // World frame of every bone on the last solve (one per `names` entry):
     // what a prop attached to any bone rides on, and the frame the viewport
     // gizmo converts that prop's drags through (rig::resolve_attach_frame).

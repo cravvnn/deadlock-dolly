@@ -3,8 +3,10 @@
 #include "dolly_source2_kv3.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 #include <limits>
 #include <utility>
 
@@ -748,21 +750,25 @@ bool load_model_resource(const std::uint8_t* data, std::size_t size, ModelResour
         for (const auto& def : result.constraints.defs)
             for (const auto& target : def.targets)
                 wants_attachments = wants_attachments || target.attachment;
-        if (wants_attachments) {
-            read_attachments(doc.root["m_attachments"], result.constraints.attachments);
-            std::size_t from = 0;
-            while (result.constraints.attachments.empty()) {
-                const s2::ResourceBlock* mdat = next_block(resource, "MDAT", from);
-                if (!mdat)
-                    break;
-                try {
-                    const s2::Kv3Doc mesh = resource.decode_kv3_block(*mdat, false);
-                    read_attachments(mesh.root["m_attachments"], result.constraints.attachments);
-                } catch (...) {
-                    // A mesh block that does not decode carries no attachments.
-                }
+        // Every model's attachments are read: the muzzle sockets come from
+        // them even when no constraint names one.
+        std::vector<ModelAttachment> attachments;
+        read_attachments(doc.root["m_attachments"], attachments);
+        std::size_t from = 0;
+        while (attachments.empty()) {
+            const s2::ResourceBlock* mdat = next_block(resource, "MDAT", from);
+            if (!mdat)
+                break;
+            try {
+                const s2::Kv3Doc mesh = resource.decode_kv3_block(*mdat, false);
+                read_attachments(mesh.root["m_attachments"], attachments);
+            } catch (...) {
+                // A mesh block that does not decode carries no attachments.
             }
         }
+        pick_muzzles(attachments, result.constraints.muzzles);
+        if (wants_attachments)
+            result.constraints.attachments = std::move(attachments);
         out = std::move(result);
         return true;
     } catch (const std::exception& e) {
@@ -994,10 +1000,108 @@ bool bind_target(const ConstraintBone& record, const ConstraintList& list, const
 
 }  // namespace
 
+namespace {
+
+std::string lowered(std::string_view text) {
+    std::string out(text);
+    for (char& ch : out)
+        ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    return out;
+}
+
+const ModelAttachment* attachment_named(const std::vector<ModelAttachment>& list,
+                                        std::string_view name) {
+    for (const ModelAttachment& item : list)
+        if (lowered(item.name) == name)
+            return &item;
+    return nullptr;
+}
+
+void take_socket(const ModelAttachment* item, MuzzleSocket& out) {
+    if (!item || item->influence.empty())
+        return;
+    out.valid = true;
+    out.name = item->name;
+    out.influence = item->influence;
+    for (int axis = 0; axis < 3; ++axis)
+        out.position[axis] = item->position[axis];
+    out.rotation = item->rotation;
+}
+
+int bone_named(const Skeleton& skeleton, std::string_view name) {
+    for (std::size_t bone = 0; bone < skeleton.size(); ++bone)
+        if (lowered(skeleton.names[bone]) == name)
+            return int(bone);
+    return -1;
+}
+
+}  // namespace
+
+void pick_muzzles(const std::vector<ModelAttachment>& attachments,
+                  MuzzleSocket out[kMuzzleCount]) {
+    for (std::size_t slot = 0; slot < kMuzzleCount; ++slot)
+        out[slot] = MuzzleSocket{};
+    static constexpr std::string_view kMain[] = {
+        "muzzle_flash",     "muzzle_fx",      "muzzle_flash_r", "muzzle_flash_right",
+        "muzzle_flash_top", "muzzle_flash_1", "muzzle_fx1",     "muzzle_flash_large"};
+    static constexpr std::string_view kLeft[] = {"muzzle_flash_l", "muzzle_flash_left",
+                                                 "muzzle_fx_l"};
+    static constexpr std::string_view kRight[] = {"muzzle_flash_r", "muzzle_flash_right",
+                                                  "muzzle_fx_r"};
+    auto first = [&](const auto& names, MuzzleSocket& socket) {
+        for (std::string_view name : names) {
+            take_socket(attachment_named(attachments, name), socket);
+            if (socket.valid)
+                return;
+        }
+    };
+    MuzzleSocket& main = out[std::size_t(Muzzle::Main)];
+    first(kMain, main);
+    for (std::size_t i = 0; !main.valid && i < attachments.size(); ++i)
+        if (lowered(attachments[i].name).rfind("muzzle", 0) == 0)
+            take_socket(&attachments[i], main);
+    first(kLeft, out[std::size_t(Muzzle::Left)]);
+    first(kRight, out[std::size_t(Muzzle::Right)]);
+}
+
+void bind_muzzles(const MuzzleSocket sockets[kMuzzleCount], const Skeleton& skeleton,
+                  BoundMuzzle out[kMuzzleCount]) {
+    for (std::size_t slot = 0; slot < kMuzzleCount; ++slot) {
+        out[slot] = BoundMuzzle{};
+        const MuzzleSocket& socket = sockets[slot];
+        if (!socket.valid)
+            continue;
+        const int bone = bone_named(skeleton, lowered(socket.influence));
+        if (bone < 0)
+            continue;
+        out[slot].bone = bone;
+        out[slot].authored = true;
+        for (int axis = 0; axis < 3; ++axis)
+            out[slot].position[axis] = socket.position[axis];
+        out[slot].rotation = socket.rotation;
+    }
+    static constexpr std::string_view kMainBones[] = {
+        "muzzle_flash",  "muzzle_fx",     "weapontip", "weaponend", "gun_main_end",
+        "weapon_bone_r", "weapon_hand_r", "weapon",    "gun"};
+    static constexpr std::string_view kLeftBones[] = {"muzzle_fx_l", "weapon_hand_l",
+                                                      "weapon_bone_l"};
+    auto fallback = [&](const auto& names, BoundMuzzle& slot) {
+        for (std::size_t i = 0; slot.bone < 0 && i < std::size(names); ++i)
+            slot.bone = bone_named(skeleton, names[i]);
+    };
+    fallback(kMainBones, out[std::size_t(Muzzle::Main)]);
+    fallback(kLeftBones, out[std::size_t(Muzzle::Left)]);
+    if (out[std::size_t(Muzzle::Right)].bone < 0) {
+        out[std::size_t(Muzzle::Right)] = out[std::size_t(Muzzle::Main)];
+        out[std::size_t(Muzzle::Right)].authored = false;
+    }
+}
+
 ConstraintRig bind_constraints(const ConstraintList& list, const Skeleton& skeleton) {
     ConstraintRig rig;
     if (!valid_skeleton(skeleton))
         return rig;
+    bind_muzzles(list.muzzles, skeleton, rig.muzzles);
     const std::size_t count = skeleton.size();
     rig.bone_count = count;
     rig.constrained.assign(count, char(0));
