@@ -1,6 +1,7 @@
 #include "dolly_rig_expressions.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_depth.hpp"
+#include "dolly_rig_appearance.hpp"
 #include <cstring>
 #include <vector>
 #include <cmath>
@@ -192,6 +193,35 @@ static void rail_motion_regressions() {
     ImGui::SetCurrentContext(previous);
     snapshot = saved;
 }
+// Opens the f::Combo `combo` in `host` and clicks the row `index` through the
+// same SafeButtonBehavior the user's click takes.
+template <class Frame>
+static void pick_combo_row(ImGuiContext* ctx, ImGuiWindow* host, const char* combo, int index,
+                           Frame&& frame) {
+    require(host != nullptr, "Combo pick: the drawer window is missing");
+    ctx->NavNextActivateId = host->GetID(combo);
+    frame();
+    frame();
+    require(!ctx->OpenPopupStack.empty() && ctx->OpenPopupStack.back().Window,
+            "Combo pick: the dropdown did not open");
+    ImGuiWindow* list = ctx->OpenPopupStack.back().Window;
+    // A tall list scrolls inside ##combo-scroll; the rows live there then.
+    for (auto* window : ctx->Windows)
+        if (window->Active && window->ParentWindow == list &&
+            std::strstr(window->Name, "##combo-scroll"))
+            list = window;
+    const ImGuiID row = ImHashData(&index, sizeof(index), list->IDStack.back());
+    ctx->NavNextActivateId = ImHashStr("##item", 0, row);
+    frame();
+    frame();
+}
+
+// The Asset Browser category dropdown.
+template<class Frame>
+static void pick_sandbox_filter(ImGuiContext* ctx, ImGuiWindow* host, int index, Frame&& frame) {
+    pick_combo_row(ctx, host, "##sandbox-filter", index, frame);
+}
+
 static void sandbox_regressions() {
     auto* previous = ImGui::GetCurrentContext();
     const auto saved_snapshot = snapshot;
@@ -424,6 +454,44 @@ static void sandbox_regressions() {
     require(prewarm, "Library did not prewarm once");
     require(panel.sandbox_page() == 1, "Library did not select its page");
     require(find("##sandbox-grid") != nullptr, "The asset browser grid did not draw");
+    // The category dropdown applies the picked row and narrows the grid
+    // (it used to read the returned index as a flag and drop the pick).
+    {
+        namespace sc = dolly::sandbox_catalog;
+        require(panel.sandbox_filter() == unsigned(sc::Filter::All) &&
+                    panel.sandbox_visible_count() == 4,
+                "Asset browser: the fixture grid does not list all four models");
+        pick_sandbox_filter(ctx, drawer(), int(sc::Filter::Vehicles), frame);
+        require(panel.sandbox_filter() == unsigned(sc::Filter::Vehicles),
+                "Asset browser: picking Vehicles did not change the category");
+        require(panel.sandbox_visible_count() == 1,
+                "Asset browser: the Vehicles category did not filter the grid");
+        require(ctx->OpenPopupStack.empty(), "Asset browser: the dropdown stayed open");
+        pick_sandbox_filter(ctx, drawer(), int(sc::Filter::Props), frame);
+        require(panel.sandbox_filter() == unsigned(sc::Filter::Props) &&
+                    panel.sandbox_visible_count() == 1,
+                "Asset browser: picking Props did not filter the grid");
+        // Lights ignore categories: the dropdown is disabled there and keeps
+        // the remembered Props category for when the user switches back.
+        ctx->NavNextActivateId = drawer()->GetID("Lights##sandbox-source");
+        frame();
+        frame();
+        ctx->NavNextActivateId = drawer()->GetID("##sandbox-filter");
+        frame();
+        frame();
+        require(ctx->OpenPopupStack.empty(),
+                "Asset browser: the category dropdown opened on the Lights tab");
+        require(panel.sandbox_filter() == unsigned(sc::Filter::Props),
+                "Asset browser: the Lights tab lost the Props category");
+        ctx->NavNextActivateId = drawer()->GetID("Props##sandbox-source");
+        frame();
+        frame();
+        pick_sandbox_filter(ctx, drawer(), int(sc::Filter::All), frame);
+        require(panel.sandbox_filter() == unsigned(sc::Filter::All) &&
+                    panel.sandbox_visible_count() == 4,
+                "Asset browser: picking All did not restore the full grid");
+        settle();
+    }
     // Collapsed by default; the placement controls only exist once opened.
     require(!panel.sandbox_disclosure(0), "Placement options is not collapsed by default");
     ctx->NavNextActivateId = drawer()->GetID("Placement options");
@@ -2399,6 +2467,25 @@ static void rail_left_captures(const char* output) {
     frame();
     settle(40);
     capture("left_library");
+    // 2a. The category dropdown applies its pick: Characters narrows the grid
+    //     to a subset of All (the real catalog may be absent on CI).
+    {
+        namespace sc = dolly::sandbox_catalog;
+        const std::size_t all = panel.sandbox_visible_count();
+        pick_sandbox_filter(ctx, drawer(), int(sc::Filter::Characters), frame);
+        require(panel.sandbox_filter() == unsigned(sc::Filter::Characters),
+                "Left rail capture: picking Characters did not change the category");
+        require(panel.sandbox_visible_count() <= all &&
+                    (all == 0 || panel.sandbox_visible_count() < all),
+                "Left rail capture: the Characters category did not filter the grid");
+        settle(10);
+        capture("left_library_characters");
+        pick_sandbox_filter(ctx, drawer(), int(sc::Filter::All), frame);
+        require(panel.sandbox_filter() == unsigned(sc::Filter::All) &&
+                    panel.sandbox_visible_count() == all,
+                "Left rail capture: picking All did not restore the grid");
+        settle(10);
+    }
     // 3. Scene: selected light with its 3D gizmo and light helper.
     sb.selected = 1;
     sb.sequence = 12;
@@ -5667,6 +5754,180 @@ static void rig_tab_regressions(const char* output) {
         settle(6);
         require(empty(panel.sandbox_rig_rect(21)),
                 "Appearance: the section outlived the hero's bodygroups");
+        observed_actions.clear();
+    }
+
+    // 9h. Prop Attachment (Scene drawer prop inspector): the Character
+    //     dropdown attaches the crate keeping its world pose, the socket pills
+    //     and the Any bone list retarget it, Snap to bone zeroes the offset and
+    //     Detach bakes the world pose back; each is one action 194.
+    {
+        namespace rig = dolly::rig;
+        namespace ss = dolly::scene_sandbox;
+        // The runtime publishes every bone's world frame for any-bone props.
+        info->bone_frames.assign(info->names.size(), rig::BoneTransform{});
+        for (std::size_t bone = 0; bone < info->names.size(); ++bone) {
+            const float yaw[3]{0.0f, float(bone) * 15.0f, 0.0f};
+            const float origin[3]{info->world_origins[bone * 3], info->world_origins[bone * 3 + 1],
+                                  info->world_origins[bone * 3 + 2]};
+            require(rig::local_transform(origin, yaw, 1.0f, info->bone_frames[bone]),
+                    "Attachment: fixture bone frame");
+        }
+        auto publish = [&](const auto& edit) {
+            auto poses = std::make_shared<rig::PoseConfig>(*dolly::rig_pose_stub);
+            poses->sequence += 1;
+            edit(*poses);
+            dolly::rig_pose_stub = poses;
+            settle(3);
+        };
+        const auto sent = [&](unsigned op, unsigned parent, std::uint32_t target) {
+            rig::AttachRequest request;
+            return observed_actions.size() == 1 &&
+                   observed_actions[0].action == dolly::EditorAction::SceneSandboxAttach &&
+                   rig::decode_attach_request(observed_actions[0].value, request) &&
+                   request.index == 0 && request.op == op && request.parent == parent &&
+                   request.target == target;
+        };
+        // The crate's world pose, re-derived from the offset the drawer sent.
+        const auto free_crate = crate;
+        const auto lands_on_crate = [&](const rig::BoneTransform& frame) {
+            double local[7]{}, world[7]{};
+            for (int i = 0; i < 7; ++i)
+                local[i] = observed_actions[0].pose[std::size_t(i)];
+            if (!rig::attached_pose_to_world(frame, local, world))
+                return false;
+            for (int axis = 0; axis < 3; ++axis)
+                if (std::abs(world[axis] - free_crate.position[axis]) > 1e-2)
+                    return false;
+            return std::abs(world[6] - free_crate.scale) < 1e-4;
+        };
+        // The editor stores the sent offset on the prop's row.
+        const auto store_offset = [&] {
+            const auto& pose = observed_actions[0].pose;
+            for (int axis = 0; axis < 3; ++axis) {
+                crate.position[axis] = float(pose[std::size_t(axis)]);
+                crate.angles[axis] = float(pose[std::size_t(axis) + 3]);
+            }
+            crate.scale = float(pose[6]);
+            sb.sequence += 1;
+        };
+        ss::Transform root{};
+        require(ss::build_transform(hero, root), "Attachment: hero transform");
+        rig::BoneTransform hero_frame{};
+        for (int axis = 0; axis < 3; ++axis)
+            hero_frame.position[axis] = root.position[axis];
+        hero_frame.scale = root.scale;
+        hero_frame.rotation = {root.quat[0], root.quat[1], root.quat[2], root.quat[3]};
+
+        // The Scene pill slides off while the Rig drawer is open.
+        panel.close_rail_drawers();
+        settle(40);
+        press("##rail-tab6");
+        settle(40);
+        sb.selected = 0;
+        sb.sequence += 1;
+        ctx->NavNextActivateId = drawer()->GetID("Scene (2)##scene-page");
+        frame();
+        settle(30);
+        require(panel.rail_scene_drawer_open() && panel.sandbox_selection() == 0,
+                "Attachment: the Scene drawer did not open on the crate");
+        io.AddMousePosEvent(-100, -100);
+        ctx->NavNextActivateId = drawer()->GetID("Attachment");
+        frame();
+        settle(10);
+        // Character: Haze. Keep world pose (the default): the crate stays put.
+        observed_actions.clear();
+        pick_combo_row(ctx, drawer(), "##sandbox-attach-parent", 1, frame);
+        settle(3);
+        require(sent(rig::kAttachOpAttach, 1, std::uint32_t(rig::AttachPoint::HandR)),
+                "Attachment: picking Haze did not send one attach to Hand R");
+        require(lands_on_crate(hero_frame), "Attachment: Keep world pose moved the crate");
+        store_offset();
+        publish([&](rig::PoseConfig& poses) {
+            rig::PoseEntry entry;
+            entry.uid = crate.uid;
+            entry.pose.attach = {hero.uid, rig::AttachPoint::HandR};
+            poses.entries.push_back(entry);
+        });
+        settle(4);
+        capture("attachment_ui_warp");
+        // A socket pill retargets; the lit one sends nothing.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Hand R##sandbox-attach-socket0");
+        frame();
+        settle(3);
+        require(observed_actions.empty(), "Attachment: the lit socket sent again");
+        ctx->NavNextActivateId = drawer()->GetID("Head##sandbox-attach-socket2");
+        frame();
+        settle(3);
+        require(sent(rig::kAttachOpAttach, 1, std::uint32_t(rig::AttachPoint::Head)),
+                "Attachment: the Head pill did not retarget");
+        // Any bone: the list holds the skeleton; a pick sends its bone key and
+        // the crate still lands on its world pose through that bone.
+        constexpr int kBone = 9;
+        observed_actions.clear();
+        pick_combo_row(ctx, drawer(), "##sandbox-attach-bone", kBone, frame);
+        settle(3);
+        require(sent(rig::kAttachOpAttach, 1, rig::bone_key(info->names[kBone])),
+                "Attachment: the Any bone list did not send the bone key");
+        require(lands_on_crate(info->bone_frames[kBone]),
+                "Attachment: Keep world pose onto a bone moved the crate");
+        store_offset();
+        publish([&](rig::PoseConfig& poses) {
+            poses.entries.back().pose.attach.bone = rig::bone_key(info->names[kBone]);
+        });
+        // Snap to bone: the same bone, a zero offset.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Snap to bone##sandbox-attach-snap");
+        frame();
+        settle(3);
+        require(sent(rig::kAttachOpAttach, 1, rig::bone_key(info->names[kBone])),
+                "Attachment: Snap to bone did not send one attach");
+        require(observed_actions[0].pose[0] == 0.0 && observed_actions[0].pose[1] == 0.0 &&
+                    observed_actions[0].pose[2] == 0.0 && observed_actions[0].pose[3] == 0.0 &&
+                    observed_actions[0].pose[4] == 0.0 && observed_actions[0].pose[5] == 0.0 &&
+                    std::abs(observed_actions[0].pose[6] - 1.0) < 1e-5,
+                "Attachment: Snap to bone kept an offset");
+        store_offset();
+        settle(3);
+        // Detach: the crate's row (a bone-local offset now) bakes to world.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Detach##sandbox-attach-detach");
+        frame();
+        settle(3);
+        require(sent(rig::kAttachOpDetach, 0, 0), "Attachment: Detach did not send op 0");
+        {
+            const double row[7]{crate.position[0], crate.position[1], crate.position[2],
+                                crate.angles[0],   crate.angles[1],   crate.angles[2],
+                                crate.scale};
+            double world[7]{};
+            require(rig::attached_pose_to_world(info->bone_frames[kBone], row, world),
+                    "Attachment: detach fixture");
+            for (int axis = 0; axis < 3; ++axis)
+                require(std::abs(observed_actions[0].pose[std::size_t(axis)] - world[axis]) <
+                            1e-2,
+                        "Attachment: Detach did not bake the world pose");
+        }
+        // Character: None detaches as well.
+        observed_actions.clear();
+        pick_combo_row(ctx, drawer(), "##sandbox-attach-parent", 0, frame);
+        settle(3);
+        require(sent(rig::kAttachOpDetach, 0, 0), "Attachment: None did not detach");
+        // A free prop picking None again sends nothing.
+        publish([&](rig::PoseConfig& poses) { poses.entries.resize(1); });
+        observed_actions.clear();
+        pick_combo_row(ctx, drawer(), "##sandbox-attach-parent", 0, frame);
+        settle(3);
+        require(observed_actions.empty(), "Attachment: None on a free prop sent an action");
+        info->bone_frames.clear();
+        crate = free_crate;
+        sb.selected = 1;
+        sb.sequence += 1;
+        panel.close_rail_drawers();
+        settle(40);
+        press("##rail-tab7");
+        settle(40);
+        require(panel.rail_rig_drawer_open(), "Attachment: the Rig drawer did not come back");
         observed_actions.clear();
     }
 

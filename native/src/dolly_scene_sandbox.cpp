@@ -1066,6 +1066,39 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     return true;
 }
 
+std::uint32_t light_shadow_maps(const Item& item) noexcept {
+    if (!item.is_light || !item.visible() || !item.cast_shadows())
+        return 0;
+    if (uses_barn_light(item.light_type)) {
+        BarnLight light{};
+        return build_barn_light(item, light) && light.cast_shadows ? light.count : 0u;
+    }
+    alignas(16) unsigned char desc[kLightDescBytes]{};
+    if (!build_light_desc(item, desc))
+        return 0;
+    return desc[kDescCastShadows] ? 1u : 0u;
+}
+
+const char* light_shadow_hint(std::uint32_t wire_type) noexcept {
+    switch (wire_type) {
+    case kWireOmni:
+        return "Props, characters and the world block this light. An omni renders up to six "
+               "shadow maps, the most expensive light to shadow.";
+    case kWireSpot:
+        return "Props, characters and the world block this light. Cones wider than 45\xC2\xB0 "
+               "render five shadow maps instead of one.";
+    case kWireBarn:
+        return "Props, characters and the world block this light through one projector shadow "
+               "map.";
+    case kWireDirectional:
+    case kWireOrtho:
+        return "Props, characters and the world block this parallel light through one dynamic "
+               "shadow map.";
+    default:
+        return "Props, characters and the world block this light.";
+    }
+}
+
 void copy_barn_desc(unsigned char* destination, const unsigned char* source) noexcept {
     if (!destination || !source || destination == source)
         return;

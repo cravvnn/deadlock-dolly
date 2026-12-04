@@ -145,7 +145,8 @@ void test_attach_rows() {
             "a prop never rides on itself");
     PropAttach out;
     const float good[3] = {5, 0, 0};
-    require(!decode_attach_row(kAttachKey | (5u << 16), good, 7, out), "an unknown point");
+    require(!decode_attach_row(kAttachKey | (5u << 16), good, 7, out),
+            "a bone row with the bare bone bit");
     require(!decode_attach_row(kAttachKey | (1u << 24), good, 7, out), "stray key bits");
     require(!decode_attach_row(kAttachKey, good, 5, out), "a self parent");
     const float zero[3] = {0, 0, 0};
@@ -156,6 +157,215 @@ void test_attach_rows() {
     require(!decode_attach_row(kAttachKey, big, 7, out), "a low word above 16 bits");
     require(decode_attach_row(kAttachKey, good, 7, out) && out.parent == 5, "first row");
     require(!decode_attach_row(kAttachKey | (2u << 16), good, 7, out), "a second row");
+}
+
+// Any-bone attachment: the 0x106 row with point 5 carries a full bone key
+// exactly; socket rows keep their legacy bytes.
+void test_attach_bone_rows() {
+    // Legacy socket rows are byte-identical to the original encoding.
+    {
+        std::uint32_t key = 0;
+        float v[3]{};
+        require(encode_attach_row(PropAttach{0x00012345u, AttachPoint::Chest}, 7, key, v) &&
+                    key == (kAttachKey | (4u << 16)) && v[0] == float(0x2345) &&
+                    v[1] == float(0x0001) && v[2] == 0.0f,
+                "a socket row keeps the legacy encoding");
+    }
+    const char* names[] = {"weapon_r", "spine_2", "head", "hand_R", "jaw", "ankle_L"};
+    for (const char* name : names) {
+        for (std::uint32_t parent : {1u, 65536u, 0xFFFFFFFFu}) {
+            PropAttach in;
+            in.parent = parent;
+            in.bone = bone_key(name);
+            std::uint32_t key = 0;
+            float v[3]{};
+            require(encode_attach_row(in, 7, key, v), std::string("bone row encodes ") + name);
+            require(is_attach_key(key) && !is_bone_key(key) && ((key >> 16) & 0xFFu) == 5u,
+                    "a bone row is an attach row with point 5");
+            require(v[2] == std::floor(v[2]) && v[2] >= 0 && v[2] <= 16777215.0f,
+                    "the low 24 key bits are an exact float");
+            PropAttach out;
+            require(decode_attach_row(key, v, 7, out) && out.same(in) && out.on_bone() &&
+                        out.bone == in.bone && out.parent == parent,
+                    std::string("bone row round-trips ") + name);
+        }
+    }
+    // The bare bit, a socket with bone bits and an unknown point are refused.
+    PropAttach bare;
+    bare.parent = 3;
+    bare.bone = kBoneKeyBit;
+    std::uint32_t key = 0;
+    float v[3]{};
+    require(!encode_attach_row(bare, 7, key, v), "the bare bone bit is not a bone");
+    PropAttach out;
+    const float good[3] = {5, 0, 0};
+    require(!decode_attach_row(kAttachKey | (6u << 16), good, 7, out), "point 6 is unknown");
+    const float frac[3] = {5, 0, 12.5f};
+    require(!decode_attach_row(kAttachKey | (5u << 16) | (3u << 24), frac, 7, out),
+            "a fractional bone word");
+    const float big[3] = {5, 0, 16777216.0f};
+    require(!decode_attach_row(kAttachKey | (5u << 16), big, 7, out), "a bone word above 24 bits");
+    require(!decode_attach_row(kAttachKey | (2u << 16) | (1u << 24), good, 7, out),
+            "a socket row with bone bits");
+    // A socket and a bone on the same parent are different attachments.
+    PropAttach socket{3, AttachPoint::Head};
+    PropAttach bone = socket;
+    bone.bone = bone_key("head");
+    require(!socket.same(bone) && !bone.same(socket), "socket and bone differ");
+    // Through the whole block: old socket rows and new bone rows side by side.
+    RigWireBlock block{};
+    std::memcpy(block.header.magic, kWireMagic, sizeof(kWireMagic));
+    block.header.abi = kWireAbi;
+    block.header.sequence = 2;
+    encode_attach_row(PropAttach{3, AttachPoint::HandR}, 9, key, v);
+    block.rows[0] = RigWireRow{9, key, {v[0], v[1], v[2]}};
+    PropAttach spine;
+    spine.parent = 3;
+    spine.bone = bone_key("spine_2");
+    encode_attach_row(spine, 10, key, v);
+    block.rows[1] = RigWireRow{10, key, {v[0], v[1], v[2]}};
+    block.header.count = 2;
+    PoseConfig config;
+    require(decode(block, config) && config.rejected == 0, "mixed attach block decodes");
+    const Pose* nine = config.find(9);
+    const Pose* ten = config.find(10);
+    require(nine && !nine->attach.on_bone() && nine->attach.point == AttachPoint::HandR,
+            "the socket prop decodes as before");
+    require(ten && ten->attach.on_bone() && ten->attach.bone == bone_key("spine_2"),
+            "the bone prop rides on spine_2");
+}
+
+// The Attachment action's packed value is an exact integer below 2^53.
+void test_attach_requests() {
+    const std::uint32_t targets[] = {0, 4, bone_key("spine_2"), 0xFFFFFFFFu};
+    for (std::uint32_t target : targets)
+        for (std::uint32_t index : {0u, 7u, 63u}) {
+            AttachRequest in;
+            in.index = index;
+            in.op = kAttachOpAttach;
+            in.parent = index == 7 ? 8u : 7u;
+            in.target = target;
+            const double value = encode_attach_request(in);
+            require(value == std::floor(value) && value < 9007199254740992.0,
+                    "an attach request is an exact integer");
+            AttachRequest out;
+            require(decode_attach_request(value, out) && out.index == in.index &&
+                        out.op == in.op && out.parent == in.parent && out.target == in.target,
+                    "an attach request round-trips");
+        }
+    AttachRequest detach;
+    detach.index = 12;
+    AttachRequest out;
+    require(decode_attach_request(encode_attach_request(detach), out) && out.index == 12 &&
+                out.op == kAttachOpDetach,
+            "a detach request round-trips");
+    AttachRequest bad = detach;
+    bad.target = 2;
+    require(!decode_attach_request(encode_attach_request(bad), out), "a detach with a target");
+    bad = AttachRequest{5, kAttachOpAttach, 6, 5};
+    require(!decode_attach_request(encode_attach_request(bad), out), "socket 5 is not a socket");
+    bad = AttachRequest{5, kAttachOpAttach, 6, kBoneKeyBit};
+    require(!decode_attach_request(encode_attach_request(bad), out), "the bare bone bit");
+    bad = AttachRequest{5, kAttachOpAttach, 5, 0};
+    require(!decode_attach_request(encode_attach_request(bad), out), "a prop on itself");
+    bad = AttachRequest{5, 2, 6, 0};
+    require(!decode_attach_request(encode_attach_request(bad), out), "an unknown op");
+    require(!decode_attach_request(1.5, out) && !decode_attach_request(-64, out) &&
+                !decode_attach_request(std::nan(""), out),
+            "a malformed request value");
+}
+
+// Resolve, keep-world, detach bake and gizmo drags through a bone frame.
+void test_attach_frames() {
+    const std::vector<std::string> names{"root", "pelvis", "spine_2", "hand_R"};
+    require(find_bone_key(names, bone_key("SPINE_2")) == 2 &&
+                find_bone_key(names, bone_key("weapon")) == -1 &&
+                find_bone_key(names, 0x106) == -1,
+            "bone keys find their skeleton index (case-insensitive)");
+    std::vector<BoneTransform> frames(names.size());
+    for (std::size_t i = 0; i < frames.size(); ++i)
+        frames[i] = at(float(i) * 10, 0, float(i) * 20);
+    const float yaw[3] = {30, 120, -15};
+    BoneTransform turned{};
+    require(local_transform(frames[2].position, yaw, 1.25f, turned), "turned spine");
+    frames[2] = turned;
+    BoneTransform sockets[kAttachPointCount]{};
+    sockets[std::size_t(AttachPoint::HandR)] = at(1, 2, 3);
+    PropAttach attach;
+    attach.parent = 4;
+    attach.point = AttachPoint::HandR;
+    BoneTransform frame{};
+    require(resolve_attach_frame(attach, names, frames, sockets, 1u, frame) &&
+                frame.position[2] == 3,
+            "a socket resolves to its frame");
+    require(!resolve_attach_frame(attach, names, frames, sockets, 0u, frame),
+            "an unsolved socket does not resolve");
+    attach.bone = bone_key("spine_2");
+    require(resolve_attach_frame(attach, names, frames, sockets, 0u, frame) &&
+                quat_degrees(frame.rotation, turned.rotation) < 1e-3 &&
+                near(frame.scale, 1.25, 1e-6),
+            "any bone resolves to its live world frame");
+    attach.bone = bone_key("weapon");
+    BoneTransform untouched = at(-7, -7, -7);
+    require(!resolve_attach_frame(attach, names, frames, sockets, 1u, untouched) &&
+                untouched.position[0] == -7,
+            "a bone the skeleton lacks falls back (no frame, no NaN)");
+    attach.bone = bone_key("pelvis");
+    frames[1].position[0] = std::nanf("");
+    require(!resolve_attach_frame(attach, names, frames, sockets, 1u, untouched),
+            "a non-finite bone frame never resolves");
+    require(!resolve_attach_frame(PropAttach{}, names, frames, sockets, 1u, untouched),
+            "a free prop has no frame");
+
+    // Keep world pose: world -> local -> world is the identity, so attaching
+    // never makes the prop jump; detach bakes the same world pose back.
+    const double world[7] = {140.0, -35.5, 72.25, 12.0, -64.0, 8.0, 1.5};
+    double local[7]{}, back[7]{};
+    require(attached_pose_to_local(turned, world, local, ss::kScaleMin, ss::kScaleMax),
+            "keep world pose converts into the bone frame");
+    require(near(local[6], 1.5 / 1.25, 1e-6), "local scale divides by the bone scale");
+    require(attached_pose_to_world(turned, local, back), "detach bakes the world pose");
+    for (int axis = 0; axis < 3; ++axis)
+        require(near(back[axis], world[axis], 1e-3), "keep world: no positional jump");
+    BoneTransform want{}, got{};
+    const float want_angles[3] = {float(world[3]), float(world[4]), float(world[5])};
+    const float got_angles[3] = {float(back[3]), float(back[4]), float(back[5])};
+    const float origin[3]{};
+    require(local_transform(origin, want_angles, 1, want) &&
+                local_transform(origin, got_angles, 1, got) &&
+                quat_degrees(want.rotation, got.rotation) < 0.05,
+            "keep world: no rotational jump");
+    require(near(back[6], world[6], 1e-5), "keep world: no scale jump");
+
+    // A viewport drag on an attached prop: a world-space translate / rotate /
+    // scale of the gizmo becomes the bone-local offset that renders there.
+    double dragged[7] = {world[0] + 16, world[1] - 8, world[2] + 4, world[3], world[4] + 45,
+                         world[5], world[6] * 2};
+    double dragged_local[7]{}, shown[7]{};
+    require(attached_pose_to_local(turned, dragged, dragged_local, ss::kScaleMin,
+                                   ss::kScaleMax) &&
+                attached_pose_to_world(turned, dragged_local, shown),
+            "a gizmo drag converts through the bone");
+    for (int axis = 0; axis < 3; ++axis)
+        require(near(shown[axis], dragged[axis], 1e-3), "the dragged prop lands under the cursor");
+    require(near(shown[6], dragged[6], 1e-5) && near(dragged_local[6], world[6] * 2 / 1.25, 1e-5),
+            "S scales an attached prop in world and local terms");
+    const double delta[3] = {dragged_local[0] - local[0], dragged_local[1] - local[1],
+                             dragged_local[2] - local[2]};
+    float rotated[3]{};
+    const float world_delta[3] = {16, -8, 4};
+    quat_rotate(quat_conjugate(turned.rotation), world_delta, rotated);
+    for (int axis = 0; axis < 3; ++axis)
+        require(near(delta[axis], rotated[axis] / 1.25, 1e-3),
+                "a world translate is the inverse-bone-rotated local delta");
+    // Scale clamps to the editor range and a degenerate world scale fails.
+    double huge[7] = {0, 0, 0, 0, 0, 0, 1000};
+    require(attached_pose_to_local(turned, huge, local, ss::kScaleMin, ss::kScaleMax) &&
+                local[6] == double(ss::kScaleMax),
+            "local scale clamps");
+    huge[6] = 0;
+    require(!attached_pose_to_local(turned, huge, local, ss::kScaleMin, ss::kScaleMax),
+            "a zero world scale is refused");
 }
 
 void test_block() {
@@ -593,6 +803,9 @@ int main(int argc, char** argv) {
             return test_installed(true);
         test_mesh_rows();
         test_attach_rows();
+        test_attach_bone_rows();
+        test_attach_requests();
+        test_attach_frames();
         test_block();
         test_labels_and_masks();
         test_spawn_mask_normalization();

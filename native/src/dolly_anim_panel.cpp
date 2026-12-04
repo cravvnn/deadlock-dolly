@@ -24,6 +24,24 @@ namespace f = rail_fields;
 namespace t = rail_theme;
 namespace sr = scene_sandbox_runtime;
 
+// Plain C flips the Anim Camera Lock unless the user bound plain C to an
+// editor action (all 26 wire actions plus the trailing bindable extras) or a
+// Scene Builder chord; the user's binding always wins over the built-in key.
+bool anim_camera_flip_key_claimed() noexcept {
+    static constexpr std::uint16_t kKeyC = 'C';
+    auto plain_c = [](EditorBinding binding) {
+        return binding.vk == kKeyC && binding.modifiers == 0;
+    };
+    for (std::size_t index = 0; index < kEditorBindingCount; ++index)
+        if (plain_c(editor_binding_snapshot(EditorAction(index))))
+            return true;
+    for (EditorAction extra : {EditorAction::FramingGrid, EditorAction::ObjectPickerOpen,
+                               EditorAction::LevelView, EditorAction::ReShade})
+        if (plain_c(editor_binding_snapshot(extra)))
+            return true;
+    return editor_scene_key_matches(kKeyC, 0);
+}
+
 // The dock's four modes share one pill strip (design px from the dock's left).
 constexpr float kModeX[4]{17, 85, 173, 244};
 constexpr float kModeW[4]{64, 84, 67, 56};
@@ -65,7 +83,7 @@ constexpr k::HelpRow kHelpClips[]{{"Drag bar / edges", "Move or trim clip / FX"}
                                   {"Drag diamond", "Retime key"},
                                   {"Right-click", "Easing / strip / FX menu"},
                                   {"Del / Backspace", "Delete selected"}};
-constexpr k::HelpRow kHelpCamera[]{{"Cam / Free", "Lock view to camera path"},
+constexpr k::HelpRow kHelpCamera[]{{"Cam / Free (C)", "Lock view to camera path"},
                                    {"Guides", "Show / hide viewport overlays"},
                                    {"Click / Drag gold", "Jump or retime camera"},
                                    {"Double-click", "View camera"},
@@ -209,11 +227,11 @@ constexpr const char* kGuidesOnTip =
 constexpr ImU32 kCameraGold = IM_COL32(0xE8, 0xB4, 0x4A, 0xFF);
 constexpr ImU32 kCameraGoldBright = IM_COL32(0xFF, 0xD7, 0x7A, 0xFF);
 constexpr const char* kCameraLockOffTip =
-    "Camera preview off (free staging). Click to preview the camera path while scrubbing "
-    "or playing Anim.";
+    "Camera preview off (free staging). Click or press C to preview the camera path while "
+    "scrubbing or playing Anim.";
 constexpr const char* kCameraLockOnTip =
-    "Camera preview on: scrubbing and Space play follow the camera path. Orbiting or "
-    "entering Flight unlocks it.";
+    "Camera preview on: scrubbing and Space play follow the camera path. Press C, orbit or "
+    "enter Flight to stage freely again.";
 constexpr const char* kCameraLockEmptyTip = "Capture a camera (K) first.";
 constexpr const char* kCameraLockNoTrackTip =
     "Add a clip or keyframe first to preview the camera with Anim.";
@@ -1238,6 +1256,25 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         camera_count > 0 && has_tracks && editable && state.owner == EditorOwner::Panel;
     if (!lock_live && editor_anim_camera_lock())
         editor_set_anim_camera_lock(false);
+    // C flips Cam / Free under the same guards as Space: never while typing,
+    // with a modifier held, mid-gesture or modal transform, over a popup, in
+    // Flight, or when a user binding already claims plain C.
+    {
+        const ImGuiID flip_owner = ImGui::GetID("##anim-camera-flip");
+        const bool flip_ready =
+            lock_live && !io.WantTextInput && !anim_.time_editing && !io.KeyCtrl &&
+            !io.KeyAlt && !io.KeyShift && !ImGui::IsAnyItemActive() &&
+            anim_.drag == DragNone && !anim_.bar_drag && !anim_.vbar_drag && !anim_.pan_active &&
+            !sandbox_interaction_active() && !sandbox_gizmo_modal() &&
+            !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+            !anim_camera_flip_key_claimed();
+        if (flip_ready &&
+            ImGui::IsKeyPressed(ImGuiKey_C, ImGuiInputFlags_None, flip_owner)) {
+            editor_set_anim_camera_lock(!editor_anim_camera_lock());
+            ImGui::SetKeyOwner(ImGuiKey_C, flip_owner, ImGuiInputFlags_LockUntilRelease);
+        }
+    }
     const bool lock_on = editor_anim_camera_lock();
     const bool lock_hovered = hovered && lock_visible && mouse_x >= kLockX0 &&
                               mouse_x <= kLockX1 && mouse_y >= std::max(lock_top, kLanesY) &&

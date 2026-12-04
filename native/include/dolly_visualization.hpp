@@ -152,4 +152,41 @@ bool project_visualization_line(const VisualizationView& view, const std::array<
                                 const std::array<double, 3>& b, VisualizationPoint& screen_a,
                                 VisualizationPoint& screen_b) noexcept;
 
+// Free-cam view of the Anim camera: the lens the camera owner renders for an
+// evaluated camera-path pose, as half-angle tangents of the visible frame.
+// `lens_scale` is VisualizationPath::evaluate_pose's lens (tan of the vertical
+// half angle, scaled by the framing aspect; 0 keeps the live lens), `framing`
+// the pose's aspect channel, `fallback_horizontal_fov` the live view's lens,
+// `view_aspect` the rendered image and `matte_aspect` an aspect matte (0 off)
+// that crops the frame. False on any non-finite or degenerate input.
+struct VisualizationFrustumLens {
+    double tan_x = 0, tan_y = 0;
+};
+bool visualization_frustum_lens(double lens_scale, double framing, double fallback_horizontal_fov,
+                                double view_aspect, double matte_aspect,
+                                VisualizationFrustumLens& out) noexcept;
+// World-space wireframe of a camera frustum `depth` units deep: the apex, the
+// focal-plane corners (top-left, top-right, bottom-right, bottom-left, honouring
+// roll) and the up-indicator triangle above the top edge.
+struct VisualizationFrustumWorld {
+    std::array<double, 3> apex{};
+    std::array<std::array<double, 3>, 4> corners{};
+    std::array<std::array<double, 3>, 3> up{};  // left base, apex, right base
+};
+bool visualization_frustum_world(const CameraPose& pose, const VisualizationFrustumLens& lens,
+                                 double depth, VisualizationFrustumWorld& out) noexcept;
+// Projected frustum: four apex edges, four focal-plane edges and the three up
+// triangle edges, each clipped like every other guide; `tag` anchors the CAM
+// label above the up triangle when that point is on screen.
+constexpr std::size_t kVisualizationFrustumLines = 11;
+struct VisualizationFrustum {
+    std::array<VisualizationLine, kVisualizationFrustumLines> lines{};
+    std::size_t line_count = 0;
+    VisualizationPoint tag{};
+    bool tag_visible = false;
+};
+bool project_visualization_frustum(const CameraPose& pose, const VisualizationFrustumLens& lens,
+                                   double depth, const VisualizationView& view,
+                                   VisualizationFrustum& out) noexcept;
+
 } // namespace dolly

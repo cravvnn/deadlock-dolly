@@ -944,6 +944,37 @@ def _scene_rig_prop(app, event, publish):
                    f"{label} {'holds' if added else 'put away'} the {prop}.")
 
 
+def _scene_attach(app, event, publish):
+    """Prop attachment (``editor_wire.SANDBOX_ATTACH_ACTIONS``): attach the prop
+    to a character's socket or any bone with its bone-local offset, or detach
+    it at its baked world pose. One undo step either way; the prop stays
+    selected."""
+    from . import object_picker as picks
+    from . import rig_pose
+    index, op, parent, target = rig_pose.decode_attach_request(event.get("value"))
+    values = _scene_pose_values(event, 7)
+    position, angles, scale = values[0:3], values[3:6], values[6]
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed prop first")
+    label = current[index].name or "the prop"
+    if op == rig_pose.ATTACH_OP_DETACH:
+        project = picks.detach(app.project, index, position=position, angles=angles,
+                               scale=scale)
+        message = f"Detached {label}."
+    else:
+        text = rig_pose.attach_target_text(target)
+        project = picks.attach(app.project, index, parent, text, position=position,
+                               angles=angles, scale=scale)
+        holder = current[parent].name or "the character"
+        where = text.replace("_", " ") if text in rig_pose.ATTACH_POINTS else "a bone"
+        message = f"Attached {label} to {holder} ({where})."
+    # No auto-key: the move keys would mix world and bone-local offsets.
+    app.project = project
+    app._scene_selected = index
+    _scene_changed(app, publish, message)
+
+
 # -- Filmmaker pack (editor_wire.SANDBOX_FILMMAKER_ACTIONS) --------------------
 
 def _scene_add_three_point_rig(app, event, publish):
@@ -2109,6 +2140,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_fx_add(app, event, publish)
     elif action == "scene_anim_fx_edit":
         _scene_anim_fx_edit(app, event, publish)
+    elif action == "scene_sandbox_attach":
+        _scene_attach(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide

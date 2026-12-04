@@ -13,9 +13,10 @@ the old object picker implied, so those shots still open without a migration.
 
 A prop can ride on a character's bone (a hero extra prop): ``attach_uid`` is
 the character's uid and ``attach_bone`` the attach point
-(``rig_pose.ATTACH_POINTS``). Its ``position``, ``angles`` and ``scale`` are
-then the offset in that bone's frame. Both fields are omitted while the prop
-stands on its own.
+(``rig_pose.ATTACH_POINTS``) or the key text of any bone of that character's
+skeleton (``rig_pose.is_attach_bone``, "9a3c12ef"). Its ``position``,
+``angles`` and ``scale`` are then the offset in that bone's frame. Both fields
+are omitted while the prop stands on its own.
 """
 from __future__ import annotations
 
@@ -165,9 +166,10 @@ class PlacedObject:
         if not isinstance(self.attach_bone, str):
             raise ValueError(f"{label} attach bone must be text")
         if self.attach_uid:
-            if self.attach_bone not in rig_pose.ATTACH_POINTS:
+            if not rig_pose.valid_attach_target(self.attach_bone):
                 raise ValueError(f"{label} attach bone must be one of "
-                                 + ", ".join(rig_pose.ATTACH_POINTS))
+                                 + ", ".join(rig_pose.ATTACH_POINTS)
+                                 + " or a bone key")
             if self.is_light or not self.model:
                 raise ValueError(f"{label} only a model prop can ride on a character")
             if self.attach_uid == self.uid:

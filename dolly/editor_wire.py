@@ -260,11 +260,24 @@ CINEMA_ACTIONS = ("set_framing_guide", "set_camera_look_at", "set_camera_focus_t
 #                       0.1..10, pose[4] CP1 radius 0..2000); unused values 0
 # Exact ids: 192 scene_anim_fx_add, 193 scene_anim_fx_edit.
 STAGE_FX_ACTIONS = ("scene_anim_fx_add", "scene_anim_fx_edit")
+# Prop attachment (the Scene drawer's Attachment section on a placed prop),
+# appended strictly after 193:
+#   scene_sandbox_attach: value = rig_pose.encode_attach_request(index, op,
+#                         parent, target): the prop's placed index, op 0
+#                         detach / 1 attach, the character's placed index and
+#                         the socket (0..4, rig_pose.ATTACH_POINTS) or bone key
+#                         (bit 31 set); pose[0..5] = position and angles,
+#                         pose[6] = scale: bone-local on attach (Snap to bone
+#                         zeroes them, Keep world pose keeps the prop in
+#                         place), world on detach (baked so nothing jumps).
+#                         One Undo step either way.
+# Exact id: 194 scene_sandbox_attach.
+SANDBOX_ATTACH_ACTIONS = ("scene_sandbox_attach",)
 EXTRA_ACTIONS += (SANDBOX_ACTIONS + SANDBOX_WORKFLOW_ACTIONS + SANDBOX_RIG_ACTIONS
                   + SANDBOX_CLIP_ACTIONS + SANDBOX_CLOTH_ACTIONS + SANDBOX_DETAIL_ACTIONS
                   + SANDBOX_IK_ACTIONS + SANDBOX_APPEARANCE_ACTIONS + SANDBOX_ANIM_ACTIONS
                   + SANDBOX_LIGHT_ACTIONS + SANDBOX_FILMMAKER_ACTIONS
-                  + CINEMA_ACTIONS + STAGE_FX_ACTIONS)
+                  + CINEMA_ACTIONS + STAGE_FX_ACTIONS + SANDBOX_ATTACH_ACTIONS)
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

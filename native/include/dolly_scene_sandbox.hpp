@@ -580,6 +580,14 @@ struct BarnLight {
 // update (a hidden light has zero color, which the binner skips outright).
 bool build_barn_light(const Item& item, BarnLight& out) noexcept;
 
+// Shadow maps a light row asks the engine for: 0 for a hidden row, a row with
+// Cast shadows off, a prop or an invalid row; directional / ortho one
+// CLightObjectDesc map (+0x3D); spot / omni / barn their shadowed barn frusta.
+// Every light type follows the same kRowShadows bit through this one rule.
+std::uint32_t light_shadow_maps(const Item& item) noexcept;
+// Inspector tooltip for the Cast shadows toggle of a wire light type.
+const char* light_shadow_hint(std::uint32_t wire_type) noexcept;
+
 // scenesystem 0x8EE10: copy a desc, keeping the destination's +0xED bits 2..7.
 void copy_barn_desc(unsigned char* destination, const unsigned char* source) noexcept;
 // Write an int attribute into the inline table of an attribute block. Never

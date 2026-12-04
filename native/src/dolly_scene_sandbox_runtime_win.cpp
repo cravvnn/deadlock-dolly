@@ -449,6 +449,8 @@ struct RigState {
     // bit per point that resolved: what attached props ride on.
     rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
     std::uint32_t attach_valid = 0;
+    // Every bone's world frame on the last solve (props on any bone).
+    std::vector<rig::BoneTransform> world_frames;
     double look_camera[3]{};
     bool look_live = false;
     // Animation timeline: the two sampled strips of a crossfade (blended into
@@ -2746,8 +2748,13 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
                     constrained.model);
         rig::BoneTransform world_root = root;
         world_root.rotation = rig::quat_normalize(world_root.rotation);
-        for (std::size_t bone = 0; bone < constrained.model.size(); ++bone)
-            state.matrices[bone] = rig::to_matrix(rig::concat(world_root, constrained.model[bone]));
+        state.world_frames.resize(constrained.model.size());
+        for (std::size_t bone = 0; bone < constrained.model.size(); ++bone) {
+            rig::BoneTransform frame = rig::concat(world_root, constrained.model[bone]);
+            state.matrices[bone] = rig::to_matrix(frame);
+            frame.rotation = rig::quat_normalize(frame.rotation);
+            state.world_frames[bone] = frame;
+        }
         // Attach points after every pass (FK, IK, constraints, cloth): held
         // props follow exactly what the palette shows.
         state.attach_valid = 0;
@@ -2822,6 +2829,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         info->root_scale = world_root.scale;
         std::memcpy(info->attach_frames, state.attach_frames, sizeof(info->attach_frames));
         info->attach_valid = state.attach_valid;
+        info->bone_frames = state.world_frames;
         info->mesh_supported = gMeshMaskReady;
         if (state.mesh) {
             info->mesh_loaded = true;
@@ -3262,8 +3270,8 @@ bool write_object_matrix(void* object, const rig::Matrix3x4& matrix) noexcept {
     }
 }
 
-// Every attached prop onto its bone: the parent's attach frame from its
-// last solve, else the parent row's own root (still loading, a static
+// Every attached prop onto its bone: the parent's socket or any-bone frame
+// from its last solve, else the parent row's own root (still loading, a static
 // fallback or a skeleton without that bone), else its offset as world (the
 // parent row is gone). Runs after every solve of the tick.
 void follow_attached(const Config& config) noexcept {
@@ -3295,10 +3303,14 @@ void follow_attached(const Config& config) noexcept {
             sync_flags(owned.object, effective);
             owned.attached_visible = vis_byte;
         }
-        const std::uint32_t bit = 1u << std::uint32_t(attach.point);
-        if (parent && parent->rig && (parent->rig->attach_valid & bit)) {
-            frame = parent->rig->attach_frames[std::size_t(attach.point)];
-        } else if (parent_item) {
+        // A socket or any bone of the parent's last solve; a bone this
+        // skeleton lacks (or a non-finite frame) rides on the parent's root.
+        const bool on_rig =
+            parent && parent->rig &&
+            rig::resolve_attach_frame(attach, parent->rig->skeleton.names,
+                                      parent->rig->world_frames, parent->rig->attach_frames,
+                                      parent->rig->attach_valid, frame);
+        if (!on_rig && parent_item) {
             scene_sandbox::Transform transform{};
             if (scene_sandbox::build_transform(*parent_item, transform)) {
                 for (int axis = 0; axis < 3; ++axis)

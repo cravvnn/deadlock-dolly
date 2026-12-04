@@ -125,4 +125,28 @@ bool attached_local_position(const BoneTransform& frame, const double world[3],
 bool attached_local_angles(const BoneTransform& frame, const float world_angles[3],
                            float out[3]) noexcept;
 
+// ----- Any-bone attachment ----------------------------------------------------------
+// The skeleton index of the bone whose bone_key() is `key` (-1 when absent).
+int find_bone_key(const std::vector<std::string>& names, std::uint32_t key) noexcept;
+// The world frame a prop attached by `attach` rides on: its any-bone key in
+// `bone_frames` (one world frame per `names` entry), else its socket in
+// `sockets` while bit `point` of `socket_valid` is set. False (and `out`
+// untouched) when the target is not on this skeleton or its frame is not
+// finite, so a caller falls back to the parent's root instead of NaN.
+bool resolve_attach_frame(const PropAttach& attach, const std::vector<std::string>& names,
+                          const std::vector<BoneTransform>& bone_frames,
+                          const BoneTransform* sockets, std::uint32_t socket_valid,
+                          BoneTransform& out) noexcept;
+// A prop's seven row values (position, pitch / yaw / roll, scale) between
+// world space and the bone-local offset on `frame`:
+//   pose_to_world: frame * local (what the runtime renders, Detach bakes)
+//   pose_to_local: the offset that keeps the world pose (Keep world pose on
+//                  attach, and a viewport gizmo drag on an attached prop);
+//                  scale divides by the frame's scale and clamps to
+//                  [scale_min, scale_max].
+bool attached_pose_to_world(const BoneTransform& frame, const double local[7],
+                            double world[7]) noexcept;
+bool attached_pose_to_local(const BoneTransform& frame, const double world[7], double local[7],
+                            double scale_min, double scale_max) noexcept;
+
 }  // namespace dolly::rig

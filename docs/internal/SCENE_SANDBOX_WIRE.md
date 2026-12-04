@@ -220,14 +220,18 @@ Key `0x106` puts a placed prop on a character's bone (`rig_pose.ATTACH_KEY`,
 | part | meaning |
 | --- | --- |
 | key bits `0..15` | `0x106` |
-| key bits `16..23` | attach point: `0` hand_R, `1` hand_L, `2` head, `3` pelvis, `4` chest |
+| key bits `16..23` | attach point: `0` hand_R, `1` hand_L, `2` head, `3` pelvis, `4` chest, `5` any bone |
+| key bits `24..30` | any bone: bone key bits `24..30` (else `0`) |
 | `value[0]` | parent character uid & 0xFFFF |
 | `value[1]` | parent character uid >> 16 |
-| `value[2]` | `0` |
+| `value[2]` | `0`; any bone: bone key & 0xFFFFFF (an exact integer) |
 
-A zero or self parent, a point above 4, stray key bits above 23, a non-integer
-half or a second row for the same prop rejects the row. The JSON object holds
-`"attach_uid"` (the character's uid) and `"attach_bone"` (the point id), both
+A zero or self parent, a point above 5, stray key bits above 23 on a socket
+row, a non-integer half or bone word, the bare bone bit (`0x80000000`) or a
+second row for the same prop rejects the row. Socket rows keep their exact
+original bytes, so every saved shot decodes unchanged. The JSON object holds
+`"attach_uid"` (the character's uid) and `"attach_bone"` (the point id, or the
+8-digit key text of any bone such as `"9a3c12ef"`, like `bones`), both
 omitted while the prop stands alone; the prop's `position`, `angles` and
 `scale` are then its offset in the bone's frame. An attached row never carries
 the rig flag (a hero prop lives in a hero model folder but never poses), and
@@ -235,7 +239,8 @@ its attach row counts against the 512-row budget. Deleting the character
 deletes the props riding on it in the same Undo step; a character whose model
 stops being a character drops them too.
 
-The runtime resolves the attach points once per solve, after FK, the pelvis
+The runtime resolves the attach points (and keeps every bone's world frame
+for props on any bone, `rig::resolve_attach_frame`) once per solve, after FK, the pelvis
 offset and limb IK, the bone constraints and cloth (`rig::attach_bone`: the
 right / left hand, else the forearm; the head, else the top neck bone; the
 pelvis; the top spine bone), and composes each attached prop's world matrix
@@ -508,7 +513,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 193` (191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 194` (193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -558,6 +563,7 @@ preset action, 168 before the stage 3 rig actions).
 | 191 | `set_camera_shake` | preset `0..4` | intensity `0..3` in `pose[0]`, speed `0.25..4` in `pose[1]`, seed `1..9999` in `pose[2]`, then zeros |
 | 192 | `scene_anim_fx_add` | `vpk_particles.idx` row id | attach uid in `pose[0]` (`0` world), anchor `0..5` in `pose[1]`, start in `pose[2]`, length in `pose[3]`, world point or offset in `pose[4..6]` |
 | 193 | `scene_anim_fx_edit` | cue index `0..31` | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`), then zeros |
+| 194 | `scene_sandbox_attach` | `index + 64 * op + 4096 * parent + 262144 * target` (`rig_pose.encode_attach_request`): prop index, op `0` detach / `1` attach, character index, socket `0..4` or bone key | position, angles, scale in `pose[0..6]`: bone-local on attach (Snap to bone zeroes the offset, Keep world pose keeps the prop in place), world on detach (baked so it never jumps) |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

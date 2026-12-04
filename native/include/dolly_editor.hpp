@@ -286,7 +286,13 @@ enum class EditorAction : std::uint32_t {
     // pose[3] length, pose[4..6] the world point or offset. SceneAnimFxEdit:
     // value the cue index, pose[0] op (0 move / trim, 1 delete, 2 retarget).
     SceneAnimFxAdd,
-    SceneAnimFxEdit
+    SceneAnimFxEdit,
+    // Prop attachment, appended strictly after 193 (editor_wire.
+    // SANDBOX_ATTACH_ACTIONS): `value` packs the prop index, op, parent index
+    // and socket / bone target (rig::encode_attach_request); the pose is the
+    // prop's new position, angles and scale (bone-local on attach, world on
+    // detach). One Undo step either way.
+    SceneSandboxAttach
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
@@ -381,8 +387,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetFramingGuide) == 188 &
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxAdd) == 192 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimFxEdit) == 193,
               "Stable Stage FX action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimFxEdit;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 193, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxAttach) == 194,
+              "Stable prop attachment action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxAttach;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 194, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;

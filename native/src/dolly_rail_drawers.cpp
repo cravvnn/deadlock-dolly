@@ -3057,6 +3057,258 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     k::EndRow();
 }
 namespace {
+// ---- Prop attachment (Scene drawer prop inspector) ---------------------------
+constexpr const char* kAttachSocketLabels[rig::kAttachPointCount]{"Hand R", "Hand L", "Head",
+                                                                  "Pelvis", "Chest"};
+// Pill order: hands, then head, chest, pelvis (top to bottom).
+constexpr rig::AttachPoint kAttachSocketPills[]{rig::AttachPoint::HandR, rig::AttachPoint::HandL,
+                                                rig::AttachPoint::Head, rig::AttachPoint::Chest,
+                                                rig::AttachPoint::Pelvis};
+
+// The world frame `attach` would ride on right now (the live socket or bone,
+// else the parent row's root), through the same resolve the viewport uses.
+bool attach_frame_now(const SceneSandboxConfig& scene, unsigned scene_count,
+                      const rig::PropAttach& attach, rig::BoneTransform& frame) {
+    rig::PoseConfig probe;
+    rig::PoseEntry entry;
+    entry.uid = ~0u;
+    entry.pose.attach = attach;
+    probe.entries.push_back(std::move(entry));
+    return sandbox_held_frame(scene, scene_count, &probe, ~0u, frame);
+}
+
+// The prop's current world pose (position, angles, scale): through its bone
+// while held, else its own row.
+bool prop_world_pose(const SceneSandboxConfig& scene, unsigned scene_count,
+                     const rig::PoseConfig* poses, const ss::Item& item, double world[7]) {
+    const double row[7] = {item.position[0], item.position[1], item.position[2],
+                           item.angles[0],   item.angles[1],   item.angles[2],
+                           item.scale};
+    const rig::Pose* pose = poses ? poses->find(item.uid) : nullptr;
+    if (pose && pose->attach.active()) {
+        rig::BoneTransform frame{};
+        return sandbox_held_frame(scene, scene_count, poses, item.uid, frame) &&
+               rig::attached_pose_to_world(frame, row, world);
+    }
+    std::copy(std::begin(row), std::end(row), world);
+    return true;
+}
+
+// Attach (or retarget) the selected prop onto `target` of the character at
+// `parent_index`: Keep world pose converts its current world pose into the
+// new bone's frame, Snap to bone zeroes the offset (keeping its world scale).
+bool send_attach(RailDesignState& d, const SceneSandboxConfig& scene, unsigned scene_count,
+                 const rig::PoseConfig* poses, const ss::Item& item, unsigned selected_index,
+                 unsigned parent_index, std::uint32_t target, bool keep_world) {
+    if (parent_index >= scene_count || selected_index >= scene_count)
+        return false;
+    rig::PropAttach attach;
+    attach.parent = scene.items[parent_index].uid;
+    if (rig::is_bone_key(target))
+        attach.bone = target;
+    else
+        attach.point = rig::AttachPoint(target);
+    double world[7]{}, local[7]{};
+    rig::BoneTransform frame{};
+    if (!prop_world_pose(scene, scene_count, poses, item, world) ||
+        !attach_frame_now(scene, scene_count, attach, frame))
+        return false;
+    if (keep_world) {
+        if (!rig::attached_pose_to_local(frame, world, local, double(ss::kScaleMin),
+                                         double(ss::kScaleMax)))
+            return false;
+    } else {
+        local[6] = std::clamp(world[6] / double(frame.scale), double(ss::kScaleMin),
+                              double(ss::kScaleMax));
+    }
+    rig::AttachRequest request;
+    request.index = selected_index;
+    request.op = rig::kAttachOpAttach;
+    request.parent = parent_index;
+    request.target = target;
+    CameraPose p{};
+    for (int i = 0; i < 7; ++i)
+        p[std::size_t(i)] = local[i];
+    return d.send(EditorAction::SceneSandboxAttach, rig::encode_attach_request(request), &p);
+}
+
+// Detach: bake the prop's current world pose onto its row (no jump).
+bool send_detach(RailDesignState& d, const SceneSandboxConfig& scene, unsigned scene_count,
+                 const rig::PoseConfig* poses, const ss::Item& item, unsigned selected_index) {
+    double world[7]{};
+    if (!prop_world_pose(scene, scene_count, poses, item, world))
+        return false;
+    rig::AttachRequest request;
+    request.index = selected_index;
+    request.op = rig::kAttachOpDetach;
+    CameraPose p{};
+    for (int i = 0; i < 7; ++i)
+        p[std::size_t(i)] = world[i];
+    p[6] = std::clamp(p[6], double(ss::kScaleMin), double(ss::kScaleMax));
+    return d.send(EditorAction::SceneSandboxAttach, rig::encode_attach_request(request), &p);
+}
+
+std::string lowered(std::string_view text) {
+    std::string out(text);
+    std::transform(out.begin(), out.end(), out.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    return out;
+}
+
+// Whether a placed scene row is a real posable character rather than a static
+// prop living under models/heroes* (such as a detached curated hero prop or an
+// unrigged weapon mesh).
+bool item_is_riggable_character(const ss::Item& item) noexcept {
+    if (!item.rig())
+        return false;
+    const char* model = item.wire_model[0] ? item.wire_model : item.model;
+    std::size_t count = 0;
+    rig::hero_props(count);
+    for (std::size_t id = 0; id < count; ++id)
+        if (rig::hero_prop_model(id, model))
+            return false;
+    const auto status = scene_sandbox_runtime::status();
+    if (status.world_ready && !status.loading_models && !scene_sandbox_runtime::rig_info(item.uid))
+        return false;
+    return true;
+}
+
+// The Attachment body under its disclosure: Character dropdown, then (while
+// held) the quick socket pills, the Any bone picker, Keep world pose and the
+// Snap to bone / Detach actions. Every change is one editor action, so one
+// Undo step.
+void attachment_section(RailDesignState& d, SandboxUiState& sandbox,
+                        const SceneSandboxConfig& scene, unsigned scene_count,
+                        const rig::PoseConfig* poses, const ss::Item& item,
+                        unsigned selected_index, bool measuring) {
+    const rig::Pose* pose = poses ? poses->find(item.uid) : nullptr;
+    const rig::PropAttach held = pose ? pose->attach : rig::PropAttach{};
+    // Characters: placed rigged rows other than this prop.
+    std::vector<std::string> names{"None"};
+    std::vector<unsigned> rows{~0u};
+    int current = 0;
+    for (unsigned index = 0; index < scene_count; ++index) {
+        const ss::Item& row = scene.items[index];
+        if (!item_is_riggable_character(row) || row.uid == item.uid)
+            continue;
+        if (held.active() && row.uid == held.parent)
+            current = int(names.size());
+        names.emplace_back(row.name[0] ? row.name : "Character");
+        rows.push_back(index);
+    }
+    std::vector<const char*> labels;
+    for (const auto& name : names)
+        labels.push_back(name.c_str());
+    const bool no_characters = labels.size() < 2;
+    k::BeginRow(30, 8);
+    k::Label("Character", 76);
+    const int picked =
+        f::Combo("##sandbox-attach-parent", current, labels.data(), int(labels.size()),
+                 labels[std::size_t(current)], k::Avail(), no_characters && !held.active());
+    k::EndRow();
+    if (no_characters)
+        k::ItemTooltip("Place a character first; props ride on its hands, head or any bone.");
+    if (picked >= 0 && picked != current && !measuring) {
+        if (picked == 0) {
+            send_detach(d, scene, scene_count, poses, item, selected_index);
+        } else {
+            // A new character keeps the current socket or bone when it has one.
+            const std::uint32_t target =
+                held.on_bone() ? held.bone
+                               : std::uint32_t(held.active() ? held.point : rig::AttachPoint::HandR);
+            send_attach(d, scene, scene_count, poses, item, selected_index,
+                        rows[std::size_t(picked)], target, sandbox.attach_keep_world);
+        }
+    }
+    if (!held.active() || current == 0)
+        return;
+    const unsigned parent_index = rows[std::size_t(current)];
+    // Quick sockets.
+    k::VGap(8);
+    k::BeginRow(30, 4);
+    {
+        const float pill = (k::Avail() - 4 * 4) / 5;
+        for (const rig::AttachPoint point : kAttachSocketPills) {
+            const bool on = !held.on_bone() && held.point == point;
+            char id[48];
+            std::snprintf(id, sizeof(id), "%s##sandbox-attach-socket%u",
+                          kAttachSocketLabels[std::size_t(point)], unsigned(point));
+            if (k::Tab(id, on, pill) && !on && !measuring)
+                send_attach(d, scene, scene_count, poses, item, selected_index, parent_index,
+                            std::uint32_t(point), sandbox.attach_keep_world);
+        }
+    }
+    k::EndRow();
+    // Any bone: the search field narrows the parent's skeleton list.
+    const auto info = scene_sandbox_runtime::rig_info(held.parent);
+    std::vector<const char*> bones;
+    std::vector<std::uint32_t> keys;
+    int bone_current = -1;
+    const std::string search = lowered(sandbox.attach_bone_search);
+    if (info) {
+        for (const auto& name : info->names) {
+            if (name.empty())
+                continue;
+            const std::uint32_t key = rig::bone_key(name);
+            if (!search.empty() && lowered(name).find(search) == std::string::npos &&
+                key != held.bone)
+                continue;
+            if (key == held.bone)
+                bone_current = int(bones.size());
+            bones.push_back(name.c_str());
+            keys.push_back(key);
+        }
+    }
+    const char* bone_text = "Any bone...";
+    if (held.on_bone()) {
+        bone_text = "Bone not on this skeleton";
+        if (info) {
+            const int at = rig::find_bone_key(info->names, held.bone);
+            if (at >= 0)
+                bone_text = info->names[std::size_t(at)].c_str();
+        }
+    }
+    k::VGap(8);
+    k::BeginRow(30, 8);
+    {
+        constexpr float search_width = 120;
+        k::InputField("##sandbox-attach-bone-search", sandbox.attach_bone_search,
+                      int(sizeof(sandbox.attach_bone_search)), search_width);
+        if (!sandbox.attach_bone_search[0] && !ImGui::IsItemActive()) {
+            const ImVec2 min = ImGui::GetItemRectMin();
+            k::PaintText(ImGui::GetWindowDrawList(), k::Role::BodyMedium, "Find bone",
+                         ImVec2(min.x + 13 * k::Scale(), min.y + 6 * k::Scale()), 18,
+                         t::U32(t::text_dim));
+        }
+        const int bone_picked =
+            f::Combo("##sandbox-attach-bone", bone_current, bones.data(), int(bones.size()),
+                     bone_text, k::Avail(), !info, "No bone matches");
+        if (bone_picked >= 0 && std::size_t(bone_picked) < keys.size() &&
+            keys[std::size_t(bone_picked)] != held.bone && !measuring)
+            send_attach(d, scene, scene_count, poses, item, selected_index, parent_index,
+                        keys[std::size_t(bone_picked)], sandbox.attach_keep_world);
+    }
+    k::EndRow();
+    k::VGap(8);
+    k::Checkbox("Keep world pose##sandbox-attach-keep", &sandbox.attach_keep_world);
+    k::ItemTooltip("On: switching character, socket or bone keeps the prop exactly where it "
+                   "is. Off: it snaps onto the new bone.");
+    k::VGap(8);
+    k::BeginRow(30, 8);
+    {
+        const float width = (k::Avail() - 8) / 2;
+        const std::uint32_t target = held.on_bone() ? held.bone : std::uint32_t(held.point);
+        if (k::Button("Snap to bone##sandbox-attach-snap", width) && !measuring)
+            send_attach(d, scene, scene_count, poses, item, selected_index, parent_index,
+                        target, false);
+        k::ItemTooltip("Zero the offset: the prop sits exactly on the bone.");
+        if (k::Button("Detach##sandbox-attach-detach", width) && !measuring)
+            send_detach(d, scene, scene_count, poses, item, selected_index);
+        k::ItemTooltip("Stand the prop on its own where it is now.");
+    }
+    k::EndRow();
+}
+
 // ---- Cinematography pack (Camera drawer and Citadel DOF) ---------------------
 constexpr const char* kAspectLabels[cinema::kAspectPresetCount]{
     "Off", "2.39:1 Scope", "2.00:1", "1.85:1", "16:9", "9:16"};
@@ -4101,9 +4353,18 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::Spring(filter_width);
                 int filter = int(std::min<std::uint32_t>(std::uint32_t(sandbox.filter),
                                                          sc::kFilterCount - 1));
-                if (f::Combo("##sandbox-filter", filter, sc::kFilterLabels,
-                             int(sc::kFilterCount), sc::kFilterLabels[filter], filter_width))
-                    sandbox.filter = sc::Filter(filter);
+                // f::Combo returns the picked row (-1 when nothing was picked),
+                // never a changed flag. Lights ignore model categories, so the
+                // dropdown dims there instead of offering a filter that does
+                // nothing; the Props tab keeps the remembered category.
+                const bool lights = sandbox.source == 1;
+                const int picked =
+                    f::Combo("##sandbox-filter", filter, sc::kFilterLabels,
+                             int(sc::kFilterCount),
+                             lights ? "All lights" : sc::kFilterLabels[filter], filter_width,
+                             lights);
+                if (picked >= 0 && picked < int(sc::kFilterCount) && !measuring && !lights)
+                    sandbox.filter = sc::Filter(picked);
             }
             k::EndRow();
             k::VGap(10);
@@ -4930,6 +5191,17 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::EndRow();
                     if (sandbox.beam_open) {
                         k::VGap(10);
+                        // Shadows lead the section: every light type (omni,
+                        // spot, barn, directional, ortho) honours this bit.
+                        {
+                            bool shadows = item->cast_shadows();
+                            const bool visible = item->visible();
+                            const bool players = item->include_in_players();
+                            if (k::Checkbox("Cast shadows##sandbox-flag", &shadows))
+                                send_flags(visible, shadows, players);
+                            k::ItemTooltip(ss::light_shadow_hint(item->light_type));
+                        }
+                        k::VGap(10);
                         if (cone) {
                             constexpr const char* labels[]{"Inner cone###sandbox-inner",
                                                            "Outer cone###sandbox-outer"};
@@ -4968,12 +5240,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::VGap(4);
                         transform("Roll###sandbox-light-roll", item->angles[2], -180.f, 180.f,
                                   "%.0f\xC2\xB0", 5);
-                        k::VGap(10);
-                        bool shadows = item->cast_shadows();
-                        bool visible = item->visible();
-                        bool players = item->include_in_players();
-                        if (k::Checkbox("Cast shadows##sandbox-flag", &shadows))
-                            send_flags(visible, shadows, players);
                     }
                     char layers_detail[64];
                     std::snprintf(layers_detail, sizeof(layers_detail), "%s \xC2\xB7 %s",
@@ -5087,7 +5353,35 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             "Off by default: custom lights and props stay in Color and World, "
                             "never the Players layer.");
                     }
-                    if (item->rig()) {
+                    const bool riggable = item_is_riggable_character(*item);
+                    if (!riggable) {
+                        // Attachment: ride on a placed character's socket or
+                        // any bone, retarget, snap or detach.
+                        char attach_detail[96] = "Free";
+                        if (held) {
+                            const char* parent_name = "Character";
+                            for (unsigned index = 0; index < scene_count; ++index)
+                                if (scene.items[index].uid == held_pose->attach.parent &&
+                                    scene.items[index].name[0])
+                                    parent_name = scene.items[index].name;
+                            std::snprintf(attach_detail, sizeof(attach_detail),
+                                          "%.40s \xC2\xB7 %s", parent_name,
+                                          held_pose->attach.on_bone()
+                                              ? "Bone"
+                                              : kAttachSocketLabels[std::size_t(
+                                                    held_pose->attach.point)]);
+                        }
+                        k::VGap(10);
+                        k::BeginRow(18, 6);
+                        disclosure_row("Attachment", &sandbox.attach_open, attach_detail);
+                        k::EndRow();
+                        if (sandbox.attach_open) {
+                            k::VGap(10);
+                            attachment_section(d, sandbox, scene, scene_count, held_poses.get(),
+                                               *item, selected_index, measuring);
+                        }
+                    }
+                    if (riggable) {
                         // Pose: one calm summary row. Posing lives in the left
                         // Rig drawer; Open Rig switches to it.
                         const auto rig_poses = editor_scene_rig_snapshot();

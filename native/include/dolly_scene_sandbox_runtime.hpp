@@ -147,6 +147,10 @@ struct RigInfo {
     // prop's offset in this frame.
     rig::BoneTransform attach_frames[rig::kAttachPointCount]{};
     std::uint32_t attach_valid = 0;
+    // World frame of every bone on the last solve (one per `names` entry):
+    // what a prop attached to any bone rides on, and the frame the viewport
+    // gizmo converts that prop's drags through (rig::resolve_attach_frame).
+    std::vector<rig::BoneTransform> bone_frames;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty

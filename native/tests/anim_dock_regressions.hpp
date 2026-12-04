@@ -1,5 +1,6 @@
 #pragma once
 #include "../src/dolly_rail_design.hpp"
+#include "dolly_source_axes.hpp"
 // The bottom dock's Anim mode, at 720p, 1080p, 1440p and 4K:
 //  - one Replay | Campaths | Curves | Anim pill strip in every mode, with no
 //    overlap between the pills, the Curves divider / groups and Play
@@ -231,6 +232,7 @@ static void anim_dock_regressions(const char* output) {
             std::error_code error;
             std::filesystem::create_directories(output, error);
         }
+        bool capture_guides = false;  // also draw the viewport path guides
         auto capture = [&](const char* name) {
             if (!device) {
                 frame();
@@ -238,6 +240,10 @@ static void anim_dock_regressions(const char* output) {
             }
             ImGui_ImplDX11_NewFrame();
             ImGui::NewFrame();
+            if (capture_guides) {
+                panel.reset_guides();
+                panel.draw_path_guides(snapshot, dolly::visualization_snapshot());
+            }
             panel.draw_sandbox_scene(snapshot);
             panel.draw_rail(snapshot, background);
             ImGui::Render();
@@ -1589,6 +1595,97 @@ static void anim_dock_regressions(const char* output) {
             move(ImVec2(-100, -100));
             settle(2);
             capture("anim_camera_lock_off_warp");
+            // C flips Cam / Free with no modifier, never with Shift held and
+            // never when the user bound plain C to another action.
+            {
+                auto press_c = [&](bool shift) {
+                    if (shift)
+                        io.AddKeyEvent(ImGuiMod_Shift, true);
+                    io.AddKeyEvent(ImGuiKey_C, true);
+                    frame();
+                    io.AddKeyEvent(ImGuiKey_C, false);
+                    if (shift)
+                        io.AddKeyEvent(ImGuiMod_Shift, false);
+                    frame();
+                };
+                require(!dolly::anim_camera_lock_stub, "C flip: the lock does not start off");
+                press_c(false);
+                require(dolly::anim_camera_lock_stub && panel.anim_camera_lock_shown(),
+                        "C flip: C did not switch Free to Cam");
+                press_c(false);
+                require(!dolly::anim_camera_lock_stub && !panel.anim_camera_lock_shown(),
+                        "C flip: C did not switch Cam back to Free");
+                press_c(true);
+                require(!dolly::anim_camera_lock_stub, "C flip: Shift + C flipped the lock");
+                const auto saved_move = dolly::scene_keys_stub[0];
+                dolly::scene_keys_stub[0] = {'C', 0};
+                press_c(false);
+                require(!dolly::anim_camera_lock_stub,
+                        "C flip: C flipped though a Scene Builder chord claims plain C");
+                dolly::scene_keys_stub[0] = saved_move;
+                settle(2);
+            }
+            // Free-cam frustum: the camera path evaluated at the Anim clock
+            // draws as an eleven-edge wireframe with its CAM tag; Cam (looking
+            // through that camera) draws none.
+            {
+                const auto saved_view = snapshot;
+                const auto viz = dolly::visualization_snapshot();
+                require(viz != nullptr, "Frustum: the camera path fixture is missing");
+                dolly::CameraPose camera{};
+                double lens = 0.0;
+                require(viz->evaluate_pose(sr::anim_clock_stub.time, camera, &lens),
+                        "Frustum: the camera path did not evaluate");
+                const auto axes = dolly::source_axes(camera[3], camera[4], camera[5]);
+                snapshot.enabled = snapshot.ready = snapshot.paused = true;
+                snapshot.manual_active = true;
+                snapshot.playing = snapshot.busy = false;
+                snapshot.view_width = 1920;
+                snapshot.view_height = 1080;
+                snapshot.horizontal_fov = 90;
+                for (int axis = 0; axis < 3; ++axis)
+                    snapshot.pose[std::size_t(axis)] =
+                        camera[std::size_t(axis)] - 360.0 * axes.forward[std::size_t(axis)];
+                snapshot.pose[3] = camera[3];
+                snapshot.pose[4] = camera[4];
+                snapshot.pose[5] = camera[5];
+                snapshot.pose[6] = 16.0 / 9;
+                auto guide_frame = [&] {
+                    if (device)
+                        ImGui_ImplDX11_NewFrame();
+                    ImGui::NewFrame();
+                    panel.reset_guides();
+                    panel.draw_path_guides(snapshot, viz);
+                    panel.draw_sandbox_scene(snapshot);
+                    panel.draw_rail(snapshot, background);
+                    ImGui::Render();
+                };
+                guide_frame();
+                guide_frame();
+                require(panel.guides_visible(snapshot) &&
+                            panel.anim_camera_frustum().line_count ==
+                                dolly::kVisualizationFrustumLines &&
+                            panel.anim_camera_frustum().tag_visible,
+                        "Frustum: Free did not draw the evaluated camera frustum");
+                require(std::abs(panel.anim_camera_frustum_time() - sr::anim_clock_stub.time) <
+                            1e-9,
+                        "Frustum: the wireframe is not at the Anim clock");
+                capture_guides = true;
+                capture("anim_camera_frustum_free_warp");
+                capture_guides = false;
+                dolly::editor_set_anim_camera_lock(true);
+                guide_frame();
+                require(panel.anim_camera_frustum().line_count == 0,
+                        "Frustum: Cam still drew the camera it looks through");
+                dolly::editor_set_anim_camera_lock(false);
+                dolly::recording_status_stub.state = dolly::video::State::recording;
+                guide_frame();
+                require(panel.anim_camera_frustum().line_count == 0,
+                        "Frustum: the wireframe drew while recording");
+                dolly::recording_status_stub.state = dolly::video::State::idle;
+                snapshot = saved_view;
+                settle(2);
+            }
             // Not while flying: the pill is dim and inert.
             snapshot.owner = dolly::EditorOwner::Flight;
             settle(20);

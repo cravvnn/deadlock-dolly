@@ -140,6 +140,10 @@ public:
     bool sandbox_drag_active() const noexcept;
     bool sandbox_override_active() const noexcept;
     unsigned sandbox_page() const noexcept;
+    // Asset browser category (sandbox_catalog::Filter) and the number of
+    // prop rows the grid currently lists for the search plus category.
+    unsigned sandbox_filter() const noexcept;
+    std::size_t sandbox_visible_count() const noexcept;
     // The drawer's live selection, after the shared publication reconcile.
     unsigned sandbox_selection() const noexcept;
     // Calm pro disclosure state: 0 Placement options, 1 Beam & shadows,
@@ -253,7 +257,16 @@ public:
     // F8 middle-mouse orbit: a live orbit / pan gesture and its pivot.
     bool sandbox_orbit_active() const noexcept;
     ImVec4 sandbox_orbit_pivot() const noexcept;
-    void reset_guides() noexcept { guide_geometry.line_count = guide_geometry.label_count = 0; }
+    void reset_guides() noexcept {
+        guide_geometry.line_count = guide_geometry.label_count = 0;
+        anim_frustum_.line_count = 0;
+        anim_frustum_.tag_visible = false;
+    }
+    // Free-cam Anim camera frustum (tests): the projected wireframe of the
+    // camera path evaluated at the Anim clock, drawn while the Anim dock is open
+    // and Camera Lock is off.
+    const VisualizationFrustum& anim_camera_frustum() const noexcept { return anim_frustum_; }
+    double anim_camera_frustum_time() const noexcept { return anim_frustum_time_; }
     std::size_t guide_lines() const noexcept { return guide_geometry.line_count; }
     std::size_t guide_labels() const noexcept { return guide_geometry.label_count; }
     // Last drawn Shot-timeline rect (screen coordinates) and committed tick
@@ -723,6 +736,9 @@ private:
     float panel_scale = 1.0f;
     bool show_path_guides = true;
     VisualizationGeometry guide_geometry;
+    VisualizationFrustum anim_frustum_{};
+    double anim_frustum_time_ = 0.0;
+    void draw_anim_camera_frustum(const EditorSnapshot& state, const VisualizationPath& path);
     float timeline_x0_ = 0, timeline_x1_ = 0, timeline_y_ = 0;
     std::uint64_t timeline_drags_ = 0;
     // Classic reset confirmation, opened outside the busy-disabled cards.

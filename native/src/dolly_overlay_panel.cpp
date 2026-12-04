@@ -11,6 +11,9 @@
 #include "dolly_visualization_runtime.hpp"
 #include "dolly_video.hpp"
 #include "dolly_reshade.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_anim_timeline.hpp"
+#include "dolly_cinema.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -873,6 +876,75 @@ void OverlayPanel::draw_path_guides(const EditorSnapshot& state,
         draw->AddText(point,
                       label.selected ? IM_COL32(255, 205, 115, 255) : IM_COL32(208, 223, 243, 255),
                       text);
+    }
+    draw->PopClipRect();
+    draw_anim_camera_frustum(state, *path);
+}
+// Free-cam view of the Anim camera: while the Anim dock is open with Camera
+// Lock off, the camera path evaluated at the Anim clock draws as a lens-true
+// frustum (the live view's aspect, cropped by an aspect matte) with an up
+// triangle and a CAM tag. It rides on the path guides' gating (guides toggle,
+// paused editing, never while recording or in Camera Preview's clean view).
+void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
+                                            const VisualizationPath& path) {
+    anim_frustum_.line_count = 0;
+    anim_frustum_.tag_visible = false;
+    if (!rail_enabled() || timeline_mode() != 3 || editor_anim_camera_lock() ||
+        !path.camera_count())
+        return;
+    const auto size = ImGui::GetIO().DisplaySize;
+    if (size.x <= 0 || size.y <= 0)
+        return;
+    // The same clock Camera Lock follows: the running Anim clock, else the
+    // dock's published playhead.
+    const auto clock = scene_sandbox_runtime::anim_clock();
+    double time = clock.time;
+    if (!clock.active) {
+        const auto timeline = editor_scene_anim_snapshot();
+        time = timeline ? double(timeline->playhead) : 0.0;
+    }
+    CameraPose pose{};
+    double lens = 0.0;
+    if (!path.evaluate_pose(time, pose, &lens))
+        return;
+    double matte = 0.0;
+    if (editor_framing_grid_enabled()) {
+        const auto guide = cinema::decode_framing_flags(editor_framing_grid_flags());
+        if (guide.aspect)
+            matte = cinema::aspect_ratio(guide.aspect);
+    }
+    VisualizationFrustumLens frustum_lens{};
+    if (!visualization_frustum_lens(lens, pose[6], state.horizontal_fov,
+                                    double(size.x) / double(size.y), matte, frustum_lens))
+        return;
+    constexpr double kFocalDepth = 64.0;
+    const VisualizationView view{state.pose, state.horizontal_fov, double(size.x),
+                                 double(size.y), 1};
+    if (!project_visualization_frustum(pose, frustum_lens, kFocalDepth, view, anim_frustum_))
+        return;
+    anim_frustum_time_ = time;
+    auto* draw = ImGui::GetBackgroundDrawList();
+    draw->PushClipRect(ImVec2(0, 0), size, true);
+    const ImU32 ink = IM_COL32(255, 132, 92, 240);
+    const ImU32 halo = IM_COL32(8, 12, 17, 170);
+    for (std::size_t i = 0; i < anim_frustum_.line_count; ++i) {
+        const auto& line = anim_frustum_.lines[i];
+        const ImVec2 a(line.a.x, line.a.y), b(line.b.x, line.b.y);
+        // Apex edges thin (Camera), focal plane and up triangle crisp (SelectedCamera).
+        const float width = (line.kind == VisualizationKind::Camera ? 1.2f : 1.8f) * panel_scale;
+        draw->AddLine(a, b, halo, width + 2 * panel_scale);
+        draw->AddLine(a, b, ink, width);
+    }
+    if (anim_frustum_.tag_visible) {
+        const char* tag = "CAM";
+        const auto measured = ImGui::CalcTextSize(tag);
+        const ImVec2 point(anim_frustum_.tag.x - measured.x * .5f,
+                           anim_frustum_.tag.y - measured.y - 6 * panel_scale);
+        draw->AddRectFilled(
+            ImVec2(point.x - 4 * panel_scale, point.y - 2 * panel_scale),
+            ImVec2(point.x + measured.x + 4 * panel_scale, point.y + measured.y + 2 * panel_scale),
+            IM_COL32(14, 19, 26, 215), 3 * panel_scale);
+        draw->AddText(point, ink, tag);
     }
     draw->PopClipRect();
 }

@@ -379,4 +379,77 @@ bool attached_local_angles(const BoneTransform& frame, const float world_angles[
     return finite3(out);
 }
 
+int find_bone_key(const std::vector<std::string>& names, std::uint32_t key) noexcept {
+    if (!is_bone_key(key))
+        return -1;
+    for (std::size_t bone = 0; bone < names.size(); ++bone)
+        if (!names[bone].empty() && bone_key(names[bone]) == key)
+            return int(bone);
+    return -1;
+}
+
+bool resolve_attach_frame(const PropAttach& attach, const std::vector<std::string>& names,
+                          const std::vector<BoneTransform>& bone_frames,
+                          const BoneTransform* sockets, std::uint32_t socket_valid,
+                          BoneTransform& out) noexcept {
+    if (!attach.active())
+        return false;
+    BoneTransform frame{};
+    if (attach.bone) {
+        const int bone = find_bone_key(names, attach.bone);
+        if (bone < 0 || std::size_t(bone) >= bone_frames.size())
+            return false;
+        frame = bone_frames[std::size_t(bone)];
+    } else {
+        const auto point = std::size_t(attach.point);
+        if (!sockets || point >= kAttachPointCount || !(socket_valid & (1u << point)))
+            return false;
+        frame = sockets[point];
+    }
+    if (!finite_transform(frame) || !(frame.scale > 1e-6f))
+        return false;
+    frame.rotation = quat_normalize(frame.rotation);
+    out = frame;
+    return true;
+}
+
+bool attached_pose_to_world(const BoneTransform& frame, const double local[7],
+                            double world[7]) noexcept {
+    if (!local || !world)
+        return false;
+    const float position[3] = {float(local[0]), float(local[1]), float(local[2])};
+    const float angles[3] = {float(local[3]), float(local[4]), float(local[5])};
+    BoneTransform out{};
+    if (!attached_world(frame, position, angles, float(local[6]), out))
+        return false;
+    float turned[3]{};
+    source_angles(out.rotation, turned);
+    if (!finite3(turned))
+        return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        world[axis] = out.position[axis];
+        world[axis + 3] = turned[axis];
+    }
+    world[6] = out.scale;
+    return true;
+}
+
+bool attached_pose_to_local(const BoneTransform& frame, const double world[7], double local[7],
+                            double scale_min, double scale_max) noexcept {
+    if (!world || !local || !std::isfinite(world[6]) || !(world[6] > 0.0) ||
+        !(scale_min > 0.0) || !(scale_max >= scale_min))
+        return false;
+    float position[3]{}, angles[3]{};
+    const float turned[3] = {float(world[3]), float(world[4]), float(world[5])};
+    if (!attached_local_position(frame, world, position) ||
+        !attached_local_angles(frame, turned, angles) || !(frame.scale > 1e-6f))
+        return false;
+    for (int axis = 0; axis < 3; ++axis) {
+        local[axis] = position[axis];
+        local[axis + 3] = angles[axis];
+    }
+    local[6] = std::clamp(world[6] / double(frame.scale), scale_min, scale_max);
+    return true;
+}
+
 }  // namespace dolly::rig

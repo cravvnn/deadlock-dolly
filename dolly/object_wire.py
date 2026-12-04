@@ -53,8 +53,9 @@ key, the model-space target in the values, plus one pelvis row); ``key``
 three exact 24-bit words plus a valid flag, only while not the model
 default). ``key`` 0x106 sits on a prop's own uid and puts it on a character's
 bone (``rig_pose.encode_attach_row``: the attach point in key bits 16..23,
-the parent uid as two exact 16-bit halves); the prop's row then holds its
-offset in that bone's frame and never carries the rig flag.
+the parent uid as two exact 16-bit halves; any bone is point 5 with the bone
+key split over key bits 24..30 and the exact 24-bit value[2]); the prop's row
+then holds its offset in that bone's frame and never carries the rig flag.
 Header flag bits: 1 sandbox open/active, 2 favorite thumbnails pre-warmed.
 ``selected`` is 0xFFFFFFFF for "nothing selected".
 

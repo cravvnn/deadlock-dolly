@@ -208,9 +208,13 @@ MESH_KEY = 0x105
 MESH_VALID = 1 << 16
 MESH_MASK_MAX = (1 << 64) - 1
 # Attached props (row kind ATTACH_KEY, on the prop's own uid): the parent
-# character's uid and the attach point (native rig::AttachPoint order).
+# character's uid and the attach point (native rig::AttachPoint order), or any
+# bone of the parent's skeleton: point ATTACH_BONE_POINT with the bone key's
+# bits 24..30 in key bits 24..30 and its low 24 bits as the exact value[2].
+# A saved any-bone target is the key text ("9a3c12ef", like ``bones``).
 ATTACH_KEY = 0x106
 ATTACH_POINTS = ("hand_R", "hand_L", "head", "pelvis", "chest")
+ATTACH_BONE_POINT = len(ATTACH_POINTS)
 MAX_BONES_PER_OBJECT = 64
 # DLYRIG01 capacity shared by every placed object (ABI 2, its own rig page).
 MAX_WIRE_ROWS = 512
@@ -646,14 +650,35 @@ def decode_mesh_row(v0, v1, v2) -> int:
     return words[0] | words[1] << 24 | (words[2] & 0xFFFF) << 48
 
 
+def is_attach_bone(point) -> bool:
+    """Whether ``point`` is an any-bone attach target (bone key text)."""
+    if not isinstance(point, str) or len(point) != 8 or point != point.lower():
+        return False
+    try:
+        key = int(point, 16)
+    except ValueError:
+        return False
+    return bool(key & BONE_KEY_BIT) and key != BONE_KEY_BIT
+
+
+def valid_attach_target(point) -> bool:
+    """A quick socket (``ATTACH_POINTS``) or an any-bone key text."""
+    return point in ATTACH_POINTS or is_attach_bone(point)
+
+
 def encode_attach_row(parent: int, point: str) -> tuple[int, float, float, float]:
-    """The DLYRIG01 row that puts a prop on ``parent``'s ``point``."""
-    if point not in ATTACH_POINTS:
+    """The DLYRIG01 row that puts a prop on ``parent``'s ``point``: a socket id
+    or the key text of any bone."""
+    if not valid_attach_target(point):
         raise ValueError("Unknown attach point")
     if isinstance(parent, bool) or not isinstance(parent, int) or not 0 < parent <= 0xFFFFFFFF:
         raise ValueError("An attached prop needs its character's uid")
-    return (ATTACH_KEY | ATTACH_POINTS.index(point) << 16, float(parent & 0xFFFF),
-            float(parent >> 16), 0.0)
+    if point in ATTACH_POINTS:
+        return (ATTACH_KEY | ATTACH_POINTS.index(point) << 16, float(parent & 0xFFFF),
+                float(parent >> 16), 0.0)
+    bone = int(point, 16)
+    return (ATTACH_KEY | ATTACH_BONE_POINT << 16 | (bone >> 24 & 0x7F) << 24,
+            float(parent & 0xFFFF), float(parent >> 16), float(bone & 0xFFFFFF))
 
 
 def is_attach_key(key: int) -> bool:
@@ -661,9 +686,22 @@ def is_attach_key(key: int) -> bool:
 
 
 def decode_attach_row(key, v0, v1, v2) -> tuple[int, str]:
+    """``(parent uid, socket id or bone key text)`` of an attach row."""
     point = key >> 16 & 0xFF
-    if not is_attach_key(key) or key >> 24 or point >= len(ATTACH_POINTS) or v2 != 0:
+    if not is_attach_key(key):
         raise ValueError("Bad attach row")
+    if point == ATTACH_BONE_POINT:
+        if not isinstance(v2, (int, float)) or not math.isfinite(v2) or v2 != int(v2) \
+                or not 0 <= v2 <= 0xFFFFFF:
+            raise ValueError("Bad attach row bone")
+        bone = BONE_KEY_BIT | (key >> 24 & 0x7F) << 24 | int(v2)
+        if bone == BONE_KEY_BIT:
+            raise ValueError("Bad attach row bone")
+        target = f"{bone:08x}"
+    elif key >> 24 or point >= len(ATTACH_POINTS) or v2 != 0:
+        raise ValueError("Bad attach row")
+    else:
+        target = ATTACH_POINTS[point]
     for value in (v0, v1):
         if not isinstance(value, (int, float)) or not math.isfinite(value) \
                 or value != int(value) or not 0 <= value <= 0xFFFF:
@@ -671,7 +709,53 @@ def decode_attach_row(key, v0, v1, v2) -> tuple[int, str]:
     parent = int(v0) | int(v1) << 16
     if not parent:
         raise ValueError("Bad attach row parent")
-    return parent, ATTACH_POINTS[point]
+    return parent, target
+
+
+# Scene drawer Attachment requests (editor_wire.SANDBOX_ATTACH_ACTIONS): the
+# event value packs index + 64 * op + 4096 * parent + 262144 * target, exactly
+# like native rig::encode_attach_request. op 0 detach (parent and target 0),
+# op 1 attach (target 0..4 a socket, else a bone key with bit 31 set).
+ATTACH_OP_DETACH, ATTACH_OP_ATTACH = 0, 1
+
+
+def encode_attach_request(index: int, op: int, parent: int = 0, target: int = 0) -> int:
+    for field in (index, op, parent, target):
+        if isinstance(field, bool) or not isinstance(field, int):
+            raise ValueError("The attachment request is invalid")
+    if not (0 <= index < 64 and 0 <= op < 64 and 0 <= parent < 64 and 0 <= target < (1 << 32)):
+        raise ValueError("The attachment request field is out of range")
+    request = index + 64 * op + 4096 * parent + 262144 * target
+    decode_attach_request(request)
+    return request
+
+
+def decode_attach_request(value) -> tuple[int, int, int, int]:
+    """``(index, op, parent index, target)``; raises on anything native refuses."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or value != int(value) \
+            or not 0 <= value < 262144 * (1 << 32):
+        raise ValueError("The attachment request is invalid")
+    packed = int(value)
+    index, op = packed % 64, packed // 64 % 64
+    parent, target = packed // 4096 % 64, packed // 262144
+    if op == ATTACH_OP_DETACH:
+        if parent or target:
+            raise ValueError("A detach request carries no parent or target")
+    elif op == ATTACH_OP_ATTACH:
+        if not (target < len(ATTACH_POINTS)
+                or (target & BONE_KEY_BIT and target != BONE_KEY_BIT)) or parent == index:
+            raise ValueError("The attachment target is invalid")
+    else:
+        raise ValueError("Unknown attachment op")
+    return index, op, parent, target
+
+
+def attach_target_text(target: int) -> str:
+    """The saved ``attach_bone`` text of a request target."""
+    if 0 <= target < len(ATTACH_POINTS):
+        return ATTACH_POINTS[target]
+    return key_text(target)
 
 
 def _finite(value, label):
@@ -1206,6 +1290,8 @@ __all__ = [
     "IK_ROLL_LIMIT", "IK_TARGET_LIMIT", "decode_ik_row", "encode_ik_rows", "ik_of", "ik_pelvis",
     "ik_roll", "is_ik_key", "validate_ik", "with_ik_limb", "with_pelvis", "without_ik",
     "ATTACH_KEY", "ATTACH_POINTS", "MESH_KEY", "MESH_MASK_MAX", "MESH_VALID",
+    "ATTACH_BONE_POINT", "ATTACH_OP_ATTACH", "ATTACH_OP_DETACH", "attach_target_text",
+    "decode_attach_request", "encode_attach_request", "is_attach_bone", "valid_attach_target",
     "decode_attach_row", "decode_mesh_row", "encode_attach_row", "encode_mesh_row",
     "is_attach_key", "mesh_mask_of", "validate_mesh_mask", "with_mesh_mask",
     "mirror_bone_name", "mirror_key_map", "mirror_pose",

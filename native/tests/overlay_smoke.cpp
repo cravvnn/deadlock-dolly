@@ -1174,6 +1174,7 @@ void clear_ik_drag_override() noexcept {
     ++ik_override_clears;
 }
 // Live skeleton of a spawned character (none unless a test sets it).
+SceneSandboxRuntimeStatus status() noexcept { return {}; }
 std::shared_ptr<const RigInfo> rig_info_stub;
 std::shared_ptr<const RigInfo> rig_info(std::uint32_t uid) noexcept {
     return rig_info_stub && rig_info_stub->uid == uid ? rig_info_stub : nullptr;

@@ -368,6 +368,76 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
     return candidate
 
 
+def _finite_triple(values, label):
+    if not isinstance(values, (list, tuple)) or len(values) != 3 \
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v)
+                   for v in values):
+        raise ValueError(f"{label} needs three finite numbers")
+    return [float(v) for v in values]
+
+
+def attach(project, index, parent_index, target, *, position, angles, scale):
+    """Put the prop at ``index`` on the character at ``parent_index``.
+
+    ``target`` is a quick socket (``rig_pose.ATTACH_POINTS``) or the key text
+    of any bone of that character; ``position``, ``angles`` and ``scale`` are
+    the prop's new offset in that bone's frame (the native drawer computes it
+    from the live bone, zero for Snap to bone or the current world pose for
+    Keep world pose). Re-attaching a held prop retargets it in one edit."""
+    from . import rig_pose
+    current = objects(project)
+    if not 0 <= index < len(current) or not 0 <= parent_index < len(current):
+        raise ValueError("Choose a placed prop and character first")
+    prop, parent = current[index], current[parent_index]
+    if index == parent_index:
+        raise ValueError("A prop cannot ride on itself")
+    if prop.is_light or not prop.model:
+        raise ValueError("Only a placed model prop can ride on a character")
+    if not parent.is_character:
+        raise ValueError("Attach the prop to a placed character")
+    if prop.uid and any(obj.attach_uid == prop.uid for obj in current):
+        raise ValueError("A character holding props cannot ride on another character")
+    if rig_pose.validate(prop.rig_pose or {}):
+        raise ValueError("Reset the character's pose before attaching it as a prop")
+    if not rig_pose.valid_attach_target(target):
+        raise ValueError("Choose a socket or a bone to attach to")
+    rows = sum(_rig_rows(obj) for obj in current)
+    if not prop.attach_uid and rows + 1 > rig_pose.MAX_WIRE_ROWS:
+        raise ValueError("The scene holds too many posed bones; reset a pose first")
+    position = _finite_triple(position, "Attach offset")
+    angles = _finite_triple(angles, "Attach angles")
+    candidate = deepcopy(project)
+    existing = list(getattr(candidate, "objects", None) or [])
+    assign_uids(existing)
+    item = existing[index]
+    item.attach_uid = existing[parent_index].uid
+    item.attach_bone = target
+    item.position, item.angles, item.scale = position, angles, float(scale)
+    candidate.objects = existing
+    _prune_anim_timeline(candidate)
+    candidate.validate()
+    return candidate
+
+
+def detach(project, index, *, position, angles, scale):
+    """Let the held prop at ``index`` stand on its own at the world pose the
+    native drawer baked from its bone (so it never jumps)."""
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed prop first")
+    if not current[index].attach_uid:
+        raise ValueError("This prop is not attached to a character")
+    position = _finite_triple(position, "Detach position")
+    angles = _finite_triple(angles, "Detach angles")
+    candidate = deepcopy(project)
+    item = candidate.objects[index]
+    item.attach_uid, item.attach_bone = 0, ""
+    item.position, item.angles, item.scale = position, angles, float(scale)
+    _prune_anim_timeline(candidate)
+    candidate.validate()
+    return candidate
+
+
 _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
                            "name", "softness"))

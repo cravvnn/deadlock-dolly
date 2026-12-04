@@ -2150,22 +2150,40 @@ bool decode_mesh_row(const float value[3], MeshGroupMask& out) noexcept {
 
 bool encode_attach_row(const PropAttach& attach, std::uint32_t uid, std::uint32_t& key,
                        float out[3]) noexcept {
-    if (!attach.active() || attach.parent == uid || attach.point >= AttachPoint::Count)
+    if (!attach.active() || attach.parent == uid)
         return false;
-    key = kAttachKey | (std::uint32_t(attach.point) << 16);
+    if (attach.bone) {
+        if (!is_bone_key(attach.bone) || attach.bone == kBoneKeyBit)
+            return false;
+        key = kAttachKey | (kAttachBonePoint << 16) | (((attach.bone >> 24) & 0x7Fu) << 24);
+        out[2] = float(attach.bone & 0xFFFFFFu);
+    } else {
+        if (attach.point >= AttachPoint::Count)
+            return false;
+        key = kAttachKey | (std::uint32_t(attach.point) << 16);
+        out[2] = 0.0f;
+    }
     out[0] = float(attach.parent & 0xFFFFu);
     out[1] = float(attach.parent >> 16);
-    out[2] = 0.0f;
     return true;
 }
 
 bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t uid,
                        PropAttach& out) noexcept {
-    if (!is_attach_key(key) || (key >> 24) != 0 || out.active())
+    if (!is_attach_key(key) || out.active())
         return false;
     const std::uint32_t point = (key >> 16) & 0xFFu;
-    if (point >= kAttachPointCount || value[2] != 0.0f)
+    std::uint32_t bone = 0;
+    if (point == kAttachBonePoint) {
+        if (!finite(value[2]) || value[2] < 0.0f || value[2] > 16777215.0f ||
+            value[2] != std::floor(value[2]))
+            return false;
+        bone = kBoneKeyBit | (((key >> 24) & 0x7Fu) << 24) | std::uint32_t(value[2]);
+        if (bone == kBoneKeyBit)
+            return false;
+    } else if ((key >> 24) != 0 || point >= kAttachPointCount || value[2] != 0.0f) {
         return false;
+    }
     for (int i = 0; i < 2; ++i)
         if (!finite(value[i]) || value[i] < 0.0f || value[i] > 65535.0f ||
             value[i] != std::floor(value[i]))
@@ -2174,7 +2192,40 @@ bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t ui
     if (!parent || parent == uid)
         return false;
     out.parent = parent;
-    out.point = AttachPoint(point);
+    out.point = bone ? AttachPoint::HandR : AttachPoint(point);
+    out.bone = bone;
+    return true;
+}
+
+double encode_attach_request(const AttachRequest& request) noexcept {
+    if (request.index >= 64u || request.op >= 64u || request.parent >= 64u)
+        return -1.0;
+    return double(request.index) + 64.0 * double(request.op) + 4096.0 * double(request.parent) +
+           262144.0 * double(request.target);
+}
+
+bool decode_attach_request(double value, AttachRequest& out) noexcept {
+    if (!std::isfinite(value) || value < 0.0 || value != std::floor(value) ||
+        value >= 262144.0 * 4294967296.0)
+        return false;
+    const auto packed = std::uint64_t(value);
+    AttachRequest request;
+    request.index = std::uint32_t(packed % 64u);
+    request.op = std::uint32_t(packed / 64u % 64u);
+    request.parent = std::uint32_t(packed / 4096u % 64u);
+    request.target = std::uint32_t(packed / 262144u);
+    if (request.op == kAttachOpDetach) {
+        if (request.parent || request.target)
+            return false;
+    } else if (request.op == kAttachOpAttach) {
+        const bool socket = request.target < kAttachPointCount;
+        const bool bone = is_bone_key(request.target) && request.target != kBoneKeyBit;
+        if ((!socket && !bone) || request.parent == request.index)
+            return false;
+    } else {
+        return false;
+    }
+    out = request;
     return true;
 }
 

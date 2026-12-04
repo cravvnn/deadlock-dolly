@@ -16,6 +16,13 @@
 #include <string>
 #include <vector>
 namespace dolly {
+
+// The world frame a held prop rides on: its parent's live socket or any-bone
+// frame, else the parent row's root while that rig is not published. False
+// for a free prop or a parent that is gone (dolly_sandbox_scene_ui.cpp).
+bool sandbox_held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                        const rig::PoseConfig* poses, std::uint32_t uid,
+                        rig::BoneTransform& frame);
 // Scene drawer: the three pages of the left-edge slide-out and everything the
 // asset browser, viewport gizmos and inspector keep between frames.
 struct SandboxGizmoDrag {
@@ -291,6 +298,12 @@ struct SandboxUiState {
     bool placement_open = false;
     bool beam_open = false;
     bool transform_open = false;
+    // Prop inspector Attachment: the disclosure, the Any bone search text and
+    // whether a retarget keeps the prop's world pose (else it snaps onto the
+    // new bone with a zero offset).
+    bool attach_open = false;
+    bool attach_keep_world = true;
+    char attach_bone_search[48]{};
     // Rig drawer of a placed character: region filter (rig::Region;
     // Region::Count is "All", the main control bones), the picked bone key and
     // the viewport bone dots (click one to pick it).

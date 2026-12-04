@@ -501,4 +501,103 @@ bool project_visualization(const VisualizationPath& path, const VisualizationVie
     return true;
 }
 
+bool visualization_frustum_lens(double lens_scale, double framing, double fallback_horizontal_fov,
+                                double view_aspect, double matte_aspect,
+                                VisualizationFrustumLens& out) noexcept {
+    constexpr double pi = 3.14159265358979323846;
+    if (!std::isfinite(lens_scale) || lens_scale < 0 || !std::isfinite(view_aspect) ||
+        view_aspect < .1 || view_aspect > 10 || !std::isfinite(matte_aspect) || matte_aspect < 0)
+        return false;
+    const bool framed = std::isfinite(framing) && framing >= .25 && framing <= 8;
+    double tan_x = 0;
+    if (lens_scale > 0) {
+        // The camera owner's fov = 2 atan(lens * framing) over the view.
+        tan_x = lens_scale * (framed ? framing : view_aspect);
+    } else {
+        if (!std::isfinite(fallback_horizontal_fov) || fallback_horizontal_fov <= 1 ||
+            fallback_horizontal_fov >= 179)
+            return false;
+        tan_x = std::tan(fallback_horizontal_fov * pi / 360) *
+                (framed ? framing / view_aspect : 1.0);
+    }
+    double tan_y = tan_x / view_aspect;
+    if (matte_aspect > 0) {
+        // The matte crops the rendered frame to its centred aspect.
+        if (matte_aspect > view_aspect)
+            tan_y = tan_x / matte_aspect;
+        else
+            tan_x = tan_y * matte_aspect;
+    }
+    if (!std::isfinite(tan_x) || !std::isfinite(tan_y) || tan_x <= 0 || tan_y <= 0 ||
+        tan_x > 100 || tan_y > 100)
+        return false;
+    out = {tan_x, tan_y};
+    return true;
+}
+
+bool visualization_frustum_world(const CameraPose& pose, const VisualizationFrustumLens& lens,
+                                 double depth, VisualizationFrustumWorld& out) noexcept {
+    for (std::size_t channel = 0; channel < 6; ++channel)
+        if (!std::isfinite(pose[channel]) || std::abs(pose[channel]) > 1e8)
+            return false;
+    if (!std::isfinite(depth) || depth <= 0 || !std::isfinite(lens.tan_x) ||
+        !std::isfinite(lens.tan_y) || lens.tan_x <= 0 || lens.tan_y <= 0)
+        return false;
+    const Basis basis = angle_vectors(pose);
+    const Vec3 apex = position(pose);
+    VisualizationFrustumWorld result{};
+    result.apex = apex;
+    const auto at = [&](double x, double y) {
+        Vec3 point{};
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            point[axis] = apex[axis] + depth * (basis.forward[axis] +
+                                                x * lens.tan_x * basis.right[axis] +
+                                                y * lens.tan_y * basis.up[axis]);
+        return point;
+    };
+    constexpr double xs[4] = {-1, 1, 1, -1}, ys[4] = {1, 1, -1, -1};
+    for (std::size_t i = 0; i < 4; ++i)
+        result.corners[i] = at(xs[i], ys[i]);
+    // Up indicator: a solid-reading triangle on the middle third of the top
+    // edge, as tall as a third of the half height.
+    result.up = {at(-1.0 / 3.0, 1), at(0, 1 + 1.0 / 3.0), at(1.0 / 3.0, 1)};
+    for (const auto& point : result.corners)
+        if (!finite(point))
+            return false;
+    for (const auto& point : result.up)
+        if (!finite(point))
+            return false;
+    out = result;
+    return true;
+}
+
+bool project_visualization_frustum(const CameraPose& pose, const VisualizationFrustumLens& lens,
+                                   double depth, const VisualizationView& view,
+                                   VisualizationFrustum& out) noexcept {
+    out.line_count = 0;
+    out.tag_visible = false;
+    VisualizationFrustumWorld world{};
+    Projection projection;
+    if (!visualization_frustum_world(pose, lens, depth, world) || !projection.setup(view))
+        return false;
+    const auto append = [&](const Vec3& a, const Vec3& b, VisualizationKind kind) {
+        if (out.line_count >= out.lines.size())
+            return;
+        auto& line = out.lines[out.line_count];
+        if (projection.line(a, b, line.a, line.b)) {
+            line.kind = kind;
+            ++out.line_count;
+        }
+    };
+    for (std::size_t i = 0; i < 4; ++i)
+        append(world.apex, world.corners[i], VisualizationKind::Camera);
+    for (std::size_t i = 0; i < 4; ++i)
+        append(world.corners[i], world.corners[(i + 1) % 4], VisualizationKind::SelectedCamera);
+    append(world.up[0], world.up[1], VisualizationKind::SelectedCamera);
+    append(world.up[1], world.up[2], VisualizationKind::SelectedCamera);
+    append(world.up[2], world.up[0], VisualizationKind::SelectedCamera);
+    out.tag_visible = projection.point(world.up[1], out.tag);
+    return true;
+}
+
 } // namespace dolly

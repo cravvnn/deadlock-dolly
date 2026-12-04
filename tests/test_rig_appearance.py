@@ -211,6 +211,93 @@ class AttachedPropTests(unittest.TestCase):
         self.assertEqual((clone.attach_uid, clone.attach_bone), (project.objects[0].uid, "hand_R"))
 
 
+class AnyBoneAttachTests(unittest.TestCase):
+    """Point 5 of the 0x106 row: a prop on any bone of the character."""
+
+    def test_bone_rows_round_trip_and_sockets_keep_their_bytes(self):
+        # A legacy socket row is byte-identical to the original encoding.
+        self.assertEqual(rig_pose.encode_attach_row(0x12345, "chest"),
+                         (rig_pose.ATTACH_KEY | 4 << 16, float(0x2345), 1.0, 0.0))
+        for name in ("weapon_r", "spine_2", "head", "hand_R", "ankle_L"):
+            text = rig_pose.key_text(rig_pose.bone_key(name))
+            for parent in (1, 0x10000, 0xFFFFFFFF):
+                with self.subTest(bone=name, parent=parent):
+                    self.assertTrue(rig_pose.is_attach_bone(text))
+                    row = rig_pose.encode_attach_row(parent, text)
+                    self.assertTrue(rig_pose.is_attach_key(row[0]))
+                    self.assertEqual(row[0] >> 16 & 0xFF, rig_pose.ATTACH_BONE_POINT)
+                    self.assertTrue(all(v == int(v) and 0 <= v < 1 << 24 for v in row[1:]))
+                    self.assertEqual(rig_pose.decode_attach_row(*row), (parent, text))
+
+    def test_bad_targets_and_rows_reject(self):
+        bare = f"{rig_pose.BONE_KEY_BIT:08x}"
+        for bad in ("tail", bare, "1a3c12ef", "9A3C12EF", "9a3c12e", "zzzzzzzz", "", 5):
+            with self.subTest(target=bad):
+                self.assertFalse(rig_pose.valid_attach_target(bad))
+                with self.assertRaises(ValueError):
+                    rig_pose.encode_attach_row(3, bad)
+        point5 = rig_pose.ATTACH_KEY | rig_pose.ATTACH_BONE_POINT << 16
+        for row in ((point5, 3.0, 0.0, 0.0),                       # the bare bit
+                    (point5 | 1 << 24, 3.0, 0.0, 12.5),            # a fractional word
+                    (point5 | 1 << 24, 3.0, 0.0, float(1 << 24)),  # above 24 bits
+                    (rig_pose.ATTACH_KEY | 2 << 16 | 1 << 24, 3.0, 0.0, 0.0),
+                    (rig_pose.ATTACH_KEY | 6 << 16, 3.0, 0.0, 0.0)):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                rig_pose.decode_attach_row(*row)
+
+    def test_wire_and_json_round_trip(self):
+        spine = rig_pose.key_text(rig_pose.bone_key("spine_2"))
+        project = picks.attach(heroes(), 2, 0, spine, position=[1, 2, 3], angles=[0, 90, 0],
+                               scale=1.5)
+        prop = project.objects[2]
+        self.assertEqual((prop.attach_uid, prop.attach_bone), (project.objects[0].uid, spine))
+        decoded = object_wire.unpack_rig(object_wire.pack_rig(2, project.objects))
+        self.assertEqual(decoded["poses"][prop.uid],
+                         {"attach": {"uid": project.objects[0].uid, "bone": spine}})
+        saved = json.loads(json.dumps(project.to_dict()))
+        self.assertEqual(saved["objects"][2]["attach_bone"], spine)
+        self.assertEqual(Project.from_dict(saved).to_dict(), saved)
+        # A saved shot with a socket still loads exactly as before.
+        legacy, _ = picks.toggle_hero_prop(heroes(), 0, HOOK)
+        legacy_saved = json.loads(json.dumps(legacy.to_dict()))
+        self.assertEqual(legacy_saved["objects"][-1]["attach_bone"], "hand_R")
+        self.assertEqual(Project.from_dict(legacy_saved).to_dict(), legacy_saved)
+
+    def test_requests_match_the_native_packing(self):
+        spine = rig_pose.bone_key("spine_2")
+        for index, op, parent, target in ((0, 1, 1, 0), (63, 1, 0, 4), (7, 1, 8, spine),
+                                          (5, 1, 6, 0xFFFFFFFF), (12, 0, 0, 0)):
+            with self.subTest(target=target):
+                value = rig_pose.encode_attach_request(index, op, parent, target)
+                self.assertEqual(value, index + 64 * op + 4096 * parent + 262144 * target)
+                self.assertLess(value, 1 << 53)
+                self.assertEqual(rig_pose.decode_attach_request(float(value)),
+                                 (index, op, parent, target))
+        self.assertEqual(rig_pose.attach_target_text(2), "head")
+        self.assertEqual(rig_pose.attach_target_text(spine), rig_pose.key_text(spine))
+        for bad in ((12, 0, 0, 2), (5, 1, 6, 5), (5, 1, 6, rig_pose.BONE_KEY_BIT),
+                    (5, 1, 5, 0), (5, 2, 6, 0), (64, 0, 1, 0), (1, 1, 64, 0),
+                    (-1, 1, 0, 0), (True, 1, 0, 0)):
+            with self.subTest(request=bad), self.assertRaises(ValueError):
+                rig_pose.encode_attach_request(*bad)
+        for bad in (1.5, -64, float("nan"), True, "3", 262144 * (1 << 32)):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                rig_pose.decode_attach_request(bad)
+
+    def test_attach_and_detach_reject_what_cannot_ride(self):
+        project = heroes()
+        pose = dict(position=[0, 0, 0], angles=[0, 0, 0], scale=1)
+        for index, parent, target in ((2, 2, "hand_R"), (0, 2, "hand_R"), (2, 9, "hand_R"),
+                                      (2, 0, "tail")):
+            with self.subTest(index=index, parent=parent), self.assertRaises(ValueError):
+                picks.attach(project, index, parent, target, **pose)
+        with self.assertRaises(ValueError):
+            picks.attach(project, 2, 0, "head", position=[0, float("inf"), 0], angles=[0, 0, 0],
+                         scale=1)
+        with self.assertRaises(ValueError):
+            picks.detach(project, 2, **pose)
+
+
 class AppearanceDispatchTests(unittest.TestCase):
     def make_app(self):
         app = sandbox_cases.DispatchTests.make_app(self, history=True)
@@ -228,15 +315,15 @@ class AppearanceDispatchTests(unittest.TestCase):
     def test_actions_are_appended_after_limb_ik(self):
         self.assertEqual(editor_wire.SANDBOX_APPEARANCE_ACTIONS,
                          ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-16:-14], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-17:-15], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
         self.assertIn("SceneSandboxRigProp) == 179", header)
         # The Anim timeline (180..183) follows the appearance actions.
-        self.assertIn("kEditorActionLast) == 193", header)
+        self.assertIn("kEditorActionLast) == 194", header)
         wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
             encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 193", wire_doc)
+        self.assertIn("kEditorActionLast) == 194", wire_doc)
 
     def test_bodygroups_set_and_reset_with_undo(self):
         app = self.make_app()
@@ -294,6 +381,60 @@ class AppearanceDispatchTests(unittest.TestCase):
         self.assertEqual(app.project.objects, [])
         state = app.shot_history.move()
         self.assertEqual(len(state.project.objects), 2)
+
+    def test_attachment_action_is_appended_last(self):
+        self.assertEqual(editor_wire.SANDBOX_ATTACH_ACTIONS, ("scene_sandbox_attach",))
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-1], "scene_sandbox_attach")
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneSandboxAttach) == 194", header)
+
+    def test_attach_retarget_and_detach_are_one_undo_step_each(self):
+        app = self.make_app()
+        app.project = heroes()
+        crate, spine = 2, rig_pose.bone_key("spine_2")
+        steps = len(app.history_keys)
+        attach = rig_pose.encode_attach_request(crate, rig_pose.ATTACH_OP_ATTACH, 0, 0)
+        self.dispatch(app, "scene_sandbox_attach", attach, [0, 0, 5, 0, 0, 0, 1])
+        prop = app.project.objects[crate]
+        self.assertEqual((prop.attach_uid, prop.attach_bone, prop.position),
+                         (app.project.objects[0].uid, "hand_R", [0.0, 0.0, 5.0]))
+        self.assertEqual(app._scene_selected, crate)
+        self.assertEqual(len(app.history_keys), steps + 1)
+        # Retarget onto any bone of the other character, keeping a new offset.
+        retarget = rig_pose.encode_attach_request(crate, rig_pose.ATTACH_OP_ATTACH, 1, spine)
+        self.dispatch(app, "scene_sandbox_attach", retarget, [1, 2, 3, 10, 20, 30, 0.5])
+        prop = app.project.objects[crate]
+        self.assertEqual((prop.attach_uid, prop.attach_bone),
+                         (app.project.objects[1].uid, rig_pose.key_text(spine)))
+        self.assertEqual((prop.angles, prop.scale), ([10.0, 20.0, 30.0], 0.5))
+        self.assertEqual(len(app.history_keys), steps + 2)
+        # Detach bakes the world pose the drawer sent.
+        detach = rig_pose.encode_attach_request(crate, rig_pose.ATTACH_OP_DETACH)
+        self.dispatch(app, "scene_sandbox_attach", detach, [140, -35, 72, 0, 45, 0, 2])
+        prop = app.project.objects[crate]
+        self.assertEqual((prop.attach_uid, prop.attach_bone), (0, ""))
+        self.assertEqual((prop.position, prop.scale), ([140.0, -35.0, 72.0], 2.0))
+        self.assertEqual(len(app.history_keys), steps + 3)
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[crate].attach_bone, rig_pose.key_text(spine))
+        state = app.shot_history.move()
+        self.assertEqual(state.project.objects[crate].attach_bone, "hand_R")
+        state = app.shot_history.move(redo=True)
+        self.assertEqual(state.project.objects[crate].attach_bone, rig_pose.key_text(spine))
+
+    def test_bad_attachment_requests_reject(self):
+        app = self.make_app()
+        app.project = heroes()
+        good = rig_pose.encode_attach_request(2, rig_pose.ATTACH_OP_ATTACH, 0, 0)
+        for value, pose in ((good + 0.5, [0, 0, 0, 0, 0, 0, 1]),
+                            (good, [0, float("nan"), 0, 0, 0, 0, 1]),
+                            (good, [0, 0, 0, 0, 0, 0, 0]),
+                            (rig_pose.encode_attach_request(9, 1, 0, 0), [0, 0, 0, 0, 0, 0, 1]),
+                            (rig_pose.encode_attach_request(2, 1, 9, 0), [0, 0, 0, 0, 0, 0, 1]),
+                            (rig_pose.encode_attach_request(2, 0), [0, 0, 0, 0, 0, 0, 1])):
+            with self.subTest(value=value, pose=pose), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_attach", value, pose)
+        self.assertFalse(any(obj.attach_uid for obj in app.project.objects))
 
 
 if __name__ == "__main__":

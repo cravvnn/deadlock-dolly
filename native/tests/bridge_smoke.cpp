@@ -3085,6 +3085,46 @@ void editor_framing_checks() {
                     !editor_enqueue(EditorAction::SceneAnimFxEdit, 0, &fx_delete_junk),
                 "A malformed Stage FX action entered the event ring");
         dolly::gAcknowledged = dolly::gLastEvent;
+        // Prop attachment (194): attach to a socket / any bone, detach.
+        {
+            dolly::rig::AttachRequest socket{3, dolly::rig::kAttachOpAttach, 1, 0};
+            dolly::rig::AttachRequest bone{3, dolly::rig::kAttachOpAttach, 1,
+                                           dolly::rig::bone_key("spine_2")};
+            dolly::rig::AttachRequest detach{3, dolly::rig::kAttachOpDetach, 0, 0};
+            const AnimCase attach_cases[] = {
+                {EditorAction::SceneSandboxAttach, dolly::rig::encode_attach_request(socket),
+                 {0, 0, 0, 0, 0, 0, 1}, "attach to Hand R"},
+                {EditorAction::SceneSandboxAttach, dolly::rig::encode_attach_request(bone),
+                 {2.5, -1, 4, 10, 20, 30, 0.75}, "attach to any bone"},
+                {EditorAction::SceneSandboxAttach, dolly::rig::encode_attach_request(detach),
+                 {120, -40, 64, 0, 90, 0, 1.25}, "detach at the baked world pose"},
+            };
+            for (const auto& c : attach_cases) {
+                dolly::gAcknowledged = dolly::gLastEvent;
+                const auto serial = dolly::gLastEvent;
+                const bool queued = editor_enqueue(c.action, c.value, &c.pose);
+                const auto& event = dolly::gEvents[serial % kEditorEventCount];
+                if (!queued || dolly::gLastEvent != serial + 1 ||
+                    event.action != 194u || event.value != c.value ||
+                    event.pose[0] != c.pose[0] || event.pose[6] != c.pose[6])
+                    throw std::runtime_error(
+                        std::string("Attachment action was dropped by editor_enqueue: ") + c.what);
+            }
+            dolly::gAcknowledged = dolly::gLastEvent;
+            CameraPose tiny{0, 0, 0, 0, 0, 0, 0.01};
+            CameraPose nan_pose{std::nan(""), 0, 0, 0, 0, 0, 1};
+            CameraPose fine{0, 0, 0, 0, 0, 0, 1};
+            require(!editor_enqueue(EditorAction::SceneSandboxAttach,
+                                    dolly::rig::encode_attach_request(socket), &tiny) &&
+                        !editor_enqueue(EditorAction::SceneSandboxAttach,
+                                        dolly::rig::encode_attach_request(socket), &nan_pose) &&
+                        !editor_enqueue(EditorAction::SceneSandboxAttach,
+                                        dolly::rig::encode_attach_request(socket)) &&
+                        !editor_enqueue(EditorAction::SceneSandboxAttach, 3.5, &fine) &&
+                        !editor_enqueue(EditorAction::SceneSandboxAttach, 3 + 64 * 2, &fine),
+                    "A malformed attachment action entered the event ring");
+            dolly::gAcknowledged = dolly::gLastEvent;
+        }
     }
     dolly::gAcknowledged = dolly::gLastEvent;
     const auto preparation_serial = dolly::gLastEvent;

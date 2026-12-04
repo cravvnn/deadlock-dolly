@@ -1336,6 +1336,72 @@ void test_kelvin() {
     require(std::isfinite(rgb_to_kelvin(bad)), "a NaN channel stays finite");
 }
 
+// Cast shadows audit: every light type follows kRowShadows through its own
+// engine path, a hidden light drops its maps, and a toggle always reaches the
+// runtime as a light rewrite (never a flags-only sync that skips the desc).
+void test_light_cast_shadows_all_types() {
+    struct Case {
+        std::uint32_t wire;
+        float outer;
+        std::uint32_t maps;
+    };
+    const Case cases[] = {{kWireOmni, 50, 6},        {kWireSpot, 30, 1},
+                          {kWireSpot, 50, 5},        {kWireBarn, 50, 1},
+                          {kWireDirectional, 50, 1}, {kWireOrtho, 50, 1}};
+    for (const Case& test : cases) {
+        auto row = light_row(90 + test.wire, test.wire);
+        row.outer_cone = test.outer;
+        row.inner_cone = std::min(row.inner_cone, test.outer);
+        const Item on = decoded_item(row);
+        Item off = on;
+        off.flags &= ~kRowShadows;
+        Item hidden = on;
+        hidden.flags &= ~kRowVisible;
+        require(light_shadow_maps(on) == test.maps, "cast shadows on asks for its shadow maps");
+        require(light_shadow_maps(off) == 0, "cast shadows off asks for no shadow map");
+        require(light_shadow_maps(hidden) == 0, "a hidden light frees its shadow maps");
+        require(light_shadow_hint(test.wire) && *light_shadow_hint(test.wire),
+                "every light type explains its shadows");
+        if (uses_barn_light(test.wire)) {
+            BarnLight shadowed{}, plain{};
+            require(build_barn_light(on, shadowed) && build_barn_light(off, plain),
+                    "barn path builds both shadow states");
+            require(shadowed.cast_shadows && !plain.cast_shadows,
+                    "the castshadows attribute follows the row");
+            if (test.wire == kWireBarn)
+                require(shadowed.count == 1 && plain.count == 1 &&
+                            std::memcmp(shadowed.descs[0].data(), plain.descs[0].data(),
+                                        kBarnDescBytes) == 0,
+                        "a barn toggles shadows in place through its attribute alone");
+            else
+                require(plain.count == 1 && plain.descs[0][kBarnDescFlags] == 3,
+                        "an unshadowed spot or omni is one lit box");
+        } else {
+            alignas(16) unsigned char shadowed[kLightDescBytes]{}, plain[kLightDescBytes]{};
+            require(build_light_desc(on, shadowed) && build_light_desc(off, plain),
+                    "light object path builds both shadow states");
+            require(shadowed[0x3D] == 1 && plain[0x3D] == 0,
+                    "the CLightObjectDesc +0x3D cast byte follows the row");
+            require(shadowed[0x74] == 0xFF && plain[0x74] == 0xFF,
+                    "both states stay on the dynamic shadow channel");
+        }
+        // Reconcile: the toggle (either direction) is one in-place light update.
+        for (int direction = 0; direction < 2; ++direction) {
+            Config desired{};
+            desired.count = 1;
+            desired.items[0] = direction ? on : off;
+            LiveItem live = applied(direction ? off : on);
+            const Plan plan = reconcile(desired, &live, 1, 3, 3);
+            require(plan.light_count == 1 && plan.lights[0] == on.uid &&
+                        plan.create_count == 0 && plan.delete_count == 0 &&
+                        plan.flags_count == 0,
+                    "a Cast shadows toggle is one light rewrite");
+        }
+    }
+    Item prop = decoded_item(prop_row(99, "models/props_street/crate.vmdl_c"));
+    require(light_shadow_maps(prop) == 0, "props are not shadow-map lights");
+}
+
 int main() {
     try {
         test_wire_layout();
@@ -1352,6 +1418,7 @@ int main() {
         test_drag_override_reconcile();
         test_reconciler();
         test_barn_lights();
+        test_light_cast_shadows_all_types();
         std::cout << "scene sandbox tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -428,12 +428,18 @@ enum class AttachPoint : std::uint8_t { HandR = 0, HandL, Head, Pelvis, Chest, C
 inline constexpr std::size_t kAttachPointCount = std::size_t(AttachPoint::Count);
 inline constexpr const char* kAttachPointIds[kAttachPointCount] = {"hand_R", "hand_L", "head",
                                                                    "pelvis", "chest"};
+// Besides the five quick sockets a prop can ride on any bone of the parent's
+// skeleton: `bone` is that bone's key (bone_key(name), bit 31 set) and
+// `point` is then unused (HandR). 0 keeps the socket.
 struct PropAttach {
     std::uint32_t parent = 0;  // the character's uid; 0 is a free prop
     AttachPoint point = AttachPoint::HandR;
+    std::uint32_t bone = 0;    // any-bone key; 0 rides on `point`
     bool active() const noexcept { return parent != 0; }
+    bool on_bone() const noexcept { return parent != 0 && bone != 0; }
     bool same(const PropAttach& other) const noexcept {
-        return parent == other.parent && (!parent || point == other.point);
+        return parent == other.parent &&
+               (!parent || (bone == other.bone && (bone || point == other.point)));
     }
 };
 
@@ -818,7 +824,15 @@ inline constexpr std::uint32_t kMeshGroupValid = 1u << 16;
 // rest zero); value[0] = parent uid & 0xFFFF, value[1] = parent uid >> 16,
 // value[2] = 0. A zero or self parent, a point past AttachPoint::Count, stray
 // key bits or a second row for the same prop rejects the row.
+// Any bone: point kAttachBonePoint (5), the bone key's bits 24..30 in key bits
+// 24..30 and its low 24 bits as the exact integer value[2] (bit 31 is implied):
+//   key = 0x106 | 5 << 16 | (bone >> 24 & 0x7F) << 24
+//   value[2] = bone & 0xFFFFFF
+// Socket rows keep their exact legacy encoding, so saved shots and older
+// blocks decode unchanged. The bare bit (bone 0x80000000) is never accepted.
 inline constexpr std::uint32_t kAttachKey = 0x106;
+inline constexpr std::uint32_t kAttachBonePoint = 5;
+static_assert(kAttachBonePoint == kAttachPointCount, "the any-bone point follows the sockets");
 constexpr bool is_attach_key(std::uint32_t key) noexcept {
     return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kAttachKey;
 }
@@ -850,6 +864,27 @@ bool encode_attach_row(const PropAttach& attach, std::uint32_t uid, std::uint32_
                        float out[3]) noexcept;
 bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t uid,
                        PropAttach& out) noexcept;
+
+// Scene drawer Attachment request (EditorAction::SceneSandboxAttach): the
+// event `value` packs the prop's placed index, the op, the parent character's
+// placed index and the target as one exact integer below 2^53:
+//   value = index + 64 * op + 4096 * parent + 262144 * target
+// index / parent 0..63 (parent 0 for a detach), op 0 detach / 1 attach, target
+// 0..4 a socket (AttachPoint) or a bone key (bit 31 set), 0 for a detach. The
+// pose carries the prop's new position, angles and scale: bone-local for an
+// attach, world for a detach, so neither ever makes the prop jump.
+inline constexpr std::uint32_t kAttachOpDetach = 0, kAttachOpAttach = 1;
+struct AttachRequest {
+    std::uint32_t index = 0;
+    std::uint32_t op = kAttachOpDetach;
+    std::uint32_t parent = 0;
+    std::uint32_t target = 0;
+};
+double encode_attach_request(const AttachRequest& request) noexcept;
+// False (and `out` untouched) for a non-integer value, a field out of range,
+// a detach with a parent or target, or a target that is neither a socket nor
+// a bone key.
+bool decode_attach_request(double value, AttachRequest& out) noexcept;
 
 #pragma pack(push, 1)
 struct RigWireHeader {

@@ -457,6 +457,92 @@ void test_evaluate_pose() {
                 "Viewer evaluate_pose accepted an infinite time");
     }
 }
+void test_anim_camera_frustum() {
+    constexpr double pi = 3.14159265358979323846;
+    const auto near = [](double a, double b, double tolerance = 1e-9) {
+        return std::isfinite(a) && std::abs(a - b) <= tolerance;
+    };
+    dolly::VisualizationFrustumLens lens{};
+    // The camera owner's lens: fov = 2 atan(lens * framing) over a 16:9 view.
+    require(dolly::visualization_frustum_lens(0.5, 16.0 / 9, 90, 16.0 / 9, 0, lens) &&
+                near(lens.tan_x, 0.5 * 16.0 / 9) && near(lens.tan_y, 0.5),
+            "Frustum lens does not follow the evaluated path lens");
+    // A wider framing on the same view widens horizontally only.
+    require(dolly::visualization_frustum_lens(0.5, 2.39, 90, 16.0 / 9, 0, lens) &&
+                near(lens.tan_x, 0.5 * 2.39) && near(lens.tan_y, 0.5 * 2.39 / (16.0 / 9)),
+            "Frustum lens ignores the framing aspect");
+    // No path lens: the live lens, scaled by framing / view aspect.
+    require(dolly::visualization_frustum_lens(0, 16.0 / 9, 90, 16.0 / 9, 0, lens) &&
+                near(lens.tan_x, 1.0) && near(lens.tan_y, 9.0 / 16),
+            "Frustum lens fallback is not the live lens");
+    // A 2.39 matte crops the 16:9 frame vertically; a 9:16 matte horizontally.
+    require(dolly::visualization_frustum_lens(0, 16.0 / 9, 90, 16.0 / 9, 2.39, lens) &&
+                near(lens.tan_x, 1.0) && near(lens.tan_y, 1.0 / 2.39),
+            "A wide matte did not crop the frustum height");
+    require(dolly::visualization_frustum_lens(0, 16.0 / 9, 90, 16.0 / 9, 9.0 / 16, lens) &&
+                near(lens.tan_y, 9.0 / 16) && near(lens.tan_x, 9.0 / 16 * 9.0 / 16),
+            "A tall matte did not crop the frustum width");
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    require(!dolly::visualization_frustum_lens(nan, 1.7, 90, 1.7, 0, lens) &&
+                !dolly::visualization_frustum_lens(0, 1.7, 0, 1.7, 0, lens) &&
+                !dolly::visualization_frustum_lens(0.5, 1.7, 90, 0, 0, lens) &&
+                !dolly::visualization_frustum_lens(0.5, 1.7, 90, 1.7, -1, lens),
+            "Degenerate frustum lens accepted");
+
+    // World geometry: yaw 0 faces +X, right is -Y, up is +Z.
+    lens = {0.5, 0.25};
+    dolly::CameraPose pose{10, 20, 30, 0, 0, 0, 16.0 / 9};
+    dolly::VisualizationFrustumWorld world{};
+    require(dolly::visualization_frustum_world(pose, lens, 100, world), "Frustum world rejected");
+    require(near(world.apex[0], 10) && near(world.apex[1], 20) && near(world.apex[2], 30),
+            "Frustum apex is not the camera");
+    const double expected[4][3]{{110, 70, 55}, {110, -30, 55}, {110, -30, 5}, {110, 70, 5}};
+    for (std::size_t corner = 0; corner < 4; ++corner)
+        for (std::size_t axis = 0; axis < 3; ++axis)
+            require(near(world.corners[corner][axis], expected[corner][axis], 1e-6),
+                    "Frustum corners are not TL, TR, BR, BL on the focal plane");
+    require(near(world.up[1][2], 30 + 100 * 0.25 * (1 + 1.0 / 3), 1e-6) &&
+                near(world.up[1][1], 20, 1e-6) && near(world.up[0][2], 55, 1e-6) &&
+                near(world.up[2][2], 55, 1e-6),
+            "The up triangle does not sit above the top edge");
+    // Roll 90 turns the up indicator to the camera's right (-Y at yaw 0).
+    pose[5] = 90;
+    require(dolly::visualization_frustum_world(pose, lens, 100, world) &&
+                near(world.up[1][1], 20 - 100 * 0.25 * (1 + 1.0 / 3), 1e-6) &&
+                near(world.up[1][2], 30, 1e-6),
+            "Rolled frustum did not turn its up indicator");
+    pose[5] = 0;
+    pose[0] = nan;
+    require(!dolly::visualization_frustum_world(pose, lens, 100, world),
+            "Non-finite frustum pose accepted");
+    pose[0] = 10;
+    require(!dolly::visualization_frustum_world(pose, lens, 0, world),
+            "Zero-depth frustum accepted");
+
+    // Projection: a viewer behind the camera sees all eleven edges and the tag.
+    dolly::VisualizationView view{};
+    view.pose = {-200, 20, 30, 0, 0, 0, 1};
+    view.horizontal_fov = 90;
+    view.width = 1920;
+    view.height = 1080;
+    dolly::VisualizationFrustum frustum{};
+    require(dolly::project_visualization_frustum(pose, lens, 100, view, frustum) &&
+                frustum.line_count == dolly::kVisualizationFrustumLines && frustum.tag_visible,
+            "Visible frustum did not project all edges and its tag");
+    for (std::size_t i = 0; i < frustum.line_count; ++i) {
+        const auto& line = frustum.lines[i];
+        require(line.a.x >= 0 && line.a.x <= 1920 && line.b.y >= 0 && line.b.y <= 1080,
+                "Frustum edge left the viewport");
+    }
+    require(frustum.tag.y < 540, "The CAM tag is not above the frame centre");
+    // Looking away: nothing projects, but the call still succeeds.
+    view.pose[4] = 180;
+    require(dolly::project_visualization_frustum(pose, lens, 100, view, frustum) &&
+                frustum.line_count == 0 && !frustum.tag_visible,
+            "A frustum behind the viewer still drew");
+    (void)pi;
+}
+
 void self_test() {
     test_evaluate_pose();
     test_split_camera_intervals();
@@ -465,6 +551,7 @@ void self_test() {
     test_curve_contract();
     test_tangent_contract();
     test_preview_envelope();
+    test_anim_camera_frustum();
     for (bool step : {false, true}) {
         auto lens_bytes = packet(3, 2048, 64, step, true);
         dolly::VisualizationPath lens_path;

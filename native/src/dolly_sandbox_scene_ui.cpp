@@ -44,23 +44,28 @@ constexpr float kGizmoCentreRadius = 13.0f, kGizmoAxisBand = 11.0f;
 // the object somewhere the user is not pointing at.
 constexpr double kProbeScreenRadius = 64.0;
 
+} // namespace
+
 // ----- held props --------------------------------------------------------------
-// A hero prop riding on a character's bone publishes its offset in the
-// bone's frame. The viewport draws and drags it in world space: these map
+// A prop riding on a character's socket or any bone publishes its offset in
+// the bone's frame. The viewport draws and drags it in world space: these map
 // the row's seven values (position, pitch / yaw / roll, scale) to the world
 // pose and back, through the frame the runtime last solved (the parent's
-// root while that is not published yet).
-bool held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
-                const rig::PoseConfig* poses, std::uint32_t uid, rig::BoneTransform& frame) {
+// root while that is not published yet), so G / R / S and the gizmo move it
+// naturally in the character's hand.
+
+bool sandbox_held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                        const rig::PoseConfig* poses, std::uint32_t uid,
+                        rig::BoneTransform& frame) {
     const rig::Pose* pose = poses ? poses->find(uid) : nullptr;
     if (!pose || !pose->attach.active())
         return false;
-    const auto point = std::size_t(pose->attach.point);
+    // A socket or any bone of the parent's live skeleton; a bone this
+    // skeleton lacks falls back to the parent's root below, never to NaN.
     if (const auto info = scene_sandbox_runtime::rig_info(pose->attach.parent))
-        if (point < rig::kAttachPointCount && (info->attach_valid & (1u << point))) {
-            frame = info->attach_frames[point];
+        if (rig::resolve_attach_frame(pose->attach, info->names, info->bone_frames,
+                                      info->attach_frames, info->attach_valid, frame))
             return true;
-        }
     for (unsigned index = 0; index < scene_count; ++index) {
         if (scene.items[index].uid != pose->attach.parent)
             continue;
@@ -77,35 +82,19 @@ bool held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
     return false;
 }
 
+namespace {
+bool held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                const rig::PoseConfig* poses, std::uint32_t uid, rig::BoneTransform& frame) {
+    return sandbox_held_frame(scene, scene_count, poses, uid, frame);
+}
+
 bool held_to_world(const rig::BoneTransform& frame, const double local[7], double world[7]) {
-    const float position[3] = {float(local[0]), float(local[1]), float(local[2])};
-    const float angles[3] = {float(local[3]), float(local[4]), float(local[5])};
-    rig::BoneTransform out{};
-    if (!rig::attached_world(frame, position, angles, float(local[6]), out))
-        return false;
-    float turned[3]{};
-    rig::source_angles(out.rotation, turned);
-    for (int axis = 0; axis < 3; ++axis) {
-        world[axis] = out.position[axis];
-        world[axis + 3] = turned[axis];
-    }
-    world[6] = out.scale;
-    return true;
+    return rig::attached_pose_to_world(frame, local, world);
 }
 
 bool held_to_local(const rig::BoneTransform& frame, const double world[7], double local[7]) {
-    float position[3]{}, angles[3]{};
-    const float turned[3] = {float(world[3]), float(world[4]), float(world[5])};
-    if (!rig::attached_local_position(frame, world, position) ||
-        !rig::attached_local_angles(frame, turned, angles) || !(frame.scale > 1e-6f))
-        return false;
-    for (int axis = 0; axis < 3; ++axis) {
-        local[axis] = position[axis];
-        local[axis + 3] = angles[axis];
-    }
-    local[6] = std::clamp(world[6] / double(frame.scale), double(ss::kScaleMin),
-                          double(ss::kScaleMax));
-    return true;
+    return rig::attached_pose_to_local(frame, world, local, double(ss::kScaleMin),
+                                       double(ss::kScaleMax));
 }
 
 // One R / Q / E press turns a held tile this many degrees.
@@ -772,6 +761,12 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
 }
 unsigned OverlayPanel::sandbox_page() const noexcept {
     return rail_design_ ? unsigned(rail_design_->sandbox.page) : 0u;
+}
+unsigned OverlayPanel::sandbox_filter() const noexcept {
+    return rail_design_ ? unsigned(rail_design_->sandbox.filter) : 0u;
+}
+std::size_t OverlayPanel::sandbox_visible_count() const noexcept {
+    return rail_design_ ? rail_design_->sandbox.visible.size() : 0u;
 }
 bool OverlayPanel::sandbox_disclosure(unsigned index) const noexcept {
     if (!rail_design_)
@@ -1503,6 +1498,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 }
             }
         };
+        double scale_min = double(ss::kScaleMin);
+        double scale_max = double(ss::kScaleMax);
+        {
+            rig::BoneTransform frame{};
+            if (held_frame(scene, scene_count, held_poses.get(), gizmo.uid, frame) &&
+                std::isfinite(frame.scale) && frame.scale > 1e-4f) {
+                scale_min *= double(frame.scale);
+                scale_max *= double(frame.scale);
+            }
+        }
         const ImGuiID hit_id = ImGui::GetID("##sandbox-scene-hit");
         if (cancel_requested || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
             ImGui::SetKeyOwner(ImGuiKey_Escape, hit_id, ImGuiInputFlags_LockThisFrame);
@@ -1613,10 +1618,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 } else {
                     gizmo.live[6] = object_scale_from_distance(
                         gizmo.base[6], gizmo.start_distance, distance, 48.0 * double(scale),
-                        scrub::GizmoRate(mods), double(ss::kScaleMin), double(ss::kScaleMax));
+                        scrub::GizmoRate(mods), scale_min, scale_max);
                     if (mods.snap)
-                        gizmo.live[6] = scrub::GizmoSnapScale(
-                            gizmo.live[6], double(ss::kScaleMin), double(ss::kScaleMax));
+                        gizmo.live[6] = scrub::GizmoSnapScale(gizmo.live[6], scale_min, scale_max);
                 }
                 push_live();
                 if (lmb_clicked || enter_pressed) {
@@ -1660,11 +1664,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 if (snap_turn)
                     live[4] = object_snap_angle(live[4], scrub::kGizmoSnapAngle);
             } else {
-                live[6] = object_scale_from_drag(gizmo.base[6], dy, double(ss::kScaleMin),
-                                                 double(ss::kScaleMax));
+                live[6] = object_scale_from_drag(gizmo.base[6], dy, scale_min, scale_max);
                 if (mods.snap)
-                    live[6] = scrub::GizmoSnapScale(live[6], double(ss::kScaleMin),
-                                                    double(ss::kScaleMax));
+                    live[6] = scrub::GizmoSnapScale(live[6], scale_min, scale_max);
             }
             push_live();
         } else {

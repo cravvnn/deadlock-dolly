@@ -1450,6 +1450,22 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !stage_fx::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimFxAdd), value,
                                  pose_override->data())))
         return false;
+    // Prop attachment (194): the packed request in `value`, the prop's new
+    // position / angles / scale in the pose (local on attach, world on
+    // detach); the desktop re-validates both indices against the shot.
+    if (action == EditorAction::SceneSandboxAttach) {
+        rig::AttachRequest request;
+        if (!pose_override || !rig::decode_attach_request(value, request) ||
+            !state.ready || state.busy || state.playing ||
+            editor_recording_locks_cameras(editor_recording_status().state))
+            return false;
+        const auto& p = *pose_override;
+        for (unsigned i = 0; i < 7; ++i)
+            if (!std::isfinite(p[i]) || (i < 6 && std::abs(p[i]) > 1.0e6))
+                return false;
+        if (p[6] < 0.05 || p[6] > 20.0)
+            return false;
+    }
     // Cinematography pack (188..191): every payload rides in the pose; the
     // desktop validates the target uid against the shot before committing.
     if (action == EditorAction::SetFramingGuide || action == EditorAction::SetCameraLookAt ||
@@ -1861,6 +1877,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                action != EditorAction::StartGameFollow && action != EditorAction::ObjectPlace &&
                action != EditorAction::ObjectTransform &&
                !sandbox_pose_action && !anim_action && !stage_fx_action &&
+               action != EditorAction::SceneSandboxAttach &&
                action != EditorAction::ClearCameraPath &&
                action != EditorAction::PrepareCinematic && action != EditorAction::SetCameraPosition && !camera_action && !curve_action && !clear_preview)
         return false;
