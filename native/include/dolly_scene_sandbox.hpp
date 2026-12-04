@@ -40,12 +40,40 @@ inline constexpr std::uint32_t kHeaderFlagMask = 3;
 // bit 3 is_light (derived from the library index by the editor), bit 4 rig (a
 // character model the runtime spawns as a posable CSceneAnimatableObject; the
 // editor derives it from the model path, never on a light).
+// Bits 5..6 are the render mode of a directional / ortho light
+// (CLightObjectDesc +0x78 diffuse, +0x79 specular, +0x7A transmissive):
+// neither bit = both (the legacy light), bit 5 = reflections only (specular
+// alone), bit 6 = diffuse only. Both bits together are invalid. The bits are
+// legal only on a light row; spot, omni and barn rows ignore them, since
+// CBarnLightObjectDesc_t has no diffuse / specular split.
 inline constexpr std::uint32_t kRowVisible = 1;
 inline constexpr std::uint32_t kRowShadows = 2;
 inline constexpr std::uint32_t kRowPlayers = 4;
 inline constexpr std::uint32_t kRowLight = 8;
 inline constexpr std::uint32_t kRowRig = 16;
-inline constexpr std::uint32_t kRowFlagMask = 31;
+inline constexpr std::uint32_t kRowReflectionsOnly = 32;
+inline constexpr std::uint32_t kRowDiffuseOnly = 64;
+inline constexpr std::uint32_t kRowLightModeMask = kRowReflectionsOnly | kRowDiffuseOnly;
+inline constexpr std::uint32_t kRowFlagMask = 127;
+
+// Directional / ortho light render mode, decoded from the row flags.
+enum class LightMode : std::uint8_t { Both = 0, ReflectionsOnly = 1, DiffuseOnly = 2 };
+
+// CLightObjectDesc render bytes (+0x78 diffuse, +0x79 specular, +0x7A
+// transmissive) for a light mode. A hidden light writes all three as 0.
+struct LightRenderBytes {
+    std::uint8_t diffuse = 0;
+    std::uint8_t specular = 0;
+    std::uint8_t transmissive = 0;
+};
+constexpr LightRenderBytes light_render_bytes(LightMode mode, bool visible) noexcept {
+    const std::uint8_t on = visible ? 1 : 0;
+    if (mode == LightMode::ReflectionsOnly)
+        return {0, on, 0};
+    if (mode == LightMode::DiffuseOnly)
+        return {on, 0, 0};
+    return {on, on, on};
+}
 
 // Library order from dolly/object_library.py; light types from
 // dolly/object_model.py LIGHT_TYPES. Both are protocol-stable.
@@ -210,6 +238,13 @@ struct Item {
     bool include_in_players() const noexcept { return (flags & kRowPlayers) != 0; }
     bool has_model() const noexcept { return model[0] != '\0'; }
     bool rig() const noexcept { return (flags & kRowRig) != 0; }
+    LightMode light_mode() const noexcept {
+        if (flags & kRowReflectionsOnly)
+            return LightMode::ReflectionsOnly;
+        if (flags & kRowDiffuseOnly)
+            return LightMode::DiffuseOnly;
+        return LightMode::Both;
+    }
 };
 
 struct Config {
@@ -553,6 +588,17 @@ inline float luminaire_size(float softness, float range) noexcept {
     const float reach = range * kSoftLuminaireShare;
     return s * (reach < kSoftLuminaireMax ? reach : kSoftLuminaireMax);
 }
+// Soft reflection preset for barn-backed lights (spot, omni, barn), which
+// have no diffuse / specular split: a broad luminaire (high softness) at a
+// subtler intensity, capped rather than scaled so a repeat click is stable.
+inline constexpr float kSoftReflectionSoftness = 0.85f;
+inline constexpr float kSoftReflectionIntensityCap = 1.5f;
+inline float soft_reflection_intensity(float intensity) noexcept {
+    if (!(intensity > 0.0f))
+        return 0.0f;  // 0 keeps the (dark) light's intensity as it is
+    return intensity < kSoftReflectionIntensityCap ? intensity : kSoftReflectionIntensityCap;
+}
+
 // Barn-door feather written to +0xA0/+0xA4 while softness > 0.
 inline float barn_edge_softness(float softness) noexcept {
     const float edge = 1.0f - clamp_softness(softness);

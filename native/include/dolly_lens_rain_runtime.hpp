@@ -23,9 +23,18 @@ void poll_editor_block(const unsigned char* memory) noexcept;
 // game's pitch, yaw and roll in degrees. `shot_phase` is the authored shot time while a
 // shot plays (negative otherwise): each playback restarts the lens at its first frame,
 // so every render of a shot sees the same drops. The picture fills the back buffer
-// (Dolly's framing control zooms the view; it never letterboxes).
+// (Dolly's framing control zooms the view; it never letterboxes). `velocity` (world
+// units per second) and `angular_velocity` (pitch, yaw, roll degrees per second) are
+// the authored camera's motion at this frame, measured on its path at (t - step, t);
+// null (live free flight) lets the lens measure the bounded pose delta itself. They
+// matter only with a Motion reaction above 0.
 void publish_view(double replay_time, bool seeking, const float position[3], const float angles[3],
-                  double shot_phase) noexcept;
+                  double shot_phase, const float* velocity = nullptr,
+                  const float* angular_velocity = nullptr) noexcept;
+
+// Any thread: the shot's Wet ground (0..1) from the lens rain block's ABI 2 extras,
+// 0 when unpublished or off. The weather's env pass reads it every frame.
+float wet_ground() noexcept;
 
 // Present thread: whether the lens pass has anything to do this frame (lens rain on,
 // or drops left to clear after it was turned off).

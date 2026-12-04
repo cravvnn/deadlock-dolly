@@ -49,9 +49,50 @@ static_assert(sizeof(Wire) == 48, "Python lens rain wire layout must match");
 static_assert(offsetof(Wire, sequence) == 8, "Seqlocked block layout");
 static_assert(offsetof(Wire, amount) == 24, "Python lens rain wire layout must match");
 
+// ABI 2 appends the surface extras (dolly/weather.py LENS_WIRE_FORMAT_EXTRAS): the
+// lens Motion reaction and the env pass's Wet ground, both 0..1. The editor keeps
+// publishing the exact ABI 1 block while both are 0, so the reader takes either.
+constexpr std::uint32_t kWireAbiExtras = 2;
+constexpr Range kMotionReactionRange{0.0f, 1.0f};
+constexpr Range kWetGroundRange{0.0f, 1.0f};
+#pragma pack(push, 1)
+// The ABI 1 fields (the same layout as Wire) and then the extras, flat so the
+// seqlock reader finds `sequence` directly.
+struct WireExtras {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint32_t abi;
+    std::uint32_t flags;
+    std::int32_t start_tick;
+    float amount;
+    float size;
+    float slide;
+    float trails;
+    float refraction;
+    float softness;
+    float motion_reaction;
+    float wet_ground;
+
+    Wire base() const noexcept {
+        Wire wire;
+        std::memcpy(&wire, this, sizeof(Wire));
+        return wire;
+    }
+};
+#pragma pack(pop)
+static_assert(sizeof(WireExtras) == 56, "Python lens rain ABI 2 wire layout must match");
+static_assert(offsetof(WireExtras, sequence) == offsetof(Wire, sequence) &&
+                  offsetof(WireExtras, softness) == offsetof(Wire, softness),
+              "ABI 2 starts with the ABI 1 block");
+static_assert(offsetof(WireExtras, motion_reaction) == 48, "Extras follow the ABI 1 block");
+static_assert(kWireOffset + sizeof(WireExtras) <= 2 * 1024 * 1024 + 59456,
+              "Lens rain extras fit before the hero trails block");
+
 struct Controls {
     bool enabled = false;
     Settings look;
+    float motion_reaction = 0.0f; // 0..1, 0 = the legacy lens
+    float wet_ground = 0.0f;      // 0..1, 0 = no wet ground (the legacy env pass)
 };
 
 inline bool in_range(float value, Range range) noexcept {
@@ -80,6 +121,29 @@ inline std::optional<Controls> decode(const Wire& wire) noexcept {
     // A fixed scramble of the shot start keeps neighbouring shots visibly different.
     c.look.seed = static_cast<std::uint32_t>(wire.start_tick) * 2654435761u ^ 0x1e35a7bdu;
     return c;
+}
+
+// An ABI 1 block (extras read as 0, whatever the trailing bytes hold) or an ABI 2
+// block whose extras are finite and in range.
+inline std::optional<Controls> decode(const WireExtras& wire) noexcept {
+    if (wire.abi == kWireAbi)
+        return decode(wire.base());
+    if (wire.abi != kWireAbiExtras || !in_range(wire.motion_reaction, kMotionReactionRange) ||
+        !in_range(wire.wet_ground, kWetGroundRange))
+        return std::nullopt;
+    Wire legacy = wire.base();
+    legacy.abi = kWireAbi;
+    auto c = decode(legacy);
+    if (!c)
+        return std::nullopt;
+    c->motion_reaction = wire.motion_reaction;
+    c->wet_ground = wire.wet_ground;
+    return c;
+}
+
+// The surface extras' drawer actions (SetLensMotionReaction, SetWetGround): 0..1.
+inline bool valid_extra_value(double value) noexcept {
+    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
 }
 
 // In-game Scene drawer controls in EditorAction order from SetLensRain: the switch,

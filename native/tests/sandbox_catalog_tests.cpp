@@ -481,7 +481,7 @@ void test_particle_index() {
         "",
         head + "0" + tail.substr(0, tail.size() - 1),                     // no final LF
         "DLYVPIDY\t1\t1\t1\t0" + tail,                                     // magic
-        "DLYVPIDX\t2\t1\t1\t0" + tail,                                     // format
+        "DLYVPIDX\t3\t1\t1\t0" + tail,                                     // format
         "DLYVPIDX\t1\t1\t1\t0\t\n",                                        // empty vpk
         head + "2" + tail + row0,                                          // count mismatch
         head + "1" + tail + "1\tItems\t0\tA\tparticles/a.vpcf\n",          // id out of order

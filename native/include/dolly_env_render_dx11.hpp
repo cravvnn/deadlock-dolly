@@ -56,6 +56,26 @@ struct TrailSegment {
     float pad[2] = {};
 };
 
+// Wet ground footstep ripples: a short-lived expanding ring of water around a hero
+// footstep, keyed to the replay time of the trail cell that made it.
+struct FootRipple {
+    float center[3] = {};
+    float birth = 0.0f;    // replay time (s, the sim_time clock) the foot landed
+    float strength = 0.0f; // 0..1, by the hero's speed
+};
+constexpr uint32_t kMaxFootRipples = 32;
+constexpr float kFootRippleLife = 1.3f;     // seconds a ring lives
+constexpr int kFootRippleEveryCells = 4;    // one footstep per 4 trail cells (4/15 s)
+constexpr float kFootRippleMinSpeed = 60.0f; // world units per second: slower is standing
+// Whether a trail segment ends in a footstep: a hero (kick-up) segment moving at least
+// kFootRippleMinSpeed whose end lies on every kFootRippleEveryCells-th 1/15 s cell.
+bool is_footstep(const TrailSegment& segment) noexcept;
+// The ripples alive at `time` from footstep segments sorted by time_b: the newest first,
+// at most `max_out`, none born after `through` (when >= 0) or more than kFootRippleLife
+// ago. Pure in its inputs, so every frame at one replay time gets the same rings.
+uint32_t footstep_ripples(const TrailSegment* sorted_steps, uint32_t count, float time,
+                          float through, FootRipple* out, uint32_t max_out) noexcept;
+
 struct EnvRenderParams {
     AtmospherePreset preset = AtmospherePreset::Sandstorm;
     float intensity = 1.0f;
@@ -110,7 +130,16 @@ struct EnvRenderParams {
     // opacity, and a ground fog thickens with it. 0 (the default) changes nothing.
     float fog_tint[3] = {0.0f, 0.0f, 0.0f};
     float fog_tint_alpha = 0.0f;
+    // Wet ground 0..1 (the Weather drawer's Wet ground): near-horizontal upward ground
+    // darkens and takes a sky / sun sheen, low-frequency puddle basins fill with it, and
+    // hero footsteps on the trails (set_hero_trails) leave expanding ripple rings and
+    // small water splashes. 0 (the default) skips all of it: the legacy pass, bit for bit.
+    float wet_ground = 0.0f;
 };
+
+// The wet ground the pass draws: `wet_ground`, boosted smoothly by the rain's settled
+// cover while the Rain preset falls; 0 whenever `wet_ground` is 0.
+float effective_wet_ground(const EnvRenderParams& params) noexcept;
 
 class EnvRendererDX11 {
 public:

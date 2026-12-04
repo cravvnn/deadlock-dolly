@@ -74,6 +74,10 @@ cbuffer EnvConstants : register(b0) {
     float4 qualityInfo;   // x 1 = high quality, yzw reserved
     EmitterGPU emitters[EMITTERS];
     float4 heroes[12];    // xyz feet position of a hero the coating leaves clean
+    float4 wetInfo;       // x wet ground 0..1 (0 = off), y footstep ripple count,
+                          // z 1 = the kick map holds water splashes, w reserved
+    float4 ripples[32];   // xyz footstep centre (world), w birth time (s)
+    float4 rippleStyle[32]; // x strength 0..1, yzw reserved
 };
 
 Texture2D<float4> sceneColor : register(t0);
@@ -1022,6 +1026,93 @@ float3 ApplyWetness(float3 baseColor, float3 surfPos, float3 surfNormal, float3 
     return color;
 }
 
+// Wet ground footstep rings (wetInfo.y of them): each expands from its footstep over
+// kFootRippleLife, a damped capillary band whose slope tilts the water's normal. Keyed
+// to the replay clock only. ring = how much ring crest lies here (for a faint glint).
+static const float kFootRippleLife = 1.3;
+float2 FootRippleSlope(float3 p, out float ring) {
+    ring = 0.0;
+    float2 slope = float2(0.0, 0.0);
+    int count = min(int(wetInfo.y + 0.5), 32);
+    [loop] for (int k = 0; k < count; ++k) {
+        float age = windTime.z - ripples[k].w;
+        if (age < 0.0 || age >= kFootRippleLife) continue;
+        // A ring on a deck above or a street below is not this surface's.
+        if (abs(p.z - ripples[k].z) > 40.0) continue;
+        float2 d = p.xy - ripples[k].xy;
+        float dist = length(d);
+        float radius = 4.0 + age * 58.0;
+        float width = 3.5 + age * 5.0;
+        float u = (dist - radius) / width;
+        if (abs(u) > 3.0) continue;
+        float env = exp(-u * u);
+        float k2 = 1.9 / width;
+        float r = dist - radius;
+        float ds = ((-2.0 * u / width) * cos(k2 * r * 3.14159) - k2 * 3.14159 * sin(k2 * r * 3.14159)) * env;
+        float life = 1.0 - age / kFootRippleLife;
+        float fade = smoothstep(0.0, 0.05, age) * life * life * rippleStyle[k].x;
+        slope += (d / max(dist, 1e-3)) * (ds * fade * width);
+        ring += env * fade;
+    }
+    return slope;
+}
+
+// Wet ground (wetInfo.x): near-horizontal upward ground darkens as it soaks and takes a
+// sky and sun sheen; smooth low-frequency world-space basins hold puddles whose fill
+// grows with the wetness; hero footsteps ring the water. Sky and walls are untouched.
+float3 ApplyWetGround(float3 baseColor, float3 p, float3 n, float3 viewDir, float hitDist,
+                      int preset) {
+    float flat = smoothstep(0.80, 0.97, n.z);
+    if (flat <= 0.001) return baseColor;
+    float heroMask = HeroMask(p);
+    if (heroMask >= 0.999) return baseColor;
+    float amount = saturate(wetInfo.x);
+    float wet = amount * flat;
+    // Rain has already soaked its ground (ApplyWetness): darken less on top of it.
+    float soak = preset == 5 ? 0.45 : 1.0;
+    float luma = dot(baseColor, float3(0.2126, 0.7152, 0.0722));
+    float lit = lerp(0.35, 1.0, saturate(luma / 0.25));
+    float3 deep = lerp(float3(luma, luma, luma), baseColor, 1.12);
+    float3 color = lerp(baseColor, deep * 0.62, saturate(wet * soak));
+
+    // Puddle basins: domain-warped low-frequency noise fixed to the world, filling from
+    // the hollows outward as the ground gets wetter.
+    float2 warp = float2(Fbm3(float3(p.xy * 0.0019, 5.3)) - 0.5,
+                         Fbm3(float3(p.xy * 0.0019 + 31.7, 2.1)) - 0.5) * 48.0;
+    float basin = Fbm3(float3((p.xy + warp) * 0.0031, 9.1)) +
+                  (Fbm3(float3((p.xy + warp) * 0.017, 6.4)) - 0.5) * 0.12;
+    float threshold = 0.97 - 0.52 * amount;
+    float puddle = smoothstep(0.0, 0.3, saturate((basin - threshold) / 0.22)) * flat;
+
+    // Footstep rings live in the water: puddles fully, damp ground faintly. Detail a
+    // pixel cannot resolve fades instead of crawling.
+    float footprint = hitDist * 2.0 * screenInfo.w;
+    float resolve = 1.0 - smoothstep(1.5, 6.0, footprint);
+    float water = saturate(puddle + 0.4 * wet) * resolve;
+    float ring = 0.0;
+    float2 rs = (water > 0.001 && wetInfo.y > 0.5) ? FootRippleSlope(p, ring)
+                                                   : float2(0.0, 0.0);
+    float3 wn = normalize(float3(n.xy - rs * (0.55 * water), n.z));
+
+    float nv = saturate(dot(wn, viewDir));
+    float fresnel = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+    float3 sun = normalize(sunDir.xyz);
+    float3 hvec = sun + viewDir;
+    float hlen = length(hvec);
+    float nh = hlen > 1e-4 ? saturate(dot(wn, hvec / hlen)) : 0.0;
+    float spec = (pow(nh, 60.0) * 0.3 + pow(nh, 220.0) * 0.6) * lit;
+    float3 sky = SkyReflection(reflect(-viewDir, wn));
+    color += (sky * fresnel * (0.3 + 0.7 * puddle) + sunColor.rgb * spec) * wet;
+    if (puddle > 0.001) {
+        float4 mirror = PuddleReflection(p, reflect(-viewDir, wn), footprint);
+        float3 pool = lerp(baseColor * 0.48, mirror.rgb * lerp(lit, 1.0, mirror.a), fresnel);
+        color = lerp(color, pool, puddle * amount);
+    }
+    // The ring crests catch a little more sky.
+    color += sky * (0.18 * saturate(ring) * water * amount);
+    return lerp(color, baseColor, heroMask);
+}
+
 )HLSL"
                                   R"HLSL(
 // Snow, sand and ash cover. Where it settles comes from the per-shot drift potential, so
@@ -1634,7 +1725,10 @@ float KickFarPS(FullscreenVSOut i) : SV_Target {
 float4 KickUp(float3 rayDir, float hitDist, bool sky, int preset, float2 px) {
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
     float coat = styleB.y * coatingInfo.x;
-    if (trailInfo.x < 1.5 || !(preset == 6 || preset == 1 || preset == 2) || coat <= 0.001)
+    // Wet ground: running heroes kick small water splashes (wetInfo.z) instead.
+    bool splash = wetInfo.z > 0.5;
+    if (!splash &&
+        (trailInfo.x < 1.5 || !(preset == 6 || preset == 1 || preset == 2) || coat <= 0.001))
         return none;
     // A puff leans downwind with height, 36 u at its top (kKickLean): followed at the full
     // wind, a puff showed only where the place it was looked up happened to lie on the track
@@ -1715,7 +1809,8 @@ float4 KickUp(float3 rayDir, float hitDist, bool sky, int preset, float2 px) {
         return none;
 )HLSL"
                                   R"HLSL(
-    float3 albedo = (preset == 6) ? float3(0.95, 0.96, 0.98) : float3(0.78, 0.65, 0.46);
+    float3 albedo = splash ? float3(0.66, 0.74, 0.82)
+                  : (preset == 6) ? float3(0.95, 0.96, 0.98) : float3(0.78, 0.65, 0.46);
     // Lit as the air is, darker under a roof (read once, at the middle of the stretch).
     float3 pMid = gCamPos + rayDir * (0.5 * (tA + tB));
     float3 lightCol = (ambientColor.rgb * 1.25 + sunColor.rgb * 0.55) *
@@ -1725,7 +1820,8 @@ float4 KickUp(float3 rayDir, float hitDist, bool sky, int preset, float2 px) {
     float floorA = SampleFloorBelowSmooth(gCamPos + rayDir * tA);
     float floorB = SampleFloorBelowSmooth(gCamPos + rayDir * tB);
     // A thin dusting throws up thin puffs: full strength from a third of full cover.
-    float strength = 0.11 * styleA.y * saturate(coat * 3.0);
+    float strength = splash ? 0.06 * saturate(wetInfo.x)
+                            : 0.11 * styleA.y * saturate(coat * 3.0);
     float tau = 0.0, inside = 0.0;
     // Steps of 4 u, longer where the stretch is long; on a grid fixed along the ray and
     // shifted per pixel (as the haze march is), so what a step misses shows as fine grain
@@ -1896,8 +1992,10 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
 // then the haze over them. rgb the light they add (premultiplied), a what shows through.
 float4 AirAlongRay(float2 px, float3 rayDir, float hitDist, bool sky, int preset,
                    float stepScale) {
-    float4 m = MarchRay(px, rayDir, hitDist, stepScale);
-    if (sunDir.w > 0.5) {
+    float4 m = (preset == 0 || styleA.y <= 0.001)
+                   ? float4(0.0, 0.0, 0.0, 1.0)
+                   : MarchRay(px, rayDir, hitDist, stepScale);
+    if (sunDir.w > 0.5 || wetInfo.z > 0.5) {
         float4 kick = KickUp(rayDir, hitDist, sky, preset, px);
         m = float4(kick.rgb * m.a + m.rgb, (1.0 - kick.a) * m.a);
     }
@@ -1945,7 +2043,8 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
         return float4(baseColor, 1.0);
 
     int preset = int(styleA.x + 0.5);
-    if (preset == 0 || styleA.y <= 0.001) {
+    bool hasHaze = preset != 0 && styleA.y > 0.001;
+    if (!hasHaze && wetInfo.x <= 0.0) {
         return float4(baseColor, 1.0);
     }
 
@@ -1966,7 +2065,7 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
         // coating on and grown, and open sky above the surface.
         // Wall feet stand in their own wall's cell, so pixels near the street qualify too.
         float2 suv = MapUV(surfPos.xy);
-        if (sunDir.w > 0.5 && styleB.y * coatingInfo.x > 0.001 &&
+        if (hasHaze && sunDir.w > 0.5 && styleB.y * coatingInfo.x > 0.001 &&
             (SkyOpenAt(suv, surfPos.z) > 0.001 ||
              (OnMap(suv) && surfPos.z - streetZMap.SampleLevel(linearClamp, suv, 0) < 64.0))) {
             float cavity;
@@ -2006,11 +2105,20 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
             baseColor = ApplySurfaceCoating(baseColor, surfPos, surfNormal, -rayDir, cavity,
                                             hitDist, px, slopeTaper, onFloor, depth, depthPlane);
         }
+        // Wet ground (off at 0: nothing below runs, the legacy pass exactly).
+        [branch] if (wetInfo.x > 0.0) {
+            float wetCavity;
+            float3 wetPlane;
+            float3 wetNormal = CoatingBaseNormal(px, depth, surfPos, -rayDir, wetCavity, wetPlane);
+            baseColor = ApplyWetGround(baseColor, surfPos, wetNormal, -rayDir, hitDist, preset);
+        }
     }
 
-    float4 m;
-    if (netInfo.x < 1.5 || !UpsampleMarch(px, depth, m))
-        m = AirAlongRay(px, rayDir, hitDist, sky, preset, 1.0);
+    float4 m = float4(0.0, 0.0, 0.0, 1.0);
+    if (hasHaze || wetInfo.z > 0.5) {
+        if (netInfo.x < 1.5 || !UpsampleMarch(px, depth, m))
+            m = AirAlongRay(px, rayDir, hitDist, sky, preset, 1.0);
+    }
     return float4(baseColor * m.a + m.rgb, 1.0);
 }
 
@@ -2023,7 +2131,7 @@ float4 EnvHalfPS(FullscreenVSOut i) : SV_Target {
     if (!LoadView())
         return float4(0.0, 0.0, 0.0, 1.0);
     int preset = int(styleA.x + 0.5);
-    if (preset == 0 || styleA.y <= 0.001)
+    if ((preset == 0 || styleA.y <= 0.001) && wetInfo.z <= 0.5)
         return float4(0.0, 0.0, 0.0, 1.0);
     float depth = ReadDepthPx(px);
     float farZ = cameraPos.w > 0.5 ? 1e-5 : (1.0 - 1e-5);
@@ -2065,6 +2173,9 @@ struct EnvConstants {
     float quality_info[4];
     EmitterGPU emitters[kMaxFluidEmitters];
     float heroes[EnvRenderParams::kMaxCoatingHeroes][4];
+    float wet_info[4];
+    float ripples[kMaxFootRipples][4];
+    float ripple_style[kMaxFootRipples][4];
 };
 static_assert(sizeof(EnvConstants) % 16 == 0, "EnvConstants must be 16-byte aligned");
 
@@ -2170,6 +2281,9 @@ struct EnvRendererDX11::Impl {
     ComPtr<ID3D11ShaderResourceView> trail_buf_srv;
     uint32_t trail_count = 0;
     uint32_t trail_capacity = 0; // segments the buffer holds; trail_count are in use
+    // The footstep segments among the trails (is_footstep), sorted by time_b: the wet
+    // ground's ripple rings come from here.
+    std::vector<TrailSegment> steps;
     bool initialized = false;
 };
 
@@ -2624,8 +2738,34 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
                         params.preset == AtmospherePreset::AshEmbers;
     const bool trails = params.hero_trails && params.enable_coating && covers &&
                         impl_->trail_count > 0 && impl_->trail_buf_srv;
+    // Wet ground: the env pass's wetness, footstep ripples and water splashes. All of it
+    // stays off (zeroed constants, no extra stamping) at wet_ground 0.
+    const float wet = effective_wet_ground(params);
+    const bool splashes = wet > 0.0f && !covers && params.hero_trails && params.hero_kickup &&
+                          impl_->trail_count > 0 && impl_->trail_buf_srv;
+    if (wet > 0.0f) {
+        FootRipple rings[kMaxFootRipples]{};
+        const uint32_t ring_count =
+            params.hero_trails
+                ? footstep_ripples(impl_->steps.data(), uint32_t(impl_->steps.size()),
+                                   params.sim_time, params.trails_through, rings,
+                                   kMaxFootRipples)
+                : 0u;
+        cb.wet_info[0] = wet;
+        cb.wet_info[1] = static_cast<float>(ring_count);
+        cb.wet_info[2] = splashes ? 1.0f : 0.0f;
+        for (uint32_t i = 0; i < ring_count; ++i) {
+            cb.ripples[i][0] = rings[i].center[0];
+            cb.ripples[i][1] = rings[i].center[1];
+            cb.ripples[i][2] = rings[i].center[2];
+            cb.ripples[i][3] = rings[i].birth;
+            cb.ripple_style[i][0] = rings[i].strength;
+        }
+    }
     const float fill_base = params.preset == AtmospherePreset::Snow ? 120.0f : 60.0f;
     cb.trail_info[0] = trails ? (params.hero_kickup ? 2.0f : 1.0f) : 0.0f;
+    // Splash-only stamping (wet ground off a covering preset) fills the kick map but
+    // leaves trail_info off, so no track is drawn into the ground.
     cb.trail_info[1] = params.trail_fill_seconds > 0.0f
                            ? params.trail_fill_seconds
                            : fill_base / std::max(params.intensity, 0.25f);
@@ -2634,7 +2774,7 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.quality_info[0] = params.high_quality ? 1.0f : 0.0f;
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
     ID3D11Buffer* stamp_cbs[1] = {impl_->constants.Get()};
-    if (trails) {
+    if (trails || splashes) {
         // Stamp every segment reached by this frame's time into the trail map, afresh.
         // Untrodden: a time long filled in (matches kTrailFade in the shader).
         const float filled = params.sim_time - 6.0f * cb.trail_info[1];
@@ -2706,7 +2846,7 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         0.0f, 0.0f, static_cast<float>(camera.width), static_cast<float>(camera.height),
         0.0f, 1.0f};
     ID3D11RenderTargetView* rtvs[1] = {out_rtv};
-    const bool kicks = trails && params.hero_kickup;
+    const bool kicks = (trails && params.hero_kickup) || splashes;
     ID3D11ShaderResourceView* srvs[18] = {
         scene_color_srv,
         scene_depth_srv,
@@ -2723,7 +2863,7 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         nullptr,
         trails ? impl_->trail_srv.Get() : nullptr,
         impl_->reach_srv.Get(),
-        trails ? impl_->kick_srv.Get() : nullptr,
+        (trails || splashes) ? impl_->kick_srv.Get() : nullptr,
         kicks ? impl_->kick_near_srv.Get() : nullptr,
         kicks ? impl_->kick_far_srv.Get() : nullptr,
     };
@@ -2788,11 +2928,70 @@ bool EnvRendererDX11::ready() const noexcept {
     return impl_->initialized;
 }
 
+bool is_footstep(const TrailSegment& segment) noexcept {
+    const float span = segment.time_b - segment.time_a;
+    if (segment.kickup < 0.5f || !(span > 1e-4f) || !std::isfinite(segment.time_b) ||
+        std::abs(double(segment.time_b)) > 1e9 || !std::isfinite(segment.a[0]) ||
+        !std::isfinite(segment.a[1]) || !std::isfinite(segment.b[0]) ||
+        !std::isfinite(segment.b[1]) || !std::isfinite(segment.b[2]))
+        return false;
+    const float dx = segment.b[0] - segment.a[0], dy = segment.b[1] - segment.a[1];
+    const float speed = std::sqrt(dx * dx + dy * dy) / span;
+    if (!(speed >= kFootRippleMinSpeed))
+        return false;
+    // Trail cells sit on the 1/15 s replay grid: every kFootRippleEveryCells-th is a step.
+    const long long cell = std::llround(double(segment.time_b) * 15.0);
+    return cell % kFootRippleEveryCells == 0;
+}
+
+uint32_t footstep_ripples(const TrailSegment* sorted_steps, uint32_t count, float time,
+                          float through, FootRipple* out, uint32_t max_out) noexcept {
+    if (!sorted_steps || !out || max_out == 0 || !std::isfinite(time))
+        return 0;
+    const float newest = through >= 0.0f ? std::min(time, through) : time;
+    const float oldest = time - kFootRippleLife;
+    // The first step born after `newest`, then back toward the oldest one still alive.
+    const TrailSegment* end = std::upper_bound(
+        sorted_steps, sorted_steps + count, newest,
+        [](float value, const TrailSegment& step) { return value < step.time_b; });
+    uint32_t written = 0;
+    for (const TrailSegment* it = end; it != sorted_steps && written < max_out;) {
+        --it;
+        if (it->time_b <= oldest)
+            break;
+        const float span = std::max(it->time_b - it->time_a, 1e-4f);
+        const float dx = it->b[0] - it->a[0], dy = it->b[1] - it->a[1];
+        const float speed = std::sqrt(dx * dx + dy * dy) / span;
+        FootRipple& ring = out[written++];
+        ring.center[0] = it->b[0];
+        ring.center[1] = it->b[1];
+        ring.center[2] = it->b[2];
+        ring.birth = it->time_b;
+        ring.strength = std::clamp(speed / 320.0f, 0.3f, 1.0f);
+    }
+    return written;
+}
+
+float effective_wet_ground(const EnvRenderParams& params) noexcept {
+    const float wet = std::isfinite(params.wet_ground) ? std::clamp(params.wet_ground, 0.0f, 1.0f)
+                                                       : 0.0f;
+    if (wet <= 0.0f)
+        return 0.0f;
+    // Falling rain soaks it further as its cover settles (smoothly, with the coating).
+    if (params.preset == AtmospherePreset::Rain && params.enable_coating) {
+        const float settled = std::clamp(params.coating_strength, 0.0f, 1.0f) *
+                              std::clamp(params.coating_growth, 0.0f, 1.0f);
+        return std::min(1.0f, wet * (1.0f + 0.6f * settled * std::min(params.intensity, 1.5f)));
+    }
+    return wet;
+}
+
 bool EnvRendererDX11::set_hero_trails(const TrailSegment* segments, uint32_t count) {
     impl_->trail_buf.Reset();
     impl_->trail_buf_srv.Reset();
     impl_->trail_count = 0;
     impl_->trail_capacity = 0;
+    impl_->steps.clear();
     if (!impl_->initialized || !impl_->device || count > kMaxTrailSegments)
         return count == 0;
     static_assert(sizeof(TrailSegment) == 48, "TrailSeg layout in the shader");
@@ -2822,6 +3021,13 @@ bool EnvRendererDX11::set_hero_trails(const TrailSegment* segments, uint32_t cou
     }
     impl_->trail_count = segments ? count : 0;
     impl_->trail_capacity = capacity;
+    for (uint32_t i = 0; segments && i < count; ++i)
+        if (is_footstep(segments[i]))
+            impl_->steps.push_back(segments[i]);
+    std::stable_sort(impl_->steps.begin(), impl_->steps.end(),
+                     [](const TrailSegment& a, const TrailSegment& b) {
+                         return a.time_b < b.time_b;
+                     });
     return true;
 }
 
@@ -2838,6 +3044,16 @@ bool EnvRendererDX11::append_hero_trails(ID3D11DeviceContext* ctx, const TrailSe
     box.back = 1;
     ctx->UpdateSubresource(impl_->trail_buf.Get(), 0, &box, segments, 0, 0);
     impl_->trail_count += count;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!is_footstep(segments[i]))
+            continue;
+        // Live segments arrive newest last: usually an append at the end.
+        const auto at = std::upper_bound(impl_->steps.begin(), impl_->steps.end(), segments[i],
+                                         [](const TrailSegment& a, const TrailSegment& b) {
+                                             return a.time_b < b.time_b;
+                                         });
+        impl_->steps.insert(at, segments[i]);
+    }
     return true;
 }
 

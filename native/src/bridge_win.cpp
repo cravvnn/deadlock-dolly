@@ -801,14 +801,47 @@ static WeatherFrameClock weather_frame_clock(const DemoState& demo, bool stage,
             false, false};
 }
 
+// The authored camera's motion at `phase` for the lens Motion reaction: the path
+// at (t - step, t) (forward at the very start), never the presented frames, so
+// every render of a shot sees the same motion. `now` is the path at `phase`.
+// The step is the lens simulation step (lens_rain::kStepSeconds, 1/120 s).
+struct AuthoredMotion {
+    float velocity[3]{};
+    float angular_velocity[3]{}; // pitch, yaw, roll degrees per second
+};
+static bool authored_motion(const NativePath& path, double phase, const CameraPose& now,
+                            AuthoredMotion& out) noexcept {
+    constexpr double kStep = 1.0 / 120.0;
+    CameraPose before{}, after = now;
+    if (phase >= kStep) {
+        if (!path.evaluate(phase - kStep, before))
+            return false;
+    } else {
+        before = now;
+        if (!path.evaluate(phase + kStep, after))
+            return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        out.velocity[i] = float((after[i] - before[i]) / kStep);
+        out.angular_velocity[i] = float(std::remainder(after[i + 3] - before[i + 3], 360.0) / kStep);
+        if (!std::isfinite(out.velocity[i]) || !std::isfinite(out.angular_velocity[i]))
+            return false;
+    }
+    return true;
+}
+
 static void publish_weather_clock(const DemoState& demo, const confetti::Camera& camera,
-                                  double shot_phase = -1.0, bool stage = false) noexcept {
+                                  double shot_phase = -1.0, bool stage = false,
+                                  const AuthoredMotion* motion = nullptr) noexcept {
     gWeatherClockPublished = true;
     const WeatherFrameClock clock = weather_frame_clock(demo, stage, shot_phase);
-    // Lens rain reads the same clock and the camera this view rendered.
+    // Lens rain reads the same clock and the camera this view rendered (with the
+    // authored path's motion while a shot plays).
     const float origin[3]{camera.origin.x, camera.origin.y, camera.origin.z};
     const float angles[3]{camera.angles.pitch, camera.angles.yaw, camera.angles.roll};
-    lens_rain_runtime::publish_view(clock.time, clock.seeking, origin, angles, shot_phase);
+    lens_rain_runtime::publish_view(clock.time, clock.seeking, origin, angles, shot_phase,
+                                    motion ? motion->velocity : nullptr,
+                                    motion ? motion->angular_velocity : nullptr);
     float origins[kEditorRosterPlayers][3];
     std::uint32_t slots[kEditorRosterPlayers];
     std::uint32_t count = 0;
@@ -2070,8 +2103,15 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
     status.applied_fov = fov;
     confetti::Camera confetti_camera{
         {xyz[0], xyz[1], xyz[2]}, {angles[0], angles[1], angles[2]}, float(fov)};
+    // A free (unattached) authored camera hands the lens its exact path motion; an
+    // attach segment leaves the lens to measure the rendered pose delta.
+    AuthoredMotion authored{};
+    const bool attached = attach_segment && (attach_segment->flags & 1);
+    const bool motion_known = c.mode == std::uint32_t(Mode::Play) && !attached &&
+                              authored_motion(*command->path, phase, free_pose, authored);
     publish_weather_clock(demo, confetti_camera,
-                          c.mode == std::uint32_t(Mode::Play) ? phase : -1.0, stage_command);
+                          c.mode == std::uint32_t(Mode::Play) ? phase : -1.0, stage_command,
+                          motion_known ? &authored : nullptr);
     const WeatherFrameClock particles = weather_frame_clock(
         demo, stage_command, c.mode == std::uint32_t(Mode::Play) ? phase : -1.0);
     confetti::on_frame(particles.time, particles.playing, particles.seeking, &confetti_camera,

@@ -1617,8 +1617,23 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if ((*pose_override)[6] < 0.05 || (*pose_override)[6] > 20.0)
                 return false;
         } else if (action == EditorAction::SceneSandboxSetSoftness) {
-            // pose[0] is the light softness 0..1; nothing else is carried.
-            if ((*pose_override)[0] < 0.0 || (*pose_override)[0] > 1.0)
+            // pose[0] is the light softness 0..1; pose[1] is 0 (keep the
+            // intensity) or the Soft reflection preset's intensity 0..100,
+            // committed in the same Undo step. Nothing else is carried.
+            if ((*pose_override)[0] < 0.0 || (*pose_override)[0] > 1.0 ||
+                (*pose_override)[1] < 0.0 || (*pose_override)[1] > 100.0)
+                return false;
+            for (unsigned i = 2; i < 7; ++i)
+                if ((*pose_override)[i] != 0.0)
+                    return false;
+        } else if (action == EditorAction::SceneSandboxSetFlags) {
+            // pose[0] is the row flag word (visible, shadows, players, light,
+            // and a directional / ortho light mode in bits 5..6, never both).
+            const double raw = (*pose_override)[0];
+            if (raw < 0 || raw > 127 || raw != std::floor(raw))
+                return false;
+            const unsigned bits = unsigned(raw);
+            if ((bits & 0x10u) || (bits & 0x60u) == 0x60u)
                 return false;
             for (unsigned i = 1; i < 7; ++i)
                 if ((*pose_override)[i] != 0.0)
@@ -1942,6 +1957,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         std::uint32_t(action) <= std::uint32_t(EditorAction::SetLensSoftness) &&
         !lens_rain::valid_panel_value(unsigned(action) - unsigned(EditorAction::SetLensRain),
                                       value))
+        return false;
+    if ((action == EditorAction::SetLensMotionReaction || action == EditorAction::SetWetGround) &&
+        (pose_override || !lens_rain::valid_extra_value(value)))
         return false;
     if (action == EditorAction::SetAttachBone) {
         EditorBones bones{};

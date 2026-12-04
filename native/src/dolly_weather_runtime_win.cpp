@@ -3,6 +3,7 @@
 #include "dolly_atmosphere_dx11.hpp"
 #include "dolly_depth_scene.hpp"
 #include "dolly_env_render_dx11.hpp"
+#include "dolly_lens_rain_runtime.hpp"
 #include "dolly_map_grid.hpp"
 #include "dolly_precip_dx11.hpp"
 #include "dolly_seqlock_win.hpp"
@@ -1928,6 +1929,8 @@ bool panel_atmosphere(atmosphere::Settings& out) noexcept {
 bool wants_heroes() noexcept {
     if (gTracksOn.load(std::memory_order_relaxed))
         return true; // hero tracks are kept whenever a replay is open
+    if (lens_rain_runtime::wet_ground() > 0.0f)
+        return true; // wet ground keeps heroes dry via HeroMask
     const auto block = std::atomic_load(&gBlock);
     if (!block)
         return false;
@@ -1944,6 +1947,8 @@ bool wants_scene_depth() noexcept {
     // A drag-start surface snapshot needs exactly one depth frame; once it is
     // Ready (or given up) the scene target is no longer requested for it.
     if (surface_snapshot_pending())
+        return true;
+    if (lens_rain_runtime::wet_ground() > 0.0f)
         return true;
     try {
         const auto atmo = std::atomic_load(&gAtmoBlock);
@@ -2041,13 +2046,15 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const auto settings = block ? weather::decode(*block) : std::nullopt;
         const auto atmo_block = std::atomic_load(&gAtmoBlock);
         const auto atmo = atmo_block ? atmosphere::decode(*atmo_block) : std::nullopt;
+        const float wet_amount = lens_rain_runtime::wet_ground();
+        const bool wet_on = wet_amount > 0.0f;
         const bool weather_on = settings && settings->enabled();
         const bool atmo_on = atmo && atmo->active();
         if (gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
             gGpu->atmo.clear_sky();
             gGpu->sky_key.clear();
         }
-        if (!weather_on && !atmo_on) {
+        if (!weather_on && !atmo_on && !wet_on) {
             set_status("weather off");
             return;
         }
@@ -2062,8 +2069,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const bool effects_plate =
             plate == video::Plate::EffectsBlack || plate == video::Plate::EffectsWhite;
         bool draw_weather = weather_on && !(effects_plate && !settings->include_in_effects);
+        bool draw_wet = !draw_weather && wet_on &&
+                        !(effects_plate && !(settings && settings->include_in_effects));
         const bool draw_atmo = atmo_on && !effects_plate;
-        if (!draw_weather && !draw_atmo)
+        if (!draw_weather && !draw_wet && !draw_atmo)
             return;
         const auto recorder_state = video::status().state;
         const bool recording = recorder_state == video::State::starting ||
@@ -2073,7 +2082,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             set_status("weather: waiting for the replay clock");
             draw_weather = false;
         }
-        if (draw_weather && !shaders_ready()) {
+        if ((draw_weather || draw_wet) && !shaders_ready()) {
             // An export never skips a frame's weather: it waits for the shaders instead.
             if (recording) {
                 env::EnvRendererDX11::precompile();
@@ -2082,11 +2091,15 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 start_shader_prep();
                 set_status("weather: preparing shaders");
                 draw_weather = false;
+                draw_wet = false;
             }
         }
-        if (draw_weather && (!ensure_gpu(device) || !ensure_grid(weather::map_name(*block))))
+        if ((draw_weather || draw_wet) &&
+            (!ensure_gpu(device) || !ensure_grid(block ? weather::map_name(*block) : ""))) {
             draw_weather = false;
-        if (!draw_weather && !draw_atmo)
+            draw_wet = false;
+        }
+        if (!draw_weather && !draw_wet && !draw_atmo)
             return;
         if (!ensure_base(device))
             return;
@@ -2164,7 +2177,43 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             sky_drawn = gpu.atmo.render_sky(ctx, gpu.depth_srv.Get(), target, camera, sky);
         }
         if (!draw_weather) {
-            // Atmosphere only: no wind, flakes or coating, so no replay clock or map grid.
+            if (draw_wet) {
+                // Wet ground with Weather Off: draw puddles, ripples and splashes without
+                // stepping the fluid or drawing precipitation.
+                if (sky_drawn)
+                    ctx->CopyResource(gpu.color.Get(), back_buffer.Get());
+                env::EnvRenderParams wet_render{};
+                wet_render.preset = env::AtmospherePreset::Off;
+                wet_render.intensity = 0.0f;
+                wet_render.enable_coating = false;
+                wet_render.enable_emitter_plumes = false;
+                wet_render.wet_ground = wet_amount;
+                wet_render.sim_time = static_cast<float>(std::max(0.0, time));
+                wet_render.hero_trails = !settings || settings->hero_tracks;
+                wet_render.hero_kickup = true;
+                wet_render.high_quality = !settings || settings->quality == weather::Quality::High;
+                wet_render.allow_half_res = false;
+                wet_render.puddle_reflections =
+                    plate == video::Plate::Unspecified || plate == video::Plate::Color;
+                {
+                    std::lock_guard<std::mutex> lock(gHeroesMutex);
+                    if (time >= 0.0 && gHeroes.time == time) {
+                        const uint32_t n = std::min<uint32_t>(
+                            gHeroes.count, env::EnvRenderParams::kMaxCoatingHeroes);
+                        for (uint32_t i = 0; i < n; ++i)
+                            std::memcpy(wet_render.heroes[i], gHeroes.origin[i],
+                                        sizeof(wet_render.heroes[i]));
+                        wet_render.hero_count = n;
+                    }
+                }
+                if (time >= 0.0) {
+                    ensure_trails(gpu, ctx, time, 6.0 * 60.0 + 1.0);
+                    wet_render.trails_through = static_cast<float>(
+                        std::floor(time / weather::trails::kStep) * weather::trails::kStep);
+                }
+                gpu.env.render(ctx, gpu.color_srv.Get(), gpu.depth_srv.Get(), target, camera,
+                               wet_render, gpu.solver, nullptr, 0);
+            }
             if (draw_atmo && atmo->fog_on()) {
                 atmosphere::FogParams fog;
                 std::memcpy(fog.color, atmo->fog_color, sizeof(fog.color));
@@ -2175,9 +2224,13 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             }
             profiler.end(ctx);
             char text[160];
-            std::snprintf(text, sizeof(text), "atmosphere on: sky %s, fog %.0f%%, output %ux%u",
-                          sky_drawn ? "swapped" : (atmo->sky_on() ? "loading" : "map"),
-                          atmo->fog_alpha * 100.0f, camera.width, camera.height);
+            if (draw_wet)
+                std::snprintf(text, sizeof(text), "wet ground on: %.0f%%, output %ux%u",
+                              wet_amount * 100.0f, camera.width, camera.height);
+            else
+                std::snprintf(text, sizeof(text), "atmosphere on: sky %s, fog %.0f%%, output %ux%u",
+                              sky_drawn ? "swapped" : (atmo->sky_on() ? "loading" : "map"),
+                              atmo->fog_alpha * 100.0f, camera.width, camera.height);
             set_status(text);
             return;
         }
@@ -2188,6 +2241,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             std::memcpy(resolved.render.fog_tint, atmo->fog_color, sizeof(resolved.render.fog_tint));
             resolved.render.fog_tint_alpha = atmo->fog_alpha;
         }
+        // Wet ground rides in the lens rain block's ABI 2 extras (0 when off or unpublished).
+        resolved.render.wet_ground = lens_rain_runtime::wet_ground();
         const double start =
             static_cast<double>(block->start_tick) * gTickInterval.load(std::memory_order_relaxed);
         // The shot start anchors the wind's history, so playback, scrubbing and every export

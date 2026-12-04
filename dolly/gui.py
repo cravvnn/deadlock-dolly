@@ -312,7 +312,8 @@ def _session_tone(text):
 WEATHER_SLIDERS = {"intensity": 2, "build_up": 0, "gusts": 2, "wind_direction": 0, "wind_speed": 0,
                    "flake_size": 2, "density": 2, "coating": 2, "height_ceiling": 0,
                    "lens_amount": 2, "lens_size": 2, "lens_slide": 2, "lens_trails": 2,
-                   "lens_refraction": 2, "lens_softness": 2}
+                   "lens_refraction": 2, "lens_softness": 2, "lens_motion_reaction": 2,
+                   "wet_ground": 2}
 # Scene page Sky and fog sliders (fog_alpha is shown in percent and kept to 0.01).
 ATMOSPHERE_SLIDERS = {"fog_alpha": 2, "fog_start": 0, "fog_end": 0, "sky_yaw": 0, "sky_exposure": 2}
 
@@ -647,6 +648,7 @@ class DollyApp:
             "intensity": tk.DoubleVar(value=3.0), "radius": tk.DoubleVar(value=640.0),
             "inner_cone": tk.DoubleVar(value=22.0), "outer_cone": tk.DoubleVar(value=42.0),
             "softness": tk.DoubleVar(value=0.0),
+            "light_mode": tk.StringVar(value="Both"),
             "cast_shadows": tk.BooleanVar(value=True),
             "include_in_players": tk.BooleanVar(value=False),
             "visible": tk.BooleanVar(value=True),
@@ -4430,7 +4432,7 @@ class DollyApp:
             index = self._scene_selected
             item = self.project.objects[index]
             key_fields = ("transform", "color", "intensity", "radius", "inner_cone", "outer_cone",
-                          "softness")
+                          "softness", "soft_reflection")
             base = _shown_move_project(self, self.project, index) if (
                 field in key_fields or field == "flags") else self.project
             candidate = base
@@ -4485,6 +4487,30 @@ class DollyApp:
                 percent = self._scene_number("softness", "Softness", 0.0, 100.0)
                 candidate = picks.set_properties(
                     candidate, index, softness=round(percent / 100.0, 4) + 0.0)
+            elif field == "light_mode":
+                from .ui.scene_page import LIGHT_MODE_LABELS
+                if not item.is_light:
+                    return
+                label = str(self.scene_object_vars["light_mode"].get())
+                mode = {text: name for name, text in LIGHT_MODE_LABELS}.get(label)
+                if mode is None:
+                    raise ValueError("Choose Both, Reflections or Diffuse")
+                if mode != "both" and not item.splits_light:
+                    raise ValueError("Only directional and ortho lights split diffuse and "
+                                     "reflections in Source 2; try Soft reflection instead")
+                candidate = picks.set_properties(self.project, index, light_mode=mode)
+            elif field == "soft_reflection":
+                if not item.is_light:
+                    return
+                if item.splits_light:
+                    raise ValueError("Directional and ortho lights split reflections directly: "
+                                     "set Lights to Reflections instead")
+                shown = base.objects[index]
+                from .object_model import SOFT_REFLECTION_INTENSITY_CAP, SOFT_REFLECTION_SOFTNESS
+                changes = {"softness": SOFT_REFLECTION_SOFTNESS}
+                if shown.intensity > SOFT_REFLECTION_INTENSITY_CAP:
+                    changes["intensity"] = SOFT_REFLECTION_INTENSITY_CAP
+                candidate = picks.set_properties(candidate, index, **changes)
             else:
                 raise ValueError(f"Unsupported object edit: {field}")
             if candidate is base and candidate is self.project:

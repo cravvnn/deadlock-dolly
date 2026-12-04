@@ -1577,8 +1577,9 @@ class Project:
             version = RIGID_ATTACH_FORMAT_VERSION
             particles_used = True
         # Weather is written only when a preset is on (or the shot's sky and fog layer
-        # are used), so a shot without it keeps the older format earlier editors open.
-        weather_used = self.weather.enabled or self.weather.atmosphere_used
+        # or wet ground are used), so a shot without it keeps the older format earlier editors open.
+        weather_used = (self.weather.enabled or self.weather.atmosphere_used
+                        or self.weather.wet_ground > 0.0)
         if weather_used:
             version = WEATHER_FORMAT_VERSION
             particles_used = True

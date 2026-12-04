@@ -340,7 +340,10 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[198:199], editor_wire.STAGE_EXPORT_ACTIONS)
         self.assertEqual(names[199:207], editor_wire.ATMOSPHERE_ACTIONS)
         self.assertEqual(names[207:208], editor_wire.CAMERA_EASE_ACTIONS)
-        self.assertEqual(names[208:], editor_wire.ANIM_CLIPBOARD_ACTIONS)
+        self.assertEqual(names[208:209], editor_wire.ANIM_CLIPBOARD_ACTIONS)
+        self.assertEqual(names[209:], editor_wire.SURFACE_ACTIONS)
+        self.assertEqual(names[209], "set_lens_motion_reaction")
+        self.assertEqual(names[210], "set_wet_ground")
         self.assertEqual(names[199], "set_fog_color")
         self.assertEqual(names[206], "reset_atmosphere")
         self.assertEqual(names[198], "set_video_sfx_ref")
@@ -349,10 +352,10 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-13], "scene_anim_cut")
-        self.assertEqual(names[-12], "set_stage_map_events")
-        self.assertEqual(names[-11], "set_video_sfx_ref")
-        self.assertEqual(len(names), 209)
+        self.assertEqual(names[-15], "scene_anim_cut")
+        self.assertEqual(names[-14], "set_stage_map_events")
+        self.assertEqual(names[-13], "set_video_sfx_ref")
+        self.assertEqual(len(names), 211)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
@@ -703,6 +706,94 @@ class DispatchTests(unittest.TestCase):
         state = app.shot_history.move()
         self.assertEqual(state.project.objects[0].position, [10.0, 20.0, 30.0])
         self.assertEqual(state.project.objects[0].intensity, 3.0)
+
+
+class LightModeTests(DispatchTests):
+    """Directional / ortho Both | Reflections | Diffuse and the barn-type
+    Soft reflection preset."""
+
+    def test_json_round_trip_omits_the_default(self):
+        sun = light("directional_light")
+        self.assertNotIn("light_mode", sun.to_dict())
+        sun.light_mode = "reflections_only"
+        data = sun.to_dict()
+        self.assertEqual(data["light_mode"], "reflections_only")
+        self.assertEqual(PlacedObject.from_dict(data).light_mode, "reflections_only")
+        legacy = light("ortho_light").to_dict()
+        self.assertEqual(PlacedObject.from_dict(legacy).light_mode, "both")
+        with self.assertRaises(ValueError):
+            light("directional_light", light_mode="specular")
+        prop = PlacedObject(library_id="stock_prop", model="models/props_street/crate.vmdl_c",
+                            uid=9, light_mode="diffuse_only")
+        with self.assertRaises(ValueError):
+            prop.validate()
+
+    def test_wire_packs_bits_five_and_six_for_directional_and_ortho_only(self):
+        rows = [light("directional_light", uid=1, light_mode="reflections_only"),
+                light("ortho_light", uid=2, light_mode="diffuse_only"),
+                light("directional_light", uid=3),
+                light("spot_light", uid=4, light_mode="reflections_only")]
+        block = object_wire.unpack_sandbox(object_wire.pack_sandbox(2, rows))
+        flags = [row["flags"] for row in block["objects"]]
+        modes = [row["light_mode"] for row in block["objects"]]
+        self.assertEqual(flags[0] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 32)
+        self.assertEqual(flags[1] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 64)
+        self.assertEqual(flags[2] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 0)
+        # A spot has no diffuse / specular split, so nothing is published.
+        self.assertEqual(flags[3] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE, 0)
+        self.assertEqual(modes, ["reflections_only", "diffuse_only", "both", "both"])
+        # The default row keeps its exact legacy bytes.
+        self.assertEqual(object_wire.scene_row_flags(rows[2]), 0b1011)
+
+    def test_unpack_refuses_both_bits_or_a_mode_on_a_prop(self):
+        data = bytearray(object_wire.pack_sandbox(2, [light("directional_light", uid=1)]))
+        offset = object_wire.SCENE_SANDBOX_HEADER.size + 4
+        data[offset] |= 96
+        with self.assertRaises(ValueError):
+            object_wire.unpack_sandbox(bytes(data))
+        prop = PlacedObject(library_id="stock_prop", model="models/props_street/crate.vmdl_c",
+                            uid=2)
+        data = bytearray(object_wire.pack_sandbox(2, [prop]))
+        data[offset] |= 32
+        with self.assertRaises(ValueError):
+            object_wire.unpack_sandbox(bytes(data))
+
+    def test_set_flags_carries_the_light_mode(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_set_light_type", 0, [2, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].light_type, "directional")
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 32, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].light_mode, "reflections_only")
+        self.assertTrue(app.project.objects[0].visible)
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 64, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].light_mode, "diffuse_only")
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [11, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.objects[0].light_mode, "both")
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 96, 0, 0, 0, 0, 0, 0])
+        # A spot keeps its stored mode and refuses a split it cannot render.
+        self.dispatch(app, "scene_sandbox_set_light_type", 0, [1, 0, 0, 0, 0, 0, 0])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 32, 0, 0, 0, 0, 0, 0])
+
+    def test_soft_reflection_rides_on_set_softness_in_one_step(self):
+        from dolly.object_model import SOFT_REFLECTION_INTENSITY_CAP, SOFT_REFLECTION_SOFTNESS
+        app = self.make_app(history=True)
+        self.dispatch(app, "scene_sandbox_place_light", 1, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_set_intensity", 0, [8.0, 0, 0, 0, 0, 0, 0])
+        before = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_set_softness", 0,
+                      [SOFT_REFLECTION_SOFTNESS, SOFT_REFLECTION_INTENSITY_CAP, 0, 0, 0, 0, 0])
+        lamp = app.project.objects[0]
+        self.assertAlmostEqual(lamp.softness, SOFT_REFLECTION_SOFTNESS)
+        self.assertAlmostEqual(lamp.intensity, SOFT_REFLECTION_INTENSITY_CAP)
+        self.assertEqual(len(app.history_keys) - before, 1)
+        # pose[1] = 0 keeps the intensity (the plain Softness slider).
+        self.dispatch(app, "scene_sandbox_set_softness", 0, [0.2, 0, 0, 0, 0, 0, 0])
+        self.assertAlmostEqual(app.project.objects[0].intensity, SOFT_REFLECTION_INTENSITY_CAP)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_softness", 0, [0.2, 101.0, 0, 0, 0, 0, 0])
 
 
 class DesktopSceneHistoryTests(unittest.TestCase):

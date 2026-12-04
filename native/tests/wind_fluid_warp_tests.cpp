@@ -16,6 +16,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -1660,6 +1661,226 @@ int main(int argc, char** argv) {
             res.render.coating_build_up = build_up;
         }
         CHECK(!renderer.set_drift_map(0, nullptr)); // even cover again for the later checks
+    }
+
+    // 7f-wet) Wet ground: off (0) changes nothing; on, it darkens and sheens level ground
+    //     while the sky and walls stay exactly as they were; hero footsteps on the trails
+    //     ring the water, keyed only to the replay time.
+    {
+        dolly::env::EnvRenderParams wp;
+        wp.preset = dolly::env::AtmospherePreset::Rain;
+        wp.intensity = 1.0f;
+        wp.density_scale = 0.0f;    // no haze: isolate the ground
+        wp.coating_strength = 0.0f; // no rain soak of its own: only Wet ground
+        wp.enable_coating = true;
+        wp.enable_emitter_plumes = false;
+        wp.sim_time = 12.0f;
+        wp.wind_xy[0] = fluid_params.wind_x;
+        wp.wind_xy[1] = fluid_params.wind_y;
+        wp.allow_half_res = false;
+        const auto draw = [&](const dolly::env::EnvRenderParams& p) {
+            CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam,
+                                  p, solver, emitters, 0));
+            return readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+        };
+        // Sky, level ground and wall pixels of the synthetic scene, from its depth alone, kept
+        // only well inside each region (2 px from any other kind).
+        enum : uint8_t { kOther = 0, kSky = 1, kGround = 2, kWall = 3 };
+        std::vector<Vec3> world(static_cast<size_t>(vw) * vh);
+        for (uint32_t y = 0; y < vh; ++y)
+            for (uint32_t x = 0; x < vw; ++x) {
+                const float d = scene_depth[static_cast<size_t>(y) * vw + x];
+                const float nx = (x + 0.5f) / vw * 2.0f - 1.0f;
+                const float ny = 1.0f - (y + 0.5f) / vh * 2.0f;
+                const float* M = cam.inv_view_proj;
+                const float rw = M[12] * nx + M[13] * ny + M[14] * d + M[15];
+                world[static_cast<size_t>(y) * vw + x] = {
+                    (M[0] * nx + M[1] * ny + M[2] * d + M[3]) / rw,
+                    (M[4] * nx + M[5] * ny + M[6] * d + M[7]) / rw,
+                    (M[8] * nx + M[9] * ny + M[10] * d + M[11]) / rw};
+            }
+        std::vector<uint8_t> kind(static_cast<size_t>(vw) * vh, kOther);
+        for (uint32_t y = 1; y + 1 < vh; ++y)
+            for (uint32_t x = 1; x + 1 < vw; ++x) {
+                const size_t i = static_cast<size_t>(y) * vw + x;
+                if (scene_depth[i] <= 0.0f) {
+                    kind[i] = kSky;
+                    continue;
+                }
+                if (scene_depth[i - 1] <= 0.0f || scene_depth[i + 1] <= 0.0f ||
+                    scene_depth[i - vw] <= 0.0f || scene_depth[i + vw] <= 0.0f)
+                    continue;
+                const Vec3 n = norm3(cross3(sub3(world[i + 1], world[i - 1]),
+                                            sub3(world[i - vw], world[i + vw])));
+                kind[i] = std::abs(n[2]) > 0.985f  ? kGround
+                          : std::abs(n[2]) < 0.12f ? kWall
+                                                   : kOther;
+            }
+        std::vector<uint8_t> inner(kind.size(), kOther);
+        for (uint32_t y = 2; y + 2 < vh; ++y)
+            for (uint32_t x = 2; x + 2 < vw; ++x) {
+                const size_t i = static_cast<size_t>(y) * vw + x;
+                bool same = true;
+                for (int dy = -2; dy <= 2 && same; ++dy)
+                    for (int dx = -2; dx <= 2 && same; ++dx)
+                        same = kind[i + static_cast<ptrdiff_t>(dy) * vw + dx] == kind[i];
+                inner[i] = same ? kind[i] : kOther;
+            }
+        const auto differs = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b,
+                                size_t i) {
+            return std::abs(int(a[i * 4]) - int(b[i * 4])) +
+                       std::abs(int(a[i * 4 + 1]) - int(b[i * 4 + 1])) +
+                       std::abs(int(a[i * 4 + 2]) - int(b[i * 4 + 2])) >
+                   6;
+        };
+        const auto region_changes = [&](const std::vector<uint8_t>& a,
+                                        const std::vector<uint8_t>& b, uint8_t which,
+                                        size_t& total) {
+            size_t n = 0;
+            total = 0;
+            for (size_t i = 0; i < inner.size(); ++i) {
+                if (inner[i] != which)
+                    continue;
+                ++total;
+                n += differs(a, b, i);
+            }
+            return n;
+        };
+
+        // Footsteps: a hero running 300 u/s across the open street near the camera, one
+        // trail cell per 1/15 s up to the frame's time (every 4th cell is a footstep).
+        const Vec3 walk = find_open_street_point(map_grid, lane_anchor[0] - 110.0f,
+                                                 lane_anchor[1] - 260.0f);
+        std::vector<dolly::env::TrailSegment> run;
+        for (int c = 168; c < 180; ++c) {
+            dolly::env::TrailSegment s{};
+            const float k = static_cast<float>(c - 174);
+            s.a[0] = walk[0] + 20.0f * k;
+            s.a[1] = walk[1];
+            s.a[2] = walk[2];
+            s.b[0] = s.a[0] + 20.0f;
+            s.b[1] = walk[1];
+            s.b[2] = walk[2];
+            s.time_a = static_cast<float>(c / 15.0);
+            s.time_b = static_cast<float>((c + 1) / 15.0);
+            run.push_back(s);
+        }
+        int steps = 0;
+        for (const auto& s : run)
+            steps += dolly::env::is_footstep(s) ? 1 : 0;
+        CHECK(steps == 3); // cells 172, 176 and 180
+        dolly::env::FootRipple rings[dolly::env::kMaxFootRipples];
+        CHECK(dolly::env::footstep_ripples(nullptr, 0, 12.0f, -1.0f, rings, 4) == 0);
+
+        // Off: wet ground 0 draws the same frame with or without footsteps on the trails, and
+        // a wet frame in between leaves nothing behind.
+        CHECK(renderer.set_hero_trails(nullptr, 0));
+        const auto dry = draw(wp);
+        CHECK(renderer.set_hero_trails(run.data(), static_cast<uint32_t>(run.size())));
+        CHECK(draw(wp) == dry);
+        auto wet = wp;
+        wet.wet_ground = 0.9f;
+        CHECK(renderer.set_hero_trails(nullptr, 0));
+        const auto soaked = draw(wet);
+        CHECK(draw(wp) == dry);
+        auto bad = wp;
+        bad.wet_ground = std::numeric_limits<float>::quiet_NaN();
+        CHECK(dolly::env::effective_wet_ground(bad) == 0.0f);
+        CHECK(draw(bad) == dry);
+
+        // On: level ground changes (and darkens on the whole), sky and walls do not.
+        size_t ground_px = 0, sky_px = 0, wall_px = 0;
+        const size_t ground_changed = region_changes(dry, soaked, kGround, ground_px);
+        const size_t sky_changed = region_changes(dry, soaked, kSky, sky_px);
+        const size_t wall_changed = region_changes(dry, soaked, kWall, wall_px);
+        long long luma_dry = 0, luma_wet = 0;
+        for (size_t i = 0; i < inner.size(); ++i)
+            if (inner[i] == kGround) {
+                luma_dry += dry[i * 4] + dry[i * 4 + 1] + dry[i * 4 + 2];
+                luma_wet += soaked[i * 4] + soaked[i * 4 + 1] + soaked[i * 4 + 2];
+            }
+        std::printf("WARP wet ground: %zu of %zu ground px changed (luma %lld -> %lld), %zu of "
+                    "%zu sky, %zu of %zu wall\n",
+                    ground_changed, ground_px, luma_dry, luma_wet, sky_changed, sky_px,
+                    wall_changed, wall_px);
+        CHECK(ground_px > 2000 && sky_px > 1000 && wall_px > 500);
+        CHECK(ground_changed * 2 > ground_px);
+        CHECK(luma_wet < luma_dry);
+        CHECK(sky_changed == 0);
+        CHECK(wall_changed * 100 <= wall_px); // walls stay dry (at most a stray edge pixel)
+
+        // Footstep ripples: the trail's footsteps change the wet frame around them, the
+        // same replay time draws the same rings, a later time different ones, and once the
+        // rings have died and the splashes settled the footsteps change nothing.
+        CHECK(renderer.set_hero_trails(run.data(), static_cast<uint32_t>(run.size())));
+        const auto rippled = draw(wet);
+        CHECK(draw(wet) == rippled);
+        size_t near_steps = 0, ripple_px = 0;
+        for (size_t i = 0; i < inner.size(); ++i) {
+            if (!differs(soaked, rippled, i))
+                continue;
+            ++ripple_px;
+            const Vec3 d = sub3(world[i], walk);
+            near_steps += (std::abs(d[0]) < 260.0f && std::abs(d[1]) < 140.0f) ? 1 : 0;
+        }
+        auto later = wet;
+        later.sim_time = 12.25f;
+        const size_t moved_px = changed_pixels(rippled, draw(later));
+        auto settled = wet;
+        settled.sim_time = 17.0f;
+        const auto settled_on = draw(settled);
+        // With trails off, footsteps leave nothing.
+        auto no_trails = wet;
+        no_trails.hero_trails = false;
+        const auto trails_off = draw(no_trails);
+        CHECK(renderer.set_hero_trails(nullptr, 0));
+        const auto settled_off = draw(settled);
+        std::printf("WARP wet footsteps: %zu px of rings and splashes (%zu near the steps), %zu "
+                    "px move by +0.25 s, %zu px once settled\n",
+                    ripple_px, near_steps, moved_px, changed_pixels(settled_on, settled_off));
+        CHECK(ripple_px > 20);
+        // Splash puffs stand above the street, so a few changed pixels see farther ground.
+        CHECK(near_steps * 4 >= ripple_px * 3);
+        CHECK(moved_px > 0);
+        CHECK(settled_on == settled_off);
+        CHECK(trails_off == soaked);
+
+        // Standalone dry-weather mode: wet ground and hero footstep ripples/splashes must
+        // work even with AtmospherePreset::Off, intensity 0 and coating disabled.
+        {
+            dolly::env::EnvRenderParams dry_off{};
+            dry_off.preset = dolly::env::AtmospherePreset::Off;
+            dry_off.intensity = 0.0f;
+            dry_off.enable_coating = false;
+            dry_off.enable_emitter_plumes = false;
+            dry_off.sim_time = 12.0f;
+            dry_off.hero_trails = true;
+            dry_off.hero_kickup = true;
+            dry_off.high_quality = true;
+            dry_off.allow_half_res = false;
+            CHECK(renderer.set_hero_trails(nullptr, 0));
+            const auto off_dry = draw(dry_off);
+            auto off_wet = dry_off;
+            off_wet.wet_ground = 0.85f;
+            const auto off_soaked = draw(off_wet);
+            size_t off_gpx = 0, off_spx = 0;
+            const size_t off_gchg = region_changes(off_dry, off_soaked, kGround, off_gpx);
+            const size_t off_schg = region_changes(off_dry, off_soaked, kSky, off_spx);
+            CHECK(off_gchg * 2 > off_gpx);
+            CHECK(off_schg == 0);
+            CHECK(renderer.set_hero_trails(run.data(), static_cast<uint32_t>(run.size())));
+            const auto off_rippled = draw(off_wet);
+            CHECK(changed_pixels(off_soaked, off_rippled) > 20);
+            CHECK(renderer.set_hero_trails(nullptr, 0));
+        }
+        if (!out_dir.empty()) {
+            CHECK(dolly::map_grid::write_png_rgba8(out_dir / "warp_wet_ground_off.png", vw, vh,
+                                                   dry.data(), &err));
+            CHECK(dolly::map_grid::write_png_rgba8(out_dir / "warp_wet_ground_on.png", vw, vh,
+                                                   soaked.data(), &err));
+            CHECK(dolly::map_grid::write_png_rgba8(out_dir / "warp_wet_ground_steps.png", vw, vh,
+                                                   rippled.data(), &err));
+        }
     }
 
     // 7g) GPU-built view from game per-view constants: same frame as the CPU camera, and

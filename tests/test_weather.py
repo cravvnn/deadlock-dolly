@@ -343,7 +343,12 @@ class SceneDrawerActions(unittest.TestCase):
         # Scene sandbox v2, the Anim timeline, the filmmaker, cinematography and
         # Stage FX packs, prop attachment, the camera cut switcher and the Stage
         # settings appended 149..198.
-        self.assertIn("kEditorActionLast) == 208", header)
+        self.assertIn("kEditorActionLast) == 210", header)
+        # Weather surface extras: lens Motion reaction and Wet ground, 209 and 210.
+        self.assertEqual(names.index("set_lens_motion_reaction"), 209)
+        self.assertEqual(names.index("set_wet_ground"), 210)
+        self.assertIn("EditorAction::SetLensMotionReaction) == 209", header)
+        self.assertIn("EditorAction::SetWetGround) == 210", header)
 
     def test_dispatch_set_weather_quality_updates_shot_and_rejects_bad_values(self):
         from types import SimpleNamespace

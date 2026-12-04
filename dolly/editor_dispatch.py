@@ -20,6 +20,7 @@ WEATHER_FIELDS = {
     "set_lens_rain": "lens_rain", "set_lens_amount": "lens_amount", "set_lens_size": "lens_size",
     "set_lens_slide": "lens_slide", "set_lens_trails": "lens_trails",
     "set_lens_refraction": "lens_refraction", "set_lens_softness": "lens_softness",
+    "set_lens_motion_reaction": "lens_motion_reaction", "set_wet_ground": "wet_ground",
 }
 WEATHER_SWITCHES = ("hero_wakes", "include_in_effects", "lens_rain", "hero_tracks")
 import copy
@@ -465,7 +466,7 @@ def _scene_pose_values(event, count):
 def _scene_set(app, event, publish, *, kind, move=None, **changes):
     from . import object_picker as picks
     index = _scene_index(event)
-    key_move = (kind in ("color", "intensity", "radius", "cone", "softness")
+    key_move = (kind in ("color", "intensity", "radius", "cone", "softness", "soft_reflection")
                 if move is None else bool(move))
     base = _shown_move_project(app, app.project, index) if key_move else app.project
     _commit_edit(app, picks.set_properties(base, index, **changes), index, move=key_move)
@@ -496,10 +497,22 @@ def _scene_set_radius(app, event, publish):
 
 
 def _scene_set_softness(app, event, publish):
-    value = _scene_pose_values(event, 1)[0]
+    pose = event.get("pose")
+    if isinstance(pose, (list, tuple)) and len(pose) == 1:
+        value, intensity = _scene_pose_values(event, 1)[0], 0.0
+    else:
+        value, intensity = _scene_pose_values(event, 2)
     if not 0.0 <= value <= 1.0:
         raise ValueError("Light softness must be between 0 and 100 %")
-    _scene_set(app, event, publish, kind="softness", softness=round(value, 4) + 0.0)
+    changes = {"softness": round(value, 4) + 0.0}
+    # pose[1] > 0 is the Soft reflection preset: the subtler intensity lands
+    # in the same Undo step as the broad softness, under its own merge key.
+    if intensity:
+        from .object_model import INTENSITY_MAX, INTENSITY_MIN
+        if not INTENSITY_MIN <= intensity <= INTENSITY_MAX:
+            raise ValueError("Light intensity is out of range")
+        changes["intensity"] = round(intensity, 4) + 0.0
+    _scene_set(app, event, publish, kind="soft_reflection" if intensity else "softness", **changes)
 
 
 def _scene_set_cone(app, event, publish):
@@ -508,23 +521,39 @@ def _scene_set_cone(app, event, publish):
 
 
 def _scene_set_flags(app, event, publish):
-    from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
+    from .object_wire import (SCENE_SANDBOX_ROW_FLAG_DIFFUSE_ONLY,
+                              SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE,
+                              SCENE_SANDBOX_ROW_FLAG_PLAYERS,
+                              SCENE_SANDBOX_ROW_FLAG_REFLECTIONS_ONLY,
                               SCENE_SANDBOX_ROW_FLAG_SHADOWS,
                               SCENE_SANDBOX_ROW_FLAG_VISIBLE)
     raw = _scene_pose_values(event, 1)[0]
-    if raw != int(raw) or int(raw) < 0 or (int(raw) & ~0b1111):
+    if raw != int(raw) or int(raw) < 0 or (int(raw) & ~0b1101111):
         raise ValueError("Unknown scene sandbox flags")
     flags = int(raw)
+    if flags & SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE == SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE:
+        raise ValueError("A light is either reflections only or diffuse only, not both")
     visible = bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE)
     index = _scene_index(event)
     shown_proj = _shown_move_project(app, app.project, index)
     shown_objs = list(getattr(shown_proj, "objects", None) or ())
     visible_changed = (0 <= index < len(shown_objs)
                        and bool(shown_objs[index].visible) != visible)
+    changes = {}
+    # Bits 5..6 carry a directional / ortho light's render mode; any other
+    # object keeps its stored mode (a spot never clears a saved split).
+    if 0 <= index < len(shown_objs) and shown_objs[index].splits_light:
+        changes["light_mode"] = (
+            "reflections_only" if flags & SCENE_SANDBOX_ROW_FLAG_REFLECTIONS_ONLY
+            else "diffuse_only" if flags & SCENE_SANDBOX_ROW_FLAG_DIFFUSE_ONLY
+            else "both")
+    elif flags & SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE:
+        raise ValueError("Only a directional or ortho light splits diffuse and reflections")
     _scene_set(app, event, publish, kind="flags", move=visible_changed,
                visible=visible,
                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
-               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS))
+               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS),
+               **changes)
 
 
 def _scene_set_model(app, event, publish):

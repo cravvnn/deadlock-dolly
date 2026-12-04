@@ -356,6 +356,16 @@ EXTRA_ACTIONS += CAMERA_EASE_ACTIONS
 # Exact id: 208 scene_anim_clipboard.
 ANIM_CLIPBOARD_ACTIONS = ("scene_anim_clipboard",)
 EXTRA_ACTIONS += ANIM_CLIPBOARD_ACTIONS
+# Weather surface extras (the Scene drawer's Lens and Weather sections), appended
+# strictly after 208 (dolly_editor.hpp SetLensMotionReaction, SetWetGround):
+#   set_lens_motion_reaction: value 0..1, how much camera speed and turns move
+#                             the lens drops (0 = the legacy lens); no pose
+#   set_wet_ground: value 0..1, wet ground, puddles and hero footstep ripples
+#                   (0 = off); no pose
+# Both ride in the lens rain block's ABI 2 extras (weather.LENS_WIRE_FORMAT_EXTRAS).
+# Exact ids: 209 set_lens_motion_reaction, 210 set_wet_ground.
+SURFACE_ACTIONS = ("set_lens_motion_reaction", "set_wet_ground")
+EXTRA_ACTIONS += SURFACE_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

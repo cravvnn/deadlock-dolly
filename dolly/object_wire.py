@@ -28,7 +28,10 @@ little-endian and tightly packed (no struct alignment padding)::
 
 Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light,
 16 rig (a character model path; the runtime spawns it as a posable animatable
-object when its skeleton is a character, else as a static prop).
+object when its skeleton is a character, else as a static prop), 32
+reflections only and 64 diffuse only (a directional / ortho light's
+``light_mode``; neither bit is the legacy "both", the two never combine, and
+the bits are only written for a directional or ortho light).
 
 Riggable characters add a DLYRIG01 block in its own 12 KiB rig page right
 after the sandbox page (``SCENE_RIG_OFFSET`` = 2 MiB + 94,208; ABI 1 sat at
@@ -77,8 +80,8 @@ import struct
 from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, is_light_id)
 from . import rig_pose
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
-                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES,
-                           is_character_model)
+                           DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_MODES,
+                           LIGHT_TYPES, SPLIT_LIGHT_TYPES, is_character_model)
 from .native_effects import model_token
 
 CONTROL_BYTES = 2 * 1024 * 1024
@@ -140,7 +143,15 @@ SCENE_SANDBOX_ROW_FLAG_SHADOWS = 2
 SCENE_SANDBOX_ROW_FLAG_PLAYERS = 4
 SCENE_SANDBOX_ROW_FLAG_LIGHT = 8
 SCENE_SANDBOX_ROW_FLAG_RIG = 16
-SCENE_SANDBOX_ROW_FLAGS = 0b11111
+SCENE_SANDBOX_ROW_FLAG_REFLECTIONS_ONLY = 32
+SCENE_SANDBOX_ROW_FLAG_DIFFUSE_ONLY = 64
+SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE = 0b1100000
+SCENE_SANDBOX_ROW_FLAGS = 0b1111111
+_LIGHT_MODE_FLAGS = {
+    "both": 0,
+    "reflections_only": SCENE_SANDBOX_ROW_FLAG_REFLECTIONS_ONLY,
+    "diffuse_only": SCENE_SANDBOX_ROW_FLAG_DIFFUSE_ONLY,
+}
 
 SCENE_SANDBOX_HEADER = struct.Struct("<8s7I260s")
 SCENE_SANDBOX_ROW = struct.Struct("<4I14f256s64sf")
@@ -197,6 +208,11 @@ def scene_row_flags(obj) -> int:
     if (obj.kind if hasattr(obj, "kind") else obj.get("kind", "")) == "light" \
             or is_light_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
+        mode = _attr(obj, "light_mode", "both") or "both"
+        if mode not in LIGHT_MODES:
+            raise ValueError("Object light mode is unknown")
+        if _attr(obj, "light_type", "spot") in SPLIT_LIGHT_TYPES:
+            flags |= _LIGHT_MODE_FLAGS[mode]
     elif is_character_model(_attr(obj, "model", "") or "") \
             and not _attr(obj, "attach_uid", 0):
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
@@ -411,6 +427,10 @@ def unpack_sandbox(data):
     for _index in range(count):
         values = SCENE_SANDBOX_ROW.unpack_from(data, offset)
         uid, row_flags, library_index, light_type = values[:4]
+        light_mode_bits = row_flags & SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE
+        if light_mode_bits == SCENE_SANDBOX_ROW_FLAG_LIGHT_MODE or (
+                light_mode_bits and not row_flags & SCENE_SANDBOX_ROW_FLAG_LIGHT):
+            raise ValueError("Scene sandbox row light mode is invalid")
         if not uid or row_flags & ~SCENE_SANDBOX_ROW_FLAGS \
                 or library_index >= len(OBJECT_IDS) or light_type >= len(LIGHT_TYPES):
             raise ValueError("Scene sandbox row is invalid")
@@ -432,7 +452,9 @@ def unpack_sandbox(data):
                      "position": position, "angles": angles, "scale": scale,
                      "color": color, "intensity": intensity, "radius": radius,
                      "inner_cone": inner, "outer_cone": outer, "model": model,
-                     "name": name, "softness": softness})
+                     "name": name, "softness": softness,
+                     "light_mode": next(mode for mode, bit in _LIGHT_MODE_FLAGS.items()
+                                        if bit == light_mode_bits)})
         offset += SCENE_SANDBOX_ROW.size
     return {"sequence": sequence, "abi": abi,
             "active": bool(flags & SCENE_SANDBOX_FLAG_ACTIVE),

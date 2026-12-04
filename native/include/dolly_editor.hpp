@@ -261,7 +261,9 @@ enum class EditorAction : std::uint32_t {
     SceneAnimPoseKey,
     SceneAnimMoveKey,
     // Light softness (Scene drawer Light inspector), appended strictly after
-    // 183: value = placed index, pose[0] = softness 0..1, keyed like radius.
+    // 183: value = placed index, pose[0] = softness 0..1, keyed like radius;
+    // pose[1] = 0 keeps the intensity, else the Soft reflection preset's
+    // intensity (0..100) lands in the same Undo step.
     SceneSandboxSetSoftness,
     // Filmmaker pack, appended strictly after 184 (editor_wire.
     // SANDBOX_FILMMAKER_ACTIONS): a one-click Key / Fill / Rim light rig around
@@ -340,7 +342,13 @@ enum class EditorAction : std::uint32_t {
     // clip, 2 pose, 3 move, 5 FX, 8 cut), pose[1] first index (a multiple of
     // kAnimClipChunk), pose[2..6] 48-bit index masks; paste / duplicate:
     // pose[0] the playhead. Paste and duplicate are each one Undo step.
-    SceneAnimClipboard
+    SceneAnimClipboard,
+    // Weather surface extras (the Scene drawer's Lens and Weather sections),
+    // appended strictly after 208 (editor_wire.SURFACE_ACTIONS): value 0..1, no
+    // pose. The lens Motion reaction and the env pass's Wet ground; both ride in
+    // the lens rain block's ABI 2 extras.
+    SetLensMotionReaction,
+    SetWetGround
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -459,8 +467,11 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetFogColor) == 199 &&
                   static_cast<std::uint32_t>(EditorAction::SetSkyExposure) == 205 &&
                   static_cast<std::uint32_t>(EditorAction::ResetAtmosphere) == 206,
               "Stable sky and fog action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimClipboard;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 208, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SetLensMotionReaction) == 209 &&
+                  static_cast<std::uint32_t>(EditorAction::SetWetGround) == 210,
+              "Stable weather surface extras action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetWetGround;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 210, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;

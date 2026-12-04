@@ -62,7 +62,7 @@ then copy rows.
 | byte | field | type | meaning |
 | --- | --- | --- | --- |
 | 0 | `uid` | `uint32` | stable non-zero identity; reconcile transforms/params by uid |
-| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3) |
+| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3), bit5 reflections only, bit6 diffuse only (directional / ortho light mode; light rows only, never both; neither bit is the legacy "both") |
 | 8 | `library_index` | `uint32` | index in `object_library.OBJECT_IDS` |
 | 12 | `light_type` | `uint32` | 0 omni, 1 spot, 2 directional, 3 ortho, 4 barn |
 | 16 | `position[0]` | `float` | world X |
@@ -86,6 +86,23 @@ then copy rows.
 Row block: `296 + 64 * 396 = 25,640` bytes, inside the 32,768-byte page and
 before the status tail at page + 28,672. ABI 1 (392-byte rows, 25,384 bytes)
 is rejected whole by an ABI 2 reader.
+
+Light mode (`PlacedObject.light_mode`, row flag bits 5..6, no ABI change:
+a legacy row never sets them) splits a directional or ortho light's
+`CLightObjectDesc` render bytes:
+
+| mode | flags | `+0x78` diffuse | `+0x79` specular | `+0x7A` transmissive |
+| --- | --- | --- | --- | --- |
+| `both` (default, omitted from JSON) | neither | visible | visible | visible |
+| `reflections_only` | bit 5 (`32`) | `0` | visible | `0` |
+| `diffuse_only` | bit 6 (`64`) | visible | `0` | `0` |
+
+Spot, omni and barn rows go through `CBarnLightObjectDesc_t`, whose flag
+byte `+0xED` has only the box and lit bits, so there is no split to write:
+the editor never sets the bits on them and native ignores them there. Their
+inspector offers a one-click Soft reflection look instead (softness 0.85,
+intensity capped at 1.5). A mode change re-applies the desc on the live
+light, like a shadow or visibility toggle.
 
 `softness` works like Blender's light radius and spot blend
 (`dolly_scene_sandbox.cpp`): a barn light's range fade skirt grows from 10 %
@@ -543,7 +560,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 208` (206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 210` (208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -559,7 +576,7 @@ preset action, 168 before the stage 3 rig actions).
 | 157 | `scene_sandbox_set_intensity` | placed index | intensity in `pose[0]` |
 | 158 | `scene_sandbox_set_radius` | placed index | radius in `pose[0]` |
 | 159 | `scene_sandbox_set_cone` | placed index | inner in `pose[0]`, outer in `pose[1]` |
-| 160 | `scene_sandbox_set_flags` | placed index | row flags in `pose[0]` (bits 0/1/2; bit 3 is derived) |
+| 160 | `scene_sandbox_set_flags` | placed index | row flags in `pose[0]` (bits 0/1/2; bit 3 is derived; bits 5/6 the directional / ortho light mode, never both, refused on any other object, and every sender carries the current mode so a visibility or shadow edit keeps it) |
 | 161 | `scene_sandbox_set_model` | placed index | catalog id in `pose[0]` |
 | 162 | `scene_sandbox_request_thumbnail` | catalog id | - |
 | 163 | `scene_sandbox_prewarm` | 0 | - |
@@ -583,7 +600,7 @@ preset action, 168 before the stage 3 rig actions).
 | 181 | `scene_anim_clip` | placed index (add, chain) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros; op `3` chain: clip id, length, blend (0..1 s), speed, flags, promote length (0 or >= 0.05 s); op `4` duplicate after: blend, zeros |
 | 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete; `4` the Curves dock: face detail index in `pose[1]`, value in `pose[2]`, `pose[3]` `1` also retimes to `pose[4]`, `pose[6]` merge; `5` the Curves dock's Bezier handles on release: x1, y1, x2, y2 in `pose[1..4]` (x 0..1, y -0.5..1.5), zeros, one Undo step (`2` easing clears them) |
 | 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color); op `4` channel `0..8` (`anim_timeline.MOVE_CHANNELS`: X, Y, Z, Pitch, Yaw, Roll, Scale, Intensity, Softness) |
-| 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius) |
+| 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius); `pose[1]` `0` keeps the intensity, else the Soft reflection preset's intensity (0 .. 100) lands in the same Undo step |
 | 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |
 | 186 | `scene_sandbox_rig_mirror` | placed character index | zeros |
 | 187 | `scene_sandbox_rig_pose_lib` | placed character index | op in `pose[0]` (`0` apply, `1` save current, `2` delete saved), pose id 0..65535 in `pose[1]` (`0` for a save), then zeros |
@@ -608,6 +625,8 @@ preset action, 168 before the stage 3 rig actions).
 | 206 | `reset_atmosphere` | `0` resets the fog layer / `1` the sky | no pose |
 | 207 | `set_camera_ease` | camera key index | `[revision, 0, ease word, key time, session lo, session hi, 0]` |
 | 208 | `scene_anim_clipboard` | op `0` begin / `1` stage / `2` copy / `3` paste / `4` duplicate | stage: `[kind, base, mask x5]`; paste / duplicate: `[playhead, 0 x6]`; begin / copy: zeros |
+| 209 | `set_lens_motion_reaction` | lens Motion reaction `0..1` (`0` = the legacy lens) | no pose; published in the `DLYLENS1` ABI 2 extras |
+| 210 | `set_wet_ground` | Wet ground `0..1` (`0` = off) | no pose; published in the `DLYLENS1` ABI 2 extras |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

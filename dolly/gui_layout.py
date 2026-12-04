@@ -178,7 +178,8 @@ def build_scene(app):
     """The Scene page: the shot's weather or its objects and lights, mirroring the in-game drawer."""
     from . import skybox
     from . import weather as w
-    from .ui.scene_page import BUILD_UP_INFO, Control, SceneActions, ScenePage, SceneState
+    from .ui.scene_page import (BUILD_UP_INFO, LENS_MOTION_INFO, WET_GROUND_INFO, Control,
+                                SceneActions, ScenePage, SceneState)
 
     controls = {
         "Weather": (
@@ -195,7 +196,9 @@ def build_scene(app):
         "Ground and Haze": (
             Control("coating", "Coating", w.COATING_MIN, w.COATING_MAX, "{:.2f}", widest="0.00"),
             Control("height_ceiling", "Ceiling", w.HEIGHT_CEILING_MIN, w.HEIGHT_CEILING_MAX, "{:.0f}", " u",
-                    widest="000")),
+                    widest="000"),
+            Control("wet_ground", "Wet ground", w.WET_GROUND_MIN, w.WET_GROUND_MAX, "{:.2f}",
+                    widest="0.00", info=WET_GROUND_INFO)),
         "Lens": (
             Control("lens_amount", "Amount", w.LENS_AMOUNT_MIN, w.LENS_AMOUNT_MAX, "{:.2f}", widest="0.00"),
             Control("lens_size", "Drop size", w.LENS_SIZE_MIN, w.LENS_SIZE_MAX, "{:.2f}", "x", widest="0.00"),
@@ -204,7 +207,9 @@ def build_scene(app):
             Control("lens_refraction", "Refraction", w.LENS_REFRACTION_MIN, w.LENS_REFRACTION_MAX,
                     "{:.2f}", widest="0.00"),
             Control("lens_softness", "Softness", w.LENS_SOFTNESS_MIN, w.LENS_SOFTNESS_MAX, "{:.2f}",
-                    widest="0.00")),
+                    widest="0.00"),
+            Control("lens_motion_reaction", "Motion reaction", w.LENS_MOTION_MIN, w.LENS_MOTION_MAX,
+                    "{:.2f}", widest="0.00", info=LENS_MOTION_INFO)),
     }
     state = SceneState(
         preset=app.weather_preset,

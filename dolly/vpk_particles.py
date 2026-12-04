@@ -31,7 +31,7 @@ from pathlib import Path, PurePosixPath
 
 from . import panorama_assets, stage_fx, vpk_models
 
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2
 INDEX_NAME = "vpk_particles.idx"
 INDEX_HEADER_MAGIC = "DLYVPIDX"
 INDEX_HEADER_COLUMNS = ("id", "category", "favorite", "display_name", "vpcf_path")
@@ -57,7 +57,14 @@ FAVORITES = (
     "particles/environment/altar_portal.vpcf",
     "particles/environment/candle_flame.vpcf",
     "particles/burning_fx/burning_character.vpcf",
+    "particles/template/template_water_splash_vertical_burst.vpcf",
 )
+# Curated favorites shown under a plainer label (and category) than their path
+# gives; the template folder is otherwise hidden, so only these come from it.
+FAVORITE_LABELS = {
+    "particles/template/template_water_splash_vertical_burst.vpcf": ("Water splash",
+                                                                     "Environment"),
+}
 _FAVORITE_SET = frozenset(FAVORITES)
 _FAVORITE_ORDER = {path: index for index, path in enumerate(FAVORITES)}
 
@@ -125,6 +132,8 @@ def is_stageable(entry: str) -> bool:
     pure = PurePosixPath(entry)
     if pure.is_absolute() or ".." in pure.parts or "\\" in entry or str(pure) != entry:
         return False
+    if entry[:-2] in FAVORITE_LABELS:
+        return stage_fx.valid_path(entry[:-2])
     if not entry.startswith("particles/") or entry.startswith(_SKIP_PREFIXES):
         return False
     if any(token in entry for token in _SKIP_TOKENS):
@@ -153,10 +162,19 @@ def standalone(entries) -> list[str]:
 
 
 def category_for(path: str) -> str:
+    if path in FAVORITE_LABELS:
+        return FAVORITE_LABELS[path][1]
     for category, prefixes in _CATEGORY_PREFIXES:
         if path.startswith(prefixes):
             return category
     return "NPC"
+
+
+def display_name(path: str) -> str:
+    """The browser label: a curated favorite's own label, else from its path."""
+    if path in FAVORITE_LABELS:
+        return FAVORITE_LABELS[path][0]
+    return stage_fx.display_name(path)
 
 
 def scan(vpk_path) -> ParticleCatalog:
@@ -171,7 +189,7 @@ def scan(vpk_path) -> ParticleCatalog:
                    key=lambda path: (path not in _FAVORITE_SET, _FAVORITE_ORDER.get(path, 0),
                                      path))
     rows = tuple(ParticleRow(index, category_for(path), path in _FAVORITE_SET,
-                             stage_fx.display_name(path), path)
+                             display_name(path), path)
                  for index, path in enumerate(paths))
     return ParticleCatalog(str(vpk), size, mtime_ns, rows)
 
@@ -270,7 +288,8 @@ def ensure_catalog(vpk_path, *, cache_dir=None, force: bool = False) -> Particle
 
 
 __all__ = [
-    "CACHE_FORMAT", "CATALOG_DIR_ENV", "CATEGORIES", "CATEGORY_FILTERS", "FAVORITES",
+    "CACHE_FORMAT", "CATALOG_DIR_ENV", "CATEGORIES", "CATEGORY_FILTERS", "FAVORITE_LABELS",
+    "FAVORITES", "display_name",
     "INDEX_HEADER_COLUMNS", "INDEX_HEADER_MAGIC", "INDEX_NAME", "ParticleCatalog",
     "ParticleRow", "category_for", "default_cache_dir", "ensure_catalog", "is_stageable",
     "read_index", "scan", "search", "standalone", "write_index",

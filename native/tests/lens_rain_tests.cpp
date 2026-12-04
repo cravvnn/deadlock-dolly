@@ -97,6 +97,126 @@ void frame_rate_independence() {
                 static_cast<unsigned long long>(a.state_hash()));
 }
 
+// A camera dollying straight ahead at `speed` units per second (optionally
+// strafing and turning), with a Motion reaction of `reaction`.
+struct Dolly : lens_rain::InputSource {
+    float speed = 900.0f;
+    float strafe = 0.0f;
+    float turn = 0.0f; // radians per second, to the left
+    float reaction = 0.75f;
+    lens_rain::Inputs at(double t) const override {
+        lens_rain::Inputs in;
+        in.replay_time = t;
+        in.rain = 0.8f;
+        const float yaw = static_cast<float>(turn * t);
+        in.forward = {std::cos(yaw), std::sin(yaw), 0.0f};
+        in.right = {std::sin(yaw), -std::cos(yaw), 0.0f};
+        in.up = {0.0f, 0.0f, 1.0f};
+        in.position = {static_cast<float>(speed * t), static_cast<float>(-strafe * t), 64.0f};
+        in.motion_reaction = reaction;
+        return in;
+    }
+};
+
+lens_rain::Simulator play_source(const lens_rain::InputSource& source, double start, double end,
+                                 int fps, bool exact = true) {
+    lens_rain::Simulator sim;
+    const lens_rain::Settings s = shot();
+    lens_rain::Inputs first = source.at(start);
+    first.seeking = true;
+    sim.advance(s, first, exact ? &source : nullptr);
+    const long long frames = std::llround((end - start) * fps);
+    for (long long i = 1; i <= frames; ++i)
+        sim.advance(s, source.at(start + static_cast<double>(i) / fps), exact ? &source : nullptr);
+    return sim;
+}
+
+void motion_reaction_off_is_bit_identical() {
+    // Pinned before Motion reaction existed: the legacy 30 fps scene's lens.
+    constexpr unsigned long long kLegacyHash = 0x1ba95403de07fb59ull;
+    const auto legacy = play(10.0, 14.0, 30);
+    expect(legacy.state_hash() == kLegacyHash, "motion reaction 0 keeps the legacy state hash");
+    // At 0, velocity and turn rates (measured or not) never reach the lens.
+    struct Moving : lens_rain::InputSource {
+        lens_rain::Inputs at(double t) const override {
+            lens_rain::Inputs in = scene_at(t);
+            in.velocity = {900.0f, -300.0f, 40.0f};
+            in.angular_velocity = {20.0f, -90.0f, 5.0f};
+            in.motion_known = true;
+            return in;
+        }
+    } moving;
+    const auto ignored = play_source(moving, 10.0, 14.0, 30);
+    expect(ignored.state_hash() == kLegacyHash, "motion fields are ignored at reaction 0");
+    const lens_rain::Simulator live = play(10.0, 14.0, 30, Mode::interpolated);
+    struct Live : lens_rain::InputSource {
+        lens_rain::Inputs at(double t) const override { return scene_at(t); }
+    } plain;
+    expect(play_source(plain, 10.0, 14.0, 30, false).state_hash() == live.state_hash(),
+           "the live path is unchanged at reaction 0");
+}
+
+void motion_reaction_is_frame_rate_independent() {
+    Dolly dolly;
+    dolly.strafe = 250.0f;
+    dolly.turn = 0.6f;
+    const auto a = play_source(dolly, 10.0, 14.0, 30);
+    const auto b = play_source(dolly, 10.0, 14.0, 60);
+    const auto c = play_source(dolly, 10.0, 14.0, 120);
+    expect(a.state_hash() == b.state_hash(), "motion reaction: 30 and 60 fps match");
+    expect(a.state_hash() == c.state_hash(), "motion reaction: 30 and 120 fps match");
+    // A re-render reproduces the lens exactly.
+    expect(play_source(dolly, 10.0, 14.0, 60).state_hash() == b.state_hash(),
+           "motion reaction re-renders identically");
+    std::printf("motion: %zu drops, %zu beads, hash %016llx\n", a.drops().size(),
+                a.beads().size(), static_cast<unsigned long long>(a.state_hash()));
+}
+
+void forward_motion_raises_activity() {
+    Dolly still;
+    still.speed = 0.0f;
+    Dolly forward;
+    const auto rest = play_source(still, 10.0, 14.0, 60);
+    const auto rush = play_source(forward, 10.0, 14.0, 60);
+    expect(rush.next_id() > rest.next_id() + 40, "dollying forward meets more drops");
+    expect(rush.state_hash() != rest.state_hash(), "forward motion changes the lens");
+    // A still camera with a Motion reaction set matches the legacy lens exactly.
+    Dolly off = still;
+    off.reaction = 0.0f;
+    expect(play_source(off, 10.0, 14.0, 60).state_hash() == rest.state_hash(),
+           "a still camera reacts to nothing");
+    // A fast strafe streaks water: more trail beads than at rest.
+    Dolly strafe = still;
+    strafe.strafe = 1200.0f;
+    const auto swept = play_source(strafe, 10.0, 14.0, 60);
+    expect(swept.beads().size() > rest.beads().size(), "a fast strafe streaks the drops");
+    std::printf("motion: rest %u drops seen, forward %u, strafe beads %zu vs %zu\n",
+                rest.next_id(), rush.next_id(), swept.beads().size(), rest.beads().size());
+}
+
+void derive_motion_is_bounded() {
+    lens_rain::Inputs a, b;
+    b.position = {12.0f, 0.0f, 0.0f};
+    lens_rain::Vec3 v, w;
+    lens_rain::derive_motion(a, b, 0.01, v, w);
+    expect(std::fabs(v.x - 1200.0f) < 0.5f && v.y == 0.0f, "velocity from a pose delta");
+    // Turning left (forward swings toward +Y, the camera's -right) is a positive yaw.
+    const float turn = 0.02f;
+    b = a;
+    b.forward = {std::cos(turn), std::sin(turn), 0.0f};
+    b.right = {std::sin(turn), -std::cos(turn), 0.0f};
+    lens_rain::derive_motion(a, b, 0.01, v, w);
+    expect(std::fabs(w.y - turn * 57.2957795f / 0.01f) < 1.0f && std::fabs(w.x) < 1e-3f,
+           "a left turn is a positive yaw rate");
+    // A cut or a stale delta is no motion.
+    b = a;
+    b.position = {9000.0f, 0.0f, 0.0f};
+    lens_rain::derive_motion(a, b, 0.01, v, w);
+    expect(v.x == 0.0f && w.y == 0.0f, "a teleport reads as no motion");
+    lens_rain::derive_motion(a, a, 1.0, v, w);
+    expect(v.x == 0.0f, "a stale pose delta reads as no motion");
+}
+
 void warm_up_opens_wet() {
     lens_rain::Simulator sim;
     lens_rain::Inputs in = scene_at(5.0);
@@ -252,6 +372,39 @@ void editor_block() {
     bad.abi = 2;
     expect(!lens_rain::decode(bad), "another ABI is refused");
 
+    // ABI 2: the ABI 1 block plus the Motion reaction and Wet ground extras.
+    lens_rain::WireExtras extras{};
+    expect(!lens_rain::decode(extras).has_value(), "an unpublished extras block is refused");
+    std::memcpy(&extras, &wire, sizeof(wire));
+    const auto legacy = lens_rain::decode(extras);
+    expect(legacy && legacy->look.size == 1.5f && legacy->motion_reaction == 0.0f &&
+               legacy->wet_ground == 0.0f,
+           "an ABI 1 block read through the extras layout has no extras");
+    extras.motion_reaction = 99.0f; // ignored past an ABI 1 block
+    expect(lens_rain::decode(extras).has_value(), "ABI 1 never reads the extras");
+    extras.abi = lens_rain::kWireAbiExtras;
+    extras.motion_reaction = 0.6f;
+    extras.wet_ground = 0.25f;
+    const auto surf = lens_rain::decode(extras);
+    expect(surf && surf->look.size == 1.5f && surf->motion_reaction == 0.6f &&
+               surf->wet_ground == 0.25f && surf->look.seed == good->look.seed,
+           "an ABI 2 block decodes its extras");
+    lens_rain::WireExtras worse = extras;
+    worse.wet_ground = 1.5f;
+    expect(!lens_rain::decode(worse), "an out-of-range wet ground is refused");
+    worse = extras;
+    worse.motion_reaction = NAN;
+    expect(!lens_rain::decode(worse), "a non-finite motion reaction is refused");
+    worse = extras;
+    worse.size = 9.0f;
+    expect(!lens_rain::decode(worse), "ABI 2 still checks the ABI 1 fields");
+    worse = extras;
+    worse.abi = 3;
+    expect(!lens_rain::decode(worse), "an unknown ABI is refused");
+    expect(lens_rain::valid_extra_value(0.0) && lens_rain::valid_extra_value(1.0) &&
+               !lens_rain::valid_extra_value(-0.01) && !lens_rain::valid_extra_value(NAN),
+           "editor extras take 0..1");
+
     expect(lens_rain::valid_panel_value(0, 1.0) && !lens_rain::valid_panel_value(0, 0.5),
            "the switch takes 0 or 1");
     expect(lens_rain::valid_panel_value(2, 3.0) && !lens_rain::valid_panel_value(2, 0.1),
@@ -271,6 +424,10 @@ int main() {
     drops_stay_in_picture();
     bad_inputs_are_safe();
     editor_block();
+    motion_reaction_off_is_bit_identical();
+    motion_reaction_is_frame_rate_independent();
+    forward_motion_raises_activity();
+    derive_motion_is_bounded();
     if (failures) {
         std::printf("%d lens rain check(s) failed\n", failures);
         return 1;

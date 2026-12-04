@@ -252,11 +252,11 @@ class WireTests(unittest.TestCase):
     def test_action_ids_are_appended_after_the_cinematography_pack(self):
         self.assertEqual(editor_wire.STAGE_FX_ACTIONS, ("scene_anim_fx_add", "scene_anim_fx_edit"))
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-17:-15], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-19:-17], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 208", header)
+        self.assertIn("kEditorActionLast) == 210", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
@@ -337,7 +337,7 @@ class CatalogTests(unittest.TestCase):
             self.assertEqual(path.name, "vpk_particles.idx")
             text = path.read_bytes().decode("utf-8")
             self.assertTrue(text.startswith(
-                "DLYVPIDX\t1\t4096\t17\t3\tC:/game/citadel/pak01_dir.vpk\n"))
+                f"DLYVPIDX\t{vpk_particles.CACHE_FORMAT}\t4096\t17\t3\tC:/game/citadel/pak01_dir.vpk\n"))
             self.assertNotIn("\r", text)
             back = vpk_particles.read_index(folder)
             self.assertEqual([row.path for row in back.rows], [r.path for r in self.catalog().rows])
@@ -387,6 +387,19 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(vpk_particles.FAVORITES), len(set(vpk_particles.FAVORITES)))
         for path in vpk_particles.FAVORITES:
             self.assertTrue(stage_fx.valid_path(path), path)
+
+    def test_water_splash_is_a_curated_favorite(self):
+        splash = "particles/template/template_water_splash_vertical_burst.vpcf"
+        self.assertIn(splash, vpk_particles.FAVORITES)
+        self.assertEqual(vpk_particles.display_name(splash), "Water splash")
+        self.assertEqual(vpk_particles.category_for(splash), "Environment")
+        # The template folder stays hidden apart from the curated splash.
+        self.assertTrue(vpk_particles.is_stageable(splash + "_c"))
+        self.assertFalse(vpk_particles.is_stageable(
+            "particles/template/template_water_splash.vpcf_c"))
+        entries = ["particles/template/template_water_splash.vpcf_c", splash + "_c",
+                   "particles/template/template_fire.vpcf_c"]
+        self.assertEqual(vpk_particles.standalone(entries), [splash + "_c"])
 
 
 class DispatchTests(unittest.TestCase):

@@ -237,6 +237,63 @@ void run(Gpu& gpu, DXGI_FORMAT format, bool exact_pixels) {
     renderer.release();
 }
 
+// A camera on a dolly path at `speed` units per second with a Motion reaction.
+struct DollyPath : lens_rain::InputSource {
+    float speed = 0.0f;
+    lens_rain::Inputs at(double t) const override {
+        lens_rain::Inputs in;
+        in.replay_time = t;
+        in.rain = 1.0f;
+        in.aspect = static_cast<float>(kWidth) / static_cast<float>(kHeight - 2 * kBar);
+        in.position = {static_cast<float>(speed * t), 0.0f, 64.0f};
+        in.motion_reaction = 1.0f;
+        return in;
+    }
+};
+
+lens_rain::Simulator dolly_lens(float speed) {
+    lens_rain::Simulator sim;
+    DollyPath path;
+    path.speed = speed;
+    lens_rain::Inputs first = path.at(4.0);
+    first.seeking = true;
+    sim.advance(settings(), first, &path);
+    for (int i = 1; i <= 120; ++i)
+        sim.advance(settings(), path.at(4.0 + i / 60.0), &path);
+    return sim;
+}
+
+// Forward dolly motion with a Motion reaction lands more water on the glass
+// than a camera at rest, and the drawn picture differs.
+void motion_reaction(Gpu& gpu) {
+    const lens_rain::PictureRect picture{0, kBar, kWidth, kHeight - 2 * kBar};
+    lens_rain::Renderer renderer;
+    const auto rest = dolly_lens(0.0f);
+    const auto rush = dolly_lens(1200.0f);
+    expect(rush.next_id() > rest.next_id(), "forward dolly raises the drop count");
+    auto still_target = make_target(gpu, DXGI_FORMAT_R8G8B8A8_UNORM);
+    auto moving_target = make_target(gpu, DXGI_FORMAT_R8G8B8A8_UNORM);
+    const auto before = read(gpu, still_target.Get());
+    expect(renderer.render(gpu.device.Get(), gpu.context.Get(), still_target.Get(), rest,
+                           settings(), picture) &&
+               renderer.render(gpu.device.Get(), gpu.context.Get(), moving_target.Get(), rush,
+                               settings(), picture),
+           "motion lenses render");
+    const auto still = read(gpu, still_target.Get());
+    const auto moving = read(gpu, moving_target.Get());
+    std::size_t still_changed = 0, moving_changed = 0, differ = 0;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        still_changed += still[i] != before[i];
+        moving_changed += moving[i] != before[i];
+        differ += still[i] != moving[i];
+    }
+    std::printf("motion: rest %u drops / %zu px, forward %u drops / %zu px, %zu px differ\n",
+                rest.next_id(), still_changed, rush.next_id(), moving_changed, differ);
+    expect(differ > 200, "forward motion changes the WARP picture");
+    expect(moving_changed > still_changed, "forward motion wets more of the picture");
+    renderer.release();
+}
+
 } // namespace
 
 int main() {
@@ -248,6 +305,8 @@ int main() {
     run(gpu, DXGI_FORMAT_R8G8B8A8_UNORM, true);
     run(gpu, DXGI_FORMAT_B8G8R8A8_UNORM, true);
     run(gpu, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, false);
+
+    motion_reaction(gpu);
 
     lens_rain::Renderer renderer;
     lens_rain::Settings s = settings();

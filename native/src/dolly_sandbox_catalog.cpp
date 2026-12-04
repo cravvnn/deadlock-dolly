@@ -620,7 +620,8 @@ bool parse(std::string_view text, ParticleCatalog& out) {
     std::uint64_t bytes = 0, count = 0;
     std::int64_t mtime = 0;
     if (header.size() != 6 || header[0] != kMagic || !parse_u32(header[1], format) ||
-        format != kFormat || !parse_u64(header[2], bytes) || !parse_i64(header[3], mtime) ||
+        format < kFormatMin || format > kFormat || !parse_u64(header[2], bytes) ||
+        !parse_i64(header[3], mtime) ||
         !parse_u64(header[4], count) || count > kMaxRows || lines.size() - 1 != count ||
         header[5].empty())
         return false;

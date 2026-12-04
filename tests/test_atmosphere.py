@@ -168,12 +168,12 @@ class NativeSync(unittest.TestCase):
 
     def test_action_ids_follow_native(self):
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-10:-2], editor_wire.ATMOSPHERE_ACTIONS)
+        self.assertEqual(names[-12:-4], editor_wire.ATMOSPHERE_ACTIONS)
         self.assertEqual(editor_wire.ATMOSPHERE_ACTIONS, editor_dispatch.ATMOSPHERE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SetFogColor) == 199", header)
         self.assertIn("EditorAction::ResetAtmosphere) == 206", header)
-        self.assertIn("kEditorActionLast) == 208", header)
+        self.assertIn("kEditorActionLast) == 210", header)
         drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
         for action in ("SetFogColor", "SetFogOpacity", "SetFogStart", "SetFogEnd", "SetSky",
                        "SetSkyYaw", "SetSkyExposure", "ResetAtmosphere"):

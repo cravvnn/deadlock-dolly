@@ -282,7 +282,8 @@ private:
 namespace particles {
 inline constexpr char kIndexFile[] = "vpk_particles.idx";
 inline constexpr char kMagic[] = "DLYVPIDX";
-inline constexpr std::uint32_t kFormat = 1;
+inline constexpr std::uint32_t kFormatMin = 1;
+inline constexpr std::uint32_t kFormat = 2;
 inline constexpr std::size_t kMaxRows = 200000;
 inline constexpr std::size_t kMaxNameBytes = 255;
 inline constexpr std::size_t kMaxIndexBytes = 64u * 1024u * 1024u;

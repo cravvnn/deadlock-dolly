@@ -121,6 +121,24 @@ LENS_WIRE_ABI = 1
 LENS_WIRE_FORMAT = "<8sIIIi6f"
 LENS_WIRE_BYTES = struct.calcsize(LENS_WIRE_FORMAT)
 LENS_WIRE_FLAG_ENABLED = 1
+# Lens rain ABI 2 appends the surface extras (8 bytes, still inside the 64-byte slot
+# before the hero trails block): the lens Motion reaction and the env pass's Wet
+# ground. A shot that leaves both at 0 keeps publishing the exact ABI 1 block.
+LENS_WIRE_ABI_EXTRAS = 2
+LENS_WIRE_FORMAT_EXTRAS = "<8sIIIi8f"
+LENS_WIRE_BYTES_EXTRAS = struct.calcsize(LENS_WIRE_FORMAT_EXTRAS)
+# Lens "Motion reaction": how much camera speed and turns move the drops (0 = the
+# legacy lens, which ignores camera motion so re-renders match).
+LENS_MOTION_MIN, LENS_MOTION_MAX = 0.0, 1.0
+# Wet ground: darkened, glossy ground with puddles and hero footstep ripples
+# (0 = off, the legacy env pass).
+WET_GROUND_MIN, WET_GROUND_MAX = 0.0, 1.0
+# Surface extras and their (low, high) ranges, in wire order. Each is written to the
+# saved JSON only while above 0, so older shots keep their bytes.
+SURFACE_RANGES = {
+    "lens_motion_reaction": (LENS_MOTION_MIN, LENS_MOTION_MAX),
+    "wet_ground": (WET_GROUND_MIN, WET_GROUND_MAX),
+}
 
 # Hero tracks: the editor names the open replay's track store and the shot's time window.
 # The game fills the store whenever the replay plays and draws the window's tracks from it.
@@ -209,6 +227,8 @@ class WeatherSettings:
     lens_trails: float = LENS_RANGES["lens_trails"][2]
     lens_refraction: float = LENS_RANGES["lens_refraction"][2]
     lens_softness: float = LENS_RANGES["lens_softness"][2]
+    lens_motion_reaction: float = 0.0
+    wet_ground: float = 0.0
     fog_color: tuple = FOG_COLOR_DEFAULT
     fog_alpha: float = 0.0
     fog_start: float = FOG_START_DEFAULT
@@ -236,8 +256,9 @@ class WeatherSettings:
 
     @property
     def tracks_shown(self) -> bool:
-        """Whether this weather draws hero tracks (a ground-cover preset with coating)."""
-        return self.hero_tracks and self.preset in TRACK_PRESETS and self.coating > 0.0
+        """Whether this weather draws hero tracks (a ground-cover preset with coating, or wet ground)."""
+        return self.hero_tracks and ((self.preset in TRACK_PRESETS and self.coating > 0.0)
+                                     or self.wet_ground > 0.0)
 
     @property
     def enabled(self) -> bool:
@@ -262,7 +283,14 @@ class WeatherSettings:
             raise ValueError("Weather quality must be standard or high")
         for name, (low, high, _default) in LENS_RANGES.items():
             _number(getattr(self, name), name.replace("_", " "), low, high)
+        for name, (low, high) in SURFACE_RANGES.items():
+            _number(getattr(self, name), name.replace("_", " "), low, high)
         self._validate_atmosphere()
+
+    @property
+    def surface_extras(self) -> bool:
+        """Whether the lens Motion reaction or Wet ground is on (ABI 2 lens block)."""
+        return any(getattr(self, name) > 0.0 for name in SURFACE_RANGES)
 
     def _validate_atmosphere(self) -> None:
         color = self.fog_color
@@ -314,6 +342,8 @@ class WeatherSettings:
                 "hero_tracks": self.hero_tracks,
                 "quality": self.quality,
                 **{name: getattr(self, name) for name in LENS_RANGES},
+                **{name: getattr(self, name) for name in SURFACE_RANGES
+                   if getattr(self, name) > 0.0},
                 **self._atmosphere_dict()}
 
     def _atmosphere_dict(self) -> dict[str, Any]:
@@ -334,7 +364,7 @@ class WeatherSettings:
         # Lens rain, hero tracks and quality came after the first weather shots: optional.
         # The atmosphere (fog layer and sky) came later still, and is written only when used.
         optional = ("lens_rain", "hero_tracks", "quality") + tuple(LENS_RANGES) \
-            + tuple(ATMOSPHERE_DEFAULTS)
+            + tuple(SURFACE_RANGES) + tuple(ATMOSPHERE_DEFAULTS)
         unknown = sorted(set(value) - set(fields) - set(optional))
         if unknown:
             raise ValueError(f"Unknown weather field: {unknown[0]}")
@@ -343,6 +373,7 @@ class WeatherSettings:
             raise ValueError(f"Weather is missing required field: {missing[0]}")
         numbers = {name: value[name] for name in fields[1:10]}
         numbers.update({name: value[name] for name in LENS_RANGES if name in value})
+        numbers.update({name: value[name] for name in SURFACE_RANGES if name in value})
         for name, number in numbers.items():
             if isinstance(number, bool) or not isinstance(number, (int, float)):
                 raise ValueError(f"Weather {name.replace('_', ' ')} must be a number")
@@ -380,14 +411,24 @@ class WeatherSettings:
                            self.flake_size, self.density)
 
     def pack_lens_wire(self, sequence: int, start_tick: int = 0) -> bytes:
-        """The native lens rain block. ``start_tick`` seeds the shot's drops."""
+        """The native lens rain block. ``start_tick`` seeds the shot's drops.
+
+        With the lens Motion reaction or Wet ground above 0 the block is ABI 2
+        (``LENS_WIRE_FORMAT_EXTRAS``, both values appended); otherwise it is the
+        exact ABI 1 block older builds published.
+        """
         self.validate()
         if isinstance(start_tick, bool) or not isinstance(start_tick, int) \
                 or not 0 <= start_tick <= 0x7fffffff:
             raise ValueError("Weather start tick must be a nonnegative integer")
         flags = LENS_WIRE_FLAG_ENABLED if self.lens_rain else 0
+        looks = tuple(getattr(self, name) for name in LENS_RANGES)
+        if self.surface_extras:
+            return struct.pack(LENS_WIRE_FORMAT_EXTRAS, LENS_WIRE_MAGIC, sequence & 0xffffffff,
+                               LENS_WIRE_ABI_EXTRAS, flags, start_tick, *looks,
+                               *(getattr(self, name) for name in SURFACE_RANGES))
         return struct.pack(LENS_WIRE_FORMAT, LENS_WIRE_MAGIC, sequence & 0xffffffff, LENS_WIRE_ABI,
-                           flags, start_tick, *(getattr(self, name) for name in LENS_RANGES))
+                           flags, start_tick, *looks)
 
 
     def pack_atmosphere_wire(self, sequence: int, sky_file: str = "") -> bytes:

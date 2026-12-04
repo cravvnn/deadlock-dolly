@@ -25,7 +25,7 @@ constexpr float kFullRainRate = 1.2f;
 constexpr float kStrongWind = 400.0f;
 
 // ---- editor block (worker -> Present) ----
-std::shared_ptr<const lens_rain::Wire> gBlock;
+std::shared_ptr<const lens_rain::WireExtras> gBlock;
 
 // ---- rendered view (view thread -> Present) ----
 struct View {
@@ -35,6 +35,10 @@ struct View {
     double shot_phase = -1.0;
     float position[3]{};
     float angles[3]{};
+    // The authored camera's motion at this frame (t - step, t), when known.
+    bool motion_known = false;
+    float velocity[3]{};
+    float angular_velocity[3]{};
 };
 std::mutex gViewMutex;
 View gView;
@@ -76,11 +80,20 @@ void poll_editor_block(const unsigned char* memory) noexcept {
     if (!memory)
         return;
     accept_seqlocked(memory + lens_rain::kWireOffset, gBlock,
-                     [](const lens_rain::Wire& w) { return lens_rain::decode(w).has_value(); });
+                     [](const lens_rain::WireExtras& w) {
+                         return lens_rain::decode(w).has_value();
+                     });
+}
+
+float wet_ground() noexcept {
+    const auto block = std::atomic_load(&gBlock);
+    const auto controls = block ? lens_rain::decode(*block) : std::nullopt;
+    return controls ? controls->wet_ground : 0.0f;
 }
 
 void publish_view(double replay_time, bool seeking, const float position[3], const float angles[3],
-                  double shot_phase) noexcept {
+                  double shot_phase, const float* velocity,
+                  const float* angular_velocity) noexcept {
     if (!std::isfinite(replay_time) || !position || !angles)
         return;
     View next;
@@ -93,6 +106,21 @@ void publish_view(double replay_time, bool seeking, const float position[3], con
             return;
         next.position[i] = position[i];
         next.angles[i] = angles[i];
+    }
+    if (velocity && angular_velocity) {
+        // The authored motion is known; a cut (non-finite or past the bounds)
+        // reads as a still camera rather than a guess.
+        next.motion_known = true;
+        bool bounded = true;
+        for (int i = 0; i < 3; ++i)
+            bounded = bounded && std::isfinite(velocity[i]) &&
+                      std::isfinite(angular_velocity[i]) &&
+                      std::fabs(velocity[i]) <= lens_rain::kMotionMaxSpeed &&
+                      std::fabs(angular_velocity[i]) <= lens_rain::kMotionMaxTurn;
+        for (int i = 0; bounded && i < 3; ++i) {
+            next.velocity[i] = velocity[i];
+            next.angular_velocity[i] = angular_velocity[i];
+        }
     }
     std::lock_guard<std::mutex> lock(gViewMutex);
     gView = next;
@@ -154,6 +182,15 @@ void render(ID3D11Device* device, ID3D11DeviceContext* context,
         in.aspect = static_cast<float>(desc.Width) / static_cast<float>(desc.Height);
         in.position = vec(view.position[0], view.position[1], view.position[2]);
         basis(view.angles, in);
+        // Motion reaction: the authored camera's motion while a shot plays; live,
+        // the simulator measures the bounded pose delta between frames itself.
+        in.motion_reaction = controls->motion_reaction;
+        if (in.motion_reaction > 0.0f && view.motion_known) {
+            in.motion_known = true;
+            in.velocity = vec(view.velocity[0], view.velocity[1], view.velocity[2]);
+            in.angular_velocity =
+                vec(view.angular_velocity[0], view.angular_velocity[1], view.angular_velocity[2]);
+        }
         const auto weather = weather_runtime::lens_inputs(view.position);
         if (weather.valid && weather.raining) {
             const float rain = weather.rain_rate / kFullRainRate;

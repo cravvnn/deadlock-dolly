@@ -84,7 +84,57 @@ float slide_radius(const Settings& s) {
     return 0.0105f * s.size;
 }
 
+float smoothstep(float edge0, float edge1, float x) {
+    const float t = clampf((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+Vec3 sub(const Vec3& a, const Vec3& b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+// The camera motion source for one step: the caller's measured motion, the
+// exact source at (at - step, at), or the inputs as they are (live path).
+Inputs with_motion(const Inputs& current, const InputSource* exact, double at) {
+    if (!(current.motion_reaction > 0.0f) || current.motion_known || !exact)
+        return current;
+    Inputs out = current;
+    const Inputs before = exact->at(at - kStepSeconds);
+    derive_motion(before, current, kStepSeconds, out.velocity, out.angular_velocity);
+    out.motion_known = true;
+    return out;
+}
+
 } // namespace
+
+void derive_motion(const Inputs& before, const Inputs& after, double dt, Vec3& velocity,
+                   Vec3& angular_velocity) {
+    velocity = {};
+    angular_velocity = {};
+    if (!(dt > 1e-6) || dt > kMotionMaxDeltaSeconds || !std::isfinite(dt))
+        return;
+    const float inv = static_cast<float>(1.0 / dt);
+    const Vec3 v = sub(after.position, before.position);
+    const Vec3 rate{v.x * inv, v.y * inv, v.z * inv};
+    const float speed = std::sqrt(dot(rate, rate));
+    const Vec3 f0 = normalized(before.forward, {1.0f, 0.0f, 0.0f});
+    const Vec3 r0 = normalized(before.right, {0.0f, -1.0f, 0.0f});
+    const Vec3 u0 = normalized(before.up, {0.0f, 0.0f, 1.0f});
+    const Vec3 f1 = normalized(after.forward, f0);
+    const Vec3 r1 = normalized(after.right, r0);
+    // Small-angle rates on the old basis: the view swinging toward -right is a
+    // left (positive) yaw, toward -up a downward (positive) pitch.
+    constexpr float kDegrees = 57.29577951308232f;
+    const float yaw = -std::asin(clampf(dot(f1, r0), -1.0f, 1.0f)) * kDegrees * inv;
+    const float pitch = -std::asin(clampf(dot(f1, u0), -1.0f, 1.0f)) * kDegrees * inv;
+    const float roll = std::asin(clampf(dot(r1, u0), -1.0f, 1.0f)) * kDegrees * inv;
+    if (!std::isfinite(speed) || speed > kMotionMaxSpeed || !std::isfinite(yaw) ||
+        !std::isfinite(pitch) || !std::isfinite(roll) || std::abs(yaw) > kMotionMaxTurn ||
+        std::abs(pitch) > kMotionMaxTurn || std::abs(roll) > kMotionMaxTurn)
+        return; // a cut or a teleport, not motion
+    velocity = rate;
+    angular_velocity = {pitch, yaw, roll};
+}
 
 std::int64_t Simulator::step_for(double replay_time) {
     return static_cast<std::int64_t>(std::floor(replay_time / kStepSeconds + 1e-6));
@@ -118,8 +168,26 @@ Simulator::Frame Simulator::frame_from(const Inputs& current) {
     frame.wind_u = snap(clampf(dot(wind, right), -2.0f, 2.0f));
     frame.wind_v = snap(clampf(-dot(wind, up), -2.0f, 2.0f));
     frame.wind_in = snap(clampf(-dot(wind, forward), 0.0f, 2.0f));
-    // Camera turns and forward speed are deliberately not inputs: they would come from
-    // per-frame samples, and a re-render must give the same drops.
+    // Camera motion only counts with a Motion reaction above 0; it then comes from the
+    // authored path (or an InputSource at t - step and t), so a re-render matches.
+    const float motion = snap(clampf(current.motion_reaction, 0.0f, 1.0f));
+    if (motion > 0.0f) {
+        const Vec3& v = current.velocity;
+        const float rush = clampf(dot(v, forward) / kMotionSpeedRef, 0.0f, 3.0f);
+        const float strafe = clampf(dot(v, right) / kMotionSpeedRef, -3.0f, 3.0f);
+        const float lift = clampf(dot(v, up) / kMotionSpeedRef, -3.0f, 3.0f);
+        const float pitch = clampf(current.angular_velocity.x / kMotionTurnRef, -3.0f, 3.0f);
+        const float yaw = clampf(current.angular_velocity.y / kMotionTurnRef, -3.0f, 3.0f);
+        // Drops lag the glass: a strafe right or a turn right (negative yaw) drags
+        // them left; a lift or a tilt up (negative pitch) drags them down the picture.
+        frame.motion = motion;
+        frame.rush = snap(rush);
+        frame.drag_u = snap(motion * 1.8f * (-strafe + 0.9f * yaw));
+        frame.drag_v = snap(motion * 1.8f * (lift - 0.9f * pitch));
+        const float pace =
+            std::sqrt(rush * rush + strafe * strafe + lift * lift + 0.5f * (yaw * yaw + pitch * pitch));
+        frame.streak = snap(motion * smoothstep(0.35f, 1.25f, pace));
+    }
     return frame;
 }
 
@@ -137,6 +205,10 @@ Inputs Simulator::interpolated(const Inputs& now, double at) const {
     in.forward = lerp(last_.forward, now.forward, f);
     in.right = lerp(last_.right, now.right, f);
     in.up = lerp(last_.up, now.up, f);
+    if (now.motion_reaction > 0.0f) {
+        in.velocity = lerp(last_.velocity, now.velocity, f);
+        in.angular_velocity = lerp(last_.angular_velocity, now.angular_velocity, f);
+    }
     return in;
 }
 
@@ -152,7 +224,11 @@ void Simulator::reset(const Settings& settings, const Inputs& inputs) {
     // already wet and the result only depends on the reset time.
     const std::int64_t target = step_for(inputs.replay_time);
     const std::int64_t first = step_for(inputs.replay_time - kWarmupSeconds);
-    const Frame frame = frame_from(inputs);
+    // The warm-up holds the camera still, so a reset depends only on its time.
+    Inputs still = inputs;
+    still.velocity = {};
+    still.angular_velocity = {};
+    const Frame frame = frame_from(still);
     aspect_ = frame.aspect;
     for (std::int64_t index = first + 1; index <= target; ++index)
         step(settings, frame, index);
@@ -174,9 +250,15 @@ void Simulator::advance(const Settings& raw, const Inputs& inputs, const InputSo
     }
     const std::int64_t target = step_for(now);
     const double dt = now - last_time_;
+    // Live (no exact source, no measured motion): the bounded pose delta since the
+    // last presented frame stands in for the camera motion.
+    Inputs measured = inputs;
+    if (inputs.motion_reaction > 0.0f && !inputs.motion_known && !exact && dt > 0.0)
+        derive_motion(last_, inputs, dt, measured.velocity, measured.angular_velocity);
     for (std::int64_t index = step_ + 1; index <= target; ++index) {
         const double at = static_cast<double>(index) * kStepSeconds;
-        const Inputs current = exact ? exact->at(at) : interpolated(inputs, at);
+        const Inputs current =
+            exact ? with_motion(exact->at(at), exact, at) : interpolated(measured, at);
         const Frame frame = frame_from(current);
         aspect_ = frame.aspect;
         step(settings, frame, index);
@@ -184,13 +266,16 @@ void Simulator::advance(const Settings& raw, const Inputs& inputs, const InputSo
     if (target > step_)
         step_ = target;
     if (dt > 0.0) {
-        last_ = inputs;
+        last_ = measured;
         last_time_ = now;
     }
 }
 
 void Simulator::spawn(const Settings& s, const Frame& frame, std::int64_t index) {
-    const float impact = 1.0f + 0.6f * frame.wind_in;
+    float impact = 1.0f + 0.6f * frame.wind_in;
+    // Moving forward into the rain, the lens meets more drops.
+    if (frame.motion > 0.0f)
+        impact += 1.5f * frame.motion * frame.rush;
     const float rate = s.amount * frame.rain * (1.0f - frame.cover) * kBaseRate * impact;
     const float expected = rate * static_cast<float>(kStepSeconds);
     if (!(expected > 0.0f))
@@ -246,11 +331,25 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         std::sqrt(frame.gravity_u * frame.gravity_u + frame.gravity_v * frame.gravity_v);
     const float bead_life = 0.6f + 5.0f * s.trails;
 
+    // Camera motion (frame.motion > 0 only): the picture-space drag, how hard it
+    // pulls, and the radial rush outward from the centre while moving forward.
+    const bool moving = frame.motion > 0.0f;
+    const float drag_len =
+        moving ? std::sqrt(frame.drag_u * frame.drag_u + frame.drag_v * frame.drag_v) : 0.0f;
+    const float rush = moving ? 0.6f * frame.motion * frame.rush : 0.0f;
+    const float centre_u = frame.aspect * 0.5f;
+
     for (Drop& drop : drops_) {
         drop.water -= dt / drop_life;
+        if (moving)
+            drop.water -= dt * 0.35f * frame.streak; // fast air sheds water
         const bool was_sliding = drop.sliding != 0;
         drop.sliding = 0;
-        if (s.slide <= 0.0f || drop.radius <= threshold || g_len < 0.05f) {
+        const bool runs = !(s.slide <= 0.0f || drop.radius <= threshold || g_len < 0.05f);
+        // Small drops cling to the glass; a strong enough drag still tears them off.
+        const float grip = moving ? clampf(drop.radius / threshold, 0.3f, 2.0f) : 0.0f;
+        const bool dragged = moving && (drag_len + rush) * grip > 0.35f;
+        if (!runs && !dragged) {
             drop.vu = drop.vv = 0.0f;
             continue;
         }
@@ -263,7 +362,8 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         }
         // Heavier drops run faster. The sideways wander changes every eighth
         // of a second.
-        const float weight = std::min((drop.radius - threshold) / threshold, 3.0f);
+        const float weight =
+            runs ? std::min((drop.radius - threshold) / threshold, 3.0f) : 0.0f;
         const std::uint64_t wiggle_key = static_cast<std::uint64_t>(index / 15);
         const float wander =
             (unit(hash3(s.seed ^ 0x5a17u, drop.id, wiggle_key)) * 2.0f - 1.0f) * 0.35f;
@@ -271,11 +371,19 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
         const float accel = 0.9f * s.slide * weight;
         drop.vu += (frame.gravity_u + 0.4f * frame.wind_u + wander * side_u) * accel * dt;
         drop.vv += (frame.gravity_v + 0.4f * frame.wind_v + wander * side_v) * accel * dt;
+        if (moving) {
+            // Drag and the forward rush push water across the picture.
+            const float ru = drop.u - centre_u, rv = drop.v - 0.5f;
+            drop.vu += (frame.drag_u + rush * ru) * grip * dt;
+            drop.vv += (frame.drag_v + rush * rv) * grip * dt;
+        }
         const float friction = 1.0f - 4.0f * dt;
         drop.vu *= friction;
         drop.vv *= friction;
         const float speed = std::sqrt(drop.vu * drop.vu + drop.vv * drop.vv);
-        const float max_speed = 0.8f * s.slide;
+        float max_speed = 0.8f * s.slide;
+        if (moving)
+            max_speed += 0.9f * (drag_len + rush);
         if (speed > max_speed) {
             drop.vu *= max_speed / speed;
             drop.vv *= max_speed / speed;
@@ -287,7 +395,10 @@ void Simulator::step(const Settings& s, const Frame& frame, std::int64_t index) 
 
         // Running water leaves a continuous streak behind it and loses volume. Each
         // segment starts where the previous one ended, so the trail has no gaps.
-        if (s.trails > 0.0f && drop.travel > drop.radius * 1.2f) {
+        // Above the streak threshold a moving drop lays its trail beads sooner.
+        const float bead_gap = moving ? 1.2f - 0.7f * frame.streak : 1.2f;
+        if ((s.trails > 0.0f || (moving && frame.streak > 0.0f)) &&
+            drop.travel > drop.radius * bead_gap) {
             drop.travel = 0.0f;
             if (beads_.size() < kMaxBeads) {
                 Bead bead;

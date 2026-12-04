@@ -33,6 +33,16 @@ namespace t = rail_theme;
 namespace sc = sandbox_catalog;
 namespace ss = scene_sandbox;
 namespace {
+// Directional / ortho light mode (Both | Reflections | Diffuse).
+constexpr const char* kLightModeTip =
+    "Splits how a directional or ortho light renders in Source 2: Both lights "
+    "surfaces as usual, Reflections adds only specular highlights and "
+    "reflections, Diffuse adds only the matte light without highlights.";
+// Spot / omni / barn Soft reflection preset.
+constexpr const char* kSoftReflectionTip =
+    "Spot, omni and barn lights always light diffuse and specular together in "
+    "Source 2. Soft reflection sets a broad, soft luminaire at a subtler "
+    "intensity, so highlights stay wide and gentle. One Undo step.";
 // The Light inspector's Softness tooltip (Blender's light radius / spot blend).
 constexpr const char* kLightSoftnessTip =
     "Softness feathers the light, like Blender's light Radius and spot Blend. "
@@ -4775,7 +4785,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             p[0] = double((make_visible ? ss::kRowVisible : 0u) |
                                           (placed.cast_shadows() ? ss::kRowShadows : 0u) |
                                           (placed.include_in_players() ? ss::kRowPlayers : 0u) |
-                                          (placed.is_light ? ss::kRowLight : 0u));
+                                          (placed.is_light ? ss::kRowLight : 0u) |
+                                          (placed.flags & ss::kRowLightModeMask));
                             d.send(EditorAction::SceneSandboxSetFlags, index, &p);
                         } else {
                             sandbox.selected = index;
@@ -4886,13 +4897,21 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             n.pending_until = ImGui::GetTime() + 1;
                     }
                 };
-                auto send_flags = [&](bool visible, bool shadows, bool players) {
+                // `mode` is the directional / ortho light-mode bits; every
+                // other edit carries the row's current mode unchanged.
+                auto send_mode_flags = [&](bool visible, bool shadows, bool players,
+                                           std::uint32_t mode) {
                     CameraPose p{};
                     p[0] = double((visible ? ss::kRowVisible : 0u) |
                                   (shadows ? ss::kRowShadows : 0u) |
                                   (players ? ss::kRowPlayers : 0u) |
-                                  (item->is_light ? ss::kRowLight : 0u));
+                                  (item->is_light ? ss::kRowLight : 0u) |
+                                  (mode & ss::kRowLightModeMask));
                     d.send(EditorAction::SceneSandboxSetFlags, selected_index, &p);
+                };
+                auto send_flags = [&](bool visible, bool shadows, bool players) {
+                    send_mode_flags(visible, shadows, players,
+                                    item->flags & ss::kRowLightModeMask);
                 };
                 char kind_detail[32];
                 std::snprintf(kind_detail, sizeof(kind_detail), "%s",
@@ -5298,6 +5317,44 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                             k::ItemTooltip(ss::light_shadow_hint(item->light_type));
                         }
                         k::VGap(10);
+                        if (item->light_type == ss::kWireDirectional ||
+                            item->light_type == ss::kWireOrtho) {
+                            // Both | Reflections | Diffuse: the CLightObjectDesc
+                            // diffuse / specular split (row flag bits 5..6).
+                            k::Label("Lights", 76);
+                            k::VGap(4);
+                            constexpr const char* labels[3]{"Both##sandbox-mode-both",
+                                                            "Reflections##sandbox-mode-spec",
+                                                            "Diffuse##sandbox-mode-diffuse"};
+                            constexpr std::uint32_t modes[3]{0u, ss::kRowReflectionsOnly,
+                                                             ss::kRowDiffuseOnly};
+                            const std::uint32_t current = item->flags & ss::kRowLightModeMask;
+                            k::BeginRow(30, 4);
+                            const float tab = std::floor((k::Avail() - 2.0f * 4.0f) / 3.0f);
+                            for (int mode = 0; mode < 3; ++mode) {
+                                if (k::Tab(labels[mode], current == modes[mode], tab) &&
+                                    !measuring && current != modes[mode])
+                                    send_mode_flags(item->visible(), item->cast_shadows(),
+                                                    item->include_in_players(), modes[mode]);
+                                k::ItemTooltip(kLightModeTip);
+                            }
+                            k::EndRow();
+                        } else {
+                            // Barn-backed lights (spot, omni, barn) have no
+                            // diffuse / specular split: a one-click broad,
+                            // subtle look keeps highlights soft instead.
+                            k::BeginRow(30, 6);
+                            if (k::Button("Soft reflection##sandbox-soft-reflection") &&
+                                !measuring) {
+                                CameraPose p{};
+                                p[0] = double(ss::kSoftReflectionSoftness);
+                                p[1] = double(ss::soft_reflection_intensity(item->intensity));
+                                d.send(EditorAction::SceneSandboxSetSoftness, selected_index, &p);
+                            }
+                            k::ItemTooltip(kSoftReflectionTip);
+                            k::EndRow();
+                        }
+                        k::VGap(10);
                         if (cone) {
                             constexpr const char* labels[]{"Inner cone###sandbox-inner",
                                                            "Outer cone###sandbox-outer"};
@@ -5663,19 +5720,28 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                 on ? ground_detail : "Surfaces");
                 k::VGap(kWeatherTitleGap);
                 {
-                    f::Greyed off(!on);
-                    line("Coating###weather-coating", w.coating, weather::kCoatingMin,
-                         weather::kCoatingMax, "%.2f", EditorAction::SetWeatherCoating);
+                    // Wet ground rides in the lens rain block's extras and works even while
+                    // Weather is Off (post-rain streets, puddles and footstep ripples).
+                    lens_rain::Controls surface;
+                    const bool surface_published = lens_rain_runtime::panel_settings(surface);
+                    const bool wet_active = surface_published && surface.wet_ground > 0.0f;
+                    {
+                        f::Greyed off(!on);
+                        line("Coating###weather-coating", w.coating, weather::kCoatingMin,
+                             weather::kCoatingMax, "%.2f", EditorAction::SetWeatherCoating);
+                    }
                     k::VGap(10);
                     {
                         f::Greyed no_cover(
-                            !weather::takes_tracks(static_cast<weather::Preset>(preset)));
+                            !wet_active &&
+                            (!on || !weather::takes_tracks(static_cast<weather::Preset>(preset))));
                         check("Hero tracks", w.hero_tracks, EditorAction::SetWeatherHeroTracks);
                         k::ItemTooltip(s.stage ? "Heroes leave footprints in snow, sand, dust "
-                                                 "and ash."
+                                                 "and ash, and ripple wet ground."
                                                : "Heroes leave footprints in snow, sand, dust "
-                                                 "and ash. Dolly keeps where they walk while "
-                                                 "the replay plays.");
+                                                 "and ash, and ripple and splash on wet ground. "
+                                                 "Dolly keeps where they walk while the replay "
+                                                 "plays.");
                     }
                     if (!s.stage && on && tracks_here && track_cover >= 0.0 &&
                         track_cover < 1.0) {
@@ -5686,17 +5752,30 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::Notice(note, t::text_dim);
                     }
                     k::VGap(10);
-                    k::Disclosure("Haze and layers", &d.weather_haze);
+                    k::Disclosure("Wet ground and haze", &d.weather_haze);
                     if (d.weather_haze) {
                         k::VGap(10);
-                        line("Ceiling###weather-ceiling", w.height_ceiling,
-                             weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
-                             EditorAction::SetWeatherHeightCeiling, f::Opts(f::Map::Log));
+                        {
+                            f::Greyed no_surface(!surface_published);
+                            line("Wetness###weather-wet-ground", surface.wet_ground,
+                                 lens_rain::kWetGroundRange.low, lens_rain::kWetGroundRange.high,
+                                 "%.2f", EditorAction::SetWetGround, f::Resets(0));
+                            k::ItemTooltip("Darkens flat ground with a glossy sheen and fills "
+                                           "puddles; hero footsteps ripple and splash. Works with "
+                                           "or without a weather preset; wetter in rain. 0 is off.");
+                        }
                         k::VGap(10);
-                        check("Include in Effects layer", w.include_in_effects,
-                              EditorAction::SetWeatherIncludeEffects);
-                        k::ItemTooltip(
-                            "Weather is always in Color and World, never in Players or Depth.");
+                        {
+                            f::Greyed off(!on);
+                            line("Ceiling###weather-ceiling", w.height_ceiling,
+                                 weather::kHeightCeilingMin, weather::kHeightCeilingMax, "%.0f u",
+                                 EditorAction::SetWeatherHeightCeiling, f::Opts(f::Map::Log));
+                            k::VGap(10);
+                            check("Include in Effects layer", w.include_in_effects,
+                                  EditorAction::SetWeatherIncludeEffects);
+                            k::ItemTooltip(
+                                "Weather is always in Color and World, never in Players or Depth.");
+                        }
                     }
                 }
                 weather_split();
@@ -5943,6 +6022,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     line("Drop size###lens-size", lens.look.size, lens_rain::kRanges[1].low,
                          lens_rain::kRanges[1].high, "%.2fx", EditorAction::SetLensSize,
                          f::Resets(1, f::Map::Log));
+                    k::VGap(10);
+                    line("Motion###lens-motion", lens.motion_reaction,
+                         lens_rain::kMotionReactionRange.low, lens_rain::kMotionReactionRange.high,
+                         "%.2f", EditorAction::SetLensMotionReaction, f::Resets(0));
+                    k::ItemTooltip("Motion reaction: camera moves push the drops. Dolly "
+                                   "forward for more hits, "
+                                   "strafe or turn to drag them, fast moves streak and shed. "
+                                   "Follows the authored path, so renders match. 0 is off.");
                     k::VGap(10);
                     k::Disclosure("Runoff and glass", &d.lens_detail);
                     if (d.lens_detail) {

@@ -104,6 +104,133 @@ class NativeLensBlock(unittest.TestCase):
         self.assertEqual(struct.unpack(weather.LENS_WIRE_FORMAT, off)[3], 0)
 
 
+class SurfaceExtras(unittest.TestCase):
+    """Lens Motion reaction and Wet ground: the lens rain block's ABI 2 extras."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.header = WIRE_HEADER.read_text(encoding="utf-8")
+
+    def test_both_default_to_off_and_stay_out_of_the_saved_shot(self):
+        self.assertEqual((weather.WEATHER_OFF.lens_motion_reaction, weather.WEATHER_OFF.wet_ground),
+                         (0.0, 0.0))
+        data = preset_settings("rain_storm").to_dict()
+        self.assertNotIn("lens_motion_reaction", data)
+        self.assertNotIn("wet_ground", data)
+        settings = replace(preset_settings("rain_storm"), lens_motion_reaction=0.4, wet_ground=0.7)
+        saved = settings.to_dict()
+        self.assertEqual((saved["lens_motion_reaction"], saved["wet_ground"]), (0.4, 0.7))
+        self.assertEqual(WeatherSettings.from_dict(saved), settings)
+        self.assertEqual(Project.from_dict(_shot(weather=settings).to_dict()).weather, settings)
+        only_wet = replace(preset_settings("rain_storm"), wet_ground=0.5).to_dict()
+        self.assertNotIn("lens_motion_reaction", only_wet)
+        # A new preset keeps them, like the lens choices.
+        self.assertEqual(settings.with_preset("light_snow").wet_ground, 0.7)
+        # Wet ground with Weather Off still persists in the saved shot JSON.
+        dry_wet = replace(weather.WEATHER_OFF, wet_ground=0.65)
+        self.assertEqual(Project.from_dict(_shot(weather=dry_wet).to_dict()).weather.wet_ground, 0.65)
+        self.assertTrue(dry_wet.tracks_shown)
+
+    def test_out_of_range_and_wrong_types_are_refused(self):
+        for name in ("lens_motion_reaction", "wet_ground"):
+            for value in (-0.01, 1.01, float("nan"), float("inf")):
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    replace(weather.WEATHER_OFF, **{name: value}).validate()
+            data = preset_settings("rain_storm").to_dict()
+            data[name] = True
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                WeatherSettings.from_dict(data)
+
+    def test_off_publishes_the_exact_abi_1_block(self):
+        settings = replace(preset_settings("rain_storm"), lens_rain=True, lens_amount=0.5)
+        self.assertFalse(settings.surface_extras)
+        block = settings.pack_lens_wire(9, 77)
+        self.assertEqual(len(block), weather.LENS_WIRE_BYTES)
+        self.assertEqual(struct.unpack(weather.LENS_WIRE_FORMAT, block)[2], weather.LENS_WIRE_ABI)
+
+    def test_extras_publish_abi_2(self):
+        base = replace(preset_settings("rain_storm"), lens_rain=True, lens_amount=0.5,
+                       lens_size=1.5, lens_slide=0.25, lens_trails=0.75, lens_refraction=1.25,
+                       lens_softness=0.125)
+        settings = replace(base, lens_motion_reaction=0.5, wet_ground=0.25)
+        block = settings.pack_lens_wire(7, 3210)
+        self.assertEqual(len(block), weather.LENS_WIRE_BYTES_EXTRAS)
+        magic, seq, abi, flags, tick, *values = struct.unpack(weather.LENS_WIRE_FORMAT_EXTRAS,
+                                                              block)
+        self.assertEqual((magic, seq, abi, flags, tick),
+                         (weather.LENS_WIRE_MAGIC, 7, weather.LENS_WIRE_ABI_EXTRAS,
+                          weather.LENS_WIRE_FLAG_ENABLED, 3210))
+        self.assertEqual(values, [0.5, 1.5, 0.25, 0.75, 1.25, 0.125, 0.5, 0.25])
+        # The first 48 bytes are the ABI 1 block apart from the ABI number.
+        legacy = base.pack_lens_wire(7, 3210)
+        self.assertEqual(block[:12] + block[16:48], legacy[:12] + legacy[16:])
+        # Wet ground alone (lens rain off) still publishes: the env pass reads it.
+        wet_only = replace(preset_settings("rain_storm"), wet_ground=0.6).pack_lens_wire(1, 0)
+        unpacked = struct.unpack(weather.LENS_WIRE_FORMAT_EXTRAS, wet_only)
+        self.assertEqual((unpacked[2], unpacked[3], unpacked[-1]),
+                         (weather.LENS_WIRE_ABI_EXTRAS, 0, 0.6000000238418579))
+
+    def test_layout_and_ranges_match_native(self):
+        self.assertEqual(int(re.search(r"kWireAbiExtras = (\d+);", self.header).group(1)),
+                         weather.LENS_WIRE_ABI_EXTRAS)
+        size = int(re.search(r"sizeof\(WireExtras\) == (\d+)", self.header).group(1))
+        self.assertEqual(size, weather.LENS_WIRE_BYTES_EXTRAS)
+        self.assertEqual(struct.calcsize(weather.LENS_WIRE_FORMAT_EXTRAS), size)
+        self.assertEqual(int(re.search(r"offsetof\(WireExtras, motion_reaction\) == (\d+)",
+                                       self.header).group(1)), weather.LENS_WIRE_BYTES)
+        self.assertIn("kMotionReactionRange{0.0f, 1.0f}", self.header)
+        self.assertIn("kWetGroundRange{0.0f, 1.0f}", self.header)
+        self.assertEqual(weather.SURFACE_RANGES, {"lens_motion_reaction": (0.0, 1.0),
+                                                  "wet_ground": (0.0, 1.0)})
+        # The extras still fit before the next block in the shared mapping.
+        self.assertLessEqual(weather.LENS_WIRE_OFFSET + weather.LENS_WIRE_BYTES_EXTRAS,
+                             editor_wire.CINEMATIC_OFFSET)
+
+    def test_actions_set_their_weather_fields(self):
+        from types import SimpleNamespace
+        from dolly import editor_dispatch
+        from dolly.editor_actions import ACTION_ORDER
+        names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
+        self.assertEqual(names.index("set_lens_motion_reaction"), 209)
+        self.assertEqual(names.index("set_wet_ground"), 210)
+        self.assertEqual(editor_dispatch.WEATHER_FIELDS["set_lens_motion_reaction"],
+                         "lens_motion_reaction")
+        self.assertEqual(editor_dispatch.WEATHER_FIELDS["set_wet_ground"], "wet_ground")
+        sent = []
+        app = SimpleNamespace(
+            busy=False, project=_shot(weather=preset_settings("rain_storm")), camera_tree=None,
+            status_text=SimpleNamespace(set=lambda _msg: None),
+            controller=SimpleNamespace(set_native_weather=lambda s, tick: sent.append(s)),
+            _selection_index=lambda _tree: None, _refresh_weather=lambda: None,
+            _mark_dirty=lambda: None)
+        for action, field in (("set_lens_motion_reaction", "lens_motion_reaction"),
+                              ("set_wet_ground", "wet_ground")):
+            with self.subTest(action=action):
+                self.assertTrue(editor_dispatch.dispatch(app, {"action": action, "value": 0.75},
+                                                         None, publish=lambda: None))
+                self.assertEqual(getattr(app.project.weather, field), 0.75)
+                self.assertEqual(getattr(sent[-1], field), 0.75)
+                for bad in (-0.5, 1.5, float("nan")):
+                    with self.assertRaises(ValueError):
+                        editor_dispatch.dispatch(app, {"action": action, "value": bad}, None,
+                                                 publish=lambda: None)
+                self.assertEqual(getattr(app.project.weather, field), 0.75)
+
+    def test_drawer_page_and_native_validation_show_both(self):
+        drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        for name in ("SetLensMotionReaction", "SetWetGround"):
+            self.assertIn(f"EditorAction::{name}", drawer)
+        self.assertIn("Motion###lens-motion", drawer)
+        self.assertIn("Wetness###weather-wet-ground", drawer)
+        editor = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
+        self.assertIn("lens_rain::valid_extra_value(value)", editor)
+        from dolly.gui import WEATHER_SLIDERS
+        self.assertTrue({"lens_motion_reaction", "wet_ground"} <= set(WEATHER_SLIDERS))
+        layout = (ROOT / "dolly" / "gui_layout.py").read_text(encoding="utf-8")
+        for name in ("lens_motion_reaction", "wet_ground"):
+            self.assertIn(f'Control("{name}"', layout)
+
+
 class LensDrawerActions(unittest.TestCase):
     def test_action_names_follow_the_native_ids(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")

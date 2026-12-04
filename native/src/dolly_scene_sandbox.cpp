@@ -230,6 +230,12 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "a light row cannot be a rig";
         return false;
     }
+    if ((row.flags & kRowLightModeMask) == kRowLightModeMask ||
+        (!light && (row.flags & kRowLightModeMask) != 0)) {
+        if (error)
+            *error = "row light mode is invalid";
+        return false;
+    }
     if (!finite3(row.position) || !finite3(row.angles) || !finite3(row.color) ||
         !finite(row.scale) || !finite(row.intensity) || !finite(row.radius) ||
         !finite(row.inner_cone) || !finite(row.outer_cone) || !finite(row.softness)) {
@@ -581,9 +587,15 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
     store_i32(out, kDescBakeIndex, -1);
     store_u8(out, kDescLayerMask, kLightShadowChannelDynamic);
     store_u8(out, kDescWorldDirect, 1);
-    store_u8(out, kDescRenderDiffuse, visible ? 1 : 0);
-    store_u8(out, kDescRenderSpecular, visible ? 1 : 0);
-    store_u8(out, kDescRenderTransmissive, visible ? 1 : 0);
+    // The diffuse / specular split exists only on the directional and ortho
+    // CLightObjectDesc path; every other type (barn included, though its
+    // fallback desc is an ortho one) keeps the legacy bytes.
+    const bool splits = item.light_type == kWireDirectional || item.light_type == kWireOrtho;
+    const LightRenderBytes render =
+        light_render_bytes(splits ? item.light_mode() : LightMode::Both, visible);
+    store_u8(out, kDescRenderDiffuse, render.diffuse);
+    store_u8(out, kDescRenderSpecular, render.specular);
+    store_u8(out, kDescRenderTransmissive, render.transmissive);
     store_u8(out, kDescLightEnabled, 0);
     store_f32(out, kDescIntensityScale, 1.0f);
     store_f32(out, kDescBrightness, 1.0f);
@@ -1370,7 +1382,10 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
         bool updated_light = false;
         if (item->is_light) {
             if (!same_transform(current, *item) || !same_light(current, *item) ||
-                ((current.flags ^ item->flags) & (kRowShadows | kRowVisible)) != 0) {
+                ((current.flags ^ item->flags) &
+                 (kRowShadows | kRowVisible | kRowLightModeMask)) != 0) {
+                // A light-mode change re-applies the whole desc on the live
+                // object (update_light_object copies +0x78..+0x7A in place).
                 add_light(plan, current.uid);
                 updated_light = true;
             }

@@ -57,14 +57,43 @@ struct Inputs {
     Vec3 right{0.0f, -1.0f, 0.0f};
     Vec3 up{0.0f, 0.0f, 1.0f};
     float aspect = 16.0f / 9.0f; // picture width / height
+    // Camera-motion reaction 0..1 (the Lens "Motion reaction" slider). At 0 the
+    // simulator takes the exact legacy path and ignores every field below.
+    float motion_reaction = 0.0f;
+    // Camera velocity (world units per second) and angular velocity (the game's
+    // pitch, yaw, roll rates in degrees per second: pitch down and yaw left are
+    // positive). With `motion_known` the caller measured them on the authored
+    // path (t - step, t); otherwise the simulator derives them from an
+    // InputSource at (t - kStepSeconds, t), or live from the bounded pose delta
+    // between presented frames.
+    Vec3 velocity;
+    Vec3 angular_velocity;
+    bool motion_known = false;
 };
+
+// Motion reaction bounds: a speed or turn rate past these is a cut, not motion.
+constexpr float kMotionMaxSpeed = 5000.0f;     // world units per second
+constexpr float kMotionMaxTurn = 720.0f;       // degrees per second
+constexpr double kMotionMaxDeltaSeconds = 0.25; // live pose deltas older than this read 0
+// Speed (world units per second) and turn rate (degrees per second) that count as
+// "one unit" of motion on the glass.
+constexpr float kMotionSpeedRef = 400.0f;
+constexpr float kMotionTurnRef = 180.0f;
+
+// The camera motion between two poses `dt` seconds apart, bounded: velocity
+// from the positions, angular velocity from the change of basis (degrees per
+// second, the game's pitch / yaw / roll signs). A non-positive or too long `dt`,
+// or a jump past kMotionMaxSpeed / kMotionMaxTurn, reads as no motion.
+void derive_motion(const Inputs& before, const Inputs& after, double dt, Vec3& velocity,
+                   Vec3& angular_velocity);
 
 // Optional exact source of inputs at any replay time, for example the
 // authored camera path evaluated at each simulation step. With one, the lens
 // is identical at every frame rate. Without one, inputs are interpolated
-// between presented frames and snapped to a coarse grid. Only rain, cover, wind
-// and the camera's orientation (for gravity and wind direction on the glass) are
-// used; camera turns and speed are not, so a re-render gives the same drops.
+// between presented frames and snapped to a coarse grid. Rain, cover, wind and
+// the camera's orientation (gravity and wind direction on the glass) are used;
+// camera turns and speed only when Inputs::motion_reaction > 0, and then from
+// the source at (t - kStepSeconds, t), so a re-render still gives the same drops.
 class InputSource {
 public:
     virtual ~InputSource() = default;
@@ -117,6 +146,12 @@ private:
         float gravity_u = 0.0f, gravity_v = 1.0f; // screen-space down
         float wind_u = 0.0f, wind_v = 0.0f;       // screen-space wind push
         float wind_in = 0.0f;                     // wind blowing into the lens
+        // Camera motion (all 0 while motion_reaction is 0: the legacy step).
+        float motion = 0.0f;   // motion reaction 0..1
+        float rush = 0.0f;     // forward speed into the rain, 0..3
+        float drag_u = 0.0f;   // picture-space drag from strafe, lift and turns
+        float drag_v = 0.0f;
+        float streak = 0.0f;   // 0..1 drops streak and shed above a speed threshold
     };
 
     void reset(const Settings& settings, const Inputs& inputs);

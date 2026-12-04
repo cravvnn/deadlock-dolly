@@ -1147,15 +1147,20 @@ void apply_visibility(void* object, const Item& item) noexcept {
     if (item.is_light) {
         // +0x74 stays the dynamic shadow channel (0xFF): any other value is a
         // baked channel that still allocates a shadow map. Hidden lights stop
-        // contributing through +0x78..+0x7A and release their shadow (+0x3D).
+        // contributing through +0x78..+0x7A and release their shadow (+0x3D);
+        // visible directional/ortho lights preserve their diffuse/specular split.
         const bool shadows = visible && item.cast_shadows();
+        const bool splits = item.light_type == scene_sandbox::kWireDirectional ||
+                            item.light_type == scene_sandbox::kWireOrtho;
+        const scene_sandbox::LightRenderBytes render = scene_sandbox::light_render_bytes(
+            splits ? item.light_mode() : scene_sandbox::LightMode::Both, visible);
         bytes[kObjectLightDesc + scene_sandbox::kLightDescShadowChannel] =
             scene_sandbox::kLightShadowChannelDynamic;
         bytes[kObjectLightDesc + kLightDescCastShadows] = shadows ? 1 : 0;
         bytes[kObjectLightCastShadows] = shadows ? 1 : 0;
-        bytes[kObjectLightDesc + 0x78] = visible ? 1 : 0;
-        bytes[kObjectLightDesc + 0x79] = visible ? 1 : 0;
-        bytes[kObjectLightDesc + 0x7A] = visible ? 1 : 0;
+        bytes[kObjectLightDesc + 0x78] = render.diffuse;
+        bytes[kObjectLightDesc + 0x79] = render.specular;
+        bytes[kObjectLightDesc + 0x7A] = render.transmissive;
         return;
     }
     // Props: the render byte alone is ignored for model objects; object flag
