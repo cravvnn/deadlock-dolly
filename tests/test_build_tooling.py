@@ -442,15 +442,6 @@ class BundleManifest(unittest.TestCase):
 
 
 class TwoStageSigningTests(unittest.TestCase):
-    def test_signpath_artifact_config_matches_signable_files(self):
-        import xml.etree.ElementTree as ET
-        import build_windows
-        config = ROOT / '.signpath' / 'artifact-configuration.xml'
-        tree = ET.parse(config)
-        ns = {'sp': 'http://signpath.io/artifact-configuration/v1'}
-        paths = [el.attrib['path'] for el in tree.findall('.//sp:pe-file', ns)]
-        self.assertEqual(tuple(paths), build_windows.SIGNABLE_FILES)
-
     def test_stage_and_apply_signed_files_refreshes_native_hashes(self):
         import json
         import build_windows

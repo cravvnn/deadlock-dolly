@@ -38,6 +38,11 @@ struct GameplayEffectsProfile {
     std::array<unsigned char, 5> screen_call;
 };
 constexpr GameplayEffectsProfile kGameplayEffectsProfiles[] = {
+    // Build 6897: reviewed intercepted ABI; controller, hook prologues, weight call site and screen
+    // fragment relocated from 6895 by exact masked whole-function comparison.
+    {"961cb643082a9e3d7dc27df93644ed5a7d1f1eb840c6c43e53f0a569bda1c59d",
+     0x4434000, 0x33a91d0, 0x8a1b40, 0x8b0e35, 0x5cd300, 0x63a2a9, 36,
+     {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8b, 0xd9, 0x33}, {0xe8, 0x0b, 0x0d, 0xff, 0xff}, {0x66, 0x0f, 0x6e, 0xca, 0x4c, 0x8d, 0x1d, 0x35, 0x4c, 0xf1, 0x02, 0x66, 0x0f, 0x70, 0xc9, 0x00}, {0xe8, 0x57, 0x30, 0xf9, 0xff}},
     // Build 6895: reviewed intercepted ABI; controller, hook prologues, weight call site and screen
     // fragment relocated from 6894 by exact masked whole-function comparison.
     {"c30a8dba84cf507a2f36c481a65c922d3212eab176d9d144708d33435236f80a",

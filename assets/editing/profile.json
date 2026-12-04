@@ -1,22 +1,22 @@
 {
   "format": 1,
-  "description": "6895 reviewed compatibility; offline exact-module review passed (camera/Follow/contract spans relocated from the retained reviewed 6894 image by exact masked comparison).",
+  "description": "6897 reviewed compatibility; offline exact-module review passed (camera/Follow/contract spans relocated from the retained reviewed 6895 image; supporting engine2/tier0/scenesystem/soundsystem/resourcesystem/rendersystemdx11/filesystem_stdio reviewed against retained 6866 binaries).",
   "gameinfo_sha256": "bb537c9c945c6376ea2e8bba6f2a6c4bf98a715af32786280f6cda2f3b89d70f",
   "modules": {
-    "citadel/bin/win64/client.dll": "c30a8dba84cf507a2f36c481a65c922d3212eab176d9d144708d33435236f80a",
-    "bin/win64/engine2.dll": "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
-    "bin/win64/tier0.dll": "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7"
+    "citadel/bin/win64/client.dll": "961cb643082a9e3d7dc27df93644ed5a7d1f1eb840c6c43e53f0a569bda1c59d",
+    "bin/win64/engine2.dll": "bba0ad33349fe9fc67034e45e4966e97648f73bed51935f3916d07e81ab586a7",
+    "bin/win64/tier0.dll": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e"
   },
-  "unlocker_server_sha256": "fb389d662a1e908547ab9cb4872e60fcc2bc20919042431d1669fcaf273d1140",
+  "unlocker_server_sha256": "77669a72862ac6622e60249420678ec2499c23d6319e83718f08d9aa363fb010",
   "video_sha256": "9d2366e991da6f2a58d2015897b63a1b7934eaa7db482664a7e883844867cc10",
   "cfg_manifest_sha256": "84b104784fa54664738479ce86576a5d2de41988ebd4c4232493acf6d3ba815b",
   "stock_gameinfo_sha1": "79b8f885d86dec21fb9c902266e9daca8f20da42",
-  "stock_gameinfo_depot": "1422456_6329800727485564412",
-  "stock_provenance_sha256": "08299ad79656e9e26ec021edd08502dd816cfcec7dc52f6c86e499d13d4109fa",
+  "stock_gameinfo_depot": "1422456_8726959673313740898",
+  "stock_provenance_sha256": "d8c999b68a56569fc311215d7fafa35b01dccec6a192d57fb28363b6db50ff29",
   "configuration_modules": {
-    "bin/win64/engine2.dll": "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
-    "bin/win64/tier0.dll": "695535d80ee3904159f84633e3afcbaae65426ba9748f9f2fd38a16e83422ca7",
-    "bin/win64/filesystem_stdio.dll": "ba6bd45ffac3a1e2e7cd435b78d569ed3d77898b14060ce6a055d485716cf84a",
-    "bin/win64/rendersystemdx11.dll": "a7f39b63c02bf471f762bba33b85303318f763be4d1405f3a47106b7bdcff076"
+    "bin/win64/engine2.dll": "bba0ad33349fe9fc67034e45e4966e97648f73bed51935f3916d07e81ab586a7",
+    "bin/win64/tier0.dll": "d6c5b1b7bde73d50c622689203f45d966bef05d0ad7641b520a5233c71ec1b1e",
+    "bin/win64/filesystem_stdio.dll": "2f1e647238ea370e80af656f1260153d1f74e6082adf1ea3761be394da505a68",
+    "bin/win64/rendersystemdx11.dll": "ac5a7cc45b9885838a7cc998184791813c786c6dc95611a4b3be4431e485d462"
   }
 }

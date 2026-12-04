@@ -5,6 +5,62 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## December 4 build 6897 review
+
+Build 6897 (VersionDate Dec 04 2026) changes `client.dll`, `server.dll`,
+`engine2.dll`, `tier0.dll`, `scenesystem.dll`, `soundsystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `filesystem_stdio.dll` and the
+Steam depot manifests; the stock `gameinfo.gi`, cfg, video and UI payloads
+Dolly checks are unchanged. The retained 6895 `client.dll` was reviewed
+directly against build 6897 (`SizeOfImage` `0x4434000`): 124 of 126 reviewed
+owner regions, all 10 Follow anchor spans and 55 of 57 client contract spans
+relocated by exact masked comparison, named vtables by RTTI, data globals by
+agreeing relocated RIP consumers, and pdata-less predicate leaves by their
+owning vtable slots. The `CHudMinimap` initializer relocated (`-0xd80`) with
+only its two image-relative indexed-table operands and 34 jump-table entries
+shifted by that delta; the one changed non-minimap owner is the hideout
+`ShowSurvey` helper (`0x1c35830 -> 0x1c33e30`, 111 instructions), where one
+instruction shifted `C_CitadelPlayerPawn::m_CCitadelHeroComponent` from
+`+0x1630` to `+0x1620`. All Dolly-consumed schema offsets (`m_pObserverServices`
+`+0xe98`, `m_eGameState` `+0x74`, attach fields) and the `CHudMinimap` update
+read are unchanged. The confetti/particle `kBuilds` row was derived and
+verified against the installed client. All seven supporting DLLs were reviewed
+directly against the retained 6866 binaries (unchanged 6866–6895) with zero
+unresolved proofs: `tier0.dll`, `scenesystem.dll`, `resourcesystem.dll`,
+`rendersystemdx11.dll` and `filesystem_stdio.dll` kept byte-identical `.text`,
+`.data` and `.pdata` sections (only PE header timestamps and 10-byte `.rdata`
+debug metadata changed), and `engine2.dll` and `soundsystem.dll` kept every
+reviewed vtable, function RVA, global and movie-audio layout identical to build
+6866. The exact-server unlocker was rebuilt against the new 6897 `server.dll`
+and `tier0.dll` pair (`0x2bc46e8`, re-resolved from the retained 6895 image by
+unique whole-unwind-family matches of all three Config001 methods and a unique
+24-entry `.rdata` table; slots `0x9bd584`/`0x9bd590`/`0x9c17c0`, adjustor
+spacing `0xc`; Tier0 CCvar table `0x313208` and all 14 adapter slots unchanged),
+passing 3 compiled suites and 1371 actual-function pair/table checks; the 6895
+predecessor refuses the new pair.
+
+One bounded local check passed on build 6897 for startup, Follow capabilities,
+four exact seeks with seek-relief restore, camera path playback, a 60-frame
+Color and paired Depth/EXR take, a 60-frame Players export with full decode,
+and Visibility grid activation, with normal exit (`exit_code: 0`), runtime and
+deployment removed, and no new crash; two local Steam userdata files updated by
+Deadlock's first 6897 launch (`citadelkeys_personal.lst` adding default
+`ShopBrowseBuilds`, plus `remotecache.vdf`) were explicitly restored to their
+exact pre-run originals. As in builds 6894 and 6895, the final 24-frame
+Visibility grid take hit the 250 ms final-frame drain window (23/24 written, 1
+dropped) and was discarded by the completeness guard as designed. Recorded game
+audio was not exercised live. This does not certify every replay, recording
+mode or driver.
+
+Scene sandbox build 6897 pins (`dolly_scene_sandbox_runtime_win.cpp`):
+`CLightObjectDesc::Normalize` (`0x22d4430`, `-0xd80` from 6895, identical
+length `0x273`, called from `CreateLightObject` at `0xa93451`), the street
+drop-shadow pair (`0x651460` / `0x6513b0`, `-0x1140` from 6895, exact 23/24-byte
+prologues and `+0xf0`/`+0xfc`/`+0x108`/`+0x12c`/`+0x130` offsets), and the
+`meshsystem.dll` MRPH face-morph SHA-256 (`50b3729f...`, byte-identical
+`0x266e5` / `0x39f60` flex bodies and `scenesystem.dll` flex/mask bodies) were
+verified against the installed build 6897 binaries.
+
 ## December 2 build 6895 review
 
 Build 6895 (VersionDate Dec 1 2026) changes `client.dll`, `server.dll` and the

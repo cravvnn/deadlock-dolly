@@ -156,8 +156,7 @@ updating the body cannot replace the parser inside an older running executable.
    for a game update, the bounded live check on your own PC; GitHub Actions
    cannot run the game. Push the release commit to `main`.
 3. Build the release on GitHub Actions: run **Build Windows app**
-   (`gh workflow run windows.yml --ref main -f sign=false`, or `sign=true` once
-   SignPath signing is in use). The run builds both ZIPs with
+   (`gh workflow run windows.yml --ref main`). The run builds both ZIPs with
    `tools/build_windows.py`, so the Windows ZIP includes Dolly.exe with embedded
    update/recovery, a file manifest, bundled FFmpeg and matching native/Python
    components, and both GUI and updater smoke checks must pass.

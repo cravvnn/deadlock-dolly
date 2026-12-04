@@ -4,24 +4,9 @@ on:
   # Keep hosted builds explicitly opt-in; publishing a version tag does not
   # spend GitHub Actions minutes automatically.
   workflow_dispatch:
-    inputs:
-      sign:
-        description: "Sign first-party binaries with SignPath Foundation"
-        type: boolean
-        required: false
-        default: false
-      signing_policy:
-        description: "SignPath signing policy (used when sign=true)"
-        type: choice
-        required: false
-        default: test-signing
-        options:
-          - test-signing
-          - release-signing
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   windows:
@@ -83,38 +68,8 @@ jobs:
         run: |
           python tools/build_replay_index.py
           python tools/build_replay_tracks.py
-      - name: Test, build and verify unsigned Dolly.exe
-        if: ${{ !inputs.sign }}
+      - name: Test, build and verify Dolly.exe
         run: python tools/build_windows.py
-      - name: Stage unsigned first-party binaries for SignPath
-        if: ${{ inputs.sign }}
-        run: python tools/build_windows.py --stage-unsigned build/signing
-      - name: Upload unsigned first-party binaries for SignPath
-        if: ${{ inputs.sign }}
-        id: unsigned-binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Deadlock-Dolly-Unsigned-Binaries
-          path: build/signing/sign-input/
-          if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
-      - name: Sign first-party binaries with SignPath
-        if: ${{ inputs.sign }}
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ inputs.signing_policy }}
-          artifact-configuration-slug: default
-          github-artifact-id: ${{ steps.unsigned-binaries.outputs.artifact-id }}
-          wait-for-completion: true
-          output-artifact-directory: build/signing/signed
-      - name: Verify signed binaries and package release
-        if: ${{ inputs.sign }}
-        run: |
-          python tools/build_windows.py --finalize-signed build/signing/signed --stage-meta build/signing/stage-meta.json --require-signed
       - name: Downloadable release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

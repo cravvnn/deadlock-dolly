@@ -22,7 +22,7 @@
 Capture views from a local replay, shape a camera path and play it back with
 animated framing and effects. Edit through the desktop or directly in the game.
 
-**Current source: 0.7.76-beta · Windows x64 · DirectX 11.**
+**Current source: 0.7.77-beta · Windows x64 · DirectX 11.**
 Native source changes need a matching rebuilt helper. The portable app includes
 Python and Tcl/Tk; no separate installation is needed.
 
@@ -194,14 +194,11 @@ HLAE and other references, libraries and development tools from Dolly's history.
 
 ## Code Signing Policy
 
-Free code signing is provided by [SignPath.io](https://signpath.io/), using a
-certificate from [SignPath Foundation](https://signpath.org/).
+Official Windows builds are compiled from public source in this repository's
+GitHub Actions workflow and verified with SHA-256 checksums (`SHA256SUMS.txt`).
 
-- **Team roles:**
-  - **Committers and Reviewers:** [@cravvnn](https://github.com/cravvnn)
-  - **Approvers:** [@cravvnn](https://github.com/cravvnn)
-- **Scope:** Only first-party Deadlock Dolly executables and DLLs compiled from
-  source in this repository's GitHub Actions workflow are signed
+- **Scope:** Code signing applies only to first-party Deadlock Dolly
+  executables and DLLs compiled from source in this repository
   (`Dolly.exe`, `DollyApp.exe`, `DollyNative.dll`, `DollyGameAudio.exe`,
   `DollyReplayIndex.exe`, and `DollyReplayTracks.exe`). Third-party bundled
   components retain their upstream binaries and license notices under

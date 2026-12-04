@@ -131,8 +131,12 @@ constexpr unsigned char kMeshMaskSetterBytes[] = {
 // 0x4DE95D, morph-set count 0x4DDE50), in-between shapes included, into the
 // composite morph atlas. Every body is pinned and meshsystem is hashed, so a
 // moved layout turns the morphs off and leaves bones, bodygroups and props be.
-constexpr const char* kMeshSystemSha256 =
-    "ed5b0842c4edc23279212ee5f732effddc2957a22e0ecb60a0d3bd4c18538a17";
+constexpr const char* kMeshSystemSha256s[] = {
+    // Build 6897 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
+    "50b3729f152eb92847919ab1a426ea2301945dd1e6be61862f848132f0414a8d",
+    // Build 6895.
+    "ed5b0842c4edc23279212ee5f732effddc2957a22e0ecb60a0d3bd4c18538a17",
+};
 constexpr std::uintptr_t kMeshFlexAlloc = 0x266E5;
 constexpr std::uintptr_t kMeshFlexCount = 0x39F60;
 constexpr std::uintptr_t kSceneFlexGate = 0x568FC;
@@ -203,6 +207,12 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6897: CLightObjectDesc::Normalize (-0xD80 from 6895, verified at
+    // CreateLightObject caller 0xA93451 with identical length 0x273) and
+    // drop-shadow pair (-0x1140 from 6895, exact 23/24-byte prologues and
+    // +0xF0/+0xFC/+0x108/+0x12C/+0x130 offsets).
+    {"961cb643082a9e3d7dc27df93644ed5a7d1f1eb840c6c43e53f0a569bda1c59d", 0x04434000, 0x22D4430,
+     0x651460, 0x6513B0},
     // Build 6895: CLightObjectDesc::Normalize (+0x650 from 6894, verified at
     // CreateLightObject caller 0xA944C1 with identical length 0x273) and
     // drop-shadow pair (+0x650 from 6894, exact 23/24-byte prologues and
@@ -1629,6 +1639,13 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
     }
     // Face morphs are optional: every pinned flex body first, then the
     // meshsystem hash (one read of the file), or the morphs stay off.
+    bool mesh_hashed = false;
+    for (const char* expected : kMeshSystemSha256s) {
+        if (hash_matches(mesh, expected)) {
+            mesh_hashed = true;
+            break;
+        }
+    }
     gMorphReady =
         bytes_match(gMeshBase + kMeshFlexAlloc, kMeshFlexAllocBytes,
                     sizeof(kMeshFlexAllocBytes)) &&
@@ -1642,7 +1659,7 @@ bool verify_modules(std::uintptr_t client_base) noexcept {
                     sizeof(kSceneFlexFetch1Bytes)) &&
         bytes_match(gSceneBase + kSceneMorphSetCount, kSceneMorphSetCountBytes,
                     sizeof(kSceneMorphSetCountBytes)) &&
-        hash_matches(mesh, kMeshSystemSha256);
+        mesh_hashed;
     // The client normalizer is optional: hashing client.dll is only worth it
     // when the image size already matches a reviewed row, and the pure fallback
     // covers any other build without weakening the module gate above.
