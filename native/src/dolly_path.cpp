@@ -44,7 +44,148 @@ template <std::size_t N> bool finite_pose(const std::array<double, N>& pose) noe
     return true;
 }
 
+std::uint32_t grid_x(double x) noexcept {
+    return std::uint32_t(std::min(127.0, std::max(0.0, std::floor(std::min(1.0, std::max(0.0, x)) *
+                                                                         127.0 + 0.5))));
+}
+std::uint32_t grid_y(double y) noexcept {
+    return std::uint32_t(std::min(
+        254.0, std::max(1.0, std::floor(std::min(1.5, std::max(-0.5, y)) * 127.0 + 64.5))));
+}
+double from_grid_x(std::uint32_t k) noexcept { return double(k) / 127.0; }
+double from_grid_y(std::uint32_t k) noexcept { return (double(k) - 64.0) / 127.0; }
+
+// A kind 3 channel at piece time u: the source segment's ease restricted to
+// [u0, u1] and rescaled onto the piece's endpoints. Framing/lens channels clamp
+// ease progress to [0, 1] so overshoot handles keep aspect_ratio and lens_scale
+// within their valid bounds.
+double eased_value(std::uint32_t word, double left, double right, double u0, double u1,
+                   double u, bool clamp_unit) noexcept {
+    CameraEase ease;
+    if (!camera_ease_handles(word, ease))
+        return left;
+    auto eval = [&](double t) noexcept {
+        const double v = camera_bezier_ease(ease.x1, ease.y1, ease.x2, ease.y2, t);
+        return clamp_unit ? std::min(1.0, std::max(0.0, v)) : v;
+    };
+    const double b0 = eval(u0);
+    const double b1 = eval(u1);
+    if (std::abs(b1 - b0) <= 1e-12)
+        return left;
+    const double bu = eval(u0 + u * (u1 - u0));
+    return left + (right - left) * (bu - b0) / (b1 - b0);
+}
+
 } // namespace
+
+bool valid_camera_ease_word(std::uint32_t word) noexcept {
+    if (!word)
+        return true;
+    if ((word & 0xC0000000u) == kCameraEaseBezier)
+        return true;
+    return (word & 0xC0000000u) == kCameraEasePreset && (word & 0x3FFFFFFFu) < 3u;
+}
+
+bool camera_ease_handles(std::uint32_t word, CameraEase& out) noexcept {
+    if ((word & 0xC0000000u) != kCameraEaseBezier)
+        return false;
+    out.x1 = from_grid_x(word & 0x7Fu);
+    out.y1 = from_grid_y((word >> 7) & 0xFFu);
+    out.x2 = from_grid_x((word >> 15) & 0x7Fu);
+    out.y2 = from_grid_y((word >> 22) & 0xFFu);
+    return true;
+}
+
+std::uint32_t camera_ease_word(double x1, double y1, double x2, double y2) noexcept {
+    if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) || !std::isfinite(y2)) {
+        x1 = y1 = 1.0 / 3.0;
+        x2 = y2 = 2.0 / 3.0;
+    }
+    return kCameraEaseBezier | grid_x(x1) | (grid_y(y1) << 7) | (grid_x(x2) << 15) |
+           (grid_y(y2) << 22);
+}
+
+CameraEase camera_ease_preset(unsigned preset) noexcept {
+    CameraEase ease;
+    camera_ease_handles(preset == 0 ? camera_ease_word(1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0)
+                                    : camera_ease_word(1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0),
+                        ease);
+    return ease;
+}
+
+CameraEase camera_ease_shown(std::uint32_t word) noexcept {
+    CameraEase ease;
+    if (camera_ease_handles(word, ease))
+        return ease;
+    return camera_ease_preset(word == (kCameraEasePreset | 0u) ? 0u : 1u);
+}
+
+double camera_bezier_ease(double x1, double y1, double x2, double y2, double u) noexcept {
+    if (!std::isfinite(u))
+        return 0.0;
+    u = std::min(1.0, std::max(0.0, u));
+    x1 = std::min(1.0, std::max(0.0, std::isfinite(x1) ? x1 : 0.0));
+    x2 = std::min(1.0, std::max(0.0, std::isfinite(x2) ? x2 : 1.0));
+    if (!std::isfinite(y1))
+        y1 = 0.0;
+    if (!std::isfinite(y2))
+        y2 = 1.0;
+    auto curve = [](double p1, double p2, double t) {
+        const double v = 1.0 - t;
+        return 3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t;
+    };
+    auto slope = [](double p1, double p2, double t) {
+        const double v = 1.0 - t;
+        return 3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2);
+    };
+    constexpr double kEpsilon = 1e-9;
+    double t = u;
+    bool solved = false;
+    for (int step = 0; step < 8; ++step) {
+        const double error = curve(x1, x2, t) - u;
+        if (std::abs(error) < kEpsilon) {
+            solved = true;
+            break;
+        }
+        const double d = slope(x1, x2, t);
+        if (std::abs(d) < 1e-6)
+            break;
+        t -= error / d;
+        if (t < 0.0 || t > 1.0)
+            break;
+    }
+    if (!solved) {
+        double low = 0.0, high = 1.0;
+        t = u;
+        for (int step = 0; step < 60; ++step) {
+            const double x = curve(x1, x2, t);
+            if (std::abs(x - u) < kEpsilon)
+                break;
+            if (x < u)
+                low = t;
+            else
+                high = t;
+            t = 0.5 * (low + high);
+        }
+    }
+    return curve(y1, y2, t);
+}
+
+double camera_ease_progress(std::uint32_t word, double u) noexcept {
+    if (!std::isfinite(u))
+        return 0.0;
+    u = std::min(1.0, std::max(0.0, u));
+    CameraEase ease;
+    if (camera_ease_handles(word, ease))
+        return camera_bezier_ease(ease.x1, ease.y1, ease.x2, ease.y2, u);
+    if (word == (kCameraEasePreset | 2u))
+        return u >= 1.0 ? 1.0 : 0.0;
+    if (word == (kCameraEasePreset | 1u)) {
+        const CameraEase smooth = camera_ease_preset(1);
+        return camera_bezier_ease(smooth.x1, smooth.y1, smooth.x2, smooth.y2, u);
+    }
+    return u;
+}
 
 bool NativePath::load(const void* data, std::size_t bytes, std::string& error) {
     error.clear();
@@ -110,14 +251,23 @@ bool NativePath::load(const void* data, std::size_t bytes, std::string& error) {
                 channel.right = reader.number();
                 channel.left_derivative = reader.number();
                 channel.right_derivative = reader.number();
-                if (channel.kind > 2 || channel.flags > 1 || !std::isfinite(channel.left) ||
+                const bool eased = channel.kind == 3;
+                if (eased && ((channel.flags & 0xC0000000u) != kCameraEaseBezier ||
+                              !std::isfinite(channel.left_derivative) ||
+                              !std::isfinite(channel.right_derivative) ||
+                              channel.left_derivative < 0 ||
+                              channel.right_derivative <= channel.left_derivative ||
+                              channel.right_derivative > 1))
+                    return fail("Native path eased channel has an invalid ease or range");
+                if (channel.kind > 3 || (!eased && channel.flags > 1) ||
+                    !std::isfinite(channel.left) ||
                     !std::isfinite(channel.right) || !std::isfinite(channel.left_derivative) ||
                     !std::isfinite(channel.right_derivative) ||
                     channel.left != previous[channel_index])
                     return fail(
                         "Native path channel has invalid coefficients or disconnected endpoints");
                 if (channel_index == 7 &&
-                    (channel.flags != 1 || channel.left < .001 || channel.left > 100 ||
+                    ((!eased && channel.flags != 1) || channel.left < .001 || channel.left > 100 ||
                      channel.right < .001 || channel.right > 100))
                     return fail("Native path lens coefficients are invalid");
                 previous[channel_index] = channel.right;
@@ -180,6 +330,9 @@ bool NativePath::evaluate(double shot_seconds, CameraPose& out, double* lens_sca
             else if (channel.flags & 1)
                 value = std::max(std::min(channel.left, channel.right),
                                  std::min(std::max(channel.left, channel.right), value));
+        } else if (channel.kind == 3) {
+            value = eased_value(channel.flags, channel.left, channel.right,
+                                channel.left_derivative, channel.right_derivative, u, i >= 6);
         }
         if (!std::isfinite(value))
             return false;

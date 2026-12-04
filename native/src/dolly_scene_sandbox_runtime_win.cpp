@@ -3027,6 +3027,7 @@ StageStep advance_stage_clock() noexcept {
 void publish_anim_clock(bool playing, bool scrubbing, bool shot, bool replay) noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     gAnimClockOut.active = gAnim && gAnim->active();
+    gAnimClockOut.running = gAnim != nullptr;
     gAnimClockOut.time = gAnimTime;
     gAnimClockOut.playing = playing;
     gAnimClockOut.scrubbing = scrubbing;
@@ -3060,7 +3061,10 @@ void advance_anim_clock(const StageStep& step) noexcept {
         if (!playing)
             gAnimRestart = false;
     }
-    if (!gAnim || !gAnim->active()) {
+    // An empty timeline (no strip, key or cue; camera keys only) still runs
+    // its clock over the whole duration: the playhead scrubs, plays and
+    // loops, and the Anim camera lock previews the shot camera.
+    if (!gAnim) {
         gAnimTime = 0.0;
         gAnimAdopted = 0;
         gAnimAdoptedPlayhead = 0.0;
@@ -4629,7 +4633,7 @@ void submit_timeline(std::shared_ptr<const anim::Timeline> timeline) noexcept {
     {
         std::lock_guard<std::mutex> lock(gAnimMutex);
         gAnimDesired = std::move(timeline);
-        if (!gAnimDesired || !gAnimDesired->active()) {
+        if (!gAnimDesired) {
             gAnimPlaying = false;
             gAnimScrubbing = false;
         }
@@ -4655,7 +4659,7 @@ void set_shot_clock(double shot_time) noexcept {
 void set_anim_playing(bool playing) noexcept {
     std::lock_guard<std::mutex> lock(gAnimMutex);
     const bool was = gAnimPlaying;
-    gAnimPlaying = playing && gAnimDesired && gAnimDesired->active();
+    gAnimPlaying = playing && gAnimDesired;
     // The end-of-timeline check runs on the game thread against its own
     // clock, so it never races advance_anim_clock().
     gAnimRestart = gAnimPlaying && !was ? true : gAnimPlaying && gAnimRestart;

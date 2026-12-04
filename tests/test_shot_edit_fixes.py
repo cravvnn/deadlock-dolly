@@ -680,19 +680,30 @@ class UnifiedCurvesTests(unittest.TestCase):
         self.timeline = updated
         return True
 
+    def apply_ease(self, index, ease, bezier):
+        """What the desktop's camera ease commit does: one edit, then a refresh."""
+        self.camera_calls.append(("ease", index, ease, bezier))
+        import copy
+        candidate = copy.deepcopy(self.workspace_ref.state.project)
+        candidate.set_camera_ease(index, ease, bezier)
+        self.workspace_ref.set_project(candidate, self.workspace_ref.state.selected)
+        return True
+
     def workspace(self, objects=None):
         from dolly.curve_workspace import CameraCurveWorkspace
         workspace = CameraCurveWorkspace(
             self.root, on_change=lambda *edit: self.camera_calls.append(("value", *edit)),
             on_select=lambda _index: None, on_reset=lambda _channel: None, context=lambda: ("shot", 1),
             on_tangent_change=lambda *edit: self.camera_calls.append(("tangent", *edit)),
-            anim_context=lambda: (self.timeline, objects or [self.obj], 0), on_anim_edit=self.apply)
+            anim_context=lambda: (self.timeline, objects or [self.obj], 0), on_anim_edit=self.apply,
+            on_ease_change=self.apply_ease)
         workspace.pack()
         workspace.winfo_ismapped = lambda: True
         for lane in (*workspace.lanes, workspace.anim_lane):
             lane.canvas.winfo_width = lambda: 900
             lane.canvas.winfo_height = lambda: 300
         workspace.set_project(Project(keyframes=[_key(0.0), _key(1.0, 80), _key(2.0, 20)]), 1)
+        self.workspace_ref = workspace
         return workspace
 
     @staticmethod
@@ -710,6 +721,9 @@ class UnifiedCurvesTests(unittest.TestCase):
         self.assertEqual(lane._context_text, "Cam A | Key 2 of 3 | 1.00 s")
         self.assertEqual([str(button.cget("text")) for button in lane.ease_buttons],
                          ["Linear", "Easy Ease", "Step"])
+        # A segment without an authored ease lights no preset; Easy Ease once set.
+        self.assertEqual({str(button.cget("style")) for button in lane.ease_buttons}, {"Kit.Tab.TButton"})
+        workspace.set_project(Project(keyframes=[_key(0.0), _key(1.0, 80, ease="smooth"), _key(2.0, 20)]), 1)
         self.assertEqual(str(lane.ease_buttons[1].cget("style")), "Kit.Tab.Selected.TButton")
         workspace.select_source("Move")
         self.assertIs(workspace.visible_lane(), workspace.anim_lane)
@@ -719,25 +733,74 @@ class UnifiedCurvesTests(unittest.TestCase):
         self.assertEqual(workspace.anim_channel["Move"], 3)
         self.assertEqual(str(workspace.anim_lane.pill_buttons[0].cget("text")), "Pitch")
 
-    def test_camera_handles_are_gold_and_ease_bar_sets_tangents(self):
+    def test_camera_handles_are_gold_and_ease_bar_sets_segment_eases(self):
         from dolly.curve_workspace import EASE_GOLD
         workspace = self.workspace()
         lane = workspace.lanes[0]
         workspace.redraw()
-        self.assertEqual(set(lane._handle_points), {"incoming", "outgoing"})
-        handle = lane.canvas.find_withtag("tangent-outgoing")[0]
+        # The selected key's left and right handles (its incoming and outgoing segments).
+        self.assertEqual(set(lane._handle_points), {("out", 1), ("in", 0)})
+        handle = lane.canvas.find_withtag("ease-out")[0]
         self.assertEqual(lane.canvas.itemcget(handle, "fill"), EASE_GOLD)
         low_high = workspace.state.scales["x"]
+        # The Ease bar works on every group, Step included.
+        for group in (0, 1, 2):
+            enabled, _current = workspace.lanes[group].ease_state()
+            self.assertTrue(enabled, group)
+            self.assertEqual({str(button.cget("state")) for button in workspace.lanes[group].ease_buttons},
+                             {"normal"})
         lane.set_ease(0)
-        self.assertEqual(self.camera_calls[-1][:4], ("tangent", 1, "x", "broken"))
-        self.assertEqual(self.camera_calls[-1][4:], (80.0, -60.0))
+        self.assertEqual(self.camera_calls[-1], ("ease", 1, "linear", None))
+        workspace.lanes[1].set_ease(2)
+        self.assertEqual(self.camera_calls[-1], ("ease", 1, "step", None))
+        self.assertEqual(workspace.state.project.keyframes[1].ease, "step")
+        workspace.redraw()
+        self.assertEqual(set(lane._handle_points), {("in", 0)})  # a Step segment has no handles
+        lane.set_ease(1)
+        self.assertEqual(self.camera_calls[-1], ("ease", 1, "smooth", None))
+        calls = len(self.camera_calls)
+        # Dragging the right handle bends the segment live, sends one edit on release.
+        workspace.redraw()
+        hx, hy = lane._handle_points[("out", 1)]
+        before = list(lane.canvas.coords(lane.canvas.find_withtag("current")[0]))
+        lane._press(self.event(hx, hy))
+        lane._motion(self.event(hx+30, hy-35))
+        self.assertIsNotNone(lane._preview)
+        self.assertEqual(len(self.camera_calls), calls)
+        self.assertNotEqual(list(lane.canvas.coords(lane.canvas.find_withtag("current")[0])), before)
+        lane._release()
+        kind, index, ease, bezier = self.camera_calls[-1]
+        self.assertEqual((kind, index, ease), ("ease", 1, None))
+        self.assertEqual(len(bezier), 4)
+        self.assertIsNone(lane._preview)
+        # The left handle shapes the previous key's segment (x2, y2 of key 0).
+        workspace.redraw()
+        hx, hy = lane._handle_points[("in", 0)]
+        lane._press(self.event(hx, hy))
+        lane._motion(self.event(hx-20, hy+25))
+        lane._release()
+        kind, index, ease, bezier = self.camera_calls[-1]
+        self.assertEqual((kind, index, ease), ("ease", 0, None))
+        # Escape mid-drag and an untouched press send nothing.
+        calls = len(self.camera_calls)
+        workspace.redraw()
+        hx, hy = lane._handle_points[("in", 0)]
+        lane._press(self.event(hx, hy))
+        lane._motion(self.event(hx+10, hy+10))
+        lane._cancel()
+        lane._press(self.event(hx, hy))
+        lane._release()
+        self.assertEqual(len(self.camera_calls), calls)
         # Escape mid-drag sends nothing; a released value drag sends one edit and
         # keeps the value range.
+        workspace.set_project(Project(keyframes=[_key(0.0), _key(1.0, 80), _key(2.0, 20)]), 1)
+        workspace.redraw()
+        calls = len(self.camera_calls)
         x, y = lane._points[1]
         lane._press(self.event(x, y))
         lane._motion(self.event(x, y-40))
         lane._cancel()
-        self.assertEqual(len(self.camera_calls), 1)
+        self.assertEqual(len(self.camera_calls), calls)
         lane._press(self.event(x, y))
         lane._motion(self.event(x, y-40))
         lane._release()

@@ -3136,22 +3136,41 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     }
 
     // Safe viewport hotkeys, only while Objects and lights is the live page, no
-    // text field owns the keyboard and a placed object is selected.
+    // text field or popup owns the keyboard and Flight is inactive.
     if (state.paused && !state.busy && !sandbox.busy() && !sandbox.fly.pending &&
-        !ImGui::IsMouseDown(1) && !io.WantTextInput && !ImGui::IsAnyItemActive() &&
-        sandbox.selected < scene_count) {
+        state.owner != EditorOwner::Flight && !ImGui::IsMouseDown(1) && !io.WantTextInput &&
+        !ImGui::IsAnyItemActive() &&
+        !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
+        const bool has_selected = sandbox.selected < scene_count;
         const unsigned selected = sandbox.selected;
-        // The Anim dock draws after the viewport and deletes its own selected
-        // clip or key on Delete: with a timeline item selected, or the pointer
-        // over the dock, Delete belongs to it and never deletes the object
-        // (which would also prune the very timeline item being deleted).
-        const bool anim_owns_delete =
+        // The Anim dock draws after the viewport and owns Delete and Ctrl+C /
+        // V / D whenever the pointer is over it or it holds a timeline
+        // selection. Claiming key ownership here also prevents the Anim dock
+        // from double-firing Ctrl+C / V / D on the same frame when focused.
+        const bool anim_owns_keys =
             timeline_mode() == 3 &&
             (over_transport || (anim_.sel_kind != 0 && anim_.sel_index >= 0));
-        if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, ImGuiInputFlags_RouteAlways))
+        const ImGuiID vp_keys_owner = ImHashStr("##scene-vp-keys");
+        const auto plain_ctrl = [&](ImGuiKey key) {
+            if (!io.KeyCtrl || io.KeyAlt || io.KeyShift || anim_owns_keys)
+                return false;
+            if (!ImGui::IsKeyPressed(key, ImGuiInputFlags_None, vp_keys_owner))
+                return false;
+            ImGui::SetKeyOwner(key, vp_keys_owner, ImGuiInputFlags_LockUntilRelease);
+            return true;
+        };
+        if (has_selected && plain_ctrl(ImGuiKey_D))
             d.send(EditorAction::SceneSandboxDuplicate, selected);
-        else if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.KeyCtrl && !io.KeyAlt &&
-                 !io.KeyShift && !anim_owns_delete) {
+        else if (has_selected && plain_ctrl(ImGuiKey_C))
+            scene_clipboard_uid_ = scene.items[selected].uid;
+        else if (scene_clipboard_uid_ && plain_ctrl(ImGuiKey_V)) {
+            for (unsigned i = 0; i < scene_count; ++i)
+                if (scene.items[i].uid == scene_clipboard_uid_) {
+                    d.send(EditorAction::SceneSandboxDuplicate, i);
+                    break;
+                }
+        } else if (has_selected && ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !io.KeyCtrl &&
+                   !io.KeyAlt && !io.KeyShift && !anim_owns_keys) {
             if (d.send(EditorAction::SceneSandboxDelete, selected)) {
                 clear_sandbox_override();
                 sandbox.selected = ~0u;
@@ -3161,8 +3180,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.select_pending_seq = scene.sequence;
                 sandbox.select_pending_until = now + 1;
             }
-        } else if (ImGui::IsKeyPressed(ImGuiKey_F) && !io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
-                 state.owner != EditorOwner::Flight && !ImGui::IsMouseDown(1))
+        } else if (has_selected && ImGui::IsKeyPressed(ImGuiKey_F) && !io.KeyCtrl && !io.KeyAlt &&
+                   !io.KeyShift)
             d.send(EditorAction::SceneSandboxFocusCamera, selected);
     }
 

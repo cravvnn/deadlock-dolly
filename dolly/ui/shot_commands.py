@@ -110,6 +110,8 @@ def finish_capture(candidate, action, key, tick, selected=None):
         # intent. New cameras still start with automatic handles.
         key.tangents = copy.deepcopy(candidate.keyframes[selected].tangents)
         replaced = candidate.keyframes[selected]
+        key.ease = replaced.ease
+        key.ease_bezier = replaced.ease_bezier
         key.source_blend = replaced.source_blend
         if replaced.source == "attach" and key.source != "attach":
             # A captured view is a free pose. The camera stays on its target

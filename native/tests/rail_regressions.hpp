@@ -1145,6 +1145,7 @@ static void sandbox_regressions() {
         const auto saved_clock = dolly::scene_sandbox_runtime::anim_clock_stub;
         dolly::anim_timeline_stub = keyed;
         dolly::scene_sandbox_runtime::anim_clock_stub.active = true;
+        dolly::scene_sandbox_runtime::anim_clock_stub.running = true;
         dolly::scene_sandbox_runtime::anim_clock_stub.time = 2.51;
         const auto state = dolly::move_key_state(stub.items[1].uid);
         require(state.mark == dolly::KeyMark::Keyed && state.index == 1 &&
@@ -7472,16 +7473,20 @@ static void rail_regressions(const char* output, bool motion = false) {
                     require(panel.curve_plot_rect(0).z > panel.curve_plot_rect(0).x,
                             "Redesigned Curves did not draw the real published graph");
                     {
-                        // Ease bar on a smooth camera path (Broken slopes on
-                        // camera 1): Easy Ease = Auto tangents, Linear = the
-                        // secant slopes, Step stays off; F9 over the dock is
-                        // Easy Ease too. Each is one SetCameraPositionTangents.
+                        // Ease bar (After Effects): Linear, Easy Ease and Step
+                        // set the selected key's outgoing segment ease on every
+                        // camera group; F9 over the dock is Easy Ease. Each is
+                        // one SetCameraEase carrying the preset word.
                         viewer.publish(curve_packet(10, 7, 0x12345678abcdef01ULL, 0, false, 0, 0,
                                                     false, false, 3, 0, nullptr, nullptr, true,
                                                     3, 5));
                         viewer.tick();
                         frame();
                         frame();
+                        // Fit is a secondary button, clickable, apart from Ease.
+                        const ImVec4 fit = panel.curve_fit_rect();
+                        require(fit.z > fit.x && fit.w > fit.y && fit.z < panel.curve_ease_rect(0).x,
+                                "Curves: the camera Fit button is missing or overlaps the Ease bar");
                         const ImVec4 linear = panel.curve_ease_rect(0),
                                      smooth = panel.curve_ease_rect(1),
                                      step = panel.curve_ease_rect(2);
@@ -7497,26 +7502,54 @@ static void rail_regressions(const char* output, bool motion = false) {
                             io.AddMouseButtonEvent(0, false);
                             frame();
                         };
-                        auto tangent_sent = [&](unsigned mode) {
+                        auto ease_sent = [&](unsigned preset) {
                             for (const auto& a : observed_actions)
-                                if (a.action == dolly::EditorAction::SetCameraPositionTangents &&
-                                    unsigned(a.value) % 4 == mode)
+                                if (a.action == dolly::EditorAction::SetCameraEase && a.value == 0 &&
+                                    a.pose[0] == 7 &&
+                                    a.pose[2] == double(dolly::kCameraEasePreset | preset) &&
+                                    a.pose[3] == 0)
                                     return true;
                             return false;
                         };
                         observed_actions.clear();
-                        press_at(smooth);
-                        require(observed_actions.size() == 1 && tangent_sent(0) &&
-                                    observed_actions[0].pose[1] == 0 &&
-                                    observed_actions[0].pose[2] == 0,
-                                "Curves: Easy Ease did not request Auto tangents once");
+                        press_at(fit);
+                        require(observed_actions.empty(), "Curves: Fit sent an edit");
                         observed_actions.clear();
+                        press_at(smooth);
+                        require(observed_actions.size() == 1 && ease_sent(1) &&
+                                    panel.curve_camera_ease_held() &&
+                                    panel.curve_camera_ease_held_word() ==
+                                        (dolly::kCameraEasePreset | 1u) &&
+                                    !panel.curve_camera_draft_line().empty(),
+                                "Curves: Easy Ease did not send one held SetCameraEase");
+                        observed_actions.clear();
+                        press_at(smooth);
+                        require(observed_actions.empty(), "Curves: a repeated Easy Ease was resent");
                         press_at(linear);
-                        require(observed_actions.size() == 1 && tangent_sent(3),
-                                "Curves: Linear did not request the secant slopes");
+                        require(observed_actions.size() == 1 && ease_sent(0),
+                                "Curves: Linear did not send its SetCameraEase");
                         observed_actions.clear();
                         press_at(step);
-                        require(observed_actions.empty(), "Curves: Step eased a camera key");
+                        require(observed_actions.size() == 1 && ease_sent(2),
+                                "Curves: Step is not available on a camera segment");
+                        // Rotation and Framing groups ease the same segment.
+                        for (int group = 1; group < 3; ++group) {
+                            press_at(panel.curve_group_rect(unsigned(group)));
+                            frame();
+                            require(panel.curve_group() == group,
+                                    "Curves: a camera group tab did not open");
+                            require(panel.curve_ease_rect(1).z > panel.curve_ease_rect(1).x,
+                                    "Curves: the Ease bar is missing on a camera group");
+                            observed_actions.clear();
+                            press_at(panel.curve_ease_rect(group == 1 ? 1 : 0));
+                            require(observed_actions.size() == 1 && ease_sent(group == 1 ? 1 : 0),
+                                    "Curves: the Ease bar is disabled on a camera group");
+                        }
+                        press_at(panel.curve_group_rect(0));
+                        frame();
+                        observed_actions.clear();
+                        press_at(step);
+                        observed_actions.clear();
                         io.AddMousePosEvent((smooth.x + smooth.z) * .5f, smooth.w + 60.0f);
                         frame();
                         require(panel.curve_ease_key_live(),
@@ -7526,7 +7559,7 @@ static void rail_regressions(const char* output, bool motion = false) {
                         frame();
                         io.AddKeyEvent(ImGuiKey_F9, false);
                         frame();
-                        require(observed_actions.size() == 1 && tangent_sent(0),
+                        require(observed_actions.size() == 1 && ease_sent(1),
                                 "Curves: F9 did not apply Easy Ease to the camera key");
                         io.AddMousePosEvent(-100, -100);
                         viewer.publish(curve_packet());
@@ -7537,10 +7570,12 @@ static void rail_regressions(const char* output, bool motion = false) {
                 } else if (tab == 7) {
                     // The camera graph is the single After Effects-style canvas:
                     // one lane, no stacked graphs or original overlay. An interior
-                    // smooth key shows both gold handles (left arrival, right
-                    // departure); a handle release is one tangent edit held on
-                    // screen until the list revision publishes, and a graph that
-                    // is ahead of the list keeps the last plot (no "Updating").
+                    // key shows both gold Bezier handles (left: the incoming
+                    // segment's x2 / y2, right: the outgoing x1 / y1); a drag
+                    // bends the segment live, Esc cancels it, a release is one
+                    // SetCameraEase held on screen until the list revision
+                    // publishes, and a graph that is ahead of the list keeps
+                    // the last plot (no "Updating").
                     require(panel.curve_lane_count() == 1 && !panel.curve_compare() &&
                                 panel.curve_before_revision() == 0,
                             "Curves: the camera graph still stacks lanes or an original");
@@ -7552,26 +7587,52 @@ static void rail_regressions(const char* output, bool motion = false) {
                     frame();
                     frame();
                     const ImVec2 key = panel.curve_selected_point(0),
-                                 left = panel.curve_tangent_point(0),
-                                 right = panel.curve_tangent_point(1);
-                    require(key.x > 0 && left.x > 0 && left.x < key.x && right.x > key.x,
-                            "Curves: an interior camera key lacks its left and right handles");
+                                 left = panel.curve_camera_handle_point(2),
+                                 right = panel.curve_camera_handle_point(0);
+                    require(key.x > 0 && left.x > 0 && left.x < key.x && right.x > key.x &&
+                                panel.curve_tangent_point(0).x == 0,
+                            "Curves: an interior camera key lacks its left and right Bezier handles");
+                    // Esc cancels a handle drag: nothing is sent.
+                    observed_actions.clear();
+                    io.AddMousePosEvent(left.x, left.y);
+                    frame();
+                    io.AddMouseButtonEvent(0, true);
+                    frame();
+                    io.AddMousePosEvent(left.x - 12, left.y + 20);
+                    frame();
+                    require(panel.curve_camera_ease_dragging() &&
+                                panel.curve_camera_ease_segment() == 1,
+                            "Curves: the left handle does not drag the incoming segment");
+                    io.AddKeyEvent(ImGuiKey_Escape, true);
+                    frame();
+                    io.AddKeyEvent(ImGuiKey_Escape, false);
+                    io.AddMouseButtonEvent(0, false);
+                    frame();
+                    require(observed_actions.empty() && !panel.curve_camera_ease_dragging(),
+                            "Curves: Esc did not cancel a camera handle drag");
                     observed_actions.clear();
                     io.AddMousePosEvent(right.x, right.y);
                     frame();
                     io.AddMouseButtonEvent(0, true);
                     frame();
-                    io.AddMousePosEvent(right.x, right.y - 24);
+                    io.AddMousePosEvent(right.x + 20, right.y - 24);
                     frame();
-                    io.AddMousePosEvent(right.x, right.y - 25);
+                    io.AddMousePosEvent(right.x + 22, right.y - 25);
                     frame();
+                    require(panel.curve_camera_ease_dragging() &&
+                                panel.curve_camera_ease_segment() == 2 &&
+                                panel.curve_camera_draft_line().size() > 32 &&
+                                observed_actions.empty(),
+                            "Curves: a right handle drag does not bend its segment live");
                     io.AddMouseButtonEvent(0, false);
                     frame();
                     require(observed_actions.size() == 1 &&
-                                observed_actions[0].action ==
-                                    dolly::EditorAction::SetCameraPositionTangents &&
-                                panel.curve_camera_commit_pending(),
-                            "Curves: a camera handle release is not one held tangent edit");
+                                observed_actions[0].action == dolly::EditorAction::SetCameraEase &&
+                                observed_actions[0].value == 2 &&
+                                (std::uint32_t(observed_actions[0].pose[2]) &
+                                 dolly::kCameraEaseBezier) != 0 &&
+                                panel.curve_camera_ease_held(),
+                            "Curves: a camera handle release is not one held SetCameraEase");
                     // The editor publishes ahead of the list: the plot stays.
                     viewer.publish(curve_packet(10, 8, 0x12345678abcdef01ULL, 0, false, 2, 0,
                                                 false, false, 3, 0, nullptr, nullptr, true, 3,

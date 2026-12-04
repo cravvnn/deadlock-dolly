@@ -165,6 +165,7 @@ static void anim_dock_regressions(const char* output) {
         dolly::anim_timeline_stub = timeline;
         sr::anim_clock_stub = {};
         sr::anim_clock_stub.active = true;
+        sr::anim_clock_stub.running = true;
         sr::anim_clock_stub.duration = 4.0f;
         sr::anim_clock_stub.loop = true;
 
@@ -2328,6 +2329,171 @@ static void anim_dock_regressions(const char* output) {
             settle(20);
         }
 
+        // 6z. After Effects keys over the dock: Ctrl+A selects every clip,
+        //     key and FX; Ctrl+C stages the selection (begin, one mask per
+        //     kind) and copies; Ctrl+V pastes at the playhead; Ctrl+D stages
+        //     and duplicates; [ / ] move the selected strip's start / end to
+        //     the playhead, Alt+[ / Alt+] trim its in / out point there;
+        //     Home / End jump the playhead. None of them while typing.
+        {
+            auto chord = [&](ImGuiKey key, bool ctrl, bool alt) {
+                if (ctrl)
+                    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                if (alt)
+                    io.AddKeyEvent(ImGuiMod_Alt, true);
+                io.AddKeyEvent(key, true);
+                frame();
+                io.AddKeyEvent(key, false);
+                if (ctrl)
+                    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+                if (alt)
+                    io.AddKeyEvent(ImGuiMod_Alt, false);
+                frame();
+            };
+            auto count_op = [&](unsigned op) {
+                int n = 0;
+                for (const auto& a : observed_actions)
+                    n += a.action == dolly::EditorAction::SceneAnimClipboard && a.value == op;
+                return n;
+            };
+            auto staged_mask = [&](unsigned kind) {
+                for (const auto& a : observed_actions)
+                    if (a.action == dolly::EditorAction::SceneAnimClipboard &&
+                        a.value == dolly::kAnimClipStage && a.pose[0] == kind && a.pose[1] == 0)
+                        return std::uint64_t(a.pose[2]);
+                return std::uint64_t(0);
+            };
+            const float clip_lane = y_at(115.0f);
+            sr::anim_clock_stub.playing = false;
+            sr::anim_clock_stub.time = 2.0;
+            move(ImVec2(x_at(3.6), y_at(165.0f)));
+            settle(2);
+            require(panel.anim_shortcuts_live(), "Anim dock: the After Effects keys are not live");
+            observed_actions.clear();
+            chord(ImGuiKey_A, true, false);
+            require(observed_actions.empty() && panel.anim_selection_kind() != 0,
+                    "Anim dock: Ctrl+A did not select everything");
+            chord(ImGuiKey_C, true, false);
+            require(count_op(dolly::kAnimClipBegin) == 1 && count_op(dolly::kAnimClipCopy) == 1 &&
+                        staged_mask(1) == 0b111 && staged_mask(2) == 0b1 && staged_mask(3) == 0b11 &&
+                        observed_actions.back().value == dolly::kAnimClipCopy,
+                    "Anim dock: Ctrl+C did not stage and copy every selected item once");
+            for (const auto& a : observed_actions)
+                require(a.action != dolly::EditorAction::SceneSandboxDuplicate,
+                        "Anim dock: Ctrl+C also reached the Scene viewport");
+            observed_actions.clear();
+            chord(ImGuiKey_V, true, false);
+            require(observed_actions.size() == 1 && count_op(dolly::kAnimClipPaste) == 1 &&
+                        std::abs(observed_actions[0].pose[0] - 2.0) < 1e-6,
+                    "Anim dock: Ctrl+V did not paste once at the playhead");
+            observed_actions.clear();
+            chord(ImGuiKey_D, true, false);
+            require(count_op(dolly::kAnimClipBegin) == 1 && count_op(dolly::kAnimClipDuplicate) == 1 &&
+                        observed_actions.back().value == dolly::kAnimClipDuplicate,
+                    "Anim dock: Ctrl+D did not stage and duplicate once");
+            for (const auto& a : observed_actions)
+                require(a.action != dolly::EditorAction::SceneSandboxDuplicate,
+                        "Anim dock: Ctrl+D also duplicated the Scene object");
+            // [ / ] and Alt+[ / Alt+] on the first Item Run N strip (0 .. 1 s).
+            move(ImVec2(x_at(0.3), clip_lane));
+            button(0, true);
+            button(0, false);
+            require(panel.anim_selection_kind() == 1 && panel.anim_selection_index() == 0,
+                    "Anim dock: a click did not select the first strip");
+            auto strip_edit = [&](double start, double length) {
+                return observed_actions.size() == 1 &&
+                       observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
+                       observed_actions[0].value == 0 && observed_actions[0].pose[0] == 1 &&
+                       std::abs(observed_actions[0].pose[1] - start) < 1e-4 &&
+                       std::abs(observed_actions[0].pose[2] - length) < 1e-4;
+            };
+            sr::anim_clock_stub.time = 2.0;
+            move(ImVec2(x_at(3.6), y_at(165.0f)));
+            observed_actions.clear();
+            chord(ImGuiKey_LeftBracket, false, false);
+            require(strip_edit(2.0, 1.0), "Anim dock: [ did not move the strip start to the playhead");
+            observed_actions.clear();
+            chord(ImGuiKey_RightBracket, false, false);
+            require(strip_edit(1.0, 1.0), "Anim dock: ] did not move the strip end to the playhead");
+            sr::anim_clock_stub.time = 0.5;
+            observed_actions.clear();
+            chord(ImGuiKey_LeftBracket, false, true);
+            require(strip_edit(0.5, 0.5) && observed_actions[0].pose[3] > 0.0,
+                    "Anim dock: Alt+[ did not trim the in point to the playhead");
+            observed_actions.clear();
+            chord(ImGuiKey_RightBracket, false, true);
+            require(strip_edit(0.0, 0.5), "Anim dock: Alt+] did not trim the out point to the playhead");
+            observed_actions.clear();
+            chord(ImGuiKey_End, false, false);
+            require(!observed_actions.empty() &&
+                        observed_actions.back().action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions.back().pose[0] == 1 &&
+                        std::abs(observed_actions.back().pose[1] - 4.0) < 1e-6,
+                    "Anim dock: End did not jump the playhead to the end");
+            observed_actions.clear();
+            chord(ImGuiKey_Home, false, false);
+            require(!observed_actions.empty() && observed_actions.back().pose[0] == 1 &&
+                        observed_actions.back().pose[1] == 0.0,
+                    "Anim dock: Home did not jump the playhead to the start");
+            observed_actions.clear();
+            sr::anim_clock_stub.time = 2.0;
+            move(ImVec2(-100, -100));
+            settle(2);
+        }
+
+        // 6zz. An empty timeline (no tracks; camera keys only) still scrubs
+        //      0 .. duration, plays, pauses and loops.
+        {
+            const auto saved_timeline = dolly::anim_timeline_stub;
+            const auto saved_clock = sr::anim_clock_stub;
+            auto bare = std::make_shared<an::Timeline>();
+            bare->sequence = saved_timeline->sequence + 40;
+            bare->duration = 10.0f;
+            bare->loop = true;
+            dolly::anim_timeline_stub = bare;
+            sr::anim_clock_stub = {};
+            sr::anim_clock_stub.running = true;
+            sr::anim_clock_stub.duration = 10.0f;
+            sr::anim_clock_stub.loop = true;
+            settle(4);
+            const ImVec4 bare_ruler = panel.anim_rect(9);
+            const double vs = panel.anim_view_start(), ve = panel.anim_view_end();
+            require(!empty(bare_ruler) && ve > vs, "Anim dock: an empty timeline has no ruler");
+            const double target = vs + (ve - vs) * 0.6;
+            const float tx = bare_ruler.x + float((target - vs) / (ve - vs)) * (bare_ruler.z - bare_ruler.x);
+            observed_actions.clear();
+            const auto bare_sets = sr::anim_scrub_sets;
+            move(ImVec2(tx, (bare_ruler.y + bare_ruler.w) * .5f));
+            button(0, true);
+            require(panel.anim_drag() == 1 && sr::anim_scrub_sets > bare_sets &&
+                        std::abs(sr::anim_clock_stub.time - target) < 0.05,
+                    "Anim dock: an empty timeline does not scrub");
+            button(0, false);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
+                        std::abs(observed_actions[0].pose[1] - target) < 0.05,
+                    "Anim dock: an empty timeline's scrub did not commit its playhead");
+            require(panel.anim_loop_shown(), "Anim dock: Loop is off on an empty timeline");
+            observed_actions.clear();
+            io.AddKeyEvent(ImGuiKey_Space, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Space, false);
+            frame();
+            require(sr::anim_clock_stub.playing, "Anim dock: Space did not play an empty timeline");
+            io.AddKeyEvent(ImGuiKey_Space, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Space, false);
+            frame();
+            require(!sr::anim_clock_stub.playing && observed_actions.size() == 1,
+                    "Anim dock: Space did not pause an empty timeline");
+            move(ImVec2(-100, -100));
+            dolly::anim_timeline_stub = saved_timeline;
+            sr::anim_clock_stub = saved_clock;
+            settle(4);
+            observed_actions.clear();
+        }
+
         // 7. Escape stops the dock's playback; a scrub left open is cleared
         //    with no ImGui context.
         sr::set_anim_playing(true);
@@ -2348,6 +2514,31 @@ static void anim_dock_regressions(const char* output) {
         // Back to Replay: the 188 px dock returns.
         activate("Replay");
         require(panel.timeline_mode() == 0, "Anim dock: Replay did not return");
+        // Scene viewport: Ctrl+C remembers the selected object, Ctrl+V pastes
+        // a duplicate of it beside the original (one SceneSandboxDuplicate).
+        {
+            move(ImVec2(config.size.x * .5f, config.size.y * .35f));
+            settle(2);
+            auto chord = [&](ImGuiKey key) {
+                io.AddKeyEvent(ImGuiMod_Ctrl, true);
+                io.AddKeyEvent(key, true);
+                frame();
+                io.AddKeyEvent(key, false);
+                io.AddKeyEvent(ImGuiMod_Ctrl, false);
+                frame();
+            };
+            observed_actions.clear();
+            chord(ImGuiKey_C);
+            require(observed_actions.empty() && panel.scene_clipboard_uid() == 2,
+                    "Scene: Ctrl+C did not copy the selected object");
+            chord(ImGuiKey_V);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneSandboxDuplicate &&
+                        observed_actions[0].value == 1,
+                    "Scene: Ctrl+V did not paste one duplicate of the copied object");
+            observed_actions.clear();
+            move(ImVec2(-100, -100));
+        }
 
         if (device) {
             reinterpret_cast<ID3D11ShaderResourceView*>(background)->Release();

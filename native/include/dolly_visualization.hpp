@@ -46,6 +46,9 @@ struct VisualizationCamera {
     std::uint32_t index = 0;
     CameraPose authored_pose{};
     std::uint32_t source = 0;
+    // The key's outgoing segment ease word (dolly_path.hpp kCameraEase*; 0
+    // when the shot's interpolation applies).
+    std::uint32_t ease = 0;
     struct Tangent { std::uint32_t mode = 0; double incoming = 0, outgoing = 0; };
     std::array<Tangent, 3> tangents{};
 };
@@ -118,6 +121,11 @@ bool valid_visualization_curve_action(const VisualizationPath& path, double inde
 // request fields retain revision, atomic slope pair, key time and session.
 bool valid_visualization_tangent_action(const VisualizationPath& path, double value,
                                         const CameraPose& request) noexcept;
+// SetCameraEase: value is the key index (any key with an outgoing segment);
+// the request is a curve request (revision, 0, ease word, key time, session)
+// whose word is valid_camera_ease_word.
+bool valid_visualization_ease_action(const VisualizationPath& path, double value,
+                                     const CameraPose& request) noexcept;
 
 constexpr std::size_t kVisualizationPreviewHeaderBytes = 64;
 struct VisualizationPreview {

@@ -175,6 +175,16 @@ def add_cut(project: Project, cam_id: int, start_s: float,
     return _normalized(candidate), cuts.index(cut)
 
 
+def paste_cuts(project: Project, cuts, offset: float) -> Project:
+    """``project`` with copies of cut strips ``cuts`` shifted by ``offset``
+    seconds, each shortened to the free gap it lands in (refused when one has
+    no room or names a camera the shot no longer holds)."""
+    for cut in cuts:
+        project, _index = add_cut(project, cut.cam_id, max(0.0, cut.start_s + offset),
+                                  cut.duration_s)
+    return project
+
+
 def _cut(project: Project, index) -> CameraCut:
     if (isinstance(index, bool) or not isinstance(index, int)
             or not 0 <= index < len(project.camera_cuts)):

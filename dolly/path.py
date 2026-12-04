@@ -63,7 +63,12 @@ STAGE_FX_FORMAT_VERSION = 19
 # being edited). Written only while a shot holds more than the default Cam A
 # (or a cut strip), so every single-camera shot keeps its exact bytes.
 MULTICAM_FORMAT_VERSION = 20
-LATEST_FORMAT_VERSION = MULTICAM_FORMAT_VERSION
+# Camera key easing (After Effects style): a key's optional outgoing segment
+# ease ("ease" preset and / or "ease_bezier" handles). Written only while a
+# camera key carries one, so every other shot keeps its older version and its
+# exact bytes.
+EASE_FORMAT_VERSION = 21
+LATEST_FORMAT_VERSION = EASE_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -82,6 +87,17 @@ ATTACH_BONE_LIMIT = 64
 CURVE_CHANNELS = ("pitch", "yaw", "roll")
 POSITION_CHANNELS = ("x", "y", "z")
 TANGENT_MODES = ("auto", "flat", "linked", "broken")
+# Camera key segment eases. An authored ease replaces the shot's
+# interpolation on that key's outgoing segment for every channel (position,
+# rotation and framing): value = left + (right - left) * e(u), e the 2D cubic
+# Bezier of the key's handles on the anim_timeline wire grid. "linear" is the
+# diagonal (1/3, 1/3, 2/3, 2/3), "smooth" Easy Ease (1/3, 0, 2/3, 1) and
+# "step" holds the key's value until the next key.
+CAMERA_EASES = ("linear", "smooth", "step")
+CAMERA_EASE_PRESETS = {"linear": (1 / 3, 1 / 3, 2 / 3, 2 / 3), "smooth": (1 / 3, 0.0, 2 / 3, 1.0)}
+# The u32 ease word of a key: 0 not authored, EASE_WORD_PRESET | preset index,
+# or a DLYANM01 Bezier word (bit 31 set, bit 30 clear).
+EASE_WORD_PRESET = 0x40000000
 # The existing render-view bridge rejects XYZ positions outside this bound.
 # Apply it only to newly authored Smooth segments, preserving legacy paths.
 AUTHORED_POSITION_LIMIT = 1e8
@@ -333,6 +349,96 @@ class Keyframe:
     # spectator lens, which can change when a replay restarts.
     lens_scale: float | None = None
     tangents: dict[str, CameraTangent] = field(default_factory=dict)
+    # Optional outgoing segment ease (None: the shot's interpolation and
+    # tangents, exactly as older shots evaluate). ``ease_bezier`` holds custom
+    # handles (x1, y1, x2, y2) on the anim_timeline wire grid and wins over
+    # ``ease``.
+    ease: str | None = None
+    ease_bezier: tuple[float, float, float, float] | None = None
+
+
+def _grid_bezier(handles: Any) -> tuple[float, float, float, float]:
+    """Handles (x 0..1, y -0.5..1.5) quantized onto the DLYANM01 wire grid."""
+    return tuple(anim_timeline.quantize_bezier(list(handles)))  # type: ignore[return-value]
+
+
+def _validate_ease_bezier(value: Any, label: str) -> tuple[float, float, float, float]:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise ValueError(f"{label} must hold x1, y1, x2 and y2")
+    for index, item in enumerate(value):
+        number = _finite(item, label)
+        low, high = anim_timeline.BEZIER_X_RANGE if index % 2 == 0 else anim_timeline.BEZIER_Y_RANGE
+        if not low <= number <= high:
+            raise ValueError(f"{label} handles must stay within x 0..1 and y -0.5..1.5")
+    return _grid_bezier(value)
+
+
+def camera_key_ease(key: "Keyframe"):
+    """A key's authored outgoing ease: None (legacy interpolation), "step",
+    "linear", or the gridded ``(x1, y1, x2, y2)`` handles it evaluates."""
+    if key.ease_bezier is not None:
+        return _grid_bezier(key.ease_bezier)
+    if key.ease is None:
+        return None
+    if key.ease == "smooth":
+        return _grid_bezier(CAMERA_EASE_PRESETS["smooth"])
+    return key.ease
+
+
+def camera_ease_handles(key: "Keyframe") -> tuple[float, float, float, float]:
+    """The handles a key's outgoing segment draws with (gridded). A key without
+    an authored ease, or with Step, reads as Easy Ease's so a drag starts smooth."""
+    ease = camera_key_ease(key)
+    if isinstance(ease, tuple):
+        return ease
+    return _grid_bezier(CAMERA_EASE_PRESETS["linear" if ease == "linear" else "smooth"])
+
+
+def camera_ease_progress(ease, u: float) -> float:
+    """Eased progress at segment time ``u`` (0..1) of a :func:`camera_key_ease`."""
+    if not math.isfinite(u):
+        return 0.0
+    u = min(1.0, max(0.0, float(u)))
+    if ease == "step":
+        return 1.0 if u >= 1.0 else 0.0
+    if ease == "linear":
+        return u
+    # The exact wire grid (k / 127), as anim_timeline.key_ease and the game evaluate it.
+    x1, y1, x2, y2 = ease
+    grid = (anim_timeline._from_grid_x(anim_timeline._grid_x(x1)),
+            anim_timeline._from_grid_y(anim_timeline._grid_y(y1)),
+            anim_timeline._from_grid_x(anim_timeline._grid_x(x2)),
+            anim_timeline._from_grid_y(anim_timeline._grid_y(y2)))
+    return anim_timeline.bezier_ease(grid, u)
+
+
+def camera_ease_word(key: "Keyframe") -> int:
+    """A key's u32 ease word (visualization key metadata): 0 when not authored,
+    ``EASE_WORD_PRESET | preset`` (0 linear, 1 smooth, 2 step) or the DLYANM01
+    Bezier word of its custom handles."""
+    if key.ease_bezier is not None:
+        return anim_timeline.pack_bezier(_grid_bezier(key.ease_bezier))
+    if key.ease is None:
+        return 0
+    return EASE_WORD_PRESET | CAMERA_EASES.index(key.ease)
+
+
+def camera_ease_from_word(word: int) -> tuple[str | None, tuple[float, float, float, float] | None]:
+    """``(ease, ease_bezier)`` of a u32 ease word (see :func:`camera_ease_word`)."""
+    if isinstance(word, bool) or not isinstance(word, int) or not 0 <= word <= 0xFFFFFFFF:
+        raise ValueError("The camera ease is invalid")
+    if word == 0:
+        return None, None
+    handles = anim_timeline.unpack_bezier(word)
+    if handles is not None:
+        return None, tuple(handles)
+    if word & 0xC0000000 == EASE_WORD_PRESET and word & 0x3FFFFFFF < len(CAMERA_EASES):
+        return CAMERA_EASES[word & 0x3FFFFFFF], None
+    raise ValueError("The camera ease is invalid")
+
+
+def _ease_authored(key: "Keyframe") -> bool:
+    return key.ease is not None or key.ease_bezier is not None
 
 
 @dataclass
@@ -366,6 +472,10 @@ def _keyframe_dict(key: Keyframe) -> dict[str, Any]:
         override = getattr(key, "curve_" + channel)
         if override is not None:
             data["curve_" + channel] = override
+    if key.ease is not None:
+        data["ease"] = key.ease
+    if key.ease_bezier is not None:
+        data["ease_bezier"] = list(_grid_bezier(key.ease_bezier))
     authored = _authored_tangents(key)
     if authored:
         data["tangents"] = {
@@ -607,6 +717,8 @@ def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
             allowed += ("lens_scale",)
         if version >= TANGENTS_FORMAT_VERSION:
             allowed += ("tangents",)
+        if version >= EASE_FORMAT_VERSION:
+            allowed += ("ease", "ease_bezier")
         _members(key, allowed, "camera keyframe")
         # A corrupt v2 shot must never silently lose its authored zoom.
         if version >= FORMAT_VERSION and "aspect_ratio" not in key:
@@ -639,6 +751,11 @@ def _parse_keyframes(raw_keys: Any, version: int) -> list[Keyframe]:
                 pose["source_blend"] = key["source_blend"]
             if "lens_scale" in key:
                 pose["lens_scale"] = key["lens_scale"]
+            if "ease" in key:
+                pose["ease"] = key["ease"]
+            if "ease_bezier" in key:
+                pose["ease_bezier"] = _validate_ease_bezier(
+                    key["ease_bezier"], f"Camera keyframe {i} ease_bezier")
             if "tangents" in key:
                 raw_tangents = _object(key["tangents"], f"Camera keyframe {i} tangents")
                 _members(raw_tangents, POSITION_CHANNELS, "camera tangent channel")
@@ -787,9 +904,35 @@ class CameraChannelSamples:
     tangents: tuple[float, ...] | None = None
     incoming_tangents: tuple[float, ...] | None = None
     outgoing_tangents: tuple[float, ...] | None = None
+    # Authored camera key eases: the key times and values (Track tables use
+    # sub-knots in ``times``) and each key's ease (None: a legacy segment).
+    # None when no key of the camera carries one.
+    key_times: tuple[float, ...] | None = None
+    key_values: tuple[float, ...] | None = None
+    eases: tuple | None = None
+    clamp_ease: bool = False
+
+    def eased_segment(self, time: float) -> int | None:
+        """Index of the eased key segment holding ``time``, else None."""
+        if self.eases is None:
+            return None
+        times = self.key_times
+        if len(times) < 2 or time <= times[0] or time >= times[-1]:
+            return None
+        left = bisect_right(times, time) - 1
+        return left if self.eases[left] is not None else None
 
     def evaluate(self, time: float) -> float:
-        return _sample(self.times, self.values, _finite(time, "Evaluation time"),
+        time = _finite(time, "Evaluation time")
+        left = self.eased_segment(time)
+        if left is not None:
+            times, values = self.key_times, self.key_values
+            u = (time - times[left]) / (times[left + 1] - times[left])
+            progress = camera_ease_progress(self.eases[left], u)
+            if self.clamp_ease:
+                progress = min(1.0, max(0.0, progress))
+            return values[left] + (values[left + 1] - values[left]) * progress
+        return _sample(self.times, self.values, time,
                        self.interpolation, self.monotone, self.tangents,
                        self.incoming_tangents, self.outgoing_tangents)
 
@@ -933,6 +1076,11 @@ class Project:
             _members(key.tangents, POSITION_CHANNELS, "camera tangent channel")
             for channel, tangent in key.tangents.items():
                 _validate_camera_tangent(tangent, f"Camera keyframe {i}.{channel} tangent")
+            if key.ease is not None:
+                _choice(key.ease, CAMERA_EASES, f"Camera keyframe {i} ease")
+            if key.ease_bezier is not None:
+                key.ease_bezier = _validate_ease_bezier(key.ease_bezier,
+                                                        f"Camera keyframe {i} ease_bezier")
         _validate_times(self.keyframes, "Camera keyframes")
         if self.interpolation == "smooth" and len(self.keyframes) > 1:
             for channel in POSITION_CHANNELS:
@@ -1208,6 +1356,15 @@ class Project:
             raise KeyError(name)
         times = tuple(float(key.time) for key in self.keyframes)
         values = tuple(branch_values(self, name))
+        samples = self._legacy_channel_samples(name, times, values)
+        if len(times) > 1 and any(_ease_authored(key) for key in self.keyframes[:-1]):
+            samples = replace(samples, key_times=times, key_values=values,
+                              eases=tuple(camera_key_ease(key) for key in self.keyframes),
+                              clamp_ease=name in ("aspect_ratio", "lens_scale"))
+        return samples
+
+    def _legacy_channel_samples(self, name: str, times: tuple[float, ...],
+                                values: tuple[float, ...]) -> CameraChannelSamples:
         interpolation = self.lens_interpolation if name in ("aspect_ratio", "lens_scale") else self.interpolation
         monotone = name not in ("x", "y", "z")
         tangents = None
@@ -1242,6 +1399,25 @@ class Project:
                     outgoing_values[index] = float(tangent.outgoing)
             incoming, outgoing = tuple(incoming_values), tuple(outgoing_values)
         return CameraChannelSamples(times, values, interpolation, monotone, tangents, incoming, outgoing)
+
+    def set_camera_ease(self, index: int, ease: str | None,
+                        bezier: Iterable[float] | None = None) -> bool:
+        """Author camera key ``index``'s outgoing segment ease: a preset
+        ("linear", "smooth", "step"), custom ``bezier`` handles (quantized onto
+        the wire grid; they win over ``ease``), or neither (the shot's
+        interpolation again). Return whether the key changed."""
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(self.keyframes):
+            raise ValueError("Choose a camera keyframe for its ease")
+        if ease is not None:
+            _choice(ease, CAMERA_EASES, "Camera ease")
+        handles = None if bezier is None else _validate_ease_bezier(tuple(bezier), "Camera ease handles")
+        if handles is not None:
+            ease = None
+        key = self.keyframes[index]
+        if key.ease == ease and key.ease_bezier == handles:
+            return False
+        key.ease, key.ease_bezier = ease, handles
+        return True
 
     def _camera_tangent_key(self, index: int, channel: str) -> Keyframe:
         _choice(channel, POSITION_CHANNELS, "Camera tangent channel")
@@ -1428,6 +1604,9 @@ class Project:
         multicam = self.multicam
         if multicam:
             version = MULTICAM_FORMAT_VERSION
+            particles_used = True
+        if any(_ease_authored(key) for key in self.all_camera_keys()):
+            version = EASE_FORMAT_VERSION
             particles_used = True
         return {
             "format": FORMAT_NAME,

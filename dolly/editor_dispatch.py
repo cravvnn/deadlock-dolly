@@ -1283,7 +1283,17 @@ def _cinema_name(app, uid):
 # -- Animation timeline (editor_wire.SANDBOX_ANIM_ACTIONS) ---------------------
 
 def _anim_of(app):
-    return getattr(app.project, "anim_timeline", None) or {}
+    """The shot's timeline; an empty one carries the dock's session duration
+    and loop (``app._anim_idle``), so an empty timeline still scrubs, plays
+    and loops over its own length, and its first track adopts them."""
+    return getattr(app.project, "anim_timeline", None) or anim_idle(app)
+
+
+def anim_idle(app) -> dict:
+    """The session ``{"duration_s", "loop"}`` of an empty timeline ({} for the
+    defaults)."""
+    idle = getattr(app, "_anim_idle", None)
+    return dict(idle) if isinstance(idle, dict) else {}
 
 
 def _anim_playhead(app):
@@ -1352,6 +1362,8 @@ def _autokeyed(app, project, index, *, move=False, pose=False, cloth=False):
     enabled = _anim_autokey_on(app)
     if not timeline and not enabled:
         return project
+    if not timeline and enabled:
+        timeline = anim_idle(app)
     try:
         obj = project.objects[index]
     except (AttributeError, IndexError, TypeError):
@@ -1441,7 +1453,19 @@ def _scene_anim_timeline(app, event, publish):
         updated = anim_timeline.set_loop(timeline, bool(value))
         message = "The timeline loops." if value else "The timeline plays once."
     if not updated:
-        app.status_text.set("Add a clip strip or a key first.")
+        # An empty timeline keeps its length and loop for the session: the
+        # playhead scrubs and plays over it, and its first track adopts them.
+        idle = anim_idle(app)
+        duration, loop = anim_timeline.settings(timeline)
+        if op == 0:
+            duration = round(value, 4) + 0.0
+        else:
+            loop = bool(value)
+        app._anim_idle = {"duration_s": duration, "loop": loop}
+        if op == 0:
+            app._anim_playhead = min(_anim_playhead(app), duration)
+        if app._anim_idle != idle:
+            app.status_text.set(message)
         publish()
         return
     if updated == timeline:
@@ -1787,6 +1811,165 @@ def _scene_anim_cut(app, event, publish):
         _camera_commit(app, publish, candidate, "Deleted the cut strip.")
 
 
+# -- Anim clipboard (editor_wire.ANIM_CLIPBOARD_ACTIONS) --------------------------
+CLIP_BEGIN, CLIP_STAGE, CLIP_COPY, CLIP_PASTE, CLIP_DUPLICATE = range(5)
+CLIP_KINDS = {1: "clips", 2: "poses", 3: "moves", 5: "fx", 8: "cuts"}
+CLIP_MASK_BITS = 48
+CLIP_CHUNK = 5 * CLIP_MASK_BITS
+
+
+def _clipboard_item(app, name, index):
+    """A copy of timeline item ``index`` of list ``name`` (``"cuts"``: the
+    shot's cut strips)."""
+    if name == "cuts":
+        cuts = app.project.camera_cuts
+        if not 0 <= index < len(cuts):
+            raise ValueError("Choose a cut strip on the Camera lane first")
+        return cuts[index]
+    items = _anim_of(app).get(name, [])
+    if not 0 <= index < len(items):
+        raise ValueError("Choose a timeline item first")
+    return copy.deepcopy(items[index])
+
+
+def _clipboard_span(name, item):
+    from . import anim_timeline, stage_fx
+    if name == "cuts":
+        return item.start_s, item.end_s
+    if name == "fx":
+        return float(item["start_s"]), stage_fx.cue_end(item)
+    return anim_timeline.item_span(name, item)
+
+
+def _clipboard_paste(app, publish, items, target, *, duplicate=False):
+    """Paste ``items`` (``(name, item)``) as one Undo step, the group's start
+    at ``target`` seconds."""
+    from . import anim_timeline, camera_cuts, stage_fx
+    if not items:
+        raise ValueError("Copy a clip, key, effect or cut first")
+    objects = getattr(app.project, "objects", None) or ()
+    all_uids = {int(obj.uid) for obj in objects if getattr(obj, "uid", 0)}
+    char_uids = {int(obj.uid) for obj in objects
+                 if getattr(obj, "uid", 0) and getattr(obj, "is_character", False)}
+    cam_ids = set(app.project.camera_ids())
+    valid = []
+    for name, item in items:
+        if name in ("clips", "poses"):
+            if int(item.get("uid", 0) or 0) in char_uids:
+                valid.append((name, item))
+        elif name == "moves":
+            if int(item.get("uid", 0) or 0) in all_uids:
+                valid.append((name, item))
+        elif name == "fx":
+            uid = int(item.get("uid", 0) or 0)
+            if uid == 0 or uid in all_uids:
+                valid.append((name, item))
+        elif name == "cuts":
+            if item.cam_id in cam_ids:
+                valid.append((name, item))
+    if not valid:
+        raise ValueError("The copied timeline items' targets are no longer in the shot")
+    items = valid
+    timeline = _anim_of(app)
+    duration, _loop = anim_timeline.settings(timeline)
+    spans = [_clipboard_span(name, item) for name, item in items]
+    offset = anim_timeline.paste_offset(spans, target, duration, grow=duplicate)
+    anim_items = [(name, item) for name, item in items if name in anim_timeline.CLIPBOARD_LISTS]
+    cues = [item for name, item in items if name == "fx"]
+    cuts = [item for name, item in items if name == "cuts"]
+    updated = timeline
+    if anim_items:
+        updated = anim_timeline.paste_items(updated, anim_items, offset, grow=duplicate)
+    if cues:
+        pasted_fx = stage_fx.paste_cues(updated.get("fx", []), cues, offset)
+        updated = anim_timeline.set_fx(updated, pasted_fx)
+        if duplicate:
+            fx_end = stage_fx.content_end(pasted_fx)
+            cur_duration, cur_loop = anim_timeline.settings(updated)
+            if fx_end > cur_duration:
+                grown = max(anim_timeline.DURATION_MIN,
+                            min(anim_timeline.DURATION_MAX, float(math.ceil(fx_end - 1e-4))))
+                updated = anim_timeline.set_settings(updated, duration_s=grown, loop=cur_loop)
+    project = app.project
+    if cuts:
+        project = camera_cuts.paste_cuts(project, cuts, offset)
+    if updated != timeline:
+        project = replace(project, anim_timeline=updated)
+    if project == app.project:
+        publish()
+        return
+    count = len(items)
+    start = offset + min(start for start, _end in spans)
+    _camera_commit(app, publish, project,
+                   f"{'Duplicated' if duplicate else 'Pasted'} {count} timeline "
+                   f"item{'s' if count != 1 else ''} at {start:.2f} s.")
+
+
+def _scene_anim_clipboard(app, event, publish):
+    """The Anim dock's clipboard (scene_anim_clipboard, 208): stage the
+    selection, copy it, paste it at the playhead or duplicate it."""
+    from . import anim_timeline
+    values = _scene_pose_values(event, 7)
+    op = event.get("value")
+    if (isinstance(op, bool) or not isinstance(op, (int, float)) or op != int(op)
+            or not CLIP_BEGIN <= op <= CLIP_DUPLICATE):
+        raise ValueError("The timeline clipboard action is invalid")
+    op = int(op)
+    if op == CLIP_BEGIN:
+        if any(values):
+            raise ValueError("The timeline clipboard action is invalid")
+        app._anim_clip_staged = []
+        return
+    if op == CLIP_STAGE:
+        kind, first = values[0], values[1]
+        if kind not in CLIP_KINDS or first != int(first) or first < 0 or first % CLIP_CHUNK:
+            raise ValueError("The timeline clipboard selection is invalid")
+        name = CLIP_KINDS[int(kind)]
+        staged = list(getattr(app, "_anim_clip_staged", None) or [])
+        for chunk, mask in enumerate(values[2:7]):
+            if mask != int(mask) or not 0 <= mask < 1 << CLIP_MASK_BITS:
+                raise ValueError("The timeline clipboard selection is invalid")
+            mask = int(mask)
+            for bit in range(CLIP_MASK_BITS):
+                if mask >> bit & 1:
+                    index = int(first) + chunk * CLIP_MASK_BITS + bit
+                    staged.append((name, _clipboard_item(app, name, index)))
+        app._anim_clip_staged = staged
+        return
+    staged = list(getattr(app, "_anim_clip_staged", None) or [])
+    if op == CLIP_COPY:
+        if any(values):
+            raise ValueError("The timeline clipboard action is invalid")
+        app._anim_clip_staged = []
+        if not staged:
+            raise ValueError("Select a clip, key, effect or cut to copy")
+        app._anim_clipboard = staged
+        count = len(staged)
+        app.status_text.set(f"Copied {count} timeline item{'s' if count != 1 else ''}. "
+                            "Ctrl+V pastes at the playhead.")
+        publish()
+        return
+    if any(values[1:]) or not 0.0 <= values[0] <= anim_timeline.DURATION_MAX:
+        raise ValueError("The timeline clipboard action is invalid")
+    playhead = values[0]
+    if op == CLIP_PASTE:
+        _clipboard_paste(app, publish, list(getattr(app, "_anim_clipboard", None) or []), playhead)
+        return
+    app._anim_clip_staged = []
+    if not staged:
+        raise ValueError("Select a clip, key, effect or cut to duplicate")
+    spans = [_clipboard_span(name, item) for name, item in staged]
+    first = min(start for start, _end in spans)
+    if any(name in ("clips", "fx", "cuts") for name, _item in staged):
+        # Strips land right after the selection's end; keys keep their place in it.
+        target = max(end for _start, end in spans)
+    elif all(abs(playhead - start) >= anim_timeline.SAME_TIME for start, _end in spans):
+        target = playhead
+    else:
+        target = first + anim_timeline.DUPLICATE_NUDGE
+    _clipboard_paste(app, publish, staged, target, duplicate=True)
+
+
 # -- Stage FX (editor_wire.STAGE_FX_ACTIONS) ------------------------------------
 
 def _stage_fx_catalog(app):
@@ -2109,7 +2292,7 @@ def dispatch(app, event, bridge, *, publish):
                                     float(_value(app, "shot_time", 0) or 0))
                                    if action.startswith("set_") and action not in (
                                        "set_camera_curve_value", "set_camera_position_tangents",
-                                       "set_debug_view") else None)
+                                       "set_camera_ease", "set_debug_view") else None)
     try:
         return _dispatch(app, event, bridge, publish=publish)
     finally:
@@ -2190,6 +2373,11 @@ def _dispatch(app, event, bridge, *, publish):
         from .curve_preview import finish_native
         finish_native(app)
         if _edit_camera_position_tangents(app, event, bridge):
+            publish()
+    elif action == "set_camera_ease":
+        from .curve_preview import finish_native
+        finish_native(app)
+        if _edit_camera_ease(app, event, bridge):
             publish()
     elif action in ("select_camera", "view_camera", "seek_camera", "delete_camera", "undo_shot", "redo_shot",
                     "camera_page", "set_camera_time", "set_camera_roll"):
@@ -2514,6 +2702,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_camera(app, event, publish)
     elif action == "scene_anim_cut":
         _scene_anim_cut(app, event, publish)
+    elif action == "scene_anim_clipboard":
+        _scene_anim_clipboard(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide
@@ -3149,6 +3339,54 @@ def _edit_camera_position_tangents(app, event, bridge):
         return False
     app._commit_project(candidate, key.time)
     app.status_text.set(f"Camera {index + 1:02d} {name.upper()} arrival/departure set to {mode.title()}. Preview to check the move.")
+    return True
+
+
+CAMERA_EASE_LABELS = {"linear": "Linear", "smooth": "Easy Ease", "step": "Step"}
+
+
+def _edit_camera_ease(app, event, bridge):
+    """Author one camera key's outgoing segment ease (set_camera_ease, 207):
+    a preset from the Ease bar / F9 or custom Bezier handles from a gold
+    handle drag. Bound to the shot revision, session and the key's time."""
+    from .path import camera_ease_from_word
+    pose, index = event.get("pose"), event.get("value")
+    if (not isinstance(pose, (tuple, list)) or len(pose) != 7
+            or any(isinstance(item, bool) or not isinstance(item, (int, float))
+                   or not math.isfinite(item) for item in pose)
+            or isinstance(index, bool) or not isinstance(index, (int, float))
+            or not math.isfinite(index) or index != int(index) or pose[1] != 0 or pose[6] != 0
+            or pose[2] != int(pose[2]) or not 0 <= pose[2] <= 0xFFFFFFFF
+            or any(part != int(part) or not 0 <= part <= 0xFFFFFFFF for part in pose[4:6])):
+        raise ValueError("Invalid in-game camera ease")
+    revision, anchor = pose[0], pose[3]
+    session_id = int(pose[4]) | int(pose[5]) << 32
+    history = getattr(app, "shot_history", None)
+    if (history is None or revision != history.revision or not session_id
+            or session_id != visualization_session(app)):
+        raise ValueError("The shot changed. Select the camera again.")
+    index = int(index)
+    if not 0 <= index < len(app.project.keyframes) - 1:
+        raise ValueError("Ease shapes the segment from a camera key to the next one.")
+    ease, bezier = camera_ease_from_word(int(pose[2]))
+    key = app.project.keyframes[index]
+    if key.time != anchor:
+        raise ValueError("The camera timing changed. Select the camera again.")
+    if not _panel_gate(app, bridge, "Ease"):
+        return False
+    candidate = copy.deepcopy(app.project)
+    if not candidate.set_camera_ease(index, ease, bezier):
+        return False
+    candidate.validate()
+    selected = app._selection_index(app.camera_tree) if hasattr(app, "_selection_index") else None
+    select_time = (candidate.keyframes[selected].time
+                   if selected is not None and 0 <= selected < len(candidate.keyframes)
+                   else key.time)
+    app._commit_project(candidate, select_time)
+    label = ("Custom ease" if bezier is not None else
+             CAMERA_EASE_LABELS[ease] if ease is not None else "The shot's interpolation")
+    app.status_text.set(f"Camera {index + 1:02d} to {index + 2:02d}: {label}. "
+                        "Preview to check the move.")
     return True
 
 

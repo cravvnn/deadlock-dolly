@@ -313,7 +313,9 @@ bool VisualizationPath::load(const void* data, std::size_t bytes, std::string& e
                 for (std::size_t channel = 0; channel < 7; ++channel)
                     key.authored_pose[channel] = number(entry + channel * 8);
                 key.source = u32(entry + 56);
-                if (!valid_authored_pose(key.authored_pose) || key.source > 1 || u32(entry + 60))
+                key.ease = u32(entry + 60);
+                if (!valid_authored_pose(key.authored_pose) || key.source > 1 ||
+                    !valid_camera_ease_word(key.ease))
                     return fail("Viewer graph key has invalid authoring metadata");
                 for (std::size_t channel = 0; channel < 7; ++channel) {
                     const double delta = key.authored_pose[channel] - pose[channel];
@@ -422,6 +424,20 @@ bool valid_visualization_curve_action(const VisualizationPath& path, double inde
         return false;
     if (std::abs(key.authored_pose[unsigned(request[1])]) > 1e8) return false;
     return request[1] != 6 || (request[2] >= .5 && request[2] <= 4);
+}
+
+bool valid_visualization_ease_action(const VisualizationPath& path, double value,
+                                     const CameraPose& request) noexcept {
+    if (!std::isfinite(value) || value < 0 || value != std::floor(value) ||
+        value + 1 >= double(path.graph_keys().size()))
+        return false;
+    CameraPose anchor = request;
+    anchor[1] = anchor[2] = 0;
+    if (!valid_visualization_curve_action(path, value, anchor, true) || request[1] != 0 ||
+        !std::isfinite(request[2]) || request[2] < 0 || request[2] > double(UINT32_MAX) ||
+        request[2] != std::floor(request[2]))
+        return false;
+    return valid_camera_ease_word(std::uint32_t(request[2]));
 }
 
 bool valid_visualization_tangent_action(const VisualizationPath& path, double value,

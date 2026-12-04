@@ -1669,10 +1669,10 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             editor_owner() == EditorOwner::Panel && (demo.paused || stage_command)) {
             const auto clock = scene_sandbox_runtime::anim_clock();
             const auto viz = visualization_snapshot();
-            // A timeline with no track has no running clock: the dock's
+            // Without a published timeline the clock does not run: the dock's
             // published playhead (a camera key click) is the time then.
             double time = clock.time;
-            if (!clock.active) {
+            if (!clock.running) {
                 const auto timeline = editor_scene_anim_snapshot();
                 time = timeline ? double(timeline->playhead) : 0.0;
             }

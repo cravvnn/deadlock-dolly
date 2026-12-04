@@ -930,7 +930,7 @@ void OverlayPanel::draw_anim_camera_frustum(const EditorSnapshot& state,
     // dock's published playhead.
     const auto clock = scene_sandbox_runtime::anim_clock();
     double time = clock.time;
-    if (!clock.active) {
+    if (!clock.running) {
         const auto timeline = editor_scene_anim_snapshot();
         time = timeline ? double(timeline->playhead) : 0.0;
     }

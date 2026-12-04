@@ -78,16 +78,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
                          ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                           "scene_anim_move_key"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-27:-23], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-29:-25], editor_wire.SANDBOX_ANIM_ACTIONS)
         # Light softness (184) follows the Anim actions, then the filmmaker pack.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-23:-22], editor_wire.SANDBOX_LIGHT_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-22:-19], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-25:-24], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-24:-21], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 206", header)
+        self.assertIn("kEditorActionLast) == 208", header)
 
 
 class ValidationTests(unittest.TestCase):
@@ -988,7 +988,7 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 206", doc)
+        self.assertIn("kEditorActionLast) == 208", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)

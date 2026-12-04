@@ -328,6 +328,34 @@ EXTRA_ACTIONS += STAGE_EXPORT_ACTIONS
 ATMOSPHERE_ACTIONS = ("set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end",
                       "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere")
 EXTRA_ACTIONS += ATMOSPHERE_ACTIONS
+# Camera key ease (the Curves dock's Camera Ease bar, F9 and gold Bezier
+# handles), appended strictly after 206 (dolly_editor.hpp SetCameraEase):
+#   set_camera_ease: value = the full-shot camera key index (a key with an
+#                    outgoing segment), pose[0] = camera list revision,
+#                    pose[1] = 0, pose[2] = the ease word (path.camera_ease_word:
+#                    0 clears, 0x40000000 | preset 0 linear / 1 smooth / 2 step,
+#                    or a DLYANM01 Bezier word), pose[3] = the key's time,
+#                    pose[4..5] = the shot session (low, high), pose[6] = 0.
+#                    One Undo step.
+# Exact id: 207 set_camera_ease.
+CAMERA_EASE_ACTIONS = ("set_camera_ease",)
+EXTRA_ACTIONS += CAMERA_EASE_ACTIONS
+# Anim timeline clipboard (the Anim dock's Ctrl+C / Ctrl+V / Ctrl+D),
+# appended strictly after 207 (dolly_editor.hpp SceneAnimClipboard):
+#   scene_anim_clipboard: value = op: 0 begin (clears the staged selection),
+#                         1 stage items: pose[0] = kind (1 clip strip, 2 pose
+#                         key, 3 move key, 5 FX cue, 8 cut strip), pose[1] =
+#                         the first index (a multiple of 240), pose[2..6] =
+#                         48-bit index masks (bit b of pose[2 + j] stages index
+#                         pose[1] + 48 j + b); 2 copy the staged items into
+#                         the editor clipboard; 3 paste the clipboard at
+#                         pose[0] seconds; 4 duplicate the staged items
+#                         (strips right after the selection end, keys at the
+#                         playhead pose[0] or 0.25 s later). Unused values 0.
+#                         Paste and duplicate are each one Undo step.
+# Exact id: 208 scene_anim_clipboard.
+ANIM_CLIPBOARD_ACTIONS = ("scene_anim_clipboard",)
+EXTRA_ACTIONS += ANIM_CLIPBOARD_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

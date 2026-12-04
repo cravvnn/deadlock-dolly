@@ -99,7 +99,8 @@ def _configure_visualization(app, bridge, active, selected):
     # bounds work on the Tk thread for oversized, console-only projects.
     from .native_path import CHANNELS, MAX_CAMERA_KEYS
     from .path import channel_value
-    keys = (tuple((key.time, key.source, key.lens_scale, *(channel_value(key, name) for name in CHANNELS),
+    keys = (tuple((key.time, key.source, key.lens_scale, key.ease, key.ease_bezier,
+                   *(channel_value(key, name) for name in CHANNELS),
                    tuple((name, tangent.mode, tangent.incoming, tangent.outgoing)
                          for name, tangent in sorted(key.tangents.items())))
                   for key in project.keyframes)
@@ -363,7 +364,8 @@ def configure(app):
         cache = str(vpk_models.default_cache_dir())
         # The animation timeline and the dock's committed playhead (session
         # state, never in the shot history).
-        anim = getattr(app.project, "anim_timeline", None) or {}
+        from .editor_dispatch import anim_idle
+        anim = getattr(app.project, "anim_timeline", None) or anim_idle(app)
         anim_playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
         anim_playhead_epoch = int(getattr(app, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF
         anim_autokey = bool(getattr(app, "_anim_autokey_enabled", False))

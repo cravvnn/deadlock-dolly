@@ -98,6 +98,7 @@ def build_camera(app):
         select_curve_key=app._select_curve_key,
         reset_rotation_curve=app._reset_rotation_curve,
         change_camera_tangent=app._change_camera_tangent,
+        change_camera_ease=app._change_camera_ease,
         preview_camera_curve=app._preview_camera_curve,
         curve_context=lambda: (app.shot_history.session_id, app.shot_history.revision),
         anim_curve_context=app._anim_curve_context,

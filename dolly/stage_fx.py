@@ -284,6 +284,21 @@ def add_cue(cues, path, *, start_s=0.0, duration_s=DURATION_DEFAULT, uid=0, anch
     return validate(result), len(result) - 1
 
 
+def paste_cues(cues, items, offset) -> list:
+    """``cues`` with copies of ``items`` (cues) shifted by ``offset`` seconds,
+    each under a new id, keeping their target, look and FX track."""
+    result = copy.deepcopy(validate(cues))
+    for item in items:
+        if len(result) >= MAX_FX_CUES:
+            raise ValueError(f"The timeline holds at most {MAX_FX_CUES} effects")
+        cue = copy.deepcopy(validate_cue(item))
+        cue["id"] = next_id(result)
+        cue["start_s"] = round(min(START_RANGE[1], max(START_RANGE[0],
+                                                       float(cue["start_s"]) + offset)), 4) + 0.0
+        result.append(cue)
+    return validate(result)
+
+
 def _at(result, index):
     if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(result):
         raise ValueError("Choose an effect on the timeline first")

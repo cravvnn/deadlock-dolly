@@ -78,6 +78,7 @@ constexpr float kGripX0 = 542, kGripX1 = 578, kGripY0 = 3, kGripY1 = 6;
 // the Graph Editor and the blocking overlays.
 constexpr k::HelpRow kHelpPlayback[]{{"Space", "Play / pause"},
                                      {"Drag playhead", "Scrub (Shift snaps)"},
+                                     {"Home / End", "Playhead to start / end"},
                                      {"C", "Camera preview / free view"}};
 constexpr k::HelpRow kHelpNavigate[]{{"Wheel / Shift + Wheel", "Scroll lanes / pan time"},
                                      {"Ctrl / Alt + Wheel", "Zoom at cursor"},
@@ -90,28 +91,31 @@ constexpr k::HelpRow kHelpViewport[]{{"RMB hold + W A S D", "Fly the view"},
                                      {"G / R / S", "Move / rotate / scale"},
                                      {"R, R", "Trackball rotate"},
                                      {"Ctrl / Left Alt", "Fine / snap to surface"}};
+// The After Effects edit keys (Ctrl+C / V / D, Ctrl+A, [ / ], Alt+[ / ])
+// ride the Clips & Keys section; the card keeps two columns of at most three
+// sections and fifteen rows each, inside its height budget.
 constexpr k::HelpRow kHelpClips[]{{"Drag bar / edges", "Move or trim clip / FX"},
                                   {"Drag diamond", "Retime key (Shift snaps)"},
                                   {"Drag empty / Shift+Click", "Multi-select"},
-                                  {"Right-click", "Easing / strip / FX menu"},
-                                  {"Right-click strip / FX", "Clip FX, Muzzle flash, Offset"},
-                                  {"Del / Backspace", "Delete selected"}};
+                                  {"Right-click", "Easing, strip, FX & muzzle menus"},
+                                  {"Del / Backspace", "Delete selected"},
+                                  {"Ctrl+C / V / D", "Copy, paste at playhead, duplicate"},
+                                  {"Ctrl+A", "Select all"},
+                                  {"[ / ]", "Strip start / end to playhead"},
+                                  {"Alt+[ / Alt+]", "Trim in / out to playhead"}};
 constexpr k::HelpRow kHelpCamera[]{{"Cam pill / gold keys", "Edit cameras / jump, retime"},
                                    {"Right-click lane", "Capture, view, replace, delete"},
-                                   {"+ Cut", "Cut at the playhead"},
-                                   {"Double-click cut strip", "Edit its camera"}};
-constexpr k::HelpRow kHelpCurves[]{{"Camera | Move | Face", "Choose the graph"},
-                                   {"Normalize, F9", "Fit channels, Easy Ease"},
-                                   {"Drag Bezier handles", "Shape the ease (Esc cancels)"}};
-constexpr k::HelpRow kHelpOverlays[]{{"Trails / Ghosts", "Move path, prev / next pose"}};
+                                   {"+ Cut / double-click cut", "Cut at playhead / edit camera"}};
+constexpr k::HelpRow kHelpCurves[]{{"Normalize, F9", "Fit channels, Easy Ease"},
+                                   {"Drag Bezier handles", "Shape the ease (Esc cancels)"},
+                                   {"Trails / Ghosts", "Move path, prev / next pose"}};
 constexpr k::HelpSection kAnimHelp[]{
     {"Playback", kHelpPlayback, int(std::size(kHelpPlayback)), 0},
     {"Navigate", kHelpNavigate, int(std::size(kHelpNavigate)), 0},
     {"Viewport", kHelpViewport, int(std::size(kHelpViewport)), 0},
     {"Clips & Keys", kHelpClips, int(std::size(kHelpClips)), 1},
     {"Cameras & Cuts", kHelpCamera, int(std::size(kHelpCamera)), 1},
-    {"Curves", kHelpCurves, int(std::size(kHelpCurves)), 1},
-    {"Trails & Ghosts", kHelpOverlays, int(std::size(kHelpOverlays)), 1},
+    {"Curves & Overlays", kHelpCurves, int(std::size(kHelpCurves)), 1},
 };
 static_assert(anim::kChainBlendDefault == 0.15f, "SandboxUiState::chain_blend starts at 0.15 s");
 
@@ -254,8 +258,6 @@ constexpr const char* kCameraLockOffTip =
 constexpr const char* kCameraLockOnTip =
     "Camera preview on: scrubbing and Space play follow the camera path. Press C, orbit or "
     "enter Flight to stage freely again.";
-constexpr const char* kCameraLockNoTrackTip =
-    "Add a clip or keyframe first to preview the camera with Anim.";
 
 // Stage FX strips: violet bars with an amber spark; the + FX pill opens
 // Browse FX from the Stage FX lane's gutter (where the Camera lane keeps Cam).
@@ -437,6 +439,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const auto scene = editor_scene_sandbox_snapshot();
     const auto clock = sr::anim_clock();
     const bool has_tracks = timeline && timeline->active();
+    // The transport (ruler scrub, typed playhead, Play / Space, Loop, Cam /
+    // Free preview) works on every published timeline, even an empty one or
+    // one with camera keys only: its playhead runs over 0 .. duration.
+    const bool transport = timeline != nullptr;
     // Stage FX cues: each sits on its object's FX lane; a cue whose object is
     // gone (the editor prunes it with the object) shows on the world lane.
     const auto fx = editor_stage_fx_snapshot();
@@ -477,7 +483,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // Camera keys edit the shot itself: the panel must own the paused camera.
     const bool camera_editable =
         editable && camera_list_ok && state.owner == EditorOwner::Panel;
-    double now = has_tracks ? clock.time : (timeline ? double(timeline->playhead) : 0.0);
+    double now = clock.running ? clock.time : (timeline ? double(timeline->playhead) : 0.0);
     if (anim_.drag == DragScrub)
         now = anim_.scrub_time;
     auto screen = [&](float x, float y) { return ImVec2(o.x + x * s, o.y + y * s); };
@@ -679,10 +685,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         };
         k::At(325, 17);
         if (k::Button(playing ? "Pause###anim-play" : "Play###anim-play", 64,
-                      playing ? k::Btn::Primary : k::Btn::Secondary, !has_tracks || !editable))
+                      playing ? k::Btn::Primary : k::Btn::Secondary, !transport || !editable))
             toggle_anim_play();
-        k::ItemTooltip(has_tracks ? "Play / Pause animation timeline (Space)."
-                                  : "Add a clip or keyframe first to play the Anim timeline.");
+        k::ItemTooltip("Play / Pause animation timeline (Space).");
         anim_.rects[1] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         // Space plays and pauses while the Anim dock is open, never while
@@ -692,7 +697,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         {
             const ImGuiID space_owner = ImGui::GetID("##anim-space");
             const bool space_ready =
-                editable && has_tracks && !io.WantTextInput && !anim_.time_editing &&
+                editable && transport && !io.WantTextInput && !anim_.time_editing &&
                 !io.KeyCtrl && !io.KeyAlt && anim_.drag == DragNone && !anim_.bar_drag &&
                 !anim_.vbar_drag && !anim_.pan_active && !sandbox_interaction_active() &&
                 state.owner != EditorOwner::Flight &&
@@ -710,8 +715,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         {
             const ImRect r = k::Place(52, 30);
             const ImGuiID id = ImGui::GetID("Loop###anim-loop");
-            const bool live = has_tracks && editable;
-            const bool on = has_tracks && loop;
+            const bool live = transport && editable;
+            const bool on = transport && loop;
             bool hovered = false, held = false, pressed = false;
             if (live) {
                 if (ImGui::ItemAdd(r, id))
@@ -760,10 +765,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                          t::U32(ink));
             if (hovered) {
                 char tip[160];
-                if (!has_tracks)
-                    std::snprintf(tip, sizeof(tip), "%s",
-                                  "Add a clip or keyframe first to play or loop the Anim timeline.");
-                else if (loop)
+                if (loop)
                     std::snprintf(tip, sizeof(tip),
                                   "Loop on: Play repeats 0.00 s to %.2f s (end of longest "
                                   "animation). Click to stop at the end.",
@@ -832,10 +834,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     if (std::isfinite(span) && span >= anim::kDurationMin &&
                         span <= anim::kDurationMax) {
                         const double rounded = std::round(span * 100.0) / 100.0;
-                        // With no tracks the duration edit is refused, so the
-                        // playhead keeps the current length as its limit.
-                        if (has_tracks)
-                            playhead_limit = rounded;
+                        // An empty timeline keeps a typed length for the
+                        // session, so the playhead may use it at once.
+                        playhead_limit = rounded;
                         if (std::abs(span - duration) > 1e-4) {
                             CameraPose p{};
                             p[0] = 0;
@@ -1032,6 +1033,231 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         anim_.rects[7] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        // After Effects shortcuts while the dock is hovered or focused (or
+        // holds a selection), never while typing, mid-gesture, over a popup,
+        // in Flight or with the right button held: Ctrl+D duplicate, Ctrl+C
+        // / Ctrl+V copy and paste at the playhead, Ctrl+A select all, [ / ]
+        // move a strip's start / end to the playhead, Alt+[ / Alt+] trim its
+        // in / out point there, Home / End jump the playhead.
+        {
+            const bool dock_hot =
+                ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                                       ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
+                ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows) ||
+                (anim_.sel_kind != 0 && anim_.sel_index >= 0);
+            const bool keys_ready =
+                dock_hot && editable && transport && !io.WantTextInput && !anim_.time_editing &&
+                !ImGui::IsAnyItemActive() && anim_.drag == DragNone && !anim_.bar_drag &&
+                !anim_.vbar_drag && !anim_.pan_active && !sandbox_interaction_active() &&
+                state.owner != EditorOwner::Flight && !ImGui::IsMouseDown(ImGuiMouseButton_Right) &&
+                !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+            anim_.shortcuts_live = keys_ready;
+            if (keys_ready) {
+                const ImGuiID keys_owner = ImGui::GetID("##anim-ae-keys");
+                auto pressed = [&](ImGuiKey key, bool ctrl, bool alt) {
+                    if (io.KeyCtrl != ctrl || io.KeyAlt != alt || io.KeyShift)
+                        return false;
+                    if (!ImGui::IsKeyPressed(key, ImGuiInputFlags_None, keys_owner))
+                        return false;
+                    ImGui::SetKeyOwner(key, keys_owner, ImGuiInputFlags_LockUntilRelease);
+                    return true;
+                };
+                // The selection the clipboard sees: multi-selected clips,
+                // poses, moves and FX, or a selected cut strip.
+                auto selection = [&] {
+                    std::vector<AnimDock::AnimSelItem> items;
+                    if (anim_.sel_kind == 8) {
+                        if (anim_.sel_index >= 0 && std::size_t(anim_.sel_index) < cut_count)
+                            items.push_back({8, anim_.sel_index, 0, 0.f, 0.f});
+                        return items;
+                    }
+                    for (const auto& it : anim_.multi_sel)
+                        if (item_valid(it.kind, it.index, it.fx_id))
+                            items.push_back(it);
+                    if (items.empty() && anim_.sel_kind != 0 && anim_.sel_kind != 4 &&
+                        item_valid(anim_.sel_kind, anim_.sel_index, anim_.sel_fx_id))
+                        items.push_back({anim_.sel_kind, anim_.sel_index, anim_.sel_fx_id, 0.f,
+                                         0.f});
+                    return items;
+                };
+                // Stage the selection for the editor's clipboard: one begin,
+                // then 48-bit index masks per kind (a handful of events even
+                // for a select-all).
+                auto stage = [&](const std::vector<AnimDock::AnimSelItem>& items) {
+                    if (items.empty())
+                        return false;
+                    CameraPose begin{};
+                    if (!d.send(EditorAction::SceneAnimClipboard, double(kAnimClipBegin), &begin))
+                        return false;
+                    for (int kind : {1, 2, 3, 5, 8}) {
+                        std::vector<int> indices;
+                        for (const auto& it : items)
+                            if (it.kind == kind && it.index >= 0)
+                                indices.push_back(it.index);
+                        std::sort(indices.begin(), indices.end());
+                        indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+                        std::size_t at = 0;
+                        while (at < indices.size()) {
+                            const std::uint32_t base =
+                                std::uint32_t(indices[at]) / kAnimClipChunk * kAnimClipChunk;
+                            std::uint64_t masks[5]{};
+                            while (at < indices.size() &&
+                                   std::uint32_t(indices[at]) < base + kAnimClipChunk) {
+                                const std::uint32_t local = std::uint32_t(indices[at]) - base;
+                                masks[local / kAnimClipMaskBits] |=
+                                    std::uint64_t(1) << (local % kAnimClipMaskBits);
+                                ++at;
+                            }
+                            CameraPose p{};
+                            p[0] = double(kind);
+                            p[1] = double(base);
+                            for (int j = 0; j < 5; ++j)
+                                p[2 + j] = double(masks[j]);
+                            if (!d.send(EditorAction::SceneAnimClipboard, double(kAnimClipStage),
+                                        &p))
+                                return false;
+                        }
+                    }
+                    return true;
+                };
+                const double playhead =
+                    std::clamp(now, 0.0, double(anim::kDurationMax));
+                auto jump = [&](double time) {
+                    if (clock.playing)
+                        sr::set_anim_playing(false);
+                    send_playhead(time);
+                };
+                // [ / ] and Alt+[ / Alt+]: the primary selected strip (clip,
+                // FX or cut) moved or trimmed to the playhead, one Undo step.
+                auto align = [&](bool end_edge, bool trim) {
+                    const int kind = anim_.sel_kind, index = anim_.sel_index;
+                    double start = 0, length = 0, min_length = anim::kStripMinLength;
+                    if (kind == 1 && timeline && index >= 0 &&
+                        std::size_t(index) < timeline->strips.size()) {
+                        start = timeline->strips[std::size_t(index)].start;
+                        length = timeline->strips[std::size_t(index)].length;
+                    } else if (kind == 5 && item_valid(5, index, anim_.sel_fx_id)) {
+                        start = fx->cues[std::size_t(index)].start;
+                        length = fx->cues[std::size_t(index)].duration;
+                        min_length = stage_fx::kDurationMin;
+                    } else if (kind == 8 && index >= 0 && std::size_t(index) < cut_count) {
+                        start = cameras.cuts[std::size_t(index)].start;
+                        length = cameras.cuts[std::size_t(index)].duration;
+                        min_length = camera_cuts::kCutMin;
+                    } else {
+                        return;
+                    }
+                    const double end = start + length;
+                    double new_start = start, new_length = length, trim_shift = 0;
+                    if (!trim) {
+                        new_start = end_edge ? playhead - length : playhead;
+                        if (new_start < 0)
+                            return;
+                        if (kind == 1)
+                            new_start = std::min(new_start, double(anim::kDurationMax) - length);
+                        if (new_start < 0)
+                            return;
+                    } else if (!end_edge) {
+                        if (kind == 1) {
+                            const anim::Strip& st = timeline->strips[std::size_t(index)];
+                            const double spd = std::max(1e-6, double(st.speed));
+                            const double lo = std::max(0.0, start - double(st.trim_in) / spd);
+                            const double hi = std::min(
+                                end - min_length,
+                                start + (double(anim::kTrimMax) - double(st.trim_in)) / spd);
+                            if (lo > hi)
+                                return;
+                            new_start = std::clamp(playhead, lo, hi);
+                            new_length = end - new_start;
+                            trim_shift = new_start - start;
+                        } else {
+                            if (playhead > end - min_length)
+                                return;
+                            new_start = playhead;
+                            new_length = end - playhead;
+                        }
+                    } else {
+                        if (playhead < start + min_length)
+                            return;
+                        new_length = playhead - start;
+                        if (kind == 1)
+                            new_length = std::min(new_length, double(anim::kDurationMax) - start);
+                        if (new_length < min_length)
+                            return;
+                    }
+                    new_start = std::round(new_start * 10000.0) / 10000.0;
+                    new_length = std::round(new_length * 10000.0) / 10000.0;
+                    if (new_start == start && new_length == length)
+                        return;
+                    CameraPose p{};
+                    if (kind == 1) {
+                        const anim::Strip& st = timeline->strips[std::size_t(index)];
+                        p[0] = 1;
+                        p[1] = new_start;
+                        p[2] = new_length;
+                        // Trimming the in-point keeps the clip's frames in place.
+                        p[3] = std::clamp(double(st.trim_in) + trim_shift * double(st.speed), 0.0,
+                                          double(anim::kTrimMax));
+                        p[4] = st.speed;
+                        p[5] = (st.loop ? anim::kStripLoop : 0u) |
+                               (st.in_place ? anim::kStripInPlace : 0u);
+                        d.send(EditorAction::SceneAnimClip, double(index), &p);
+                    } else if (kind == 5) {
+                        p[0] = stage_fx::kEditMove;
+                        p[1] = std::min(new_start, double(stage_fx::kStartMax));
+                        p[2] = new_length;
+                        d.send(EditorAction::SceneAnimFxEdit, double(index), &p);
+                    } else {
+                        p[0] = camera_cuts::kCutEdit;
+                        p[1] = new_start;
+                        p[2] = new_length;
+                        d.send(EditorAction::SceneAnimCut, double(index), &p);
+                    }
+                };
+                if (pressed(ImGuiKey_A, true, false)) {
+                    // Select all: every clip strip, pose and move key and FX cue.
+                    clear_sel();
+                    if (timeline) {
+                        for (std::size_t i = 0; i < timeline->strips.size(); ++i)
+                            anim_.multi_sel.push_back({1, int(i), 0, 0.f, 0.f});
+                        for (std::size_t i = 0; i < timeline->poses.size(); ++i)
+                            anim_.multi_sel.push_back({2, int(i), 0, 0.f, 0.f});
+                        for (std::size_t i = 0; i < timeline->moves.size(); ++i)
+                            anim_.multi_sel.push_back({3, int(i), 0, 0.f, 0.f});
+                    }
+                    for (std::uint32_t i = 0; i < fx_count; ++i)
+                        anim_.multi_sel.push_back({5, int(i), fx->cues[i].id, 0.f, 0.f});
+                    sync_primary_from_multi();
+                } else if (pressed(ImGuiKey_C, true, false)) {
+                    const auto items = selection();
+                    CameraPose none{};
+                    if (stage(items))
+                        d.send(EditorAction::SceneAnimClipboard, double(kAnimClipCopy), &none);
+                } else if (pressed(ImGuiKey_V, true, false)) {
+                    CameraPose p{};
+                    p[0] = playhead;
+                    d.send(EditorAction::SceneAnimClipboard, double(kAnimClipPaste), &p);
+                } else if (pressed(ImGuiKey_D, true, false)) {
+                    const auto items = selection();
+                    CameraPose p{};
+                    p[0] = playhead;
+                    if (stage(items))
+                        d.send(EditorAction::SceneAnimClipboard, double(kAnimClipDuplicate), &p);
+                } else if (pressed(ImGuiKey_LeftBracket, false, false)) {
+                    align(false, false);
+                } else if (pressed(ImGuiKey_RightBracket, false, false)) {
+                    align(true, false);
+                } else if (pressed(ImGuiKey_LeftBracket, false, true)) {
+                    align(false, true);
+                } else if (pressed(ImGuiKey_RightBracket, false, true)) {
+                    align(true, true);
+                } else if (pressed(ImGuiKey_Home, false, false)) {
+                    jump(0.0);
+                } else if (pressed(ImGuiKey_End, false, false)) {
+                    jump(double(duration));
+                }
+            }
+        }
         // Blend: + Chain's default crossfade (0..1 s), presentation state the
         // Browse clips popup and the Clips page share.
         k::PaintText(dl, k::Role::Small, "Blend", screen(kBlendX, 25), 14, t::U32(t::text_muted));
@@ -1412,7 +1638,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float lock_bottom = lane_top(lanes.front()) + kCameraLane - 1;
     const bool lock_visible = lock_bottom > kLanesY && lock_top < lanes_bottom;
     const bool lock_live =
-        camera_count > 0 && has_tracks && editable && state.owner == EditorOwner::Panel;
+        camera_count > 0 && transport && editable && state.owner == EditorOwner::Panel;
     if (!lock_live && editor_anim_camera_lock())
         editor_set_anim_camera_lock(false);
     // C flips Cam / Free under the same guards as Space: never while typing,
@@ -1643,7 +1869,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.group_max_delta = std::max(0.0, max_d);
     };
 
-    const bool gestures = editable && has_tracks;
+    const bool gestures = editable && transport;
     // A double click on the ruler fits the whole timeline.
     const bool ruler_fit = hovered && in_ruler && mouse_x >= kTrackX &&
                            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
@@ -1793,12 +2019,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                   : timeline->moves[std::size_t(hit_index)].time;
                 anim_.draft_time = anim_.origin_time;
             }
-        } else if (has_tracks && in_ruler) {
+        } else if (transport && in_ruler) {
             // The ruler always scrubs the playhead.
             anim_.drag = DragScrub;
             anim_.scrub_time = scrub_at(mouse.x);
             sr::set_anim_scrub(anim_.scrub_time);
-        } else if (has_tracks && lane_hit && hit_kind == 0 && mouse_x >= kTrackX) {
+        } else if (transport && lane_hit && hit_kind == 0 && mouse_x >= kTrackX) {
             // Empty lane space: dragging draws an After Effects marquee box to
             // multi-select strips & keys; a plain click clears selection and
             // moves the playhead (Camera lane still scrubs directly).
@@ -3244,7 +3470,6 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     char empty_tip[96];
                     capture_hint(CaptureHint::LockEmpty, nullptr, empty_tip, sizeof(empty_tip));
                     k::ShowTooltip(!camera_count ? empty_tip
-                                   : !has_tracks ? kCameraLockNoTrackTip
                                    : on          ? kCameraLockOnTip
                                                  : kCameraLockOffTip);
                 }
@@ -4143,9 +4368,10 @@ double anim_panel_time() noexcept {
     const auto timeline = editor_scene_anim_snapshot();
     if (!timeline)
         return 0.0;
-    if (!timeline->active())
+    const auto clock = sr::anim_clock();
+    if (!clock.running)
         return double(timeline->playhead);
-    const double time = sr::anim_clock().time;
+    const double time = clock.time;
     return std::isfinite(time) ? std::clamp(time, 0.0, double(timeline->duration)) : 0.0;
 }
 
@@ -4338,8 +4564,10 @@ void anim_sync_playhead(EditorAction action) noexcept {
     // Capture syncs only on a Stage: Replay captures keep their own timing.
     if (action == EditorAction::Capture && !editor_snapshot().stage)
         return;
+    // An empty timeline's clock runs too (it scrubs and plays), so its
+    // playhead syncs like any other.
     const auto timeline = editor_scene_anim_snapshot();
-    if (!timeline || !timeline->active())
+    if (!timeline)
         return;
     // The dock just committed a playhead (a key click, a menu capture time)
     // that this publication does not show yet: it is already the authority.

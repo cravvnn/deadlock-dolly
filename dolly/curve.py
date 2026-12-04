@@ -96,12 +96,17 @@ def sample_channel(project: Project, name: str, start: float, end: float,
     samples = max(2, min(256, samples))
     interpolation = project.lens_interpolation if name == "aspect_ratio" else project.interpolation
     times = {start + (end - start) * index / (samples - 1) for index in range(samples)}
+    previous = None
     for key in project.keyframes:
         key_time = float(key.time)
+        # A Step ease holds its key's value up to the next key, then jumps.
+        stepped = interpolation == "step" or (previous is not None and previous.ease == "step"
+                                              and previous.ease_bezier is None)
         if start <= key_time <= end:
             times.add(key_time)
-            if interpolation == "step" and key_time > start:
+            if stepped and key_time > start:
                 times.add(math.nextafter(key_time, -math.inf))
+        previous = key
     channel = project.camera_channel_samples(name)
     return [(time, channel.evaluate(time)) for time in sorted(times)]
 

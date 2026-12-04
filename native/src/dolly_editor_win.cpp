@@ -1268,7 +1268,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::DeleteCamera || action == EditorAction::UndoShot ||
         action == EditorAction::RedoShot || action == EditorAction::SetCameraTime ||
         action == EditorAction::SetCameraRoll || action == EditorAction::SetCameraPosition ||
-        action == EditorAction::SetCameraCurveValue ||
+        action == EditorAction::SetCameraCurveValue || action == EditorAction::SetCameraEase ||
         action == EditorAction::SetCameraPositionTangents || action == EditorAction::SetFraming ||
         action == EditorAction::SeekCamera ||
         (action >= EditorAction::SetAttachTarget && action <= EditorAction::AttachReset) ||
@@ -1342,6 +1342,16 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 !valid_visualization_tangent_action(*path, value, curve_request) :
                 !valid_visualization_curve_action(*path, value, curve_request,
                                                  action == EditorAction::SelectCurveCamera)))
+            return false;
+    }
+    if (action == EditorAction::SetCameraEase) {
+        EditorCameraList list{};
+        const auto path = visualization_snapshot();
+        if (!pose_override || !state.ready || !state.focused || !state.paused || state.busy ||
+            state.playing || state.attach_preview || state.owner != EditorOwner::Panel ||
+            !editor_camera_list(list) || list.total != state.camera_count || !path ||
+            path->camera_count() != list.total || path->project_revision() != list.revision ||
+            !valid_visualization_ease_action(*path, value, *pose_override))
             return false;
     }
     if (action == EditorAction::SetCameraPosition) {
@@ -1500,6 +1510,43 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
          !camera_cuts::valid_action(unsigned(action) - unsigned(EditorAction::SceneAnimCamera),
                                     value, pose_override->data())))
         return false;
+    // Anim clipboard (208): the op in `value`; a stage carries the kind, a
+    // chunk base and five 48-bit index masks, paste / duplicate the playhead.
+    // The desktop resolves every index against the saved shot.
+    if (action == EditorAction::SceneAnimClipboard) {
+        if (!pose_override || !state.ready || state.busy || state.playing ||
+            state.attach_preview || state.renderlock_exporting ||
+            editor_recording_locks_cameras(editor_recording_status().state) ||
+            !std::isfinite(value) || value != std::floor(value) || value < kAnimClipBegin ||
+            value > kAnimClipDuplicate)
+            return false;
+        const auto& p = *pose_override;
+        for (unsigned i = 0; i < 7; ++i)
+            if (!std::isfinite(p[i]))
+                return false;
+        const unsigned op = unsigned(value);
+        unsigned used = 0;
+        if (op == kAnimClipStage) {
+            used = 7;
+            const double kind = p[0];
+            if (kind != 1 && kind != 2 && kind != 3 && kind != 5 && kind != 8)
+                return false;
+            if (p[1] < 0 || p[1] > 1.0e6 || p[1] != std::floor(p[1]) ||
+                std::fmod(p[1], double(kAnimClipChunk)) != 0)
+                return false;
+            constexpr double kMaskLimit = double(std::uint64_t(1) << kAnimClipMaskBits);
+            for (unsigned i = 2; i < 7; ++i)
+                if (p[i] < 0 || p[i] >= kMaskLimit || p[i] != std::floor(p[i]))
+                    return false;
+        } else if (op == kAnimClipPaste || op == kAnimClipDuplicate) {
+            used = 1;
+            if (p[0] < 0 || p[0] > double(anim::kDurationMax))
+                return false;
+        }
+        for (unsigned i = used; i < 7; ++i)
+            if (p[i] != 0.0)
+                return false;
+    }
     // Prop attachment (194): the packed request in `value`, the prop's new
     // position / angles / scale in the pose (local on attach, world on
     // detach); the desktop re-validates both indices against the shot.

@@ -375,6 +375,9 @@ void clear_anim_overrides() noexcept;
 // What the timeline showed on the last game tick, for the dock's playhead.
 struct AnimClock {
     bool active = false;     // a timeline with at least one track
+    // The clock runs (scrub, Play, Loop) whenever a timeline block is
+    // published, even an empty one or one with camera keys only.
+    bool running = false;
     double time = 0.0;       // timeline seconds
     bool playing = false;    // the dock's Play
     bool scrubbing = false;  // a live scrub holds the time

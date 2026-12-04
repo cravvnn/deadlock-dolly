@@ -133,6 +133,7 @@ static void stage_ui_captures(const char* output) {
     dolly::anim_timeline_stub = timeline;
     sr::anim_clock_stub = {};
     sr::anim_clock_stub.active = true;
+    sr::anim_clock_stub.running = true;
     sr::anim_clock_stub.duration = 4.0f;
     sr::anim_clock_stub.loop = true;
 

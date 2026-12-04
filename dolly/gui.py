@@ -4182,7 +4182,8 @@ class DollyApp:
                 list(self.project.objects), active=active, selected=self._scene_selected,
                 cache_dir=str(vpk_models.default_cache_dir()),
                 prewarmed=self._vpk_thumbs_warmed,
-                anim=getattr(self.project, "anim_timeline", None) or {},
+                anim=(getattr(self.project, "anim_timeline", None)
+                      or dict(getattr(self, "_anim_idle", None) or {})),
                 anim_playhead=float(getattr(self, "_anim_playhead", 0.0) or 0.0),
                 anim_playhead_epoch=int(getattr(self, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF,
                 anim_autokey=bool(getattr(self, "_anim_autokey_enabled", False)))
@@ -5588,6 +5589,37 @@ class DollyApp:
             else:
                 self._change_curve_key(index, key.time, value)
 
+    def _change_camera_ease(self, index, ease, bezier=None):
+        """Commit one camera segment ease (the Ease bar or a gold Bezier handle) as one
+        Undo step: a preset ("linear", "smooth", "step") or custom handles."""
+        if not self._shot_edit_ready():
+            self._refresh_curve()
+            return False
+
+        def operation():
+            if (not isinstance(index, int) or isinstance(index, bool)
+                    or not 0 <= index < len(self.project.keyframes) - 1):
+                raise ValueError("Choose a camera key with a next key to ease toward.")
+            selected = self._selection_index(self.camera_tree)
+            if selected not in (index, index + 1):
+                raise ValueError("The selected camera changed. Select its ease again.")
+            candidate = copy.deepcopy(self.project)
+            if not candidate.set_camera_ease(index, ease, bezier):
+                return False
+            candidate.validate()
+            with _history_group(self):
+                self._commit_project(candidate, candidate.keyframes[selected].time)
+            label = ("custom Bezier" if bezier is not None else
+                     {"linear": "Linear", "smooth": "Easy Ease", "step": "Step"}.get(ease, "the shot's"))
+            self.status_text.set(f"Camera {index + 1:02d} to {index + 2:02d}: {label} ease. "
+                                 "Preview to check the move.")
+            return True
+
+        try:
+            return self._guard("Edit camera ease", operation)
+        finally:
+            self._refresh_curve()
+
     def _change_camera_tangent(self, index, channel, mode, incoming=None, outgoing=None):
         """Commit one XYZ handle gesture through the normal shot/history path."""
         if not self._shot_edit_ready():
@@ -5809,6 +5841,8 @@ class DollyApp:
                 key.curve_roll = existing.curve_roll if key.roll == shown else key.roll
                 key.roll = existing.roll
             key.tangents = copy.deepcopy(existing.tangents)
+            key.ease = existing.ease
+            key.ease_bezier = existing.ease_bezier
             keys = list(self.project.keyframes)
             if any(i != index and existing.time == key.time for i, existing in enumerate(keys)):
                 raise ValueError("Another keyframe already exists at that shot time.")
@@ -6867,6 +6901,9 @@ class DollyApp:
         self._scene_selected = -1
         self._anim_playhead = 0.0
         self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
+        self._anim_idle = {}
+        self._anim_clipboard = None
+        self._anim_clip_staged = None
         self.file_path = None
         self.dirty = False
         self._refresh_project()
@@ -6888,6 +6925,9 @@ class DollyApp:
             self._scene_selected = -1
             self._anim_playhead = 0.0
             self._anim_playhead_epoch = (int(getattr(self, "_anim_playhead_epoch", 0) or 0) + 1) & 0xFFFFFFFF
+            self._anim_idle = {}
+            self._anim_clipboard = None
+            self._anim_clip_staged = None
             self.file_path = Path(path)
             self.dirty = False
             self._refresh_project()

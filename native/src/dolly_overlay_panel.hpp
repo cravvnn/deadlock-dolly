@@ -8,6 +8,7 @@
 #include "imgui.h"
 #include <memory>
 #include <string>
+#include <vector>
 struct ImGuiSettingsHandler;
 
 namespace dolly {
@@ -81,11 +82,13 @@ public:
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open();
     }
     bool curve_gesture_active() const noexcept {
-        return curve_anim_drag_.active || curve_bezier_drag_.active || curve_editing();
+        return curve_anim_drag_.active || curve_bezier_drag_.active ||
+               curve_camera_ease_drag_.active || curve_editing();
     }
     void clear_curve_and_anim_holds() noexcept {
         curve_anim_pending_ = {};
         curve_camera_pending_ = {};
+        curve_camera_ease_hold_ = {};
         anim_.hold_kind = 0;
         clear_curve_preview();
     }
@@ -315,6 +318,8 @@ public:
     ImVec4 curve_source_rect() const noexcept { return curve_source_rect_; }
     ImVec4 curve_normalize_rect() const noexcept { return curve_normalize_rect_; }
     ImVec4 curve_ease_rect(unsigned i) const noexcept { return i < 3 ? curve_ease_rects_[i] : ImVec4(); }
+    // The rail Camera graph's Position / Rotation / Framing tabs.
+    ImVec4 curve_group_rect(unsigned i) const noexcept { return i < 3 ? curve_group_rects_[i] : ImVec4(); }
     ImVec4 curve_anim_plot_rect() const noexcept { return curve_anim_plot_rect_; }
     ImVec2 curve_anim_key_point(std::size_t index) const noexcept {
         return index < curve_anim_points_.size() ? curve_anim_points_[index] : ImVec2();
@@ -335,6 +340,28 @@ public:
     // An edit sent but not yet published: the graph keeps showing it.
     bool curve_anim_commit_pending() const noexcept { return curve_anim_pending_.active; }
     bool curve_camera_commit_pending() const noexcept { return curve_camera_pending_.active; }
+    // The rail's camera Bezier ease handles on screen (zero while hidden): 0
+    // the selected key's right (outgoing) handle, 1 the partner handle on that
+    // segment (first key only), 2 its left (incoming) handle; the drag, its
+    // segment and draft x1, y1, x2, y2, and a released ease held until the
+    // camera list revision publishes.
+    ImVec2 curve_camera_handle_point(unsigned handle) const noexcept {
+        return handle < 3 ? curve_camera_handle_points_[handle] : ImVec2();
+    }
+    bool curve_camera_ease_dragging() const noexcept { return curve_camera_ease_drag_.active; }
+    int curve_camera_ease_segment() const noexcept { return curve_camera_ease_drag_.segment; }
+    double curve_camera_ease_handle(unsigned i) const noexcept {
+        return i < 4 ? curve_camera_ease_drag_.handles[i] : 0.0;
+    }
+    bool curve_camera_ease_held() const noexcept { return curve_camera_ease_hold_.active; }
+    std::uint32_t curve_camera_ease_held_word() const noexcept { return curve_camera_ease_hold_.word; }
+    // The camera curve drawn by C++ for the drafted / held segment last frame
+    // (screen px; empty when no segment is overridden).
+    const std::vector<ImVec2>& curve_camera_draft_line() const noexcept { return curve_camera_draft_line_; }
+    // Whether the Anim dock's After Effects shortcuts listened last frame.
+    bool anim_shortcuts_live() const noexcept { return anim_.shortcuts_live; }
+    // The Scene viewport's copied object (Ctrl+C), 0 when none.
+    std::uint32_t scene_clipboard_uid() const noexcept { return scene_clipboard_uid_; }
     // The Move / Face graph's held value range and time window.
     double curve_anim_view_low() const noexcept { return curve_anim_view_[0]; }
     double curve_anim_view_high() const noexcept { return curve_anim_view_[1]; }
@@ -781,6 +808,9 @@ private:
         ImVec4 overlap_rect{};
         // Auto-Key: a click held until the publication agrees (or 1 s).
         int autokey_pending = -1;
+        // The After Effects shortcuts (Ctrl+C / V / D / A, [ ], Alt+[ ],
+        // Home / End) listened this frame.
+        bool shortcuts_live = false;
         double autokey_until = -1;
         bool autokey_shown = false;
         int trims_drawn = 0, crossfades_drawn = 0, fx_crossfades_drawn = 0;
@@ -920,6 +950,28 @@ private:
         ImVec2 mouse{};
     } curve_bezier_drag_;
     ImVec2 curve_bezier_points_[3]{};
+    // The rail camera graph's Bezier ease handle drag: `segment` the key
+    // whose outgoing segment the handle shapes, `handle` 0 (x1, y1) or 1 (x2,
+    // y2), `slot` the shown handle (0 right, 1 partner, 2 left); `original`
+    // the segment's ease word before the drag.
+    struct CurveCameraEaseDrag {
+        bool active = false;
+        int segment = -1, handle = 0, slot = 0;
+        double handles[4]{};
+        std::uint32_t original = 0;
+    } curve_camera_ease_drag_;
+    // A released camera ease (handle drag, Ease bar or F9) held on screen
+    // until the camera list revision advances (or a short timeout).
+    struct CurveCameraEaseHold {
+        bool active = false;
+        int segment = -1;
+        std::uint32_t word = 0, revision = 0;
+        std::uint64_t session = 0;
+        double until = 0;
+    } curve_camera_ease_hold_;
+    ImVec2 curve_camera_handle_points_[3]{};
+    std::vector<ImVec2> curve_camera_draft_line_;
+    std::uint32_t scene_clipboard_uid_ = 0;
     // A released Move / Face edit held on screen until the timeline's
     // sequence advances (or a short timeout): 1 value / time, 2 Bezier
     // handles, 3 an easing preset.
@@ -960,7 +1012,7 @@ private:
     std::shared_ptr<const VisualizationPath> curve_last_graph_;
     double curve_last_graph_at_ = -1e30;
     bool curve_showing_last_ = false;
-    ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_ease_rects_[3]{};
+    ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_ease_rects_[3]{}, curve_group_rects_[3]{};
     ImVec4 curve_anim_plot_rect_{};
     std::vector<ImVec2> curve_anim_points_;
     char curve_value_pill_[64]{};

@@ -28,7 +28,8 @@ from tkinter import ttk
 
 from . import anim_timeline, rig_pose, ui_theme
 from .curve import POSITION_LIMIT, PositionBounds, TimelineView, hit_key, sample_channel
-from .path import ASPECT_MAX, ASPECT_MIN, CURVE_CHANNELS, TANGENT_MODES, Project, branch_values, channel_value
+from .path import (ASPECT_MAX, ASPECT_MIN, CAMERA_EASE_PRESETS, CURVE_CHANNELS, TANGENT_MODES, Project,
+                   branch_values, camera_ease_handles, camera_key_ease, channel_value)
 from .ui import art, fonts, kit_styles
 from .ui.kit_controls import KitButton
 from .ui.scale import chars, even_px, px, scaler, ui_scale
@@ -518,7 +519,7 @@ class CurveWorkspaceState:
     def samples(self,project,channel,start,end):
         interpolation=project.lens_interpolation if channel=="aspect_ratio" else project.interpolation
         key=(id(project),self.context,channel,start,end,interpolation,project.rotation_mode,project.standard_aspect,
-             tuple((frame.time,channel_value(frame,channel),frame.tangents.get(channel))
+             tuple((frame.time,channel_value(frame,channel),frame.tangents.get(channel),frame.ease,frame.ease_bezier)
                    for frame in project.keyframes))
         item=self._sample_cache.get(key)
         if item is not None and item[0] is project:
@@ -627,14 +628,33 @@ def _draw_normalized(canvas, bounds, pairs, color, dp):
                            dash=dp((4, 4)), tags="normalized")
 
 
+def camera_ease_choice(key):
+    """The Ease bar's choice for a camera key's outgoing segment: 0 Linear, 1 Easy
+    Ease, 2 Step, None for custom handles or the shot's own interpolation."""
+    ease = camera_key_ease(key)
+    if ease == "linear":
+        return 0
+    if ease == "step":
+        return 2
+    if isinstance(ease, tuple):
+        for number, preset in enumerate(("linear", "smooth")):
+            if list(ease) == anim_timeline.quantize_bezier(list(CAMERA_EASE_PRESETS[preset])):
+                return number
+    return None
+
+
 def _ease_bar(parent, command):
     """The Ease bar: Linear | Easy Ease | Step kit tabs side by side."""
     frame = _frame(parent)
-    _label(frame, "Ease").grid(row=0, column=0, sticky="w", padx=(0, px(ui_scale(parent), 8)))
+    scale = ui_scale(parent)
+    # A hairline sets the Ease bar apart from the controls before it.
+    tk.Frame(frame, width=max(1, px(scale, 1)), height=px(scale, 18), background=ui_theme.TOKENS["edge"],
+             borderwidth=0, highlightthickness=0).grid(row=0, column=0, padx=(0, px(scale, 10)))
+    _label(frame, "Ease").grid(row=0, column=1, sticky="w", padx=(0, px(scale, 8)))
     buttons = []
     for number, label in enumerate(EASE_LABELS):
         button = ttk.Button(frame, text=label, style=TAB_STYLES[0], command=lambda number=number: command(number))
-        button.grid(row=0, column=number+1)
+        button.grid(row=0, column=number+2)
         buttons.append(button)
     return frame, buttons
 
@@ -667,10 +687,9 @@ class CameraCurveLane(tk.Frame):
         self._responsive_width = None
         self._responsive_mode = None
         self._tangent_error = ""
-        self._handle_side = None
         self._handle_points = {}
-        self._handle_delta = None
         self._handle_radius = 9.0
+        self._ease_drag = None
         self._context_text = ""
         fixed = workspace.fixed_lane_height
         self.columnconfigure(0, weight=1)
@@ -813,45 +832,43 @@ class CameraCurveLane(tk.Frame):
             room = max(0, self.winfo_width()-used-px(self.scale, FIELD_WIDTH)-self._px(60))
         _configure_changed(self.context_label, text=_elide(self.context_label, text, room))
 
+    def ease_target(self):
+        """The segment the Ease bar sets: the selected key's outgoing one (the last
+        key's incoming one), or None."""
+        index, count = self.selected_index, len(self.project.keyframes)
+        if index is None or count < 2 or not 0 <= index < count:
+            return None
+        return index if index+1 < count else index-1
+
+    def ease_editable(self):
+        return (callable(self.workspace.on_ease_change) and self.ease_target() is not None
+                and self.state.editable(self.selected_index))
+
     def ease_state(self):
-        """``(enabled, current)`` of the Ease bar: Easy Ease is Auto tangents, Linear the
-        secant slopes; Step only holds Move and Face keys."""
-        index = self.selected_index
-        if self.group != 0 or not self.state.tangent_editable(index, self.channel):
+        """``(enabled, current)`` of the Ease bar, on every group: Linear, Easy Ease
+        (the After Effects S-curve) or Step for the target segment's position,
+        rotation and framing; ``current`` is None for custom handles or a segment
+        without an authored ease."""
+        if not self.ease_editable():
             return False, None
-        tangent = self.project.camera_tangent(index, self.channel)
-        if tangent.mode == "auto":
-            return True, 1
-        secant = secant_slopes(self.project, index, self.channel)
-        slopes = self.project.camera_tangent_slopes(index, self.channel)
-        if secant is not None and all(a is not None and b is not None and abs(a-b) <= 1e-9*max(1.0, abs(b))
-                                      for a, b in zip(slopes, secant)):
-            return True, 0
-        return True, None
+        return True, camera_ease_choice(self.project.keyframes[self.ease_target()])
 
     def set_ease(self, number):
-        """Linear: aim both slopes at the neighbours. Easy Ease (F9): automatic smooth tangents."""
+        """Linear | Easy Ease (F9) | Step on the target segment (custom handles drop)."""
         enabled, current = self.ease_state()
-        if not enabled or number == current or number not in (0, 1) or not self.workspace.settle_numeric():
+        if (not enabled or number == current or number not in (0, 1, 2) or self._ease_drag is not None
+                or not self.workspace.settle_numeric()):
             return "break"
         self.workspace.clear_preview()
         self.workspace.cancel_edits()
-        if not self.state.begin_tangent(self.selected_index, self.channel):
-            return "break"
-        if number == 1:
-            self.state.commit_tangent("auto")
-        else:
-            secant = secant_slopes(self.project, self.selected_index, self.channel)
-            if secant is None:
-                self.state.cancel()
-                return "break"
-            if self.state.tangent_preview("broken", *secant) is None:
-                self._tangent_error = self.state.tangent_error or "This slope cannot be represented safely"
-                self.state.cancel()
-            else:
-                self.state.commit_tangent("broken", *secant)
-        self.workspace.redraw()
+        self._send_ease(self.ease_target(), ("linear", "smooth", "step")[number], None)
         return "break"
+
+    def _send_ease(self, index, ease, bezier):
+        try:
+            self.workspace.on_ease_change(index, ease, None if bezier is None else tuple(bezier))
+        finally:
+            self.workspace.redraw()
 
     def _sync_value(self):
         if self._editing_value and not self._value_current():
@@ -871,7 +888,7 @@ class CameraCurveLane(tk.Frame):
         ease_enabled, current = self.ease_state()
         for number, button in enumerate(self.ease_buttons):
             _configure_changed(button, style=TAB_STYLES[1 if number == current else 0],
-                               state="normal" if ease_enabled and number < 2 else "disabled")
+                               state="normal" if ease_enabled else "disabled")
         reason = ("Pause playback or finish recording to edit" if not self.state.enabled else
                   "Select a camera key" if self.selected_index is None and self.project.keyframes else
                   "Attached camera: edit attachment offsets" if self.selected_index is not None
@@ -883,8 +900,6 @@ class CameraCurveLane(tk.Frame):
         hint, color = reason, ui_theme.TOKENS["warn"] if self._value_error else ui_theme.TOKENS["dim"]
         if self._tangent_error:
             hint, color = self._tangent_error, ui_theme.TOKENS["warn"]
-        elif not hint and self.group == 0 and self.project.keyframes and self.project.interpolation != "smooth":
-            hint = "Ease and the gold handles apply in Smooth interpolation; saved slopes are kept"
         _configure_changed(self.hint, text=hint, foreground=color)
         # One full-height graph: the hint line shows only a warning or a typed draft.
         shown = bool(hint)
@@ -1018,7 +1033,7 @@ class CameraCurveLane(tk.Frame):
             canvas.create_line(bounds.left, y, bounds.right, y, fill=colors["muted"], dash=dp((1, 5)))
         draft_offset = branch_offset(self.project,project,self.channel) if self._preview is not None else 0.0
         line(project,accent,offset=draft_offset,width=1.5*self.scale,tag="current")
-        self._draw_tangent_handles(project, bounds)
+        self._draw_ease_handles(project, bounds, draft_offset)
         self._points = [
             (px, min(max(py, bounds.top + dp(2)), bounds.bottom - dp(2)))
             for px, py in (bounds.point(key.time, value + draft_offset)
@@ -1046,39 +1061,72 @@ class CameraCurveLane(tk.Frame):
     def _draw_plate(self, width, height):
         _draw_plate(self.canvas, self.scale, width, height)
 
-    def _draw_tangent_handles(self, project, bounds, accent=None):
-        """Gold left (arrival) and right (departure) handles on the selected key."""
-        index = self.selected_index
-        if self.group != 0 or not self.state.tangent_editable(index, self.channel):
-            return
-        key = project.keyframes[index]
-        value = channel_value(key, self.channel)
+    def _segment_screen(self, project, first, bounds, offset=0.0):
+        """Segment ``first`` .. ``first+1`` on screen and its signed vertical span (a
+        flat segment uses 48 px, as the Move / Face graph does)."""
+        scale = self.scale
+        values = display_values(project, self.channel)
+        keys = project.keyframes
+        p0 = bounds.point(keys[first].time, values[first]+offset)
+        p1 = bounds.point(keys[first+1].time, values[first+1]+offset)
+        p0 = (p0[0], min(max(p0[1], bounds.top+2*scale), bounds.bottom-2*scale))
+        p1 = (p1[0], min(max(p1[1], bounds.top+2*scale), bounds.bottom-2*scale))
+        flat = abs(p1[1]-p0[1]) < 24.0*scale
+        dy = ((48.0*scale) if (p0[1]-bounds.top < 64.0*scale) else (-48.0*scale)) if flat else (p1[1]-p0[1])
+        return p0, p1, flat, dy
+
+    _handle_screen = staticmethod(lambda p0, p1, flat, dy, side, hx, hy: (
+        p0[0]+hx*(p1[0]-p0[0]),
+        p0[1]+hy*dy if not flat or side == "out" else p1[1]+(1.0-hy)*dy))
+
+    def _ease_sides(self, project):
+        """``(side, first segment key)`` of the selected key's handles: its right
+        ("out", x1 / y1 of its segment) and left ("in", x2 / y2 of the previous
+        one); the first key also shows its segment's partner handle."""
+        index, count = self.selected_index, len(project.keyframes)
+        if index is None or count < 2 or not 0 <= index < count:
+            return ()
+        sides = []
+        if index+1 < count:
+            sides.append(("out", index))
+            if index == 0:
+                sides.append(("in", 0))
+        if index > 0:
+            sides.append(("in", index-1))
+            if index+1 == count:
+                sides.append(("out", index-1))
+        return tuple(sides)
+
+    def _draw_ease_handles(self, project, bounds, offset=0.0):
+        """After Effects ease handles: gold circles on the selected key's sides (a
+        Step segment shows none). A handle's x is the share of the segment's time,
+        its y the progress toward the next key's value."""
         scale = max(.75, min(3.0, float(self.tk.call("tk", "scaling"))/(4/3)))
         self._handle_radius = 9*scale
-        key_x, key_y = bounds.point(key.time, value)
-        arm_color = _blend(EASE_GOLD, ui_theme.TOKENS["field"], .7)
-        for side, delta, slope in zip(("incoming", "outgoing"), tangent_times(project, index),
-                                      project.camera_tangent_slopes(index, self.channel)):
-            if side == self._handle_side and self._handle_delta is not None:
-                delta = self._handle_delta
-                x, y = bounds.point(key.time+delta, value+delta*slope)
-                handle = (x, y, delta) if math.isfinite(y) else None
-            else:
-                handle = tangent_handle(bounds, key.time, value, delta, slope, scale)
-            if handle is None:
+        if not self.ease_editable():
+            return
+        arm = _blend(EASE_GOLD, ui_theme.TOKENS["field"], .7)
+        drag = self._ease_drag
+        for side, first in self._ease_sides(project):
+            key = project.keyframes[first]
+            if drag is not None and drag["first"] == first:
+                handles = drag["handles"]
+            elif camera_key_ease(key) == "step":
                 continue
-            x, y, delta = handle
-            for path in clipped_paths(bounds, [(key.time, value),
-                                               (key.time+delta, value+delta*slope)]):
-                self.canvas.create_line(*(coordinate for point in path for coordinate in point),
-                                        fill=arm_color, width=max(1, scale), tags="tangent-line")
-            if (bounds.left <= x <= bounds.right and bounds.top <= y <= bounds.bottom
-                    and (x-key_x)**2+(y-key_y)**2 >= (18*scale)**2):
-                self._handle_points[side] = x, y, delta
+            else:
+                handles = camera_ease_handles(key)
+            p0, p1, flat, dy = self._segment_screen(project, first, bounds, offset)
+            if p1[0]-p0[0] < 12.0*scale:
+                continue
+            slot = 0 if side == "out" else 2
+            x, y = self._handle_screen(p0, p1, flat, dy, side, handles[slot], handles[slot+1])
+            anchor = p0 if side == "out" else p1
+            self.canvas.create_line(anchor[0], anchor[1], x, y, fill=arm, width=max(1, scale), tags="ease-line")
+            if bounds.left-1 <= x <= bounds.right+1 and bounds.top-1 <= y <= bounds.bottom+1:
+                self._handle_points[(side, first)] = (x, y)
                 radius = 3.5*scale
-                self.canvas.create_oval(x-radius, y-radius, x+radius, y+radius,
-                                        fill=EASE_GOLD, outline=EASE_GOLD,
-                                        width=1.5*scale, tags=("tangent-handle", "tangent-"+side))
+                self.canvas.create_oval(x-radius, y-radius, x+radius, y+radius, fill=EASE_GOLD,
+                                        outline=EASE_GOLD, tags=("ease-handle", "ease-"+side))
 
     _blend = staticmethod(_blend)
 
@@ -1095,10 +1143,12 @@ class CameraCurveLane(tk.Frame):
         self.canvas.focus_set()
         self.workspace.cancel_edits()
         self._tangent_error = ""
-        for side, (x, y, delta) in self._handle_points.items():
-            if ((event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2
-                    and self.state.begin_tangent(self.selected_index, self.channel)):
-                self._handle_side, self._handle_delta = side, delta
+        self._ease_drag = None
+        for (side, first), (x, y) in self._handle_points.items():
+            if (event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2 and self.ease_editable():
+                key = self.project.keyframes[first]
+                self._ease_drag = {"side": side, "first": first, "handles": list(camera_ease_handles(key)),
+                                   "original": (key.ease, key.ease_bezier), "result": None}
                 self._drag_bounds, self._drag_press_y = self._bounds, event.y
                 return "break"
         index = hit_key(self._points, event.x, event.y, self._px(12))
@@ -1114,7 +1164,7 @@ class CameraCurveLane(tk.Frame):
         # click to select, then a drag, must still start an editable gesture.
         if (hit_key(self._points, event.x, event.y, self._px(12)) is not None
                 or any((event.x-x)**2+(event.y-y)**2 <= self._handle_radius**2
-                       for x, y, _delta in self._handle_points.values())):
+                       for x, y in self._handle_points.values())):
             self._press(event)
         else:
             self.workspace.frame_all()
@@ -1123,8 +1173,8 @@ class CameraCurveLane(tk.Frame):
     def _motion(self, event):
         if self._drag_bounds is None:
             return
-        if self._handle_side is not None:
-            return self._move_tangent_handle(event)
+        if self._ease_drag is not None:
+            return self._move_ease_handle(event)
         if not self.state.current() or self.state.gesture.channel != self.channel:
             self._cancel()
             return
@@ -1154,41 +1204,36 @@ class CameraCurveLane(tk.Frame):
         self.workspace.offer_preview(self._preview, edit)
         self._redraw()
 
-    def _move_tangent_handle(self, event):
-        if not self.state.tangent_current():
+    def _move_ease_handle(self, event):
+        """Drag a gold handle in 2D: the segment bends live (a drafted Project drawn
+        in place) and snaps within a few pixels to Linear or Easy Ease."""
+        drag, bounds = self._ease_drag, self._drag_bounds
+        first, side = drag["first"], drag["side"]
+        if not self.ease_editable() or not 0 <= first < len(self.project.keyframes)-1:
             return self._cancel()
-        edit = self.state.gesture
-        bounds = self._drag_bounds
-        value_delta = bounds.value_at(event.y)-bounds.value_at(self._drag_press_y)
-        slopes = list(edit.slopes)
-        side = 0 if self._handle_side == "incoming" else 1
-        slope = slopes[side]+value_delta/self._handle_delta
-        if not math.isfinite(slope):
-            return self._cancel()
-        # Snap within a few pixels to Linear (the secant) or back to where it started.
-        units_per_pixel = (bounds.high-bounds.low)/max(1.0, bounds.bottom-bounds.top)
-        reach = SNAP_PIXELS*self.scale*units_per_pixel/abs(self._handle_delta)
-        secant = secant_slopes(self.project, edit.index, edit.channel)
-        for target in ((secant[side],) if secant is not None else ())+(edit.slopes[side],):
-            if target is not None and abs(slope-target) <= reach:
-                slope = target
+        p0, p1, flat, dy = self._segment_screen(self.project, first, bounds)
+        span_x = max(1.0, p1[0]-p0[0])
+        hx = (event.x-p0[0])/span_x
+        hy = (event.y-p0[1])/dy if not flat or side == "out" else 1.0-(event.y-p1[1])/dy
+        slot = 0 if side == "out" else 2
+        handles = list(drag["handles"])
+        handles[slot] = min(max(hx, anim_timeline.BEZIER_X_RANGE[0]), anim_timeline.BEZIER_X_RANGE[1])
+        handles[slot+1] = min(max(hy, anim_timeline.BEZIER_Y_RANGE[0]), anim_timeline.BEZIER_Y_RANGE[1])
+        handles = anim_timeline.quantize_bezier(handles)
+        here = self._handle_screen(p0, p1, flat, dy, side, handles[slot], handles[slot+1])
+        for preset in ("linear", "smooth"):
+            target = CAMERA_EASE_PRESETS[preset]
+            there = self._handle_screen(p0, p1, flat, dy, side, target[slot], target[slot+1])
+            if math.hypot(here[0]-there[0], here[1]-there[1]) <= SNAP_PIXELS*self.scale:
+                handles[slot], handles[slot+1] = target[slot], target[slot+1]
+                handles = anim_timeline.quantize_bezier(handles)
                 break
-        slopes[side] = slope
-        mode = "linked" if edit.original.mode == "linked" else "broken"
-        if mode == "linked":
-            slopes = [slope, slope]
-        changed = slope != edit.slopes[side]
-        preview = self.state.tangent_preview(mode, *slopes) if changed else None
-        if changed and preview is None:
-            error = self.state.tangent_error or "This slope cannot be represented safely"
-            self._cancel()
-            self._tangent_error = error
-            self._sync_value()
-            return "break"
-        # A zero change must retain Auto/Flat absence exactly.
-        self._drag_value = (mode, *slopes) if changed else None
+        drag["handles"] = handles
+        drag["result"] = tuple(handles)
+        preview = copy.copy(self.project)
+        preview.keyframes = list(self.project.keyframes)
+        preview.keyframes[first] = replace(self.project.keyframes[first], ease=None, ease_bezier=tuple(handles))
         self._preview = preview
-        self.workspace.offer_preview(self._preview or self.project, edit)
         self._redraw()
         return "break"
 
@@ -1197,14 +1242,29 @@ class CameraCurveLane(tk.Frame):
             return
         self.workspace.clear_preview()
         value = self._drag_value
-        tangent = self._handle_side is not None
-        self._handle_side = self._handle_delta = None
+        ease = self._ease_drag
+        self._ease_drag = None
         self._drag_bounds = self._drag_press_y = self._drag_value = self._preview = None
+        if ease is not None:
+            self.state.cancel()
+            handles = ease["result"]
+            if handles is None:
+                self.workspace.redraw()
+                return
+            # Back on a preset: the preset itself, without custom handles.
+            preset = next((name for name in ("linear", "smooth")
+                           if list(handles) == anim_timeline.quantize_bezier(list(CAMERA_EASE_PRESETS[name]))),
+                          None)
+            wanted = (preset, None) if preset is not None else (None, tuple(handles))
+            original = ease["original"]
+            if wanted == original or (preset is not None and original[0] is None and original[1] is not None
+                                      and list(original[1]) == list(handles)):
+                self.workspace.redraw()
+                return
+            self._send_ease(ease["first"], *wanted)
+            return
         if value is not None:
-            if tangent:
-                self.state.commit_tangent(*value)
-            else:
-                self.state.commit(value)
+            self.state.commit(value)
         else:
             self.state.cancel()
         self.workspace.redraw()
@@ -1212,7 +1272,7 @@ class CameraCurveLane(tk.Frame):
     def _cancel(self, _event=None):
         self.workspace.clear_preview()
         self._drag_bounds = self._drag_press_y = self._preview = self._drag_value = None
-        self._handle_side = self._handle_delta = None
+        self._ease_drag = None
         self.state.cancel()
         self._cancel_value()
         if hasattr(self,"canvas"):
@@ -1867,7 +1927,7 @@ class CameraCurveWorkspace(tk.Frame):
     """
     def __init__(self,parent,*,on_change,on_select,on_reset,context,view=None,on_tangent_change=None,
                  on_preview=None,fixed_lane_height=None,tool_parent=None,modes=(),on_legend=None,
-                 fill_lanes=False,anim_context=None,on_anim_edit=None):
+                 fill_lanes=False,anim_context=None,on_anim_edit=None,on_ease_change=None):
         t = ui_theme.TOKENS
         super().__init__(parent,background=t["panel"],borderwidth=0,highlightthickness=0,takefocus=0)
         kit_styles.install(self)
@@ -1876,6 +1936,8 @@ class CameraCurveWorkspace(tk.Frame):
         self.state = CurveWorkspaceState(on_change,view,on_tangent_change)
         self.on_preview = on_preview
         self.anim_context, self.on_anim_edit = anim_context, on_anim_edit
+        # on_ease_change(key index, ease, bezier): one camera segment ease (one Undo step).
+        self.on_ease_change = on_ease_change
         self.fixed_lane_height = fixed_lane_height
         self.fill_lanes = bool(fill_lanes)
         self.on_legend = on_legend
@@ -1929,7 +1991,8 @@ class CameraCurveWorkspace(tk.Frame):
         self.normalize_check = ttk.Checkbutton(self.checks, text="Normalize", variable=self.normalize_var,
                                                command=self.redraw, style="Kit.Muted.TCheckbutton")
         self.normalize_check.pack(side="left", padx=self._px((0, 15)))
-        self.frame_all_button = ttk.Button(self.checks, text="Fit", style=TAB_STYLES[0], command=self.frame_all)
+        # Fit: a clearly clickable secondary button, kept apart from the lanes' Ease bars.
+        self.frame_all_button = KitButton(self.checks, text="Fit", kind="secondary", command=self.frame_all)
         self.frame_all_button.pack(side="left")
         # Run before ttk focus/press handling so Fit settles a valid draft instead of
         # silently cancelling it when it takes focus.
@@ -2186,7 +2249,7 @@ class CameraCurveWorkspace(tk.Frame):
             lane._value_error=""
             lane._drag_bounds=lane._drag_press_y=lane._preview=lane._drag_value=None
             lane._tangent_error=""
-            lane._handle_side=lane._handle_delta=None
+            lane._ease_drag=None
         if hasattr(self, "anim_lane"):
             self.anim_lane.cancel_drag()
 

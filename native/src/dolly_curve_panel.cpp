@@ -59,6 +59,41 @@ bool request_tangent(const VisualizationPath& graph, unsigned index, unsigned ax
     return editor_enqueue(EditorAction::SetCameraPositionTangents, index * 12 + axis * 4 + mode,
                           &request);
 }
+// One camera key's outgoing segment ease (SetCameraEase): a curve request
+// whose value is the ease word.
+bool request_ease(const VisualizationPath& graph, unsigned index, std::uint32_t word) {
+    if (index + 1 >= graph.graph_keys().size())
+        return false;
+    CameraPose request{};
+    request[0] = graph.project_revision();
+    request[1] = 0;
+    request[2] = double(word);
+    request[3] = graph.graph_keys()[index].time;
+    request[4] = std::uint32_t(graph.session_id());
+    request[5] = std::uint32_t(graph.session_id() >> 32);
+    return editor_enqueue(EditorAction::SetCameraEase, index, &request);
+}
+// The Ease bar's choice for an ease word: 0 Linear, 1 Easy Ease, 2 Step, -1
+// custom handles or the shot's own interpolation (no ease authored).
+int ease_choice(std::uint32_t word) {
+    if (word == (kCameraEasePreset | 0u))
+        return 0;
+    if (word == (kCameraEasePreset | 1u))
+        return 1;
+    if (word == (kCameraEasePreset | 2u))
+        return 2;
+    CameraEase ease;
+    if (!camera_ease_handles(word, ease))
+        return -1;
+    const CameraEase linear = camera_ease_preset(0), smooth = camera_ease_preset(1);
+    if (ease.x1 == linear.x1 && ease.y1 == linear.y1 && ease.x2 == linear.x2 &&
+        ease.y2 == linear.y2)
+        return 0;
+    if (ease.x1 == smooth.x1 && ease.y1 == smooth.y1 && ease.x2 == smooth.x2 &&
+        ease.y2 == smooth.y2)
+        return 1;
+    return -1;
+}
 void dashed_line(ImDrawList* draw, ImVec2 a, ImVec2 b, ImU32 color, float scale, float& phase) {
     const float dx = b.x - a.x, dy = b.y - a.y;
     const float length = std::sqrt(dx * dx + dy * dy);
@@ -315,6 +350,34 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         if (!curve_editing())
             clear_curve_preview();
     }
+    // A released camera ease stays drawn until the list revision moves.
+    auto& ease_hold = curve_camera_ease_hold_;
+    if (ease_hold.active &&
+        ((matching && graph->project_revision() != ease_hold.revision) || !graph ||
+         graph->session_id() != ease_hold.session || GetTime() > ease_hold.until))
+        ease_hold = {};
+    auto& ease_drag = curve_camera_ease_drag_;
+    if (ease_drag.active && (!rail_drawing_ || !shown_selected || !editable))
+        ease_drag = {};
+    // The segment a key's ease word applies to, as drawn (a held release wins).
+    auto ease_word = [&](const VisualizationPath& path, std::size_t segment) -> std::uint32_t {
+        if (ease_hold.active && ease_hold.segment == int(segment))
+            return ease_hold.word;
+        return segment < path.graph_keys().size() ? path.graph_keys()[segment].ease : 0u;
+    };
+    auto send_ease = [&](unsigned segment, std::uint32_t word) {
+        if (!editable || !graph || segment + 1 >= graph->graph_keys().size() ||
+            ease_word(*graph, segment) == word || !request_ease(*graph, segment, word))
+            return false;
+        ease_hold = {};
+        ease_hold.active = true;
+        ease_hold.segment = int(segment);
+        ease_hold.word = word;
+        ease_hold.revision = list.revision;
+        ease_hold.session = graph->session_id();
+        ease_hold.until = GetTime() + .5;
+        return true;
+    };
     // Only the Kara rail holds (the classic panel keeps its own pending flag).
     CurveCameraPending classic_scratch;
     auto hold_camera = [&](int kind, unsigned index, unsigned axis) {
@@ -574,6 +637,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     ClearActiveID();
                     curve_group_ = i;
                 }
+                const auto glo = GetItemRectMin(), ghi = GetItemRectMax();
+                curve_group_rects_[i] = ImVec4(glo.x, glo.y, ghi.x, ghi.y);
             }
         }
         // Row 2: channel pills, context, Fit, the Ease bar and the value.
@@ -608,84 +673,60 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         }
         k::At(context_x, 64);
         k::Text(camera_context, t::text_muted);
-        k::At(512, 57);
-        if (k::Button("Fit###Fit", 38, k::Btn::Quiet, !showing, k::Align::Left))
+        k::At(510, 57);
+        if (k::Button("Fit###Fit", 38, k::Btn::Secondary, !showing))
             frame_all();
         auto lo = GetItemRectMin(), hi = GetItemRectMax();
         curve_frame_all_rect_ = curve_fit_rect_ = ImVec4(lo.x, lo.y, hi.x, hi.y);
+        // A hairline keeps Fit apart from the Ease label.
+        dl->AddRectFilled(ImVec2(o.x + 552 * s, o.y + 61 * s), ImVec2(o.x + 553 * s, o.y + 83 * s),
+                          t::U32(t::border_default));
         k::ItemTooltip("Fit: show every camera key and the whole curve (or double-click a "
                        "ruler). Edits keep your zoom and value range.");
-        // Ease bar (After Effects style) for the selected camera key's active
-        // position axis on a smooth path: Easy Ease = auto tangents, Linear =
-        // the secant slopes to its neighbours. Step belongs to Move / Face.
+        // Ease bar (After Effects style) on every camera group (Position,
+        // Rotation, Framing): the selected key's outgoing segment (the last
+        // key's incoming one) eases with the 2D cubic Bezier of Linear (1/3,
+        // 1/3, 2/3, 2/3), Easy Ease (1/3, 0, 2/3, 1) or Step for all of its
+        // channels. A key without one keeps the shot's interpolation.
         {
-            const bool position_shown =
-                curve_compare_ ? (curve_lanes_ & 1u) != 0 : curve_group_ == 0;
-            const bool ease_ok = editable && graph->smooth_position() && position_shown &&
-                                 !curve_editing() && !right_cancelled && !camera_pending.active;
-            const unsigned axis = unsigned(curve_axes_[0]);
-            double secant[2]{};
-            int current = -1;
-            if (selected && graph->smooth_position()) {
-                const auto& keys = graph->graph_keys();
-                const std::size_t i = state.selected_camera;
-                auto slope_to = [&](std::size_t from, std::size_t to) {
-                    const double dt = keys[to].time - keys[from].time;
-                    return dt > 1e-9 ? (keys[to].pose[axis] - keys[from].pose[axis]) / dt : 0.0;
-                };
-                const bool before = i > 0, after = i + 1 < keys.size();
-                secant[1] = after ? slope_to(i, i + 1) : before ? slope_to(i - 1, i) : 0.0;
-                secant[0] = before ? slope_to(i - 1, i) : secant[1];
-                const auto& slope = keys[i].tangents[axis];
-                const bool held_tangent = camera_pending.active && camera_pending.kind == 2 &&
-                                          camera_pending.index == i && camera_pending.axis == axis;
-                const unsigned eff_mode = held_tangent ? camera_pending.mode : slope.mode;
-                const double eff_in = held_tangent ? camera_pending.incoming : slope.incoming;
-                const double eff_out = held_tangent ? camera_pending.outgoing : slope.outgoing;
-                auto near_slope = [](double x, double y) {
-                    return std::abs(x - y) <= 1e-6 * std::max(1.0, std::abs(y));
-                };
-                if (eff_mode == 0)
-                    current = 1;
-                else if (eff_mode == 3 && near_slope(eff_in, secant[0]) &&
-                         near_slope(eff_out, secant[1]))
-                    current = 0;
-            }
-            auto apply_ease = [&](unsigned mode, double inc, double outg) {
-                if (request_tangent(*graph, state.selected_camera, axis, mode, inc, outg)) {
-                    auto* held = hold_camera(2, state.selected_camera, axis);
-                    held->mode = mode;
-                    held->incoming = inc;
-                    held->outgoing = outg;
-                }
+            int target = -1;
+            if (shown_selected && shown_graph->graph_keys().size() > 1)
+                target = state.selected_camera + 1 < shown_graph->graph_keys().size()
+                             ? int(state.selected_camera)
+                             : int(state.selected_camera) - 1;
+            const bool ease_ok = editable && target >= 0 && !curve_editing() &&
+                                 !right_cancelled && !ease_drag.active;
+            const bool dragging_target = ease_drag.active && ease_drag.segment == target;
+            const std::uint32_t target_word =
+                dragging_target
+                    ? camera_ease_word(ease_drag.handles[0], ease_drag.handles[1],
+                                       ease_drag.handles[2], ease_drag.handles[3])
+                    : (target >= 0 ? ease_word(*shown_graph, std::size_t(target)) : 0u);
+            const int current = target >= 0 ? ease_choice(target_word) : -1;
+            auto apply_ease = [&](unsigned preset) {
+                if (ease_ok)
+                    send_ease(unsigned(target), kCameraEasePreset | preset);
             };
-            auto easy_ease = [&] {
-                if (ease_ok && current != 1)
-                    apply_ease(0, 0, 0);
-            };
-            k::At(556, 64);
+            k::At(558, 64);
             k::Text("Ease", t::text_muted);
             const float ex[]{592, 658, 740}, ew[]{62, 78, 52};
             const char* labels[]{"Linear###curve-ease-linear", "Easy Ease###curve-ease-smooth",
                                  "Step###curve-ease-step"};
             for (int i = 0; i < 3; ++i) {
                 k::At(ex[i], 57);
-                if (k::Tab(labels[i], current == i, ew[i], !ease_ok || i == 2)) {
-                    if (i == 1)
-                        easy_ease();
-                    else if (i == 0 && ease_ok && current != 0)
-                        apply_ease(3, secant[0], secant[1]);
-                }
+                if (k::Tab(labels[i], current == i, ew[i], !ease_ok) && current != i)
+                    apply_ease(unsigned(i));
                 const auto elo = GetItemRectMin(), ehi = GetItemRectMax();
                 curve_ease_rects_[i] = ImVec4(elo.x, elo.y, ehi.x, ehi.y);
-                k::ItemTooltip(
-                    i == 2 ? "Step holds Move and Face keys; a camera path stays continuous."
-                    : !graph || !graph->smooth_position()
-                        ? "Turn on Smooth position to ease camera keys."
-                    : i == 0 ? "Linear: the selected key's slopes aim straight at its neighbours "
-                               "(active position axis)."
-                             : "Easy Ease (F9): automatic smooth tangents on the selected key "
-                               "(active position axis).");
+                k::ItemTooltip(i == 0 ? "Linear: an even move from this key to the next "
+                                        "(position, rotation and framing)."
+                               : i == 1 ? "Easy Ease (F9): slow out of this key and into the "
+                                          "next, a true S-curve."
+                                        : "Step: hold this key until the next one, then cut.");
+            }
+            if (current < 0 && target >= 0 && (target_word || dragging_target)) {
+                k::At(796, 64);
+                k::Text("Custom", kEaseGold);
             }
             const bool dock_hot =
                 IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
@@ -693,8 +734,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             curve_ease_key_live_ = dock_hot && !io.WantTextInput && ease_ok;
             if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyCtrl &&
-                !io.KeyAlt && !io.KeyShift)
-                easy_ease();
+                !io.KeyAlt && !io.KeyShift && current != 1)
+                apply_ease(1);
         }
         SetCursorPos(ImVec2(930 * s, 57 * s));
     } else {
@@ -1432,7 +1473,92 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     flush();
                 }
             }
-            line(*draw_graph, false);
+            // The rail draws a drafted or held eased segment itself (C++, every
+            // frame) from the two keys and the 2D cubic Bezier: the published
+            // samples of that segment are skipped.
+            int override_segment = -1;
+            std::uint32_t override_word = 0;
+            if (rail_drawing_) {
+                if (ease_drag.active && ease_drag.segment >= 0 &&
+                    std::size_t(ease_drag.segment) + 1 < graph->graph_keys().size()) {
+                    override_segment = ease_drag.segment;
+                    override_word = camera_ease_word(ease_drag.handles[0], ease_drag.handles[1],
+                                                     ease_drag.handles[2], ease_drag.handles[3]);
+                } else if (ease_hold.active && ease_hold.segment >= 0 &&
+                           std::size_t(ease_hold.segment) + 1 < graph->graph_keys().size() &&
+                           ease_hold.word != graph->graph_keys()[std::size_t(ease_hold.segment)].ease) {
+                    override_segment = ease_hold.segment;
+                    override_word = ease_hold.word;
+                }
+            }
+            if (override_segment < 0 || draw_graph != graph) {
+                line(*draw_graph, false);
+                if (rail_drawing_)
+                    curve_camera_draft_line_.clear();
+            } else {
+                const auto& from = graph->graph_keys()[std::size_t(override_segment)];
+                const auto& to = graph->graph_keys()[std::size_t(override_segment) + 1];
+                // The published curve outside the segment.
+                const auto& times = graph->point_times();
+                const ImU32 color = GetColorU32(curve_color(channel_color(channel)));
+                std::vector<ImVec2> strip;
+                auto flush = [&] {
+                    if (strip.size() >= 2)
+                        draw->AddPolyline(strip.data(), int(strip.size()), color,
+                                          ImDrawFlags_None, 1.7f * s);
+                    strip.clear();
+                };
+                for (std::size_t i = 1; i < times.size(); ++i) {
+                    if (times[i] < frame_start || times[i - 1] > frame_end ||
+                        (times[i - 1] >= from.time - 1e-9 && times[i] <= to.time + 1e-9)) {
+                        flush();
+                        continue;
+                    }
+                    auto p = screen(times[i - 1], graph->points()[i - 1][channel]);
+                    const bool brk = graph->channel_breaks(i, channel);
+                    auto q = screen(times[i], brk ? graph->points()[i - 1][channel]
+                                                  : graph->points()[i][channel]);
+                    if (!clip_segment(p, q, a, b)) {
+                        flush();
+                        continue;
+                    }
+                    if (strip.empty() || std::abs(strip.back().x - p.x) > 0.25f ||
+                        std::abs(strip.back().y - p.y) > 0.25f) {
+                        flush();
+                        strip.push_back(p);
+                    }
+                    strip.push_back(q);
+                    if (brk)
+                        flush();
+                }
+                flush();
+                // The eased segment: v0 + (v1 - v0) * e(u), e the Bezier ease.
+                curve_camera_draft_line_.clear();
+                const double v0 = from.pose[channel], v1 = to.pose[channel];
+                const bool step = override_word == (kCameraEasePreset | 2u);
+                constexpr int kSegmentSamples = 64;
+                ImVec2 previous = screen(from.time, v0);
+                curve_camera_draft_line_.push_back(previous);
+                for (int j = 1; j <= kSegmentSamples; ++j) {
+                    const double u = double(j) / kSegmentSamples;
+                    const double time = from.time + (to.time - from.time) * u;
+                    double progress = camera_ease_progress(override_word, u);
+                    if (channel >= 6)
+                        progress = std::min(1.0, std::max(0.0, progress));
+                    const double value = step ? v0 : v0 + (v1 - v0) * progress;
+                    curve_camera_draft_line_.push_back(screen(time, value));
+                }
+                if (step)
+                    curve_camera_draft_line_.push_back(screen(to.time, v1));
+                for (std::size_t j = 1; j < curve_camera_draft_line_.size(); ++j) {
+                    ImVec2 p = curve_camera_draft_line_[j - 1], q = curve_camera_draft_line_[j];
+                    if (clip_segment(p, q, a, b))
+                        strip.push_back(p), strip.push_back(q);
+                }
+                for (std::size_t j = 0; j + 1 < strip.size(); j += 2)
+                    draw->AddLine(strip[j], strip[j + 1], color, 1.7f * s);
+                strip.clear();
+            }
             const float playhead_x = screen(lite_shot_time_, scale.low).x;
             draw->AddLine(ImVec2(playhead_x, a.y), ImVec2(playhead_x, b.y),
                           GetColorU32(curve_color(ui::ACCENT, .45f)), s);
@@ -1475,9 +1601,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
             double handle_times[2]{};
             // Both of the selected key's handles: its left (arrival) handle
             // and its right (departure) handle, each wherever a neighbour exists.
-            const bool handles = (rail_drawing_ ? shown_selected && shown_free
-                                                : selected && free_key) &&
-                                 channel < 3 && graph->smooth_position();
+            // The classic panel's XYZ slope handles; the rail draws the After
+            // Effects Bezier ease handles below instead.
+            const bool handles =
+                !rail_drawing_ && selected && free_key && channel < 3 && graph->smooth_position();
             if (handles) {
                 const auto& key = graph->graph_keys()[state.selected_camera];
                 const double held_offset =
@@ -1627,7 +1754,184 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     release_preview(held);
                 }
             }
-            if (hit != ~0u && !curve_editing()) {
+            // The rail's After Effects ease handles: gold circles on both
+            // sides of the selected key (its left handle shapes the incoming
+            // segment, x2 / y2 of the previous key; its right handle the
+            // outgoing one, x1 / y1; the first key also shows the partner
+            // handle of its segment). x is the share of the segment's time, y
+            // its progress to the next key's value; a flat segment uses a
+            // signed 48 px span so Easy Ease arms stay horizontal. A drag
+            // bends the curve live (drawn above) and sends one SetCameraEase
+            // on release; Esc or a right click cancels it.
+            if (rail_drawing_) {
+                for (auto& point : curve_camera_handle_points_)
+                    point = ImVec2();
+            }
+            if (rail_drawing_ && shown_selected && graph->graph_keys().size() > 1) {
+                const auto& gkeys = graph->graph_keys();
+                const std::size_t sel = state.selected_camera;
+                struct EaseSegment {
+                    int from = -1;
+                    ImVec2 p0{}, p1{};
+                    float dy = 0;
+                    bool flat = false;
+                };
+                auto segment_of = [&](std::size_t from) {
+                    EaseSegment g;
+                    g.from = int(from);
+                    g.p0 = screen(gkeys[from].time, gkeys[from].pose[channel]);
+                    g.p1 = screen(gkeys[from + 1].time, gkeys[from + 1].pose[channel]);
+                    g.flat = std::abs(g.p1.y - g.p0.y) < 24 * s;
+                    g.dy = g.flat ? ((g.p0.y - a.y < 64 * s) ? 48 * s : -48 * s) : g.p1.y - g.p0.y;
+                    return g;
+                };
+                auto handle_screen = [&](const EaseSegment& g, int idx, double hx, double hy) {
+                    const float px = g.p0.x + float(hx) * (g.p1.x - g.p0.x);
+                    const float py = !g.flat   ? g.p0.y + float(hy) * g.dy
+                                     : idx == 0 ? g.p0.y + float(hy) * g.dy
+                                                : g.p1.y + (1.f - float(hy)) * g.dy;
+                    return ImVec2(px, py);
+                };
+                auto segment_handles = [&](std::size_t from, double* h) {
+                    if (ease_drag.active && ease_drag.segment == int(from)) {
+                        std::copy(ease_drag.handles, ease_drag.handles + 4, h);
+                        return;
+                    }
+                    const CameraEase shown = camera_ease_shown(ease_word(*graph, from));
+                    h[0] = shown.x1;
+                    h[1] = shown.y1;
+                    h[2] = shown.x2;
+                    h[3] = shown.y2;
+                };
+                auto stepped = [&](std::size_t from) {
+                    return !(ease_drag.active && ease_drag.segment == int(from)) &&
+                           ease_word(*graph, from) == (kCameraEasePreset | 2u);
+                };
+                struct ShownHandle {
+                    int slot = 0, handle = 0;
+                    EaseSegment g;
+                };
+                ShownHandle shown_handles[3];
+                int shown_count = 0;
+                if (sel + 1 < gkeys.size() && !stepped(sel)) {
+                    const EaseSegment g = segment_of(sel);
+                    if (g.p1.x - g.p0.x >= 12 * s) {
+                        shown_handles[shown_count++] = {0, 0, g};
+                        if (sel == 0)
+                            shown_handles[shown_count++] = {1, 1, g};
+                    }
+                }
+                if (sel > 0 && sel < gkeys.size() && !stepped(sel - 1)) {
+                    const EaseSegment g = segment_of(sel - 1);
+                    if (g.p1.x - g.p0.x >= 12 * s) {
+                        shown_handles[shown_count++] = {2, 1, g};
+                        if (sel + 1 == gkeys.size())
+                            shown_handles[shown_count++] = {0, 0, g};
+                    }
+                }
+                int ease_hit = -1, drag_shown = -1;
+                const ImU32 arm = GetColorU32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
+                for (int i = 0; i < shown_count; ++i) {
+                    const auto& sh = shown_handles[i];
+                    double h[4];
+                    segment_handles(std::size_t(sh.g.from), h);
+                    const ImVec2 point =
+                        handle_screen(sh.g, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]);
+                    curve_camera_handle_points_[sh.slot] = point;
+                    const ImVec2 anchor = sh.handle == 0 ? sh.g.p0 : sh.g.p1;
+                    draw->AddLine(anchor, point, arm, s);
+                    const bool grabbed = ease_drag.active && ease_drag.slot == sh.slot;
+                    if (grabbed)
+                        drag_shown = i;
+                    const bool in_plot =
+                        point.x >= a.x && point.x <= b.x && point.y >= a.y && point.y <= b.y;
+                    const bool hot =
+                        grabbed || (hovered && in_plot && !ease_drag.active && !curve_editing() &&
+                                    std::hypot(io.MousePos.x - point.x, io.MousePos.y - point.y) <
+                                        7 * s);
+                    if (hot && !ease_drag.active && ease_hit < 0)
+                        ease_hit = i;
+                    draw->AddCircleFilled(point, (hot ? 4.5f : 3.5f) * s,
+                                          GetColorU32(hot ? ImVec4(1, 1, 1, 1) : kEaseGold), 12);
+                    draw->AddCircle(point, (hot ? 4.5f : 3.5f) * s,
+                                    GetColorU32(ImVec4(0, 0, 0, .6f)), 12, s);
+                }
+                if (ease_hit >= 0) {
+                    hit = ~0u;
+                    const auto& hit_sh = shown_handles[ease_hit];
+                    const int slot = hit_sh.slot;
+                    curve_tooltip(s,
+                                  slot == 2 ? "Ease into this key"
+                                  : slot == 0
+                                      ? (hit_sh.g.from == int(sel) ? "Ease out of this key"
+                                                                   : "Ease out of the previous key")
+                                      : "Ease into the next key",
+                                  nullptr,
+                                  "Drag in any direction to shape the segment's Bezier ease\n"
+                                  "(position, rotation and framing; snaps to Linear and Easy "
+                                  "Ease).\nEsc or right-click cancels.");
+                    if (IsMouseClicked(ImGuiMouseButton_Left) && editable && !right_cancelled) {
+                        const auto& sh = shown_handles[ease_hit];
+                        ease_drag = {};
+                        segment_handles(std::size_t(sh.g.from), ease_drag.handles);
+                        ease_drag.original = ease_word(*graph, std::size_t(sh.g.from));
+                        ease_drag.active = true;
+                        ease_drag.segment = sh.g.from;
+                        ease_drag.handle = sh.handle;
+                        ease_drag.slot = sh.slot;
+                        drag_shown = ease_hit;
+                    }
+                }
+                if (ease_drag.active && drag_shown < 0)
+                    ease_drag = {};
+                if (ease_drag.active && drag_shown >= 0) {
+                    const EaseSegment g = shown_handles[drag_shown].g;
+                    if (IsMouseClicked(ImGuiMouseButton_Right) ||
+                        IsKeyPressed(ImGuiKey_Escape, false)) {
+                        ease_drag = {};
+                    } else {
+                        const float span_x = std::max(1.f, g.p1.x - g.p0.x);
+                        double hx = std::clamp(double((io.MousePos.x - g.p0.x) / span_x), 0.0, 1.0);
+                        const double raw_hy = !g.flat ? (io.MousePos.y - g.p0.y) / g.dy
+                                              : ease_drag.handle == 0
+                                                  ? (io.MousePos.y - g.p0.y) / g.dy
+                                                  : 1.0 - (io.MousePos.y - g.p1.y) / g.dy;
+                        double hy = std::clamp(raw_hy, -0.5, 1.5);
+                        // Snap to the Linear and Easy Ease handle points (6 px).
+                        const double third = ease_drag.handle == 0 ? 1.0 / 3 : 2.0 / 3;
+                        const double snaps[2][2]{{third, third},
+                                                 {third, ease_drag.handle == 0 ? 0.0 : 1.0}};
+                        for (const auto& snap : snaps) {
+                            const ImVec2 at = handle_screen(g, ease_drag.handle, snap[0], snap[1]);
+                            if (std::hypot(io.MousePos.x - at.x, io.MousePos.y - at.y) < 6 * s) {
+                                hx = snap[0];
+                                hy = snap[1];
+                            }
+                        }
+                        ease_drag.handles[ease_drag.handle * 2] = hx;
+                        ease_drag.handles[ease_drag.handle * 2 + 1] = hy;
+                        if (IsMouseReleased(ImGuiMouseButton_Left)) {
+                            const double* h = ease_drag.handles;
+                            std::uint32_t word = camera_ease_word(h[0], h[1], h[2], h[3]);
+                            // Back on a preset: the preset itself, no handles.
+                            const int choice = ease_choice(word);
+                            if (choice >= 0)
+                                word = kCameraEasePreset | unsigned(choice);
+                            const unsigned segment = unsigned(ease_drag.segment);
+                            const bool changed = word != ease_drag.original &&
+                                                 !(ease_drag.original &&
+                                                   ease_choice(ease_drag.original) == choice &&
+                                                   choice >= 0);
+                            ease_drag = {};
+                            if (changed)
+                                send_ease(segment, word);
+                        } else if (!IsMouseDown(ImGuiMouseButton_Left)) {
+                            ease_drag = {};
+                        }
+                    }
+                }
+            }
+            if (hit != ~0u && !curve_editing() && !ease_drag.active) {
                 const auto& key = graph->graph_keys()[hit];
                 char title[64], value[96];
                 std::snprintf(title, sizeof(title), "Camera %02u | %.3f s", hit + 1, key.time);
@@ -2473,7 +2777,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
             k::Text(context, t::text_muted);
         }
         k::At(512, 57);
-        if (k::Button("Fit###curve-anim-fit", 38, k::Btn::Quiet, keys.empty(), k::Align::Left))
+        if (k::Button("Fit###curve-anim-fit", 38, k::Btn::Secondary, keys.empty()))
             request_fit();
         {
             const auto lo = GetItemRectMin(), hi = GetItemRectMax();
@@ -2562,9 +2866,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     dl->AddRectFilled(box0, box1, t::U32(t::bg_field), 4 * s);
     const double duration =
         timeline ? std::max(0.1, double(std::max(timeline->duration, 0.1f))) : 1.0;
-    const double now = timeline && timeline->active() ? scene_sandbox_runtime::anim_clock().time
-                       : timeline                     ? double(timeline->playhead)
-                                                      : 0.0;
+    const auto anim_now = scene_sandbox_runtime::anim_clock();
+    const double now = timeline && anim_now.running ? anim_now.time
+                       : timeline                  ? double(timeline->playhead)
+                                                   : 0.0;
     // The time window: the whole timeline until the wheel zooms in.
     double& view_t0 = curve_anim_time_view_[0];
     double& view_t1 = curve_anim_time_view_[1];

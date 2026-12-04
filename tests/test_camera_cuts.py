@@ -57,7 +57,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(project.active_camera_id, 0)
         self.assertEqual(len(project.camera_keys(1)), 2)
         data = project.to_dict()
-        self.assertEqual(data["version"], LATEST_FORMAT_VERSION)
+        self.assertEqual(data["version"], MULTICAM_FORMAT_VERSION)
         self.assertGreaterEqual(data["version"], MULTICAM_FORMAT_VERSION)
         self.assertEqual([c["id"] for c in data["cameras"]], [0, 1])
         self.assertNotIn("keyframes", data["cameras"][0])
@@ -224,7 +224,7 @@ class WireTests(unittest.TestCase):
 
     def test_actions_are_appended_last(self):
         self.assertEqual(editor_wire.CAMERA_CUT_ACTIONS, ("scene_anim_camera", "scene_anim_cut"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-12:-10], editor_wire.CAMERA_CUT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14:-12], editor_wire.CAMERA_CUT_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimCamera) == 195", header)
         self.assertIn("SceneAnimCut) == 196", header)

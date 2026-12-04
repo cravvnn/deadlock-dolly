@@ -13,7 +13,7 @@ import math
 import struct
 
 from .native_path import MAX_CAMERA_KEYS, compile_master, compile_project
-from .path import POSITION_CHANNELS, TANGENT_MODES, Project, channel_value
+from .path import POSITION_CHANNELS, TANGENT_MODES, Project, camera_ease_word, channel_value
 
 MAGIC = b"DLYVIS01"
 ABI = 4
@@ -29,6 +29,9 @@ HEADER = struct.Struct("<8s9IQ3I")
 # intent. Auto carries the evaluator's effective slopes; authored modes carry
 # saved slopes even while interpolation keeps them dormant. Flag bit 1 says
 # whether Smooth position authoring is active; bit 0 remains unwrapped angles.
+# The u32 after the source flag carries the key's ease word (path.
+# camera_ease_word: 0 not authored, 0x40000000 | preset, or a DLYANM01 Bezier
+# word); a shot without an authored ease keeps it 0 and its exact bytes.
 KEY_METADATA = struct.Struct("<7dII" + "II2d" * 3)
 HEADER_BYTES = HEADER.size
 SEQUENCE_OFFSET = 8
@@ -131,7 +134,7 @@ def _packet(project: Project, master: bytes, *, sequence, selected_camera, sampl
                 incoming, outgoing = tangent.incoming, tangent.outgoing
             tangents.extend((TANGENT_MODES.index(tangent.mode), 0, incoming, outgoing))
         result += KEY_METADATA.pack(*(float(channel_value(key, name)) for name in CHANNELS),
-                                    int(key.source == "attach"), 0, *tangents)
+                                    int(key.source == "attach"), camera_ease_word(key), *tangents)
     result += payload + master
     if len(result) > MAPPING_BYTES:
         raise ValueError("Viewer packet exceeds its fixed mapping size")

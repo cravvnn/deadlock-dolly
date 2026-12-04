@@ -1,0 +1,151 @@
+"""The Anim dock's After Effects keys on the desktop side: Ctrl+C / Ctrl+V /
+Ctrl+D through scene_anim_clipboard (stage, copy, paste at the playhead,
+duplicate, one Undo step each), and an empty timeline's session length and
+loop (it still scrubs, plays and loops)."""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+_TESTS_DIR = str(Path(__file__).resolve().parent)
+if _TESTS_DIR not in sys.path:
+    sys.path.insert(0, _TESTS_DIR)
+
+from dolly import anim_timeline as anim, editor_wire
+import test_anim_timeline as anim_cases
+
+BEGIN, STAGE, COPY, PASTE, DUPLICATE = range(5)
+
+
+class ClipboardTests(unittest.TestCase):
+    make_app = anim_cases.DispatchTests.make_app
+    dispatch = anim_cases.DispatchTests.dispatch
+    place_character = anim_cases.DispatchTests.place_character
+    event = staticmethod(anim_cases.DispatchTests.event)
+
+    def stage(self, app, kind, mask, base=0):
+        self.dispatch(app, "scene_anim_clipboard", STAGE, [kind, base, mask, 0, 0, 0, 0])
+
+    def clips(self, app):
+        return sorted((c["start_s"], c["duration_s"], c["clip_id"]) for c in app.project.anim_timeline["clips"])
+
+    def setUp(self):
+        self.app = self.make_app()
+        self.hero = self.place_character(self.app)
+        self.dispatch(self.app, "scene_anim_clip", self.hero, [0, 0x1001, 0.0, 1.0, 1.0, 3, 0])
+        self.dispatch(self.app, "scene_anim_clip", self.hero, [0, 0x1002, 1.0, 0.5, 1.0, 2, 0])
+        self.dispatch(self.app, "scene_anim_pose_key", self.hero, [0, 0.0, 0, 0, 0, 0, 0])
+
+    def test_action_ids(self):
+        self.assertEqual(editor_wire.ANIM_CLIPBOARD_ACTIONS, ("scene_anim_clipboard",))
+        self.assertEqual(editor_wire.CAMERA_EASE_ACTIONS, ("set_camera_ease",))
+
+    def test_copy_then_paste_at_the_playhead_is_one_undo_step(self):
+        app = self.app
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(app, 1, 0b11)
+        self.dispatch(app, "scene_anim_clipboard", COPY, [0] * 7)
+        self.assertEqual(len(app._anim_clipboard), 2)
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_anim_clipboard", PASTE, [5.0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.assertEqual(self.clips(app), [(0.0, 1.0, 0x1001), (1.0, 0.5, 0x1002),
+                                           (5.0, 1.0, 0x1001), (6.0, 0.5, 0x1002)])
+        # Pasting again keeps the clipboard; near the end it is clamped inside.
+        self.dispatch(app, "scene_anim_clipboard", PASTE, [9.9, 0, 0, 0, 0, 0, 0])
+        ends = [start + length for start, length, _clip in self.clips(app)]
+        self.assertLessEqual(max(ends), anim.settings(app.project.anim_timeline)[0] + 1e-9)
+        # One Undo removes the last paste only.
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.anim_timeline["clips"]), 4)
+
+    def test_duplicate_places_strips_after_the_selection_and_nudges_keys(self):
+        app = self.app
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(app, 1, 0b10)
+        self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+        self.assertIn((1.5, 0.5, 0x1002), self.clips(app))
+        # A key at the playhead: the copy lands a quarter second later.
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(app, 2, 0b1)
+        self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+        times = sorted(p["time_s"] for p in app.project.anim_timeline["poses"])
+        self.assertEqual(times, [0.0, anim.DUPLICATE_NUDGE])
+        # Staging is consumed: a bare duplicate is refused.
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+
+    def test_invalid_requests_are_refused(self):
+        app = self.app
+        for op, pose in ((9, [0] * 7), (STAGE, [4, 0, 1, 0, 0, 0, 0]), (STAGE, [1, 7, 1, 0, 0, 0, 0]),
+                         (STAGE, [1, 0, 1 << 48, 0, 0, 0, 0]), (PASTE, [-1, 0, 0, 0, 0, 0, 0]),
+                         (COPY, [1, 0, 0, 0, 0, 0, 0]), (STAGE, [1, 0, 1 << 20, 0, 0, 0, 0])):
+            with self.subTest(op=op, pose=pose), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_clipboard", op, pose)
+        # Copy with nothing staged, paste with an empty clipboard.
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_clipboard", COPY, [0] * 7)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_clipboard", PASTE, [1.0, 0, 0, 0, 0, 0, 0])
+
+    def test_paste_drops_orphaned_targets_and_skips_noop_undo(self):
+        app = self.app
+        # Copy clip + pose key of hero, then paste pose key right onto itself -> no-op.
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(app, 2, 0b1)
+        self.dispatch(app, "scene_anim_clipboard", COPY, [0] * 7)
+        before_rev = app.shot_history.revision
+        self.dispatch(app, "scene_anim_clipboard", PASTE, [0.0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.shot_history.revision, before_rev)
+        # Delete the hero: pasting its copied pose key is refused cleanly.
+        app.project.objects.clear()
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_clipboard", PASTE, [2.0, 0, 0, 0, 0, 0, 0])
+
+    def test_duplicate_fx_past_end_grows_duration(self):
+        from dataclasses import replace
+        from dolly import stage_fx
+        app = self.app
+        cues, _ = stage_fx.add_cue([], "particles/test.vpcf", start_s=9.0, duration_s=1.0)
+        app.project = replace(app.project, anim_timeline=anim.set_fx(app.project.anim_timeline, cues))
+        self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(app, 5, 0b1)
+        self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
+        self.assertGreaterEqual(app.project.anim_timeline["duration_s"], 11.0)
+        self.assertEqual(len(app.project.anim_timeline["fx"]), 2)
+
+
+class EmptyTimelineTests(unittest.TestCase):
+    make_app = anim_cases.DispatchTests.make_app
+    dispatch = anim_cases.DispatchTests.dispatch
+    place_character = anim_cases.DispatchTests.place_character
+    event = staticmethod(anim_cases.DispatchTests.event)
+
+    def test_an_empty_timeline_keeps_its_session_length_and_loop(self):
+        from dolly import editor_dispatch
+        app = self.make_app()
+        self.assertFalse(app.project.anim_timeline)
+        self.dispatch(app, "scene_anim_timeline", 0, [0, 20.0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_anim_timeline", 0, [2, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(editor_dispatch.anim_idle(app), {"duration_s": 20.0, "loop": False})
+        self.assertFalse(app.project.anim_timeline)  # never a shot edit
+        # The playhead scrubs over the whole length.
+        self.dispatch(app, "scene_anim_timeline", 0, [1, 17.5, 0, 0, 0, 0, 0])
+        self.assertEqual(app._anim_playhead, 17.5)
+        data = anim.pack(4, editor_dispatch.anim_idle(app), [], playhead=17.5)
+        header = anim.HEADER.unpack_from(data)
+        self.assertEqual((header[9], bool(header[3] & anim.FLAG_LOOP), header[10]), (20.0, False, 17.5))
+        self.assertEqual(anim.unpack(data)["playhead"], 17.5)
+        # Default (nothing set): the 10 s default, looping.
+        self.assertEqual(anim.idle_settings({}), (anim.DURATION_DEFAULT, True))
+        # Auto-Key on an empty timeline adopts the session duration & loop.
+        hero = self.place_character(app)
+        app._anim_autokey_enabled = True
+        updated = editor_dispatch._autokeyed(app, app.project, hero, move=True)
+        self.assertEqual(anim.settings(updated.anim_timeline), (20.0, False))
+
+
+if __name__ == "__main__":
+    unittest.main()

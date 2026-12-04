@@ -543,7 +543,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 206` (198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 208` (206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -606,6 +606,8 @@ preset action, 168 before the stage 3 rig actions).
 | 204 | `set_sky_yaw` | yaw `0..360` degrees | no pose |
 | 205 | `set_sky_exposure` | exposure `0.1..4` | no pose |
 | 206 | `reset_atmosphere` | `0` resets the fog layer / `1` the sky | no pose |
+| 207 | `set_camera_ease` | camera key index | `[revision, 0, ease word, key time, session lo, session hi, 0]` |
+| 208 | `scene_anim_clipboard` | op `0` begin / `1` stage / `2` copy / `3` paste / `4` duplicate | stage: `[kind, base, mask x5]`; paste / duplicate: `[playhead, 0 x6]`; begin / copy: zeros |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -766,6 +768,49 @@ Actions 192-193 (Stage FX, `dolly/stage_fx.py` and
   `m_szMuzzleFlashEffectName`, else the generic flash) on character uid
   `pose[1]` at `pose[2]` s, on muzzle anchor `pose[3]` (`6..8`) for
   `pose[4]` s (the dock sends `0.25`).
+- **207 set_camera_ease**: the Curves dock's Camera graph (every group) and
+  the desktop Camera Curves card. It sets camera key `value`'s outgoing
+  segment ease (to the next key) for position, rotation (shortest arc) and
+  framing in one Undo step. `pose[2]` is the **ease word** (u32):
+  `0` the shot's own interpolation (not authored), `0x40000000 | preset`
+  (`0` Linear, `1` Easy Ease, `2` Step) or a DLYANM01 Bezier word (bit 31
+  set, bit 30 clear: x1 bits 0..6 as `k / 127`, y1 bits 7..14 as
+  `(k - 64) / 127`, x2 bits 15..21, y2 bits 22..29), the After Effects 2D
+  cubic Bezier `(0, 0) (x1, y1) (x2, y2) (1, 1)`: Linear is
+  `(1/3, 1/3, 2/3, 2/3)`, Easy Ease `(1/3, 0, 2/3, 1)`, Step holds the key
+  until the next one. The request is bound to the shot revision (`pose[0]`),
+  the visualization session (`pose[4..5]`) and the key's time (`pose[3]`);
+  native also checks the word and that the key has a next key. Saved keys
+  carry optional `ease` (`"linear" | "smooth" | "step"`) and `ease_bezier`
+  (`[x1, y1, x2, y2]` on the same grid), both omitted when not authored; the
+  project JSON is version 21 only while a camera key has one, so legacy
+  shots save, compile and play byte for byte as before. The DLYVIS key
+  metadata carries the word in its second u32 (after the attach flag,
+  formerly reserved `0`), and the native path blob (`DLYPATH`, versions 1
+  and 2 unchanged) gains channel **kind 3**: `flags` is the Bezier word,
+  `left_derivative..right_derivative` the share `[u0, u1]` of the eased
+  segment this piece covers (`0 <= u0 < u1 <= 1`), and the value is
+  `left + (right - left) * (B(u0 + u (u1 - u0)) - B(u0)) / (B(u1) - B(u0))`
+  (`left` when the B difference is at most `1e-12`). Linear compiles to a
+  kind 1 channel, Step to kind 0. The After Effects `.jsx`, Blender `.usda`
+  and `.crav` exports sample the eased curve.
+- **208 scene_anim_clipboard**: the Anim dock's After Effects keys. The
+  editor queue holds 16 events, so a selection is staged as index masks:
+  one begin (op 0), then per kind (`1` clips, `2` pose keys, `3` move keys,
+  `5` Stage FX cues, `8` camera cuts) and 240-index chunk one stage (op 1,
+  `pose[0]` kind, `pose[1]` the chunk base, a multiple of 240, `pose[2..6]`
+  five 48-bit masks). Copy (op 2, Ctrl+C) keeps the staged items as the
+  session clipboard; paste (op 3, Ctrl+V) puts it at the playhead
+  `pose[0]`, clamped inside the timeline; duplicate (op 4, Ctrl+D) copies
+  the staged items right after the selection's end (strips) or at the
+  playhead (keys; 0.25 s later when a key already sits there). A paste or
+  duplicate is one Undo step for the timeline, FX and cuts together; a key
+  pasted onto a key of the same row replaces it. Ctrl+A, `[` / `]`,
+  Alt+`[` / Alt+`]` and Home / End are native only: they select, or send
+  the existing clip / FX / cut edits and playhead action. The Scene
+  viewport's Ctrl+C / Ctrl+V (pointer off the dock, no timeline selection)
+  remember the selected object and paste a duplicate of it beside it
+  through `scene_sandbox_duplicate`.
 - **199..206 sky and fog**: the Weather page's *Sky and fog* section
   (`weather.WeatherSettings` `fog_*` / `sky_*` fields). Each is one Undo step;
   a slider drag or a fog colour picker drag (`pose[3]` `1`) merges into one

@@ -8,8 +8,16 @@ The little-endian, version-1 format has a 160-byte header followed by N
   segment: 2d begin/end, followed by seven channel records
   channel: 2I kind/flags, 4d left/right/left_derivative/right_derivative
 
-Magic is b"DLYPATH\\0". Kinds are step=0, linear=1, cubic Hermite=2.
-Flag bit 0 clamps the result to its two endpoints (the editor's PCHIP rule).
+Magic is b"DLYPATH\\0". Kinds are step=0, linear=1, cubic Hermite=2 and
+eased=3. Flag bit 0 clamps the result to its two endpoints (the editor's PCHIP
+rule). An eased channel (a camera key's authored Bezier ease, path.Keyframe
+ease / ease_bezier) stores the DLYANM01 Bezier easing word in ``flags`` and the
+piece's fraction range [u0, u1] of its source key segment in
+left_derivative / right_derivative (0 and 1 for a whole segment):
+value = left + (right - left) * (B(u0 + u (u1 - u0)) - B(u0)) / (B(u1) - B(u0)),
+B the 2D cubic Bezier ease (anim_timeline.bezier_ease), or ``left`` when
+B(u1) == B(u0). Shots without an authored ease never contain kind 3, so their
+blobs keep their exact bytes.
 Hermite derivatives use shot seconds; evaluation uses normalized segment
 position and the segment duration. Unknown bits, versions and trailing bytes
 are rejected by the native parser. No console command or cvar name is stored.
@@ -25,7 +33,8 @@ from __future__ import annotations
 from bisect import bisect_right
 import struct
 
-from .path import Project
+from . import anim_timeline
+from .path import Project, camera_key_ease
 
 
 CHANNELS = ("x", "y", "z", "pitch", "yaw", "roll", "aspect_ratio")
@@ -82,14 +91,54 @@ The callback consumes these coefficients rather than a sampled pose stream.
         *(channel[0][0] for channel in channels),
         *(channel[0][-1] for channel in channels),
     ))
+    eases = [camera_key_ease(key) for key in keys]
     for index in range(len(keys) - 1):
         result.extend(SEGMENT_TIMES.pack(times[index], times[index + 1]))
+        ease = eases[index]
         for values, kind, flags, incoming, outgoing in channels:
-            result.extend(CHANNEL_RECORD.pack(
-                kind, flags, values[index], values[index + 1],
-                outgoing[index], incoming[index + 1],
-            ))
+            if ease is None:
+                result.extend(CHANNEL_RECORD.pack(
+                    kind, flags, values[index], values[index + 1],
+                    outgoing[index], incoming[index + 1],
+                ))
+            else:
+                kind, word = _ease_record(ease)
+                result.extend(CHANNEL_RECORD.pack(
+                    kind, flags if word is None else word, values[index], values[index + 1],
+                    0.0, 1.0 if kind == 3 else 0.0))
     return bytes(result)
+
+
+def _ease_record(ease) -> tuple[int, int | None]:
+    """``(kind, Bezier word or None)`` of an authored segment ease."""
+    if ease == "step":
+        return 0, None
+    if ease == "linear":
+        return 1, None
+    return 3, anim_timeline.pack_bezier(ease)
+
+
+def _eased_piece(samples, begin: float, end: float):
+    """The kind 0 / 1 / 3 record of [begin, end] inside an eased key segment,
+    or None when that span is not eased."""
+    if samples.eases is None:
+        return None
+    times = samples.key_times
+    middle = 0.5 * (begin + end)
+    if len(times) < 2 or middle <= times[0] or middle >= times[-1]:
+        return None
+    left = bisect_right(times, middle) - 1
+    ease = samples.eases[left]
+    if ease is None:
+        return None
+    t0, t1 = times[left], times[left + 1]
+    u0 = min(max((begin - t0) / (t1 - t0), 0.0), 1.0)
+    u1 = min(max((end - t0) / (t1 - t0), 0.0), 1.0)
+    a, b = samples.evaluate(begin), samples.evaluate(end)
+    kind, word = _ease_record(ease)
+    if kind == 3:
+        return 3, a, b, u0, u1, word
+    return kind, a, b, 0.0, 0.0, None
 
 
 def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float, float]:
@@ -100,13 +149,16 @@ def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float,
     """
     times, values = samples.times, samples.values
     if len(times) == 1:
-        return 1, values[0], values[0], 0.0, 0.0
+        return 1, values[0], values[0], 0.0, 0.0, None
+    eased = _eased_piece(samples, begin, end)
+    if eased is not None:
+        return eased
     left = min(max(bisect_right(times, begin) - 1, 0), len(times) - 2)
     t0, t1 = times[left], times[left + 1]
     if samples.interpolation == "step":
-        return 0, values[left], samples.evaluate(end), 0.0, 0.0
+        return 0, values[left], samples.evaluate(end), 0.0, 0.0, None
     if samples.tangents is None:
-        return 1, samples.evaluate(begin), samples.evaluate(end), 0.0, 0.0
+        return 1, samples.evaluate(begin), samples.evaluate(end), 0.0, 0.0, None
     outgoing = samples.outgoing_tangents or samples.tangents
     incoming = samples.incoming_tangents or samples.tangents
     span = t1 - t0
@@ -122,7 +174,7 @@ def _piece(samples, begin: float, end: float) -> tuple[int, float, float, float,
         return value, rate
 
     (a, da), (b, db) = at(begin), at(end)
-    return 2, a, b, da, db
+    return 2, a, b, da, db, None
 
 
 def _compile_track(project: Project) -> bytes:
@@ -148,8 +200,9 @@ def _compile_track(project: Project) -> bytes:
         begin, end = knots[index], knots[index + 1]
         result.extend(SEGMENT_TIMES.pack(begin, end))
         for channel, flags in records:
-            kind, left, right, d0, d1 = _piece(channel, begin, end)
-            result.extend(CHANNEL_RECORD.pack(kind, flags, left, right, d0, d1))
+            kind, left, right, d0, d1, word = _piece(channel, begin, end)
+            result.extend(CHANNEL_RECORD.pack(kind, flags if word is None else word,
+                                              left, right, d0, d1))
     return bytes(result)
 
 
@@ -193,14 +246,14 @@ def compile_master(project: Project) -> bytes:
 
     def piece(samples, begin, end):
         if samples is None:
-            return 1, .75, .75, 0.0, 0.0
+            return 1, .75, .75, 0.0, 0.0, None
         times = samples.times
         if len(times) == 1 or end <= times[0] or begin >= times[-1]:
             held = samples.evaluate(begin)
-            return 1, held, held, 0.0, 0.0
+            return 1, held, held, 0.0, 0.0, None
         return _piece(samples, begin, end)
 
-    pieces = []  # per span: [(begin, end, [(kind, left, right, d0, d1)] per channel)]
+    pieces = []  # per span: [(begin, end, [(kind, left, right, d0, d1, word)] per channel)]
     for index, (begin, end, cam) in enumerate(spans):
         samples = channels(cam)
         stop = end if index + 1 == len(spans) else end - CUT_HOLD
@@ -220,7 +273,7 @@ def compile_master(project: Project) -> bytes:
             # on the incoming camera's exact first value at the cut time.
             outgoing, incoming = span_pieces[-1], pieces[index + 1][0]
             records.append((outgoing[1], incoming[0], [
-                (0, before[2], after[1], 0.0, 0.0)
+                (0, before[2], after[1], 0.0, 0.0, None)
                 for before, after in zip(outgoing[2], incoming[2])]))
     if len(records) > MAX_CAMERA_KEYS - 1:
         raise ValueError("These camera cuts need too many native segments; use fewer cameras")
@@ -232,8 +285,9 @@ def compile_master(project: Project) -> bytes:
     ))
     for begin, end, entries in records:
         result.extend(SEGMENT_TIMES.pack(begin, end))
-        for flag, (kind, left, right, d0, d1) in zip(flags, entries):
-            result.extend(CHANNEL_RECORD.pack(kind, flag, left, right, d0, d1))
+        for flag, (kind, left, right, d0, d1, word) in zip(flags, entries):
+            result.extend(CHANNEL_RECORD.pack(kind, flag if word is None else word,
+                                              left, right, d0, d1))
     return bytes(result)
 
 
@@ -270,5 +324,21 @@ def evaluate_blob(blob: bytes, time: float) -> tuple[float, ...]:
                      + (-2 * u3 + 3 * u2) * right + (u3 - u2) * span * d1)
             if flags & 1:
                 value = max(min(left, right), min(max(left, right), value))
+        elif kind == 3:
+            value = eased_value(flags, left, right, d0, d1, u)
         result.append(value)
     return tuple(result)
+
+
+def eased_value(word: int, left: float, right: float, u0: float, u1: float, u: float) -> float:
+    """A kind 3 channel at piece time ``u`` (mirrors ``NativePath::evaluate``)."""
+    if word & 0xC0000000 != anim_timeline.EASING_BEZIER:
+        return left
+    grid = (anim_timeline._from_grid_x(word & 0x7F), anim_timeline._from_grid_y(word >> 7 & 0xFF),
+            anim_timeline._from_grid_x(word >> 15 & 0x7F), anim_timeline._from_grid_y(word >> 22 & 0xFF))
+    b0 = anim_timeline.bezier_ease(grid, u0)
+    b1 = anim_timeline.bezier_ease(grid, u1)
+    if abs(b1 - b0) <= 1e-12:
+        return left
+    bu = anim_timeline.bezier_ease(grid, u0 + u * (u1 - u0))
+    return left + (right - left) * (bu - b0) / (b1 - b0)

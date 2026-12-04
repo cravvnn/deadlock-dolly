@@ -343,7 +343,7 @@ class SceneDrawerActions(unittest.TestCase):
         # Scene sandbox v2, the Anim timeline, the filmmaker, cinematography and
         # Stage FX packs, prop attachment, the camera cut switcher and the Stage
         # settings appended 149..198.
-        self.assertIn("kEditorActionLast) == 206", header)
+        self.assertIn("kEditorActionLast) == 208", header)
 
     def test_dispatch_set_weather_quality_updates_shot_and_rejects_bad_values(self):
         from types import SimpleNamespace

@@ -398,6 +398,15 @@ def settings(timeline) -> tuple[float, bool]:
             bool(timeline.get("loop", True)))
 
 
+def idle_settings(timeline) -> tuple[float, bool]:
+    """``(duration_s, loop)`` an empty timeline publishes: the session values
+    a ``{"duration_s", "loop"}`` dict carries (validated), else the defaults."""
+    timeline = timeline if isinstance(timeline, dict) else {}
+    duration = round(_ranged(timeline.get("duration_s", DURATION_DEFAULT), DURATION_MIN,
+                             DURATION_MAX, "Timeline duration"), 4) + 0.0
+    return duration, _flag(timeline.get("loop"), True, "Timeline loop")
+
+
 PLAYBACK_END_MIN = 1e-3
 
 
@@ -538,6 +547,77 @@ def update_strip(timeline, index, *, start=None, length=None, trim_in=None, spee
                         ("speed", speed), ("loop", loop), ("in_place", in_place)):
         if value is not None:
             strip[name] = value
+    return _finish(result)
+
+
+# -- clipboard (the Anim dock's Ctrl+C / Ctrl+V / Ctrl+D) ----------------------
+
+CLIPBOARD_LISTS = ("clips", "poses", "moves")
+DUPLICATE_NUDGE = 0.25
+
+
+def item_span(name, item) -> tuple[float, float]:
+    """``(start, end)`` of a clip strip (``"clips"``) or a key (its time twice)."""
+    if name == "clips":
+        start = float(item["start_s"])
+        return start, start + float(item["duration_s"])
+    time_s = float(item["time_s"])
+    return time_s, time_s
+
+
+def paste_offset(spans, target, duration, *, grow=False) -> float:
+    """The shift that moves a group of ``(start, end)`` spans to start at
+    ``target``: kept inside ``[0, duration]`` while the group fits (``grow``
+    only keeps it inside ``[0, DURATION_MAX]``, the timeline growing to fit)."""
+    if not spans:
+        return 0.0
+    first = min(start for start, _end in spans)
+    last = max(end for _start, end in spans)
+    limit = DURATION_MAX if grow else float(duration)
+    offset = float(target) - first
+    if last - first <= limit:
+        offset = min(offset, limit - last)
+    return max(offset, -first)
+
+
+def paste_items(timeline, items, offset, *, grow=False) -> dict:
+    """``timeline`` with copies of clipboard ``items`` (``(list name, item)``,
+    the name one of :data:`CLIPBOARD_LISTS`) shifted by ``offset`` seconds. A
+    pasted key replaces a key of its object at the same time (as a capture
+    does); ``grow`` lets the duration grow to hold the pasted content."""
+    result = _base(timeline)
+    duration = result["duration_s"]
+    end = 0.0
+    for name, item in items:
+        if name not in CLIPBOARD_LISTS:
+            raise ValueError("Only clip strips, pose keys and move keys paste on the Anim timeline")
+        copy_ = copy.deepcopy(item)
+        if name == "clips":
+            copy_["start_s"] = round(max(0.0, float(copy_["start_s"]) + offset), 4) + 0.0
+            clips = result.setdefault("clips", [])
+            if len(clips) >= MAX_STRIPS:
+                raise ValueError(f"The timeline holds at most {MAX_STRIPS} clip strips")
+            clips.append(copy_)
+            end = max(end, copy_["start_s"] + float(copy_["duration_s"]))
+        else:
+            copy_["time_s"] = round(min(DURATION_MAX, max(0.0, float(copy_["time_s"]) + offset)),
+                                    4) + 0.0
+            keys = result.setdefault(name, [])
+            for index, existing in enumerate(keys):
+                if (existing["uid"] == copy_["uid"]
+                        and abs(existing["time_s"] - copy_["time_s"]) < SAME_TIME):
+                    keys[index] = copy_
+                    break
+            else:
+                limit = MAX_POSE_KEYS if name == "poses" else MAX_MOVE_KEYS
+                if len(keys) >= limit:
+                    raise ValueError(f"The timeline holds at most {limit} {name[:-1]} keys")
+                keys.append(copy_)
+            end = max(end, copy_["time_s"])
+    if end > duration:
+        if not grow:
+            raise ValueError("The pasted items do not fit on the timeline")
+        result["duration_s"] = max(DURATION_MIN, min(DURATION_MAX, float(math.ceil(end - 1e-4))))
     return _finish(result)
 
 
@@ -845,8 +925,9 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
     if isinstance(playhead_epoch, bool) or not isinstance(playhead_epoch, int) \
             or not 0 <= playhead_epoch <= 0xFFFFFFFF:
         raise ValueError("playhead_epoch must be an unsigned 32-bit integer")
+    raw = timeline if isinstance(timeline, dict) else {}
     timeline = validate(timeline)
-    duration, loop = settings(timeline)
+    duration, loop = settings(timeline) if timeline else idle_settings(raw)
     playhead = min(duration, max(0.0, _finite(playhead, "Playhead")))
     lights = None
     uids = None

@@ -326,8 +326,28 @@ enum class EditorAction : std::uint32_t {
     SetSky,
     SetSkyYaw,
     SetSkyExposure,
-    ResetAtmosphere
+    ResetAtmosphere,
+    // Camera key ease (the Curves dock's Camera Ease bar, F9 and gold Bezier
+    // handles), appended strictly after 206 (editor_wire.CAMERA_EASE_ACTIONS):
+    // value the full-shot key index (a key with an outgoing segment), pose[0]
+    // the list revision, pose[1] 0, pose[2] the ease word (dolly_path.hpp
+    // kCameraEase*: 0 clears, 0x40000000 | preset, or a Bezier word), pose[3]
+    // the key's time, pose[4..5] the shot session. One Undo step.
+    SetCameraEase,
+    // Anim timeline clipboard (Ctrl+C / Ctrl+V / Ctrl+D in the Anim dock),
+    // appended strictly after 207 (editor_wire.ANIM_CLIPBOARD_ACTIONS): value
+    // the op (kAnimClipBegin .. kAnimClipDuplicate); stage: pose[0] kind (1
+    // clip, 2 pose, 3 move, 5 FX, 8 cut), pose[1] first index (a multiple of
+    // kAnimClipChunk), pose[2..6] 48-bit index masks; paste / duplicate:
+    // pose[0] the playhead. Paste and duplicate are each one Undo step.
+    SceneAnimClipboard
 };
+static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
+              "Stable camera ease and Anim clipboard action IDs");
+constexpr std::uint32_t kAnimClipBegin = 0, kAnimClipStage = 1, kAnimClipCopy = 2,
+                        kAnimClipPaste = 3, kAnimClipDuplicate = 4;
+constexpr std::uint32_t kAnimClipMaskBits = 48, kAnimClipChunk = 5 * kAnimClipMaskBits;
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::LevelView)==118,
@@ -439,8 +459,8 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetFogColor) == 199 &&
                   static_cast<std::uint32_t>(EditorAction::SetSkyExposure) == 205 &&
                   static_cast<std::uint32_t>(EditorAction::ResetAtmosphere) == 206,
               "Stable sky and fog action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ResetAtmosphere;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 206, "Last editor action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimClipboard;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 208, "Last editor action ID");
 // Mood presets of SceneSandboxAddThreePointRig (pose[0]) and the Pose Library
 // op / id bounds of SceneSandboxRigPoseLib.
 constexpr std::uint32_t kThreePointRigPresets = 3;
