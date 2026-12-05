@@ -3569,12 +3569,19 @@ class DollyApp:
             isinstance(getattr(project, "anim_timeline", None), dict)
             and bool(project.anim_timeline.get("clips") or project.anim_timeline.get("poses")
                      or project.anim_timeline.get("moves") or project.anim_timeline.get("fx")))
+        def _join_summary(parts):
+            if len(parts) == 1:
+                return parts[0]
+            if len(parts) == 2:
+                return f"{parts[0]} and {parts[1]}"
+            return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+
         if origin is not None:
             origin_mode, origin_ref = origin
             if origin_mode == target_mode:
                 if not origin_ref or not target_ref or origin_ref == target_ref:
                     return True
-                summary = ", ".join(items)
+                summary = _join_summary(items)
                 if target_mode == "replay":
                     prev_name = Path(origin_ref).name or "the previous replay"
                     next_name = Path(target_ref).name or "this replay"
@@ -3590,12 +3597,12 @@ class DollyApp:
             else:
                 from_label = "Stage mode" if origin_mode == "stage" else "Replay mode"
                 to_label = "Replay mode" if target_mode == "replay" else "Stage mode"
-                summary = ", ".join(items)
+                summary = _join_summary(items)
                 message = (f"Your current shot still has {summary} from {from_label}. "
                            f"Starting {to_label} will carry them into the new session unless you start fresh.\n\n"
                            "Would you like to save first?")
         elif target_mode == "replay" and has_stage_scene:
-            summary = ", ".join(items)
+            summary = _join_summary(items)
             message = (f"Your current shot has {summary} from a Stage scene. "
                        "Starting Replay mode will carry them into the replay unless you start fresh.\n\n"
                        "Would you like to save first?")
@@ -4986,10 +4993,10 @@ class DollyApp:
         # conflicting user/Steam changes. The usual worker owns this action.
         self._submit("Recovering game configuration", recover_pending, complete)
 
-    def _submit(self, label, function, callback=None):
+    def _submit(self, label, function, callback=None, *, allow_during_picker=False):
         return self.operations.submit(
             label, function, callback,
-            blocked=bool(getattr(self, "_bone_picker_context", None)),
+            blocked=bool(getattr(self, "_bone_picker_context", None)) and not allow_during_picker,
             started=lambda name: self.busy_text.set(name + "\u2026"),
             rejected=lambda message: self.status_text.set(message),
         )
@@ -7197,7 +7204,8 @@ class DollyApp:
             game_path = self.game_path.get().strip()
             self._submit("Exporting diagnostics",
                          lambda: self.controller.export_diagnostics(path, game_path=game_path),
-                         lambda result: self.status_text.set(f"Diagnostics exported to {Path(result or path).name}."))
+                         lambda result: self.status_text.set(f"Diagnostics exported to {Path(result or path).name}."),
+                         allow_during_picker=True)
 
     def _check_dof(self):
         game_path = self.game_path.get().strip()

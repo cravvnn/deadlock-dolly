@@ -56,9 +56,10 @@ CORNER = 14               # corner zones are longer, so diagonal resizing is eas
 BORDER_TOKEN = "card_edge"   # Windows 11 draws a 1 px outline round the window in this colour
 
 _GWL_STYLE, _GWL_EXSTYLE, _GWLP_WNDPROC = -16, -20, -4
+_WS_POPUP = 0x80000000
 _WS_CAPTION, _WS_THICKFRAME, _WS_SYSMENU = 0x00C00000, 0x00040000, 0x00080000
 _WS_MINIMIZEBOX, _WS_MAXIMIZEBOX = 0x00020000, 0x00010000
-_WS_EX_TOOLWINDOW, _WS_EX_APPWINDOW = 0x00000080, 0x00040000
+_WS_EX_TOOLWINDOW, _WS_EX_APPWINDOW, _WS_EX_LAYERED = 0x00000080, 0x00040000, 0x00080000
 _WM_CLOSE, _WM_WINDOWPOSCHANGING, _WM_NCCALCSIZE = 0x0010, 0x0046, 0x0083
 _WM_NCDESTROY = 0x0082
 _WM_NCLBUTTONDOWN, _WM_SYSCOMMAND, _WM_POPUPSYSTEMMENU = 0x00A1, 0x0112, 0x0313
@@ -139,6 +140,8 @@ class _Win32:
                 ("ShowWindow", (wintypes.HWND, ctypes.c_int), wintypes.BOOL),
                 ("IsZoomed", (wintypes.HWND,), wintypes.BOOL),
                 ("ReleaseCapture", (), wintypes.BOOL),
+                ("BringWindowToTop", (wintypes.HWND,), wintypes.BOOL),
+                ("SetForegroundWindow", (wintypes.HWND,), wintypes.BOOL),
                 ("PostMessageW", (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM), wintypes.BOOL),
                 ("MonitorFromWindow", (wintypes.HWND, wintypes.DWORD), wintypes.HMONITOR),
                 ("MonitorFromRect", (ctypes.POINTER(wintypes.RECT), wintypes.DWORD), wintypes.HMONITOR),
@@ -302,9 +305,9 @@ class WindowChrome:
             # Tk rewrites the extended style when alpha changes, so finish with alpha before restyling.
             root.attributes("-alpha", 1.0)
             style = user32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
-            style |= _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
+            style = (style & ~_WS_POPUP) | _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
             ex_style = user32.GetWindowLongPtrW(hwnd, _GWL_EXSTYLE)
-            ex_style = (ex_style & ~_WS_EX_TOOLWINDOW) | _WS_EX_APPWINDOW
+            ex_style = (ex_style & ~(_WS_EX_TOOLWINDOW | _WS_EX_LAYERED)) | _WS_EX_APPWINDOW
             old = user32.GetWindowLongPtrW(hwnd, _GWLP_WNDPROC)
             if not old:
                 raise OSError("no window procedure")
@@ -334,8 +337,21 @@ class WindowChrome:
         if not done:
             return False
         try:
-            root.focus_force()   # Tk shows an override-redirect window inactive; the app was just opened
+            # Tk maps an override-redirect window with SW_SHOWNA (behind the
+            # active Explorer/folder window and inactive); raise and activate it
+            # explicitly so Dolly opens in front and responds on the first click.
+            root.lift()
+            root.focus_force()
         except tk.TclError:
+            pass
+        try:
+            bring = getattr(user32, "BringWindowToTop", None)
+            if bring is not None:
+                bring(self.hwnd)
+            foreground = getattr(user32, "SetForegroundWindow", None)
+            if foreground is not None:
+                foreground(self.hwnd)
+        except Exception:  # noqa: BLE001 - best-effort foreground activation on startup
             pass
         return True
 
@@ -382,8 +398,9 @@ class WindowChrome:
             if int(self.root.wm_frame(), 16) != getattr(self.hwnd, "value", self.hwnd):
                 return False
             style = user32.GetWindowLongPtrW(self.hwnd, _GWL_STYLE)
-            style |= _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
-            ex_style = (user32.GetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE) & ~_WS_EX_TOOLWINDOW) | _WS_EX_APPWINDOW
+            style = (style & ~_WS_POPUP) | _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
+            ex_style = (user32.GetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE)
+                        & ~(_WS_EX_TOOLWINDOW | _WS_EX_LAYERED)) | _WS_EX_APPWINDOW
             user32.SetWindowLongPtrW(self.hwnd, _GWL_STYLE, style)
             user32.SetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE, ex_style)
             user32.SetWindowPos(self.hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)

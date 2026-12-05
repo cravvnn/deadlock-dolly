@@ -3090,7 +3090,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             {
                 char item[48];
-                std::snprintf(item, sizeof(item), "Rename %s\xE2\x80\xA6",
+                std::snprintf(item, sizeof(item), "Rename %s...",
                               cameras.name(cameras.active));
                 if (ImGui::MenuItem(item)) {
                     anim_.cam_rename_id = cameras.active;

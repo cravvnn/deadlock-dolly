@@ -606,7 +606,6 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             const float marker_top = shot ? (o.y + (kLaneY + 2.f) * s) : (o.y + (kLaneY + 4.f) * s);
             const float marker_bot =
                 shot ? (o.y + (kLaneY + 10.f) * s) : (o.y + (kLaneY + kLaneH - 4.f) * s);
-            const float marker_cap_y = o.y + (kLaneY + 10.f) * s;
             if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1)))) {
                 dl->PushClipRect(screen(kTrackX, kLaneY), screen(track_end, kLaneY + kLaneH), true);
                 for (unsigned i = 0; i < events.count; ++i) {
@@ -623,16 +622,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const ImVec4 base = is_kill ? ImVec4(101 / 255.f, 181 / 255.f, 1.f, 1.f)
                                                 : ImVec4(1.f, 114 / 255.f, 122 / 255.f, 1.f);
                     const ImU32 color = ImGui::GetColorU32(base);
-                    dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color,
-                                (shot ? 2.f : 1.75f) * s);
-                    if (!shot) {
-                        const float r = 3.5f * s;
-                        const ImVec2 pts[4]{ImVec2(x, marker_cap_y - r),
-                                            ImVec2(x + r, marker_cap_y),
-                                            ImVec2(x, marker_cap_y + r),
-                                            ImVec2(x - r, marker_cap_y)};
-                        dl->AddConvexPolyFilled(pts, 4, color);
-                    }
+                    dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color, 2.f * s);
                     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
                         io.MousePos.y >= marker_top - 3 * s &&
                         io.MousePos.y <= marker_bot + 3 * s &&
@@ -646,11 +636,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const double time =
                         shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
                     const float x = o.x + x_of(time) * s;
-                    const float r = (shot ? 3.5f : 5.0f) * s;
-                    const float cy = shot ? (marker_top + marker_bot) * .5f : marker_cap_y;
-                    const ImVec2 pts[4]{ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r),
-                                        ImVec2(x - r, cy)};
-                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::text_primary));
+                    dl->AddLine(ImVec2(x, marker_top - 1.f * s), ImVec2(x, marker_bot + 1.f * s),
+                                t::U32(t::text_primary), 3.f * s);
                 }
                 dl->PopClipRect();
             }
@@ -662,13 +649,13 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     format_replay_mmss(double(event.tick) / info.tick_rate, mmss, sizeof(mmss));
                     std::snprintf(
                         tip, sizeof(tip),
-                        "%s \xC2\xB7 T %d  %s killed %s\nBlue: kills. Red: deaths. Click to seek; zoom to separate markers.",
+                        "%s (tick %d) - %s killed %s\nBlue = kill, Red = death. Click to jump here, scroll to zoom.",
                         mmss, event.tick, replay_player_name(events, event.killer),
                         replay_player_name(events, event.victim));
                 } else {
                     std::snprintf(
                         tip, sizeof(tip),
-                        "T %d  %s killed %s\nBlue: kills. Red: deaths. Click to seek; zoom to separate markers.",
+                        "Tick %d - %s killed %s\nBlue = kill, Red = death. Click to jump here, scroll to zoom.",
                         event.tick, replay_player_name(events, event.killer),
                         replay_player_name(events, event.victim));
                 }

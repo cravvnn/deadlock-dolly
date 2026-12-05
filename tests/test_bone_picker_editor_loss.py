@@ -97,6 +97,52 @@ class PickerRequestTests(unittest.TestCase):
         self.assertEqual(bridge.pickers, [(12, True)])
         self.assertEqual(app._bone_picker_context["request"], 12)
 
+    def test_sandbox_selection_does_not_clobber_camera_attach_or_picker(self):
+        """Publishing scene sandbox (with _scene_selected=-1) must not shadow
+        the selected camera index before _attach_state / Bone Picker publish."""
+        published_attach = []
+
+        class _SandboxAndAttachBridge(_AttachBridge):
+            def configure_scene_sandbox(self, *_args, **_kwargs):
+                pass
+
+            def configure_editor_attach(self, offsets, attach=None, picker=False, **_options):
+                self._editor_attach_sequence += 2
+                published_attach.append((self._editor_attach_sequence, attach, picker))
+                return self._editor_attach_sequence
+
+        bridge = _SandboxAndAttachBridge()
+        app = _app(dict(game_running=True, connected=True, native_editor_active=True), bridge)
+        app._bone_picker_context = None
+        app.native_editor_active = True
+        app.attach_fields = {"origin": 16}
+        app.attach_roster = {"players": [{"handle": 7, "entity_index": 1, "model_path": "models/hero.vmdl"}]}
+        app._scene_selected = -1
+        app.playing = False
+        app.app_settings = NS()
+        app.controller._follow_active = False
+        app.controller._recorder_active = lambda: False
+
+        def submit(_label, worker, ready=None):
+            result = worker()
+            if ready:
+                ready(result)
+        app._submit = submit
+        with (patch.object(editor_publication.editor_view, "editor_values", return_value={}),
+              patch.object(editor_publication, "_playback_values", return_value=(1, 1)),
+              patch.object(editor_publication, "_video_values", return_value=(0,) * 7),
+              patch.object(editor_publication, "_pov_duration", return_value=0),
+              patch.object(editor_publication, "_configure_visualization"),
+              patch("dolly.curve_preview.configure")):
+            bone_picker.open_picker(app, publish=lambda: editor_publication.configure(app))
+        self.assertEqual(len(published_attach), 1)
+        seq, attach_state, picker = published_attach[0]
+        self.assertTrue(picker)
+        self.assertIsNotNone(attach_state)
+        self.assertEqual(attach_state["handle"], 7)
+        self.assertEqual(attach_state["target_index"], 0)
+        self.assertEqual(app._bone_picker_context["request"], seq)
+
 
 class EditorCloseTests(unittest.TestCase):
     def test_closing_editor_is_not_re_enabled_by_the_next_poll(self):

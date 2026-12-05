@@ -357,10 +357,10 @@ def configure(app):
         objects = list(getattr(app.project, "objects", None) or [])
         mode = getattr(app, "scene_mode", None)
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
-        selected = int(getattr(app, "_scene_selected", -1))
+        sandbox_selected = int(getattr(app, "_scene_selected", -1))
         # A stale selection (a project opened or replaced under it) never
         # reaches the wire.
-        selected = selected if -1 <= selected < len(objects) else -1
+        sandbox_selected = sandbox_selected if -1 <= sandbox_selected < len(objects) else -1
         cache = str(vpk_models.default_cache_dir())
         # The animation timeline and the dock's committed playhead (session
         # state, never in the shot history).
@@ -377,13 +377,13 @@ def configure(app):
                             obj.attach_uid, obj.attach_bone, obj.softness,
                             obj.volumetric_fog, obj.soft_y, obj.luminaire_scale)
                            for obj in objects),
-                     sandbox_active, selected, cache,
+                     sandbox_active, sandbox_selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),
                      repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey,
                      _camera_signature(app.project))
         if (getattr(app, "_native_sandbox_bridge", None) is not bridge
                 or getattr(app, "_native_sandbox_cache", None) != signature):
-            publish_sandbox(objects, active=sandbox_active, selected=selected,
+            publish_sandbox(objects, active=sandbox_active, selected=sandbox_selected,
                             cache_dir=cache,
                             prewarmed=bool(getattr(app, "_vpk_thumbs_warmed", False)),
                             anim=anim, anim_playhead=anim_playhead,

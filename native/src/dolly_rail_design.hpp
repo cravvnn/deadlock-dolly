@@ -697,6 +697,9 @@ struct RailDesignState {
     bool viewport_guides = false, cinematography = false;
     std::uint32_t guide_opacity = 75;
     bool weather_timing = false, weather_haze = false, lens_detail = false; // Scene drawer disclosures
+    // Weather drawer accordion (-1 all collapsed, 0 Wind, 1 Precipitation, 2 Ground and haze),
+    // matching the Rig drawer's SectionDisclosure rhythm so the drawer never opens scrolled.
+    int weather_section = -1;
     bool lens_open = false; // Weather: Lens folded shut by default so the footer stays visible
     // Weather: Sky and fog folded shut by default (same 1080p budget as Lens). The fog
     // colour picker shows its own value while a drag is committed at a bounded rate.

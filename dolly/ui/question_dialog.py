@@ -27,7 +27,7 @@ class _QuestionDialog(simpledialog.Dialog):
         style_title_bar(self)
         content = ttk.Frame(master, padding=dp((19, 17, 41, 19)))
         content.grid(row=0, column=0, sticky="nsew")
-        text_width = 438 if self.title() == "Native DOF support" else (390 if len(self.labels) >= 3 else 318)
+        text_width = 438 if (self.title() == "Native DOF support" or len(self.labels) >= 3) else 318
         content.columnconfigure(1, minsize=dp(text_width), weight=1)
         icon = tk.Canvas(content, width=dp(22), height=dp(22), bg=bg,
                          highlightthickness=0, borderwidth=0, takefocus=0)
@@ -122,16 +122,18 @@ class _ThreeChoiceDialog(_QuestionDialog):
 
     def buttonbox(self):
         dp = lambda value: px(ui_scale(self), value)  # noqa: E731
-        actions = ttk.Frame(self, padding=dp((24, 0, 41, 20)))
+        actions = ttk.Frame(self, padding=dp((55, 6, 41, 22)))
         actions.pack(fill="x")
-        b1 = ttk.Button(actions, text=self.labels[0], style="Primary.TButton",
-                        command=self._choose_first)
-        b1.pack(side="right")
-        b2 = ttk.Button(actions, text=self.labels[1], command=self._choose_second)
-        b2.pack(side="right", padx=dp((0, 10)))
+        pad = dp((14, 6))
         b3 = ttk.Button(actions, text=self.labels[2], style="Quiet.TButton",
-                        command=self._choose_third)
-        b3.pack(side="right", padx=dp((0, 10)))
+                        padding=pad, command=self._choose_third)
+        b3.pack(side="left")
+        b1 = ttk.Button(actions, text=self.labels[0], style="Primary.TButton",
+                        padding=pad, command=self._choose_first)
+        b1.pack(side="right")
+        b2 = ttk.Button(actions, text=self.labels[1], padding=pad,
+                        command=self._choose_second)
+        b2.pack(side="right", padx=dp((0, 12)))
         self._choice_buttons = (b1, b2, b3)
         self.bind("<Return>", self._activate_focused)
         self.bind("<Escape>", self.cancel)

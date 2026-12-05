@@ -15,7 +15,7 @@ using Clips = SandboxUiState::Clips;
 // The calm dim note shown when "In place" is off on a clip that bakes no
 // root motion (the Rig drawer, Browse clips and a strip's menu).
 inline constexpr const char* kNoRootMotionNote =
-    "No baked root motion in this clip \xE2\x80\x94 use Move keys to travel.";
+    "No baked root motion in this clip - use Move keys to travel.";
 // clip_favorites.txt in the scene cache folder `dir` (loads once per folder).
 void favorites_sync(Clips& clips, const std::string& dir);
 void toggle_favorite(Clips& clips, std::uint32_t id);

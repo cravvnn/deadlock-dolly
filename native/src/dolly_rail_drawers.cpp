@@ -6077,7 +6077,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::Field(item->wire_model[0] ? item->wire_model : item->model,
                              std::max(40.0f, k::Avail() - 72.0f));
                     // Swap...: the Library's prop grid picks the new model.
-                    if (k::Button("Swap\xE2\x80\xA6##sandbox-swap", 66, k::Btn::Secondary,
+                    if (k::Button("Swap...##sandbox-swap", 66, k::Btn::Secondary,
                                   item->rig() || held || selected_index >= scene_count) &&
                         !measuring) {
                         sandbox.swap_index = selected_index;
@@ -6336,11 +6336,26 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                              f::Resets(1));
                     }
                 }
+                auto weather_section = [&](int section, const char* label, const char* tip,
+                                           const char* summary) {
+                    bool open = d.weather_section == section;
+                    k::BeginRow(18, 6);
+                    if (k::SectionDisclosure(label, &open) && !d.measuring)
+                        d.weather_section = open ? section : -1;
+                    if (tip && tip[0])
+                        k::ItemTooltip(tip);
+                    if (summary && summary[0]) {
+                        const float sw = std::ceil(k::TextWidth(summary, k::Role::Small));
+                        k::Spring(sw);
+                        k::Text(summary, t::text_dim, k::Role::Small, 18, sw);
+                    }
+                    k::EndRow();
+                    return d.weather_section == section;
+                };
                 weather_split();
-                k::SectionTitle("Wind", "Moves haze, flakes and drifts around the map.",
-                                on ? wind_detail : "Wind sim");
-                k::VGap(kWeatherTitleGap);
-                {
+                if (weather_section(0, "Wind", "Moves haze, flakes and drifts around the map.",
+                                    on ? wind_detail : "Wind sim")) {
+                    k::VGap(kWeatherTitleGap);
                     f::Greyed off(!on);
                     line("Direction###wind-direction", w.wind_direction, 0, 360, "%.0f\xC2\xB0",
                          EditorAction::SetWindDirection,
@@ -6354,10 +6369,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     k::ItemTooltip("Heroes part the wind, haze and flakes around them.");
                 }
                 weather_split();
-                k::SectionTitle("Precipitation", "Snow, rain, sand and ash flakes.",
-                                on ? flakes_detail : "Flakes");
-                k::VGap(kWeatherTitleGap);
-                {
+                if (weather_section(1, "Precipitation", "Snow, rain, sand and ash flakes.",
+                                    on ? flakes_detail : "Flakes")) {
+                    k::VGap(kWeatherTitleGap);
                     f::Greyed off(!on);
                     line("Size###flake-size", w.flake_size, weather::kFlakeSizeMin,
                          weather::kFlakeSizeMax, "%.2fx", EditorAction::SetFlakeSize,
@@ -6368,11 +6382,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                          f::Resets(1, f::Map::Log));
                 }
                 weather_split();
-                k::SectionTitle("Ground and haze",
-                                "Coating settles where open sky is above; haze rises to the ceiling.",
-                                on ? ground_detail : "Surfaces");
-                k::VGap(kWeatherTitleGap);
-                {
+                if (weather_section(
+                        2, "Ground and haze",
+                        "Coating settles where open sky is above; haze rises to the ceiling.",
+                        on ? ground_detail : "Surfaces")) {
+                    k::VGap(kWeatherTitleGap);
                     // Wet ground rides in the lens rain block's extras and works even while
                     // Weather is Off (post-rain streets, puddles and footstep ripples).
                     lens_rain::Controls surface;

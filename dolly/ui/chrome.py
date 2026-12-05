@@ -517,7 +517,7 @@ class Stage(tk.Canvas):
 
 
 def style_title_bar(root) -> None:
-    """Recolour the native title bar dark through DWM once the window first maps.
+    """Recolour the native title bar dark through DWM before and on window map.
 
     The frame stays the real Windows frame (snapping, resizing and caption
     buttons keep working); DWM only recolours it. Caption, text and border
@@ -530,25 +530,33 @@ def style_title_bar(root) -> None:
     def mapped(event=None):
         if event is not None and event.widget is not root:
             return
-        if getattr(root, "_dolly_title_styled", False):
-            return
-        root._dolly_title_styled = True
-        _paint_title_bar(root)
+        _paint_title_bar(root, mapped=True)
 
     root.bind("<Map>", mapped, add="+")
     try:
-        if root.winfo_ismapped():
-            mapped()
+        # Paint early if a frame HWND already exists (prevents an initial white
+        # flash before <Map>), and repaint again on every <Map> (covers reused
+        # withdrawn dialogs and frames recreated by transient/resizable).
+        _paint_title_bar(root, mapped=bool(root.winfo_ismapped()))
     except tk.TclError:
         pass
 
 
-def _paint_title_bar(root):
+def _paint_title_bar(root, *, mapped: bool = False):
     try:
+        if not root.winfo_exists():
+            return
         import ctypes
         from ctypes import wintypes
-        hwnd = wintypes.HWND(int(root.wm_frame(), 16))
+        frame_hex = root.wm_frame()
+        raw_hwnd = int(frame_hex, 16) if frame_hex else 0
+        if not raw_hwnd:
+            return
+        hwnd = wintypes.HWND(raw_hwnd)
         dwm = ctypes.windll.dwmapi
+        dwm.DwmSetWindowAttribute.argtypes = (
+            wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+        dwm.DwmSetWindowAttribute.restype = ctypes.c_long
 
         def set_attribute(attribute, value):
             data = ctypes.c_int(value)
@@ -563,6 +571,46 @@ def _paint_title_bar(root):
         set_attribute(35, colorref(tokens["bg"]))           # DWMWA_CAPTION_COLOR
         set_attribute(36, colorref(tokens["text"]))         # DWMWA_TEXT_COLOR
         set_attribute(34, colorref(tokens["bg"]))           # DWMWA_BORDER_COLOR
+        user32 = ctypes.windll.user32
+        user32.SetWindowPos.argtypes = (
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT)
+        user32.SetWindowPos.restype = wintypes.BOOL
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+        if mapped:
+            user32.RedrawWindow.argtypes = (
+                wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT)
+            user32.RedrawWindow.restype = wintypes.BOOL
+            # RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME
+            user32.RedrawWindow(hwnd, None, None, 0x0001 | 0x0100 | 0x0400)
+            # On Windows 10/11, Tk Toplevels often keep the initial light caption
+            # until WM_NCACTIVATE runs (e.g. Alt-Tabbing out and back). Post an
+            # asynchronous pair that ends in the window's true foreground state
+            # so DWM commits the dark title bar immediately without stealing focus.
+            if getattr(root, "_dolly_title_hwnd", None) != raw_hwnd:
+                root._dolly_title_hwnd = raw_hwnd
+
+                def refresh_caption():
+                    try:
+                        if not root.winfo_exists() or not root.winfo_ismapped():
+                            return
+                        cur_hex = root.wm_frame()
+                        cur_raw = int(cur_hex, 16) if cur_hex else 0
+                        if cur_raw != raw_hwnd:
+                            return
+                        user32.GetForegroundWindow.restype = wintypes.HWND
+                        user32.PostMessageW.argtypes = (
+                            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+                        user32.PostMessageW.restype = wintypes.BOOL
+                        active = int(user32.GetForegroundWindow() or 0) == raw_hwnd
+                        _wm_ncactivate = 0x0086
+                        user32.PostMessageW(hwnd, _wm_ncactivate, 0 if active else 1, 0)
+                        user32.PostMessageW(hwnd, _wm_ncactivate, 1 if active else 0, 0)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+                root.after_idle(refresh_caption)
     except Exception:  # noqa: BLE001 - a plain title bar is the safe fallback
         pass
 
