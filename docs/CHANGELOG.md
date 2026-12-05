@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.0-beta
+
+**0.8.0-beta**
+
+- **Live Scene Builder & Stage Mode without a replay.** *Before:* creating Deadlock cinematics required opening a recorded `.dem` replay and working strictly with whatever happened in that match. *After:* launch directly into live Midtown or Hideout stages, spawn and place any hero, prop, or dynamic light from the VPK catalog with 3D gizmos and Blender-style `G` / `R` / `S` viewport transforms, and direct custom shots from scratch.
+
+- **Full Hero Rigging, Posing, IK, Expressions, Cloth & VPK Clip Chaining.** *Before:* heroes could not be posed, animated, or customized beyond replay playback. *After:* pose any hero with FK bone controls, Limb IK with foot pinning, Quick Poses, Hand presets, Face expression sliders, bodygroup toggles, live secondary cloth physics, and a searchable VPK animation clip browser with live 3D hover preview and automatic crossfade chaining.
+
+- **NLE Animation Timeline, Multi-Camera Cuts & After Effects-Style Curve Editor.** *Before:* only a single replay camera path could be keyframed, with basic value curves and no animation tracks. *After:* sequence clips, poses, moves, light keyframes, Stage FX cues, and reusable multi-camera cut strips on a multi-track NLE timeline with `Ctrl+C`/`V`/`D` clipboard, `Trails` / `Ghosts` / `Bones` overlays, and a fullscreen-expandable (`Shift+` `` ` ``) 2D Bezier Curve Editor for Camera, Move, and Face channels.
+
+- **Cinema Cameras, Real-Time Atmosphere, Lens Rain & Faster Playback.** *Before:* shots lacked built-in camera rigging tools, live atmosphere/lens effects, and seamless stage playback. *After:* use Framing Guides, Look At tracking, rack-focus DOF targets, procedural Camera Shake, real-time fog/atmosphere and GPU Lens Rain, Stage SFX audio export, zero-skip Stage looping playback with `Space`, faster Replay seek settle, and ReShade `Home` key isolation.
+
 ### Deadlock Dolly v0.7.77-beta
 
 **0.7.77-beta**

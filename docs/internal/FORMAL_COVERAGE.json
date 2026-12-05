@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "4e12f4b678e102b2225e1bab3c2fbbd0b3ae003c32b859e5bf64c107fd3460ca",
+      "sha256": "deffcb73791c5fa0f72ebf6424a3403ba48dd987b9c0d6ce42f87b6f1ffea746",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -11196,7 +11196,7 @@
     },
     {
       "path": "native/src/dolly_curve_panel.cpp",
-      "sha256": "8e904533ee2f07c2fabd28cb719cf5c2110f0bab8bbed465ef004e87123a3678",
+      "sha256": "344380298634ea692d5dc83654f5a9c63a265e8404b4469d522fa514ac1a8e3a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12030,7 +12030,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "8568de25d092e312a34f2ba400c30889240891cf41fa79893a374de465f667e5",
+      "sha256": "c9ceec2a06c77c631e4b748e2a0a3938a51a1afca3713c3d18ba2fec58da4393",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -13119,7 +13119,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "93c41688baa156bb14cca6b86ce339922fb52388117073748962b41e13215b4f",
+      "sha256": "9daf8fc51425a6dcd6545cd26e60a4fdcb3ddf22cd6a052ac849e7a6916ca35e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17739,6 +17739,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.7.77-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.8.0-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24941,12 +24946,12 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 632,
+    "metadata/configuration/documentation input": 636,
     "implementation/tool": 419,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,
-    "test/support input": 164,
-    "external dependency/resource": 218
+    "test/support input": 165,
+    "external dependency/resource": 219
   },
   "unclassified": 0,
   "full_program_formal_verified": false,

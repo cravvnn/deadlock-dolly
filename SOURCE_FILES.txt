@@ -1498,6 +1498,7 @@ docs/RELEASE_NOTES_0.7.74-beta.md
 docs/RELEASE_NOTES_0.7.75-beta.md
 docs/RELEASE_NOTES_0.7.76-beta.md
 docs/RELEASE_NOTES_0.7.77-beta.md
+docs/RELEASE_NOTES_0.8.0-beta.md
 dolly/debug_view.py
 native/profiles/deadlock-2026-11-26-6871-complete.json
 tests/test_debug_view.py

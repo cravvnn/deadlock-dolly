@@ -2294,12 +2294,10 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                          (on_ruler || on_playhead)) ||
                         drag_empty) {
                         curve_scrubbing_ = true;
-                        if (state.stage) {
-                            if (scene_sandbox_runtime::anim_clock().playing)
-                                scene_sandbox_runtime::set_anim_playing(false);
-                            if (state.camera_count > 0)
-                                editor_set_anim_camera_lock(true);
-                        }
+                        if (scene_sandbox_runtime::anim_clock().playing)
+                            scene_sandbox_runtime::set_anim_playing(false);
+                        if (state.camera_count > 0 && (state.stage || state.paused))
+                            editor_set_anim_camera_lock(true);
                     }
                 }
                 if (io.MouseWheel != 0) {
@@ -2338,6 +2336,7 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     if (IsMouseReleased(ImGuiMouseButton_Left) ||
                         !IsMouseDown(ImGuiMouseButton_Left)) {
                         curve_scrubbing_ = false;
+                        lite_shot_playhead_ = state.playhead;
                         if (has_anim) {
                             scene_sandbox_runtime::clear_anim_scrub();
                             CameraPose p{};
@@ -2580,15 +2579,28 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
     const auto divider = k::Place(win_w - 34, 1);
     GetWindowDrawList()->AddRectFilled(divider.Min, divider.Max, t::U32(t::border_default));
     k::At(17, y);
+    const auto& io = GetIO();
+    const ImGuiID space_owner = GetID("##curve-space");
+    const bool space_ready =
+        state.ready && !state.busy && !locked && !io.WantTextInput && !curve_editing() &&
+        !curve_anim_drag_.active && !curve_bezier_drag_.active &&
+        !curve_camera_ease_drag_.active && !curve_scrubbing_ && !curve_anim_scrubbing_ &&
+        !io.KeyCtrl && !io.KeyAlt && !io.KeyShift && !sandbox_interaction_active() &&
+        state.owner != EditorOwner::Flight && !IsMouseDown(ImGuiMouseButton_Right) &&
+        !IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+    const bool space_pressed =
+        space_ready && IsKeyPressed(ImGuiKey_Space, ImGuiInputFlags_None, space_owner);
+    if (space_ready)
+        SetKeyOwner(ImGuiKey_Space, space_owner);
     if (state.stage) {
         // Stage mode: play the live timeline + camera path directly in native
         // with zero seek/skip, looping cleanly to the Anim loop distance.
         const bool anim_playing = stage_clk.playing;
         const bool can_stage_play = stage_tl != nullptr && state.ready && !state.busy && !locked &&
                                     !state.playing && !state.attach_preview;
-        if (k::Button(anim_playing ? "Stop###curve-stage-play"
-                                   : "Play cinematic###curve-stage-play",
-                      108, k::Btn::Primary, !can_stage_play)) {
+        auto toggle_stage_play = [&] {
+            if (!can_stage_play)
+                return;
             if (anim_playing) {
                 scene_sandbox_runtime::set_anim_playing(false);
                 CameraPose tp{};
@@ -2607,16 +2619,25 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
                 }
                 scene_sandbox_runtime::set_anim_playing(true);
             }
+        };
+        if (k::Button(anim_playing ? "Stop###curve-stage-play"
+                                   : "Play cinematic###curve-stage-play",
+                      108, k::Btn::Primary, !can_stage_play) ||
+            space_pressed) {
+            toggle_stage_play();
         }
         k::ItemTooltip(anim_playing
-                           ? "Stop Stage playback at the current playhead."
-                           : "Play the Stage camera path and animations live (loops at the Anim "
-                             "loop distance when Loop is on).");
+                           ? "Stop Stage playback at the current playhead (Space)."
+                           : "Play the Stage camera path and animations live (Space). Loops at "
+                             "the Anim loop distance when Loop is on.");
     } else {
-        if (k::Button("Play cinematic", 108, k::Btn::Primary,
-                      !state.ready || state.busy || locked || state.camera_count < 2 || !matching ||
-                          state.playing || !state.paused || state.attach_preview ||
-                          cinematic_preparing_)) {
+        const bool can_replay_play = state.ready && !state.busy && !locked &&
+                                     state.camera_count >= 2 && matching && !state.playing &&
+                                     state.paused && !state.attach_preview &&
+                                     !cinematic_preparing_;
+        auto trigger_replay_play = [&] {
+            if (!can_replay_play)
+                return;
             EditorCinematicStatus previous{};
             if (editor_cinematic_status(previous) &&
                 (!cinematic_token_ || std::int32_t(previous.token - cinematic_token_) > 0))
@@ -2628,6 +2649,34 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
             if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
                 cinematic_revision_ = list.revision;
                 cinematic_preparing_ = true;
+            }
+        };
+        if (k::Button("Play cinematic", 108, k::Btn::Primary, !can_replay_play))
+            trigger_replay_play();
+        k::ItemTooltip("Play the camera path cinematic (Space).");
+        if (space_pressed) {
+            if (state.playing) {
+                d.send(EditorAction::Stop);
+            } else if (can_replay_play) {
+                trigger_replay_play();
+            } else if (curve_source_ != 0 && stage_tl != nullptr && state.paused &&
+                       !state.attach_preview) {
+                if (stage_clk.playing) {
+                    scene_sandbox_runtime::set_anim_playing(false);
+                    CameraPose tp{};
+                    tp[0] = 1;
+                    d.send(EditorAction::SceneAnimTimeline, stage_clk.time, &tp);
+                } else {
+                    const double play_end = anim::playback_end(*stage_tl);
+                    const double now_t =
+                        stage_clk.running ? stage_clk.time : double(stage_tl->playhead);
+                    if (now_t >= play_end - 1e-3) {
+                        CameraPose tp{};
+                        tp[0] = 1;
+                        d.send(EditorAction::SceneAnimTimeline, 0.0, &tp);
+                    }
+                    scene_sandbox_runtime::set_anim_playing(true);
+                }
             }
         }
         EditorCinematicStatus preparation{};
@@ -2879,6 +2928,7 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
         {"F9", "Easy Ease selected key"},
         {"Esc / Right-click", "Cancel active drag"}};
     static constexpr k::HelpRow kCurveHelpView[]{
+        {"Space", "Play / stop cinematic or timeline"},
         {"Drag ruler / playhead", "Scrub time live across the curve"},
         {"Shift+`", "Expand / restore Curves fullscreen"},
         {"Wheel", "Zoom time around pointer"},

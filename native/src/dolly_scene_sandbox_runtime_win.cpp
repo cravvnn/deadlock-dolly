@@ -419,6 +419,8 @@ struct RigState {
     // every pass of a take starts from the same snapped rest.
     double cloth_shot_time = -1.0;
     bool cloth_from_shot = false;
+    double cloth_anim_time = -1.0;
+    bool cloth_from_anim = false;
     std::uint32_t cloth_tick = ~0u;
     std::uint32_t cloth_clip = 0;
     double cloth_time = -1.0;
@@ -2361,9 +2363,15 @@ bool cloth_ticking(const RigState& state, const rig::Pose* pose) noexcept {
     const rig::ClothSettings settings = pose ? pose->cloth : rig::ClothSettings{};
     if (!settings.enabled)
         return state.cloth_live;  // one more solve puts the plain pose back
-    // A shot that starts or jumps back re-snaps the drape on its first frame.
+    // A shot or Anim loop/scrub cut re-snaps the drape on its first frame.
     if (rig::cloth_shot_cut(gClothClock.shot_live, gClothClock.shot, state.cloth_from_shot,
                        state.cloth_shot_time))
+        return true;
+    const auto aclk = anim_clock();
+    const bool anim_live = !gClothClock.shot_live && aclk.running &&
+                           (aclk.playing || aclk.scrubbing);
+    if (anim_live && (!state.cloth_from_anim || aclk.time < state.cloth_anim_time - 1e-4 ||
+                      aclk.time - state.cloth_anim_time > 0.5))
         return true;
     if (settings.freeze)
         return !state.cloth_live;
@@ -2593,26 +2601,39 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
     const double now = wall_seconds();
     const ClothClock clock = gClothClock;
     const std::uint32_t tick = gTicks.load(std::memory_order_relaxed);
+    constexpr double kLongestStep = 0.5;
+    const auto aclk = anim_clock();
+    const bool anim_live = !clock.shot_live && aclk.running && (aclk.playing || aclk.scrubbing);
+    const bool anim_cut =
+        anim_live && (!state.cloth_from_anim || aclk.time < state.cloth_anim_time - 1e-4 ||
+                      aclk.time - state.cloth_anim_time > kLongestStep);
     rig::ClothStep step;
-    step.dt = rig::cloth_step_seconds(clock.shot_live, clock.shot, clock.moving, clock.replay, now,
-                                 state.cloth_from_shot, state.cloth_shot_time, state.cloth_at,
-                                 state.cloth_tick == tick, clock.timescale);
+    if (anim_live) {
+        // Tie cloth step directly to the animation clock so loop wraps snap
+        // cleanly to rest instead of whipping cloth with teleport velocity.
+        step.dt = anim_cut ? 0.0f
+                           : float(std::clamp(aclk.time - state.cloth_anim_time, 0.0, 0.25));
+    } else {
+        step.dt = rig::cloth_step_seconds(clock.shot_live, clock.shot, clock.moving, clock.replay,
+                                          now, state.cloth_from_shot, state.cloth_shot_time,
+                                          state.cloth_at, state.cloth_tick == tick,
+                                          clock.timescale);
+    }
     step.pose = pose;
     const std::uint32_t clip_id = clip && clip->active ? clip->id : 0u;
     const bool from_timeline = clip_id && clip->from_timeline;
     const std::uint32_t timeline_rev = from_timeline ? clip->timeline_revision : 0u;
     const double clip_time = clip_id ? (from_timeline ? clip->timeline_time : clip->time) : -1.0;
-    constexpr double kLongestStep = 0.5;
     const bool same_source = from_timeline
                                  ? (state.cloth_from_timeline &&
                                     state.cloth_revision == timeline_rev)
                                  : (!state.cloth_from_timeline && clip_id == state.cloth_clip);
-    // A shot starting (or jumping back) snaps the drape to rest whatever the
-    // character plays (a clip, pose or move keys, idle or bind), so every pass
-    // of a multi-pass export starts identically.
+    // A shot or Anim loop/scrub starting (or jumping back) snaps the drape to
+    // rest whatever the character plays (a clip, pose or move keys, idle or
+    // bind), so loops never whip cloth and every export pass starts identically.
     step.cut = rig::cloth_shot_cut(clock.shot_live, clock.shot, state.cloth_from_shot,
                               state.cloth_shot_time) ||
-               !same_source || idle != state.cloth_idle ||
+               anim_cut || !same_source || idle != state.cloth_idle ||
                (clip_id && (clip_time < state.cloth_time ||
                             clip_time - state.cloth_time > kLongestStep));
     // A pose Reset (edits gone) re-drapes from rest at once, even on a held
@@ -2631,6 +2652,8 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
     state.cloth_at = now;
     state.cloth_from_shot = clock.shot_live;
     state.cloth_shot_time = clock.shot_live ? clock.shot : -1.0;
+    state.cloth_from_anim = anim_live;
+    state.cloth_anim_time = anim_live ? aclk.time : -1.0;
     state.cloth_tick = tick;
     state.cloth_live =
         rig::apply_cloth(*state.cloth, settings, cloth_wind(), step, root, model, state.cloth_state);
