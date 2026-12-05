@@ -340,7 +340,7 @@ struct SandboxUiState {
     // Show bones: every opening of the Rig drawer turns it on; its toggle there
     // then also decides whether the Scene page shows the dots and rings.
     // `rig_drawer_seen` is the Rig drawer's open state on the last frame.
-    bool rig_show_bone = false;
+    bool rig_show_bone = true;
     bool rig_drawer_seen = false;
     // Bone dot under the pointer (skeleton index, -1 none) for the hover pill.
     int rig_hover_bone = -1;

@@ -472,6 +472,11 @@ void OverlayPanel::escape_rail_drawers() noexcept {
         }
         return;
     }
+    // Escape also restores an expanded Curves workspace before closing drawers.
+    if (curve_view_ && curve_fullscreen_) {
+        curve_fullscreen_ = false;
+        return;
+    }
     // Escape also stops the Anim dock's own playback and any scrub.
     stop_anim_transport();
     if (rail_design_) {

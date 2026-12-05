@@ -1975,12 +1975,16 @@ def _scene_anim_clipboard(app, event, publish):
                             "Ctrl+V pastes at the playhead.")
         publish()
         return
-    if any(values[1:]) or not 0.0 <= values[0] <= anim_timeline.DURATION_MAX:
+    if op == CLIP_PASTE:
+        if any(values[1:]) or not 0.0 <= values[0] <= anim_timeline.DURATION_MAX:
+            raise ValueError("The timeline clipboard action is invalid")
+        _clipboard_paste(app, publish, list(getattr(app, "_anim_clipboard", None) or []), values[0])
+        return
+    if (any(values[2:]) or not 0.0 <= values[0] <= anim_timeline.DURATION_MAX
+            or not 0.0 <= values[1] <= anim_timeline.CHAIN_BLEND_MAX):
         raise ValueError("The timeline clipboard action is invalid")
     playhead = values[0]
-    if op == CLIP_PASTE:
-        _clipboard_paste(app, publish, list(getattr(app, "_anim_clipboard", None) or []), playhead)
-        return
+    clip_blend = values[1]
     app._anim_clip_staged = []
     if not staged:
         raise ValueError("Select a clip, key, effect or cut to duplicate")
@@ -1997,8 +2001,16 @@ def _scene_anim_clipboard(app, event, publish):
     spans = [_clipboard_span(name, item) for name, item in placed]
     first = min(start for start, _end in spans)
     if any(name in ("clips", "fx", "cuts") for name, _item in placed):
-        # Strips land right after the selection's end; keys keep their place in it.
-        target = max(end for _start, end in spans)
+        # Strips land right after the selection's end; animation clips overlap
+        # by the toolbar Blend so Ctrl+D chains with an automatic X crossfade.
+        end_max = max(end for _start, end in spans)
+        clip_spans = [_clipboard_span(name, item) for name, item in placed if name == "clips"]
+        if clip_spans and clip_blend > 0.0 and not any(name == "cuts" for name, _item in placed):
+            min_len = min(max(0.0, end - start) for start, end in clip_spans)
+            overlap = min(clip_blend, min_len * 0.5)
+            target = max(0.0, end_max - overlap)
+        else:
+            target = end_max
     elif all(abs(playhead - start) >= anim_timeline.SAME_TIME for start, _end in spans):
         target = playhead
     else:

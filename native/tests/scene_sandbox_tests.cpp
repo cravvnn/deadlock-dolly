@@ -366,10 +366,10 @@ void test_light_desc() {
     require(type == kEngineSpot, "spot is engine type 3");
     float color[3]{};
     std::memcpy(color, desc + 0x04, sizeof(color));
-    // Local lights scale linear color*intensity by 10000 (100-unit inverse-square reference).
-    close_to(color[0], 20000.0, "color r scaled by intensity and attenuation");
-    close_to(color[1], 10000.0, "color g scaled by intensity and attenuation");
-    close_to(color[2], 5000.0, "color b scaled by intensity and attenuation");
+    // Local lights convert sRGB color to linear and scale by intensity*10000 (100-unit reference).
+    close_to(color[0], srgb_to_linear(1.0f) * 20000.0f, "color r scaled by intensity and attenuation", 1e-2);
+    close_to(color[1], srgb_to_linear(0.5f) * 20000.0f, "color g scaled by intensity and attenuation", 1e-2);
+    close_to(color[2], srgb_to_linear(0.25f) * 20000.0f, "color b scaled by intensity and attenuation", 1e-2);
     float atten[3]{};
     std::memcpy(atten, desc + 0x24, sizeof(atten));
     close_to(atten[0], 0.0, "local constant attenuation");
@@ -1077,7 +1077,8 @@ void test_barn_lights() {
     require(light.count == 6 && light.cast_shadows, "shadowed omni is six frusta");
     for (int axis = 0; axis < 3; ++axis)
         close_to(desc_f32(light.descs[0].data(), kBarnDescColor + std::size_t(axis) * 4),
-                 omni.color[axis] * omni.intensity * kBarnIntensityScale, "omni color", 1e-2);
+                 srgb_to_linear(omni.color[axis]) * omni.intensity * kBarnIntensityScale,
+                 "omni color", 1e-2);
     Item unit = omni;
     unit.scale = 1;
     Transform transform{};
@@ -1412,6 +1413,10 @@ void test_kelvin() {
     close_to(rgb_to_kelvin(black), kKelvinMin, "black is the warm end", 1e-6);
     close_to(rgb_to_kelvin(blue), kKelvinMax, "pure blue is the cool end", 1e-6);
     require(std::isfinite(rgb_to_kelvin(bad)), "a NaN channel stays finite");
+    close_to(srgb_to_linear(0.0f), 0.0, "srgb 0 stays 0", 1e-6);
+    close_to(srgb_to_linear(1.0f), 1.0, "srgb 1 stays 1", 1e-6);
+    close_to(srgb_to_linear(0.5f), 0.214041, "srgb 0.5 converts to linear", 1e-4);
+    require(srgb_to_linear(0.25f) < 0.06f, "mid-low srgb stays deep in linear space");
 }
 
 // Cast shadows audit: every light type follows kRowShadows through its own

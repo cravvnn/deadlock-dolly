@@ -551,9 +551,9 @@ bool build_light_desc(const Item& item, unsigned char* out) noexcept {
     // A hidden light keeps its object but emits nothing: +0x78..+0x7A alone do
     // not silence an ortho beam (live 6889), so the color is zeroed too.
     const float emit = item.visible() ? item.intensity * atten_scale : 0.0f;
-    const float red = item.color[0] * emit;
-    const float green = item.color[1] * emit;
-    const float blue = item.color[2] * emit;
+    const float red = srgb_to_linear(item.color[0]) * emit;
+    const float green = srgb_to_linear(item.color[1]) * emit;
+    const float blue = srgb_to_linear(item.color[2]) * emit;
     for (std::size_t offset : {kDescColorA, kDescColorB}) {
         store_f32(out, offset + 0, red);
         store_f32(out, offset + 4, green);
@@ -1041,9 +1041,9 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     const bool visible = item.visible();
     result.cast_shadows = visible && item.cast_shadows();
     const float emit = visible ? std::max(item.intensity, 0.0f) * kBarnIntensityScale : 0.0f;
-    const float color[3] = {std::max(item.color[0], 0.0f) * emit,
-                            std::max(item.color[1], 0.0f) * emit,
-                            std::max(item.color[2], 0.0f) * emit};
+    const float color[3] = {srgb_to_linear(item.color[0]) * emit,
+                            srgb_to_linear(item.color[1]) * emit,
+                            srgb_to_linear(item.color[2]) * emit};
     const float range = std::clamp(item.radius, kRadiusMin, kRadiusMax);
     const float outer = std::clamp(item.outer_cone, kOuterConeMin, kOuterConeMax);
     const float inner = std::clamp(item.inner_cone, kInnerConeMin, outer);
@@ -1440,6 +1440,13 @@ double rgb_to_kelvin(const double rgb[3]) noexcept {
             high = middle;
     }
     return (low + high) * 0.5;
+}
+
+float srgb_to_linear(float channel) noexcept {
+    if (!std::isfinite(channel))
+        return 0.0f;
+    const float c = std::clamp(channel, 0.0f, 1.0f);
+    return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
 
 } // namespace dolly::scene_sandbox

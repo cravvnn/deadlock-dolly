@@ -1538,9 +1538,14 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             for (unsigned i = 2; i < 7; ++i)
                 if (p[i] < 0 || p[i] >= kMaskLimit || p[i] != std::floor(p[i]))
                     return false;
-        } else if (op == kAnimClipPaste || op == kAnimClipDuplicate) {
+        } else if (op == kAnimClipPaste) {
             used = 1;
             if (p[0] < 0 || p[0] > double(anim::kDurationMax))
+                return false;
+        } else if (op == kAnimClipDuplicate) {
+            used = 2;
+            if (p[0] < 0 || p[0] > double(anim::kDurationMax) || p[1] < 0 ||
+                p[1] > double(anim::kChainBlendMax))
                 return false;
         }
         for (unsigned i = used; i < 7; ++i)

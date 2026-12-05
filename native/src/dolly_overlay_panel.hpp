@@ -83,7 +83,8 @@ public:
     }
     bool curve_gesture_active() const noexcept {
         return curve_anim_drag_.active || curve_bezier_drag_.active ||
-               curve_camera_ease_drag_.active || curve_editing();
+               curve_camera_ease_drag_.active || curve_editing() ||
+               (curve_view_ && curve_fullscreen_);
     }
     void clear_curve_and_anim_holds() noexcept {
         curve_anim_pending_ = {};
@@ -312,6 +313,9 @@ public:
     int curve_source() const noexcept { return curve_source_; }
     void set_curve_source(int source) noexcept { curve_source_ = source >= 0 && source < 3 ? source : 0; }
     bool curve_normalize() const noexcept { return curve_normalize_; }
+    bool curve_fullscreen() const noexcept { return curve_fullscreen_; }
+    void set_curve_fullscreen(bool full) noexcept { curve_fullscreen_ = full; }
+    ImVec4 curve_fullscreen_rect() const noexcept { return curve_fullscreen_rect_; }
     unsigned curve_anim_channel() const noexcept { return curve_anim_channel_[curve_source_ == 2 ? 1 : 0]; }
     void set_curve_anim_channel(unsigned channel) noexcept { curve_anim_channel_[curve_source_ == 2 ? 1 : 0] = channel; }
     int curve_anim_key() const noexcept { return curve_anim_key_; }
@@ -932,7 +936,7 @@ private:
     // key drag (value + time, one op 4 action on release).
     int curve_source_ = 0;
     unsigned curve_sources_mask_ = 1;
-    bool curve_normalize_ = false, curve_ease_key_live_ = false;
+    bool curve_normalize_ = false, curve_ease_key_live_ = false, curve_fullscreen_ = false;
     unsigned curve_anim_channel_[2]{0, 0};
     int curve_anim_key_ = -1;
     double curve_anim_key_at_ = -1;
@@ -1017,7 +1021,8 @@ private:
     std::shared_ptr<const VisualizationPath> curve_last_graph_;
     double curve_last_graph_at_ = -1e30;
     bool curve_showing_last_ = false;
-    ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_ease_rects_[3]{}, curve_group_rects_[3]{};
+    ImVec4 curve_source_rect_{}, curve_normalize_rect_{}, curve_fullscreen_rect_{},
+        curve_ease_rects_[3]{}, curve_group_rects_[3]{};
     ImVec4 curve_anim_plot_rect_{};
     std::vector<ImVec2> curve_anim_points_;
     char curve_value_pill_[64]{};

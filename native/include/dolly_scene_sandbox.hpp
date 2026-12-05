@@ -110,6 +110,10 @@ void kelvin_to_rgb(double kelvin, double rgb[3]) noexcept;
 // on the same locus matches it, so rgb_to_kelvin(kelvin_to_rgb(k)) == k within
 // a fraction of a kelvin.
 double rgb_to_kelvin(const double rgb[3]) noexcept;
+// IEC 61966-2-1 sRGB [0..1] to linear light channel [0..1]. Source 2 light
+// descriptors expect linear HDR RGB; converting here keeps vivid picker
+// colours saturated instead of washing out under the tonemapper.
+float srgb_to_linear(float channel) noexcept;
 
 inline constexpr std::size_t kHeaderBytes = 296;
 inline constexpr std::size_t kRowBytes = 396;

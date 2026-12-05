@@ -27,6 +27,10 @@ float OverlayPanel::docked_transport_height(const EditorSnapshot& state, float s
 // the 3D scene behind, whatever its mode or height.
 ImVec4 OverlayPanel::scene_transport_guard(const EditorSnapshot& state, ImVec2 display,
                                            float scale) const {
+    if (curve_view_ && curve_fullscreen_) {
+        const float margin = 12 * scale;
+        return ImVec4(0.0f, 0.0f, display.x, display.y - 0.0f * margin);
+    }
     const float height = docked_transport_height(state, scale);
     const float width = 1120 * scale;
     const float x0 = (display.x - width) * .5f + rail_bar_offset_.x;
@@ -61,13 +65,21 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             anim_session_ = graph->session_id();
         }
     }
-    const float width = 1120 * s, height = docked_transport_height(state);
-    const float left = (io.DisplaySize.x - width) * .5f;
-    rail_bar_offset_.x = std::clamp(rail_bar_offset_.x, -left, left);
-    rail_bar_offset_.y =
-        std::clamp(rail_bar_offset_.y, -(io.DisplaySize.y - height - 8 * s), 8 * s);
-    ImGui::SetNextWindowPos(
-        ImVec2(left + rail_bar_offset_.x, io.DisplaySize.y - height - 8 * s + rail_bar_offset_.y));
+    const bool curves_full = curve_view_ && curve_fullscreen_;
+    const float full_margin = 12 * s;
+    const float width = curves_full ? std::max(640 * s, io.DisplaySize.x - 2 * full_margin) : 1120 * s;
+    const float height = curves_full ? std::max(341 * s, io.DisplaySize.y - 2 * full_margin)
+                                     : docked_transport_height(state);
+    if (curves_full) {
+        ImGui::SetNextWindowPos(ImVec2(full_margin, full_margin));
+    } else {
+        const float left = (io.DisplaySize.x - width) * .5f;
+        rail_bar_offset_.x = std::clamp(rail_bar_offset_.x, -left, left);
+        rail_bar_offset_.y =
+            std::clamp(rail_bar_offset_.y, -(io.DisplaySize.y - height - 8 * s), 8 * s);
+        ImGui::SetNextWindowPos(ImVec2(left + rail_bar_offset_.x,
+                                       io.DisplaySize.y - height - 8 * s + rail_bar_offset_.y));
+    }
     ImGui::SetNextWindowSize(ImVec2(width, height));
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBackground |

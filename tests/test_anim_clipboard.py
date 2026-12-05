@@ -163,6 +163,20 @@ class ClipboardTests(unittest.TestCase):
         fx = self.app.project.anim_timeline["fx"]
         self.assertEqual([(c["start_s"], c.get("track", 0)) for c in fx], [(0.5, 0), (0.5, 1)])
 
+    def test_duplicate_clip_overlaps_by_blend(self):
+        # Duplicating a clip with pose[1] = 0.15 s chains it overlapping by
+        # 0.15 s (capped at half the clip length) so an X crossfade forms.
+        self.dispatch(self.app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(self.app, 1, 0b10)  # clip 1: start 1.0, duration 0.5 (end 1.5)
+        self.dispatch(self.app, "scene_anim_clipboard", DUPLICATE, [0.0, 0.15, 0, 0, 0, 0, 0])
+        self.assertIn((1.35, 0.5, 0x1002), self.clips(self.app))
+        # A blend larger than half the clip length clamps to half so the copy
+        # never lands on top of the original's start.
+        self.dispatch(self.app, "scene_anim_clipboard", BEGIN, [0] * 7)
+        self.stage(self.app, 1, 0b10)
+        self.dispatch(self.app, "scene_anim_clipboard", DUPLICATE, [0.0, 0.8, 0, 0, 0, 0, 0])
+        self.assertIn((1.25, 0.5, 0x1002), self.clips(self.app))
+
     def hero_uid(self):
         return int(self.app.project.objects[self.hero].uid)
 

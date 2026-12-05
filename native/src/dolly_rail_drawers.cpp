@@ -5091,6 +5091,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         if (!measuring)
                             sandbox_color_popup_ = popup_open;
                         if (popup_open) {
+                            // Keep an open picker authoritative so holding it
+                            // open never snaps back on the 1 s pending window.
+                            sandbox.color_editing = true;
                             // Keep a measured popup inside the stage even when the
                             // estimate above was short.
                             const ImVec2 popup_size = ImGui::GetWindowSize();

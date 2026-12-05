@@ -99,16 +99,16 @@ constexpr k::HelpRow kHelpClips[]{{"Drag bar / edges", "Move or trim clip / FX"}
                                   {"Drag empty / Shift+Click", "Multi-select"},
                                   {"Right-click", "Easing, strip, FX & muzzle menus"},
                                   {"Del / Backspace", "Delete selected"},
-                                  {"Ctrl+C / V / D", "Copy, paste at playhead, duplicate"},
+                                  {"Ctrl+C / V / D", "Copy, paste, duplicate (blends / stacks)"},
                                   {"Ctrl+A", "Select all"},
                                   {"[ / ]", "Strip start / end to playhead"},
                                   {"Alt+[ / Alt+]", "Trim in / out to playhead"}};
 constexpr k::HelpRow kHelpCamera[]{{"Cam pill / gold keys", "Edit cameras / jump, retime"},
                                    {"Right-click lane", "Capture, view, replace, delete"},
                                    {"+ Cut / double-click cut", "Cut at playhead / edit camera"}};
-constexpr k::HelpRow kHelpCurves[]{{"Normalize, F9", "Fit channels, Easy Ease"},
+constexpr k::HelpRow kHelpCurves[]{{"Normalize, F9, Shift+`", "Fit channels, Easy Ease, fullscreen"},
                                    {"Drag Bezier handles", "Shape the ease (Esc cancels)"},
-                                   {"Trails / Ghosts", "Move path, prev / next pose"}};
+                                   {"Trails / Ghosts / Bones", "Move path, ghosts, rig bones"}};
 constexpr k::HelpSection kAnimHelp[]{
     {"Playback", kHelpPlayback, int(std::size(kHelpPlayback)), 0},
     {"Navigate", kHelpNavigate, int(std::size(kHelpNavigate)), 0},
@@ -364,6 +364,8 @@ void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
         mode = 1;
     const bool was_anim = anim_view_;
     curve_view_ = mode == 2;
+    if (!curve_view_)
+        curve_fullscreen_ = false;
     anim_view_ = mode == 3;
     if (mode < 2)
         lite_campath_timeline_ = mode == 1;
@@ -1254,6 +1256,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     const auto items = selection();
                     CameraPose p{};
                     p[0] = playhead;
+                    p[1] = std::clamp(double(d.sandbox.chain_blend), 0.0,
+                                      double(anim::kChainBlendMax));
                     if (stage(items))
                         d.send(EditorAction::SceneAnimClipboard, double(kAnimClipDuplicate), &p);
                 } else if (pressed(ImGuiKey_LeftBracket, false, false)) {
