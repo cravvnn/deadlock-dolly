@@ -603,9 +603,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             // ----- Kill / death markers inside the framed track lane -------------
             int hovered = -1;
             float nearest = 8 * s;
-            const float marker_top = shot ? (o.y + (kLaneY + 2.f) * s) : (o.y + (kLaneY + 4.f) * s);
+            const float lane_top = o.y + kLaneY * s;
+            const float lane_bot = o.y + (kLaneY + kLaneH) * s;
+            const float marker_top = shot ? (o.y + (kLaneY + 3.f) * s) : (o.y + (kLaneY + 4.f) * s);
             const float marker_bot =
-                shot ? (o.y + (kLaneY + 10.f) * s) : (o.y + (kLaneY + kLaneH - 4.f) * s);
+                shot ? (o.y + (kLaneY + kLaneH - 3.f) * s) : (o.y + (kLaneY + kLaneH - 4.f) * s);
             if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1)))) {
                 dl->PushClipRect(screen(kTrackX, kLaneY), screen(track_end, kLaneY + kLaneH), true);
                 for (unsigned i = 0; i < events.count; ++i) {
@@ -624,8 +626,7 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     const ImU32 color = ImGui::GetColorU32(base);
                     dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color, 2.f * s);
                     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-                        io.MousePos.y >= marker_top - 3 * s &&
-                        io.MousePos.y <= marker_bot + 3 * s &&
+                        io.MousePos.y >= lane_top && io.MousePos.y <= lane_bot &&
                         std::abs(io.MousePos.x - x) <= nearest) {
                         nearest = std::abs(io.MousePos.x - x);
                         hovered = int(i);
@@ -641,26 +642,33 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 }
                 dl->PopClipRect();
             }
-            if (hovered >= 0 && !state.playing && !state.attach_preview) {
+            if (hovered >= 0) {
+                const bool can_seek = !state.playing && !state.attach_preview;
                 const auto& event = events.kills[hovered];
+                const char* hint = can_seek
+                                       ? "Click to jump here, scroll to zoom."
+                                       : (state.attach_preview
+                                              ? "Detach to jump here, scroll to zoom."
+                                              : "Scroll to zoom.");
                 char tip[512];
                 if (have_rate) {
                     char mmss[20];
                     format_replay_mmss(double(event.tick) / info.tick_rate, mmss, sizeof(mmss));
                     std::snprintf(
                         tip, sizeof(tip),
-                        "%s (tick %d) - %s killed %s\nBlue = kill, Red = death. Click to jump here, scroll to zoom.",
+                        "%s (tick %d) - %s killed %s\nBlue = kill, Red = death. %s",
                         mmss, event.tick, replay_player_name(events, event.killer),
-                        replay_player_name(events, event.victim));
+                        replay_player_name(events, event.victim), hint);
                 } else {
                     std::snprintf(
                         tip, sizeof(tip),
-                        "Tick %d - %s killed %s\nBlue = kill, Red = death. Click to jump here, scroll to zoom.",
+                        "Tick %d - %s killed %s\nBlue = kill, Red = death. %s",
                         event.tick, replay_player_name(events, event.killer),
-                        replay_player_name(events, event.victim));
+                        replay_player_name(events, event.victim), hint);
                 }
-                k::ShowTooltip(tip);
-                if (ImGui::IsMouseClicked(0)) {
+                if (!k::LastTooltip(nullptr))
+                    k::ShowTooltip(tip);
+                if (can_seek && ImGui::IsMouseClicked(0)) {
                     GImGui->ActiveIdHasBeenEditedBefore = GImGui->ActiveIdHasBeenEditedThisFrame =
                         false;
                     ImGui::ClearActiveID();

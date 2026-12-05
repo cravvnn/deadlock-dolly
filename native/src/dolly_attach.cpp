@@ -276,9 +276,10 @@ void AttachAimFilter::apply(AttachSample& sample, double replay_time, bool pause
 
 void AttachSmoothing::reset() noexcept {
     primed_ = false;
+    stage1_.fill(0);
     pose_.fill(0);
     anchor_.fill(0);
-    pose_[6] = 16.0 / 9;
+    stage1_[6] = pose_[6] = 16.0 / 9;
 }
 
 void AttachSmoothing::apply_anchored(CameraPose& pose, const std::array<double, 3>& anchor,
@@ -288,7 +289,7 @@ void AttachSmoothing::apply_anchored(CameraPose& pose, const std::array<double, 
         return;
     }
     if (!primed_ || !(tau > 0) || !(dt > 0)) {
-        pose_ = pose;
+        stage1_ = pose_ = pose;
         anchor_ = anchor;
         primed_ = true;
         return;
@@ -313,6 +314,48 @@ void AttachSmoothing::apply_anchored(CameraPose& pose, const std::array<double, 
     }
     anchor_ = anchor;
     pose_[6] = pose[6];
+    stage1_ = pose_;
+    pose = pose_;
+}
+
+void AttachSmoothing::apply_gimbal(CameraPose& pose, double dt, double tau,
+                                   double max_error) noexcept {
+    if (!std::isfinite(max_error) || max_error < 0) {
+        reset();
+        return;
+    }
+    if (!primed_ || !(tau > 0) || !(dt > 0)) {
+        stage1_ = pose_ = pose;
+        anchor_ = {pose[0], pose[1], pose[2]};
+        primed_ = true;
+        return;
+    }
+    dt = std::min(dt, 0.25);
+    // Two equal exponential stages (critically-damped feel, cornerless velocity)
+    // with half time constant per stage so settling time matches the slider tau.
+    const double alpha = 1.0 - std::exp(-dt / std::max(1e-4, tau * 0.5));
+    for (int i = 0; i < 3; ++i) {
+        stage1_[i] += (pose[i] - stage1_[i]) * alpha;
+        pose_[i] += (stage1_[i] - pose_[i]) * alpha;
+    }
+    for (int i = 3; i < 6; ++i) {
+        stage1_[i] += std::remainder(pose[i] - stage1_[i], 360.0) * alpha;
+        pose_[i] += std::remainder(stage1_[i] - pose_[i], 360.0) * alpha;
+    }
+    auto clamp_leash = [&](CameraPose& state) {
+        double error_squared = 0;
+        for (int i = 0; i < 3; ++i)
+            error_squared += (state[i] - pose[i]) * (state[i] - pose[i]);
+        if (error_squared > max_error * max_error) {
+            const double fraction = max_error / std::sqrt(error_squared);
+            for (int i = 0; i < 3; ++i)
+                state[i] = pose[i] + (state[i] - pose[i]) * fraction;
+        }
+    };
+    clamp_leash(stage1_);
+    clamp_leash(pose_);
+    anchor_ = {pose[0], pose[1], pose[2]};
+    stage1_[6] = pose_[6] = pose[6];
     pose = pose_;
 }
 
@@ -627,34 +670,27 @@ void enforce_attach_clearance(const AttachSample& sample, const AttachSegment& s
 
 bool resolve_attach_view(const AttachSample& sample, const AttachSegment& segment,
                          CameraPose& out, AttachSmoothing& smoothing, double dt) noexcept {
-    if (segment.flags & 8) {
-        // Filter the point and its orientation together before composing the
-        // authored camera. Filtering the resulting camera separately makes a
-        // long offset sweep across the screen while its angle trails behind.
-        AttachSegment point = segment;
-        point.offset.fill(0);
-        point.flags = segment.flags & 16;
-        CameraPose frame = out;
-        if (!resolve_attach_pose(sample, point, frame))
-            return false;
-        smoothing.apply_anchored(frame, sample.motion_anchor, dt, segment.smoothing,
-                                 attach_smoothing_error_limit(segment));
-        AttachSample filtered = sample;
-        for (int i = 0; i < 3; ++i) {
-            filtered.origin[i] = frame[i];
-            filtered.angles[i] = filtered.aim[i] = frame[i + 3];
-            filtered.eye_local[i] = 0;
-        }
-        if (!resolve_attach_pose(filtered, segment, out))
-            return false;
-        enforce_attach_clearance(filtered, segment, out);
-    } else {
-        if (!resolve_attach_pose(sample, segment, out))
-            return false;
-        smoothing.apply_anchored(out, sample.motion_anchor, dt, segment.smoothing,
-                                 attach_smoothing_error_limit(segment));
-        enforce_attach_clearance(sample, segment, out);
+    // Filter the base point and its orientation together as a smooth gimbal
+    // before composing the authored camera offset, in both rigid and legacy
+    // modes. Composing a long offset first and clamping world position to a
+    // tiny bound defeated smoothing on over-the-shoulder bone cameras and
+    // decoupled position from rotation.
+    AttachSegment point = segment;
+    point.offset.fill(0);
+    point.flags = segment.flags & 16;
+    CameraPose frame = out;
+    if (!resolve_attach_pose(sample, point, frame))
+        return false;
+    smoothing.apply_gimbal(frame, dt, segment.smoothing, attach_gimbal_error_limit(segment));
+    AttachSample filtered = sample;
+    for (int i = 0; i < 3; ++i) {
+        filtered.origin[i] = frame[i];
+        filtered.angles[i] = filtered.aim[i] = frame[i + 3];
+        filtered.eye_local[i] = 0;
     }
+    if (!resolve_attach_pose(filtered, segment, out))
+        return false;
+    enforce_attach_clearance(sample, segment, out);
     return true;
 }
 

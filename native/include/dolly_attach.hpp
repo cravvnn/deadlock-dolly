@@ -185,15 +185,19 @@ struct AttachSampleFilters {
 };
 
 // Exponential pose smoothing across rendered views. reset() on mode or target
-// changes; apply_anchored follows whole-player movement before filtering.
+// changes; apply_anchored follows whole-player movement before filtering, while
+// apply_gimbal runs a 2-stage (cornerless) gimbal smoother across bone motion,
+// player movement, and aim with a soft distance leash.
 class AttachSmoothing {
 public:
     void reset() noexcept;
     bool primed() const noexcept { return primed_; }
     void apply_anchored(CameraPose& pose, const std::array<double, 3>& anchor, double dt,
                         double tau, double max_error) noexcept;
+    void apply_gimbal(CameraPose& pose, double dt, double tau, double max_error) noexcept;
 
 private:
+    CameraPose stage1_{};
     CameraPose pose_{};
     std::array<double, 3> anchor_{};
     bool primed_ = false;
@@ -216,6 +220,20 @@ inline double attach_smoothing_error_limit(const AttachSegment& segment) noexcep
     const auto& offset = segment.offset;
     const double distance = std::hypot(offset[0], offset[1], offset[2]);
     return std::min(3.0, std::max(0.5, distance * 0.2));
+}
+// Soft world-space gimbal leash for smooth follow: tight near an unhidden
+// first-person head so smoothing never clips back into the face, and generous
+// at third-person offsets so replay micro-skips, stairs and dashes glide.
+inline double attach_gimbal_error_limit(const AttachSegment& segment) noexcept {
+    const auto& offset = segment.offset;
+    const double distance = std::hypot(offset[0], offset[1], offset[2]);
+    const double tau = std::clamp(segment.smoothing, 0.0, kAttachSmoothingLimit);
+    const bool hidden = (segment.flags & 2) != 0;
+    if (distance < 12.0 && !hidden)
+        return std::clamp(4.0 + distance * 0.35, 4.0, 10.0);
+    if (distance < 12.0)
+        return std::clamp(12.0 + tau * 30.0, 12.0, 48.0);
+    return std::clamp(distance * 0.75 + tau * 45.0, 14.0, 140.0);
 }
 
 // Validate the three floats read at m_vecViewOffset +16/+24/+32.

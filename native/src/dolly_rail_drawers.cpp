@@ -4272,6 +4272,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
                 scalar("Smooth", s.attach_smoothing, 0, 1, "%.2f s",
                        EditorAction::SetAttachSmoothing, false);
+                k::ItemTooltip(
+                    "Smooth gimbal follow for bone motion, aim turns, and replay micro-skips. 0.00 s locks tightly to the bone.");
                 k::VGap(10);
                 k::Disclosure("Model visibility", &d.visibility);
                 if (d.visibility) {
@@ -6446,8 +6448,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     }
                 }
                 weather_split();
-                // Sky and fog: an RGBA fog layer and a swapped sky. Both work with the
-                // weather Off, so they are greyed only while nothing is published.
+                // Sky and fog and Lens share the same left-stacked accordion rhythm as
+                // Wind, Precipitation and Ground and haze. Both work with weather Off
+                // (Lens waits for rain unless Rain storm is active).
                 atmosphere::Settings atmo;
                 const bool atmo_published = weather_runtime::panel_atmosphere(atmo);
                 lens_rain::Controls lens;
@@ -6455,8 +6458,6 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 const bool raining = on && preset == int(weather::Preset::RainStorm);
                 {
                     const unsigned sky_choice = atmosphere::choice_of(atmo.sky_kind, atmo.sky_index);
-                    // Sky and fog and Lens are staging extras: both fold into one summary
-                    // row, so the Weather page fits 1080p with the footer always visible.
                     char atmo_detail[32];
                     if (!atmo_published || (!atmo.sky_on() && !atmo.fog_on()))
                         std::snprintf(atmo_detail, sizeof(atmo_detail), "Map sky");
@@ -6466,23 +6467,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         std::snprintf(atmo_detail, sizeof(atmo_detail), "%sFog %.0f%%",
                                       atmo.sky_on() ? "Sky \xC2\xB7 " : "",
                                       atmo.fog_alpha * 100.0);
-                    const char* lens_detail = lens_published && lens.enabled
-                                                  ? (raining ? "Rain on lens" : "Waiting for rain")
-                                                  : "Dry lens";
-                    k::BeginRow(18, 6);
-                    k::Disclosure("Sky and fog", &d.atmo_open);
-                    const float atmo_width = std::ceil(k::TextWidth(atmo_detail, k::Role::Small));
-                    const float lens_width = std::ceil(k::TextWidth(lens_detail, k::Role::Small));
-                    const float lens_toggle = std::ceil(14 + k::TextWidth("Lens", k::Role::Body));
-                    const float trailing = lens_toggle + 6 + lens_width;
-                    // The sky and fog summary is dropped first when the drawer is narrow.
-                    if (k::Avail() >= atmo_width + 6 + 24 + trailing)
-                        k::Text(atmo_detail, t::text_dim, k::Role::Small, 18, atmo_width);
-                    k::Spring(trailing);
-                    k::Disclosure("Lens", &d.lens_open);
-                    k::Text(lens_detail, t::text_dim, k::Role::Small, 18, lens_width);
-                    k::EndRow();
-                    if (d.atmo_open) {
+                    if (weather_section(3, "Sky and fog",
+                                        "Fog overlay and swapped sky; works with or without weather.",
+                                        atmo_detail)) {
                         k::VGap(10);
                         f::Greyed none(!atmo_published);
                         const double now = ImGui::GetTime();
@@ -6671,12 +6658,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         }
                     }
                 }
-                if (d.lens_open) {
-                    if (d.atmo_open)
-                        weather_split();
-                    else
-                        k::VGap(10);
-                    f::Greyed off(!on || !lens_published);
+                weather_split();
+                {
+                    const char* lens_detail = lens_published && lens.enabled
+                                                  ? (raining ? "Rain on lens" : "Waiting for rain")
+                                                  : "Dry lens";
+                    if (weather_section(4, "Lens",
+                                        "Raindrops and runoff across the camera lens.",
+                                        lens_detail)) {
+                        k::VGap(kWeatherTitleGap);
+                        f::Greyed off(!on || !lens_published);
                     check("Rain on the lens", lens.enabled, EditorAction::SetLensRain);
                     k::ItemTooltip("Drops land, run down and leave trails. Under a roof no new drops "
                                    "land. Drawn on Color and World only.");
@@ -6716,6 +6707,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         line("Softness###lens-softness", lens.look.softness,
                              lens_rain::kRanges[5].low, lens_rain::kRanges[5].high, "%.2f",
                              EditorAction::SetLensSoftness, f::Resets(.5));
+                    }
                     }
                 }
             }

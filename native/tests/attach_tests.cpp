@@ -824,6 +824,39 @@ void smoothing_behavior() {
     offset.offset[0] = 100;
     require(near(dolly::attach_smoothing_error_limit(offset), 3.0),
             "An authored offset still has a finite drift limit");
+
+    // Gimbal follow: tight leash near an unhidden 1st-person head, generous at
+    // 3rd-person offsets, and smoothly absorbs 1-tick replay micro-skips.
+    dolly::AttachSegment fp_visible{};
+    fp_visible.smoothing = 0.4;
+    require(dolly::attach_gimbal_error_limit(fp_visible) <= 10.0,
+            "Unhidden 1st-person gimbal keeps a tight leash");
+    dolly::AttachSegment shoulder{};
+    shoulder.point = dolly::AttachPoint::bone;
+    shoulder.flags = 1;
+    shoulder.offset = {-31.5, 26.0, 5.7, 16.4, 0, 0};
+    shoulder.smoothing = 0.4;
+    require(dolly::attach_gimbal_error_limit(shoulder) >= 30.0,
+            "Third-person bone camera gets a generous gimbal glide");
+    dolly::AttachSmoothing gimbal;
+    dolly::AttachSample skip_sample{};
+    skip_sample.valid = true;
+    skip_sample.point = dolly::AttachPoint::bone;
+    skip_sample.origin = skip_sample.motion_anchor = {100.0, 200.0, 300.0};
+    skip_sample.angles = skip_sample.aim = {0.0, 0.0, 0.0};
+    dolly::CameraPose out{};
+    require(dolly::resolve_attach_view(skip_sample, shoulder, out, gimbal, 0.016),
+            "Gimbal primes on first frame");
+    const double start_x = out[0];
+    // Simulate a 1-tick 10-unit replay micro-skip + 25-degree aim snap.
+    skip_sample.origin = skip_sample.motion_anchor = {110.0, 200.0, 300.0};
+    skip_sample.angles = skip_sample.aim = {0.0, 25.0, 0.0};
+    require(dolly::resolve_attach_view(skip_sample, shoulder, out, gimbal, 0.016),
+            "Gimbal resolves on micro-skip frame");
+    require(std::abs(out[0] - start_x) < 2.0,
+            "Gimbal absorbs a 1-tick micro-skip instead of snapping 1:1");
+    require(out[4] > 0.0 && out[4] < 10.0,
+            "Gimbal eases aim turn cleanly on first frame");
 }
 
 void track_loading_and_cuts() {
@@ -1246,16 +1279,18 @@ void snap_round_trip() {
     }
     require(distance > 1 && dot / std::sqrt(distance) > 0.999999,
             "Smoothing moved the snapped framing away from the bone");
-    for (int step = 0; step < 40; ++step) {
-        // Player translation includes abrupt dashes and jumps while aim
-        // changes. The same local camera framing must remain on the bone.
+    // With Smooth = 0, rigid snap stays locked 1:1 to the bone during abrupt dashes.
+    dolly::AttachSegment exact_face = face;
+    exact_face.smoothing = 0.0;
+    dolly::AttachSmoothing exact_smoothing;
+    for (int step = 0; step < 10; ++step) {
         moving.origin = moving.motion_anchor = {
             100.0 + step * 12.0, 200.0 - step * 3.0, 300.0 + (step % 3) * 25.0};
         moving.angles = moving.aim = {
             double((step * 13) % 140 - 70), double((step * 37) % 360 - 180),
             double((step * 11) % 100 - 50)};
-        require(dolly::resolve_attach_view(moving, face, smoothed, rigid_smoothing, .016),
-                "Rigid view failed during a dash or jump");
+        require(dolly::resolve_attach_view(moving, exact_face, smoothed, exact_smoothing, .016),
+                "Rigid exact view failed during a dash or jump");
         const auto p = smoothed[3] * radians, y = smoothed[4] * radians;
         const std::array<double, 3> direction{
             std::cos(p) * std::cos(y), std::cos(p) * std::sin(y), -std::sin(p)};
@@ -1266,7 +1301,45 @@ void snap_round_trip() {
             distance += toward_bone * toward_bone;
         }
         require(near(std::sqrt(distance), 100, 1e-6) && dot / std::sqrt(distance) > .999999,
-                "Rigid snap changed distance or framing during player motion");
+                "Rigid snap with zero smoothing changed distance or framing");
+    }
+    // With Smooth > 0, gimbal follow smoothly absorbs player motion & micro-skips
+    // within the soft leash, then converges cleanly back onto exact bone framing.
+    const double gimbal_limit = dolly::attach_gimbal_error_limit(face);
+    for (int step = 0; step < 40; ++step) {
+        moving.origin = moving.motion_anchor = {
+            100.0 + step * 12.0, 200.0 - step * 3.0, 300.0 + (step % 3) * 25.0};
+        moving.angles = moving.aim = {
+            double((step * 13) % 140 - 70), double((step * 37) % 360 - 180),
+            double((step * 11) % 100 - 50)};
+        require(dolly::resolve_attach_view(moving, face, smoothed, rigid_smoothing, .016),
+                "Gimbal view failed during a dash or jump");
+        dolly::CameraPose raw{};
+        require(dolly::resolve_attach_pose(moving, face, raw), "Raw reference pose resolves");
+        const double dist_to_bone = std::hypot(moving.origin[0] - smoothed[0],
+                                               moving.origin[1] - smoothed[1],
+                                               moving.origin[2] - smoothed[2]);
+        require(dist_to_bone <= 100.0 + gimbal_limit + 1e-3,
+                "Gimbal follow drifted beyond its soft leash during a dash");
+    }
+    // Once the player settles, the gimbal smoother converges back onto the exact bone framing.
+    moving.origin = moving.motion_anchor = {600.0, 80.0, 300.0};
+    moving.angles = moving.aim = {10.0, 45.0, 0.0};
+    for (int step = 0; step < 400; ++step)
+        require(dolly::resolve_attach_view(moving, face, smoothed, rigid_smoothing, .016),
+                "Gimbal view failed while settling");
+    {
+        const auto p = smoothed[3] * radians, y = smoothed[4] * radians;
+        const std::array<double, 3> direction{
+            std::cos(p) * std::cos(y), std::cos(p) * std::sin(y), -std::sin(p)};
+        dot = distance = 0;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double toward_bone = moving.origin[axis] - smoothed[axis];
+            dot += direction[axis] * toward_bone;
+            distance += toward_bone * toward_bone;
+        }
+        require(near(std::sqrt(distance), 100, 1e-2) && dot / std::sqrt(distance) > .9999,
+                "Gimbal follow did not converge back onto the bone after settling");
     }
 
     // A rotated target and an arbitrary camera must reproduce the full
