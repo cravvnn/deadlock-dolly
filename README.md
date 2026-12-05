@@ -70,33 +70,58 @@ by [EsteemFPS](https://www.youtube.com/@EsteemFPS).
 
 ## Features
 
-### Scene Builder & Stage Mode
-- **Live offline stages (no replay required).** Launch directly onto Deadlock's
+Deadlock Dolly works in two workflows from the same app — edit cinematic shots
+inside recorded `.dem` matches in **Replay Mode**, or direct custom scenes from
+scratch with no replay required in **Stage Mode** (and combine scene objects,
+lights, curves, atmosphere, and export tools across both).
+
+| Replay Mode — Cinematic Camera Tool | Stage Mode — Scene Builder & Animation |
+| --- | --- |
+| Author smooth multi-camera paths & cuts over any local `.dem` match | Launch directly into live **Hideout** or **Midtown** stages (no `.dem` needed) |
+| Follow heroes, attach cameras to bones (**Bone Picker**), and jump to kills | Spawn & direct heroes, props, and dynamic **Spot / Omni / Directional / Barn** lights |
+| Animate framing, aspect ratio, DOF rack focus, Look At, and Camera Shake | Pose rigs with **FK**, **Limb IK**, expressions, bodygroups, **VPK clips** & live **cloth** |
+| Record 30–600 FPS video, depth, EXR, World/Players/Effects layers & reconstructed audio | Sequence clips, poses, moves, lights, **Stage FX**, and camera cuts on the **Anim** timeline |
+
+### Replay Mode — Cinematic Camera Tool
+- **Camera paths & multi-camera cuts.** Capture views across a local `.dem`
+  replay, author multiple independent camera tracks (`Cam A`, `Cam B`, ...) with
+  reusable cut strips, preview live 3D path guides, and scrub or jump directly to
+  match kills with `Replay | Campaths | Curves | Anim` on the bottom dock.
+- **Follow & Bone Picker.** Follow any replay participant with the game's camera,
+  adjust framing, or attach a camera to a specific bone with per-camera
+  vertical-aim lock and camera-relative movement. See the
+  [Bone Picker guide](docs/BONE_PICKER.md).
+- **Framing & depth of field.** Animate aspect ratio and supported DOF controls
+  alongside the camera path.
+- **Game & reconstructed replay audio.** Capture game audio or reconstruct clean
+  voice/SFX audio directly from replay packets in both real-time and fixed-step
+  exports (the verified extractor installs automatically on first use).
+- **Experimental replay repair.** Create a separate repair copy for a specific
+  replay manifest problem while leaving the original `.dem` untouched.
+
+### Stage Mode — Scene Builder & Animation
+- **Live offline stages (no replay required).** Launch straight onto Deadlock's
   **Hideout** or **Midtown** maps with an optional **Pause map events** toggle to
-  silence passive match noise while staging.
+  silence passive match noise while staging, opening directly into `Anim | Curves`.
 - **VPK asset browser with 3D thumbnails.** Search and spawn heroes, props, and
   world models straight out of Deadlock's VPK archives with GPU-rendered 3D
-  preview thumbnails.
-- **Direct manipulation & Blender-style controls.** Move, rotate, and scale any
-  object with 3D viewport gizmos or modal **`G` / `R` / `S`** hotkeys and
+  preview thumbnails (also usable to layer custom objects and lights into replays).
+- **3D gizmos & Blender-style viewport controls.** Move, rotate, and scale any
+  object with viewport gizmos or modal **`G` / `R` / `S`** hotkeys and
   **`X` / `Y` / `Z`** axis locks, switch World/Local space, focus the camera on
   any selection, and save/reload full projects with Undo/Redo.
 - **Real-time dynamic lighting.** Spawn **Spot**, **Omni**, **Directional**, and
   **Barn** lights with vivid sRGB-to-linear color rendering, HSV color picker,
   intensity, range, cone angles, physically blended softness, animated light
   keyframes, and optional **Players**-layer inclusion.
-
-### Hero Rigging, Posing, Clips & Cloth Physics
-- **FK posing & Limb IK.** Pick and rotate hero bones directly in the viewport
-  (`Bones` starts on by default), grab hand/foot **Limb IK** diamonds with foot
+- **Hero rigging, FK posing & Limb IK.** Pick and rotate hero bones right in the
+  viewport (`Bones` defaults on), grab hand/foot **Limb IK** diamonds with foot
   pinning and pelvis height, mirror poses left/right, and bake cleanly back to FK.
-- **Quick Poses, Hands, Face & Pose Library.** Apply one-click Quick Poses and
-  Hand presets, sculpt facial morphs and expression sliders (Blink, Smile, Brows,
-  Tilt, Squint, Sneer, Pucker, Jaw, Strength), aim with **Look at camera**, and
-  save/reuse custom presets in the **Pose Library**.
-- **Appearance & prop attachments.** Toggle hero bodygroups and accessories, and
-  attach props directly onto character bones or hands so held items follow
-  animations automatically.
+- **Quick Poses, Hands, Face, Appearance & Pose Library.** Apply one-click Quick
+  Poses and Hand presets, sculpt facial morphs and expression sliders (Blink,
+  Smile, Brows, Tilt, Squint, Sneer, Pucker, Jaw, Strength), aim with **Look at
+  camera**, toggle bodygroups and accessories, attach props to character bones or
+  hands, and save/reuse custom presets in the **Pose Library**.
 - **VPK animation clip browser & chaining.** Browse hero and shared VPK clips
   with live 3D hover preview, optional stick-figure preview, compatibility badges
   (`Ok`, `Retarget`, `Additive`), **In Place** / **Loop** / **Speed**, **Freeze to
@@ -104,52 +129,36 @@ by [EsteemFPS](https://www.youtube.com/@EsteemFPS).
 - **Live secondary cloth physics.** Coat, hair, cape, and tail simulation with
   body-collider push-out, weather wind coupling, freeze-drape, and automatic
   loop-wrap settling so looping animations never whip or shake cloth.
+- **NLE `Anim` timeline & Stage FX.** Sequence **Clips**, **Pose keys**, **Move
+  keys**, **Light keyframes**, **Stage FX cues** (up to 7 stacked FX lanes per
+  target), and **Camera Cut strips** with multi-select, `Ctrl+C`/`V`/`D`
+  clipboard (auto `0.15 s` `X` crossfades on clips and lane stacking on FX),
+  `Home`/`End` navigation, Auto-Key, `Cam` / `Free` live preview lock (`C`),
+  `Trails` / `Ghosts` / `Bones` 3D blocking overlays, and **Stage Reference SFX**
+  audio export.
 
-### NLE Animation Timeline & After Effects-Style Curve Editor
-- **Multi-track `Anim` dock.** Sequence **Clips**, **Pose keys**, **Move keys**,
-  **Light keyframes**, **Stage FX cues** (up to 7 stacked FX lanes per target),
-  and reusable **Camera Cut strips** on one timeline with multi-select,
-  `Ctrl+C`/`V`/`D` clipboard (auto `0.15 s` `X` crossfades on clips and automatic
-  lane stacking on FX), `Home`/`End` navigation, Auto-Key, `Cam` / `Free` live
-  preview lock (`C`), and `Trails` / `Ghosts` / `Bones` 3D blocking overlays.
-- **Unified `Curves` dock (Camera, Move & Face).** Shape Position, Rotation,
-  Framing, Scale, Light Intensity/Softness, and Face channels with 2D Bezier
-  handles (`-0.5` to `1.5` overshoot), `F9` Easy Ease, Linear / Easy Ease / Step /
-  Custom presets, shared key ease with flat-axis handle hiding, **Normalize**
-  overlay, click-and-drag playhead scrubbing in both Stage and Replay, `Space`
-  play/stop with Anim loop distance, and **`Shift+` `` ` ``** fullscreen mode.
-
-### Cinema Cameras, Atmosphere & Weather
-- **Multi-camera cuts & camera rigging.** Author multiple independent camera
-  paths (`Cam A`, `Cam B`, ...) with reusable cut strips, **Framing Guides**,
-  **Look At** target tracking, **DOF Focus Target** rack-focusing, and procedural
-  **Camera Shake**.
-- **Follow & Bone Picker.** Follow a replay participant with the game's camera,
-  adjust framing, or attach a camera to any selected bone with per-camera
-  vertical-aim lock and camera-relative movement. See the
-  [Bone Picker guide](docs/BONE_PICKER.md).
-- **Atmosphere, Weather & Lens Rain.** DX11 volumetric fog/atmosphere controls,
-  wind-driven weather effects, and GPU **Lens Rain** water droplets on the lens.
-
-### Export, Layers, ReShade & Replay Tools
-- **Video and audio.** Real-time or fixed-step exports, 30–600 FPS output
-  settings, hardware/software H.264 or HEVC, lossless FFV1, game or reconstructed
-  replay audio, and **Stage Reference SFX** export. Reconstructed audio installs
-  its verified extractor automatically on first use.
-- **Depth, layers & camera bundles.** Paired depth masters, optional float EXRs,
-  After Effects / USD per-frame camera metadata, plus World, Players, and Effects
-  takes with documented layer limits.
-- **High-resolution stills.** Plate, players-only matte, and cut-out hero presets
-  up to 8K, with optional depth within the documented readback limits.
-- **ReShade integration.** Optional color effects and verified scene depth for
-  compatible depth-based effects, with a bundled crosire/prod80 shader library and
-  `Home` key isolation while editing in Dolly. Extract **ReShade64.dll** from the
-  setup EXE using 7-Zip; **do not run the installer or install it into Deadlock
-  for Dolly**. Follow the [ReShade setup guide](docs/VIDEO_AND_RESHADE.md#set-up-reshade).
-- **Discord Rich Presence & replay tools.** Show editing and export activity
-  (turn off in Settings; replay names and paths stay private — see the
-  [Discord presence guide](docs/DISCORD_PRESENCE.md)), plus experimental replay
-  repair on a safe separate copy.
+### Shared Across Both Modes
+- **After Effects-style Curve Editor (`Curves`).** Unified single-canvas graph
+  for **Camera**, **Move**, and **Face** channels with 2D Bezier handles (`-0.5`
+  to `1.5` overshoot), `F9` Easy Ease, Linear / Easy Ease / Step / Custom
+  presets, shared key ease with flat-axis handle hiding, **Normalize** overlay,
+  click-and-drag playhead scrubbing, `Space` play/stop, Stage loop-to-Anim
+  distance, and **`Shift +` `` ` ``** fullscreen mode.
+- **Cinema camera rigging.** **Framing Guides**, **Look At** target tracking,
+  **DOF Focus Target** live rack-focusing, and procedural **Camera Shake**.
+- **Real-time Atmosphere, Weather & Lens Rain.** DX11 volumetric fog/atmosphere
+  controls, wind-driven weather effects, and GPU **Lens Rain** water droplets.
+- **Video, depth, layers & 8K stills.** Real-time or fixed-step 30–600 FPS
+  H.264 / HEVC / lossless FFV1 exports, paired depth masters, float EXRs, After
+  Effects & USD camera bundles, World / Players / Effects isolated layer takes,
+  and up to 8K stills with players-only mattes and cut-out hero presets.
+- **ReShade integration & Discord Rich Presence.** Optional color and verified
+  depth-based ReShade effects with a bundled crosire/prod80 shader library and
+  `Home` key isolation while editing in Dolly (extract **ReShade64.dll** using
+  7-Zip; **do not run the installer or install it into Deadlock for Dolly** — see
+  the [ReShade setup guide](docs/VIDEO_AND_RESHADE.md#set-up-reshade)), plus
+  optional [Discord Rich Presence](docs/DISCORD_PRESENCE.md) with private file
+  paths.
 
 ## Guides
 
