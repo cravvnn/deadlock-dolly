@@ -411,12 +411,15 @@ class StageSessionGuardTests(AppCase):
         # Past the tolerance: a new camera at the playhead.
         capture(stage, 5.03)
         self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.35, 5.0, 5.03])
-        # Stage without Anim tracks keeps the segment spacing.
+        # Stage without Anim tracks: untouched playhead (0.0 s) keeps segment
+        # spacing, while scrubbing the Anim playhead places the camera there.
         app.project = Project(name="Stage", keyframes=[
             Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),
         ])
-        capture(stage, 7.0)
+        capture(stage, 0.0)
         self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5])
+        capture(stage, 7.0)
+        self.assertEqual([k.time for k in app.project.keyframes], [0.0, 2.5, 7.0])
         # Replay mode ignores the Anim playhead, tracks or not.
         app.project = Project(name="Replay", anim_timeline=tracks, keyframes=[
             Keyframe(time=0.0, x=0, y=0, z=0, pitch=0, yaw=0, roll=0, aspect_ratio=1.0),

@@ -937,6 +937,7 @@ private:
     int curve_source_ = 0;
     unsigned curve_sources_mask_ = 1;
     bool curve_normalize_ = false, curve_ease_key_live_ = false, curve_fullscreen_ = false;
+    bool curve_scrubbing_ = false, curve_anim_scrubbing_ = false;
     unsigned curve_anim_channel_[2]{0, 0};
     int curve_anim_key_ = -1;
     double curve_anim_key_at_ = -1;

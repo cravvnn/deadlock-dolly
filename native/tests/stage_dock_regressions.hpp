@@ -83,21 +83,23 @@ static void stage_dock_regressions() {
             auto* bar = find("##lite-timeline");
             require(bar != nullptr, "Stage dock: bottom dock window missing");
             require(empty(panel.dock_mode_rect(0)), "Stage dock: the Replay pill is still drawn");
-            for (unsigned i = 1; i < 4; ++i) {
-                const ImVec4 pill = panel.dock_mode_rect(i);
-                require(!empty(pill), "Stage dock: a Campaths / Curves / Anim pill is missing");
+            require(empty(panel.dock_mode_rect(1)), "Stage dock: the Campaths pill is still drawn");
+            const ImVec4 anim_pill = panel.dock_mode_rect(3);
+            const ImVec4 curves_pill = panel.dock_mode_rect(2);
+            for (const ImVec4& pill : {anim_pill, curves_pill}) {
+                require(!empty(pill), "Stage dock: an Anim / Curves pill is missing");
                 require(pill.x >= bar->Pos.x && pill.z <= bar->Pos.x + bar->Size.x &&
                             pill.y >= bar->Pos.y && pill.w <= bar->Pos.y + bar->Size.y,
                         "Stage dock: a mode pill leaves the dock");
-                for (unsigned j = i + 1; j < 4; ++j)
-                    require(!overlap(pill, panel.dock_mode_rect(j)),
-                            "Stage dock: two mode pills overlap");
             }
-            require(panel.dock_mode_rect(1).x <= bar->Pos.x + 18 * s,
-                    "Stage dock: Campaths does not start the strip");
-            if (panel.dock_mode_rect(3).z > bar->Pos.x + 312 * s + .5f) {
-                std::fprintf(stderr, "%s %s: Anim pill ends %.1f, next starts %.1f\n", config.tag,
-                             mode, panel.dock_mode_rect(3).z, bar->Pos.x + 312 * s);
+            require(!overlap(anim_pill, curves_pill), "Stage dock: Anim and Curves pills overlap");
+            require(anim_pill.x <= bar->Pos.x + 18 * s,
+                    "Stage dock: Anim does not start the strip");
+            require(anim_pill.z < curves_pill.x,
+                    "Stage dock: Anim does not precede Curves");
+            if (curves_pill.z > bar->Pos.x + 312 * s + .5f) {
+                std::fprintf(stderr, "%s %s: Curves pill ends %.1f, next starts %.1f\n", config.tag,
+                             mode, curves_pill.z, bar->Pos.x + 312 * s);
                 require(false, "Stage dock: the strip runs into the controls after it");
             }
             require(bar->Pos.x >= 0 && bar->Pos.y >= 0 &&
@@ -107,24 +109,28 @@ static void stage_dock_regressions() {
         };
         settle(20);
         require(panel.stage_ui(), "Stage dock: the panel did not mirror the Stage bit");
-        require(panel.timeline_mode() == 1, "Stage dock: the dock does not open on Campaths");
-        pills_clear("Campaths");
+        require(panel.timeline_mode() == 3, "Stage dock: the dock does not open on Anim");
+        pills_clear("Anim");
         // Replay-only controls: Pause / Resume sends nothing in Stage.
         observed_actions.clear();
         activate("Resume");
         activate("Pause");
         require(!pause_sent(), "Stage dock: the replay Pause / Resume button is still live");
         panel.set_dock_mode(0);
-        require(panel.timeline_mode() == 1, "Stage dock: Replay mode opened during a Stage session");
+        require(panel.timeline_mode() == 3, "Stage dock: Replay mode opened during a Stage session");
+        panel.set_dock_mode(1);
+        require(panel.timeline_mode() == 3, "Stage dock: Campaths mode opened during a Stage session");
         activate("Curves");
         require(panel.timeline_mode() == 2, "Stage dock: Curves did not open");
         pills_clear("Curves");
+        // Curves in Stage mode omits the replay Pause / Resume action too.
+        observed_actions.clear();
+        activate("Resume");
+        require(!pause_sent(), "Stage dock: Curves still sends replay PlayPause in Stage");
         activate("Anim");
-        require(panel.timeline_mode() == 3, "Stage dock: Anim did not open");
+        require(panel.timeline_mode() == 3, "Stage dock: Anim did not return");
         settle(4);
         pills_clear("Anim");
-        activate("Campaths");
-        require(panel.timeline_mode() == 1, "Stage dock: Campaths did not return");
         // The status pill has no replay tick: narrower than Replay's, on screen.
         auto* status = find("##rail-status");
         require(status != nullptr, "Stage dock: the status pill is missing");
@@ -160,8 +166,8 @@ static void stage_dock_regressions() {
         ImGui::SetCurrentContext(previous);
         snapshot = saved_snapshot;
         observed_actions = saved_actions;
-        std::printf("Stage dock %s: opens on Campaths, Campaths | Curves | Anim clear of Play "
-                    "cinematic, no Replay pill or Pause / Resume, tick-free status pill on "
+        std::printf("Stage dock %s: opens on Anim, Anim | Curves clear of Play "
+                    "cinematic, no Replay/Campaths pills or Pause / Resume, tick-free status pill on "
                     "screen; Replay controls intact outside Stage.\n",
                     config.tag);
     }

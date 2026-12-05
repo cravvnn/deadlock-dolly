@@ -352,16 +352,16 @@ void OverlayPanel::sync_stage(const EditorSnapshot& state) noexcept {
             editor_enqueue(EditorAction::SetStageMapEvents, 0))
             stage_map_events_retry_ = now + 1.5;
     }
-    // Stage opens the bottom dock on Campaths; Replay has nothing to show.
-    if (stage_ui_ && timeline_mode() == 0)
-        set_dock_mode(1);
+    // Stage opens the bottom dock on Anim (no Replay or Campaths tabs).
+    if (stage_ui_ && timeline_mode() < 2)
+        set_dock_mode(3);
 }
 
 void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
     if (mode > 3)
         return;
-    if (stage_ui_ && mode == 0)
-        mode = 1;
+    if (stage_ui_ && mode < 2)
+        mode = 3;
     const bool was_anim = anim_view_;
     curve_view_ = mode == 2;
     if (!curve_view_)
@@ -377,18 +377,30 @@ void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
 }
 
 bool OverlayPanel::draw_dock_modes() {
-    // One pill strip for every mode (Replay, Campaths, Curves, Anim). Its right
-    // edge is kDockModesEnd, so the Curves toolbar and Play cinematic start
-    // after it at any resolution.
+    // One pill strip for every mode (Replay, Campaths, Curves, Anim). In Stage
+    // mode, Replay and Campaths are omitted and Anim leads before Curves.
     const unsigned mode = timeline_mode();
     bool changed = false;
-    // Stage omits the Replay pill and shifts the rest left, so the strip
-    // still ends before the Curves toolbar and Play cinematic.
-    const unsigned first = stage_ui_ ? 1u : 0u;
-    const float shift = stage_ui_ ? kModeX[1] - kModeX[0] : 0.f;
-    dock_mode_rects_[0] = ImVec4();
-    for (unsigned i = first; i < 4; ++i) {
-        k::At(kModeX[i] - shift, 17);
+    if (stage_ui_) {
+        dock_mode_rects_[0] = ImVec4();
+        dock_mode_rects_[1] = ImVec4();
+        constexpr unsigned kStageOrder[2]{3u, 2u};
+        float x = kModeX[0];
+        for (unsigned id : kStageOrder) {
+            k::At(x, 17);
+            if (k::Tab(kModeNames[id], id == mode, kModeW[id]) && id != mode) {
+                set_dock_mode(id);
+                ImGui::ClearActiveID();
+                changed = true;
+            }
+            const auto low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+            dock_mode_rects_[id] = ImVec4(low.x, low.y, high.x, high.y);
+            x += kModeW[id] + 4.0f;
+        }
+        return changed;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        k::At(kModeX[i], 17);
         if (k::Tab(kModeNames[i], i == mode, kModeW[i]) && i != mode) {
             set_dock_mode(i);
             ImGui::ClearActiveID();

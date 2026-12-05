@@ -1273,15 +1273,23 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         }
     }
     k::VGap(10);
-    // Freeze to pose / Clear.
+    // + Chain (primary) / Freeze to pose / Clear.
     {
         k::BeginRow(30, 8);
-        const float chain_width = std::ceil(k::TextWidth("+ Chain")) + 26;
-        const float half = (k::Avail() - chain_width - 16) / 2;
+        const float clear_width = std::ceil(k::TextWidth("Clear")) + 26;
+        const float freeze_width = std::ceil(k::TextWidth("Freeze to pose")) + 20;
+        const float chain_width = std::max(78.0f, k::Avail() - freeze_width - clear_width - 16);
         const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
+        if (k::Button("+ Chain##sandbox-clip-chain", chain_width, k::Btn::Primary, !active) &&
+            !measuring)
+            clip_ui::chain(d, selected_index, uid, applied, speed_now, loop_now, in_place_now);
+        if (!measuring)
+            clips.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+        k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
         if (k::Button(freezing ? "Freezing...##sandbox-clip-freeze"
                                : "Freeze to pose##sandbox-clip-freeze",
-                      half, k::Btn::Primary, !active || freezing) &&
+                      freeze_width, k::Btn::Secondary, !active || freezing) &&
             !measuring) {
             clip_show_preview(clips, 0, 0, -1);
             clips.freeze = Clips::Freeze{};
@@ -1293,14 +1301,7 @@ void clip_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item
         }
         k::ItemTooltip("Bakes the frame on screen into bone overrides (at most 64) on the "
                        "Idle or Bind base and stops the clip, as one undo step.");
-        if (k::Button("+ Chain##sandbox-clip-chain", chain_width, k::Btn::Secondary, !active) &&
-            !measuring)
-            clip_ui::chain(d, selected_index, uid, applied, speed_now, loop_now, in_place_now);
-        if (!measuring)
-            clips.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
-                                      ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
-        if (k::Button("Clear##sandbox-clip-clear", half, k::Btn::Secondary, !active) &&
+        if (k::Button("Clear##sandbox-clip-clear", clear_width, k::Btn::Secondary, !active) &&
             !measuring) {
             if (clip_send(d, selected_index, 0, 0.0f, 1.0f, true, true, false, false)) {
                 clips.pending_uid = uid;

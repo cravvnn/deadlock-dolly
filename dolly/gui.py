@@ -6334,17 +6334,18 @@ class DollyApp:
             candidate = copy.deepcopy(original)
             stage_active = bool(self.controller.status().get("stage_map"))
             replay_timing = (not stage_active) and self.capture_mode.get() == "Replay timing"
-            # Stage + Anim: a new capture lands at the Anim playhead (the native
-            # dock commits its clock as the playhead before the capture event),
-            # updating a camera already within 0.02 s in place. Replay mode and
-            # Stage without Anim tracks keep their timing exactly.
+            # Stage + Anim: a new capture lands at the Anim playhead whenever
+            # Anim tracks exist or the playhead was scrubbed past 0.0 s (the
+            # native dock commits its clock before the capture event), updating
+            # a camera already within 0.02 s in place. Replay mode and an
+            # untouched Stage timeline at 0.0 s keep segment spacing.
             anim_capture = None
             # An explicit new path ("start" over existing cameras) still resets.
             if stage_active and (action == "append" or (action == "start" and not candidate.keyframes)):
                 from . import anim_timeline
-                if anim_timeline.has_tracks(getattr(candidate, "anim_timeline", None)):
-                    from .editor_dispatch import _anim_playhead
-                    playhead = max(0.0, float(_anim_playhead(self)))
+                from .editor_dispatch import _anim_playhead
+                playhead = max(0.0, float(_anim_playhead(self)))
+                if anim_timeline.has_tracks(getattr(candidate, "anim_timeline", None)) or playhead > 0.0:
                     anim_capture = shot_commands.anim_capture_plan(candidate.keyframes, playhead)
             operation_action = anim_capture[0] if anim_capture else action
             selected = self._selection_index(self.camera_tree) if action == "replace" else None

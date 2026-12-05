@@ -462,10 +462,15 @@ void OverlayPanel::escape_rail_drawers() noexcept {
     // Escape first cancels a Curves key, handle or value drag; the drawers
     // stay open for that press.
     if (curve_anim_drag_.active || curve_bezier_drag_.active ||
-        curve_camera_ease_drag_.active || curve_editing()) {
+        curve_camera_ease_drag_.active || curve_scrubbing_ || curve_anim_scrubbing_ ||
+        curve_editing()) {
         curve_anim_drag_ = {};
         curve_bezier_drag_ = {};
         curve_camera_ease_drag_ = {};
+        if (curve_scrubbing_ || curve_anim_scrubbing_) {
+            curve_scrubbing_ = curve_anim_scrubbing_ = false;
+            sr::clear_anim_scrub();
+        }
         if (curve_editing()) {
             position_graph_draft_ = position_graph_original_;
             cancel_position_graph();

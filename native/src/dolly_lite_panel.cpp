@@ -2,6 +2,7 @@
 #include "dolly_rail_design.hpp"
 #include "dolly_lite.hpp"
 #include "dolly_replay_events.hpp"
+#include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_visualization_runtime.hpp"
 #include "dolly_ui_tokens_generated.hpp"
 #include "imgui_internal.h"
@@ -91,6 +92,10 @@ void OverlayPanel::cancel_position_graph() noexcept {
     tangent_dragging_ = tangent_value_editing_ = false;
     position_graph_escape_ = true;
     curve_panning_ = false;
+    if (curve_scrubbing_ || curve_anim_scrubbing_) {
+        curve_scrubbing_ = curve_anim_scrubbing_ = false;
+        scene_sandbox_runtime::clear_anim_scrub();
+    }
 }
 void OverlayPanel::draw_lite_campaths(const EditorSnapshot& state) {
     using namespace ImGui;
