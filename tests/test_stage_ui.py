@@ -197,7 +197,9 @@ class LibraryPageModeTests(AppCase):
     def test_no_scroll_at_design_and_compact_heights(self):
         view, page = self.app.library_view, self.app.library_view.library_page
         self.show()
-        for geometry in ("1200x810+0+0", "1200x700+0+0"):
+        bars = self.app._bars_px()
+        for page_height in (810, 700):
+            geometry = f"{self.app._px(1200)}x{self.app._px(page_height) + bars}+0+0"
             self.root.geometry(geometry)
             heights = {}
             for mode in ("replay", "stage", "replay"):
