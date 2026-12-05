@@ -310,12 +310,15 @@ class StartDispatchTests(AppCase):
 
     def test_stage_ready_copy(self):
         app = self.app
-        with patch.object(self.gui.editor_session, "configure"), patch.object(app, "_submit", return_value=False):
+        with (patch.object(self.gui.editor_session, "configure"),
+              patch.object(app, "_submit", return_value=False),
+              patch.object(app, "_offer_replay_tick_rate") as offer):
             app._editing_started({"stage_map": "dl_hideout", "game_running": True})
-        self.assertTrue(app.startup_progress.get().startswith("Stage ready."))
-        with patch.object(self.gui.editor_session, "configure"), patch.object(app, "_submit", return_value=False):
+            self.assertTrue(app.startup_progress.get().startswith("Stage ready."))
+            offer.assert_not_called()
             app._editing_started({"stage_map": None, "game_running": True})
-        self.assertTrue(app.startup_progress.get().startswith("Replay paused and ready."))
+            self.assertTrue(app.startup_progress.get().startswith("Replay paused and ready."))
+            offer.assert_called_once_with({"stage_map": None, "game_running": True})
 
 
 class StageSessionGuardTests(AppCase):

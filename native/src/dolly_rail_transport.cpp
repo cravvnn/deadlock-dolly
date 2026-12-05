@@ -8,6 +8,45 @@
 #include <cstdio>
 #include <cstdlib>
 namespace dolly {
+namespace {
+double rail_nice_sec_step(double secs_per_px) {
+    static constexpr double kSteps[]{0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0,
+                                     120.0, 300.0};
+    const double target = std::max(1e-6, secs_per_px) * 84.0;
+    for (double step : kSteps)
+        if (step >= target)
+            return step;
+    return 300.0;
+}
+
+double rail_nice_tick_step(double ticks_per_px) {
+    const double target = std::max(1e-6, ticks_per_px) * 126.0;
+    double base = 1.0;
+    while (base < 1e8) {
+        for (double mult : {1.0, 2.0, 5.0}) {
+            const double step = base * mult;
+            if (step >= target)
+                return step;
+        }
+        base *= 10.0;
+    }
+    return 100000.0;
+}
+
+void format_replay_mmss(double seconds, char* out, std::size_t cap) {
+    if (!std::isfinite(seconds) || seconds < 0.0)
+        seconds = 0.0;
+    const long long total = static_cast<long long>(std::floor(seconds + 0.5));
+    const long long hours = total / 3600;
+    const long long mins = (total % 3600) / 60;
+    const long long secs = total % 60;
+    if (hours > 0)
+        std::snprintf(out, cap, "%lld:%02lld:%02lld", hours, mins, secs);
+    else
+        std::snprintf(out, cap, "%02lld:%02lld", mins, secs);
+}
+}  // namespace
+
 // 188 px docked; the curve view is 341 px (one After Effects-style graph for
 // Camera, Move and Face); the Anim dock is 230 px by default and resizable
 // (180 .. 560).
@@ -98,6 +137,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 ImVec2(o.x + width - .5f * s, o.y + height - .5f * s), t::U32(t::timeline_stroke),
                 6 * s, 0, s);
     if (curve_view_) {
+        timeline_bar_drag_ = 0;
+        timeline_ruler_scrubbing_ = false;
+        timeline_panning_ = false;
         // The graph engine retains its revision/session-bound edits and preview cancellation.
         // The surrounding rail has no persisted Arrange geometry.
         ImGui::SetCursorPos(ImVec2(17 * s, 17 * s));
@@ -107,6 +149,9 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         draw_curve_workspace(state, list);
         ImGui::PopStyleVar(3);
     } else if (anim_view_) {
+        timeline_bar_drag_ = 0;
+        timeline_ruler_scrubbing_ = false;
+        timeline_panning_ = false;
         cancel_position_graph();
         draw_anim_workspace(state);
     } else {
@@ -204,46 +249,284 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
             }
             k::At(743, 24);
-            k::Text(stage ? "Wheel: zoom" : "Kills  |  Wheel: zoom", t::text_dim, k::Role::Body, 16,
-                    360, k::Align::Right);
+            k::Text(stage ? "Wheel: zoom  |  Right-drag: pan" : "Kills  |  Wheel: zoom  |  Right-drag: pan",
+                    t::text_dim, k::Role::Body, 16, 360, k::Align::Right);
             const bool shot = lite_campath_timeline_;
-            const float track_end = shot ? 835.f : 903.f;
-            rail_track_rect_ =
-                ImVec4(o.x + 71 * s, o.y + 94 * s, o.x + track_end * s, o.y + 94 * s);
-            k::At(17, 85);
-            k::Text(shot ? "Shot" : "Tick", t::text_muted);
-            SliderRow track{};
-            {
-                f::Inert inert(state.playing || state.attach_preview ||
-                               (shot ? !state.camera_count
-                                     : !(have_info && (info.flags & 2) && info.total_ticks > 0)));
-                if (shot) {
-                    if (!ImGui::IsAnyItemActive() &&
-                        (lite_shot_playhead_ != state.playhead ||
-                         lite_shot_duration_ != state.duration ||
-                         (have_list && lite_shot_revision_ != list.revision))) {
-                        lite_shot_time_ = float(std::clamp(state.playhead, 0., state.duration));
-                        lite_shot_playhead_ = state.playhead;
-                        lite_shot_duration_ = state.duration;
-                        lite_shot_revision_ = have_list ? list.revision : 0;
+            constexpr float kTrackX = 71.f;
+            constexpr float kRulerY = 54.f, kRulerH = 20.f;
+            constexpr float kLaneY = 76.f, kLaneH = 30.f;
+            constexpr float kBarY = 111.f, kBarH = 13.f;
+            constexpr float kThumbMin = 20.f, kThumbGrip = 7.f;
+            const float track_end = shot ? (stage ? 972.f : 835.f) : 903.f;
+            const float track_w = track_end - kTrackX;
+            const bool have_rate = have_info && info.tick_rate > 1.0 && std::isfinite(info.tick_rate);
+            const bool track_ready =
+                !state.playing && !state.attach_preview &&
+                (shot ? state.camera_count > 0
+                      : (have_info && (info.flags & 2) && info.total_ticks > 0));
+            const std::int64_t min_tick =
+                have_info && (info.flags & 2) && info.total_ticks > 2 ? 1 : 0;
+            const std::int64_t max_tick =
+                have_info ? std::max<std::int64_t>(1, info.total_ticks - 1) : 1;
+            const float range_min = shot ? 0.f : float(min_tick);
+            const float range_max =
+                shot ? float(std::max(state.duration, .001)) : float(max_tick);
+            const float full_range = std::max(1e-4f, range_max - range_min);
+            const float min_view_span = std::min(full_range, shot ? 0.1f : 1.f);
+            auto screen = [&](float x, float y) { return ImVec2(o.x + x * s, o.y + y * s); };
+
+            // Left gutter labels matching the Anim dock's ruler + lane gutter.
+            k::At(17, 57);
+            k::Text(shot ? "Sec" : "Time", t::text_dim, k::Role::Small, 14);
+            k::At(17, 83);
+            k::Text(shot ? "Shot" : "Replay", t::text_muted, k::Role::BodyMedium, 16);
+
+            const auto guides = shot ? visualization_snapshot() : std::shared_ptr<const VisualizationPath>{};
+            const char* active_view_id = shot ? "##lite-shot-position" : "##lite-replay-position";
+            if (!shot) {
+                const auto total = have_info && (info.flags & 2) ? info.total_ticks : -1;
+                if (total != lite_replay_total_seen_) {
+                    timeline_view_id_ = nullptr;
+                    timeline_bar_drag_ = 0;
+                    timeline_ruler_scrubbing_ = false;
+                    timeline_panning_ = false;
+                    lite_replay_total_seen_ = total;
+                }
+            }
+            auto set_view = [&](float start, float end) {
+                const float width = std::clamp(end - start, min_view_span, full_range);
+                start = std::clamp(start, range_min, range_max - width);
+                timeline_view_start_ = start;
+                timeline_view_end_ = std::min(range_max, start + width);
+            };
+            if (timeline_view_id_ != active_view_id ||
+                timeline_view_end_ <= timeline_view_start_ ||
+                timeline_view_start_ < range_min || timeline_view_end_ > range_max) {
+                timeline_view_id_ = active_view_id;
+                if (shot && guides && guides->graph_keys().size() >= 2) {
+                    const float first_k = std::max(range_min, float(guides->graph_keys().front().time));
+                    const float last_k = std::min(range_max, float(guides->graph_keys().back().time));
+                    if (last_k > first_k)
+                        set_view(first_k, last_k);
+                    else
+                        set_view(range_min, range_max);
+                    timeline_fit_count_ = guides->graph_keys().size();
+                    timeline_fit_first_ = guides->graph_keys().front().time;
+                    timeline_fit_last_ = guides->graph_keys().back().time;
+                } else {
+                    set_view(range_min, range_max);
+                }
+            }
+            // Keep playhead synced before ruler/zoom-bar inputs run so both
+            // ruler scrub and slider_row render from the exact same frame state.
+            if (shot) {
+                if (!ImGui::IsAnyItemActive() && !timeline_ruler_scrubbing_ &&
+                    (lite_shot_playhead_ != state.playhead ||
+                     lite_shot_duration_ != state.duration ||
+                     (have_list && lite_shot_revision_ != list.revision))) {
+                    lite_shot_time_ = float(std::clamp(state.playhead, 0., state.duration));
+                    lite_shot_playhead_ = state.playhead;
+                    lite_shot_duration_ = state.duration;
+                    lite_shot_revision_ = have_list ? list.revision : 0;
+                }
+            } else {
+                if (!lite_replay_dragging_ && !timeline_ruler_scrubbing_)
+                    lite_replay_cursor_ = std::max<std::int64_t>(min_tick, state.tick);
+            }
+
+            // Interactive NLE ruler (y = 54..74): scrub, wheel zoom, right/middle pan,
+            // double-click to fit the full replay or shot.
+            ImGui::SetCursorScreenPos(screen(kTrackX, kRulerY));
+            ImGui::InvisibleButton("##rail-ruler", ImVec2(track_w * s, kRulerH * s),
+                                   ImGuiButtonFlags_MouseButtonLeft |
+                                       ImGuiButtonFlags_MouseButtonRight |
+                                       ImGuiButtonFlags_MouseButtonMiddle);
+            const bool ruler_hovered = ImGui::IsItemHovered();
+            if (ruler_hovered)
+                ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+            if (ruler_hovered && track_ready && !timeline_bar_drag_)
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            const bool ruler_right_cancelled =
+                timeline_ruler_scrubbing_ && ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+            if (ruler_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                timeline_ruler_scrubbing_ = false;
+                set_view(range_min, range_max);
+            } else if (ruler_hovered && track_ready && !timeline_bar_drag_ &&
+                       ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                timeline_ruler_scrub_origin_ = shot ? lite_shot_time_ : float(lite_replay_cursor_);
+                timeline_ruler_scrubbing_ = true;
+            }
+            if (timeline_ruler_scrubbing_) {
+                if (!track_ready || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                    ruler_right_cancelled) {
+                    if (shot)
+                        lite_shot_time_ =
+                            std::clamp(timeline_ruler_scrub_origin_, 0.f, float(state.duration));
+                    else
+                        lite_replay_cursor_ = std::max(
+                            min_tick, std::int64_t(std::nearbyint(timeline_ruler_scrub_origin_)));
+                    timeline_ruler_scrubbing_ = false;
+                } else {
+                    const float cur_span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
+                    const float frac = std::clamp(
+                        (io.MousePos.x - (o.x + kTrackX * s)) / std::max(1.f, track_w * s), 0.f,
+                        1.f);
+                    const float v = std::clamp(timeline_view_start_ + frac * cur_span, range_min,
+                                               range_max);
+                    if (shot)
+                        lite_shot_time_ = std::clamp(v, 0.f, float(state.duration));
+                    else
+                        lite_replay_cursor_ = std::max(min_tick, std::int64_t(std::nearbyint(v)));
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) ||
+                        !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                        timeline_ruler_scrubbing_ = false;
+                        if (!stage && !shot &&
+                            valid_lite_seek_tick(double(lite_replay_cursor_), info.total_ticks))
+                            d.send(EditorAction::SeekReplayTick, double(lite_replay_cursor_));
                     }
-                    const auto guides = visualization_snapshot();
+                }
+            }
+            if (ruler_hovered && io.MouseWheel != 0.f && !timeline_bar_drag_) {
+                const float cur_span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
+                if (io.KeyShift) {
+                    const float shift = -io.MouseWheel * cur_span * 0.1f;
+                    set_view(timeline_view_start_ + shift, timeline_view_end_ + shift);
+                } else {
+                    const float frac = std::clamp(
+                        (io.MousePos.x - (o.x + kTrackX * s)) / std::max(1.f, track_w * s), 0.f,
+                        1.f);
+                    const float pivot = timeline_view_start_ + frac * cur_span;
+                    const float next_span =
+                        std::clamp(cur_span * std::pow(.85f, io.MouseWheel), min_view_span, full_range);
+                    set_view(pivot - frac * next_span, pivot - frac * next_span + next_span);
+                }
+            }
+            if (ruler_hovered && !ruler_right_cancelled &&
+                (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                 ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) &&
+                (timeline_view_end_ - timeline_view_start_) < full_range) {
+                timeline_panning_ = true;
+                timeline_pan_anchor_ = io.MousePos.x;
+                timeline_pan_start_ = timeline_view_start_;
+                timeline_pan_end_ = timeline_view_end_;
+            }
+
+            // Bottom NLE zoom / scroll / mini-map bar (y = 111..124, matching Anim).
+            auto thumb_of = [&](float& tx0, float& tx1) {
+                tx0 = kTrackX + ((timeline_view_start_ - range_min) / full_range) * track_w;
+                tx1 = kTrackX + ((timeline_view_end_ - range_min) / full_range) * track_w;
+                if (tx1 - tx0 < kThumbMin) {
+                    const float mid = std::clamp((tx0 + tx1) * .5f, kTrackX + kThumbMin * .5f,
+                                                 track_end - kThumbMin * .5f);
+                    tx0 = mid - kThumbMin * .5f;
+                    tx1 = mid + kThumbMin * .5f;
+                }
+            };
+            ImGui::SetCursorScreenPos(screen(kTrackX, kBarY));
+            ImGui::InvisibleButton("##rail-zoom-bar", ImVec2(track_w * s, kBarH * s),
+                                   ImGuiButtonFlags_MouseButtonLeft);
+            const bool bar_hovered = ImGui::IsItemHovered();
+            if (bar_hovered)
+                ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
+            float bar_tx0 = 0.f, bar_tx1 = 0.f;
+            thumb_of(bar_tx0, bar_tx1);
+            const float mx_design = (io.MousePos.x - o.x) / s;
+            int bar_part = 0;
+            if (bar_hovered) {
+                if (mx_design >= bar_tx0 && mx_design <= bar_tx0 + kThumbGrip)
+                    bar_part = 2;
+                else if (mx_design >= bar_tx1 - kThumbGrip && mx_design <= bar_tx1)
+                    bar_part = 3;
+                else if (mx_design > bar_tx0 + kThumbGrip && mx_design < bar_tx1 - kThumbGrip)
+                    bar_part = 1;
+            }
+            if (bar_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+                timeline_bar_drag_ = 0;
+                set_view(range_min, range_max);
+            } else if (bar_hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                timeline_bar_cancel_start_ = timeline_view_start_;
+                timeline_bar_cancel_end_ = timeline_view_end_;
+                if (bar_part == 0) {
+                    const float cur_span = timeline_view_end_ - timeline_view_start_;
+                    const float target =
+                        range_min +
+                        std::clamp((mx_design - kTrackX) / std::max(1.f, track_w), 0.f, 1.f) *
+                            full_range;
+                    set_view(target - cur_span * .5f, target + cur_span * .5f);
+                    timeline_bar_drag_ = 1;
+                } else {
+                    timeline_bar_drag_ = bar_part;
+                }
+                timeline_bar_press_x_ = mx_design;
+                timeline_bar_start_ = timeline_view_start_;
+                timeline_bar_end_ = timeline_view_end_;
+            }
+            if (timeline_bar_drag_ != 0) {
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+                    ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+                    set_view(timeline_bar_cancel_start_, timeline_bar_cancel_end_);
+                    timeline_bar_drag_ = 0;
+                } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    const float delta =
+                        (mx_design - timeline_bar_press_x_) / std::max(1.f, track_w) * full_range;
+                    if (timeline_bar_drag_ == 1) {
+                        const float width = timeline_bar_end_ - timeline_bar_start_;
+                        set_view(timeline_bar_start_ + delta, timeline_bar_start_ + delta + width);
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                    } else if (timeline_bar_drag_ == 2) {
+                        const float ns = std::clamp(timeline_bar_start_ + delta, range_min,
+                                                    timeline_bar_end_ - min_view_span);
+                        set_view(ns, timeline_bar_end_);
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    } else if (timeline_bar_drag_ == 3) {
+                        const float ne = std::clamp(timeline_bar_end_ + delta,
+                                                    timeline_bar_start_ + min_view_span, range_max);
+                        set_view(timeline_bar_start_, ne);
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    }
+                } else {
+                    timeline_bar_drag_ = 0;
+                }
+            } else if (bar_hovered) {
+                if (bar_part == 2 || bar_part == 3)
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                else if (bar_part == 1)
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            }
+            if (bar_hovered && io.MouseWheel != 0.f && timeline_bar_drag_ == 0) {
+                const float cur_span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
+                if (io.KeyShift) {
+                    const float shift = -io.MouseWheel * cur_span * 0.1f;
+                    set_view(timeline_view_start_ + shift, timeline_view_end_ + shift);
+                } else {
+                    const float frac =
+                        std::clamp((mx_design - kTrackX) / std::max(1.f, track_w), 0.f, 1.f);
+                    const float pivot = timeline_view_start_ + frac * cur_span;
+                    const float next_span =
+                        std::clamp(cur_span * std::pow(.85f, io.MouseWheel), min_view_span, full_range);
+                    set_view(pivot - frac * next_span, pivot - frac * next_span + next_span);
+                }
+            }
+
+            // Framed NLE event / shot track (slider_row keeps all existing
+            // wheel-zoom, right/middle-drag pan start, Alt+drag camera retime,
+            // and diagnostics — painted after ruler/zoom-bar inputs so there is
+            // zero 1-frame lag).
+            rail_track_rect_ =
+                ImVec4(o.x + kTrackX * s, o.y + kLaneY * s, o.x + track_end * s,
+                       o.y + (kLaneY + kLaneH) * s);
+            SliderRow track{};
+            float cursor_val = 0.f;
+            {
+                f::Inert inert(!track_ready);
+                if (shot) {
                     track = slider_row("##lite-shot-position", "Shot", &lite_shot_time_, 0,
                                        float(std::max(state.duration, .001)), nullptr, 42,
                                        guides.get(), true);
                     lite_shot_time_ = std::clamp(lite_shot_time_, 0.f, float(state.duration));
+                    cursor_val = lite_shot_time_;
                 } else {
-                    const auto total = have_info && (info.flags & 2) ? info.total_ticks : -1;
-                    if (total != lite_replay_total_seen_) {
-                        timeline_view_id_ = nullptr;
-                        lite_replay_total_seen_ = total;
-                    }
-                    const std::int64_t min_tick =
-                        have_info && (info.flags & 2) && info.total_ticks > 2 ? 1 : 0;
-                    const std::int64_t max_tick =
-                        have_info ? std::max<std::int64_t>(1, info.total_ticks - 1) : 1;
-                    if (!lite_replay_dragging_)
-                        lite_replay_cursor_ = std::max<std::int64_t>(min_tick, state.tick);
                     float cursor = float(lite_replay_cursor_);
                     track = slider_row(
                         "##lite-replay-position", "Tick", &cursor, float(min_tick),
@@ -251,13 +534,81 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     lite_replay_cursor_ =
                         std::max(min_tick, std::int64_t(std::nearbyint(cursor)));
                     lite_replay_dragging_ = track.active;
+                    cursor_val = float(lite_replay_cursor_);
                 }
             }
-            // Kill lane and ruler use the exact same zoom/pan window as the real slider.
-            const float span = timeline_view_end_ - timeline_view_start_;
+            // Shared pan update for both ruler and track lane (never mutates cursor_val).
+            if (timeline_panning_) {
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Right) ||
+                    ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+                    const float pan_span = timeline_pan_end_ - timeline_pan_start_;
+                    const float shift =
+                        -(io.MousePos.x - timeline_pan_anchor_) / std::max(1.f, track_w * s) *
+                        pan_span;
+                    set_view(timeline_pan_start_ + shift, timeline_pan_start_ + shift + pan_span);
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+                } else {
+                    timeline_panning_ = false;
+                }
+            }
+
+            // ----- Paint NLE Ruler (y = 54..74) ----------------------------------
+            const float span = std::max(1e-4f, timeline_view_end_ - timeline_view_start_);
+            auto x_of = [&](double v) {
+                return kTrackX + float((v - double(timeline_view_start_)) / double(span)) * track_w;
+            };
+            dl->AddRectFilled(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH),
+                              t::U32(t::bg_field), 4 * s);
+            dl->PushClipRect(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH), true);
+            const double step = shot ? rail_nice_sec_step(double(span) / track_w)
+                                     : rail_nice_tick_step(double(span) / track_w);
+            const double first_tick = std::floor(double(timeline_view_start_) / step) * step;
+            float last_label_right = kTrackX - 8.f;
+            for (double v = first_tick; v <= double(timeline_view_end_) + step * 1e-4; v += step) {
+                const float x = x_of(v);
+                if (x >= kTrackX - 2.f && x <= track_end + 2.f) {
+                    dl->AddLine(screen(x, kRulerY + kRulerH - 6.f), screen(x, kRulerY + kRulerH),
+                                t::U32(t::text_dim), s);
+                    char label[48];
+                    if (shot) {
+                        std::snprintf(label, sizeof(label), step < 1.0 ? "%.2f" : "%.0f s",
+                                      std::max(0.0, v));
+                    } else if (have_rate && v >= 0.0) {
+                        char mmss[20];
+                        format_replay_mmss(v / info.tick_rate, mmss, sizeof(mmss));
+                        std::snprintf(label, sizeof(label), "%s \xC2\xB7 %.0f", mmss, v);
+                        if (x + 3.f + k::TextWidth(label, k::Role::Small) >
+                            x_of(v + step) - 6.f)
+                            std::snprintf(label, sizeof(label), "%s", mmss);
+                    } else {
+                        std::snprintf(label, sizeof(label), "%.0f", std::max(0.0, v));
+                    }
+                    const float lx = x + 3.f;
+                    const float lw = k::TextWidth(label, k::Role::Small);
+                    if (lx >= last_label_right + 6.f && lx + lw <= track_end + 2.f) {
+                        k::PaintText(dl, k::Role::Small, label, screen(lx, kRulerY + 2.f), 14,
+                                     t::U32(t::text_muted));
+                        last_label_right = lx + lw;
+                    }
+                }
+                for (int minor = 1; minor < 5; ++minor) {
+                    const float mx = x_of(v + step * minor / 5.0);
+                    if (mx >= kTrackX && mx <= track_end)
+                        dl->AddLine(screen(mx, kRulerY + kRulerH - 3.f),
+                                    screen(mx, kRulerY + kRulerH), t::U32(t::border_default), s);
+                }
+            }
+            dl->PopClipRect();
+
+            // ----- Kill / death markers inside the framed track lane -------------
             int hovered = -1;
             float nearest = 8 * s;
-            if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1))))
+            const float marker_top = shot ? (o.y + (kLaneY + 2.f) * s) : (o.y + (kLaneY + 4.f) * s);
+            const float marker_bot =
+                shot ? (o.y + (kLaneY + 10.f) * s) : (o.y + (kLaneY + kLaneH - 4.f) * s);
+            const float marker_cap_y = o.y + (kLaneY + 10.f) * s;
+            if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1)))) {
+                dl->PushClipRect(screen(kTrackX, kLaneY), screen(track_end, kLaneY + kLaneH), true);
                 for (unsigned i = 0; i < events.count; ++i) {
                     const auto& event = events.kills[i];
                     const auto kind = replay_event_kind(event, replay_player_filter_);
@@ -267,37 +618,67 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                         shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
                     if (time < timeline_view_start_ || time > timeline_view_end_)
                         continue;
-                    const float x = timeline_x0_ + (timeline_x1_ - timeline_x0_) *
-                                                       float((time - timeline_view_start_) / span);
-                    const auto color = kind == ReplayEventKind::Kill
-                                           ? ImGui::GetColorU32(ImVec4(101 / 255.f, 181 / 255.f,
-                                                                       255 / 255.f, 1))
-                                           : ImGui::GetColorU32(ImVec4(255 / 255.f, 114 / 255.f,
-                                                                       122 / 255.f, 1));
-                    dl->AddLine(ImVec2(x, timeline_y_ - 18 * s), ImVec2(x, timeline_y_ - 7 * s),
-                                color, 3 * s);
+                    const float x = o.x + x_of(time) * s;
+                    const bool is_kill = kind == ReplayEventKind::Kill;
+                    const ImVec4 base = is_kill ? ImVec4(101 / 255.f, 181 / 255.f, 1.f, 1.f)
+                                                : ImVec4(1.f, 114 / 255.f, 122 / 255.f, 1.f);
+                    const ImU32 color = ImGui::GetColorU32(base);
+                    dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color,
+                                (shot ? 2.f : 1.75f) * s);
+                    if (!shot) {
+                        const float r = 3.5f * s;
+                        const ImVec2 pts[4]{ImVec2(x, marker_cap_y - r),
+                                            ImVec2(x + r, marker_cap_y),
+                                            ImVec2(x, marker_cap_y + r),
+                                            ImVec2(x - r, marker_cap_y)};
+                        dl->AddConvexPolyFilled(pts, 4, color);
+                    }
                     if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-                        io.MousePos.y >= timeline_y_ - 28 * s &&
-                        io.MousePos.y <= timeline_y_ - 7 * s &&
+                        io.MousePos.y >= marker_top - 3 * s &&
+                        io.MousePos.y <= marker_bot + 3 * s &&
                         std::abs(io.MousePos.x - x) <= nearest) {
                         nearest = std::abs(io.MousePos.x - x);
                         hovered = int(i);
                     }
                 }
+                if (hovered >= 0) {
+                    const auto& event = events.kills[hovered];
+                    const double time =
+                        shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
+                    const float x = o.x + x_of(time) * s;
+                    const float r = (shot ? 3.5f : 5.0f) * s;
+                    const float cy = shot ? (marker_top + marker_bot) * .5f : marker_cap_y;
+                    const ImVec2 pts[4]{ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r),
+                                        ImVec2(x - r, cy)};
+                    dl->AddConvexPolyFilled(pts, 4, t::U32(t::text_primary));
+                }
+                dl->PopClipRect();
+            }
             if (hovered >= 0 && !state.playing && !state.attach_preview) {
                 const auto& event = events.kills[hovered];
                 char tip[512];
-                std::snprintf(
-                    tip, sizeof(tip),
-                    "T %d  %s killed %s\nBlue: kills. Red: deaths. Click to seek; zoom to separate markers.",
-                    event.tick, replay_player_name(events, event.killer),
-                    replay_player_name(events, event.victim));
+                if (have_rate) {
+                    char mmss[20];
+                    format_replay_mmss(double(event.tick) / info.tick_rate, mmss, sizeof(mmss));
+                    std::snprintf(
+                        tip, sizeof(tip),
+                        "%s \xC2\xB7 T %d  %s killed %s\nBlue: kills. Red: deaths. Click to seek; zoom to separate markers.",
+                        mmss, event.tick, replay_player_name(events, event.killer),
+                        replay_player_name(events, event.victim));
+                } else {
+                    std::snprintf(
+                        tip, sizeof(tip),
+                        "T %d  %s killed %s\nBlue: kills. Red: deaths. Click to seek; zoom to separate markers.",
+                        event.tick, replay_player_name(events, event.killer),
+                        replay_player_name(events, event.victim));
+                }
                 k::ShowTooltip(tip);
                 if (ImGui::IsMouseClicked(0)) {
                     GImGui->ActiveIdHasBeenEditedBefore = GImGui->ActiveIdHasBeenEditedThisFrame =
                         false;
                     ImGui::ClearActiveID();
                     lite_replay_dragging_ = false;
+                    timeline_ruler_scrubbing_ = false;
                     track.committed = false;
                     d.send(EditorAction::SeekReplayTick, event.tick);
                 }
@@ -305,44 +686,134 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             if (!stage && !shot && track.committed &&
                 valid_lite_seek_tick(double(lite_replay_cursor_), info.total_ticks))
                 d.send(EditorAction::SeekReplayTick, double(lite_replay_cursor_));
-            for (unsigned i = 0; i <= 4; ++i) {
-                const float fraction = i / 4.f;
-                char label[32];
-                const float v = timeline_view_start_ + span * fraction;
-                std::snprintf(label, sizeof(label), shot ? "%.2f s" : "%.0f", v);
-                const float tw = k::TextWidth(label, k::Role::Small);
-                k::At(71 + (track_end - 71) * fraction - tw * .5f, 108);
-                k::Text(label, t::text_dim, k::Role::Small, 16);
+
+            // ----- Playhead needle + top drag cap (matching Anim) ----------------
+            {
+                const float px_design = x_of(double(cursor_val));
+                if (px_design >= kTrackX - 1.f && px_design <= track_end + 1.f) {
+                    const ImVec2 top = screen(px_design, kRulerY);
+                    const ImVec2 bot = screen(px_design, kLaneY + kLaneH);
+                    const float cx = std::round(top.x) + .5f;
+                    const ImU32 accent = t::U32(t::accent_default);
+                    dl->AddLine(ImVec2(cx, top.y), ImVec2(cx, bot.y), accent, 1.5f * s);
+                    dl->AddTriangleFilled(ImVec2(cx - 5 * s, top.y), ImVec2(cx + 5 * s, top.y),
+                                          ImVec2(cx, top.y + 7 * s), accent);
+                }
             }
+
+            // ----- Paint Bottom NLE Zoom / Scroll / Mini-Map Bar -----------------
+            {
+                float tx0 = 0.f, tx1 = 0.f;
+                thumb_of(tx0, tx1);
+                const float radius = kBarH * .5f * s;
+                const ImVec2 trough_min = screen(kTrackX, kBarY);
+                const ImVec2 trough_max = screen(track_end, kBarY + kBarH);
+                dl->AddRectFilled(trough_min, trough_max, t::U32(t::bg_window), radius);
+                dl->AddRect(trough_min, trough_max, t::U32(t::border_default), radius, 0, s);
+                // Mini-map event pips (kills in Replay, camera keys in Campaths).
+                if (!shot && !stage && kills_ready) {
+                    for (unsigned i = 0; i < events.count; ++i) {
+                        const auto& event = events.kills[i];
+                        const auto kind = replay_event_kind(event, replay_player_filter_);
+                        if (kind == ReplayEventKind::Hidden)
+                            continue;
+                        const float frac = std::clamp(
+                            (float(event.tick) - range_min) / full_range, 0.f, 1.f);
+                        const float ex = kTrackX + frac * track_w;
+                        const ImU32 ec =
+                            kind == ReplayEventKind::Kill
+                                ? ImGui::GetColorU32(ImVec4(101 / 255.f, 181 / 255.f, 1.f, .55f))
+                                : ImGui::GetColorU32(ImVec4(1.f, 114 / 255.f, 122 / 255.f, .55f));
+                        dl->AddLine(screen(ex, kBarY + 3.f), screen(ex, kBarY + kBarH - 3.f), ec,
+                                    s);
+                    }
+                } else if (shot && guides) {
+                    for (const auto& cam : guides->cameras()) {
+                        const float frac =
+                            std::clamp((float(cam.time) - range_min) / full_range, 0.f, 1.f);
+                        const float cx = kTrackX + frac * track_w;
+                        dl->AddLine(screen(cx, kBarY + 3.f), screen(cx, kBarY + kBarH - 3.f),
+                                    t::U32(ImVec4(t::camera_marker_selected.x,
+                                                  t::camera_marker_selected.y,
+                                                  t::camera_marker_selected.z, .65f)),
+                                    s);
+                    }
+                }
+                const float play_x =
+                    kTrackX + std::clamp((cursor_val - range_min) / full_range, 0.f, 1.f) * track_w;
+                dl->AddLine(screen(play_x, kBarY + 2.f), screen(play_x, kBarY + kBarH - 2.f),
+                            t::U32(ImVec4(t::accent_default.x, t::accent_default.y,
+                                          t::accent_default.z, .75f)),
+                            s);
+                const bool hot = timeline_bar_drag_ != 0 || (bar_hovered && bar_part != 0);
+                const ImVec4 thumb =
+                    timeline_bar_drag_ ? t::Mix(t::button_hover, t::accent_default, .45f)
+                    : hot              ? t::Mix(t::button_hover, t::accent_default, .3f)
+                                       : t::Mix(t::button_hover, t::text_muted, .22f);
+                const ImVec2 thumb_min = screen(tx0, kBarY);
+                const ImVec2 thumb_max = screen(tx1, kBarY + kBarH);
+                dl->AddRectFilled(thumb_min, thumb_max, t::U32(thumb), radius);
+                dl->AddRect(thumb_min, thumb_max,
+                            t::U32(hot ? t::accent_hover
+                                       : t::Mix(t::border_default, t::text_muted, .5f)),
+                            radius, 0, s);
+                const ImU32 grip = t::U32(hot ? t::text_primary : t::text_muted);
+                for (const float edge : {tx0 + kThumbGrip * .5f, tx1 - kThumbGrip * .5f})
+                    for (const float offset : {-1.25f, 1.25f})
+                        dl->AddLine(screen(edge + offset, kBarY + 3.5f),
+                                    screen(edge + offset, kBarY + kBarH - 3.5f), grip, s);
+                if (bar_hovered && timeline_bar_drag_ == 0)
+                    k::ShowTooltip(
+                        "Drag to pan, drag an end to zoom, click to jump, double-click to fit all.");
+            }
+
+            // ----- Right-side live readouts (mm:ss + Tick / Shot time) -----------
             char readout[64];
             if (shot) {
-                std::snprintf(readout, sizeof(readout), "%.3f s", lite_shot_time_);
-                k::At(853, 86);
-                k::Text(readout, t::text_muted, k::Role::Body, 16, 56, k::Align::Right);
-            }
-            std::snprintf(readout, sizeof(readout), "/ %lld",
-                          static_cast<long long>(have_info ? info.total_ticks : 0));
-            if (!lite_tick_editing_)
-                std::snprintf(lite_tick_draft_, sizeof(lite_tick_draft_), "%d", state.tick);
-            if (!stage) {
-            k::At(934, 86);
-            k::Text("Tick", t::text_muted, k::Role::Body, 16);
-            {
-                f::Inert off(state.playing || state.attach_preview);
-                k::At(966, 79);
-                k::InputField("##lite-tick", lite_tick_draft_, sizeof(lite_tick_draft_), 80);
-                lite_tick_editing_ = ImGui::IsItemActive();
-                if (ImGui::IsItemDeactivatedAfterEdit() ||
-                    (lite_tick_editing_ && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
-                    char* end = nullptr;
-                    auto tick = std::strtoll(lite_tick_draft_, &end, 10);
-                    if (end != lite_tick_draft_ && !*end &&
-                        valid_lite_seek_tick(double(tick), have_info ? info.total_ticks : -1))
-                        d.send(EditorAction::SeekReplayTick, double(tick));
+                if (stage) {
+                    std::snprintf(readout, sizeof(readout), "%.2f / %.2f s", lite_shot_time_,
+                                  state.duration);
+                    k::At(984, 83);
+                    k::Text(readout, t::text_muted, k::Role::Body, 16, 119, k::Align::Right);
+                } else {
+                    std::snprintf(readout, sizeof(readout), "%.3f s", lite_shot_time_);
+                    k::At(850, 83);
+                    k::Text(readout, t::text_muted, k::Role::Body, 16, 58, k::Align::Right);
                 }
-                k::At(1054, 86);
-                k::Text(readout, t::text_dim);
             }
+            if (!stage) {
+                if (!shot && have_rate && have_info && info.total_ticks > 0) {
+                    char cur_t[20], tot_t[20], clock_line[48];
+                    format_replay_mmss(double(lite_replay_cursor_) / info.tick_rate, cur_t,
+                                       sizeof(cur_t));
+                    format_replay_mmss(double(info.total_ticks) / info.tick_rate, tot_t,
+                                       sizeof(tot_t));
+                    std::snprintf(clock_line, sizeof(clock_line), "%s / %s", cur_t, tot_t);
+                    k::At(922, 57);
+                    k::Text(clock_line, t::text_muted, k::Role::Small, 14, 181, k::Align::Right);
+                }
+                std::snprintf(readout, sizeof(readout), "/ %lld",
+                              static_cast<long long>(have_info ? info.total_ticks : 0));
+                if (!lite_tick_editing_)
+                    std::snprintf(lite_tick_draft_, sizeof(lite_tick_draft_), "%d", state.tick);
+                k::At(922, 83);
+                k::Text("Tick", t::text_muted, k::Role::Body, 16);
+                {
+                    f::Inert off(state.playing || state.attach_preview);
+                    k::At(954, 76);
+                    k::InputField("##lite-tick", lite_tick_draft_, sizeof(lite_tick_draft_), 80);
+                    lite_tick_editing_ = ImGui::IsItemActive();
+                    if (ImGui::IsItemDeactivatedAfterEdit() ||
+                        (lite_tick_editing_ && ImGui::IsKeyPressed(ImGuiKey_Enter))) {
+                        char* end = nullptr;
+                        auto tick = std::strtoll(lite_tick_draft_, &end, 10);
+                        if (end != lite_tick_draft_ && !*end &&
+                            valid_lite_seek_tick(double(tick), have_info ? info.total_ticks : -1))
+                            d.send(EditorAction::SeekReplayTick, double(tick));
+                    }
+                    k::At(1042, 83);
+                    k::Text(readout, t::text_dim);
+                }
             }
             // Stage has no replay to pause: the shot row starts at the left.
             const float row = stage ? -88.f : 0.f;

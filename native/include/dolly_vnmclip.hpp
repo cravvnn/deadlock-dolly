@@ -95,6 +95,10 @@ struct DecodedClip {
     bool seamless = false;  // last frame repeats the first: a clean loop
     float average_speed = 0.0f;       // root motion, units per second
     float average_turn_rate = 0.0f;   // root motion, radians per second
+    // The clip travels: its root moves more than 1 unit across the clip (on
+    // the ground plane), or its average speed is above 1 unit per second.
+    // False for an in-place clip, where "In place" off has nothing to add.
+    bool has_root_motion = false;
     std::vector<TrackSettings> tracks;
     std::vector<std::uint16_t> pose_data;
     std::vector<std::uint32_t> frame_offsets;

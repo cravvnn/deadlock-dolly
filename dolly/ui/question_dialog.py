@@ -27,7 +27,7 @@ class _QuestionDialog(simpledialog.Dialog):
         style_title_bar(self)
         content = ttk.Frame(master, padding=dp((19, 17, 41, 19)))
         content.grid(row=0, column=0, sticky="nsew")
-        text_width = 438 if self.title() == "Native DOF support" else 318
+        text_width = 438 if self.title() == "Native DOF support" else (390 if len(self.labels) >= 3 else 318)
         content.columnconfigure(1, minsize=dp(text_width), weight=1)
         icon = tk.Canvas(content, width=dp(22), height=dp(22), bg=bg,
                          highlightthickness=0, borderwidth=0, takefocus=0)
@@ -114,6 +114,61 @@ def restoring_grab(parent):
 def _ask(title, message, *, parent, cancel):
     with restoring_grab(parent):
         return _QuestionDialog(parent, title, str(message), cancel=cancel).result
+
+
+class _ThreeChoiceDialog(_QuestionDialog):
+    def __init__(self, parent, title, message, labels):
+        super().__init__(parent, title, message, cancel=False, kind="question", labels=labels)
+
+    def buttonbox(self):
+        dp = lambda value: px(ui_scale(self), value)  # noqa: E731
+        actions = ttk.Frame(self, padding=dp((24, 0, 41, 20)))
+        actions.pack(fill="x")
+        b1 = ttk.Button(actions, text=self.labels[0], style="Primary.TButton",
+                        command=self._choose_first)
+        b1.pack(side="right")
+        b2 = ttk.Button(actions, text=self.labels[1], command=self._choose_second)
+        b2.pack(side="right", padx=dp((0, 10)))
+        b3 = ttk.Button(actions, text=self.labels[2], style="Quiet.TButton",
+                        command=self._choose_third)
+        b3.pack(side="right", padx=dp((0, 10)))
+        self._choice_buttons = (b1, b2, b3)
+        self.bind("<Return>", self._activate_focused)
+        self.bind("<Escape>", self.cancel)
+
+    def _activate_focused(self, _event=None):
+        focused = self.focus_get()
+        if focused in getattr(self, "_choice_buttons", ()):
+            focused.invoke()
+            return
+        self._choose_first()
+
+    def _choose_first(self, _event=None):
+        self.result = "first"
+        self.cancel()
+
+    def _choose_second(self, _event=None):
+        self.result = "second"
+        self.cancel()
+
+    def _choose_third(self, _event=None):
+        self.result = "third"
+        self.cancel()
+
+
+def askthreechoice(title, message, first, second, third, *, parent=None):
+    """Return 'first', 'second', 'third', or None if dismissed / Escape."""
+    with restoring_grab(parent):
+        try:
+            return _ThreeChoiceDialog(parent, title, str(message), (first, second, third)).result
+        except tk.TclError:
+            raw = _system.askyesnocancel(
+                title, f"{message}\n\nYes: {first}\nNo: {second}\nCancel: Cancel", parent=parent)
+            if raw is True:
+                return "first"
+            if raw is False:
+                return "second"
+            return None
 
 
 def askchoice(title, message, first, second, *, parent=None):

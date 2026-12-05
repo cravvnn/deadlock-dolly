@@ -113,6 +113,11 @@ Heroes gHeroes;
 // Hero wake radius (world units): a little wider than a hero's capsule.
 constexpr float kHeroWakeRadius = 56.0f;
 
+// ---- Stage plumes (game thread writes, Present thread reads) ----
+std::mutex gEmittersMutex;
+std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> gEmitters{};
+std::atomic<uint32_t> gEmitterCount{0};
+
 // ---- Present-thread state ----
 std::filesystem::path cache_directory();
 void set_status(const char* text) noexcept;
@@ -1939,10 +1944,60 @@ bool wants_heroes() noexcept {
     return settings && settings->enabled() && (settings->hero_wakes || settings->coating > 0.0f);
 }
 
+void set_emitters(const env::DirectionalEmitter* emitters, uint32_t count) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(gEmittersMutex);
+        const uint32_t n = emitters ? std::min<uint32_t>(count, env::kMaxFluidEmitters) : 0u;
+        if (n)
+            std::copy_n(emitters, n, gEmitters.begin());
+        gEmitterCount.store(n, std::memory_order_relaxed);
+    } catch (...) {
+        gEmitterCount.store(0, std::memory_order_relaxed);
+    }
+}
+
+void clear_emitters() noexcept {
+    set_emitters(nullptr, 0);
+}
+
+uint32_t emitter_count() noexcept {
+    return gEmitterCount.load(std::memory_order_relaxed);
+}
+
+namespace {
+// Present thread: copies the published plumes and widens each emitter's floor-relative
+// height band across the map's floor span so a plume's 3D sphere is never sliced off at
+// a balcony, rooftop or bridge ledge.
+uint32_t take_emitters(std::array<env::DirectionalEmitter, env::kMaxFluidEmitters>& out,
+                       const env::FluidGridInfo* mg) {
+    uint32_t count = 0;
+    {
+        std::lock_guard<std::mutex> lock(gEmittersMutex);
+        count = std::min<uint32_t>(gEmitterCount.load(std::memory_order_relaxed),
+                                   env::kMaxFluidEmitters);
+        std::copy_n(gEmitters.begin(), count, out.begin());
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const float r = std::max(out[i].radius, 24.0f);
+        if (mg && mg->width > 0 && mg->height > 0) {
+            out[i].height_min = (out[i].world_pos[2] - r * 3.2f) - mg->floor_max - 32.0f;
+            out[i].height_max = (out[i].world_pos[2] + r * 3.2f) - mg->floor_min + 32.0f;
+        } else {
+            out[i].height_min = -4096.0f;
+            out[i].height_max = 4096.0f;
+        }
+    }
+    return count;
+}
+} // namespace
+
 bool wants_scene_depth() noexcept {
     // A live Surface placement probe needs the scene target even when the shot
     // has no weather; the probe itself costs one 1x1 copy while dragging.
     if (wants_surface_probe())
+        return true;
+    // Stage plumes draw over the scene depth, weather on or off.
+    if (emitter_count() > 0)
         return true;
     // A drag-start surface snapshot needs exactly one depth frame; once it is
     // Ready (or given up) the scene target is no longer requested for it.
@@ -2050,11 +2105,12 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const bool wet_on = wet_amount > 0.0f;
         const bool weather_on = settings && settings->enabled();
         const bool atmo_on = atmo && atmo->active();
+        const bool plumes_on = emitter_count() > 0;
         if (gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
             gGpu->atmo.clear_sky();
             gGpu->sky_key.clear();
         }
-        if (!weather_on && !atmo_on && !wet_on) {
+        if (!weather_on && !atmo_on && !wet_on && !plumes_on) {
             set_status("weather off");
             return;
         }
@@ -2072,7 +2128,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         bool draw_wet = !draw_weather && wet_on &&
                         !(effects_plate && !(settings && settings->include_in_effects));
         const bool draw_atmo = atmo_on && !effects_plate;
-        if (!draw_weather && !draw_wet && !draw_atmo)
+        // Plumes are scene objects: Color and World, never the Effects passes.
+        bool draw_plumes = plumes_on && !effects_plate;
+        if (!draw_weather && !draw_wet && !draw_atmo && !draw_plumes)
             return;
         const auto recorder_state = video::status().state;
         const bool recording = recorder_state == video::State::starting ||
@@ -2082,7 +2140,7 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             set_status("weather: waiting for the replay clock");
             draw_weather = false;
         }
-        if ((draw_weather || draw_wet) && !shaders_ready()) {
+        if ((draw_weather || draw_wet || draw_plumes) && !shaders_ready()) {
             // An export never skips a frame's weather: it waits for the shaders instead.
             if (recording) {
                 env::EnvRendererDX11::precompile();
@@ -2092,14 +2150,21 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                 set_status("weather: preparing shaders");
                 draw_weather = false;
                 draw_wet = false;
+                draw_plumes = false;
             }
         }
-        if ((draw_weather || draw_wet) &&
-            (!ensure_gpu(device) || !ensure_grid(block ? weather::map_name(*block) : ""))) {
-            draw_weather = false;
-            draw_wet = false;
+        if (draw_weather || draw_wet || draw_plumes) {
+            // With no map named yet, plumes keep the grid already uploaded.
+            std::string map = block ? weather::map_name(*block) : std::string();
+            if (map.empty() && gGpu)
+                map = gGpu->grid_map;
+            if (!ensure_gpu(device) || !ensure_grid(map)) {
+                draw_weather = false;
+                draw_wet = false;
+                draw_plumes = false;
+            }
         }
-        if (!draw_weather && !draw_wet && !draw_atmo)
+        if (!draw_weather && !draw_wet && !draw_atmo && !draw_plumes)
             return;
         if (!ensure_base(device))
             return;
@@ -2152,6 +2217,10 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         }
 
         Gpu& gpu = *gGpu;
+        std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> plumes{};
+        const env::FluidGridInfo plume_mg = gpu.solver.map_grid_info();
+        const uint32_t plume_count =
+            draw_plumes ? take_emitters(plumes, gpu.solver.has_grid() ? &plume_mg : nullptr) : 0u;
         env::EnvCamera camera{};
         camera.width = gpu.color_desc.Width;
         camera.height = gpu.color_desc.Height;
@@ -2177,22 +2246,36 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             sky_drawn = gpu.atmo.render_sky(ctx, gpu.depth_srv.Get(), target, camera, sky);
         }
         if (!draw_weather) {
-            if (draw_wet) {
-                // Wet ground with Weather Off: draw puddles, ripples and splashes without
-                // stepping the fluid or drawing precipitation.
+            if (draw_wet || plume_count) {
+                // Wet ground or Stage plumes with Weather Off: draw puddles, ripples,
+                // splashes and plumes in calm air, without stepping the fluid or drawing
+                // precipitation.
                 if (sky_drawn)
                     ctx->CopyResource(gpu.color.Get(), back_buffer.Get());
+                const bool exporting = recording && video::wants_fixed_step();
                 env::EnvRenderParams wet_render{};
                 wet_render.preset = env::AtmospherePreset::Off;
                 wet_render.intensity = 0.0f;
+                wet_render.density_scale = 1.0f;
+                wet_render.wisp_strength = 0.7f;
                 wet_render.enable_coating = false;
-                wet_render.enable_emitter_plumes = false;
-                wet_render.wet_ground = wet_amount;
-                wet_render.sim_time = static_cast<float>(std::max(0.0, time));
+                wet_render.enable_emitter_plumes = plume_count > 0;
+                wet_render.standalone_plumes = plume_count > 0;
+                wet_render.wet_ground = draw_wet ? wet_amount : 0.0f;
+                wet_render.march_steps = exporting ? 128 : 64;
+                // Plumes drift on the replay clock, or on the wall clock with no replay.
+                double drift_time = std::max(0.0, time);
+                if (plume_count && time < 0.0)
+                    drift_time = std::fmod(std::chrono::duration<double>(
+                                               std::chrono::steady_clock::now().time_since_epoch())
+                                               .count(),
+                                           3600.0);
+                wet_render.sim_time = static_cast<float>(drift_time);
                 wet_render.hero_trails = !settings || settings->hero_tracks;
                 wet_render.hero_kickup = true;
                 wet_render.high_quality = !settings || settings->quality == weather::Quality::High;
-                wet_render.allow_half_res = false;
+                // Wet ground alone keeps its full-size pass; plumes march like the weather.
+                wet_render.allow_half_res = plume_count > 0 && !exporting;
                 wet_render.puddle_reflections =
                     plate == video::Plate::Unspecified || plate == video::Plate::Color;
                 {
@@ -2212,7 +2295,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
                         std::floor(time / weather::trails::kStep) * weather::trails::kStep);
                 }
                 gpu.env.render(ctx, gpu.color_srv.Get(), gpu.depth_srv.Get(), target, camera,
-                               wet_render, gpu.solver, nullptr, 0);
+                               wet_render, gpu.solver, plume_count ? plumes.data() : nullptr,
+                               plume_count);
             }
             if (draw_atmo && atmo->fog_on()) {
                 atmosphere::FogParams fog;
@@ -2227,6 +2311,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             if (draw_wet)
                 std::snprintf(text, sizeof(text), "wet ground on: %.0f%%, output %ux%u",
                               wet_amount * 100.0f, camera.width, camera.height);
+            else if (plume_count)
+                std::snprintf(text, sizeof(text), "plumes on: %u, output %ux%u", plume_count,
+                              camera.width, camera.height);
             else
                 std::snprintf(text, sizeof(text), "atmosphere on: sky %s, fog %.0f%%, output %ux%u",
                               sky_drawn ? "swapped" : (atmo->sky_on() ? "loading" : "map"),
@@ -2294,8 +2381,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
             std::snprintf(text, sizeof(text), "weather: hero wakes from %u heroes", body_count);
             set_status(text);
         }
-        gpu.solver.step_replay_time(ctx, time, resolved.fluid, bodies.data(), body_count, nullptr,
-                                    0, start);
+        gpu.solver.step_replay_time(ctx, time, resolved.fluid, bodies.data(), body_count,
+                                    plume_count ? plumes.data() : nullptr, plume_count, start);
         profiler.mark(ctx);
         resolved.render.sim_time = static_cast<float>(time);
         resolved.render.shot_start_time = static_cast<float>(start);
@@ -2318,8 +2405,11 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         // plates keep the sky's sheen, so no plate carries another plate's content.
         resolved.render.puddle_reflections =
             plate == video::Plate::Unspecified || plate == video::Plate::Color;
+        resolved.render.enable_emitter_plumes = plume_count > 0;
+        resolved.render.standalone_plumes = plume_count > 0;
         gpu.env.render(ctx, gpu.color_srv.Get(), gpu.depth_srv.Get(), target, camera,
-                       resolved.render, gpu.solver, nullptr, 0);
+                       resolved.render, gpu.solver, plume_count ? plumes.data() : nullptr,
+                       plume_count);
         profiler.mark(ctx);
         gpu.precip.render(ctx, gpu.depth_srv.Get(), target, camera, resolved.precipitation,
                           gpu.solver, gpu.color_srv.Get());

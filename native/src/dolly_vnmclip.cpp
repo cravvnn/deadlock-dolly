@@ -506,12 +506,27 @@ bool parse_clip_document(const s2::Kv3Doc& doc, DecodedClip& out, std::string* e
     if (out.root_motion.empty())
         out.root_motion.push_back(BoneTransform{});
     out.root_total = BoneTransform{};
-    if (!motion["m_totalDelta"].is_null() && !read_transform(motion["m_totalDelta"], out.root_total))
-        out.root_total = out.root_motion.back();
+    // No (or an unreadable) m_totalDelta: the delta from first to last root
+    // sample is the whole clip's travel, so a looping clip still carries on each lap.
+    if (motion["m_totalDelta"].is_null() || !read_transform(motion["m_totalDelta"], out.root_total))
+        out.root_total = rig::concat(out.root_motion.back(), inverse(out.root_motion.front()));
     out.average_speed = 0.0f;
     out.average_turn_rate = 0.0f;
     read_float(motion["m_flAverageLinearVelocity"], out.average_speed);
     read_float(motion["m_flAverageAngularVelocityRadians"], out.average_turn_rate);
+    out.has_root_motion = false;
+    if (out.root_motion.size() > 1) {
+        const BoneTransform& first = out.root_motion.front();
+        float reach = 0.0f;
+        for (const BoneTransform& t : out.root_motion) {
+            const float dx = t.position[0] - first.position[0];
+            const float dy = t.position[1] - first.position[1];
+            reach = std::max(reach, dx * dx + dy * dy);
+        }
+        out.has_root_motion = reach > 1.0f;
+    }
+    if (std::isfinite(out.average_speed) && std::fabs(out.average_speed) > 1.0f)
+        out.has_root_motion = true;
 
     // Every frame of every animated track must decode to finite numbers.
     for (std::uint32_t f = 0; f < out.frame_count; ++f)

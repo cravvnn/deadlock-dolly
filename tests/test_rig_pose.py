@@ -1044,7 +1044,7 @@ class ClothTests(unittest.TestCase):
     def test_native_cloth_action_and_row_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigCloth) == 175", header)
-        self.assertIn("kEditorActionLast) == 210", header)
+        self.assertIn("kEditorActionLast) == 211", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
@@ -1344,7 +1344,7 @@ class DetailTests(unittest.TestCase):
     def test_native_detail_action_is_declared_and_validated(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigDetail) == 176", header)
-        self.assertIn("kEditorActionLast) == 210", header)
+        self.assertIn("kEditorActionLast) == 211", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigDetail", source)
         self.assertEqual(editor_wire.SANDBOX_DETAIL_ACTIONS, ("scene_sandbox_rig_detail",))
@@ -1595,7 +1595,7 @@ class LimbIkTests(unittest.TestCase):
     def test_native_ik_action_section_and_rows_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigIk) == 177", header)
-        self.assertIn("kEditorActionLast) == 210", header)
+        self.assertIn("kEditorActionLast) == 211", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigIk", source)
         self.assertEqual(editor_wire.SANDBOX_IK_ACTIONS, ("scene_sandbox_rig_ik",))
@@ -1603,7 +1603,7 @@ class LimbIkTests(unittest.TestCase):
         # softness (184), the filmmaker pack (185..187) and the cinematography
         # pack (188..191), Stage FX (192, 193), prop attachment (194), the
         # camera cut switcher (195, 196) and the Stage settings (197, 198) follow.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-34], "scene_sandbox_rig_ik")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-35], "scene_sandbox_rig_ik")
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
             encoding="utf-8")
         self.assertIn('{"L Arm", "R Arm", "L Leg", "R Leg"}', pose_header)
@@ -1619,6 +1619,129 @@ class LimbIkTests(unittest.TestCase):
         self.assertIn('"Enable a limb to drag its diamond handle in 3D. Pin feet "\n'
                       '                                   "locks both ankles while crouching."',
                       drawer)
+
+
+class LookTargetTests(unittest.TestCase):
+    """Look at's target: the JSON field, its DLYRIG01 rows (0x107 / 0x108),
+    the drawer action 176 group 4, pruning on delete and native parity."""
+
+    def make_app(self):
+        return RigDispatchTests.make_app(self)
+
+    def dispatch(self, app, action, value, pose=None):
+        sandbox_cases.DispatchTests.dispatch(self, app, action, value, pose)
+
+    event = staticmethod(sandbox_cases.DispatchTests.event)
+
+    def test_validate_and_rows(self):
+        self.assertEqual(rig_pose.LOOK_TARGET_KEY, 0x107)
+        self.assertEqual(rig_pose.LOOK_POINT_KEY, 0x108)
+        self.assertEqual(rig_pose.validate_look_target(None), {})
+        self.assertEqual(rig_pose.validate_look_target({"mode": "camera"}), {})
+        self.assertEqual(rig_pose.validate_look_target({"mode": "object", "uid": 7}),
+                         {"mode": "object", "uid": 7})
+        self.assertEqual(rig_pose.validate_look_target({"mode": "point", "pos": [1, 2, 3]}),
+                         {"mode": "point", "pos": [1.0, 2.0, 3.0]})
+        for bad in ({"mode": "object", "uid": 0}, {"mode": "object", "uid": True},
+                    {"mode": "object"}, {"mode": "point", "pos": [1, 2]},
+                    {"mode": "point", "pos": [2e6, 0, 0]}, {"mode": "camera", "uid": 1},
+                    {"mode": "sun"}, "camera", {"mode": "point", "pos": [float("nan"), 0, 0]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate_look_target(bad)
+        self.assertEqual(rig_pose.encode_look_rows({}), [])
+        self.assertEqual(rig_pose.encode_look_rows({"mode": "object", "uid": 0x12345}),
+                         [(0x107, 1.0, float(0x2345), 1.0)])
+        rows = rig_pose.encode_look_rows({"mode": "point", "pos": [5.5, -6, 7]})
+        self.assertEqual(rows, [(0x107, 2.0, 0.0, 0.0), (0x108, 5.5, -6.0, 7.0)])
+        self.assertEqual(rig_pose.decode_look_target_row(1, 0x2345, 1),
+                         {"mode": "object", "uid": 0x12345})
+        self.assertEqual(rig_pose.decode_look_target_row(2, 0, 0), {"mode": "point"})
+        self.assertEqual(rig_pose.decode_look_point_row(5.5, -6, 7), [5.5, -6.0, 7.0])
+        for bad in ((3, 0, 0), (1, 0, 0), (2, 1, 0), (1.5, 0, 0), (1, 0x10000, 0)):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                rig_pose.decode_look_target_row(*bad)
+        with self.assertRaises(ValueError):
+            rig_pose.decode_look_point_row(2e6, 0, 0)
+
+    def test_json_wire_round_trip_and_camera_default(self):
+        project = hero_project()
+        crate_uid = project.objects[1].uid
+        pose = rig_pose.with_look_target(project.objects[0].rig_pose or {},
+                                         {"mode": "object", "uid": crate_uid})
+        project = picks.set_rig_pose(project, 0, pose)
+        data = project.to_dict()
+        self.assertEqual(data["objects"][0]["rig_pose"]["look_target"],
+                         {"mode": "object", "uid": crate_uid})
+        loaded = Project.from_dict(data)
+        self.assertEqual(rig_pose.look_target_of(loaded.objects[0].rig_pose),
+                         {"mode": "object", "uid": crate_uid})
+        decoded = object_wire.unpack_rig(object_wire.pack_rig(4, project.objects))
+        self.assertEqual(decoded["poses"][project.objects[0].uid]["look_target"],
+                         {"mode": "object", "uid": crate_uid})
+        point = rig_pose.with_look_target(pose, {"mode": "point", "pos": [10.5, -20, 30]})
+        project = picks.set_rig_pose(project, 0, point)
+        decoded = object_wire.unpack_rig(object_wire.pack_rig(6, project.objects))
+        self.assertEqual(decoded["poses"][project.objects[0].uid]["look_target"],
+                         {"mode": "point", "pos": [10.5, -20.0, 30.0]})
+        # The camera (the default) is omitted from JSON and the wire.
+        camera = rig_pose.with_look_target(point, None)
+        self.assertNotIn("look_target", camera)
+        self.assertEqual(rig_pose.look_target_of(camera), {})
+        # A target object must exist and never be the character itself.
+        with self.assertRaises(ValueError):
+            picks.set_rig_pose(project, 0, rig_pose.with_look_target(
+                camera, {"mode": "object", "uid": project.objects[0].uid}))
+        with self.assertRaises(ValueError):
+            picks.set_rig_pose(project, 0, rig_pose.with_look_target(
+                camera, {"mode": "object", "uid": 9999}))
+
+    def test_deleting_the_target_falls_back_to_the_camera(self):
+        project = hero_project()
+        pose = rig_pose.with_look_target(project.objects[0].rig_pose or {},
+                                         {"mode": "object", "uid": project.objects[1].uid})
+        project = picks.set_rig_pose(project, 0, pose)
+        project = picks.remove(project, 1)
+        self.assertEqual(rig_pose.look_target_of(project.objects[0].rig_pose or {}), {})
+
+    def test_drawer_action_sets_merges_and_undoes(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [50, 20, 30, 0, 0, 0, 1])
+        crate = app.project.objects[1].uid
+        before = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [4, 1, crate, 0, 0, 0, 0])
+        self.assertEqual(rig_pose.look_target_of(app.project.objects[0].rig_pose),
+                         {"mode": "object", "uid": crate})
+        self.assertEqual(len(app.history_keys), before + 1)
+        self.assertIn("looks at", app.status)
+        # Point drags merge into one step.
+        for x in (1.0, 2.0, 3.0):
+            self.dispatch(app, "scene_sandbox_rig_detail", 0, [4, 2, x, 5, 6, 1, 0])
+        self.assertEqual(rig_pose.look_target_of(app.project.objects[0].rig_pose),
+                         {"mode": "point", "pos": [3.0, 5.0, 6.0]})
+        self.assertEqual(len(set(app.history_keys[before + 1:])), 1)
+        # Back to the camera; the same target again records nothing.
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [4, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(rig_pose.look_target_of(app.project.objects[0].rig_pose), {})
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_detail", 0, [4, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), steps)
+        for bad in ([4, 0, 1, 0, 0, 0, 0], [4, 1, app.project.objects[0].uid, 0, 0, 0, 0],
+                    [4, 1, 999, 0, 0, 0, 0], [4, 3, 0, 0, 0, 0, 0], [4, 2, 0, 0, 0, 2, 0],
+                    [4, 2, 0, 0, 0, 0, 1]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_rig_detail", 0, bad)
+            self.assertEqual(rig_pose.look_target_of(app.project.objects[0].rig_pose), {})
+
+    def test_native_mirrors_the_keys_and_the_request(self):
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn("kLookTargetKey = 0x107;", header)
+        self.assertIn("kLookPointKey = 0x108;", header)
+        self.assertIn("kDetailLookTarget = 4", header)
+        drawers = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        for text in ('"##rig-look-target"', '"World point"', '"Viewport camera"',
+                     '"From camera##rig-look-from"', "rig::kDetailLookTarget"):
+            self.assertIn(text, drawers)
 
 
 if __name__ == "__main__":

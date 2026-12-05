@@ -221,6 +221,17 @@ ATTACH_KEY = 0x106
 ATTACH_POINTS = ("hand_R", "hand_L", "head", "pelvis", "chest")
 ATTACH_BONE_POINT = len(ATTACH_POINTS)
 MAX_BONES_PER_OBJECT = 64
+# Look at target (rows LOOK_TARGET_KEY / LOOK_POINT_KEY, native
+# rig::kLookTargetKey / kLookPointKey): where the eyes and head aim while the
+# face's Look at is on. Absent is the viewport camera (every older shot);
+# ``{"mode": "object", "uid": n}`` aims at a placed object (value[0] = 1, the
+# uid as two exact 16-bit halves in value[1] / value[2]); ``{"mode": "point",
+# "pos": [x, y, z]}`` aims at a world point (value[0] = 2, value[1..2] = 0,
+# then one LOOK_POINT_KEY row holding x, y, z).
+LOOK_TARGET_KEY = 0x107
+LOOK_POINT_KEY = 0x108
+LOOK_TARGET_MODES = ("camera", "object", "point")
+LOOK_POINT_LIMIT = 1_000_000.0
 # DLYRIG01 capacity shared by every placed object (ABI 2, its own rig page).
 MAX_WIRE_ROWS = 512
 
@@ -665,6 +676,96 @@ def decode_mesh_row(v0, v1, v2) -> int:
     return words[0] | words[1] << 24 | (words[2] & 0xFFFF) << 48
 
 
+def validate_look_target(value, label: str = "Look target") -> dict:
+    """A normalized look target: ``{}`` for the viewport camera (None, ``{}``
+    or mode "camera"), else an object uid or a world point; raises otherwise."""
+    if value is None or value == {}:
+        return {}
+    if not isinstance(value, dict) or value.get("mode") not in LOOK_TARGET_MODES:
+        raise ValueError(f"{label} must be the camera, a placed object or a world point")
+    mode = value["mode"]
+    if mode == "camera":
+        if set(value) - {"mode"}:
+            raise ValueError(f"{label} camera mode takes no other fields")
+        return {}
+    if mode == "object":
+        uid = value.get("uid")
+        if set(value) != {"mode", "uid"} or isinstance(uid, bool) or not isinstance(uid, int) \
+                or not 0 < uid <= 0xFFFFFFFF:
+            raise ValueError(f"{label} object needs a placed object's uid")
+        return {"mode": "object", "uid": uid}
+    pos = value.get("pos")
+    if set(value) != {"mode", "pos"} or not isinstance(pos, (list, tuple)) or len(pos) != 3:
+        raise ValueError(f"{label} point needs x, y and z")
+    point = [_finite(v, f"{label} point") for v in pos]
+    if any(abs(v) > LOOK_POINT_LIMIT for v in point):
+        raise ValueError(f"{label} point is outside the reviewed range")
+    return {"mode": "point", "pos": point}
+
+
+def encode_look_rows(target) -> list[tuple[int, float, float, float]]:
+    """The DLYRIG01 rows of a look target (none for the camera)."""
+    target = validate_look_target(target)
+    if not target:
+        return []
+    if target["mode"] == "object":
+        uid = target["uid"]
+        return [(LOOK_TARGET_KEY, 1.0, float(uid & 0xFFFF), float(uid >> 16))]
+    x, y, z = (float(v) for v in target["pos"])
+    return [(LOOK_TARGET_KEY, 2.0, 0.0, 0.0), (LOOK_POINT_KEY, x, y, z)]
+
+
+def decode_look_target_row(v0, v1, v2) -> dict:
+    """The look target a LOOK_TARGET_KEY row names (a point row still has to
+    follow with its coordinates: ``{"mode": "point"}``)."""
+    for value in (v0, v1, v2):
+        if not isinstance(value, (int, float)) or not math.isfinite(value) \
+                or value != int(value) or not 0 <= value <= 0xFFFF:
+            raise ValueError("Bad look target row")
+    if v0 == 1:
+        uid = int(v1) | int(v2) << 16
+        if not uid:
+            raise ValueError("Bad look target row uid")
+        return {"mode": "object", "uid": uid}
+    if v0 == 2 and not v1 and not v2:
+        return {"mode": "point"}
+    raise ValueError("Bad look target row")
+
+
+def decode_look_point_row(v0, v1, v2) -> list[float]:
+    """The x, y, z a LOOK_POINT_KEY row holds."""
+    point = [_finite(v, "Look point") for v in (v0, v1, v2)]
+    if any(abs(v) > LOOK_POINT_LIMIT for v in point):
+        raise ValueError("Look point is outside the reviewed range")
+    return point
+
+
+def look_target_of(pose: dict) -> dict:
+    """The pose's look target (``{}`` for the viewport camera)."""
+    return dict(validate(pose).get("look_target", {}))
+
+
+def look_target_uid(pose) -> int:
+    """The placed object uid a pose looks at, or 0."""
+    target = pose.get("look_target") if isinstance(pose, dict) else None
+    if isinstance(target, dict) and target.get("mode") == "object":
+        uid = target.get("uid")
+        return uid if isinstance(uid, int) and not isinstance(uid, bool) else 0
+    return 0
+
+
+def with_look_target(pose: dict, target) -> dict:
+    """A new pose aiming its eyes at ``target`` (None, ``{}`` or camera mode
+    for the viewport camera); everything else is kept."""
+    result = validate(pose)
+    target = validate_look_target(target)
+    if target:
+        result["look_target"] = target
+    else:
+        result.pop("look_target", None)
+    return validate(result)
+
+
 def is_attach_bone(point) -> bool:
     """Whether ``point`` is an any-bone attach target (bone key text)."""
     if not isinstance(point, str) or len(point) != 8 or point != point.lower():
@@ -796,9 +897,10 @@ def validate(value, label: str = "Rig pose") -> dict:
         return {}
     if not isinstance(value, dict) \
             or set(value) - {"controls", "bones", "preset", "clip", "cloth", "ik",
-                             "mesh_group_mask", *DETAIL_GROUPS}:
+                             "mesh_group_mask", "look_target", *DETAIL_GROUPS}:
         raise ValueError(f"{label} must hold only a preset, a clip, cloth, hands, face, "
-                         "extras, face_expr, ik, mesh_group_mask, controls and bones")
+                         "extras, face_expr, ik, mesh_group_mask, look_target, controls "
+                         "and bones")
     preset = value.get("preset", "bind")
     if preset not in PRESETS:
         raise ValueError(f"{label} preset must be one of {', '.join(PRESETS)}")
@@ -848,6 +950,9 @@ def validate(value, label: str = "Rig pose") -> dict:
     if value.get("mesh_group_mask") is not None:
         result["mesh_group_mask"] = validate_mesh_mask(value["mesh_group_mask"],
                                                        f"{label} mesh_group_mask")
+    look = validate_look_target(value.get("look_target"), f"{label} look target")
+    if look:
+        result["look_target"] = look
     if controls:
         result["controls"] = {name: controls[name] for name in CONTROL_IDS if name in controls}
     if bones:
@@ -876,6 +981,8 @@ def wire_rows(pose: dict) -> list[tuple[int, float, float, float]]:
         rows.extend(encode_ik_rows(pose["ik"]))
     if (pose or {}).get("mesh_group_mask") is not None:
         rows.append((MESH_KEY, *encode_mesh_row(pose["mesh_group_mask"])))
+    if (pose or {}).get("look_target"):
+        rows.extend(encode_look_rows(pose["look_target"]))
     for name, degrees in (pose or {}).get("controls", {}).items():
         rows.append((CONTROL_INDEX[name], float(degrees), 0.0, 0.0))
     for key, angles in (pose or {}).get("bones", {}).items():
@@ -891,8 +998,9 @@ def row_count(pose: dict) -> int:
     details = sum(1 for group in DETAIL_GROUPS if pose.get(group))
     ik = len(validate_ik(pose.get("ik"))) if pose.get("ik") else 0
     mesh = 1 if pose.get("mesh_group_mask") is not None else 0
-    return preset + clip + cloth + details + ik + mesh + len(pose.get("controls", {})) \
-        + len(pose.get("bones", {}))
+    look = len(encode_look_rows(pose["look_target"])) if pose.get("look_target") else 0
+    return preset + clip + cloth + details + ik + mesh + look \
+        + len(pose.get("controls", {})) + len(pose.get("bones", {}))
 
 
 def model_key(model) -> str:
@@ -1106,6 +1214,8 @@ def with_mesh_mask(pose: dict, mask) -> dict:
 def _keep_look(current: dict, result: dict) -> dict:
     if current.get("mesh_group_mask") is not None:
         result = with_mesh_mask(result, current["mesh_group_mask"])
+    if current.get("look_target"):
+        result = with_look_target(result, current["look_target"])
     return result
 
 
@@ -1321,4 +1431,7 @@ __all__ = [
     "decode_attach_row", "decode_mesh_row", "encode_attach_row", "encode_mesh_row",
     "is_attach_key", "mesh_mask_of", "validate_mesh_mask", "with_mesh_mask",
     "mirror_bone_name", "mirror_key_map", "mirror_pose",
+    "LOOK_POINT_KEY", "LOOK_POINT_LIMIT", "LOOK_TARGET_KEY", "LOOK_TARGET_MODES",
+    "decode_look_point_row", "decode_look_target_row", "encode_look_rows", "look_target_of",
+    "look_target_uid", "validate_look_target", "with_look_target",
 ]

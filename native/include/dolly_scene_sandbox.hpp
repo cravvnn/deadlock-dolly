@@ -14,11 +14,15 @@
 //   * CLightObjectDesc (0x120) construction and the pure cone/color fallback
 //     for the client normalizer,
 //   * the desired-list -> live-handle reconciler.
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+
+#include "dolly_wind_fluid_dx11.hpp"
 
 namespace dolly::scene_sandbox {
 
@@ -43,21 +47,33 @@ inline constexpr std::uint32_t kHeaderFlagMask = 3;
 // Bits 5..6 once carried a directional / ortho light's diffuse / specular
 // split; Source 2's dynamic light binner ignores those desc bytes on live
 // lights, so the split was retired. A row may still carry them: decode_row
-// accepts and drops them, and every light renders diffuse and specular.
+// accepts and drops them, and every light renders diffuse and specular. They
+// are never reused.
+// Bit 7 plume (derived from the library index like is_light): a volumetric
+// GPU emitter the weather pass draws; it never becomes an engine entity.
+// Bit 8 volumetric_fog: a barn-backed light (omni, spot, barn) that scatters
+// in the map's volumetric fog (clears kBarnTypeNoFog). Lights only.
 inline constexpr std::uint32_t kRowVisible = 1;
 inline constexpr std::uint32_t kRowShadows = 2;
 inline constexpr std::uint32_t kRowPlayers = 4;
 inline constexpr std::uint32_t kRowLight = 8;
 inline constexpr std::uint32_t kRowRig = 16;
-inline constexpr std::uint32_t kRowFlagMask = 31;
+inline constexpr std::uint32_t kRowPlume = 128;
+inline constexpr std::uint32_t kRowVolumetricFog = 256;
+inline constexpr std::uint32_t kRowFlagMask = 31 | kRowPlume | kRowVolumetricFog;
 inline constexpr std::uint32_t kRowRetiredLightMode = 96;
+static_assert((kRowFlagMask & kRowRetiredLightMode) == 0, "retired bits are never reused");
 
 // Library order from dolly/object_library.py; light types from
 // dolly/object_model.py LIGHT_TYPES. Both are protocol-stable.
-inline constexpr std::uint32_t kLibraryCount = 15;
+inline constexpr std::uint32_t kLibraryCount = 16;
 inline constexpr std::uint32_t kFirstLightIndex = 7;
 inline constexpr std::uint32_t kLastLightIndex = 13;
 inline constexpr std::uint32_t kStockPropIndex = 14;
+inline constexpr std::uint32_t kPlumeIndex = 15;
+// SceneSandboxPlaceLight `value`: 0..4 the wire light types, kPlacePlume a
+// volumetric plume (dolly/editor_dispatch.py SCENE_SANDBOX_PLACE_PLUME).
+inline constexpr std::uint32_t kPlacePlume = 5;
 inline constexpr std::uint32_t kWireOmni = 0;
 inline constexpr std::uint32_t kWireSpot = 1;
 inline constexpr std::uint32_t kWireDirectional = 2;
@@ -98,6 +114,26 @@ inline constexpr float kOuterConeMin = 1.0f;
 inline constexpr float kOuterConeMax = 89.5f;
 inline constexpr float kSoftnessMin = 0.0f;
 inline constexpr float kSoftnessMax = 1.0f;
+// Barn-backed light extension (DLYLGT01): an independent vertical barn-door
+// softness (kSoftYLinked = follow `softness`) and the luminaire scale.
+inline constexpr float kSoftYLinked = -1.0f;
+inline constexpr float kLuminaireScaleMin = 0.1f;
+inline constexpr float kLuminaireScaleMax = 10.0f;
+// Volumetric plumes, mirrored from dolly/object_model.py PLUME_*: the light
+// fields carry the look (intensity = density, radius, outer_cone = jet cone,
+// softness = jet speed / kPlumeJetMax).
+inline constexpr float kPlumeDensityMax = 4.0f;
+inline constexpr float kPlumeRadiusMin = 32.0f;
+inline constexpr float kPlumeRadiusMax = 2048.0f;
+inline constexpr float kPlumeConeMin = 5.0f;
+inline constexpr float kPlumeConeMax = 89.5f; // and up: omnidirectional
+inline constexpr float kPlumeJetMax = 2000.0f;
+inline constexpr std::uint32_t kMaxPlumes = env::kMaxFluidEmitters;
+// The plume preset pills (SceneSandboxSetSoftness pose[4] = 1 + index), in
+// dolly/object_picker.py PLUME_PRESET_IDS order. The editor owns the values.
+inline constexpr std::uint32_t kPlumePresetCount = 4;
+inline constexpr const char* kPlumePresetLabels[kPlumePresetCount] = {"Smoke", "Steam", "Mist",
+                                                                      "Ember"};
 // Light colour temperature (the Light inspector's Temp slider and the 3-point
 // rig moods): the Planckian locus as Tanner Helland's sRGB fit, 0..1 per
 // channel, clamped to 2000..10000 K (dolly/object_model.py kelvin_to_rgb).
@@ -215,12 +251,19 @@ struct Item {
     char wire_model[kModelBytes]{};
     char name[kNameBytes]{};
     bool is_light = false;
+    // DLYLGT01 (barn-backed lights): the vertical barn-door softness
+    // (kSoftYLinked follows `softness`) and the luminaire scale. The defaults
+    // keep every desc bit-identical when the block is absent.
+    float soft_y = kSoftYLinked;
+    float luminaire_scale = 1.0f;
 
     bool visible() const noexcept { return (flags & kRowVisible) != 0; }
     bool cast_shadows() const noexcept { return (flags & kRowShadows) != 0; }
     bool include_in_players() const noexcept { return (flags & kRowPlayers) != 0; }
     bool has_model() const noexcept { return model[0] != '\0'; }
     bool rig() const noexcept { return (flags & kRowRig) != 0; }
+    bool plume() const noexcept { return (flags & kRowPlume) != 0; }
+    bool volumetric_fog() const noexcept { return (flags & kRowVolumetricFog) != 0; }
 };
 
 struct Config {
@@ -254,6 +297,46 @@ bool decode(const void* bytes, std::size_t size, Config& out) noexcept;
 // One row, already validated against the library order and light ranges.
 // `out` receives the normalized model path. `error` is optional.
 bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error = nullptr) noexcept;
+
+// ----- DLYLGT01: barn light extension ------------------------------------------
+// Editor -> native, in the sandbox page between DLYSCN01 (25,640) and the
+// status tail (28,672): per light uid an independent vertical softness and a
+// luminaire scale. DLYSCN01 (ABI 2, 25,640 bytes) is unchanged; an absent or
+// invalid block (or a light without a row) keeps the legacy values.
+//   header <8sI2H>  magic "DLYLGT01", sequence, abi=1, count
+//   row    <I3f>    uid, soft_y (-1 linked), luminaire_scale, reserved = 0
+inline constexpr char kLightExtMagic[8] = {'D', 'L', 'Y', 'L', 'G', 'T', '0', '1'};
+inline constexpr std::uint16_t kLightExtAbi = 1;
+inline constexpr std::size_t kLightExtPageOffset = 25664;
+#pragma pack(push, 1)
+struct LightExtHeader {
+    char magic[8];
+    std::uint32_t sequence;
+    std::uint16_t abi;
+    std::uint16_t count;
+};
+struct LightExtRow {
+    std::uint32_t uid;
+    float soft_y;
+    float luminaire_scale;
+    float reserved;
+};
+struct LightExtBlock {
+    LightExtHeader header;
+    LightExtRow rows[kMaxItems];
+};
+#pragma pack(pop)
+static_assert(sizeof(LightExtHeader) == 16 && sizeof(LightExtRow) == 16 &&
+                  sizeof(LightExtBlock) == 1040,
+              "DLYLGT01 is a 16-byte header plus 64 16-byte rows");
+static_assert(offsetof(LightExtHeader, sequence) == 8, "DLYLGT01 seqlock offset");
+static_assert(kLightExtPageOffset >= kBlockBytes &&
+                  kLightExtPageOffset + sizeof(LightExtBlock) <= 28672,
+              "DLYLGT01 sits between DLYSCN01 and the sandbox status tail");
+// Apply a published DLYLGT01 block to the decoded lights of `config` (by uid).
+// False (config untouched) for a bad header; a bad row, an unknown uid or a
+// row on a non-light is skipped.
+bool apply_light_ext(const LightExtBlock& block, Config& config) noexcept;
 
 // models/.../foo.vmdl_c -> models/.../foo.vmdl. Rejects a leading '/', a
 // backslash, a drive/absolute path, an empty component, any ".." component, a
@@ -529,14 +612,24 @@ bool uses_barn_light(std::uint32_t wire_type) noexcept;
 // point source, the legacy output.
 std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, float range,
                                    float outer, float inner, float skirt,
-                                   unsigned char (*out)[kBarnDescBytes],
-                                   float size_y = 0.0f) noexcept;
+                                   unsigned char (*out)[kBarnDescBytes], float size_y = 0.0f,
+                                   float luminaire_scale = 1.0f) noexcept;
+// The luminaire scale written to every barn desc: clamped to
+// [kLuminaireScaleMin, kLuminaireScaleMax]; a non-finite value reads as 1.
+inline float clamp_luminaire_scale(float scale) noexcept {
+    if (!std::isfinite(scale))
+        return 1.0f;
+    return std::clamp(scale, kLuminaireScaleMin, kLuminaireScaleMax);
+}
 // Rectangular projector: one light_omni2 face-0 frustum whose horizontal and
 // vertical half-angles are independent and whose cone falloff is flat.
-// `softness` > 0 feathers the barn doors (+0xA0/+0xA4); 0 keeps them hard.
+// `softness` > 0 feathers the barn doors (+0xA0 Soft X); `soft_y` feathers
+// +0xA4 on its own (kSoftYLinked follows `softness`); 0 keeps a side hard.
+// `luminaire_scale` is +0x9C (kBarnDescLuminaireScale, 1 = legacy).
 bool generate_barn_projector_desc(const float color[3], float range, float half_width,
-                                  float half_height, float skirt,
-                                  unsigned char* out, float softness = 0.0f) noexcept;
+                                  float half_height, float skirt, unsigned char* out,
+                                  float softness = 0.0f, float soft_y = kSoftYLinked,
+                                  float luminaire_scale = 1.0f) noexcept;
 
 // ----- Light softness (Blender's light radius / spot blend) ------------------
 // Softness 0..1 (non-finite reads as 0). Every mapping returns the exact legacy
@@ -594,6 +687,7 @@ inline float directional_falloff(float softness) noexcept {
 struct BarnLight {
     std::uint32_t count = 0;
     bool cast_shadows = false;  // the castshadows attribute (visible && cast)
+    bool volumetric_fog = false; // clears kBarnTypeNoFog (kRowVolumetricFog)
     float matrix[3][4]{};       // obj+0x30, unscaled
     std::array<std::array<unsigned char, kBarnDescBytes>, kMaxBarnFrusta> descs{};
 };
@@ -657,6 +751,42 @@ bool trackball_rotate(Quat& q, const std::array<double, 3>& view_up,
 bool surface_snap_position(const double base[3], const double* hit, int axis_lock,
                            double out[3]) noexcept;
 
+// The inspector's Position X / Y / Z sliders. The fine track spans
+// +/- kPositionSliderRange; once the published value lies outside it (an
+// object out in the outer lanes) the track widens to reach
+// kPositionSliderRange past that value, so a drag moves it from where it is
+// instead of jumping back inside +/- 4096. Typing and readout scrubs reach
+// the wire limit through position_entry.
+inline constexpr float kPositionSliderRange = 4096.0f;
+struct PositionSliderSpan {
+    float low = -kPositionSliderRange;
+    float high = kPositionSliderRange;
+};
+inline PositionSliderSpan position_slider_span(double published) noexcept {
+    PositionSliderSpan span;
+    if (!std::isfinite(published))
+        return span;
+    const double value = std::clamp(published, -double(kPositionLimit), double(kPositionLimit));
+    if (std::abs(value) <= double(kPositionSliderRange))
+        return span;
+    span.low =
+        float(std::max(-double(kPositionLimit), std::min(-double(kPositionSliderRange),
+                                                         value - double(kPositionSliderRange))));
+    span.high =
+        float(std::min(double(kPositionLimit), std::max(double(kPositionSliderRange),
+                                                        value + double(kPositionSliderRange))));
+    return span;
+}
+// A typed or scrubbed position is free of the fine track but kept inside
+// +/- kPositionLimit (what the transform action accepts), so the field never
+// snaps back to the old value without a reason; non-finite input keeps `saved`.
+inline float position_entry(float typed, double saved) noexcept {
+    if (!std::isfinite(typed))
+        return std::isfinite(saved) ? std::clamp(float(saved), -kPositionLimit, kPositionLimit)
+                                    : 0.0f;
+    return std::clamp(typed, -kPositionLimit, kPositionLimit);
+}
+
 // scenesystem 0x8EE10: copy a desc, keeping the destination's +0xED bits 2..7.
 void copy_barn_desc(unsigned char* destination, const unsigned char* source) noexcept;
 // Write an int attribute into the inline table of an attribute block. Never
@@ -664,14 +794,42 @@ void copy_barn_desc(unsigned char* destination, const unsigned char* source) noe
 // or when the block already has overflow nodes.
 bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
                               std::int32_t value) noexcept;
-constexpr std::uint64_t barn_type_flags(std::uint64_t type_flags) noexcept {
+// The client's barn type flags; `volumetric_fog` (kRowVolumetricFog) lets the
+// light scatter in the map's volumetric fog by leaving kBarnTypeNoFog clear.
+constexpr std::uint64_t barn_type_flags(std::uint64_t type_flags,
+                                        bool volumetric_fog = false) noexcept {
     return (type_flags & ~(kBarnTypeNoFog | kBarnTypeBounce | kBarnTypeBakedDirect)) |
-           kBarnTypeNoFog;
+           (volumetric_fog ? 0ULL : kBarnTypeNoFog);
 }
 
 // Whether a row owns a real engine object. Lights always do; a prop needs a
 // resolved stock model, otherwise the desktop overlay's proxy is all there is.
+// A plume never does: the weather pass draws it (build_directional_emitter).
 bool spawnable(const Item& item) noexcept;
+
+// ----- Volumetric plumes ---------------------------------------------------------
+// One visible plume row as a GPU directional emitter. Heights are relative
+// to `local_floor_z` (the floor the weather pass measures height above at the
+// plume's x, y): the band reaches kPlumeBandReach radii below and above the
+// plume's centre (the march culls a sample past 3.2 radii anyway), so a plume
+// at street level, on a balcony or on a roof is never clipped vertically.
+// False (out untouched) for a non-plume, a hidden row or a non-finite value.
+inline constexpr float kPlumeBandReach = 2.5f;
+inline constexpr float kPlumeBandMin = 64.0f;
+bool build_directional_emitter(const Item& item, float local_floor_z,
+                               env::DirectionalEmitter& out) noexcept;
+// Every visible plume of `config` (in row order, at most `capacity` and
+// env::kMaxFluidEmitters) with heights relative to z = 0 (the weather pass
+// re-bases them on the floor under each plume with rebase_emitter_floor).
+std::uint32_t collect_plume_emitters(const Config& config, env::DirectionalEmitter* out,
+                                     std::uint32_t capacity) noexcept;
+// Re-base an emitter built at local floor 0 onto the floor `floor_z` under it.
+inline void rebase_emitter_floor(env::DirectionalEmitter& emitter, float floor_z) noexcept {
+    if (!(floor_z == floor_z) || floor_z < -kPositionLimit || floor_z > kPositionLimit)
+        return;
+    emitter.height_min -= floor_z;
+    emitter.height_max -= floor_z;
+}
 
 // Live gizmo preview: copy the drag pose onto the row with `uid` (clamped to the
 // editor limits). The runtime applies this to a private copy of the desired
@@ -708,6 +866,8 @@ struct LiveItem {
     float inner_cone = 0;
     float outer_cone = 0;
     float softness = 0;
+    float soft_y = kSoftYLinked;
+    float luminaire_scale = 1.0f;
     char model[kModelBytes]{};
     bool is_light = false;
     LiveState state = LiveState::Pending;

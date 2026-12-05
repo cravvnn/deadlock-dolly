@@ -667,6 +667,23 @@ static void stage_ui_captures(const char* output) {
         require(dolly::orbit_steps.empty(),
                 "Stage FX: scrolling inside Browse FX leaked a zoom step to the viewport camera");
         capture("stage_fx_browser");
+        // The first row's star toggles its favorite (SceneAnimFxFavorite, 211,
+        // the row id, no pose); it never adds the effect or closes the popup.
+        {
+            const ImVec4 star = panel.fx_browser_rect(
+                5 + unsigned(dolly::sandbox_catalog::particles::kFilterCount));
+            require(!empty_rect(star) && inside(star, panel.fx_browser_rect(4)),
+                    "Stage FX: the first Browse FX row has no star hit box");
+            observed_actions.clear();
+            click(center(star));
+            settle(2);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimFxFavorite &&
+                        observed_actions[0].value == 1.0 && panel.fx_browser_open(),
+                    "Stage FX: a Browse FX star did not send one SceneAnimFxFavorite (211)");
+            move(center(panel.fx_browser_rect(4)));
+            settle(2);
+        }
         // A row click adds it at the playhead on the selected character (Haze)
         // and closes Browse FX.
         observed_actions.clear();

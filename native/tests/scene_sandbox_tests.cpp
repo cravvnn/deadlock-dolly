@@ -577,7 +577,9 @@ void test_drag_override() {
 // (an older shot) still decodes, the bits are dropped, and every light writes
 // diffuse, specular and transmissive together.
 void test_light_mode() {
-    require(kRowFlagMask == 31 && kRowRetiredLightMode == 96, "bits 5..6 are retired");
+    require(kRowFlagMask == (31u | kRowPlume | kRowVolumetricFog) && kRowRetiredLightMode == 96 &&
+                (kRowFlagMask & kRowRetiredLightMode) == 0,
+            "bits 5..6 are retired and never reused");
     alignas(16) unsigned char desc[kLightDescBytes]{};
     alignas(16) unsigned char legacy[kLightDescBytes]{};
     for (std::uint32_t wire : {kWireDirectional, kWireOrtho, kWireSpot, kWireOmni, kWireBarn}) {
@@ -621,6 +623,206 @@ void test_light_mode() {
     close_to(soft_reflection_intensity(0.75f), 0.75, "a subtle light keeps its intensity");
     close_to(soft_reflection_intensity(0.0f), 0.0, "a dark light keeps 0");
     close_to(kSoftReflectionSoftness, 0.85, "soft reflection softness");
+}
+
+SceneSandboxWireRow plume_row(std::uint32_t uid) {
+    SceneSandboxWireRow row{};
+    row.uid = uid;
+    row.flags = kRowVisible | kRowPlume;
+    row.library_index = kPlumeIndex;
+    row.position[0] = 100;
+    row.position[1] = -40;
+    row.position[2] = 500;
+    row.angles[0] = -90; // straight up
+    row.scale = 1;
+    row.color[0] = 0.76f;
+    row.color[1] = 0.80f;
+    row.color[2] = 0.86f;
+    row.intensity = 1.0f;
+    row.radius = 320;
+    row.outer_cone = 63.3f;
+    row.softness = 0.325f;
+    std::snprintf(row.name, sizeof(row.name), "plume %u", uid);
+    return row;
+}
+
+float desc_f32(const unsigned char* desc, std::size_t offset);
+std::uint32_t desc_u32(const unsigned char* desc, std::size_t offset) {
+    std::uint32_t value = 0;
+    std::memcpy(&value, desc + offset, sizeof(value));
+    return value;
+}
+
+void test_plumes() {
+    require(kPlumeIndex == kLibraryCount - 1 && kPlacePlume == 5 && kMaxPlumes == 16,
+            "the plume is the last library entry, placed by PlaceLight 5, 16 at most");
+    const Item plume = decoded_item(plume_row(5));
+    require(plume.plume() && !plume.is_light && !plume.rig(), "a plume row decodes as a plume");
+    require(!spawnable(plume), "a plume never spawns an engine object");
+    require(plume.wire_model[0] == 0, "a plume has no model");
+    close_to(plume.softness, 0.325, "a plume keeps its jet speed in softness");
+
+    Item item{};
+    auto missing_bit = plume_row(5);
+    missing_bit.flags &= ~kRowPlume;
+    require(!decode_row(missing_bit, item), "the plume entry needs the plume bit");
+    auto stray_bit = prop_row(6, "models/props_street/crate.vmdl_c");
+    stray_bit.flags |= kRowPlume;
+    require(!decode_row(stray_bit, item), "the plume bit needs the plume entry");
+    auto rigged = plume_row(5);
+    rigged.flags |= kRowRig;
+    require(!decode_row(rigged, item), "a plume is never a rig");
+    auto fogged = plume_row(5);
+    fogged.flags |= kRowVolumetricFog;
+    require(!decode_row(fogged, item), "only a light scatters in volumetric fog");
+    auto modelled = plume_row(5);
+    std::snprintf(modelled.model, sizeof(modelled.model), "models/props_street/crate.vmdl");
+    require(decode_row(modelled, item) && item.model[0] == 0, "a plume ignores model text");
+
+    // The emitter: straight up, the defaults' jet / density / cone, a band
+    // 2.5 radii either side of the plume (heights over local floor 0).
+    env::DirectionalEmitter emitter{};
+    require(build_directional_emitter(plume, 0.0f, emitter), "the emitter builds");
+    close_to(emitter.world_pos[0], 100, "emitter x");
+    close_to(emitter.world_pos[2], 500, "emitter z");
+    close_to(emitter.dir_norm[2], 1.0, "pitch -90 jets straight up", 1e-4);
+    close_to(emitter.radius, 320, "emitter radius");
+    close_to(emitter.jet_speed, 650, "0.325 x 2000 u/s", 1e-3);
+    close_to(emitter.density, 1.0, "emitter density");
+    close_to(emitter.cone_cos, std::cos(63.3 * 3.14159265358979 / 180.0), "cone cosine", 1e-5);
+    close_to(emitter.height_min, 500 - 800, "band bottom");
+    close_to(emitter.height_max, 500 + 800, "band top");
+    close_to(emitter.active_weight, 1.0, "active");
+    require(build_directional_emitter(plume, 450.0f, emitter), "a floor rebases the band");
+    close_to(emitter.height_min, 50 - 800, "band over the floor");
+    rebase_emitter_floor(emitter, std::numeric_limits<float>::quiet_NaN());
+    close_to(emitter.height_min, 50 - 800, "a NaN floor is ignored");
+
+    auto omni = plume_row(5);
+    omni.outer_cone = 89.5f;
+    require(build_directional_emitter(decoded_item(omni), 0.0f, emitter) &&
+                emitter.cone_cos == -1.0f,
+            "89.5 degrees spreads every way");
+    auto wild = plume_row(5);
+    wild.intensity = 9.0f; // beyond the density range (still a valid row)
+    wild.radius = 4000;
+    wild.softness = 1.0f;
+    require(build_directional_emitter(decoded_item(wild), 0.0f, emitter), "wild plume builds");
+    close_to(emitter.density, kPlumeDensityMax, "density clamps to 4");
+    close_to(emitter.radius, kPlumeRadiusMax, "radius clamps to 2048");
+    close_to(emitter.jet_speed, kPlumeJetMax, "jet clamps to 2000");
+    auto hidden = plume_row(5);
+    hidden.flags &= ~kRowVisible;
+    require(!build_directional_emitter(decoded_item(hidden), 0.0f, emitter),
+            "a hidden plume emits nothing");
+    require(!build_directional_emitter(decoded_item(light_row(1, kWireSpot)), 0.0f, emitter),
+            "a light is no emitter");
+
+    // collect_plume_emitters: visible plumes in row order, capped.
+    Config config{};
+    config.items[0] = decoded_item(light_row(1, kWireSpot));
+    config.items[1] = decoded_item(plume_row(2));
+    config.items[2] = decoded_item(hidden);
+    config.items[3] = decoded_item(omni);
+    config.items[2].uid = 3;
+    config.items[3].uid = 4;
+    config.count = 4;
+    env::DirectionalEmitter out[env::kMaxFluidEmitters]{};
+    require(collect_plume_emitters(config, out, env::kMaxFluidEmitters) == 2, "two visible plumes");
+    require(out[1].cone_cos == -1.0f, "row order is kept");
+    require(collect_plume_emitters(config, out, 1) == 1, "capacity caps the list");
+    require(collect_plume_emitters(config, nullptr, 4) == 0, "no output, no emitters");
+
+    // A plume edit never asks the engine for anything.
+    Config desired{};
+    desired.items[0] = plume;
+    desired.count = 1;
+    const Plan plan = reconcile(desired, nullptr, 0, 7, 7);
+    require(plan.create_count == 0, "a plume is never created in the engine");
+}
+
+void test_volumetric_fog_and_light_ext() {
+    // Volumetric fog: off keeps kBarnTypeNoFog set (the legacy flags).
+    require((barn_type_flags(0) & kBarnTypeNoFog) != 0, "fog off sets NoFog");
+    require((barn_type_flags(kBarnTypeNoFog, true) & kBarnTypeNoFog) == 0, "fog on clears it");
+    require(barn_type_flags(0x1234) == barn_type_flags(0x1234, false), "the default is off");
+    auto row = light_row(9, kWireSpot);
+    row.flags |= kRowVolumetricFog;
+    const Item fog = decoded_item(row);
+    require(fog.volumetric_fog(), "a light keeps its fog bit");
+    BarnLight barn{};
+    require(build_barn_light(fog, barn) && barn.volumetric_fog, "the barn light scatters");
+    require(build_barn_light(decoded_item(light_row(9, kWireSpot)), barn) && !barn.volumetric_fog,
+            "fog is off by default");
+    Config desired{};
+    desired.items[0] = decoded_item(light_row(9, kWireSpot));
+    desired.count = 1;
+    LiveItem live[1] = {applied(desired.items[0])};
+    desired.items[0] = fog;
+    Plan plan = reconcile(desired, live, 1, 7, 7);
+    require(plan.light_count + plan.flags_count >= 1 && plan.create_count == 0,
+            "toggling fog re-applies the live light in place");
+
+    // Barn projector: explicit defaults are the legacy desc bit for bit.
+    const float colour[3] = {1, 0.5f, 0.25f};
+    unsigned char legacy[kBarnDescBytes]{}, same[kBarnDescBytes]{}, desc[kBarnDescBytes]{};
+    require(generate_barn_projector_desc(colour, 640, 30, 20, 0.1f, legacy, 0.4f),
+            "legacy barn desc");
+    require(generate_barn_projector_desc(colour, 640, 30, 20, 0.1f, same, 0.4f, kSoftYLinked, 1.0f),
+            "explicit default barn desc");
+    require(std::memcmp(legacy, same, sizeof(legacy)) == 0, "defaults are bit-identical");
+    require(desc_u32(legacy, 0xA0) == desc_u32(legacy, 0xA4), "linked Y follows X");
+    close_to(desc_f32(legacy, 0x9C), 1.0, "luminaire 1 is legacy");
+    require(generate_barn_projector_desc(colour, 640, 30, 20, 0.1f, desc, 0.4f, 0.0f, 2.5f),
+            "independent barn desc");
+    require(desc_u32(desc, 0xA0) == desc_u32(legacy, 0xA0), "Soft X is unchanged");
+    require(desc_u32(desc, 0xA4) == 0x3F7FFFFEu, "Soft Y 0 keeps the vertical side hard");
+    close_to(desc_f32(desc, 0x9C), 2.5, "luminaire scale lands at +0x9C");
+    require(generate_barn_projector_desc(colour, 640, 30, 20, 0.1f, desc, 0.4f, 0.9f, 20.0f),
+            "clamped barn desc");
+    require(desc_u32(desc, 0xA4) != desc_u32(legacy, 0xA4), "Soft Y feathers on its own");
+    close_to(desc_f32(desc, 0x9C), kLuminaireScaleMax, "luminaire clamps to 10");
+    require(!generate_barn_projector_desc(colour, 640, 30, 20, 0.1f, desc, 0.4f, 1.5f, 1.0f),
+            "Soft Y beyond 1 is refused");
+    close_to(clamp_luminaire_scale(std::numeric_limits<float>::infinity()), 1.0,
+             "a non-finite luminaire reads as 1");
+
+    // DLYLGT01: applies to lights by uid; a bad header changes nothing.
+    Config config{};
+    config.items[0] = decoded_item(light_row(1, kWireBarn));
+    config.items[1] = decoded_item(prop_row(2, "models/props_street/crate.vmdl_c"));
+    config.items[2] = decoded_item(light_row(3, kWireOmni));
+    config.count = 3;
+    LightExtBlock ext{};
+    std::memcpy(ext.header.magic, kLightExtMagic, sizeof(kLightExtMagic));
+    ext.header.abi = kLightExtAbi;
+    ext.header.sequence = 4;
+    ext.header.count = 4;
+    ext.rows[0] = {1, 0.25f, 3.0f, 0.0f};
+    ext.rows[1] = {2, 0.5f, 2.0f, 0.0f};          // a prop: skipped
+    ext.rows[2] = {3, kSoftYLinked, 20.0f, 0.0f}; // luminaire out of range: skipped
+    ext.rows[3] = {99, 0.5f, 2.0f, 0.0f};         // unknown uid: skipped
+    auto bad = ext;
+    bad.header.sequence = 5;
+    require(!apply_light_ext(bad, config), "an odd sequence is refused");
+    bad = ext;
+    bad.header.magic[7] = '2';
+    require(!apply_light_ext(bad, config), "the magic is checked");
+    require(config.items[0].soft_y == kSoftYLinked && config.items[0].luminaire_scale == 1.0f,
+            "a refused block changes nothing");
+    require(apply_light_ext(ext, config), "the block applies");
+    close_to(config.items[0].soft_y, 0.25, "barn Soft Y");
+    close_to(config.items[0].luminaire_scale, 3.0, "barn luminaire");
+    require(config.items[1].soft_y == kSoftYLinked, "a prop keeps the defaults");
+    require(config.items[2].luminaire_scale == 1.0f, "an out-of-range row is skipped");
+    // A soft_y or luminaire change re-applies the live light.
+    Config before{};
+    before.items[0] = decoded_item(light_row(1, kWireBarn));
+    before.count = 1;
+    LiveItem shown[1] = {applied(before.items[0])};
+    before.items[0].luminaire_scale = 3.0f;
+    plan = reconcile(before, shown, 1, 7, 7);
+    require(plan.light_count == 1 && plan.create_count == 0, "luminaire re-applies in place");
 }
 
 void test_reconciler() {
@@ -1635,6 +1837,39 @@ void test_surface_snap() {
             "a surface snap stays inside the position limit");
 }
 
+// The inspector's Position sliders: a fine track around the published value,
+// entry up to the wire limit (outer lanes sit well past +/- 4096).
+void test_position_slider() {
+    PositionSliderSpan span = position_slider_span(0);
+    require(span.low == -kPositionSliderRange && span.high == kPositionSliderRange,
+            "a centred object keeps the +/- 4096 track");
+    span = position_slider_span(1000);
+    require(span.low == -kPositionSliderRange && span.high == kPositionSliderRange,
+            "an object inside the fine range keeps the default track");
+    span = position_slider_span(9000);
+    require(span.low == -kPositionSliderRange && span.high == 9000 + kPositionSliderRange,
+            "an outer-lane object drags around where it is");
+    span = position_slider_span(-12000);
+    require(span.low == -12000 - kPositionSliderRange && span.high == kPositionSliderRange,
+            "a far negative object widens the low end");
+    span = position_slider_span(2e6);
+    require(span.low == -kPositionSliderRange && span.high == kPositionLimit,
+            "the track never passes the wire limit");
+    span = position_slider_span(std::numeric_limits<double>::quiet_NaN());
+    require(span.low == -kPositionSliderRange && span.high == kPositionSliderRange,
+            "a NaN published value keeps the default track");
+    require(position_entry(12345.5f, 0) == 12345.5f, "typed entry passes +/- 4096");
+    require(position_entry(-250000.0f, 0) == -250000.0f, "typed entry reaches outer lanes");
+    require(position_entry(5e6f, 0) == kPositionLimit &&
+                position_entry(-5e6f, 0) == -kPositionLimit,
+            "typed entry stops at the wire limit");
+    require(position_entry(std::numeric_limits<float>::quiet_NaN(), 77) == 77,
+            "a NaN entry keeps the saved value");
+    require(position_entry(std::numeric_limits<float>::infinity(), 77) == 77 &&
+                position_entry(-std::numeric_limits<float>::infinity(), -42) == -42,
+            "an infinite entry keeps the saved value");
+}
+
 int main() {
     try {
         test_wire_layout();
@@ -1651,11 +1886,14 @@ int main() {
         test_drag_override();
         test_drag_override_reconcile();
         test_reconciler();
+        test_plumes();
+        test_volumetric_fog_and_light_ext();
         test_barn_lights();
         test_light_cast_shadows_all_types();
         test_scene_shadow_budget();
         test_trackball_rotate();
         test_surface_snap();
+        test_position_slider();
         std::cout << "scene sandbox tests passed\n";
         return 0;
     } catch (const std::exception& error) {

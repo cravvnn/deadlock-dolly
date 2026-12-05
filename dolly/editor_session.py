@@ -21,7 +21,8 @@ def snap_is_current(app, bridge):
     if not context or context["bridge"] is not bridge or context["project"] is not app.project:
         return False
     index = context["index"]
-    return (app._selection_index(app.camera_tree) == index and
+    effective = bone_picker._selected_camera_index(app)
+    return (effective == index and
             0 <= index < len(app.project.keyframes) and
             app.project.keyframes[index] == context["key"])
 

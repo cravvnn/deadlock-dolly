@@ -341,7 +341,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[199:207], editor_wire.ATMOSPHERE_ACTIONS)
         self.assertEqual(names[207:208], editor_wire.CAMERA_EASE_ACTIONS)
         self.assertEqual(names[208:209], editor_wire.ANIM_CLIPBOARD_ACTIONS)
-        self.assertEqual(names[209:], editor_wire.SURFACE_ACTIONS)
+        self.assertEqual(names[209:211], editor_wire.SURFACE_ACTIONS)
+        self.assertEqual(names[211:], editor_wire.STAGE_FX_FAVORITE_ACTIONS)
+        self.assertEqual(names[211], "scene_anim_fx_favorite")
         self.assertEqual(names[209], "set_lens_motion_reaction")
         self.assertEqual(names[210], "set_wet_ground")
         self.assertEqual(names[199], "set_fog_color")
@@ -352,10 +354,10 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-15], "scene_anim_cut")
-        self.assertEqual(names[-14], "set_stage_map_events")
-        self.assertEqual(names[-13], "set_video_sfx_ref")
-        self.assertEqual(len(names), 211)
+        self.assertEqual(names[-16], "scene_anim_cut")
+        self.assertEqual(names[-15], "set_stage_map_events")
+        self.assertEqual(names[-14], "set_video_sfx_ref")
+        self.assertEqual(len(names), 212)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
@@ -902,6 +904,204 @@ class StillProjectSandboxTests(unittest.TestCase):
 def vpk_thumbnails_queue():
     from dolly import vpk_thumbnails
     return vpk_thumbnails.shared_queue()
+
+
+class PlumeAndLightUnlockTests(unittest.TestCase):
+    """Volumetric plumes (scene objects drawn by the weather pass), a light's
+    Volumetric fog bit, the DLYLGT01 barn extension and the softness /
+    preset payloads, end to end through the dispatcher."""
+
+    make_app = DispatchTests.make_app
+    dispatch = DispatchTests.dispatch
+    event = staticmethod(DispatchTests.event)
+
+    def test_catalog_flags_and_layout(self):
+        from dolly.object_model import PLUME_DEFAULT_CONE
+        self.assertEqual(object_library.PLUME_ID, "plume")
+        self.assertEqual(object_library.OBJECT_IDS[-1], "plume")
+        self.assertTrue(object_library.is_plume_id("plume"))
+        self.assertIn("Atmosphere", object_library.CATEGORY_ORDER)
+        self.assertEqual(object_library.MAX_PLUMES, 16)
+        self.assertEqual(object_wire.SCENE_SANDBOX_ROW_FLAG_PLUME, 128)
+        self.assertEqual(object_wire.SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG, 256)
+        self.assertFalse(object_wire.SCENE_SANDBOX_ROW_FLAGS
+                         & object_wire.SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE)
+        self.assertEqual(object_wire.SCENE_LIGHT_EXT_OFFSET,
+                         object_wire.SCENE_SANDBOX_OFFSET + 25664)
+        self.assertEqual(object_wire.SCENE_LIGHT_EXT.size, 1040)
+        self.assertEqual(object_wire.SCENE_SANDBOX.size, 25640)
+        header = (ROOT / "native" / "include" / "dolly_scene_sandbox.hpp").read_text(
+            encoding="utf-8")
+        for text in ("kRowPlume = 128", "kRowVolumetricFog = 256", "kPlacePlume = 5",
+                     "kLightExtPageOffset = 25664", "kPlumePresetCount = 4"):
+            self.assertIn(text, header)
+        self.assertEqual(len(object_picker.PLUME_PRESET_IDS), 4)
+        self.assertEqual(object_picker.PLUME_PRESET_IDS, ("smoke", "steam", "mist", "ember"))
+        self.assertAlmostEqual(PLUME_DEFAULT_CONE, 63.3)
+
+    def test_plume_model_json_and_wire(self):
+        project = object_picker.place_plume(Project(name="P"), [1.0, 2.0, 3.0])
+        plume = project.objects[0]
+        self.assertTrue(plume.is_plume)
+        self.assertFalse(plume.is_light or plume.is_character)
+        self.assertEqual(plume.angles, [-90.0, 0.0, 0.0])
+        self.assertEqual((plume.intensity, plume.radius, plume.outer_cone, plume.softness),
+                         (1.0, 320.0, 63.3, 0.325))
+        data = project.to_dict()["objects"][0]
+        self.assertEqual(data["kind"], "plume")
+        for key in ("volumetric_fog", "soft_y", "luminaire_scale"):
+            self.assertNotIn(key, data)
+        loaded = Project.from_dict(project.to_dict())
+        self.assertEqual(loaded.objects[0], plume)
+        rows = object_wire.unpack_sandbox(object_wire.pack_sandbox(2, project.objects))
+        row = rows["objects"][0]
+        self.assertEqual(row["library_id"], "plume")
+        self.assertTrue(row["flags"] & object_wire.SCENE_SANDBOX_ROW_FLAG_PLUME)
+        self.assertFalse(row["flags"] & object_wire.SCENE_SANDBOX_ROW_FLAG_LIGHT)
+        self.assertAlmostEqual(row["softness"], 0.325, places=5)
+        for bad in ({"intensity": 5.0}, {"radius": 16.0}, {"outer_cone": 2.0},
+                    {"model": "models/props_street/citi_crate_01.vmdl_c"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                PlacedObject.from_dict({**data, **bad}).validate()
+        # Sixteen plumes at most.
+        for index in range(15):
+            project = object_picker.place_plume(project, [float(index), 0.0, 0.0])
+        self.assertEqual(object_picker.plume_count(project), 16)
+        with self.assertRaises(ValueError):
+            object_picker.place_plume(project, [0.0, 0.0, 0.0])
+        with self.assertRaises(ValueError):
+            object_picker.duplicate(project, 0)
+
+    def test_dispatch_places_edits_presets_and_undoes_plumes(self):
+        app = self.make_app(history=True)
+        self.dispatch(app, "scene_sandbox_place_light", 5, [10, 20, 30, 0, 45, 0, 1])
+        plume = app.project.objects[0]
+        self.assertTrue(plume.is_plume)
+        self.assertEqual(plume.position, [10.0, 20.0, 30.0])
+        self.dispatch(app, "scene_sandbox_set_intensity", 0, [2.5, 0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_set_radius", 0, [900, 0, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_set_cone", 0, [0, 89.5, 0, 0, 0, 0, 0])
+        self.dispatch(app, "scene_sandbox_set_softness", 0, [0.5, 0, 0, 0, 0, 0, 0])
+        plume = app.project.objects[0]
+        self.assertEqual((plume.intensity, plume.radius, plume.outer_cone, plume.softness),
+                         (2.5, 900.0, 89.5, 0.5))
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_intensity", 0, [4.5, 0, 0, 0, 0, 0, 0])
+        # One preset pill: colour, density, jet and cone as one undo step.
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_set_softness", 0, [0.5, 0, 0, 0, 2, 0, 0])
+        plume = app.project.objects[0]
+        steam = object_picker.PLUME_PRESETS["steam"]
+        self.assertEqual(plume.color, steam["color"])
+        self.assertEqual((plume.intensity, plume.outer_cone), (steam["intensity"], steam["cone"]))
+        self.assertAlmostEqual(plume.softness, steam["jet"] / 2000.0)
+        self.assertEqual(len(app.history_keys), steps + 1)
+        for bad in ([0.5, 0, 0, 0, 5, 0, 0], [0.5, 0, 0, 0, 1.5, 0, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_set_softness", 0, bad)
+        # A preset never applies to a light; bit 7 never reaches a light either.
+        self.dispatch(app, "scene_sandbox_place_light", 1, [0, 0, 0, 0, 0, 0, 1])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_softness", 1, [0.5, 0, 0, 0, 1, 0, 0])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_flags", 1, [1 | 128, 0, 0, 0, 0, 0, 0])
+        # Hiding a plume keeps it a plume; a plume never takes a model.
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [128, 0, 0, 0, 0, 0, 0])
+        self.assertFalse(app.project.objects[0].visible)
+        self.assertTrue(app.project.objects[0].is_plume)
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_model", 0, [0, 0, 0, 0, 0, 0, 0])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_flags", 0, [256, 0, 0, 0, 0, 0, 0])
+
+    def test_volumetric_fog_flag_round_trips(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_light", 1, [0, 0, 0, 0, 0, 0, 1])
+        self.assertFalse(app.project.objects[0].volumetric_fog)
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [1 | 2 | 8 | 256, 0, 0, 0, 0, 0, 0])
+        lamp = app.project.objects[0]
+        self.assertTrue(lamp.volumetric_fog)
+        self.assertTrue(lamp.to_dict()["volumetric_fog"])
+        row = object_wire.unpack_sandbox(object_wire.pack_sandbox(4, app.project.objects))
+        self.assertTrue(row["objects"][0]["flags"] & 256)
+        self.assertEqual(Project.from_dict(app.project.to_dict()).objects[0].volumetric_fog, True)
+        # A flags word without bit 8 turns it back off (the eye toggle carries it).
+        self.dispatch(app, "scene_sandbox_set_flags", 0, [1 | 2 | 8, 0, 0, 0, 0, 0, 0])
+        self.assertFalse(app.project.objects[0].volumetric_fog)
+        self.dispatch(app, "scene_sandbox_place_prop", 0, [0, 0, 0, 0, 0, 0, 1])
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_flags", 1, [1 | 256, 0, 0, 0, 0, 0, 0])
+
+    def test_barn_softness_extension_and_light_ext_block(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_light", 4, [0, 0, 0, 0, 0, 0, 1])
+        lamp = app.project.objects[0]
+        self.assertIsNone(lamp.soft_y)
+        self.assertEqual(lamp.luminaire_scale, 1.0)
+        # Legacy payloads (pose[2] and pose[3] zero) keep both.
+        self.dispatch(app, "scene_sandbox_set_softness", 0, [0.4, 0, 0, 0, 0, 0, 0])
+        self.assertEqual((app.project.objects[0].softness, app.project.objects[0].soft_y,
+                          app.project.objects[0].luminaire_scale), (0.4, None, 1.0))
+        self.dispatch(app, "scene_sandbox_set_softness", 0, [0.4, 0, 0.75, 2.5, 0, 0, 0])
+        lamp = app.project.objects[0]
+        self.assertEqual((lamp.soft_y, lamp.luminaire_scale), (0.75, 2.5))
+        self.assertEqual(lamp.to_dict()["soft_y"], 0.75)
+        ext = object_wire.unpack_light_ext(object_wire.pack_light_ext(6, app.project.objects))
+        self.assertEqual(ext["rows"], {lamp.uid: {"soft_y": 0.75, "luminaire_scale": 2.5}})
+        # -1 links Soft Y back to Softness.
+        self.dispatch(app, "scene_sandbox_set_softness", 0, [0.4, 0, -1, 2.5, 0, 0, 0])
+        self.assertIsNone(app.project.objects[0].soft_y)
+        for bad in ([0.4, 0, 1.5, 1, 0, 0, 0], [0.4, 0, 0.5, 20, 0, 0, 0],
+                    [0.4, 0, -0.5, 1, 0, 0, 0], [0.4, 0, 0.5, 0.05, 0, 0, 0]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_sandbox_set_softness", 0, bad)
+        loaded = Project.from_dict(app.project.to_dict())
+        self.assertEqual(loaded.objects[0].luminaire_scale, 2.5)
+        # Default lights publish no extension rows; a torn or foreign block is refused.
+        empty = object_wire.pack_light_ext(2, [light()])
+        self.assertEqual(object_wire.unpack_light_ext(empty)["rows"], {})
+        torn = bytearray(empty)
+        torn[8] = 3
+        with self.assertRaises(ValueError):
+            object_wire.unpack_light_ext(bytes(torn))
+        with self.assertRaises(ValueError):
+            PlacedObject.from_dict({**light().to_dict(), "luminaire_scale": 11.0}).validate()
+        with self.assertRaises(ValueError):
+            PlacedObject.from_dict({"library_id": "stock_prop", "kind": "prop",
+                                    "model": "models/props_street/citi_crate_01.vmdl_c",
+                                    "position": [0, 0, 0], "angles": [0, 0, 0],
+                                    "scale": 1.0, "soft_y": 0.5}).validate()
+
+    def test_native_ui_carries_the_new_controls(self):
+        drawers = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        for text in ('"+ Plume##sandbox-add-plume"', '"Volumetric fog##sandbox-fog"',
+                     '"Outer cone###sandbox-ortho-outer"', '"Luminaire###sandbox-luminaire"',
+                     '"Independent X / Y softness##sandbox-soft-xy"', '"Swap Prop Model"',
+                     "EditorAction::SceneSandboxSetModel", '"Jet speed###sandbox-plume-jet"',
+                     '"Omni##sandbox-plume-omni"', "##sandbox-plume-preset",
+                     '"##cam-look-offset-%d"', "cinema::kOffsetLimit"):
+            self.assertIn(text, drawers)
+        scene_ui = (ROOT / "native" / "src" / "dolly_sandbox_scene_ui.cpp").read_text(
+            encoding="utf-8")
+        self.assertIn("draw_plume_helper", scene_ui)
+        weather = (ROOT / "native" / "src" / "dolly_weather_runtime_win.cpp").read_text(
+            encoding="utf-8")
+        self.assertIn("void set_emitters(", weather)
+        self.assertIn("take_emitters(plumes,", weather)
+
+    def test_rig_look_target_unpack_validation_parity(self):
+        from dolly import rig_pose
+        header = object_wire.SCENE_RIG_HEADER.pack(object_wire.SCENE_RIG_MAGIC, 2,
+                                                   object_wire.SCENE_RIG_ABI, 1, 0)
+        pad = b"\x00" * ((object_wire.SCENE_RIG_MAX_ROWS - 1) * object_wire.SCENE_RIG_ROW.size)
+        # Self-targeting object row must be rejected.
+        self_row = object_wire.SCENE_RIG_ROW.pack(7, rig_pose.LOOK_TARGET_KEY, 1.0, 7.0, 0.0)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(header + self_row + pad)
+        # Point target without coordinates row must be rejected.
+        orphan_point = object_wire.SCENE_RIG_ROW.pack(7, rig_pose.LOOK_TARGET_KEY, 2.0, 0.0, 0.0)
+        with self.assertRaises(ValueError):
+            object_wire.unpack_rig(header + orphan_point + pad)
 
 
 if __name__ == "__main__":

@@ -850,6 +850,16 @@ int main(int argc, char** argv) {
     const auto off_px = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
     CHECK(mean_abs_diff_rgb(scene_rgba, off_px) < 0.01);
 
+    // 7a') Scene plumes with Weather Off: the standalone request draws the emitters
+    // over the clean scene; without it (above) the frame stays untouched.
+    rp.standalone_plumes = true;
+    rp.density_scale = 1.0f;
+    CHECK(renderer.render(ctx.Get(), scene_srv.Get(), depth_srv.Get(), out_rtv.Get(), cam, rp,
+                          solver, emitters, 2));
+    const auto plume_px = readback_rgba8(device.Get(), ctx.Get(), out_tex.Get(), vw, vh);
+    CHECK(mean_abs_diff_rgb(scene_rgba, plume_px) > 1.0);
+    rp.standalone_plumes = false;
+
     // 7b) Render Preset::Sandstorm + directional emitters + upward-surface dust coating
     rp.preset = dolly::env::AtmospherePreset::Sandstorm;
     rp.intensity = 1.25f;

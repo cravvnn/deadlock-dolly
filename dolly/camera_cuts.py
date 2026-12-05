@@ -23,7 +23,8 @@ mapping does not grow::
 
 Editor actions (``editor_wire.CAMERA_CUT_ACTIONS``): 195
 ``scene_anim_camera`` (``value`` = camera id, ``pose[0]`` = op: 0 edit this
-camera, 1 add a new camera and edit it, 2 delete this camera) and 196
+camera, 1 add a new camera and edit it, 2 delete this camera, 3 rename it to
+the name ``encode_name`` packs into ``pose[1..6]``) and 196
 ``scene_anim_cut`` (``pose[0]`` = op: 0 add a cut of camera ``value`` at
 ``pose[1]`` for ``pose[2]`` s; 1 move / trim cut ``value`` to ``pose[1]``,
 ``pose[2]``, ``pose[6]`` = 1 merges a drag; 2 switch cut ``value`` to camera
@@ -55,9 +56,13 @@ assert HEADER.size == 32 and CUT.size == 12 and BLOCK_BYTES == 640
 # DLYANM01 ends at 56,624; DLYFX001 starts at 57,344.
 assert 56624 <= PAGE_OFFSET and PAGE_OFFSET + BLOCK_BYTES <= 57344
 
-CAMERA_SELECT, CAMERA_ADD, CAMERA_DELETE = 0, 1, 2
+CAMERA_SELECT, CAMERA_ADD, CAMERA_DELETE, CAMERA_RENAME = 0, 1, 2, 3
 CUT_ADD, CUT_EDIT, CUT_SWITCH, CUT_SPLIT, CUT_DELETE = 0, 1, 2, 3, 4
-CAMERA_OPS = 3
+CAMERA_OPS = 4
+# A rename's name rides in pose[1..6]: at most NAME_MAX_BYTES UTF-8 bytes,
+# zero padded to 24 and read as six little-endian uint32 words (exact doubles).
+NAME_WORDS = 6
+NAME_MAX_BYTES = CAMERA_NAME_BYTES - 1
 CUT_OPS = 5
 
 
@@ -297,6 +302,38 @@ def unpack(data: bytes) -> dict | None:
 
 # -- editor actions (195 scene_anim_camera, 196 scene_anim_cut) --------------------
 
+def encode_name(name: str) -> list[float]:
+    """The six rename words of ``name`` (native ``camera_cuts::encode_name``)."""
+    name = validate_camera_name(name)
+    raw = name.encode("utf-8")
+    if len(raw) > NAME_MAX_BYTES:
+        raise ValueError(f"Camera names must be shorter than {CAMERA_NAME_BYTES} UTF-8 bytes")
+    padded = raw.ljust(NAME_WORDS * 4, b"\0")
+    return [float(word) for word in struct.unpack(f"<{NAME_WORDS}I", padded)]
+
+
+def decode_name(words) -> str:
+    """The name six rename words hold (native ``camera_cuts::decode_name``);
+    raises on anything the native check refuses."""
+    if not isinstance(words, (list, tuple)) or len(words) != NAME_WORDS:
+        raise ValueError("A camera name is six words")
+    values = []
+    for word in words:
+        if isinstance(word, bool) or not isinstance(word, (int, float)) \
+                or not math.isfinite(word) or word != int(word) or not 0 <= word <= 0xFFFFFFFF:
+            raise ValueError("A camera name word must be a whole 32-bit number")
+        values.append(int(word))
+    raw = struct.pack(f"<{NAME_WORDS}I", *values)
+    text = raw.rstrip(b"\0")
+    if b"\0" in text or len(text) > NAME_MAX_BYTES:
+        raise ValueError("A camera name is at most 23 bytes with no NUL inside")
+    try:
+        name = text.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("A camera name must be UTF-8 text") from exc
+    return validate_camera_name(name)
+
+
 def valid_action(kind: int, value, pose) -> bool:
     """Mirror of ``camera_cuts::valid_action``: 0 the camera action, 1 the cut action."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -311,7 +348,13 @@ def valid_action(kind: int, value, pose) -> bool:
         return False
     op = int(op)
     if kind == 0:
-        return all(v == 0 for v in pose[1:])
+        if op != CAMERA_RENAME:
+            return all(v == 0 for v in pose[1:])
+        try:
+            decode_name(list(pose[1:]))
+        except ValueError:
+            return False
+        return True
     if op in (CUT_ADD, CUT_EDIT):
         return (0 <= pose[1] <= CUT_TIME_LIMIT and CUT_MIN - 1e-6 <= pose[2] <= CUT_TIME_LIMIT
                 and all(v == 0 for v in pose[3:6]) and pose[6] in (0, 1)
@@ -327,7 +370,8 @@ def valid_action(kind: int, value, pose) -> bool:
 
 
 __all__ = [
-    "ABI", "BLOCK_BYTES", "CAMERA_ADD", "CAMERA_DELETE", "CAMERA_SELECT", "CUTS_OFFSET",
+    "ABI", "BLOCK_BYTES", "CAMERA_ADD", "CAMERA_DELETE", "CAMERA_RENAME", "CAMERA_SELECT",
+    "CUTS_OFFSET", "NAME_MAX_BYTES", "NAME_WORDS", "decode_name", "encode_name",
     "CUT_ADD", "CUT_DELETE", "CUT_EDIT", "CUT_SPLIT", "CUT_SWITCH", "MAGIC", "PAGE_OFFSET",
     "add_camera", "add_cut", "delete_camera", "delete_cut", "edit_cut", "pack",
     "rename_camera", "select_camera", "split_cut", "switch_cut", "unpack", "valid_action",

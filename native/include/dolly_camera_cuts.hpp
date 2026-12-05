@@ -29,9 +29,19 @@ inline constexpr std::size_t kPageOffset = 56640;
 inline constexpr double kCutMin = 0.05;
 inline constexpr double kTimeLimit = 86400.0;
 
-// scene_anim_camera (195) ops in pose[0]; `value` is the camera id.
-enum CameraOp : std::uint32_t { kCameraSelect = 0, kCameraAdd = 1, kCameraDelete = 2,
-                                 kCameraOps = 3 };
+// scene_anim_camera (195) ops in pose[0]; `value` is the camera id. Rename
+// carries the new name in pose[1..6] (encode_name).
+enum CameraOp : std::uint32_t {
+    kCameraSelect = 0,
+    kCameraAdd = 1,
+    kCameraDelete = 2,
+    kCameraRename = 3,
+    kCameraOps = 4
+};
+// A rename's name: at most kNameMaxBytes UTF-8 bytes, zero padded to 24 and
+// read as six little-endian uint32 words, each an exact double in pose[1..6].
+inline constexpr std::size_t kNameWords = 6;
+inline constexpr std::size_t kNameMaxBytes = kNameBytes - 1;
 // scene_anim_cut (196) ops in pose[0]; `value` is the camera (add) or cut index.
 enum CutOp : std::uint32_t { kCutAdd = 0, kCutEdit = 1, kCutSwitch = 2, kCutSplit = 3,
                              kCutDelete = 4, kCutOps = 5 };
@@ -198,10 +208,28 @@ inline void frustum_tag(const Config* config, double time, bool solo, char* out,
     const char* name = "CAM";
     if (config && config->multicam())
         name = config->name(playback_camera(*config, time, solo));
+    const std::size_t limit = std::min<std::size_t>(size - 1, 16);
     std::size_t n = 0;
-    for (; name[n] && n + 1 < size && n < 16; ++n) {
-        const char c = name[n];
-        out[n] = c >= 'a' && c <= 'z' ? char(c - 'a' + 'A') : c;
+    while (name[n] && n < limit) {
+        const unsigned char b = static_cast<unsigned char>(name[n]);
+        std::size_t seq = 1;
+        if ((b & 0xE0u) == 0xC0u)
+            seq = 2;
+        else if ((b & 0xF0u) == 0xE0u)
+            seq = 3;
+        else if ((b & 0xF8u) == 0xF0u)
+            seq = 4;
+        if (n + seq > limit)
+            break;
+        for (std::size_t j = 0; j < seq; ++j) {
+            if (!name[n + j]) {
+                out[n] = '\0';
+                return;
+            }
+            const char c = name[n + j];
+            out[n + j] = (seq == 1 && c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : c;
+        }
+        n += seq;
     }
     out[n] = '\0';
 }
@@ -254,6 +282,97 @@ inline PlusCut plan_plus_cut(const Config& config, double now, double shot_end) 
     return plan;
 }
 
+// A camera name the shot accepts (dolly.path.validate_camera_name): 1..23
+// bytes of valid UTF-8 (no overlong form, surrogate or code point past
+// U+10FFFF), no control character (C0, DEL) and not only spaces.
+inline bool valid_name(const char* text, std::size_t length) noexcept {
+    if (!text || length == 0 || length > kNameMaxBytes)
+        return false;
+    bool visible = false;
+    for (std::size_t i = 0; i < length;) {
+        const auto lead = static_cast<unsigned char>(text[i]);
+        std::uint32_t code = 0;
+        std::size_t extra = 0;
+        if (lead < 0x80) {
+            code = lead;
+        } else if (lead >= 0xC2 && lead <= 0xDF) {
+            code = lead & 0x1Fu;
+            extra = 1;
+        } else if (lead >= 0xE0 && lead <= 0xEF) {
+            code = lead & 0x0Fu;
+            extra = 2;
+        } else if (lead >= 0xF0 && lead <= 0xF4) {
+            code = lead & 0x07u;
+            extra = 3;
+        } else {
+            return false;
+        }
+        for (std::size_t k = 1; k <= extra; ++k) {
+            if (i + k >= length)
+                return false;
+            const auto next = static_cast<unsigned char>(text[i + k]);
+            if ((next & 0xC0u) != 0x80u)
+                return false;
+            code = (code << 6) | (next & 0x3Fu);
+        }
+        if ((extra == 2 && code < 0x800) || (extra == 3 && (code < 0x10000 || code > 0x10FFFF)) ||
+            (code >= 0xD800 && code <= 0xDFFF) || code < 0x20 || code == 0x7F)
+            return false;
+        if (code != 0x20 && code != 0xA0 && code != 0x3000)
+            visible = true;
+        i += extra + 1;
+    }
+    return visible;
+}
+
+// `name` (NUL-terminated) into the six rename words; false (and `out`
+// untouched) for a name valid_name refuses.
+inline bool encode_name(const char* name, double out[kNameWords]) noexcept {
+    if (!name || !out)
+        return false;
+    const std::size_t length = std::strlen(name);
+    if (!valid_name(name, length))
+        return false;
+    unsigned char bytes[kNameWords * 4]{};
+    std::memcpy(bytes, name, length);
+    for (std::size_t word = 0; word < kNameWords; ++word) {
+        const std::uint32_t value =
+            std::uint32_t(bytes[word * 4]) | std::uint32_t(bytes[word * 4 + 1]) << 8 |
+            std::uint32_t(bytes[word * 4 + 2]) << 16 | std::uint32_t(bytes[word * 4 + 3]) << 24;
+        out[word] = double(value);
+    }
+    return true;
+}
+
+// The six rename words back into a NUL-terminated name; false (and `out`
+// untouched) for a word that is not an exact uint32, a NUL followed by more
+// bytes, a 24th byte, or a name valid_name refuses.
+inline bool decode_name(const double words[kNameWords], char (&out)[kNameBytes]) noexcept {
+    if (!words)
+        return false;
+    unsigned char bytes[kNameWords * 4]{};
+    for (std::size_t word = 0; word < kNameWords; ++word) {
+        const double value = words[word];
+        if (!std::isfinite(value) || value < 0 || value > 4294967295.0 ||
+            value != std::floor(value))
+            return false;
+        const auto bits = std::uint32_t(value);
+        for (std::size_t at = 0; at < 4; ++at)
+            bytes[word * 4 + at] = static_cast<unsigned char>(bits >> (8 * at));
+    }
+    std::size_t length = 0;
+    while (length < sizeof(bytes) && bytes[length])
+        ++length;
+    for (std::size_t i = length; i < sizeof(bytes); ++i)
+        if (bytes[i])
+            return false;
+    if (length > kNameMaxBytes || !valid_name(reinterpret_cast<const char*>(bytes), length))
+        return false;
+    std::memcpy(out, bytes, length);
+    out[length] = '\0';
+    return true;
+}
+
 // The payload check of scene_anim_camera (kind 0) and scene_anim_cut (kind 1),
 // mirrored by dolly.camera_cuts.valid_action. `pose` holds 7 values.
 inline bool valid_action(unsigned kind, double value, const double* pose) noexcept {
@@ -272,8 +391,12 @@ inline bool valid_action(unsigned kind, double value, const double* pose) noexce
                 return false;
         return true;
     };
-    if (kind == 0)
-        return zero(1, 7);
+    if (kind == 0) {
+        if (std::uint32_t(op) != kCameraRename)
+            return zero(1, 7);
+        char name[kNameBytes]{};
+        return decode_name(pose + 1, name);
+    }
     const auto cut_op = std::uint32_t(op);
     if (cut_op == kCutAdd || cut_op == kCutEdit)
         return pose[1] >= 0 && pose[1] <= kTimeLimit && pose[2] >= kCutMin - 1e-6 &&

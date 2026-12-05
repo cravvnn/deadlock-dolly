@@ -7,6 +7,27 @@ from .native_effects import model_token
 from .path import AttachKey
 
 
+def _selected_camera_index(app, *, select_default=False):
+    """Resolve the active camera index, falling back to camera 0 when a shot
+    has keyframes (e.g. loaded from disk or carried over from Stage) and no
+    desktop table row is highlighted — matching editor_publication.configure."""
+    count = len(app.project.keyframes)
+    if not count:
+        return None
+    index = app._selection_index(app.camera_tree)
+    if index is not None and 0 <= index < count:
+        return index
+    if select_default:
+        tree = getattr(app, "camera_tree", None)
+        if tree is not None:
+            try:
+                if "0" in tree.get_children():
+                    tree.selection_set("0")
+            except Exception:
+                pass
+    return 0
+
+
 def open_picker(app, *, publish):
     if app.busy or app.playing:
         raise ValueError("Finish the current operation before opening Bone Picker.")
@@ -15,7 +36,7 @@ def open_picker(app, *, publish):
     bridge = app.controller._native_bridge()
     if bridge is None or not getattr(app, "attach_fields", None):
         raise ValueError("Bone Picker requires a connected Native replay and a selected player.")
-    index = app._selection_index(app.camera_tree)
+    index = _selected_camera_index(app, select_default=True)
     if index is None or not 0 <= index < len(app.project.keyframes):
         raise ValueError("Select a camera and a player before opening Bone Picker.")
     key = app.project.keyframes[index]
@@ -52,8 +73,10 @@ def open_picker(app, *, publish):
 
 def still_current(app, context):
     index = context["index"]
+    selected = app._selection_index(app.camera_tree)
+    effective = selected if selected is not None else (0 if app.project.keyframes else None)
     return (app.controller._native_bridge() is context["bridge"] and
-            app._selection_index(app.camera_tree) == index and
+            effective == index and
             0 <= index < len(app.project.keyframes) and
             app.project.keyframes[index] == context["key"])
 

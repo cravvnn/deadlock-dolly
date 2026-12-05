@@ -314,9 +314,13 @@ constexpr const char* kFxPillTip =
     "front of the camera.";
 constexpr const char* kClipFxTip =
     "Add clip FX: stamps this clip's own stock particle events (reload sparks, cast glows) "
-    "onto the FX track, timed to the strip's start, trim, speed and loop. One Undo step.";
+    "onto the FX track, timed to the strip's start, trim, speed and loop. Only clips with "
+    "authored Valve particle events add cues; use Add FX... to pick any effect. One Undo step.";
+constexpr const char* kAddFxHereTip =
+    "Add FX: opens Browse FX to place any stock effect on this character's FX track at the "
+    "clicked time.";
 constexpr const char* kMuzzleFlashTip =
-    "+ Muzzle flash: the hero's stock muzzle flash at the playhead, anchored to the gun's "
+    "+ Muzzle flash: the hero's stock muzzle flash at this time, anchored to the gun's "
     "Muzzle (a 0.25 s burst). One Undo step.";
 constexpr const char* kMuzzleAnchorTip =
     "Muzzle: the gun barrel's tip from the model's muzzle attachment (+X along the barrel); "
@@ -370,7 +374,19 @@ void OverlayPanel::set_dock_mode(unsigned mode) noexcept {
     if (mode < 2)
         lite_campath_timeline_ = mode == 1;
     lite_replay_dragging_ = false;
+    timeline_bar_drag_ = 0;
+    timeline_ruler_scrubbing_ = false;
+    timeline_panning_ = false;
     timeline_view_id_ = nullptr;
+    if (!curve_view_) {
+        curve_anim_drag_ = {};
+        curve_bezier_drag_ = {};
+        curve_anim_panning_ = false;
+        if (curve_anim_scrubbing_) {
+            curve_anim_scrubbing_ = false;
+            sr::clear_anim_scrub();
+        }
+    }
     cancel_position_graph();
     if (was_anim && !anim_view_)
         cancel_anim_interaction();
@@ -953,6 +969,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         k::At(871, 17);
         if (k::Button("+ FX###anim-add-fx", 48, k::Btn::Secondary, !editable)) {
             anim_.fx_add_override = false;
+            anim_.fx_add_time = -1.0;
             open_fx_browser();
         }
         k::ItemTooltip(kFxPillTip);
@@ -1845,6 +1862,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.pan_hit_kind = 9;
             anim_.pan_hit_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
         }
+        // A clip strip: its menu adds FX at the clicked time.
+        if (hit_kind == 1)
+            anim_.pan_hit_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
+        // Empty clip lane space of a character: add FX there (kind 10).
+        if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneClip && lane_hit->uid &&
+            mouse_x >= kTrackX) {
+            anim_.pan_hit_kind = 10;
+            anim_.pan_hit_time = std::clamp(time_of(mouse.x), 0.0, double(duration));
+            anim_.fx_lane_menu_uid = lane_hit->uid;
+            anim_.fx_lane_menu_track = 0;
+        }
         // Empty FX lane space: add an effect or extra FX track (kind 7).
         if (hit_kind == 0 && lane_hit && lane_hit->kind == LaneFx && mouse_x >= kTrackX) {
             anim_.pan_hit_kind = 7;
@@ -1970,6 +1998,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.free_guides = !anim_.free_guides;
         } else if (fx_pill_hovered) {
             anim_.fx_add_override = false;
+            anim_.fx_add_time = -1.0;
             open_fx_browser();
         } else if (hit_kind == 6 && gestures) {
             // An FX strip: edges always trim that strip; body participates in
@@ -2663,7 +2692,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const int kind = anim_.pan_hit_kind;
         const bool allowed = kind == 4   ? camera_editable
                              : kind == 5 ? editable && state.owner == EditorOwner::Panel
-                             : kind == 7 || kind == 8 || kind == 9 ? editable
+                             : kind == 7 || kind == 8 || kind == 9 || kind == 10 ? editable
                                          : gestures;
         if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind == 6 && fx &&
             anim_.pan_hit_index >= 0 && std::uint32_t(anim_.pan_hit_index) < fx_count) {
@@ -2683,7 +2712,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGui::OpenPopup("##anim-fx-menu");
         } else if (anim_.pan_button == 1 && !anim_.pan_active && allowed && kind > 0 &&
                    kind != 6) {
-            if (kind != 5 && kind != 7 && kind != 9) {
+            if (kind != 5 && kind != 7 && kind != 9 && kind != 10) {
                 set_single_sel(kind, anim_.pan_hit_index);
                 if (kind == 4)
                     anim_.sel_camera_time = anim_.pan_hit_time;
@@ -2726,6 +2755,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                               std::size_t(anim_.menu_index) < cut_count;
         const bool cut_lane_menu = editable && anim_.menu_kind == 9;
         const bool fx_lane_menu = editable && anim_.menu_kind == 7;
+        const bool clip_lane_menu = editable && anim_.menu_kind == 10 && anim_.fx_lane_menu_uid;
+        const double menu_at = std::clamp(anim_.menu_time, 0.0, double(duration));
+        // Add FX on a character's own FX track at `time`: the track lane shows
+        // at once, then Browse FX places the pick there.
+        auto add_fx_for = [&](std::uint32_t uid, double time) {
+            request_fx_tracks(uid, std::max(1, fx_track_count(uid, 0)));
+            send_playhead(time);
+            anim_.fx_add_override = true;
+            anim_.fx_add_uid = uid;
+            anim_.fx_add_track = 0;
+            anim_.fx_add_time = time;
+            open_fx_browser();
+        };
         if (camera_key_menu) {
             const int index = anim_.menu_index;
             const double key_time = graph->graph_keys()[std::size_t(index)].time;
@@ -2825,6 +2867,29 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     send_playhead(anim_.menu_time);
                 d.send(EditorAction::Capture);
             }
+        } else if (clip_lane_menu) {
+            const std::uint32_t uid = anim_.fx_lane_menu_uid;
+            char label[64];
+            std::snprintf(label, sizeof(label), "Add FX here (%.2f s)...", menu_at);
+            if (ImGui::MenuItem(label, nullptr, false, fx_count < stage_fx::kMaxCues))
+                add_fx_for(uid, menu_at);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kAddFxHereTip);
+            const int cur_tracks = fx_track_count(uid, 0);
+            if (cur_tracks <= int(stage_fx::kTrackMax)) {
+                char add_tr[48];
+                std::snprintf(add_tr, sizeof(add_tr), "Add FX track (FX %d)", cur_tracks + 1);
+                if (ImGui::MenuItem(add_tr))
+                    request_fx_tracks(uid, cur_tracks + 1);
+            }
+            char muzzle[64];
+            std::snprintf(muzzle, sizeof(muzzle), "+ Muzzle flash (%.2f s)", menu_at);
+            if (ImGui::MenuItem(muzzle, nullptr, false, fx_count < stage_fx::kMaxCues)) {
+                request_fx_tracks(uid, std::max(1, fx_track_count(uid, 0)));
+                send_muzzle_flash(uid, menu_at);
+            }
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kMuzzleFlashTip);
         } else if (fx_lane_menu) {
             char label[64];
             std::snprintf(label, sizeof(label), "Add FX here (%.2f s)", anim_.menu_time);
@@ -2833,6 +2898,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.fx_add_override = true;
                 anim_.fx_add_uid = anim_.fx_lane_menu_uid;
                 anim_.fx_add_track = anim_.fx_lane_menu_track;
+                anim_.fx_add_time = anim_.menu_time;
                 open_fx_browser();
             }
             const auto* lane_owner =
@@ -2888,8 +2954,59 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             };
             if (ImGui::MenuItem("Toggle In place", nullptr, strip.in_place))
                 edit(strip.loop, !strip.in_place);
+            if (!strip.in_place && sr::clip_root_motion_state(strip.clip_id) == 0) {
+                // Out of place, but the clip never travels: say so calmly.
+                ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 220 * s);
+                ImGui::TextUnformatted(clip_ui::kNoRootMotionNote);
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            }
             if (ImGui::MenuItem("Toggle Loop", nullptr, strip.loop))
                 edit(!strip.loop, strip.in_place);
+            if (sr::clip_seamless_state(strip.clip_id) == 1) {
+                // Read-only: the clip itself loops without a seam.
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(150 * s, 18 * s));
+                auto* menu_dl = ImGui::GetWindowDrawList();
+                k::PaintInfinity(menu_dl, ImVec2(at.x + 8 * s, at.y + 9 * s), 11 * s,
+                                 t::U32(t::camera_marker_selected), 1.2f * s);
+                k::PaintText(menu_dl, k::Role::Small, "Seamless",
+                             ImVec2(at.x + 20 * s, at.y + 2 * s), 14,
+                             t::U32(t::camera_marker_selected));
+                if (ImGui::IsItemHovered())
+                    k::ShowTooltip("This clip's last frame matches its first, so it loops "
+                                   "without a visible seam.");
+            }
+            // Speed 0.25..2x: the draft follows the drag, one edit on release.
+            if (anim_.menu_speed_index != anim_.menu_index) {
+                anim_.menu_speed_index = anim_.menu_index;
+                anim_.menu_speed = strip.speed;
+            }
+            ImGui::SetNextItemWidth(130 * s);
+            float speed = anim_.menu_speed;
+            if (ImGui::SliderFloat("##anim-strip-speed", &speed, rig::kClipSpeedMin,
+                                   rig::kClipSpeedMax, "Speed %.2fx", ImGuiSliderFlags_AlwaysClamp))
+                anim_.menu_speed = std::round(speed * 100.0f) / 100.0f;
+            const bool speed_done = ImGui::IsItemDeactivatedAfterEdit();
+            if (ImGui::IsItemHovered())
+                k::ShowTooltip("Playback speed of this strip (0.25x to 2x). Double-click to type.");
+            ImGui::SameLine();
+            const bool speed_reset =
+                ImGui::SmallButton("1.0x##anim-strip-speed-reset") && strip.speed != 1.0f;
+            if (speed_reset)
+                anim_.menu_speed = 1.0f;
+            if ((speed_done || speed_reset) && anim_.menu_speed != strip.speed) {
+                CameraPose p{};
+                p[0] = 1;
+                p[1] = strip.start;
+                p[2] = strip.length;
+                p[3] = strip.trim_in;
+                p[4] = std::clamp(anim_.menu_speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
+                p[5] = (strip.loop ? anim::kStripLoop : 0u) |
+                       (strip.in_place ? anim::kStripInPlace : 0u);
+                d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+            }
             if (ImGui::MenuItem("Duplicate after")) {
                 // A copy chained after the character's last strip.
                 CameraPose p{};
@@ -2901,7 +3018,23 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             // Stage FX from the clip: its stock particle events (timed to this
             // strip's start, trim, speed and loop) or a muzzle flash.
             const bool fx_room = fx_count < stage_fx::kMaxCues;
+            char add_here[64];
+            std::snprintf(add_here, sizeof(add_here), "Add FX here (%.2f s)...", menu_at);
+            if (ImGui::MenuItem(add_here, nullptr, false, fx_room))
+                add_fx_for(strip.uid, menu_at);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                k::ShowTooltip(kAddFxHereTip);
+            {
+                const int cur_tracks = fx_track_count(strip.uid, 0);
+                if (cur_tracks <= int(stage_fx::kTrackMax)) {
+                    char add_tr[48];
+                    std::snprintf(add_tr, sizeof(add_tr), "Add FX track (FX %d)", cur_tracks + 1);
+                    if (ImGui::MenuItem(add_tr))
+                        request_fx_tracks(strip.uid, cur_tracks + 1);
+                }
+            }
             if (ImGui::MenuItem("Add clip FX", nullptr, false, fx_room)) {
+                request_fx_tracks(strip.uid, std::max(1, fx_track_count(strip.uid, 0)));
                 CameraPose p{};
                 p[0] = stage_fx::kEditClipFx;
                 p[1] = double(anim_.menu_index);
@@ -2909,8 +3042,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 k::ShowTooltip(kClipFxTip);
-            if (ImGui::MenuItem("+ Muzzle flash", nullptr, false, fx_room))
-                send_muzzle_flash(strip.uid, now);
+            char muzzle[64];
+            std::snprintf(muzzle, sizeof(muzzle), "+ Muzzle flash (%.2f s)", menu_at);
+            if (ImGui::MenuItem(muzzle, nullptr, false, fx_room)) {
+                request_fx_tracks(strip.uid, std::max(1, fx_track_count(strip.uid, 0)));
+                send_muzzle_flash(strip.uid, menu_at);
+            }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 k::ShowTooltip(kMuzzleFlashTip);
             ImGui::Separator();
@@ -2924,6 +3061,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::EndPopup();
+    } else {
+        anim_.menu_speed_index = -1;
     }
     if (ImGui::BeginPopup("##anim-cam-menu")) {
         if (!editable) {
@@ -2948,6 +3087,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 CameraPose p{};
                 p[0] = camera_cuts::kCameraAdd;
                 d.send(EditorAction::SceneAnimCamera, 0.0, &p);
+            }
+            {
+                char item[48];
+                std::snprintf(item, sizeof(item), "Rename %s\xE2\x80\xA6",
+                              cameras.name(cameras.active));
+                if (ImGui::MenuItem(item)) {
+                    anim_.cam_rename_id = cameras.active;
+                    std::snprintf(anim_.cam_rename, sizeof(anim_.cam_rename), "%s",
+                                  cameras.name(cameras.active));
+                    anim_.cam_rename_request = true;
+                    anim_.cam_rename_focus = true;
+                }
             }
             if (cameras.active != 0) {
                 char item[48];
@@ -2995,6 +3146,70 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         ImGui::EndPopup();
     }
+    // Rename a camera: Kara's compact popup, the name prefilled and focused
+    // (23 UTF-8 bytes at most). Enter or Save commits one SceneAnimCamera
+    // kCameraRename; Esc or Cancel leaves it. While the field has focus the
+    // editor's flight hotkeys stand down (io.WantTextInput).
+    if (anim_.cam_rename_request) {
+        anim_.cam_rename_request = false;
+        ImGui::OpenPopup("##anim-cam-rename");
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
+    if (ImGui::BeginPopup("##anim-cam-rename")) {
+        if (!editable || !cameras.has(anim_.cam_rename_id)) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Rename camera",
+                         ImGui::GetCursorScreenPos(), 14, t::U32(t::text_muted));
+            ImGui::Dummy(ImVec2(1, 14 * s));
+            if (anim_.cam_rename_focus) {
+                ImGui::SetKeyboardFocusHere();
+                anim_.cam_rename_focus = false;
+            }
+            ImGui::SetNextItemWidth(200 * s);
+            const bool entered = ImGui::InputText(
+                "##anim-cam-rename-text", anim_.cam_rename, camera_cuts::kNameMaxBytes + 1,
+                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            double words[camera_cuts::kNameWords]{};
+            std::size_t length = std::strlen(anim_.cam_rename);
+            const char* text = anim_.cam_rename;
+            while (length && *text == ' ') {
+                ++text;
+                --length;
+            }
+            while (length && text[length - 1] == ' ')
+                --length;
+            char trimmed[camera_cuts::kNameBytes]{};
+            std::memcpy(trimmed, text, std::min(length, camera_cuts::kNameMaxBytes));
+            const bool valid = camera_cuts::encode_name(trimmed, words);
+            ImGui::BeginDisabled(!valid);
+            const bool save = ImGui::Button("Save##anim-cam-rename-save", ImVec2(96 * s, 26 * s));
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            const bool cancel =
+                ImGui::Button("Cancel##anim-cam-rename-cancel", ImVec2(96 * s, 26 * s)) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if ((save || entered) && valid) {
+                CameraPose p{};
+                p[0] = camera_cuts::kCameraRename;
+                for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
+                    p[1 + w] = words[w];
+                d.send(EditorAction::SceneAnimCamera, double(anim_.cam_rename_id), &p);
+                ImGui::CloseCurrentPopup();
+            } else if (cancel) {
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(4);
     if (ImGui::BeginPopup("##anim-fx-menu")) {
         const int index = anim_.fx_menu_index;
         const stage_fx::Cue* cue =
@@ -3897,10 +4112,18 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 if (x1 - x0 < 24)
                     continue;
                 const std::string name = clip_label(scene.get(), shown[i].uid, shown[i].clip_id);
-                dl->PushClipRect(screen(x0, top), screen(x1, bottom), true);
+                // A clip whose last frame repeats its first loops seamlessly:
+                // a quiet gold infinity at the strip's right end (read-only;
+                // cached decode metadata only, never a decode here).
+                const bool seamless =
+                    x1 - x0 >= 44 && sr::clip_seamless_state(shown[i].clip_id) == 1;
+                dl->PushClipRect(screen(x0, top), screen(seamless ? x1 - 16 : x1, bottom), true);
                 k::PaintText(dl, k::Role::Small, name.c_str(), screen(x0 + 6, top + 3), 14,
                              t::U32(t::text_primary));
                 dl->PopClipRect();
+                if (seamless)
+                    k::PaintInfinity(dl, screen(x1 - 8, top + 10), 11 * s,
+                                     t::U32(t::Rgb(0xe8c879, .85f)), 1.2f * s);
             }
         }
         // Diamonds: pose keys and move keys (a key at 0 s shows whole).
@@ -4364,12 +4587,51 @@ std::size_t chain_count(std::uint32_t uid) {
     return count;
 }
 
+int active_strip(const anim::Timeline& timeline, std::uint32_t uid) {
+    if (!uid || !timeline.has_strips(uid))
+        return -1;
+    const double now = anim_panel_time();
+    anim::ClipLayer layers[2];
+    const std::size_t count = anim::clip_layers(timeline, uid, now, layers);
+    if (count) {
+        const std::size_t dominant = count == 2 && layers[1].weight >= 0.5f ? 1 : 0;
+        if (layers[dominant].index < timeline.strips.size())
+            return int(layers[dominant].index);
+    }
+    int before = -1, first = -1;
+    for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
+        const anim::Strip& strip = timeline.strips[i];
+        if (strip.uid != uid)
+            continue;
+        if (first < 0 || strip.start < timeline.strips[std::size_t(first)].start)
+            first = int(i);
+        if (double(strip.start) <= now &&
+            (before < 0 || strip.start >= timeline.strips[std::size_t(before)].start))
+            before = int(i);
+    }
+    return before >= 0 ? before : first;
+}
+
+bool edit_strip(RailDesignState& d, const anim::Strip& strip, int index, bool loop,
+                bool in_place, float speed) {
+    if (index < 0)
+        return false;
+    CameraPose p{};
+    p[0] = 1;
+    p[1] = strip.start;
+    p[2] = strip.length;
+    p[3] = strip.trim_in;
+    p[4] = std::clamp(std::round(speed * 100.0f) / 100.0f, rig::kClipSpeedMin, rig::kClipSpeedMax);
+    p[5] = (loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u);
+    return d.send(EditorAction::SceneAnimClip, double(index), &p);
+}
+
 std::string chain_tooltip(const RailDesignState& d, std::uint32_t uid) {
     const std::size_t count = chain_count(uid);
     char text[200];
     std::snprintf(text, sizeof(text),
-                  "Adds this clip after the character's last clip on the Anim timeline with a "
-                  "%.2f s crossfade, as one undo step. %zu clip%s in chain.",
+                  "Adds this clip at the Anim playhead: after the clip under it with a %.2f s "
+                  "crossfade, or right at the playhead in a gap. One undo step. %zu clip%s in chain.",
                   double(d.sandbox.chain_blend), count, count == 1 ? "" : "s");
     return text;
 }
@@ -4392,6 +4654,18 @@ bool chain(RailDesignState& d, unsigned selected_index, std::uint32_t uid, std::
             promote = std::clamp(
                 double(clip_seconds(scene.get(), uid, pose->clip.id) / pose->clip.speed),
                 double(anim::kStripMinLength), double(anim::kDurationMax));
+    }
+    // The editor chains at its playhead: hand it the dock's live time first
+    // (the event ring keeps the order), so a playing or just-scrubbed clock
+    // never chains at a stale time.
+    if (const auto timeline = editor_scene_anim_snapshot()) {
+        const double now = anim_panel_time();
+        if (std::abs(now - double(timeline->playhead)) > 1e-4) {
+            CameraPose clock{};
+            clock[0] = 1;
+            clock[1] = std::clamp(now, 0.0, double(timeline->duration));
+            d.send(EditorAction::SceneAnimTimeline, 0, &clock);
+        }
     }
     CameraPose p{};
     p[0] = 3;
@@ -4708,7 +4982,10 @@ ImVec4 OverlayPanel::fx_browser_rect(unsigned index) const noexcept {
     case 4:
         return browser.first_row_rect;
     default:
-        return index - 5 < px::kFilterCount ? browser.filter_rect[index - 5] : ImVec4();
+        if (index - 5 < px::kFilterCount)
+            return browser.filter_rect[index - 5];
+        // After the pills: the first row's favorite star.
+        return index == 5 + px::kFilterCount ? browser.first_star_rect : ImVec4();
     }
 }
 
@@ -4718,7 +4995,8 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         return;
     auto& d = *rail_design_;
     auto& b = d.sandbox.fx_browser;
-    b.rect = b.close_rect = b.search_rect = b.list_rect = b.first_row_rect = ImVec4();
+    b.rect = b.close_rect = b.search_rect = b.list_rect = b.first_row_rect = b.first_star_rect =
+        ImVec4();
     for (auto& r : b.filter_rect)
         r = ImVec4();
     if (!b.open)
@@ -4729,6 +5007,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     if (!editable || rail_picker_mode_) {
         b.open = false;
         anim_.fx_add_override = false;
+        anim_.fx_add_time = -1.0;
         return;
     }
     auto& io = ImGui::GetIO();
@@ -4744,13 +5023,34 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     b.cache.update(b.dir, ImGui::GetTime());
     const px::ParticleCatalog& catalog = b.cache.catalog();
     b.filter = std::clamp(b.filter, 0, int(px::kFilterCount) - 1);
+    // A clicked star shows at once; each pending entry clears once the reloaded
+    // catalog reflects that star (or its 5 s window expires), so rapid clicks
+    // on two stars do not flicker the second when the first index rewrite lands.
+    if (!b.pending_favorites.empty()) {
+        const double now_t = ImGui::GetTime();
+        b.pending_favorites.erase(
+            std::remove_if(b.pending_favorites.begin(), b.pending_favorites.end(),
+                           [&](const auto& pending) {
+                               if (now_t > pending.until)
+                                   return true;
+                               return pending.id < catalog.rows.size() &&
+                                      catalog.rows[pending.id].id == pending.id &&
+                                      catalog.rows[pending.id].favorite == pending.favorite;
+                           }),
+            b.pending_favorites.end());
+        if (!b.pending_favorites.empty() && now_t >= b.pending_poll_at) {
+            b.cache.force_check();
+            b.pending_poll_at = now_t + 0.1;
+        }
+    }
     if (b.rows_generation != b.cache.generation() || b.rows_filter != b.filter ||
         b.rows_query != b.query) {
+        // A reload alone (a favorite toggled) keeps the scroll position.
+        b.scroll_reset |= b.rows_filter != b.filter || b.rows_query != b.query;
         b.rows = px::filter(catalog, b.query, std::size_t(b.filter));
         b.rows_generation = b.cache.generation();
         b.rows_filter = b.filter;
         b.rows_query = b.query;
-        b.scroll_reset = true;
     }
 
     // Where a pick lands: the playhead, on the lane right-clicked (if opened
@@ -4769,7 +5069,9 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     } else if (scene && selected < scene_count && scene->items[selected].uid) {
         chosen = &scene->items[selected];
     }
-    const double at_time = std::clamp(anim_panel_time(), 0.0, double(stage_fx::kStartMax));
+    const double raw_time =
+        anim_.fx_add_override && anim_.fx_add_time >= 0.0 ? anim_.fx_add_time : anim_panel_time();
+    const double at_time = std::clamp(raw_time, 0.0, double(stage_fx::kStartMax));
     auto add = [&](const px::ParticleRow& row) {
         CameraPose p{};
         p[0] = chosen ? double(chosen->uid) : 0.0;
@@ -4951,14 +5253,30 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                 const bool clicked = ImGui::InvisibleButton("##fx-row", ImVec2(row_w, row_h));
                 const bool hot = ImGui::IsItemHovered();
                 const ImVec2 hi(lo.x + row_w, lo.y + row_h);
-                if (at == 0)
+                // The star's own hit box (the row's first 32 px): a click
+                // there toggles the favorite and never adds the effect.
+                const ImVec2 star_centre(lo.x + 18 * sc, lo.y + row_h * .5f);
+                const ImRect star_rect(ImVec2(lo.x + 4 * sc, lo.y + 1 * sc),
+                                       ImVec2(lo.x + 32 * sc, hi.y - 1 * sc));
+                const bool star_hot =
+                    hot && ImGui::IsMouseHoveringRect(star_rect.Min, star_rect.Max);
+                if (at == 0) {
                     b.first_row_rect = ImVec4(lo.x, lo.y, hi.x, hi.y);
+                    b.first_star_rect =
+                        ImVec4(star_rect.Min.x, star_rect.Min.y, star_rect.Max.x, star_rect.Max.y);
+                }
+                bool favorite = row.favorite;
+                for (const auto& pending : b.pending_favorites)
+                    if (pending.id == id)
+                        favorite = pending.favorite;
                 if (hot)
                     ldl->AddRectFilled(ImVec2(lo.x + 4 * sc, lo.y + 1 * sc),
                                        ImVec2(hi.x - 4 * sc, hi.y - 1 * sc),
                                        t::U32(t::button_hover), 5 * sc);
-                paint_star(ldl, ImVec2(lo.x + 18 * sc, lo.y + row_h * .5f), 5.5f * sc,
-                           t::U32(row.favorite ? kFxAmber : t::text_dim), row.favorite, sc);
+                const ImVec4 star_color =
+                    favorite ? kFxAmber : (star_hot ? t::text_primary : t::text_dim);
+                paint_star(ldl, star_centre, (star_hot ? 6.5f : 5.5f) * sc, t::U32(star_color),
+                           favorite, sc);
                 // The category tag, flush right.
                 const char* category = px::kCategories[row.category];
                 const float tag_w = (k::TextWidth(category, k::Role::Small) + 14) * sc;
@@ -4977,10 +5295,28 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
                              t::U32(hot ? t::text_primary : t::Mix(t::text_muted, t::text_primary, .7f)),
                              row.name.c_str(), row.name.c_str() + row.name.size());
                 ldl->PopClipRect();
-                if (hot)
+                if (star_hot)
+                    k::ShowTooltip(favorite ? "Remove from Favorites" : "Add to Favorites");
+                else if (hot)
                     k::ShowTooltip(row.path.c_str());
-                if (clicked && add(row) && !io.KeyShift)
+                if (clicked && star_hot) {
+                    if (d.send(EditorAction::SceneAnimFxFavorite, double(id))) {
+                        const double until = ImGui::GetTime() + 5.0;
+                        bool found = false;
+                        for (auto& pending : b.pending_favorites)
+                            if (pending.id == id) {
+                                pending.favorite = !favorite;
+                                pending.until = until;
+                                found = true;
+                            }
+                        if (!found)
+                            b.pending_favorites.push_back({id, !favorite, until});
+                        b.pending_poll_at = ImGui::GetTime() + 0.1;
+                        b.cache.force_check();
+                    }
+                } else if (clicked && add(row) && !io.KeyShift) {
                     close_now = true;
+                }
                 ImGui::PopID();
             }
         }
@@ -4996,6 +5332,7 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
     if (close_now) {
         b.open = false;
         anim_.fx_add_override = false;
+        anim_.fx_add_time = -1.0;
     }
 }
 

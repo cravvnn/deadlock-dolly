@@ -287,6 +287,7 @@ class NativeBridge(MediaTransport):
         self._editor_object_sequence = 0
         self._editor_scene_sandbox_sequence = 0
         self._editor_scene_rig_sequence = 0
+        self._editor_scene_light_ext_sequence = 0
         self._editor_scene_anim_sequence = 0
         self._editor_stage_fx_sequence = 0
         self._editor_camera_cuts_sequence = 0
@@ -1134,6 +1135,11 @@ class NativeBridge(MediaTransport):
         from . import object_wire as wire
         with self._lock:
             self._check_open()
+            # The barn light extension (DLYLGT01) goes first, so a native
+            # reader that sees the new DLYSCN01 sequence also sees its rows.
+            self._publish_block(
+                wire.SCENE_LIGHT_EXT_OFFSET, "_editor_scene_light_ext_sequence",
+                lambda odd: wire.pack_light_ext(odd, objects))
             self._publish_block(
                 wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
                 lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,

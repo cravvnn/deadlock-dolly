@@ -10,8 +10,10 @@
 //
 // An attached cue's offset and angles are local to its anchor frame (see
 // place_on_frame): a muzzle anchor uses the model's muzzle attachment, so +X
-// runs along the barrel; every other anchor uses the object's facing (+X
-// forward, +Y left, +Z up). A world cue (uid 0) keeps world values.
+// runs along the barrel; a character's body anchor (pelvis, chest, head or a
+// hand) uses that bone's full frame, so the effect turns with the bone; the
+// origin anchor (and any object without a live rig) uses the object's facing
+// (+X forward, +Y left, +Z up). A world cue (uid 0) keeps world values.
 //
 // This unit is engine-free: the wire decode / encode, the active-cue
 // evaluator and the Reconciler that decides, frame by frame, which effects to
@@ -228,6 +230,17 @@ bool place_on_frame(const float base[3], const float rotation[4], const Cue& cue
                     float origin[3], float angles[3]) noexcept;
 // A frame's rotation from Source angles (pitch, yaw, roll in degrees).
 void angles_rotation(const float angles[3], float rotation[4]) noexcept;
+// A bone's frame from the character's last solve, carried onto the root the
+// object shows now: the bone's offset and turn relative to the solved root
+// (`root_position`, `root_rotation`) applied to the shown root
+// (`shown_position`, `shown_rotation`), so a body or muzzle anchor follows
+// move keys between solves. Equal roots return the bone frame unchanged.
+// Rotations are quaternions (x, y, z, w), normalized here. False (outputs
+// untouched) on a non-finite input or a zero-length rotation.
+bool rebase_frame(const float root_position[3], const float root_rotation[4],
+                  const float shown_position[3], const float shown_rotation[4],
+                  const float bone_position[3], const float bone_rotation[4], float base[3],
+                  float rotation[4]) noexcept;
 // "Dynamo Singularity" from ".../dynamo_singularity.vpcf".
 std::string display_name(const char* path);
 

@@ -263,10 +263,40 @@ class WireTests(unittest.TestCase):
         self.assertFalse(ok(1, 0, [3, 2.5, 9, 0, 0, 0, 0]))
         self.assertFalse(ok(1, 0, [3, 2.5, 1.5, 0, 0, 0, 0]))
         self.assertFalse(ok(1, 0, [3, 2.5, 1, 1, 0, 0, 0]))
+        # Rename: op 3 with the name in pose[1..6]; op 4 is unknown.
+        self.assertEqual((camera_cuts.CAMERA_RENAME, camera_cuts.CAMERA_OPS), (3, 4))
+        self.assertTrue(ok(0, 1, [3, *camera_cuts.encode_name("Wide")]))
+        self.assertFalse(ok(0, 1, [3, 0, 0, 0, 0, 0, 0]))
+        self.assertFalse(ok(0, 1, [4, 0, 0, 0, 0, 0, 0]))
+
+    def test_rename_words_mirror_native(self):
+        words = camera_cuts.encode_name("Wide")
+        self.assertEqual(words, [float(0x65646957), 0.0, 0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(camera_cuts.decode_name(words), "Wide")
+        name = "ABCDEFGHIJKLMNOPQRSTUVW"
+        self.assertEqual(camera_cuts.decode_name(camera_cuts.encode_name(name)), name)
+        self.assertEqual(camera_cuts.decode_name(camera_cuts.encode_name("Cam \u00e9")),
+                         "Cam \u00e9")
+        for bad in ("", "   ", "ABCDEFGHIJKLMNOPQRSTUVWX", "Tab\tName", "Del\x7f"):
+            with self.subTest(name=bad), self.assertRaises(ValueError):
+                camera_cuts.encode_name(bad)
+        for bad in ([4294967296.0, 0, 0, 0, 0, 0], [65.5, 0, 0, 0, 0, 0],
+                    [float(0x00410041), 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0],
+                    [float(0xC3), 0, 0, 0, 0, 0], [1, 2, 3]):
+            with self.subTest(words=bad), self.assertRaises(ValueError):
+                camera_cuts.decode_name(bad)
+        header = (ROOT / "native" / "include" / "dolly_camera_cuts.hpp").read_text(encoding="utf-8")
+        for text in ("kCameraRename = 3", "kCameraOps = 4", "kNameWords = 6",
+                     "kNameMaxBytes = kNameBytes - 1"):
+            self.assertIn(text, header)
+        panel = (ROOT / "native" / "src" / "dolly_anim_panel.cpp").read_text(encoding="utf-8")
+        for text in ('"##anim-cam-rename"', "camera_cuts::kCameraRename",
+                     "camera_cuts::encode_name"):
+            self.assertIn(text, panel)
 
     def test_actions_are_appended_last(self):
         self.assertEqual(editor_wire.CAMERA_CUT_ACTIONS, ("scene_anim_camera", "scene_anim_cut"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-16:-14], editor_wire.CAMERA_CUT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-17:-15], editor_wire.CAMERA_CUT_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimCamera) == 195", header)
         self.assertIn("SceneAnimCut) == 196", header)
@@ -335,10 +365,29 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(app.project.camera_cuts, [])
         for action, value, pose in (("scene_anim_camera", 8, [0, 0, 0, 0, 0, 0, 0]),
                                     ("scene_anim_camera", 0, [3, 0, 0, 0, 0, 0, 0]),
+                                    ("scene_anim_camera", 0, [4, 0, 0, 0, 0, 0, 0]),
                                     ("scene_anim_cut", 0, [9, 0, 0, 0, 0, 0, 0]),
                                     ("scene_anim_cut", 0, [4, 0, 0, 0, 0, 0, 0])):
             with self.subTest(action=action, pose=pose), self.assertRaises(ValueError):
                 self.dispatch(app, action, value, pose)
+
+    def test_rename_is_one_undo_step_and_survives_a_round_trip(self):
+        app = self.app_with_shot()
+        self.dispatch(app, "scene_anim_camera", 0, [1, 0, 0, 0, 0, 0, 0])
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_anim_camera", 1, [3, *camera_cuts.encode_name("  Close-up ")])
+        self.assertEqual(app.project.camera_name(1), "Close-up")
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.assertIn("Renamed", app.status)
+        # The same name again records nothing.
+        self.dispatch(app, "scene_anim_camera", 1, [3, *camera_cuts.encode_name("Close-up")])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.dispatch(app, "scene_anim_camera", 0, [3, *camera_cuts.encode_name("Master")])
+        self.assertEqual(app.project.camera_name(0), "Master")
+        loaded = Project.from_dict(app.project.to_dict())
+        self.assertEqual((loaded.camera_name(0), loaded.camera_name(1)), ("Master", "Close-up"))
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_anim_camera", 5, [3, *camera_cuts.encode_name("Ghost")])
 
     def test_step_lens_master_continuity_and_jsx_linear_hold(self):
         from dolly import editor_publication

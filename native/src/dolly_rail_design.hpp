@@ -296,6 +296,53 @@ struct SandboxUiState {
         double override_until = -1;
         std::uint32_t override_seq = 0;
     } ring;
+    // Blender-style modal bone transform on the picked bone (no button held):
+    // R turns it (kind 0) through the runtime bone override; G moves its IK
+    // limb target (kind 1) or the pelvis height (kind 2) through the IK drag
+    // override. A left click / Enter sends one SceneSandboxRigBone or
+    // SceneSandboxRigIk; a right click / Escape restores `start` and sends
+    // nothing. `axis` is the X / Y / Z lock (-1 free: rotate turns about
+    // `auto_axis`, the ring that faces the camera most; move drags in the
+    // view plane).
+    struct BoneModal {
+        bool active = false;
+        int kind = 0;
+        std::uint32_t uid = 0;
+        std::uint32_t key = 0;
+        int bone = -1;
+        int limb = 0;
+        int axis = -1;
+        int auto_axis = 1;
+        unsigned mods = 0;
+        float roll = 0.0f;
+        float start[3]{};
+        float base[3]{};
+        float live[3]{};
+        float axes[3][3]{};
+        ImVec2 start_mouse{};
+        ImVec2 base_mouse{};
+        double turn = 0;
+        double prev_angle = 0;
+        char name[64]{};
+        // The pelvis commit is held like the ring and IK ones until DLYRIG01
+        // reflects it (bounded to .35 s).
+        bool pelvis_hold = false;
+        std::uint32_t pelvis_uid = 0;
+        double pelvis_until = -1;
+        std::uint32_t pelvis_seq = 0;
+        float pelvis_z = 0.0f;
+        // A calm hint (G on a bone without an IK limb), shown until `hint_until`.
+        char hint[128]{};
+        double hint_until = -1;
+        // The frame the HUD pill / axis guide was last drawn (tests).
+        int hud_frame = -1;
+        int guide_frame = -1;
+        ImVec4 hud_rect{};
+    } bone_modal;
+    // The character whose bone was last picked by a viewport click while the
+    // Rig drawer was shut: there G / R reach that bone; otherwise they keep
+    // transforming the whole object.
+    std::uint32_t rig_bone_viewport_uid = 0;
     // F8 middle-mouse orbit (pan with Shift) around `pivot`.
     struct Orbit {
         bool active = false;
@@ -326,6 +373,15 @@ struct SandboxUiState {
     bool placement_open = false;
     bool beam_open = false;
     bool transform_open = false;
+    // Plume inspector: the Aim & direction block.
+    bool plume_aim_open = false;
+    // Prop Swap...: the Library's prop grid picks a new stock model for the
+    // prop `swap_uid` (row `swap_index`); ~0u / 0 when not swapping.
+    unsigned swap_index = ~0u;
+    std::uint32_t swap_uid = 0;
+    // The viewport camera's position this frame (the Rig drawer's Look at
+    // target "From camera").
+    double camera_position[3]{};
     // Prop inspector Attachment: the disclosure, the Any bone search text and
     // whether a retarget keeps the prop's world pose (else it snaps onto the
     // new bone with a zero offset).
@@ -528,8 +584,19 @@ struct SandboxUiState {
         int rows_filter = -1;
         std::uint64_t rows_generation = ~std::uint64_t(0);
         bool scroll_reset = false;
+        // A star clicked since the index last reloaded: shown at once while
+        // the desktop rewrites vpk_particles.idx (dropped on the reload or
+        // after a few seconds).
+        struct PendingFavorite {
+            std::uint32_t id = 0;
+            bool favorite = false;
+            double until = 0;
+        };
+        std::vector<PendingFavorite> pending_favorites;
+        double pending_poll_at = 0;
         // Rects last drawn (tests click through the same hit tests).
         ImVec4 rect{}, close_rect{}, search_rect{}, list_rect{}, first_row_rect{};
+        ImVec4 first_star_rect{};
         ImVec4 filter_rect[sandbox_catalog::particles::kFilterCount]{};
     } fx_browser;
 
@@ -538,7 +605,8 @@ struct SandboxUiState {
     float chain_blend = 0.15f;
 
     bool busy() const noexcept {
-        return drag_active || gizmo.active || ring.active || ik_drag.active || fly.active;
+        return drag_active || gizmo.active || ring.active || ik_drag.active || fly.active ||
+               bone_modal.active;
     }
 };
 // A slider drag flag set by a section that is no longer drawn (its section or

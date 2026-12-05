@@ -1186,6 +1186,15 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
         ik_override_target[axis] = target[axis];
     ik_override_roll = roll;
 }
+// Viewport modal pelvis move (G on the pelvis bone): observable like the limb.
+std::uint32_t ik_pelvis_override_sets = 0;
+float ik_pelvis_override_z = 0.0f;
+void set_ik_pelvis_drag_override(std::uint32_t uid, float pelvis_z) noexcept {
+    ik_override_uid = uid;
+    ik_override_limb = -1;
+    ik_pelvis_override_z = pelvis_z;
+    ++ik_pelvis_override_sets;
+}
 void clear_ik_drag_override() noexcept {
     ik_override_uid = 0;
     ik_override_limb = -1;
@@ -1232,6 +1241,16 @@ bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
         return false;
     out = clip_status_stub;
     return true;
+}
+// The clip whose loop seam the Seamless badge shows (others are undecoded).
+std::uint32_t clip_seamless_id = 0;
+int clip_seamless_state(std::uint32_t clip_id) noexcept {
+    return clip_seamless_id && clip_id == clip_seamless_id ? 1 : -1;
+}
+// The clip that bakes no root motion (the dim note); others are undecoded.
+std::uint32_t clip_static_id = 0;
+int clip_root_motion_state(std::uint32_t clip_id) noexcept {
+    return clip_static_id && clip_id == clip_static_id ? 0 : -1;
 }
 // Browse clips stick figure: the installed rig_info_stub's pose taken back into
 // model space (+X forward, +Y left, +Z up from its first bone), with a stride

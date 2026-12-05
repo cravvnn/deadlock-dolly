@@ -1505,11 +1505,12 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
     float2 uv = MapUV(q.xy);
     if (!OnMap(uv)) return 0.0;
 
-    float4 air = fluidState.SampleLevel(linearClamp, uv, 0);
-    // Do not render fog/sand inside solid building interiors
-    if (air.w > 0.65) return 0.0;
-
     int preset = int(styleA.x + 0.5);
+    float4 air = fluidState.SampleLevel(linearClamp, uv, 0);
+    // Do not render global weather fog/sand inside solid building interiors;
+    // standalone plumes (preset == 0) stay independent of leftover fluid state.
+    if (preset > 0 && air.w > 0.65) return 0.0;
+
     float intensity = styleA.y;
     float ceilH = max(styleA.z, 24.0);
     float densScale = styleA.w;
@@ -1607,7 +1608,9 @@ float SampleVolumeAt(float3 q, float floorZ, bool noisy, out float3 outTint, out
             float vBand = smoothstep(hMin - 16.0, hMin + 16.0, h) *
                           (1.0 - smoothstep(hMax - 24.0, hMax + 24.0, h));
 
-            float n3 = noisy ? SampleGustNoise3D(q - eDir * windTime.z * 90.0, air.xy, 310.0, 1.6) : 0.55;
+            float scroll = emitters[i].dirSpeed.w * 0.14;
+            float2 windDrift = (preset > 0) ? air.xy : float2(0.0, 0.0);
+            float n3 = noisy ? SampleGustNoise3D(q - eDir * windTime.z * scroll, windDrift, 310.0, 1.6) : 0.55;
             float plume = max(core, plumeReach * coneMask) * vBand * lerp(0.55, 1.35, n3);
             float eSigma = plume * emitters[i].colorDensity.w * aw * densScale * 0.014;
             if (eSigma > 1e-5) {
@@ -1884,7 +1887,7 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
     float jitter = Hash3(float3(px, 91.7));
     float3 sun = normalize(sunDir.xyz);
     float phase = 0.45 + 0.55 * saturate(PhaseHG(dot(rayDir, sun), 0.52) * 3.2);
-    float reach = max(styleA.z, 32.0) * kVolumeTop;
+    float reach = max(max(styleA.z, 32.0) * kVolumeTop, volumeBounds.z);
     float climb = max(abs(rayDir.z), 0.02);
 
     float3 scatter = float3(0.0, 0.0, 0.0);
@@ -1990,9 +1993,15 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
 
 // Everything in the air along one view ray, in front of what it hits: the kick-up puffs,
 // then the haze over them. rgb the light they add (premultiplied), a what shows through.
+// Volumetric plumes (world-placed emitters) are marched even with no preset haze, so a
+// Stage plume shows with the weather off.
+bool PlumesOn() {
+    return sunColor.w > 0.5 && styleB.w > 0.5;
+}
+
 float4 AirAlongRay(float2 px, float3 rayDir, float hitDist, bool sky, int preset,
                    float stepScale) {
-    float4 m = (preset == 0 || styleA.y <= 0.001)
+    float4 m = ((preset == 0 || styleA.y <= 0.001) && !PlumesOn())
                    ? float4(0.0, 0.0, 0.0, 1.0)
                    : MarchRay(px, rayDir, hitDist, stepScale);
     if (sunDir.w > 0.5 || wetInfo.z > 0.5) {
@@ -2044,7 +2053,8 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
 
     int preset = int(styleA.x + 0.5);
     bool hasHaze = preset != 0 && styleA.y > 0.001;
-    if (!hasHaze && wetInfo.x <= 0.0) {
+    bool plumes = PlumesOn();
+    if (!hasHaze && !plumes && wetInfo.x <= 0.0) {
         return float4(baseColor, 1.0);
     }
 
@@ -2115,7 +2125,7 @@ float4 EnvCompositePS(FullscreenVSOut i) : SV_Target {
     }
 
     float4 m = float4(0.0, 0.0, 0.0, 1.0);
-    if (hasHaze || wetInfo.z > 0.5) {
+    if (hasHaze || plumes || wetInfo.z > 0.5) {
         if (netInfo.x < 1.5 || !UpsampleMarch(px, depth, m))
             m = AirAlongRay(px, rayDir, hitDist, sky, preset, 1.0);
     }
@@ -2131,7 +2141,7 @@ float4 EnvHalfPS(FullscreenVSOut i) : SV_Target {
     if (!LoadView())
         return float4(0.0, 0.0, 0.0, 1.0);
     int preset = int(styleA.x + 0.5);
-    if ((preset == 0 || styleA.y <= 0.001) && wetInfo.z <= 0.5)
+    if ((preset == 0 || styleA.y <= 0.001) && !PlumesOn() && wetInfo.z <= 0.5)
         return float4(0.0, 0.0, 0.0, 1.0);
     float depth = ReadDepthPx(px);
     float farZ = cameraPos.w > 0.5 ? 1e-5 : (1.0 - 1e-5);
@@ -2619,7 +2629,12 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.sun_color[0] = params.sun_color[0];
     cb.sun_color[1] = params.sun_color[1];
     cb.sun_color[2] = params.sun_color[2];
-    cb.sun_color[3] = params.enable_emitter_plumes ? 1.0f : 0.0f;
+    // The shader's PlumesOn() marches the plumes even with no weather, so only an
+    // explicit standalone request turns them on for an Off preset or zero intensity.
+    const bool weather_marches =
+        params.preset != AtmospherePreset::Off && params.intensity > 0.001f;
+    cb.sun_color[3] =
+        params.enable_emitter_plumes && (weather_marches || params.standalone_plumes) ? 1.0f : 0.0f;
 
     cb.ambient_color[0] = params.ambient_color[0];
     cb.ambient_color[1] = params.ambient_color[1];
@@ -2650,14 +2665,24 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     cb.coating_info[1] = std::clamp(params.coating_drift, 0.0f, 1.0f);
     cb.coating_info[3] = camera.gpu_view ? 1.0f : 0.0f;
     {
-        // Nothing can be lit outside [lowest floor - 18, highest floor + reach], where reach
-        // covers the global volume and every active emitter plume above its floor.
+        // Nothing can be lit outside [z_lo, z_hi], where reach covers the global volume
+        // and every active emitter plume across the map's floor span.
         float reach = std::max(24.0f, params.height_ceiling) * 1.7f;
-        for (uint32_t i = 0; i < clamped_emitters; ++i)
-            if (emitters[i].active_weight > 0.001f)
+        float z_lo = mg.floor_min - 24.0f;
+        float z_hi = mg.floor_max + reach + 24.0f;
+        for (uint32_t i = 0; i < clamped_emitters; ++i) {
+            if (emitters[i].active_weight > 0.001f) {
+                const float r = std::max(emitters[i].radius, 24.0f);
                 reach = std::max(reach, emitters[i].height_max + 48.0f);
-        cb.volume_bounds[0] = mg.floor_min - 24.0f;
-        cb.volume_bounds[1] = mg.floor_max + reach + 24.0f;
+                reach = std::max(reach,
+                                 (emitters[i].world_pos[2] - mg.floor_min) + r * 3.2f + 48.0f);
+                z_lo = std::min(z_lo, emitters[i].world_pos[2] - r * 3.2f - 24.0f);
+                z_hi = std::max(z_hi, emitters[i].world_pos[2] + r * 3.2f + 24.0f);
+            }
+        }
+        z_hi = std::max(z_hi, mg.floor_max + reach + 24.0f);
+        cb.volume_bounds[0] = z_lo;
+        cb.volume_bounds[1] = z_hi;
         cb.volume_bounds[2] = reach;
         cb.volume_bounds[3] = impl_->reach_srv ? 1.0f : 0.0f;
         cb.floor_decode[0] = mg.floor_min;

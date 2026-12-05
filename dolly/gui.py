@@ -683,6 +683,7 @@ class DollyApp:
         self.show_coordinates = tk.BooleanVar(value=False)
         self.app_settings = self._load_app_settings()
         self.allow_mod_overrides = tk.BooleanVar(value=self.app_settings.allow_mod_overrides)
+        self.skip_game_mods = tk.BooleanVar(value=self.app_settings.skip_game_mods)
         # Retain the legacy variable for internal callers; every desktop page is available.
         self.full_editor = tk.BooleanVar(value=True)
         self.video_path = tk.StringVar(value=str(default_video_path(self.project.name,
@@ -763,6 +764,7 @@ class DollyApp:
         self.replay_summary = tk.StringVar(value="Choose your replay folder.")
         self.startup_progress = tk.StringVar(value="Ready when you are.")
         self.startup_cancel = None
+        self._session_origin = None
         self.native_editor_active = False
         # Live schema offsets for the attach camera; queried once per session
         # after startup and republished by editor_session.configure.
@@ -1604,7 +1606,10 @@ class DollyApp:
             self.players_scratch.set(folder)
 
     def _save_ffmpeg_preference(self):
+        saved = False
+
         def save():
+            nonlocal saved
             selected = self.ffmpeg_path.get().strip()
             bundled = bundled_ffmpeg_path()
             if selected and not Path(selected).is_file():
@@ -1612,7 +1617,10 @@ class DollyApp:
             custom = "" if bundled and selected and Path(selected).resolve() == bundled.resolve() else selected
             self._commit_settings(ffmpeg_path=custom)
             self._prewarm_auto_encoder()
+            saved = True
+
         self._guard("Save FFmpeg preference", save)
+        return saved
 
     def _prewarm_auto_encoder(self):
         """Start Auto's test encode now so Record never waits for it on Tk."""
@@ -1628,7 +1636,26 @@ class DollyApp:
         bundled = bundled_ffmpeg_path()
         if bundled:
             self.ffmpeg_path.set(str(bundled))
-            self._save_ffmpeg_preference()
+            if self._save_ffmpeg_preference():
+                self.status_text.set("Using bundled FFmpeg.")
+            return
+        if getattr(sys, "frozen", False):
+            message = ("Bundled FFmpeg is missing from this Dolly folder (antivirus or an "
+                       "incomplete extract may have removed it). Re-extract Dolly or click "
+                       "\"Browse FFmpeg...\" to choose an ffmpeg.exe.")
+            status = "Bundled FFmpeg is missing. Re-extract Dolly or use Browse FFmpeg..."
+        else:
+            message = ("Bundled FFmpeg is not present in this checkout. Click \"Browse FFmpeg...\" "
+                       "to pick an ffmpeg.exe, or run tools/fetch_ffmpeg.py --destination "
+                       "third_party/ffmpeg to stage the pinned build.")
+            status = "Bundled FFmpeg is not present. Use Browse FFmpeg... or run tools/fetch_ffmpeg.py."
+        self.status_text.set(status)
+        try:
+            visible = bool(self.root.winfo_viewable())
+        except Exception:
+            visible = False
+        if visible:
+            self._background_dialog(messagebox.showinfo, "Bundled FFmpeg", message, retry=False)
 
     def _check_updates(self):
         if hasattr(self, "update_manager"):
@@ -1743,6 +1770,17 @@ class DollyApp:
                 "Mixed mod packs will load on the next launch. UI, shader and "
                 "post-processing overrides may appear in captures.")
         self._guard("Save mod loading preference", save)
+
+    def _save_skip_game_mods(self):
+        enabled = bool(self.skip_game_mods.get())
+        try:
+            self._commit_settings(skip_game_mods=enabled)
+        except Exception as exc:
+            self.skip_game_mods.set(self.app_settings.skip_game_mods)
+            self._error("Save vanilla assets preference", exc)
+            return
+        self.status_text.set("The next launch will use stock assets only (installed mods skipped)." if enabled
+                             else "The next launch will load installed mods as usual.")
 
     def _depth_toggled(self):
         # A depth master is a paired, render-paced export: capture exactly one
@@ -3486,6 +3524,103 @@ class DollyApp:
             self._guard("Launch options", operation)
         ttk.Button(body, text="Save options", style="Primary.TButton", command=save).grid(row=2, column=0, sticky="e", pady=self._px((24, 0)))
 
+    @staticmethod
+    def _normalize_demo_ref(demo_path):
+        text = str(demo_path or "").strip()
+        if not text:
+            return ""
+        try:
+            return os.path.normcase(os.path.normpath(os.path.abspath(text)))
+        except OSError:
+            return os.path.normcase(text)
+
+    def _project_work_summary(self):
+        """Short labels describing authored work currently open in ``self.project``."""
+        project = getattr(self, "project", None)
+        if project is None:
+            return []
+        parts = []
+        objects = getattr(project, "objects", None) or ()
+        if objects:
+            parts.append(f"{len(objects)} placed {'object' if len(objects) == 1 else 'objects'}")
+        keyframes = getattr(project, "keyframes", None) or ()
+        if keyframes:
+            parts.append(f"{len(keyframes)} {'camera' if len(keyframes) == 1 else 'cameras'}")
+        timeline = getattr(project, "anim_timeline", None)
+        has_anim = False
+        if isinstance(timeline, dict):
+            from . import anim_timeline
+            has_anim = anim_timeline.has_tracks(timeline) or bool(timeline.get("fx"))
+        if has_anim:
+            parts.append("animation tracks")
+        if not parts and getattr(self, "dirty", False):
+            parts.append("unsaved edits")
+        return parts
+
+    def _confirm_session_carryover(self, target_mode, target_ref):
+        """Prompt before carrying an existing scene across Stage/Replay or into a
+        different .dem replay. Returns True to proceed with launch, False to cancel."""
+        items = self._project_work_summary()
+        if not items:
+            return True
+        origin = getattr(self, "_session_origin", None)
+        project = self.project
+        has_stage_scene = bool(getattr(project, "objects", None)) or (
+            isinstance(getattr(project, "anim_timeline", None), dict)
+            and bool(project.anim_timeline.get("clips") or project.anim_timeline.get("poses")
+                     or project.anim_timeline.get("moves") or project.anim_timeline.get("fx")))
+        if origin is not None:
+            origin_mode, origin_ref = origin
+            if origin_mode == target_mode:
+                if not origin_ref or not target_ref or origin_ref == target_ref:
+                    return True
+                summary = ", ".join(items)
+                if target_mode == "replay":
+                    prev_name = Path(origin_ref).name or "the previous replay"
+                    next_name = Path(target_ref).name or "this replay"
+                    message = (f"You are switching to a different replay ({next_name}), and your current "
+                               f"shot still has {summary} from {prev_name}.\n\n"
+                               "Would you like to save first and start fresh, start fresh without saving, "
+                               "or keep this scene?")
+                else:
+                    message = (f"You are switching to a different stage map ({target_ref}), and your current "
+                               f"shot still has {summary} from {origin_ref}.\n\n"
+                               "Would you like to save first and start fresh, start fresh without saving, "
+                               "or keep this scene?")
+            else:
+                from_label = "Stage mode" if origin_mode == "stage" else "Replay mode"
+                to_label = "Replay mode" if target_mode == "replay" else "Stage mode"
+                summary = ", ".join(items)
+                message = (f"Your current shot still has {summary} from {from_label}. "
+                           f"Starting {to_label} will carry them into the new session unless you start fresh.\n\n"
+                           "Would you like to save first?")
+        elif target_mode == "replay" and has_stage_scene:
+            summary = ", ".join(items)
+            message = (f"Your current shot has {summary} from a Stage scene. "
+                       "Starting Replay mode will carry them into the replay unless you start fresh.\n\n"
+                       "Would you like to save first?")
+        else:
+            return True
+        choice = messagebox.askthreechoice(
+            "Keep current scene?",
+            message,
+            "Save & start fresh",
+            "Start fresh",
+            "Keep scene",
+            parent=self.root,
+        )
+        if choice is None:
+            return False
+        if choice == "first":
+            if not self.save():
+                return False
+            self._reset_project_fresh()
+            return True
+        if choice == "second":
+            self._reset_project_fresh()
+            return True
+        return True
+
     def _start_editing_session(self):
         mode = getattr(self, "session_mode", None)
         if mode is not None and mode.get() == "stage":
@@ -3509,6 +3644,11 @@ class DollyApp:
             owned = dict(game_path=game, demo_path=demo,
                          replay_folder=self.replay_folder.get().strip(), launch_options=self.launch_options.get().strip())
             replace(self.app_settings, **owned)  # Validate before launching.
+            if getattr(self, "busy", False) is True or isinstance(getattr(self, "_bone_picker_context", None), dict):
+                raise ValueError("Finish the current operation before launching a new session.")
+            demo_ref = self._normalize_demo_ref(demo)
+            if not self._confirm_session_carryover("replay", demo_ref):
+                return
             cancel = threading.Event()
             protocol = "vconsole" if self.protocol.get() == "VConsole" else "netcon"
             native = self.camera_driver.get() == "Native (experimental)"
@@ -3531,6 +3671,7 @@ class DollyApp:
                 if native:
                     self._editing_started(result)
                 else:
+                    self._session_origin = ("replay", demo_ref)
                     self.startup_cancel = None
                     self.startup_bar.stop()
                     self._session_result(result)
@@ -3567,6 +3708,10 @@ class DollyApp:
             graphics_options = graphics_launch_options(self)
             owned = dict(game_path=game, launch_options=self.launch_options.get().strip())
             replace(self.app_settings, **owned)  # Validate before launching.
+            if getattr(self, "busy", False) is True or isinstance(getattr(self, "_bone_picker_context", None), dict):
+                raise ValueError("Finish the current operation before launching a new session.")
+            if not self._confirm_session_carryover("stage", stage_map):
+                return
             cancel = threading.Event()
             protocol = "vconsole" if self.protocol.get() == "VConsole" else "netcon"
             mod_options = self._mod_launch_options()
@@ -3600,15 +3745,21 @@ class DollyApp:
         # Keep the driver the user selected; the live indicator reports which
         # backend the running session actually uses.
         if isinstance(result, dict) and result.get("stage_map"):
+            self._session_origin = ("stage", str(result["stage_map"]))
             from .stage_mode import STAGE_READY_MESSAGE
             self.startup_progress.set(STAGE_READY_MESSAGE)
         else:
+            demo = getattr(self.controller, "_demo", None) or self.demo_path.get().strip()
+            if demo:
+                self._session_origin = ("replay", self._normalize_demo_ref(demo))
             self.startup_progress.set("Replay paused and ready. Return to Deadlock to frame your first camera.")
         self.status_text.set("Use your editor shortcut to open the in-game panel. F7 opens the console.")
         graphics = self.controller._startup_evidence.get("graphics_profile", {})
         if graphics.get("warning"):
             self.status_text.set(graphics["warning"])
             self._log(json.dumps(graphics, indent=2))
+        if not (isinstance(result, dict) and result.get("stage_map")):
+            self._offer_replay_tick_rate(result)
         editor_session.configure(self)
         self._ensure_pose_library_index()
         self._ensure_particle_catalog()
@@ -4236,6 +4387,12 @@ class DollyApp:
         from . import object_picker as picks
         from .vpk_thumbnails import LIGHT_LABELS
         def operation():
+            if str(label) == "Plume":
+                position, _yaw = self._scene_spawn_point()
+                self.project = picks.place_plume(self.project, position)
+                self._scene_selected = len(self.project.objects) - 1
+                self._scene_after_change("Placed a volumetric plume.")
+                return
             light_type = next((key for key, text in LIGHT_LABELS.items()
                                if text == str(label)), None)
             if light_type is None:
@@ -4458,11 +4615,16 @@ class DollyApp:
             elif field == "flags":
                 visible = bool(self.scene_object_vars["visible"].get())
                 visible_changed = visible != bool(base.objects[index].visible)
+                fog = {}
+                fog_var = self.scene_object_vars.get("volumetric_fog")
+                if item.is_light and fog_var is not None:
+                    fog["volumetric_fog"] = bool(fog_var.get())
                 candidate = picks.set_properties(
                     candidate if visible_changed else self.project, index,
                     visible=visible,
                     cast_shadows=bool(self.scene_object_vars["cast_shadows"].get()),
-                    include_in_players=bool(self.scene_object_vars["include_in_players"].get()))
+                    include_in_players=bool(self.scene_object_vars["include_in_players"].get()),
+                    **fog)
             elif field == "color":
                 candidate = picks.set_properties(
                     candidate, index,
@@ -4470,18 +4632,30 @@ class DollyApp:
                            self._scene_number("color_g", "Green", 0.0, 1.0),
                            self._scene_number("color_b", "Blue", 0.0, 1.0)])
             elif field == "intensity":
-                candidate = picks.set_properties(
-                    candidate, index, intensity=self._scene_number("intensity", "Intensity", 0.0, 100.0))
+                # A plume's intensity is its density (0..4): the shared slider clamps to it.
+                value = self._scene_number("intensity", "Intensity", 0.0, 100.0)
+                if item.is_plume:
+                    from .object_model import PLUME_DENSITY_MAX
+                    value = min(value, PLUME_DENSITY_MAX)
+                candidate = picks.set_properties(candidate, index, intensity=value)
             elif field == "radius":
-                candidate = picks.set_properties(
-                    candidate, index, radius=self._scene_number("radius", "Radius", 16.0, 16384.0))
+                value = self._scene_number("radius", "Radius", 16.0, 16384.0)
+                if item.is_plume:
+                    from .object_model import PLUME_RADIUS_MAX, PLUME_RADIUS_MIN
+                    value = min(max(value, PLUME_RADIUS_MIN), PLUME_RADIUS_MAX)
+                candidate = picks.set_properties(candidate, index, radius=value)
             elif field in ("inner_cone", "outer_cone"):
-                candidate = picks.set_properties(
-                    candidate, index,
-                    inner_cone=self._scene_number("inner_cone", "Inner cone", 0.0, 89.0),
-                    outer_cone=self._scene_number("outer_cone", "Outer cone", 1.0, 89.5))
+                inner = self._scene_number("inner_cone", "Inner cone", 0.0, 89.0)
+                outer = self._scene_number("outer_cone", "Outer cone", 1.0, 89.5)
+                if item.is_plume:
+                    # A plume has one cone (89.5 spreads every way).
+                    from .object_model import PLUME_CONE_MIN
+                    inner, outer = 0.0, max(outer, PLUME_CONE_MIN)
+                candidate = picks.set_properties(candidate, index,
+                                                 inner_cone=inner, outer_cone=outer)
             elif field == "softness":
-                if not item.is_light:
+                # A light's softness, or a plume's jet speed (100 % = 2000 u/s).
+                if not (item.is_light or item.is_plume):
                     return
                 percent = self._scene_number("softness", "Softness", 0.0, 100.0)
                 candidate = picks.set_properties(
@@ -5455,6 +5629,9 @@ class DollyApp:
 
     def _mod_launch_options(self):
         mod_options = {"allow_mod_overrides": True} if self.allow_mod_overrides.get() else {}
+        skip = getattr(self, "skip_game_mods", None)
+        if skip is not None and skip.get():
+            mod_options["skip_game_mods"] = True
         if getattr(self.app_settings, "nvidia_dlss", False):
             mod_options["nvidia_dlss"] = True
         return mod_options
@@ -5984,7 +6161,8 @@ class DollyApp:
         snap_pending = bool(getattr(self, "_attach_snap_pending", False))
         if not (preview or snap_pending) or (preview and snap_pending):
             return
-        index = self._selection_index(self.camera_tree)
+        from .bone_picker import _selected_camera_index
+        index = _selected_camera_index(self)
         if index is None or not 0 <= index < len(self.project.keyframes):
             return
         key = self.project.keyframes[index]
@@ -6902,9 +7080,8 @@ class DollyApp:
             return False
         return self.save() if choice else True
 
-    def new(self):
-        if not self._allow_discard():
-            return
+    def _reset_project_fresh(self):
+        """Clear the open shot/scene to a fresh Untitled shot without prompting."""
         self.project = Project(name="Untitled shot", keyframes=[], tracks=[],
                                interpolation=self.interpolation.get())
         self.shot_history.reset(self.project)
@@ -6917,8 +7094,14 @@ class DollyApp:
         self._anim_clip_staged = None
         self.file_path = None
         self.dirty = False
+        self._session_origin = None
         self._refresh_project()
         self._set_time(0)
+
+    def new(self):
+        if not self._allow_discard():
+            return
+        DollyApp._reset_project_fresh(self)
 
     def open(self):
         if not self._allow_discard():
@@ -6941,6 +7124,7 @@ class DollyApp:
             self._anim_clip_staged = None
             self.file_path = Path(path)
             self.dirty = False
+            self._session_origin = None
             self._refresh_project()
             self._set_time(0)
             if self.full_editor.get():

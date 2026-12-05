@@ -590,6 +590,106 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     }
     }
 }
+// A volumetric plume's staging guide in its own tint: an origin ring, the jet
+// arrow along its aim (longer for a faster jet), dashed cone rays and the
+// ellipse they end on (a sphere-like ring set for Omni).
+void draw_plume_helper(ImDrawList* dl, const VisualizationView& view, const ss::Item& item,
+                       bool selected, float scale) {
+    ss::Transform transform{};
+    if (!ss::build_transform(item, transform))
+        return;
+    const Vec3 origin{transform.position[0], transform.position[1], transform.position[2]};
+    const Vec3 forward{transform.forward[0], transform.forward[1], transform.forward[2]};
+    const double radius =
+        std::clamp(double(item.radius), double(ss::kPlumeRadiusMin), double(ss::kPlumeRadiusMax));
+    const double jet = std::clamp(double(item.softness), 0.0, 1.0);
+    const double reach = std::clamp(radius * (0.6 + 0.8 * jet), 24.0, 480.0);
+    const ImVec4 source{std::clamp(item.color[0], 0.0f, 1.0f),
+                        std::clamp(item.color[1], 0.0f, 1.0f),
+                        std::clamp(item.color[2], 0.0f, 1.0f), 1.0f};
+    const float alpha = selected ? 0.75f : 0.32f;
+    const ImU32 colour = tint(source, alpha);
+    const ImU32 quiet = tint(source, alpha * 0.55f);
+    const float weight = 1.2f * scale;
+    Vec3 helper = std::abs(forward[2]) > 0.95 ? Vec3{1, 0, 0} : Vec3{0, 0, 1};
+    Vec3 right{forward[1] * helper[2] - forward[2] * helper[1],
+               forward[2] * helper[0] - forward[0] * helper[2],
+               forward[0] * helper[1] - forward[1] * helper[0]};
+    const double right_length =
+        std::sqrt(right[0] * right[0] + right[1] * right[1] + right[2] * right[2]);
+    if (!(right_length > 1e-6))
+        return;
+    for (double& value : right)
+        value /= right_length;
+    const Vec3 up{right[1] * forward[2] - right[2] * forward[1],
+                  right[2] * forward[0] - right[0] * forward[2],
+                  right[0] * forward[1] - right[1] * forward[0]};
+    auto ring = [&](const Vec3& centre, const Vec3& a, const Vec3& b, double size, ImU32 ink) {
+        std::array<Vec3, 32> points{};
+        for (int index = 0; index < 32; ++index) {
+            const double angle = 6.283185307179586 * index / 32.0;
+            const double c = std::cos(angle) * size, s = std::sin(angle) * size;
+            points[std::size_t(index)] = {centre[0] + a[0] * c + b[0] * s,
+                                          centre[1] + a[1] * c + b[1] * s,
+                                          centre[2] + a[2] * c + b[2] * s};
+        }
+        polyline(dl, view, points.data(), 32, true, ink, weight);
+    };
+    auto dashed = [&](const Vec3& from, const Vec3& to, ImU32 ink) {
+        constexpr int kDashes = 8;
+        for (int dash = 0; dash < kDashes; ++dash) {
+            const double t0 = double(dash) / kDashes, t1 = (dash + 0.55) / kDashes;
+            const Vec3 a{from[0] + (to[0] - from[0]) * t0, from[1] + (to[1] - from[1]) * t0,
+                         from[2] + (to[2] - from[2]) * t0};
+            const Vec3 b{from[0] + (to[0] - from[0]) * t1, from[1] + (to[1] - from[1]) * t1,
+                         from[2] + (to[2] - from[2]) * t1};
+            ImVec2 sa{}, sb{};
+            if (project_world(view, a, sa) && project_world(view, b, sb))
+                dl->AddLine(sa, sb, ink, weight);
+        }
+    };
+    // Origin ring: the emitter's core.
+    ring(origin, right, up, std::min(radius * 0.18, 48.0), colour);
+    const bool omni = item.outer_cone >= ss::kPlumeConeMax;
+    if (omni) {
+        // Omni spreads every way: three great circles of its reach.
+        const Vec3 x{1, 0, 0}, y{0, 1, 0}, z{0, 0, 1};
+        ring(origin, x, y, reach, quiet);
+        ring(origin, x, z, reach, quiet);
+        ring(origin, y, z, reach, quiet);
+        return;
+    }
+    const Vec3 tip{origin[0] + forward[0] * reach, origin[1] + forward[1] * reach,
+                   origin[2] + forward[2] * reach};
+    ImVec2 a{}, b{};
+    if (project_world(view, origin, a) && project_world(view, tip, b)) {
+        dl->AddLine(a, b, colour, weight * 1.3f);
+        const ImVec2 direction(b.x - a.x, b.y - a.y);
+        const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y);
+        if (length > 8 * scale) {
+            const ImVec2 unit(direction.x / length, direction.y / length);
+            const float head = 8 * scale;
+            dl->AddTriangleFilled(b,
+                                  ImVec2(b.x - unit.x * head - unit.y * head * .55f,
+                                         b.y - unit.y * head + unit.x * head * .55f),
+                                  ImVec2(b.x - unit.x * head + unit.y * head * .55f,
+                                         b.y - unit.y * head - unit.x * head * .55f),
+                                  colour);
+        }
+    }
+    const double cone = std::clamp(double(item.outer_cone), double(ss::kPlumeConeMin), 80.0) *
+                        3.14159265358979323846 / 180.0;
+    const double spread = std::tan(cone) * reach;
+    ring(tip, right, up, spread, quiet);
+    for (int index = 0; index < 4; ++index) {
+        const double angle = 1.5707963267948966 * index;
+        const double c = std::cos(angle) * spread, s = std::sin(angle) * spread;
+        const Vec3 edge{tip[0] + right[0] * c + up[0] * s, tip[1] + right[1] * c + up[1] * s,
+                        tip[2] + right[2] * c + up[2] * s};
+        dashed(origin, edge, quiet);
+    }
+}
+
 // Limb IK targets live in the character's model space; the viewport works in
 // world space through the root the last solve published.
 constexpr double kIkAxisLength = 14.0;  // model units of a diamond's axis arms
@@ -734,6 +834,13 @@ void OverlayPanel::clear_sandbox_override() noexcept {
         ik.override_until = -1;
         ik.override_seq = 0;
     }
+    auto& bone_modal = rail_design_->sandbox.bone_modal;
+    if (!bone_modal.active && bone_modal.pelvis_hold) {
+        scene_sandbox_runtime::clear_ik_drag_override();
+        bone_modal.pelvis_hold = false;
+        bone_modal.pelvis_until = -1;
+        bone_modal.pelvis_seq = 0;
+    }
 }
 void OverlayPanel::cancel_sandbox_interaction() noexcept {
     cancel_anim_interaction();
@@ -767,6 +874,16 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.ik_drag.override_until = -1;
     sandbox.ik_drag.override_seq = 0;
     sandbox.ik_hover = sandbox.ik_hover_axis = -1;
+    auto& bone_modal = sandbox.bone_modal;
+    if (bone_modal.active)
+        bone_modal.kind == 0 ? scene_sandbox_runtime::clear_bone_drag_override()
+                             : scene_sandbox_runtime::clear_ik_drag_override();
+    if (bone_modal.pelvis_hold && !bone_modal.active)
+        scene_sandbox_runtime::clear_ik_drag_override();
+    bone_modal.active = false;
+    bone_modal.pelvis_hold = false;
+    bone_modal.pelvis_until = -1;
+    bone_modal.pelvis_seq = 0;
     clear_drawer_drags(sandbox);
     sandbox.orbit.active = false;
     sandbox.orbit.pending = false;
@@ -778,6 +895,17 @@ void OverlayPanel::cancel_sandbox_interaction() noexcept {
     sandbox.gizmo.surface_snap = sandbox.gizmo.surface_hit = false;
     sandbox.fx_browser.open = false;
     sandbox.fx_browser.rect = ImVec4();
+    anim_.fx_add_override = false;
+    anim_.fx_add_time = -1.0;
+    timeline_bar_drag_ = 0;
+    timeline_ruler_scrubbing_ = false;
+    timeline_panning_ = false;
+    curve_anim_panning_ = false;
+    if (curve_anim_scrubbing_) {
+        curve_anim_scrubbing_ = false;
+        scene_sandbox_runtime::clear_anim_scrub();
+    }
+    cancel_position_graph();
     clip_browser_frame(*rail_design_, true);
     weather_runtime::clear_surface_probe();
     weather_runtime::clear_surface_snapshot();
@@ -1435,6 +1563,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         sandbox.ik_drag.override_until = -1;
         sandbox.ik_drag.override_seq = 0;
         sandbox.ik_hover = sandbox.ik_hover_axis = -1;
+        auto& bone_modal = sandbox.bone_modal;
+        if (bone_modal.active)
+            bone_modal.kind == 0 ? scene_sandbox_runtime::clear_bone_drag_override()
+                                 : scene_sandbox_runtime::clear_ik_drag_override();
+        if (bone_modal.pelvis_hold && !bone_modal.active)
+            scene_sandbox_runtime::clear_ik_drag_override();
+        bone_modal.active = false;
+        bone_modal.pelvis_hold = false;
         weather_runtime::clear_surface_probe();
         weather_runtime::clear_surface_snapshot();
     };
@@ -1560,6 +1696,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     return i;
             return unsigned(scene_sandbox::kMaxItems);
         }();
+        Vec3 gizmo_walked{};
+        if (index < scene_count && scene.items[index].rig()) {
+            if (const auto info = scene_sandbox_runtime::rig_info(gizmo.uid);
+                info && info->has_root_motion_offset) {
+                for (int axis = 0; axis < 3; ++axis)
+                    gizmo_walked[std::size_t(axis)] = double(info->root_motion_world[axis]);
+            }
+        }
         const auto cancel = [&] {
             if (gizmo.override_active)
                 scene_sandbox_runtime::clear_drag_override();
@@ -1635,12 +1779,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const bool snap_move = sandbox.snap_grid || mods.snap;
             if (io.MouseWheel != 0.0f) {
                 const Vec3 camera{view.pose[0], view.pose[1], view.pose[2]};
-                Vec3 held{gizmo.live[0], gizmo.live[1], gizmo.live[2]};
+                Vec3 held{gizmo.live[0] + gizmo_walked[0], gizmo.live[1] + gizmo_walked[1],
+                          gizmo.live[2] + gizmo_walked[2]};
                 if (object_push_pull_scaled(camera, held, double(io.MouseWheel),
                                             scrub::GizmoRate(mods), snap_move,
                                             double(ss::kPositionLimit))) {
                     for (int axis = 0; axis < 3; ++axis)
-                        gizmo.live[axis] = held[axis];
+                        gizmo.live[axis] = std::clamp(held[axis] - gizmo_walked[axis],
+                                                      -double(ss::kPositionLimit),
+                                                      double(ss::kPositionLimit));
                     gizmo.base_mouse = io.MousePos;
                     for (int axis = 0; axis < 7; ++axis)
                         gizmo.base[axis] = gizmo.live[axis];
@@ -1650,7 +1797,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const double factor = scrub::GizmoRate(mods);
             const double dx = (double(io.MousePos.x) - double(gizmo.base_mouse.x)) * factor;
             const double dy = (double(io.MousePos.y) - double(gizmo.base_mouse.y)) * factor;
-            const Vec3 origin{gizmo.base[0], gizmo.base[1], gizmo.base[2]};
+            const Vec3 origin{gizmo.base[0] + gizmo_walked[0], gizmo.base[1] + gizmo_walked[1],
+                              gizmo.base[2] + gizmo_walked[2]};
             double* live = gizmo.live;
             if (gizmo.axis >= 0 && gizmo.axis < 3) {
                 Vec3 axis{};
@@ -1715,10 +1863,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             Vec3 hit{};
             int source = 1;
             double snapped[3]{};
-            gizmo.surface_hit =
+            const bool have_surface =
                 in_scene && !weather_runtime::surface_snapshot_pending() &&
-                surface_point_at(view, io.MousePos, hit, source, false) &&
-                ss::surface_snap_position(gizmo.live, hit.data(), gizmo.axis, snapped);
+                surface_point_at(view, io.MousePos, hit, source, false);
+            const double adjusted_hit[3]{hit[0] - gizmo_walked[0], hit[1] - gizmo_walked[1],
+                                         hit[2] - gizmo_walked[2]};
+            gizmo.surface_hit =
+                have_surface &&
+                ss::surface_snap_position(gizmo.live, adjusted_hit, gizmo.axis, snapped);
             if (!gizmo.surface_hit) {
                 apply_move(mods);
                 return;
@@ -1785,7 +1937,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         if (scene_chord_pressed(
                                 SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), true))
                             pressed_axis = axis;
-                const Vec3 pivot{gizmo.start[0], gizmo.start[1], gizmo.start[2]};
+                const Vec3 pivot{gizmo.start[0] + gizmo_walked[0],
+                                 gizmo.start[1] + gizmo_walked[1],
+                                 gizmo.start[2] + gizmo_walked[2]};
                 ImVec2 centre = gizmo.start_mouse;
                 project_world(view, pivot, centre);
                 const double from_x = double(io.MousePos.x) - double(centre.x);
@@ -2194,11 +2348,27 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             clear_ik_drag();
     }
 
+    // Where a walking character's mesh stands: its clip's root motion carries
+    // it away from the object's own position. The marker, its hit target and
+    // the gizmo draw there; a gizmo drag still edits the object's position, so
+    // the offset only moves where the handles are shown.
+    std::array<Vec3, scene_sandbox::kMaxItems> walked{};
+    for (unsigned index = 0; index < scene_count; ++index) {
+        const auto& item = scene.items[index];
+        if (!item.uid || !item.rig())
+            continue;
+        const auto info = scene_sandbox_runtime::rig_info(item.uid);
+        if (info && info->uid == item.uid && info->has_root_motion_offset)
+            for (int axis = 0; axis < 3; ++axis)
+                walked[index][std::size_t(axis)] = double(info->root_motion_world[axis]);
+    }
     std::array<Marker, scene_sandbox::kMaxItems> markers{};
     for (unsigned index = 0; index < scene_count; ++index) {
         const ss::Item preview = live_item(scene.items[index]);
         Marker& marker = markers[index];
-        const Vec3 origin{preview.position[0], preview.position[1], preview.position[2]};
+        const Vec3 origin{preview.position[0] + walked[index][0],
+                          preview.position[1] + walked[index][1],
+                          preview.position[2] + walked[index][2]};
         VisualizationPoint projected{};
         marker.on_screen = project_visualization_point(view, origin, projected);
         marker.screen = ImVec2(projected.x, projected.y);
@@ -2330,6 +2500,29 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const auto& item = scene.items[index];
         if (item.is_light)
             draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
+        else if (item.plume())
+            draw_plume_helper(dl, view, live_item(item), index == sandbox.selected, scale);
+    }
+    // A held Plume tile stages its guide at the drop point with the plume
+    // defaults (dolly/object_model.py PLUME_*), jetting straight up.
+    if (sandbox.drag_active && sandbox.drag_kind == 1 && drop_ready &&
+        sandbox.drag_id == ss::kPlacePlume) {
+        ss::Item staged{};
+        staged.flags = ss::kRowVisible | ss::kRowPlume;
+        for (int axis = 0; axis < 3; ++axis)
+            staged.position[axis] = float(drop_point[axis]);
+        staged.angles[0] = -90.0f;
+        staged.angles[1] = sandbox.drag_yaw;
+        staged.scale = 1.0f;
+        staged.color[0] = 0.76f;
+        staged.color[1] = 0.80f;
+        staged.color[2] = 0.86f;
+        staged.intensity = 1.0f;
+        staged.radius = 320.0f;
+        staged.outer_cone = 63.3f;
+        staged.softness = 0.325f;
+        draw_plume_helper(dl, view, staged, true, scale);
+        sandbox.drag_light_helper_frame = ImGui::GetFrameCount();
     }
     // A held light tile stages its footprint live at the drop point, with the
     // defaults a drop places (dolly/object_model.py) and the held yaw.
@@ -2455,6 +2648,325 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
 
+    // The bone a modal G / R reaches: the picked bone of the selected
+    // character, in the Rig drawer (bones shown or not) or, with the drawer
+    // shut, after a viewport click picked it. Otherwise the keys keep
+    // transforming the whole object.
+    auto bone_info = rig_live;
+    int bone_index = rig_picked;
+    if (!bone_info && rig_mode && sandbox.rig_bone_key && sandbox.selected < scene_count &&
+        scene.items[sandbox.selected].rig()) {
+        bone_info = scene_sandbox_runtime::rig_info(scene.items[sandbox.selected].uid);
+        if (bone_info) {
+            const std::size_t count =
+                std::min(bone_info->names.size(), bone_info->world_origins.size() / 3);
+            for (std::size_t bone = 0; bone < count; ++bone)
+                if (rig::bone_key(bone_info->names[bone]) == sandbox.rig_bone_key)
+                    bone_index = int(bone);
+        }
+    }
+    const bool bone_target =
+        bone_info && bone_index >= 0 && sandbox.rig_bone_key != 0 &&
+        sandbox.selected < scene_count && bone_info->uid == scene.items[sandbox.selected].uid &&
+        std::size_t(bone_index) < bone_info->world_origins.size() / 3 &&
+        (rig_mode || (sandbox.rig_show_bone &&
+                      sandbox.rig_bone_viewport_uid == scene.items[sandbox.selected].uid));
+    // The rings of `bone` at `angles` (the modal rotate's axes and facing).
+    const auto bone_rings = [&](const scene_sandbox_runtime::RigInfo& info, int bone,
+                                const rig::BoneAngles& angles, rig::RingShape& out) {
+        if (bone < 0 || std::size_t(bone) >= info.world_origins.size() / 3)
+            return false;
+        rig::RingCamera camera{};
+        for (int axis = 0; axis < 6; ++axis)
+            camera.pose[axis] = view.pose[std::size_t(axis)];
+        camera.horizontal_fov = view.horizontal_fov;
+        camera.width = view.width;
+        camera.height = view.height;
+        rig::Quat frame = info.root_rotation;
+        if (info.frames.size() >= (std::size_t(bone) + 1) * 4) {
+            const float* q = &info.frames[std::size_t(bone) * 4];
+            frame = rig::Quat{q[0], q[1], q[2], q[3]};
+        }
+        const double centre[3]{info.world_origins[std::size_t(bone) * 3],
+                               info.world_origins[std::size_t(bone) * 3 + 1],
+                               info.world_origins[std::size_t(bone) * 3 + 2]};
+        return rig::build_rings(camera, centre, frame, angles, rig::kRingRadiusPx * scale, out);
+    };
+    auto& bm = sandbox.bone_modal;
+    // A pelvis commit holds its live height until DLYRIG01 shows it.
+    if (!bm.active && bm.pelvis_hold) {
+        rig::Pose keyed_pose;
+        const rig::Pose* pose =
+            rig_shown_pose(sandbox, bm.pelvis_uid, rig_poses.get(), now, keyed_pose);
+        const bool reflected = pose && std::abs(pose->ik.pelvis_z - bm.pelvis_z) < .05f;
+        const bool superseded = rig_poses && rig_poses->sequence != bm.pelvis_seq;
+        if (reflected || superseded || now > bm.pelvis_until) {
+            if (!ik_drag.active && !ik_drag.override_active)
+                scene_sandbox_runtime::clear_ik_drag_override();
+            bm.pelvis_hold = false;
+        }
+    }
+    if (bm.active) {
+        unsigned index = unsigned(scene_sandbox::kMaxItems);
+        for (unsigned i = 0; i < scene_count; ++i)
+            if (scene.items[i].uid == bm.uid)
+                index = i;
+        const auto info = scene_sandbox_runtime::rig_info(bm.uid);
+        const std::size_t bones =
+            info ? std::min(info->names.size(), info->world_origins.size() / 3) : 0;
+        const ImGuiID hit_id = ImGui::GetID("##sandbox-scene-hit");
+        const auto cancel = [&] {
+            bm.kind == 0 ? scene_sandbox_runtime::clear_bone_drag_override()
+                         : scene_sandbox_runtime::clear_ik_drag_override();
+            for (int axis = 0; axis < 3; ++axis)
+                bm.live[axis] = bm.start[axis];
+            bm.active = false;
+        };
+        const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape);
+        if (escape || index >= scene_count || !info || bm.bone < 0 ||
+            std::size_t(bm.bone) >= bones) {
+            if (escape)
+                ImGui::SetKeyOwner(ImGuiKey_Escape, hit_id, ImGuiInputFlags_LockThisFrame);
+            cancel();
+        } else {
+            // Ctrl fine, Shift fast, Alt snap (as every viewport gesture); a
+            // change folds the travel so far into the base, so nothing jumps.
+            const bool alt = ImGui::GetKeyData(ImGuiMod_Alt)->Down;
+            const scrub::Mods mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, alt);
+            if (mods.snap)
+                ImGui::SetKeyOwner(ImGuiMod_Alt, ImGui::GetID("##sandbox-bone-modal-snap"),
+                                   ImGuiInputFlags_LockUntilRelease);
+            const bool rmb_clicked =
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right, ImGuiInputFlags_None, hit_id);
+            const bool lmb_clicked =
+                ImGui::IsMouseClicked(ImGuiMouseButton_Left, ImGuiInputFlags_None, hit_id);
+            const bool enter_pressed =
+                ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, hit_id) ||
+                ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, hit_id);
+            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, hit_id,
+                               lmb_clicked ? ImGuiInputFlags_LockUntilRelease
+                                           : ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_MouseRight, hit_id,
+                               rmb_clicked ? ImGuiInputFlags_LockUntilRelease
+                                           : ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_Enter, hit_id, ImGuiInputFlags_LockThisFrame);
+            ImGui::SetKeyOwner(ImGuiKey_KeypadEnter, hit_id, ImGuiInputFlags_LockThisFrame);
+            if (rmb_clicked) {
+                cancel();
+                modal_click = true;
+            } else {
+                const std::size_t bone = std::size_t(bm.bone);
+                const Vec3 origin{info->world_origins[bone * 3], info->world_origins[bone * 3 + 1],
+                                  info->world_origins[bone * 3 + 2]};
+                ImVec2 centre = bm.start_mouse;
+                project_world(view, origin, centre);
+                const double from_x = double(io.MousePos.x) - double(centre.x);
+                const double from_y = double(io.MousePos.y) - double(centre.y);
+                const double distance = std::sqrt(from_x * from_x + from_y * from_y);
+                int pressed_axis = -1;
+                if (bm.kind != 2)
+                    for (int axis = 0; axis < 3; ++axis)
+                        if (scene_chord_pressed(
+                                SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), true))
+                            pressed_axis = axis;
+                if (pressed_axis >= 0) {
+                    const ImGuiKey axis_key = imgui_key_for_vk(
+                        editor_scene_key(SceneKey(unsigned(SceneKey::AxisX) +
+                                                  unsigned(pressed_axis)))
+                            .vk);
+                    if (axis_key != ImGuiKey_None)
+                        ImGui::SetKeyOwner(axis_key, hit_id, ImGuiInputFlags_LockThisFrame);
+                    // Lock (or, pressed again, free) the axis and restart from
+                    // the start pose, so earlier travel snaps onto the axis.
+                    bm.axis = bm.axis == pressed_axis ? -1 : pressed_axis;
+                    for (int axis = 0; axis < 3; ++axis)
+                        bm.base[axis] = bm.live[axis] = bm.start[axis];
+                    bm.base_mouse = bm.start_mouse;
+                    bm.turn = 0;
+                    bm.prev_angle = std::atan2(-from_y, from_x);
+                    bm.mods = mods.bits();
+                }
+                if (mods.bits() != bm.mods) {
+                    bm.mods = mods.bits();
+                    for (int axis = 0; axis < 3; ++axis)
+                        bm.base[axis] = bm.live[axis];
+                    bm.base_mouse = io.MousePos;
+                    bm.turn = 0;
+                }
+                const bool axis_reset = pressed_axis >= 0;
+                const double rate = scrub::GizmoRate(mods);
+                if (bm.kind == 0) {
+                    // Turn with the pointer around the bone's projected origin
+                    // (unwrapped, so it can pass a full turn), about the
+                    // locked ring or the one facing the camera most.
+                    const double angle = std::atan2(-from_y, from_x);
+                    const double step = std::remainder(angle - bm.prev_angle, 2 * kModalPi);
+                    bm.prev_angle = angle;
+                    if (distance >= 4.0 * double(scale) && std::isfinite(step))
+                        bm.turn += step * 180.0 / kModalPi;
+                    const int which = bm.axis >= 0 ? bm.axis : std::clamp(bm.auto_axis, 0, 2);
+                    const float* a = bm.axes[which];
+                    const double toward = (view.pose[0] - origin[0]) * a[0] +
+                                          (view.pose[1] - origin[1]) * a[1] +
+                                          (view.pose[2] - origin[2]) * a[2];
+                    float next[3]{bm.base[0], bm.base[1], bm.base[2]};
+                    next[which] = rig::ring_value(bm.base[which], toward >= 0 ? bm.turn : -bm.turn,
+                                                  rate, mods.snap);
+                    if (axis_reset || next[0] != bm.live[0] || next[1] != bm.live[1] ||
+                        next[2] != bm.live[2]) {
+                        for (int axis = 0; axis < 3; ++axis)
+                            bm.live[axis] = next[axis];
+                        scene_sandbox_runtime::set_bone_drag_override(bm.uid, bm.key, bm.live);
+                    }
+                } else {
+                    const double dx = (double(io.MousePos.x) - double(bm.base_mouse.x)) * rate;
+                    const double dy = (double(io.MousePos.y) - double(bm.base_mouse.y)) * rate;
+                    if (bm.kind == 1) {
+                        // The limb's IK target: free in the view plane or along
+                        // a locked model axis, exactly like its diamond drag.
+                        const Vec3 from = ik_to_world(*info, bm.base);
+                        Vec3 delta{};
+                        const bool moved =
+                            bm.axis >= 0 && bm.axis < 3
+                                ? object_move_along_axis(view, from, ik_world_axis(*info, bm.axis),
+                                                         dx, dy, delta)
+                                : object_move_in_view_plane(view, from, dx, dy, delta);
+                        float model[3]{};
+                        if (moved && ik_to_model(*info, Vec3{from[0] + delta[0], from[1] + delta[1],
+                                                             from[2] + delta[2]},
+                                                 model)) {
+                            for (int axis = 0; axis < 3; ++axis) {
+                                if (bm.axis >= 0 && bm.axis < 3 && axis != bm.axis)
+                                    model[axis] = bm.base[axis];
+                                else if (mods.snap)
+                                    model[axis] = float(scrub::Snap(double(model[axis]), kIkSnapStep));
+                                model[axis] = std::clamp(model[axis], -rig::kIkTargetLimit,
+                                                         rig::kIkTargetLimit);
+                            }
+                            if (axis_reset || model[0] != bm.live[0] || model[1] != bm.live[1] ||
+                                model[2] != bm.live[2]) {
+                                for (int axis = 0; axis < 3; ++axis)
+                                    bm.live[axis] = model[axis];
+                                scene_sandbox_runtime::set_ik_drag_override(
+                                    bm.uid, rig::Limb(std::clamp(bm.limb, 0, int(rig::kLimbCount) - 1)),
+                                    bm.live, bm.roll);
+                            }
+                        } else if (axis_reset) {
+                            scene_sandbox_runtime::set_ik_drag_override(
+                                bm.uid, rig::Limb(std::clamp(bm.limb, 0, int(rig::kLimbCount) - 1)),
+                                bm.live, bm.roll);
+                        }
+                    } else {
+                        // The pelvis height: up and down along the model's +Z.
+                        const Vec3 up = ik_world_axis(*info, 2);
+                        Vec3 delta{};
+                        if (info->root_scale > 1e-4f &&
+                            object_move_along_axis(view, origin, up, dx, dy, delta)) {
+                            const double along =
+                                (delta[0] * up[0] + delta[1] * up[1] + delta[2] * up[2]) /
+                                double(info->root_scale);
+                            double z = double(bm.base[2]) + along;
+                            if (mods.snap)
+                                z = scrub::Snap(z, kIkSnapStep);
+                            const float next = rig::quantize_pelvis(
+                                float(std::clamp(z, -double(rig::kPelvisMax), double(rig::kPelvisMax))));
+                            if (std::isfinite(next) && next != bm.live[2]) {
+                                bm.live[2] = next;
+                                scene_sandbox_runtime::set_ik_pelvis_drag_override(bm.uid, next);
+                            }
+                        }
+                    }
+                }
+                if (lmb_clicked || enter_pressed) {
+                    bool changed = false;
+                    for (int axis = 0; axis < 3; ++axis)
+                        changed |= std::abs(bm.live[axis] - bm.start[axis]) > 1e-3f;
+                    CameraPose pose{};
+                    if (!changed) {
+                        cancel();
+                    } else if (bm.kind == 0) {
+                        pose[0] = double(bm.key);
+                        for (int axis = 0; axis < 3; ++axis)
+                            pose[std::size_t(axis) + 1] = double(bm.live[axis]);
+                        if (d.send(EditorAction::SceneSandboxRigBone, double(index), &pose)) {
+                            // The ring hold keeps the live angles until DLYRIG01
+                            // reflects the commit (bounded to .35 s).
+                            ring.uid = bm.uid;
+                            ring.key = bm.key;
+                            for (int axis = 0; axis < 3; ++axis)
+                                ring.sent_angles[axis] = bm.live[axis];
+                            ring.sent = true;
+                            ring.override_until = now + .35;
+                            ring.override_seq = rig_poses ? rig_poses->sequence : 0;
+                            scene_sandbox_runtime::set_bone_drag_override(bm.uid, bm.key, bm.live);
+                            ring.override_active = true;
+                            bm.active = false;
+                        } else {
+                            cancel();
+                        }
+                    } else if (bm.kind == 1) {
+                        const std::size_t limb =
+                            std::size_t(std::clamp(bm.limb, 0, int(rig::kLimbCount) - 1));
+                        pose[0] = double(limb);
+                        for (int axis = 0; axis < 3; ++axis)
+                            pose[std::size_t(axis) + 1] = double(bm.live[axis]);
+                        pose[4] = double(rig::quantize_ik_roll(bm.roll));
+                        pose[5] = 1.0;
+                        pose[6] = 0.0;
+                        if (d.send(EditorAction::SceneSandboxRigIk, double(index), &pose)) {
+                            auto& edit = sandbox.ik_edit;
+                            if (edit.uid == bm.uid) {
+                                auto& shown = edit.value.limbs[limb];
+                                shown.enabled = true;
+                                for (int axis = 0; axis < 3; ++axis)
+                                    shown.target[axis] = bm.live[axis];
+                                shown.roll = rig::quantize_ik_roll(bm.roll);
+                                edit.until = now + 1.0;
+                            }
+                            // The diamond drag's hold carries it to DLYRIG01.
+                            ik_drag.uid = bm.uid;
+                            ik_drag.limb = int(limb);
+                            ik_drag.roll = bm.roll;
+                            for (int axis = 0; axis < 3; ++axis)
+                                ik_drag.live[axis] = bm.live[axis];
+                            ik_drag.override_until = now + .35;
+                            ik_drag.override_seq = rig_poses ? rig_poses->sequence : 0;
+                            scene_sandbox_runtime::set_ik_drag_override(bm.uid, rig::Limb(limb),
+                                                                        bm.live, bm.roll);
+                            ik_drag.override_active = true;
+                            bm.active = false;
+                        } else {
+                            cancel();
+                        }
+                    } else {
+                        pose[0] = double(rig::kIkPelvisPart);
+                        pose[1] = double(bm.live[2]);
+                        pose[6] = 0.0;
+                        if (d.send(EditorAction::SceneSandboxRigIk, double(index), &pose)) {
+                            auto& edit = sandbox.ik_edit;
+                            if (edit.uid == bm.uid) {
+                                edit.value.pelvis_z = bm.live[2];
+                                edit.until = now + 1.0;
+                            }
+                            bm.pelvis_hold = true;
+                            bm.pelvis_uid = bm.uid;
+                            bm.pelvis_z = bm.live[2];
+                            bm.pelvis_until = now + .35;
+                            bm.pelvis_seq = rig_poses ? rig_poses->sequence : 0;
+                            scene_sandbox_runtime::set_ik_pelvis_drag_override(bm.uid, bm.live[2]);
+                            bm.active = false;
+                        } else {
+                            cancel();
+                        }
+                    }
+                    modal_click = lmb_clicked;
+                }
+            }
+            if (modal_click)
+                sandbox_pointer_consumed_ = true;
+        }
+    }
+
     // The rotate rings around the picked bone: Pitch, Yaw and Roll gimbal
     // rings at a steady 38 px on screen, turning about the bone's own override
     // frame (live angles while dragging, the commit until it publishes).
@@ -2480,7 +2992,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
         rig::BoneAngles angles{};
         const bool same = ring.uid == owner.uid && ring.key == sandbox.rig_bone_key;
-        if (same && ring.active)
+        if (bm.active && bm.kind == 0 && bm.uid == owner.uid && bm.key == sandbox.rig_bone_key)
+            angles = {bm.live[0], bm.live[1], bm.live[2]};
+        else if (same && ring.active)
             angles = {ring.live[0], ring.live[1], ring.live[2]};
         else if (same && ring.override_active)
             angles = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
@@ -2537,8 +3051,9 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             dl->AddCircle(marker.screen, 10 * scale, ink, 24, 1.4f * scale);
             dl->AddCircle(marker.screen, 2.5f * scale, ink, 12);
             const ss::Item preview = live_item(scene.items[index]);
-            const double origin_pos[3]{preview.position[0], preview.position[1],
-                                       preview.position[2]};
+            const double origin_pos[3]{preview.position[0] + walked[index][0],
+                                       preview.position[1] + walked[index][1],
+                                       preview.position[2] + walked[index][2]};
             const Vec3 origin{origin_pos[0], origin_pos[1], origin_pos[2]};
             const double length = gizmo_axis_world_length(view, origin_pos, scale);
             const std::array<Vec3, 3> axes{Vec3{length, 0, 0}, Vec3{0, length, 0},
@@ -2649,10 +3164,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const bool dragging_owner =
                 (ik_drag.active || ik_drag.override_active) && ik_drag.uid == owner.uid;
             for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
-                const bool held = dragging_owner && ik_drag.limb == int(limb);
-                if (!(ik_info->ik_mask & (1u << limb)) || (!ik.limbs[limb].enabled && !held))
+                const bool modal_held =
+                    bm.active && bm.kind == 1 && bm.uid == owner.uid && bm.limb == int(limb);
+                const bool held = !modal_held && dragging_owner && ik_drag.limb == int(limb);
+                if (!(ik_info->ik_mask & (1u << limb)) ||
+                    (!ik.limbs[limb].enabled && !held && !modal_held))
                     continue;
-                const float* target = held ? ik_drag.live : ik.limbs[limb].target;
+                const float* target = modal_held ? bm.live
+                                      : held     ? ik_drag.live
+                                                 : ik.limbs[limb].target;
                 IkHandle& handle = ik_handles[limb];
                 const Vec3 world = ik_to_world(*ik_info, target);
                 handle.visible = project_world(view, world, handle.at);
@@ -2848,8 +3368,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     } else if (hover_object >= 0 && hover_axis < 0 && !hover_center) {
         const auto& item = scene.items[unsigned(hover_object)];
-        const std::string name =
-            fit_label(item.name[0] ? item.name : (item.is_light ? "Light" : "Prop"), 240);
+        const std::string name = fit_label(item.name[0] ? item.name
+                                                        : (item.is_light  ? "Light"
+                                                           : item.plume() ? "Plume"
+                                                                          : "Prop"),
+                                           240);
         name_pill(dl, markers[unsigned(hover_object)].screen, name.c_str(), io.DisplaySize, scale);
     }
 
@@ -2982,6 +3505,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             // the dot came from it ("All" lists every main joint).
             sandbox_pointer_consumed_ = true;
             sandbox.rig_bone_key = rig::bone_key(rig_live->names[std::size_t(bone_hit)]);
+            sandbox.rig_bone_viewport_uid = scene.items[sandbox.selected].uid;
             sandbox.pose_section = 4;  // Selected bone opens on its own
             const auto& cls = rig_live->classes[std::size_t(bone_hit)];
             const bool in_all = sandbox.rig_region == int(rig::Region::Count) &&
@@ -2991,6 +3515,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.rig_region = int(cls.region);
         } else if (object_gizmo && (axis_hit >= 0 || centre_hit)) {
             sandbox_pointer_consumed_ = true;
+            sandbox.rig_bone_viewport_uid = 0;
             const auto& item = scene.items[sandbox.selected];
             auto& gizmo = sandbox.gizmo;
             // A second gesture on the object that still holds its post-release
@@ -3018,6 +3543,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 gizmo.start[axis] = gizmo.base[axis];
         } else if (hit >= 0) {
             sandbox_pointer_consumed_ = true;
+            sandbox.rig_bone_viewport_uid = 0;
             const unsigned index = unsigned(hit);
             if (index != sandbox.selected) {
                 sandbox.selected = index;
@@ -3063,14 +3589,18 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // Scale chord is ignored. The flag below tells the key dispatcher these
     // chords are the viewport's (so R starts Rotate instead of Level view).
     {
-        const bool keys_ready =
-            object_gizmo && sandbox.selected < scene_count &&
-            markers[sandbox.selected].on_screen && in_scene && !modal_click &&
+        const bool input_ready =
+            sandbox.selected < scene_count && in_scene && !modal_click &&
             !ImGui::IsMouseDown(0) && !ImGui::IsMouseDown(1) && !ImGui::IsMouseDown(2) &&
             !io.WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
             !sandbox.busy() && !sandbox.orbit.active && !ImGui::IsAnyItemActive() &&
             state.owner == EditorOwner::Panel && !state.busy && anim_.drag == 0 &&
             anim_.pan_button < 0 && anim_.bar_drag == 0 && !anim_.vbar_drag;
+        // A picked bone owns G / R (Blender-style bone transforms); in the
+        // Rig drawer with no bone picked they move the whole character.
+        const bool bone_ready = input_ready && bone_target;
+        const bool keys_ready =
+            input_ready && !bone_ready && markers[sandbox.selected].on_screen;
         constexpr std::uint32_t kMoveRotateMask =
             (1u << unsigned(SceneKey::Move)) | (1u << unsigned(SceneKey::Rotate));
         constexpr std::uint32_t kScaleBit = 1u << unsigned(SceneKey::Scale);
@@ -3080,15 +3610,156 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         std::uint32_t active_mask = 0;
         if (keys_ready) {
             active_mask |= kMoveRotateMask;
-            if (!scene.items[sandbox.selected].is_light)
+            if (!scene.items[sandbox.selected].is_light && !scene.items[sandbox.selected].plume())
                 active_mask |= kScaleBit;
         }
+        if (bone_ready)
+            active_mask |= kMoveRotateMask;
+        // A live bone modal keeps X / Y / Z and G / R (never Level view).
+        if (sandbox.bone_modal.active)
+            active_mask |= kAxisMask | kMoveRotateMask;
         if (sandbox.gizmo.active && sandbox.gizmo.modal && sandbox.gizmo.mode != 2)
             active_mask |= kAxisMask;
         // Modal Rotate: R again toggles the trackball (never Level view).
         if (sandbox.gizmo.active && sandbox.gizmo.modal && sandbox.gizmo.mode == 1)
             active_mask |= 1u << unsigned(SceneKey::Rotate);
         sandbox_keys_mask_ = active_mask;
+        if (bone_ready) {
+            const ss::Item& owner = scene.items[sandbox.selected];
+            const auto& info = *bone_info;
+            const int bone = bone_index;
+            const std::uint32_t key = sandbox.rig_bone_key;
+            const bool rotate = scene_chord_pressed(SceneKey::Rotate, false);
+            const bool move = !rotate && scene_chord_pressed(SceneKey::Move, false);
+            const std::string bone_name = fit_label(info.names[std::size_t(bone)].c_str(), 160);
+            rig::Pose keyed_pose;
+            const rig::Pose* shown_pose =
+                (rotate || move) ? rig_shown_pose(sandbox, owner.uid, rig_poses.get(), now, keyed_pose)
+                                 : nullptr;
+            const auto begin = [&](int kind) {
+                // A pelvis commit still holding stays held through a Rotate;
+                // a Move replaces that IK override with its own.
+                const SandboxUiState::BoneModal held = bm;
+                bm = SandboxUiState::BoneModal{};
+                if (kind == 0 && held.pelvis_hold) {
+                    bm.pelvis_hold = true;
+                    bm.pelvis_uid = held.pelvis_uid;
+                    bm.pelvis_z = held.pelvis_z;
+                    bm.pelvis_until = held.pelvis_until;
+                    bm.pelvis_seq = held.pelvis_seq;
+                }
+                bm.active = true;
+                bm.kind = kind;
+                bm.uid = owner.uid;
+                bm.key = key;
+                bm.bone = bone;
+                bm.mods = scrub::FromKeys(io.KeyCtrl, io.KeyShift, io.KeyAlt).bits();
+                bm.start_mouse = bm.base_mouse = io.MousePos;
+                std::snprintf(bm.name, sizeof(bm.name), "%s", bone_name.c_str());
+                ImVec2 centre = io.MousePos;
+                project_world(view,
+                              Vec3{info.world_origins[std::size_t(bone) * 3],
+                                   info.world_origins[std::size_t(bone) * 3 + 1],
+                                   info.world_origins[std::size_t(bone) * 3 + 2]},
+                              centre);
+                bm.prev_angle = std::atan2(-(double(io.MousePos.y) - double(centre.y)),
+                                           double(io.MousePos.x) - double(centre.x));
+                sandbox_keys_mask_ |= kAxisMask | kMoveRotateMask;
+            };
+            if (rotate) {
+                rig::BoneAngles base{};
+                if (shown_pose)
+                    if (const rig::BoneAngles* found = shown_pose->find(key))
+                        base = *found;
+                if (ring.override_active && ring.uid == owner.uid && ring.key == key)
+                    base = {ring.sent_angles[0], ring.sent_angles[1], ring.sent_angles[2]};
+                // The modal's live override replaces any ring hold.
+                ring.override_active = false;
+                ring.override_until = -1;
+                ring.override_seq = 0;
+                begin(0);
+                const float start[3]{base.pitch, base.yaw, base.roll};
+                for (int axis = 0; axis < 3; ++axis)
+                    bm.start[axis] = bm.base[axis] = bm.live[axis] = start[axis];
+                rig::RingShape shape{};
+                if (bone_rings(info, bone, base, shape)) {
+                    std::memcpy(bm.axes, shape.axes, sizeof(bm.axes));
+                    bm.auto_axis = 0;
+                    for (int axis = 1; axis < 3; ++axis)
+                        if (shape.facing[axis] > shape.facing[bm.auto_axis])
+                            bm.auto_axis = axis;
+                } else {
+                    // No frame on screen: turn about the character's own axes.
+                    for (int axis = 0; axis < 3; ++axis) {
+                        float unit[3]{};
+                        unit[axis == 0 ? 1 : axis == 1 ? 2 : 0] = 1.0f;
+                        rig::quat_rotate(info.root_rotation, unit, bm.axes[axis]);
+                    }
+                    bm.auto_axis = 1;
+                }
+                scene_sandbox_runtime::set_bone_drag_override(bm.uid, bm.key, bm.live);
+            } else if (move) {
+                const rig::BoneClass cls = std::size_t(bone) < info.classes.size()
+                                               ? info.classes[std::size_t(bone)]
+                                               : rig::BoneClass{};
+                int target = rig::bone_move_target(cls, info.names[std::size_t(bone)]);
+                if (target >= 0 && target < int(rig::kLimbCount) && !(info.ik_mask & (1u << target)))
+                    target = rig::kBoneMoveNone;
+                if (target >= 0 && target < int(rig::kLimbCount)) {
+                    const std::size_t limb = std::size_t(target);
+                    const rig::LimbTarget shown =
+                        ik_shown(sandbox, owner.uid, shown_pose, now).limbs[limb];
+                    float base[3]{};
+                    float roll = 0.0f;
+                    if (shown.enabled) {
+                        for (int axis = 0; axis < 3; ++axis)
+                            base[axis] = shown.target[axis];
+                        roll = shown.roll;
+                    } else {
+                        for (int axis = 0; axis < 3; ++axis)
+                            base[axis] = info.ik_fk_end[limb][axis];
+                        roll = rig::quantize_ik_roll(info.ik_natural_roll[limb]);
+                    }
+                    if (ik_drag.override_active && ik_drag.uid == owner.uid &&
+                        ik_drag.limb == int(limb)) {
+                        for (int axis = 0; axis < 3; ++axis)
+                            base[axis] = ik_drag.live[axis];
+                        roll = ik_drag.roll;
+                    }
+                    ik_drag.override_active = false;
+                    ik_drag.override_until = -1;
+                    ik_drag.override_seq = 0;
+                    begin(1);
+                    bm.limb = int(limb);
+                    bm.roll = roll;
+                    for (int axis = 0; axis < 3; ++axis)
+                        bm.start[axis] = bm.base[axis] = bm.live[axis] =
+                            std::clamp(base[axis], -rig::kIkTargetLimit, rig::kIkTargetLimit);
+                    sandbox.ik_limb = int(limb);
+                    scene_sandbox_runtime::set_ik_drag_override(bm.uid, rig::Limb(limb), bm.live,
+                                                                bm.roll);
+                } else if (target == rig::kBoneMovePelvis) {
+                    float z = ik_shown(sandbox, owner.uid, shown_pose, now).pelvis_z;
+                    if (bm.pelvis_hold && bm.pelvis_uid == owner.uid)
+                        z = bm.pelvis_z;
+                    ik_drag.override_active = false;
+                    ik_drag.override_until = -1;
+                    ik_drag.override_seq = 0;
+                    begin(2);
+                    bm.start[2] = bm.base[2] = bm.live[2] = z;
+                    scene_sandbox_runtime::set_ik_pelvis_drag_override(bm.uid, z);
+                } else {
+                    // Head, spine, neck, fingers: Move would tear the bone off
+                    // the mesh. Point to Rotate instead, calmly.
+                    char rotate_key[24];
+                    scene_key_label(SceneKey::Rotate, rotate_key, sizeof(rotate_key));
+                    std::snprintf(bm.hint, sizeof(bm.hint),
+                                  "%s: press %s to rotate (only limbs & pelvis support G move)",
+                                  bone_name.c_str(), rotate_key[0] ? rotate_key : "R");
+                    bm.hint_until = now + 2.5;
+                }
+            }
+        }
         if (keys_ready) {
             const ss::Item& item = scene.items[sandbox.selected];
             int mode = -1;
@@ -3096,7 +3767,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 mode = 0;
             else if (scene_chord_pressed(SceneKey::Rotate, false))
                 mode = 1;
-            else if (scene_chord_pressed(SceneKey::Scale, false) && !item.is_light)
+            else if (scene_chord_pressed(SceneKey::Scale, false) && !item.is_light && !item.plume())
                 mode = 2;
             if (mode >= 0) {
                 auto& gizmo = sandbox.gizmo;
@@ -3181,8 +3852,18 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 sandbox.select_pending_until = now + 1;
             }
         } else if (has_selected && ImGui::IsKeyPressed(ImGuiKey_F) && !io.KeyCtrl && !io.KeyAlt &&
-                   !io.KeyShift)
-            d.send(EditorAction::SceneSandboxFocusCamera, selected);
+                   !io.KeyShift) {
+            const Vec3& w = walked[selected];
+            if (w[0] != 0.0 || w[1] != 0.0 || w[2] != 0.0) {
+                CameraPose p{};
+                p[0] = w[0];
+                p[1] = w[1];
+                p[2] = w[2];
+                d.send(EditorAction::SceneSandboxFocusCamera, selected, &p);
+            } else {
+                d.send(EditorAction::SceneSandboxFocusCamera, selected);
+            }
+        }
     }
 
     // Live drop reticle: the resolved surface/ground point plus a Kara label pill.
@@ -3353,6 +4034,154 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                      t::U32(t::text_muted));
         gizmo.hud_rect = ImVec4(min.x, min.y, max.x, max.y);
         gizmo.hud_frame = ImGui::GetFrameCount();
+    }
+
+    // Modal bone transform: the same calm HUD pill under the top rail, with
+    // an axis guide through the bone while an axis is locked. A G on a bone
+    // that cannot move shows a short hint in the same place.
+    if (bm.active || bm.hint_until > now) {
+        const auto hud = [&](const char* title, const char* value, const char* hint,
+                             const ImVec4& dot_colour) {
+            const float pad = 14, dot_gap = 16, gap = 10, divider_gap = 14;
+            const float title_w = std::ceil(k::TextWidth(title, k::Role::BodyMedium));
+            const float value_w = value[0] ? std::ceil(k::TextWidth(value, k::Role::Body)) : 0.0f;
+            const float hint_w = hint[0] ? std::ceil(k::TextWidth(hint, k::Role::Small)) : 0.0f;
+            const float width_design = pad + dot_gap + title_w + (value[0] ? gap + value_w : 0.0f) +
+                                       (hint[0] ? divider_gap * 2 + hint_w : 0.0f) + pad;
+            const float width = width_design * scale, height = 32 * scale;
+            const ImVec2 min(std::round(display_w * .5f - width * .5f),
+                             std::round(top + 14 * scale));
+            const ImVec2 max(min.x + width, min.y + height);
+            dl->AddRectFilled(min, max, tint(t::bg_surface, 0.94f), 16 * scale);
+            dl->AddRect(min, max, t::U32(t::border_default), 16 * scale, 0, scale);
+            dl->AddCircleFilled(ImVec2(min.x + (pad + 4) * scale, min.y + height * .5f), 4 * scale,
+                                t::U32(dot_colour), 16);
+            float x = min.x + (pad + dot_gap) * scale;
+            k::PaintText(dl, k::Role::BodyMedium, title, ImVec2(x, min.y + 7 * scale), 18,
+                         t::U32(t::text_primary));
+            x += title_w * scale;
+            if (value[0]) {
+                x += gap * scale;
+                k::PaintText(dl, k::Role::Body, value, ImVec2(x, min.y + 7 * scale), 18,
+                             t::U32(t::text_primary));
+                x += value_w * scale;
+            }
+            if (hint[0]) {
+                x += divider_gap * scale;
+                dl->AddLine(ImVec2(x, min.y + 9 * scale), ImVec2(x, max.y - 9 * scale),
+                            t::U32(t::border_default), scale);
+                x += divider_gap * scale;
+                k::PaintText(dl, k::Role::Small, hint, ImVec2(x, min.y + 8 * scale), 16,
+                             t::U32(t::text_muted));
+            }
+            bm.hud_rect = ImVec4(min.x, min.y, max.x, max.y);
+            bm.hud_frame = ImGui::GetFrameCount();
+        };
+        const auto info = bm.active ? scene_sandbox_runtime::rig_info(bm.uid) : nullptr;
+        if (bm.active && info && bm.bone >= 0 &&
+            std::size_t(bm.bone) < info->world_origins.size() / 3) {
+            const std::size_t bone = std::size_t(bm.bone);
+            const Vec3 origin{info->world_origins[bone * 3], info->world_origins[bone * 3 + 1],
+                              info->world_origins[bone * 3 + 2]};
+            const ImVec4 ring_colours[3]{t::Rgb(ui::rail::DANGER), t::curve_y, t::curve_x};
+            const std::array<ImVec4, 3> axis_colours{t::curve_x, t::curve_y,
+                                                     t::camera_marker_selected};
+            static constexpr const char* kAxisNames[3]{"X", "Y", "Z"};
+            const bool locked = bm.axis >= 0 && bm.axis < 3;
+            // The guide: the locked ring's axis, the locked model axis, or the
+            // pelvis's up axis, through the bone.
+            Vec3 direction{};
+            ImVec4 guide_colour = t::accent_default;
+            bool guide = false;
+            if (bm.kind == 0 && locked) {
+                for (int axis = 0; axis < 3; ++axis)
+                    direction[std::size_t(axis)] = double(bm.axes[bm.axis][axis]);
+                guide_colour = ring_colours[bm.axis];
+                guide = true;
+            } else if (bm.kind == 1 && locked) {
+                direction = ik_world_axis(*info, bm.axis);
+                guide_colour = axis_colours[std::size_t(bm.axis)];
+                guide = true;
+            } else if (bm.kind == 2) {
+                direction = ik_world_axis(*info, 2);
+                guide_colour = t::camera_marker_selected;
+                guide = true;
+            }
+            if (guide) {
+                const double reach = 2.0 * double(ss::kPositionLimit);
+                const Vec3 a{origin[0] - direction[0] * reach, origin[1] - direction[1] * reach,
+                             origin[2] - direction[2] * reach};
+                const Vec3 b{origin[0] + direction[0] * reach, origin[1] + direction[1] * reach,
+                             origin[2] + direction[2] * reach};
+                VisualizationPoint pa{}, pb{};
+                if (project_visualization_line(view, a, b, pa, pb)) {
+                    dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(guide_colour, 0.28f),
+                                4.0f * scale);
+                    dl->AddLine(ImVec2(pa.x, pa.y), ImVec2(pb.x, pb.y), tint(guide_colour, 0.95f),
+                                1.4f * scale);
+                    bm.guide_frame = ImGui::GetFrameCount();
+                }
+            }
+            char title[112];
+            char value[48];
+            const unsigned held = bm.mods;
+            const char* const pace = (held & 1u) ? " Fine" : (held & 2u) ? " Fast" : "";
+            const char* const snap = (held & 4u) ? " Snap" : "";
+            ImVec4 dot = t::accent_default;
+            if (bm.kind == 0) {
+                const int which = locked ? bm.axis : std::clamp(bm.auto_axis, 0, 2);
+                if (locked)
+                    std::snprintf(title, sizeof(title), "Rotate %s Â· %s", bm.name,
+                                  kRingNames[which]);
+                else
+                    std::snprintf(title, sizeof(title), "Rotate %s Â· %s (view)", bm.name,
+                                  kRingNames[which]);
+                std::snprintf(value, sizeof(value), "%+.1fÂ°%s%s", double(bm.live[which]),
+                              pace, snap);
+                if (locked)
+                    dot = ring_colours[which];
+            } else if (bm.kind == 1) {
+                std::snprintf(title, sizeof(title), "Move %s Â· %s IK Â· %s", bm.name,
+                              rig::kLimbLabels[std::clamp(bm.limb, 0, int(rig::kLimbCount) - 1)],
+                              locked ? kAxisNames[bm.axis] : "Free");
+                if (locked) {
+                    std::snprintf(value, sizeof(value), "%+.1f u%s%s",
+                                  double(bm.live[bm.axis] - bm.start[bm.axis]), pace, snap);
+                    dot = axis_colours[std::size_t(bm.axis)];
+                } else {
+                    const double dx = bm.live[0] - bm.start[0], dy = bm.live[1] - bm.start[1],
+                                 dz = bm.live[2] - bm.start[2];
+                    std::snprintf(value, sizeof(value), "%.1f u%s%s",
+                                  std::sqrt(dx * dx + dy * dy + dz * dz), pace, snap);
+                }
+            } else {
+                std::snprintf(title, sizeof(title), "Move %s Â· Height", bm.name);
+                std::snprintf(value, sizeof(value), "%+.1f u%s%s", double(bm.live[2]), pace, snap);
+            }
+            char keys[3][24];
+            for (int axis = 0; axis < 3; ++axis)
+                scene_key_label(SceneKey(unsigned(SceneKey::AxisX) + unsigned(axis)), keys[axis],
+                                sizeof(keys[axis]));
+            char hint[160];
+            if (bm.kind == 2)
+                std::snprintf(hint, sizeof(hint),
+                              "LMB / Enter Confirm Â· RMB / Esc Cancel Â· Ctrl Fine");
+            else
+                std::snprintf(hint, sizeof(hint),
+                              "LMB / Enter Confirm Â· RMB / Esc Cancel Â· %s %s %s %s",
+                              keys[0][0] ? keys[0] : "-", keys[1][0] ? keys[1] : "-",
+                              keys[2][0] ? keys[2] : "-",
+                              bm.kind == 0 ? "Pitch / Yaw / Roll" : "Axis");
+            hud(title, value, hint, dot);
+            if (bm.kind == 0) {
+                // A quiet spoke from the bone to the pointer reads the turn.
+                ImVec2 at{};
+                if (project_world(view, origin, at))
+                    dl->AddLine(at, io.MousePos, tint(dot, 0.55f), 1.0f * scale);
+            }
+        } else if (!bm.active && bm.hint_until > now) {
+            hud(bm.hint, "", "", t::text_muted);
+        }
     }
 
     // Live numeric readout while a held gizmo gesture is in flight.

@@ -14,6 +14,9 @@ namespace dolly::depth {
 struct SceneFrame;
 struct Projection;
 }
+namespace dolly::env {
+struct DirectionalEmitter;
+}
 #include "dolly_atmosphere.hpp"
 #include "dolly_weather_state.hpp"
 
@@ -42,6 +45,15 @@ bool wants_heroes() noexcept;
 
 // Present thread: whether the weather pass needs this frame's scene depth.
 bool wants_scene_depth() noexcept;
+
+// Game thread: the Stage scene's volumetric plumes (at most env::kMaxFluidEmitters; the
+// rest are dropped), with world heights and a local floor of 0. The Present thread rebases
+// each band onto the map floor under its emitter and draws them with the weather, or on
+// their own when the weather is off. `count` 0 (or clear_emitters) removes them.
+void set_emitters(const env::DirectionalEmitter* emitters, uint32_t count) noexcept;
+void clear_emitters() noexcept;
+// Any thread: how many plumes are published now.
+uint32_t emitter_count() noexcept;
 
 // The shot's weather as last published by the editor, for the in-game Scene drawer.
 // False before the editor has published any weather.

@@ -158,6 +158,12 @@ struct RigInfo {
     // what a prop attached to any bone rides on, and the frame the viewport
     // gizmo converts that prop's drags through (rig::resolve_attach_frame).
     std::vector<rig::BoneTransform> bone_frames;
+    // Where the clip's root motion (and the travel of chained strips before
+    // it) carried the mesh away from the object's own position, in world
+    // units on the last solve. Set only past 0.5 u: the viewport marker and
+    // gizmo draw there so they follow the walking character.
+    float root_motion_world[3]{0, 0, 0};
+    bool has_root_motion_offset = false;
 };
 
 // Bridge worker: the editor's last accepted block (already decoded). An empty
@@ -213,6 +219,10 @@ void clear_bone_drag_override() noexcept;
 // Clearing returns to the published pose (Esc, a cancel, the world stopping).
 void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[3],
                           float roll) noexcept;
+// Overlay thread: the live pelvis height (model units, clamped to
+// rig::kPelvisMax) of a viewport modal pelvis move. It shares the IK drag
+// override (one live IK gesture at a time); clear_ik_drag_override() ends it.
+void set_ik_pelvis_drag_override(std::uint32_t uid, float pelvis_z) noexcept;
 void clear_ik_drag_override() noexcept;
 
 // Overlay thread: the Scene drawer tile drag's live 3D preview. One model
@@ -293,9 +303,18 @@ struct ClipStatus {
     float duration = 0.0f;
     std::uint32_t frames = 0;
     std::uint32_t matched = 0;  // target bones the clip drives
+    bool has_root_motion = false;  // the shown clip bakes travel (DecodedClip)
 };
 // Overlay thread: false when `uid` showed no clip.
 bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept;
+// Any thread: -1 while clip `clip_id` has never been decoded, else 1 when it
+// loops seamlessly (its last frame repeats the first), 0 when not. Reads
+// cached decode metadata only; never decodes.
+int clip_seamless_state(std::uint32_t clip_id) noexcept;
+// Any thread: -1 while clip `clip_id` has never been decoded, else 1 when it
+// bakes root motion (it travels), 0 when it plays in place. Cached decode
+// metadata only; never decodes.
+int clip_root_motion_state(std::uint32_t clip_id) noexcept;
 
 // One frame of a clip on a character's skeleton in model space, for the
 // Browse clips stick figure.

@@ -757,7 +757,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             if not candidates:
                 return ""
             newest = max(candidates, key=lambda path: path.stat().st_mtime)
-            from .crash_dumps import analyse
+            from .crash_dumps import analyse, known_crash_hint
             report = analyse(newest)
             if not report:
                 return ""
@@ -768,7 +768,9 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                      + (f"+{offset}" if offset else "")]
             if access:
                 parts.append(f"read at {access}")
-            return " " + ", ".join(parts) + "."
+            suffix = " " + ", ".join(parts) + "."
+            hint = known_crash_hint(report)
+            return suffix + " " + hint if hint else suffix
         except Exception:  # noqa: BLE001 - diagnostics must never mask the crash
             return ""
 
@@ -978,7 +980,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             return None
         return info
 
-    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None):
+    def launch(self, game_path, demo_path, protocol="netcon", *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False):
         with self._op_lock:
             self._refuse_second_launch()
             self._launch_attempt = {
@@ -995,16 +997,19 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 self._launch_attempt["camera_backend"] = "native"
             if allow_mod_overrides:
                 self._launch_attempt["allow_mod_overrides"] = True
+            if skip_game_mods:
+                self._launch_attempt["skip_game_mods"] = True
             if nvidia_dlss:
                 self._launch_attempt["nvidia_dlss"] = True
             if stage is not None:
                 self._launch_attempt["stage_map"] = str(stage)
             LOG.info("Launch requested: %s", self._launch_attempt)
             try:
+                skip_options = {"skip_game_mods": True} if skip_game_mods else {}
                 result = self._launch(game_path, demo_path, protocol, native=native, launch_options=launch_options,
                                       graphics_profile=graphics_profile,
                                       allow_mod_overrides=allow_mod_overrides, nvidia_dlss=nvidia_dlss,
-                                      stage=stage)
+                                      stage=stage, **skip_options)
             except Exception as exc:
                 self._launch_attempt.update(status="failed", error=str(exc), error_type=type(exc).__name__)
                 LOG.exception("Launch failed")
@@ -1019,7 +1024,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         if self._alive():
             raise RuntimeError("Close the existing Dolly game session before launching again.")
 
-    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None):
+    def _launch(self, game_path, demo_path, protocol, *, native=False, launch_options="", graphics_profile="", allow_mod_overrides=False, nvidia_dlss=False, stage=None, skip_game_mods=False):
         with self._op_lock:
             if protocol not in ("vconsole", "netcon"):
                 raise ValueError("Unknown console protocol.")
@@ -1048,6 +1053,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 options["launch_options"] = launch_options
             if allow_mod_overrides:
                 options["allow_mod_overrides"] = True
+            if skip_game_mods:
+                options["skip_game_mods"] = True
             if graphics_profile:
                 options["graphics_profile"] = graphics_profile
             if nvidia_dlss:
@@ -1608,7 +1615,7 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
 
     def start_editing(self, game_path, demo_path, protocol="netcon", native=True,
                       launch_options="", cancel_event=None, graphics_profile="",
-                      allow_mod_overrides=False, nvidia_dlss=False):
+                      allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False):
         """Launch, initialize once before the demo, and enter paused editing.
 
         Every transition uses process, console or rendered-view evidence.
@@ -1622,6 +1629,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                 profile_options = {"graphics_profile": graphics_profile} if graphics_profile else {}
                 if nvidia_dlss:
                     profile_options["nvidia_dlss"] = True
+                if skip_game_mods:
+                    profile_options["skip_game_mods"] = True
                 self.launch(game_path, demo_path, protocol, native=native, launch_options=launch_options,
                             allow_mod_overrides=allow_mod_overrides, **profile_options)
                 self._message("Starting Deadlock. Waiting for its console connection…", startup_stage="waiting_console")
@@ -6771,11 +6780,15 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
         for path in dumps:
             age = {}
             try:
-                from .crash_dumps import analyse
+                from .crash_dumps import analyse, known_crash_hint
                 modified = path.stat().st_mtime
                 age = {"modified_utc": datetime.fromtimestamp(modified, timezone.utc).isoformat(),
                        "after_session_start": modified >= started if started is not None else None}
-                crash_reports.append({"name": path.name, **age, **analyse(path)})
+                analysed = {"name": path.name, **age, **analyse(path)}
+                hint = known_crash_hint(analysed)
+                if hint:
+                    analysed["known_hint"] = hint
+                crash_reports.append(analysed)
             except (OSError, OverflowError, ValueError) as exc:
                 crash_reports.append({"name": path.name, **age, "error": str(exc)})
         report["crash_analysis"] = crash_reports

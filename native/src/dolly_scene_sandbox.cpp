@@ -111,6 +111,10 @@ bool derived_light(const SceneSandboxWireRow& row) noexcept {
     return row.library_index >= kFirstLightIndex && row.library_index <= kLastLightIndex;
 }
 
+bool derived_plume(const SceneSandboxWireRow& row) noexcept {
+    return row.library_index == kPlumeIndex;
+}
+
 // Store the row's model text into `out` after normalization. Lights never carry
 // a model; a prop may be proxy-only (empty text), which the overlay draws. The
 // exact published text is kept in `wire_model` for the thumbnail cache.
@@ -123,8 +127,8 @@ bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error)
     const std::size_t length = std::strlen(row.model);
     if (!length)
         return true;
-    if (derived_light(row))
-        return true;  // a light cannot name a model; ignore the text
+    if (derived_light(row) || derived_plume(row))
+        return true; // a light or plume cannot name a model; ignore the text
     if (!normalize_vmdl_source_path(std::string_view(row.model, length), out.model)) {
         if (error)
             *error = "model is not a stock models/.../*.vmdl path";
@@ -151,7 +155,8 @@ bool same_light(const LiveItem& live, const Item& item) noexcept {
             return false;
     return live.intensity == item.intensity && live.radius == item.radius &&
            live.inner_cone == item.inner_cone && live.outer_cone == item.outer_cone &&
-           live.softness == item.softness;
+           live.softness == item.softness && live.soft_y == item.soft_y &&
+           live.luminaire_scale == item.luminaire_scale;
 }
 
 bool same_model(const LiveItem& live, const Item& item) noexcept {
@@ -231,6 +236,22 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
             *error = "a light row cannot be a rig";
         return false;
     }
+    const bool plume = derived_plume(row);
+    if (((row.flags & kRowPlume) != 0) != plume) {
+        if (error)
+            *error = "row plume bit does not match its library entry";
+        return false;
+    }
+    if (plume && (row.flags & kRowRig)) {
+        if (error)
+            *error = "a plume row cannot be a rig";
+        return false;
+    }
+    if (!light && (row.flags & kRowVolumetricFog)) {
+        if (error)
+            *error = "only a light row scatters in volumetric fog";
+        return false;
+    }
     if (!finite3(row.position) || !finite3(row.angles) || !finite3(row.color) ||
         !finite(row.scale) || !finite(row.intensity) || !finite(row.radius) ||
         !finite(row.inner_cone) || !finite(row.outer_cone) || !finite(row.softness)) {
@@ -287,7 +308,7 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     item.radius = row.radius;
     item.inner_cone = row.inner_cone;
     item.outer_cone = row.outer_cone;
-    item.softness = light ? row.softness : 0.0f;
+    item.softness = light || plume ? row.softness : 0.0f;
     item.is_light = light;
     std::memcpy(item.name, row.name, sizeof(item.name));
     if (!accept_model(row, item, error))
@@ -323,6 +344,30 @@ bool decode(const SceneSandboxWireBlock& block, Config& out) noexcept {
         decoded.items[decoded.count++] = item;
     }
     out = decoded;
+    return true;
+}
+
+bool apply_light_ext(const LightExtBlock& block, Config& config) noexcept {
+    const LightExtHeader& header = block.header;
+    if (std::memcmp(header.magic, kLightExtMagic, sizeof(kLightExtMagic)) != 0 ||
+        header.abi != kLightExtAbi || (header.sequence & 1u) != 0 || header.count > kMaxItems)
+        return false;
+    for (std::uint32_t index = 0; index < header.count; ++index) {
+        const LightExtRow& row = block.rows[index];
+        const bool linked = row.soft_y == kSoftYLinked;
+        if (!row.uid || row.reserved != 0.0f ||
+            !(linked || in_range(row.soft_y, kSoftnessMin, kSoftnessMax)) ||
+            !in_range(row.luminaire_scale, kLuminaireScaleMin, kLuminaireScaleMax))
+            continue;
+        for (std::uint32_t at = 0; at < std::min<std::uint32_t>(config.count, kMaxItems); ++at) {
+            Item& item = config.items[at];
+            if (item.uid != row.uid || !item.is_light)
+                continue;
+            item.soft_y = row.soft_y;
+            item.luminaire_scale = row.luminaire_scale;
+            break;
+        }
+    }
     return true;
 }
 
@@ -814,9 +859,13 @@ struct BarnHeader {
     float fade[2]{};
     float cone[3]{};
     std::uint8_t flags = kBarnFlagLit;
-    // Barn-door edge feather at +0xA0/+0xA4: false keeps the hard edge bits.
+    // Barn-door edge feather at +0xA0 (X) / +0xA4 (Y): false keeps that
+    // side's hard edge bits.
     bool feather = false;
     float soft = 0.0f;
+    bool feather_y = false;
+    float soft_y = 0.0f;
+    float luminaire_scale = 1.0f;
 };
 
 // Fill one desc from its projection: inverse, near plane and the shared fields
@@ -831,14 +880,15 @@ bool write_barn_desc(const Mat4& projection, const BarnHeader& header,
     std::memcpy(out + kBarnDescProjection, projection.data(), 64);
     std::memcpy(out + kBarnDescInverse, inverse.data(), 64);
     std::memcpy(out + kBarnDescNearPlane, plane, sizeof(plane));
-    store_f32(out, kBarnDescLuminaireScale, 1.0f);
-    if (header.feather) {
+    store_f32(out, kBarnDescLuminaireScale, header.luminaire_scale);
+    if (header.feather)
         store_f32(out, kBarnDescSoftX, header.soft);
-        store_f32(out, kBarnDescSoftY, header.soft);
-    } else {
+    else
         store_u32(out, kBarnDescSoftX, kBarnSoftHard);
+    if (header.feather_y)
+        store_f32(out, kBarnDescSoftY, header.soft_y);
+    else
         store_u32(out, kBarnDescSoftY, kBarnSoftHard);
-    }
     for (int axis = 0; axis < 3; ++axis) {
         store_f32(out, kBarnDescColor + std::size_t(axis) * 4, header.color[axis]);
         store_f32(out, kBarnDescCone + std::size_t(axis) * 4, header.cone[axis]);
@@ -893,8 +943,8 @@ bool uses_barn_light(std::uint32_t wire_type) noexcept {
 
 std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, float range,
                                    float outer, float inner, float skirt,
-                                   unsigned char (*out)[kBarnDescBytes],
-                                   float size_y) noexcept {
+                                   unsigned char (*out)[kBarnDescBytes], float size_y,
+                                   float luminaire_scale) noexcept {
     if (!out || !finite_color(color) || !std::isfinite(range) || !(range > kBarnNear) ||
         !std::isfinite(outer) || !std::isfinite(inner) || !std::isfinite(skirt) ||
         skirt < 0.0f || skirt >= 1.0f || !std::isfinite(size_y) || size_y < 0.0f ||
@@ -929,6 +979,7 @@ std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, floa
     BarnHeader header{};
     for (int axis = 0; axis < 3; ++axis)
         header.color[axis] = color[axis];
+    header.luminaire_scale = clamp_luminaire_scale(luminaire_scale);
     range_fade(range, skirt, header.fade);
     if (inner >= 180.0f) {
         header.cone[0] = 1.0f;
@@ -998,19 +1049,28 @@ std::uint32_t generate_omni2_descs(const float color[3], bool cast_shadows, floa
 }
 
 bool generate_barn_projector_desc(const float color[3], float range, float half_width,
-                                  float half_height, float skirt,
-                                  unsigned char* out, float softness) noexcept {
+                                  float half_height, float skirt, unsigned char* out,
+                                  float softness, float soft_y, float luminaire_scale) noexcept {
     if (!out || !finite_color(color) || !std::isfinite(range) || !(range > kBarnNear) ||
         !std::isfinite(half_width) || !std::isfinite(half_height) || !std::isfinite(skirt) ||
         skirt < 0.0f || skirt >= 1.0f || !std::isfinite(softness) || softness < 0.0f ||
-        softness > 1.0f)
+        softness > 1.0f || !std::isfinite(soft_y) ||
+        (soft_y != kSoftYLinked && (soft_y < 0.0f || soft_y > 1.0f)))
         return false;
+    // A linked vertical side follows the horizontal one exactly (the legacy
+    // desc); an independent one feathers on its own.
+    const float vertical = soft_y == kSoftYLinked ? softness : soft_y;
     BarnHeader header{};
     for (int axis = 0; axis < 3; ++axis)
         header.color[axis] = color[axis];
+    header.luminaire_scale = clamp_luminaire_scale(luminaire_scale);
     if (softness > 0.0f) {
         header.feather = true;
         header.soft = barn_edge_softness(softness);
+    }
+    if (vertical > 0.0f) {
+        header.feather_y = true;
+        header.soft_y = barn_edge_softness(vertical);
     }
     range_fade(range, skirt, header.fade);
     header.cone[0] = 1.0f;  // flat: the frustum edges are the aperture
@@ -1040,6 +1100,7 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     std::memcpy(result.matrix, transform.matrix, sizeof(result.matrix));
     const bool visible = item.visible();
     result.cast_shadows = visible && item.cast_shadows();
+    result.volumetric_fog = item.volumetric_fog();
     const float emit = visible ? std::max(item.intensity, 0.0f) * kBarnIntensityScale : 0.0f;
     const float color[3] = {srgb_to_linear(item.color[0]) * emit,
                             srgb_to_linear(item.color[1]) * emit,
@@ -1052,21 +1113,23 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
     const float softness = clamp_softness(item.softness);
     const float skirt = barn_skirt(softness);
     const float size_y = luminaire_size(softness, range);
+    const float luminaire = clamp_luminaire_scale(item.luminaire_scale);
+    const float soft_y = item.soft_y == kSoftYLinked ? kSoftYLinked : clamp_softness(item.soft_y);
     unsigned char (*descs)[kBarnDescBytes] =
         reinterpret_cast<unsigned char (*)[kBarnDescBytes]>(result.descs.data());
     switch (item.light_type) {
     case kWireOmni:
         result.count = generate_omni2_descs(color, item.cast_shadows(), range, 180.0f, 180.0f,
-                                            skirt, descs, size_y);
+                                            skirt, descs, size_y, luminaire);
         break;
     case kWireSpot:
-        result.count = generate_omni2_descs(color, item.cast_shadows(), range, outer,
-                                            spot_soft_inner(inner, softness), skirt, descs,
-                                            size_y);
+        result.count =
+            generate_omni2_descs(color, item.cast_shadows(), range, outer,
+                                 spot_soft_inner(inner, softness), skirt, descs, size_y, luminaire);
         break;
     case kWireBarn:
         result.count = generate_barn_projector_desc(color, range, outer, std::max(inner, 1.0f),
-                                                    skirt, descs[0], softness)
+                                                    skirt, descs[0], softness, soft_y, luminaire)
                            ? 1u
                            : 0u;
         break;
@@ -1310,7 +1373,59 @@ bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
 }
 
 bool spawnable(const Item& item) noexcept {
+    if (item.plume())
+        return false;
     return item.is_light || item.has_model();
+}
+
+bool build_directional_emitter(const Item& item, float local_floor_z,
+                               env::DirectionalEmitter& out) noexcept {
+    if (!item.plume() || !item.visible() || !finite3(item.position) || !finite3(item.angles) ||
+        !finite3(item.color) || !finite(item.intensity) || !finite(item.radius) ||
+        !finite(item.outer_cone) || !finite(item.softness) || !finite(local_floor_z))
+        return false;
+    Item unit = item;
+    unit.scale = 1.0f;
+    Transform transform{};
+    if (!build_transform(unit, transform))
+        return false;
+    float direction[3] = {transform.forward[0], transform.forward[1], transform.forward[2]};
+    const float length = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] +
+                                   direction[2] * direction[2]);
+    if (!(length > 1e-6f))
+        return false;
+    env::DirectionalEmitter emitter{};
+    for (int axis = 0; axis < 3; ++axis) {
+        emitter.world_pos[axis] = item.position[axis];
+        emitter.dir_norm[axis] = direction[axis] / length;
+        emitter.color[axis] = std::clamp(item.color[axis], 0.0f, 1.0f);
+    }
+    emitter.radius = std::clamp(item.radius, kPlumeRadiusMin, kPlumeRadiusMax);
+    emitter.jet_speed = std::clamp(item.softness, 0.0f, 1.0f) * kPlumeJetMax;
+    emitter.density = std::clamp(item.intensity, 0.0f, kPlumeDensityMax);
+    emitter.cone_cos = item.outer_cone >= kPlumeConeMax
+                           ? -1.0f
+                           : std::cos(std::max(item.outer_cone, kPlumeConeMin) * kDegreesToRadians);
+    const float centre = item.position[2] - local_floor_z;
+    const float reach = emitter.radius * kPlumeBandReach;
+    emitter.height_min = centre - reach;
+    emitter.height_max = std::max(emitter.height_min + kPlumeBandMin, centre + reach);
+    emitter.active_weight = 1.0f;
+    out = emitter;
+    return true;
+}
+
+std::uint32_t collect_plume_emitters(const Config& config, env::DirectionalEmitter* out,
+                                     std::uint32_t capacity) noexcept {
+    if (!out)
+        return 0;
+    capacity = std::min<std::uint32_t>(capacity, env::kMaxFluidEmitters);
+    std::uint32_t count = 0;
+    for (std::uint32_t index = 0;
+         index < std::min<std::uint32_t>(config.count, kMaxItems) && count < capacity; ++index)
+        if (build_directional_emitter(config.items[index], 0.0f, out[count]))
+            ++count;
+    return count;
 }
 
 bool apply_drag_override(Config& config, std::uint32_t uid, const float position[3],
@@ -1383,7 +1498,8 @@ Plan reconcile(const Config& desired, const LiveItem* live, std::size_t live_cou
         bool updated_light = false;
         if (item->is_light) {
             if (!same_transform(current, *item) || !same_light(current, *item) ||
-                ((current.flags ^ item->flags) & (kRowShadows | kRowVisible)) != 0) {
+                ((current.flags ^ item->flags) & (kRowShadows | kRowVisible | kRowVolumetricFog)) !=
+                    0) {
                 add_light(plan, current.uid);
                 updated_light = true;
             }

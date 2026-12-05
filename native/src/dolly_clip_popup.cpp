@@ -271,6 +271,18 @@ int list_row(const ImRect& rect, const sr::ClipRow& row, bool selected, bool app
     const float bw = badge_width(badge);
     paint_badge(dl, ImVec2(rect.Min.x + (right - bw) * s, rect.Min.y + 6 * s), badge);
     right -= bw + 8;
+    // A decoded clip that loops without a seam (its last frame repeats the
+    // first): a quiet gold infinity. Cached metadata only; never decodes.
+    if (sr::clip_seamless_state(row.id) == 1) {
+        k::PaintInfinity(dl, ImVec2(rect.Min.x + (right - 7) * s, (rect.Min.y + rect.Max.y) * .5f),
+                         11 * s, t::U32(t::camera_marker_selected), 1.2f * s);
+        const ImRect mark(ImVec2(rect.Min.x + (right - 14) * s, rect.Min.y),
+                          ImVec2(rect.Min.x + right * s, rect.Max.y));
+        if (hovered && ImGui::IsMouseHoveringRect(mark.Min, mark.Max))
+            k::ShowTooltip("Seamless: this clip's last frame matches its first, so it loops "
+                           "without a visible seam.");
+        right -= 14 + 8;
+    }
     // Name, then a subtle owner tag in All heroes & shared.
     const float left = 28;
     const float room = std::max(0.0f, right - left);
@@ -459,14 +471,31 @@ bool OverlayPanel::clip_popup_open() const noexcept {
 }
 
 void OverlayPanel::escape_rail_drawers() noexcept {
-    // Escape first cancels a Curves key, handle or value drag; the drawers
-    // stay open for that press.
+    // Escape first cancels a Curves key, handle, scrub or transport bar drag;
+    // the drawers stay open for that press.
+    if (timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0) {
+        if (timeline_ruler_scrubbing_) {
+            if (lite_campath_timeline_)
+                lite_shot_time_ = timeline_ruler_scrub_origin_;
+            else
+                lite_replay_cursor_ = std::int64_t(std::nearbyint(timeline_ruler_scrub_origin_));
+            timeline_ruler_scrubbing_ = false;
+        }
+        if (timeline_bar_drag_ != 0) {
+            timeline_view_start_ = timeline_bar_cancel_start_;
+            timeline_view_end_ = timeline_bar_cancel_end_;
+            timeline_bar_drag_ = 0;
+        }
+        return;
+    }
     if (curve_anim_drag_.active || curve_bezier_drag_.active ||
         curve_camera_ease_drag_.active || curve_scrubbing_ || curve_anim_scrubbing_ ||
         curve_editing()) {
         curve_anim_drag_ = {};
         curve_bezier_drag_ = {};
         curve_camera_ease_drag_ = {};
+        if (curve_scrubbing_)
+            lite_shot_time_ = curve_scrub_origin_;
         if (curve_scrubbing_ || curve_anim_scrubbing_) {
             curve_scrubbing_ = curve_anim_scrubbing_ = false;
             sr::clear_anim_scrub();
@@ -489,6 +518,8 @@ void OverlayPanel::escape_rail_drawers() noexcept {
         if (fx.open) {
             fx.open = false;
             fx.rect = ImVec4();
+            anim_.fx_add_override = false;
+            anim_.fx_add_time = -1.0;
             return;
         }
         auto& popup = rail_design_->sandbox.clip_popup;
@@ -1045,6 +1076,20 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             popup.focus = want;
             popup.clock = 0;
             popup.scrubbing = false;
+            if (source != 1 && want) {
+                const auto timeline = editor_scene_anim_snapshot();
+                anim::ClipLayer layers[2];
+                const std::size_t count =
+                    timeline ? anim::clip_layers(*timeline, uid, anim_panel_time(), layers) : 0u;
+                if (count) {
+                    const std::size_t dom = count == 2 && layers[1].weight >= 0.5f ? 1 : 0;
+                    if (!layers[dom].hold && layers[dom].strip &&
+                        layers[dom].strip->clip_id == want) {
+                        popup.loop = layers[dom].strip->loop;
+                        popup.in_place = layers[dom].strip->in_place;
+                    }
+                }
+            }
         }
         popup.focus_source = source;
     }
@@ -1268,12 +1313,44 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
             if (k::Button(play ? "Play##clip-popup-play" : "Pause##clip-popup-play", 64,
                           k::Btn::Secondary, !active || popup.focus_source == 3))
                 popup.playing = !popup.playing;
-            k::Checkbox("Loop##clip-popup-loop", &popup.loop, !active);
+            const bool loop_changed = k::Checkbox("Loop##clip-popup-loop", &popup.loop, !active);
             k::HGap(4);
-            k::Checkbox("In place##clip-popup-in-place", &popup.in_place, !active);
+            const bool in_place_changed =
+                k::Checkbox("In place##clip-popup-in-place", &popup.in_place, !active);
             k::ItemTooltip("Locks the root's ground position so a run or walk plays on the "
                            "spot; height and the body's sway stay.");
             k::EndRow();
+            // The clip already on the character answers at once: its Anim
+            // strip currently under the playhead (not on a hover preview or in
+            // a gap), else its committed clip.
+            if ((loop_changed || in_place_changed) && active && !d.measuring &&
+                popup.focus_source != 1) {
+                const auto timeline = editor_scene_anim_snapshot();
+                anim::ClipLayer layers[2];
+                const std::size_t count =
+                    timeline ? anim::clip_layers(*timeline, uid, anim_panel_time(), layers) : 0u;
+                int at = -1;
+                if (count) {
+                    const std::size_t dom = count == 2 && layers[1].weight >= 0.5f ? 1 : 0;
+                    if (!layers[dom].hold && layers[dom].index < timeline->strips.size() &&
+                        timeline->strips[layers[dom].index].clip_id == popup.focus)
+                        at = int(layers[dom].index);
+                }
+                if (at >= 0) {
+                    const anim::Strip& strip = timeline->strips[std::size_t(at)];
+                    clip_ui::edit_strip(d, strip, at, loop_changed ? popup.loop : strip.loop,
+                                        in_place_changed ? popup.in_place : strip.in_place,
+                                        strip.speed);
+                } else if (popup.focus_source == 3 && applied && applied == popup.focus) {
+                    const bool paused = pose && pose->clip.id == applied && pose->clip.paused;
+                    clip_ui::send(d, index, applied, float(popup.clock), popup.speed, popup.loop,
+                                  popup.in_place, paused, false);
+                }
+            }
+            if (active && !popup.in_place && sr::clip_root_motion_state(popup.focus) == 0) {
+                k::VGap(4);
+                f::Wrapped(clip_ui::kNoRootMotionNote, t::text_dim, k::Role::Small);
+            }
         }
         k::VGap(8);
         {

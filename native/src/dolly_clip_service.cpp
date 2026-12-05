@@ -242,6 +242,22 @@ public:
         return State::Loading;
     }
 
+    // -1 until clip `id` has been decoded, then 1 when its last frame repeats
+    // the first (vnmclip::DecodedClip::seamless), else 0. Never decodes.
+    int seamless(std::uint32_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = seamless_.find(id);
+        return found == seamless_.end() ? -1 : (found->second ? 1 : 0);
+    }
+
+    // -1 until clip `id` has been decoded, then 1 when it bakes root motion
+    // (vnmclip::DecodedClip::has_root_motion), else 0. Never decodes.
+    int root_motion(std::uint32_t id) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = root_motion_.find(id);
+        return found == root_motion_.end() ? -1 : (found->second ? 1 : 0);
+    }
+
     bool wait_idle(int timeout_ms) {
         std::unique_lock<std::mutex> lock(mutex_);
         return idle_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] {
@@ -278,6 +294,8 @@ public:
         library_.reset();
         library_failed_ = false;
         id_paths_.clear();
+        seamless_.clear();
+        root_motion_.clear();
         forced_ = false;
         forced_vpk_.clear();
         cache_dir_.clear();
@@ -691,6 +709,11 @@ private:
         }
         if (!clip || !clip->valid())
             return {};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            seamless_[id] = clip->seamless;
+            root_motion_[id] = clip->has_root_motion;
+        }
         auto result = std::make_shared<Prepared>();
         result->id = id;
         result->clip = clip;
@@ -726,6 +749,11 @@ private:
     std::map<PrepareKey, PrepareSlot> prepared_;
     std::deque<PrepareKey> prepare_queue_;
     std::unordered_map<std::uint32_t, std::string> id_paths_;
+    // Decoded clips' loop seam (clip id -> DecodedClip::seamless), kept past
+    // the LRU so a badge never flickers when a clip is evicted.
+    std::unordered_map<std::uint32_t, bool> seamless_;
+    // Decoded clips' baked travel (clip id -> DecodedClip::has_root_motion).
+    std::unordered_map<std::uint32_t, bool> root_motion_;
     std::uint64_t clock_ = 0;
 };
 
@@ -894,6 +922,14 @@ std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::Cons
     rig::ConstraintList copy = list;
     rig::add_fallback_twists(bind, copy);
     return std::make_shared<const rig::ConstraintRig>(rig::bind_constraints(copy, bind));
+}
+
+int root_motion_state(std::uint32_t clip_id) {
+    return worker().root_motion(clip_id);
+}
+
+int seamless_state(std::uint32_t clip_id) {
+    return worker().seamless(clip_id);
 }
 
 bool wait_idle(int timeout_ms) { return worker().wait_idle(timeout_ms); }

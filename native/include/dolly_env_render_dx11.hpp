@@ -91,6 +91,9 @@ struct EnvRenderParams {
     float ambient_color[3] = {0.32f, 0.34f, 0.42f};
     bool enable_coating = true;
     bool enable_emitter_plumes = true;
+    // Draw the emitter plumes even when the preset is Off or its intensity is 0 (scene
+    // plumes with Weather Off). Without it such a frame matches the clean scene.
+    bool standalone_plumes = false;
     // Fraction of the coating that has settled (0..1); see weather::coating_growth.
     float coating_growth = 1.0f;
     // How strongly wind moves the coating: drifts in still air, scoured in fast air.

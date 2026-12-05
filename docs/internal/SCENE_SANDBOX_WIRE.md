@@ -62,7 +62,7 @@ then copy rows.
 | byte | field | type | meaning |
 | --- | --- | --- | --- |
 | 0 | `uid` | `uint32` | stable non-zero identity; reconcile transforms/params by uid |
-| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3); bits 5..6 are retired (a former directional / ortho light mode): never written, accepted and dropped when read |
+| 4 | `flags` | `uint32` | bit0 visible, bit1 cast_shadows, bit2 include_in_players, bit3 is_light, bit4 rig (character model; never with bit3); bits 5..6 are retired (a former directional / ortho light mode): never written, accepted and dropped when read; bit7 plume (`kRowPlume`, a volumetric plume; never with bits 3 / 4); bit8 volumetric fog (`kRowVolumetricFog`, lights only: the light also shines into the weather pass's fog) |
 | 8 | `library_index` | `uint32` | index in `object_library.OBJECT_IDS` |
 | 12 | `light_type` | `uint32` | 0 omni, 1 spot, 2 directional, 3 ortho, 4 barn |
 | 16 | `position[0]` | `float` | world X |
@@ -98,6 +98,45 @@ to 90 %, a spot or omni light gets a luminaire radius of
 become `clamp(1 - softness, 0.02, 0.9999999)`), a spot's inner cone narrows to
 `inner * (1 - 0.85 * softness)`, and a directional / ortho light's falloff
 becomes `1 + 2 * softness`. `0` reproduces every earlier descriptor bit for bit.
+
+#### Volumetric plumes (`kRowPlume`, bit 7)
+
+A plume is a scene object, not a light: catalog id `plume` (category
+Atmosphere, the last `OBJECT_IDS` entry), at most 16 per scene
+(`MAX_PLUMES`), placed by `scene_sandbox_place_light` with value `5`
+(`kPlacePlume`). Its row reuses the light fields with plume meanings and
+ranges: `color` the tint, `intensity` the density (0 .. 4), `radius` the reach
+(32 .. 2048 units), `outer_cone` the spread (5 .. 89.5 degrees; 89.5 is Omni),
+`softness` the jet speed / 2000 u/s, the angles the jet direction (default
+pitch -90, straight up), `model` empty, `light_type` 0. Native never spawns an
+engine light for it: the sandbox runtime publishes each visible plume as an
+`env::DirectionalEmitter` through `weather_runtime::set_emitters`, and the
+weather pass draws them analytically in its fog march, also with Weather Off
+(the Effects plates skip them). Each emitter's height band is rebased on the
+ground under it. The existing Set color / intensity / radius / cone /
+softness / flags actions edit it; Set model rejects it, and bit 7 is derived
+like bit 3 (a flags word that sets it on a non-plume is refused). JSON keeps
+`"kind": "plume"`; older readers never see one unless a plume is placed.
+
+#### Light extension: `DLYLGT01` at sandbox page + 25,664 — 1,040 bytes
+
+Barn lights' independent vertical softness and every light's luminaire scale
+live in a separate seqlocked block in the sandbox page's free tail
+(`SCENE_LIGHT_EXT_OFFSET`), so the `DLYSCN01` ABI 2 row stays 396 bytes:
+
+```
+char     magic[8]   "DLYLGT01"
+uint32   sequence   seqlock, odd while writing
+uint16   abi        1
+uint16   count      0..64
+struct { uint32 uid; float soft_y; float luminaire_scale; float reserved; } rows[64]
+```
+
+Only lights that differ from the default get a row. `soft_y` is `-1`
+(linked: Softness drives both axes) or 0 .. 1; `luminaire_scale` is 0.1 .. 10
+(1 default) and multiplies the luminaire radius. An all-zero block means no
+rows; a torn or foreign block is ignored whole. JSON adds `soft_y` and
+`luminaire_scale` only when set; a prop or plume carrying them is rejected.
 
 ### Character poses: `DLYRIG01` in the rig page — 10,264 bytes
 
@@ -269,6 +308,19 @@ model path on the clip worker (`clip_service::mesh_groups`); the mask the
 engine gave the object at spawn is the default a Reset restores. On any other
 build the toggles stay off (`SceneSandboxRuntimeStatus::mesh_masks` 0,
 `RigInfo::mesh_supported` false) and nothing is written.
+
+Key `0x107` is the Look at target (`rig_pose.LOOK_TARGET_KEY`,
+`rig::kLookTargetKey`), at most one row per uid and only when the target is
+not the viewport camera (the default, omitted from JSON and the wire):
+`value[0]` mode (`1` object, `2` point); for an object `value[1]` the target
+uid's low 16 bits and `value[2]` its high bits; for a point both `0`. Key
+`0x108` (`LOOK_POINT_KEY`, `kLookPointKey`) follows a point row with the world
+point in `value[0..2]` (each within 1,000,000 units). An object target aims
+the eyes and head at the target's head socket (a character) or its origin
+(66 units up for a rig without a head socket); a deleted target falls back to
+the camera. JSON: `rig_pose["look_target"] = {"mode": "object", "uid": n}` or
+`{"mode": "point", "pos": [x, y, z]}`. Action 176 group `4` sets it
+(`rig::kDetailLookTarget`); point drags merge into one Undo step.
 
 Key `0x104` is limb IK (`rig_pose.IK_KEY`, `rig::kIkKey`), at most one row per
 part per uid:
@@ -547,14 +599,14 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 210` (208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 211` (210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
 | --- | --- | --- | --- |
 | 149 | `scene_sandbox_active` | 0 or 1 | - |
 | 150 | `scene_sandbox_place_prop` | catalog id | position x, y, z |
-| 151 | `scene_sandbox_place_light` | light type index | position x, y, z |
+| 151 | `scene_sandbox_place_light` | light type index (`5` places a volumetric plume) | position x, y, z |
 | 152 | `scene_sandbox_select` | placed index | - |
 | 153 | `scene_sandbox_delete` | placed index | - |
 | 154 | `scene_sandbox_transform` | placed index | position x, y, z, pitch, yaw, roll, scale |
@@ -563,8 +615,8 @@ preset action, 168 before the stage 3 rig actions).
 | 157 | `scene_sandbox_set_intensity` | placed index | intensity in `pose[0]` |
 | 158 | `scene_sandbox_set_radius` | placed index | radius in `pose[0]` |
 | 159 | `scene_sandbox_set_cone` | placed index | inner in `pose[0]`, outer in `pose[1]` |
-| 160 | `scene_sandbox_set_flags` | placed index | row flags in `pose[0]` (bits 0/1/2; bit 3 is derived; bits 5/6 the directional / ortho light mode, never both, refused on any other object, and every sender carries the current mode so a visibility or shadow edit keeps it) |
-| 161 | `scene_sandbox_set_model` | placed index | catalog id in `pose[0]` |
+| 160 | `scene_sandbox_set_flags` | placed index | row flags in `pose[0]` (bits 0/1/2, bit 8 volumetric fog on a light; bits 3, 4 and 7 are derived; the retired light-mode bits 5/6 are tolerated and ignored, never sent) |
+| 161 | `scene_sandbox_set_model` | placed index | catalog id in `pose[0]` (the inspector's Swap… button; never a character, a held prop or a plume) |
 | 162 | `scene_sandbox_request_thumbnail` | catalog id | - |
 | 163 | `scene_sandbox_prewarm` | 0 | - |
 | 164 | `scene_sandbox_duplicate` | placed index | - |
@@ -579,7 +631,7 @@ preset action, 168 before the stage 3 rig actions).
 | 173 | `scene_sandbox_rig_clip` | placed index | clip id (`0` clears), time, speed, flags, merge in `pose[0..4]` |
 | 174 | `scene_sandbox_rig_freeze` | placed index | token, slot, total (0..64), bone key, pitch, yaw, roll |
 | 175 | `scene_sandbox_rig_cloth` | placed index | flags (0..3), stiffness, damping (0..1), gravity, wind (0..2), merge in `pose[0..5]` |
-| 176 | `scene_sandbox_rig_detail` | placed index | group (0..3), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]` |
+| 176 | `scene_sandbox_rig_detail` | placed index | group (0..3), controls 0..3 and 4..7 as biased bytes (low byte first), merge, then zeros in `pose[0..6]`; group `4` is the Look at target: mode (`0` camera, `1` object, `2` point), target uid or point x, y, z, merge (below) |
 | 177 | `scene_sandbox_rig_ik` | placed index | op (0..7), five values, merge in `pose[0..6]` (below; op 7 legs Limit `0` / Stretch `1` in `pose[1]`) |
 | 178 | `scene_sandbox_rig_mesh_groups` | placed index | op (`0` set, `1` model default), mask bits 0..31, bits 32..63, then zeros |
 | 179 | `scene_sandbox_rig_prop` | placed character index | hero prop id in `pose[0]`, then zeros |
@@ -587,18 +639,18 @@ preset action, 168 before the stage 3 rig actions).
 | 181 | `scene_anim_clip` | placed index (add, chain) or strip index | op `0` add: clip id, start, length, speed, flags; op `1` edit: start, length, trim, speed, flags, merge; op `2` delete: zeros; op `3` chain: clip id, length, blend (0..1 s), speed, flags, promote length (0 or >= 0.05 s); op `4` duplicate after: blend, zeros |
 | 182 | `scene_anim_pose_key` | placed index (capture) or key index | op `0` capture at time; `1` retime (time, zeros, merge); `2` easing (0..2); `3` delete; `4` the Curves dock: face detail index in `pose[1]`, value in `pose[2]`, `pose[3]` `1` also retimes to `pose[4]`, `pose[6]` merge; `5` the Curves dock's Bezier handles on release: x1, y1, x2, y2 in `pose[1..4]` (x 0..1, y -0.5..1.5), zeros, one Undo step (`2` easing clears them) |
 | 183 | `scene_anim_move_key` | placed index (capture) or key index | as 182, for a placed object's transform (and a light's intensity and color); op `4` channel `0..8` (`anim_timeline.MOVE_CHANNELS`: X, Y, Z, Pitch, Yaw, Roll, Scale, Intensity, Softness) |
-| 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius); `pose[1]` `0` keeps the intensity, else the Soft reflection preset's intensity (0 .. 100) lands in the same Undo step |
+| 184 | `scene_sandbox_set_softness` | placed index | light softness 0 .. 1 in `pose[0]` (auto-keys like radius); `pose[1]` `0` keeps the intensity, else the Soft reflection preset's intensity (0 .. 100) lands in the same Undo step; `pose[2]` barn Soft Y (`0` keeps it, `-1` links it, else 0 .. 1) and `pose[3]` luminaire scale (`0` keeps it, else 0.1 .. 10), both in `DLYLGT01`; `pose[4]` `1..4` applies a plume preset (Smoke, Steam, Mist, Ember: colour, density, jet and cone in one Undo step; plumes only); `pose[5..6]` zero |
 | 185 | `scene_sandbox_add_three_point_rig` | placed character index | mood in `pose[0]` (`0` studio neutral, `1` warm noir, `2` cool rim), then zeros |
 | 186 | `scene_sandbox_rig_mirror` | placed character index | zeros |
 | 187 | `scene_sandbox_rig_pose_lib` | placed character index | op in `pose[0]` (`0` apply, `1` save current, `2` delete saved), pose id 0..65535 in `pose[1]` (`0` for a save), then zeros |
 | 188 | `set_framing_guide` | 0 | aspect matte `0..5` in `pose[0]`, opacity `0..100` in `pose[1]`, guide bits `0..7` in `pose[2]`, then zeros |
-| 189 | `set_camera_look_at` | `PlacedObject.uid` (`0` off) | anchor `0..3` in `pose[0]`, blend `0..1` in `pose[1]`, world offset in `pose[2..4]`, then zeros |
+| 189 | `set_camera_look_at` | `PlacedObject.uid` (`0` off) | anchor `0..3` in `pose[0]`, blend `0..1` in `pose[1]`, world offset in `pose[2..4]` (each within 1,000 units; the camera drawer's Offset X / Y / Z fields), then zeros |
 | 190 | `set_camera_focus_target` | `PlacedObject.uid` (`0` manual) | anchor `0..3` in `pose[0]`, offset `-500..500` in in `pose[1]`, pull smoothing `0..2` s in `pose[2]`, then zeros |
 | 191 | `set_camera_shake` | preset `0..4` | intensity `0..3` in `pose[0]`, speed `0.25..4` in `pose[1]`, seed `1..9999` in `pose[2]`, then zeros |
 | 192 | `scene_anim_fx_add` | `vpk_particles.idx` row id | attach uid in `pose[0]` (`0` world), anchor `0..8` in `pose[1]`, start in `pose[2]`, length in `pose[3]`, world point or offset in `pose[4..6]` |
 | 193 | `scene_anim_fx_edit` | cue index `0..31` (`0` for ops 4, 5) | op in `pose[0]` (`0` move / trim: start, length in `pose[1..2]`; `1` delete; `2` retarget: uid, anchor, scale, CP1 radius in `pose[1..4]`; `3` place: values in `pose[1..3]`, `pose[4]` `0` offset / `1` angles / `2` reset, `pose[6]` `1` merges a drag; `4` Add clip FX: strip index `0..63` in `pose[1]`; `5` + Muzzle flash: uid, start, muzzle anchor `6..8`, length in `pose[1..4]`), then zeros |
 | 194 | `scene_sandbox_attach` | `index + 64 * op + 4096 * parent + 262144 * target` (`rig_pose.encode_attach_request`): prop index, op `0` detach / `1` attach, character index, socket `0..4` or bone key | position, angles, scale in `pose[0..6]`: bone-local on attach (Snap to bone zeroes the offset, Keep world pose keeps the prop in place), world on detach (baked so it never jumps) |
-| 195 | `scene_anim_camera` | camera id `0..7` (Cam A..H) | op in `pose[0]` (`0` edit this camera, `1` + New Cam, `2` delete it; Cam A cannot be deleted), then zeros |
+| 195 | `scene_anim_camera` | camera id `0..7` (Cam A..H) | op in `pose[0]` (`0` edit this camera, `1` + New Cam, `2` delete it; Cam A cannot be deleted; `3` rename: the UTF-8 name, 1..23 bytes with no control characters, as six little-endian 32-bit words in `pose[1..6]`, `camera_cuts::encode_name`), then zeros |
 | 196 | `scene_anim_cut` | camera id `0..7` (add) or cut index `0..31` | op in `pose[0]` (`0` add: start, length in `pose[1..2]`; `1` move / trim: start, length in `pose[1..2]`, `pose[6]` `1` merges a drag into one Undo step; `2` switch camera in `pose[1]`; `3` split at the time in `pose[1]`, `pose[2]` the second half's camera + 1 (`0` keeps it); `4` delete), then zeros |
 | 197 | `set_stage_map_events` | `1` pause (the default) / `0` resume the live map's events | no pose; Stage sessions only (never sent or applied in Replay); published back as bit 3 of `scene_appearance_flags` |
 | 198 | `set_video_sfx_ref` | `1` write / `0` skip the reference SFX track | no pose; Stage sessions only, refused while busy; published back as bit 2 (`4`) of `camera_export_flags` |
@@ -614,6 +666,7 @@ preset action, 168 before the stage 3 rig actions).
 | 208 | `scene_anim_clipboard` | op `0` begin / `1` stage / `2` copy / `3` paste / `4` duplicate | stage: `[kind, base, mask x5]`; paste / duplicate: `[playhead, 0 x6]`; begin / copy: zeros |
 | 209 | `set_lens_motion_reaction` | lens Motion reaction `0..1` (`0` = the legacy lens) | no pose; published in the `DLYLENS1` ABI 2 extras |
 | 210 | `set_wet_ground` | Wet ground `0..1` (`0` = off) | no pose; published in the `DLYLENS1` ABI 2 extras |
+| 211 | `scene_anim_fx_favorite` | `vpk_particles.idx` row id | no pose; toggles the effect's Browse FX star (`user_fx_favorites.json` plus a rewritten index the popup reloads); a user setting, never an Undo step |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -881,7 +934,8 @@ its `customLayerData`).
 The project JSON is version 20 only while the shot has more than Cam A, a
 renamed Cam A or a cut (`cameras`, `camera_cuts`, `active_camera`); a
 single-camera shot saves exactly as before. Every camera and cut edit is one
-Undo step; a cut drag merges into one.
+Undo step; a cut drag merges into one. Rename (`kCameraRename`, op `3`) trims
+the name and records nothing when it is unchanged.
 
 ### Stage FX block (`DLYFX001`, 7,704 bytes)
 
@@ -925,7 +979,8 @@ frame, right after the sandbox tick, the bridge plays each live cue (start
 inclusive, end exclusive) on the Anim clock while it plays, scrubs or follows
 a shot: it creates the stock effect through the fingerprinted particle calls
 the classic camera particles use, moves control point 0 to the cue's place
-every frame (a character's body anchor from its live attach frame, else a
+every frame (a character's body anchor or muzzle from its live bone frame,
+position and rotation, so the cue turns with the bone; else a
 default height) and, when CP1 Radius is above 0, sets control point 1 to
 `{cp1_radius, scale, 0}`. A pause, a seek, a rewind of more than 0.05 s, a
 removed or re-identified cue (path, id, uid or anchor) releases the effect;
@@ -949,6 +1004,15 @@ UTF-8, LF, ids `0..count-1` in line order. Categories are `Abilities`,
 are collapsed, so only standalone systems are listed. Native
 (`sandbox_catalog::particles`) re-reads the index on a size or mtime change
 at most once a second and rejects a malformed file whole.
+
+The favorite bit is `(FAVORITES | added) - removed`: the curated list plus the
+user's overrides in `user_fx_favorites.json` beside the index
+(`{"format": 1, "added": [...], "removed": [...]}`, `.vpcf` paths, at most
+4096 each). A Browse FX star click sends `scene_anim_fx_favorite` (211, the
+row id); `vpk_particles.toggle_favorite` rewrites the JSON file and the index
+with the same rows and ids, and a rebuilt index applies the overrides again.
+The popup shows the clicked star at once and keeps it until the reload (or
+5 s). A click on the star never adds the effect; the rest of the row does.
 
 
 Actions 164-168 are appended strictly after 163; no earlier id moves. Stage 2's

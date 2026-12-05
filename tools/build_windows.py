@@ -355,7 +355,8 @@ def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) 
                     str(ROOT / "packaging/bootstrap_entrypoint.py")], cwd=ROOT, check=True)
     shutil.copy2(build / "bootstrap/Dolly.exe", bundle / "Dolly.exe")
     third_party = bundle / "_internal" / "third_party"
-    shutil.copytree(ROOT / "third_party", third_party, dirs_exist_ok=True)
+    shutil.copytree(ROOT / "third_party", third_party, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("ffmpeg"))
     print("Staging bundled FFmpeg (LGPL)...", flush=True)
     ffmpeg_archive = download_ffmpeg(ROOT / "build" / "ffmpeg-cache")
     stage_ffmpeg(ffmpeg_archive, third_party / "ffmpeg")

@@ -65,8 +65,10 @@ def stage(archive: Path, destination: Path) -> Path:
     destination = Path(destination)
     binary_dir = destination / "bin"
     notice_dir = destination / "notices"
-    binary_dir.mkdir(parents=True, exist_ok=True)
-    notice_dir.mkdir(parents=True, exist_ok=True)
+    for folder in (binary_dir, notice_dir):
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive) as package:
         for name in package.namelist():
             normalized = name.replace("\\", "/")

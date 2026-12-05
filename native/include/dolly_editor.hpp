@@ -348,7 +348,12 @@ enum class EditorAction : std::uint32_t {
     // pose. The lens Motion reaction and the env pass's Wet ground; both ride in
     // the lens rain block's ABI 2 extras.
     SetLensMotionReaction,
-    SetWetGround
+    SetWetGround,
+    // Browse FX favorites, appended strictly after 210 (editor_wire.
+    // STAGE_FX_FAVORITE_ACTIONS): value the vpk_particles.idx row id, no pose.
+    // The desktop toggles the effect's star in user_fx_favorites.json and
+    // rewrites the index (a user setting, not an Undo step).
+    SceneAnimFxFavorite
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -470,8 +475,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetFogColor) == 199 &&
 static_assert(static_cast<std::uint32_t>(EditorAction::SetLensMotionReaction) == 209 &&
                   static_cast<std::uint32_t>(EditorAction::SetWetGround) == 210,
               "Stable weather surface extras action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SetWetGround;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 210, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxFavorite) == 211,
+              "Stable Browse FX favorite action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimFxFavorite;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 211, "Last editor action ID");
 // Actions whose request may carry a pose payload. editor_enqueue() rejects a
 // pose on any other action before its per-action checks run, so a new
 // pose-carrying action must be listed here or every send of it is dropped.

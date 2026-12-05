@@ -139,6 +139,13 @@ BoneClass classify_name(std::string_view name) noexcept;
 // its parent's region and side (hair under the head is Head, a knee plate under
 // the left leg is Left leg). Returns one entry per bone.
 std::vector<BoneClass> classify(const Skeleton& skeleton);
+// What a viewport modal Move (G) on a picked bone drives: 0..3 the rig::Limb
+// whose chain the bone belongs to (upper arm, forearm, hand / thigh, calf,
+// ankle, ball, sided), kBoneMovePelvis for the pelvis or the root_motion bone,
+// or kBoneMoveNone (head, spine, neck, fingers, helpers: Rotate only).
+inline constexpr int kBoneMoveNone = -1;
+inline constexpr int kBoneMovePelvis = 4;
+int bone_move_target(const BoneClass& cls, std::string_view name) noexcept;
 
 // ----- Quick controls --------------------------------------------------------
 
@@ -449,6 +456,24 @@ struct PropAttach {
     }
 };
 
+// Where Look at aims the eyes and head (DLYRIG01 rows kLookTargetKey /
+// kLookPointKey): the viewport camera (the default, every older block), a
+// placed object by uid, or a world point.
+enum class LookMode : std::uint8_t { Camera = 0, Object = 1, Point = 2 };
+inline constexpr std::uint32_t kLookModes = 3;
+struct LookAim {
+    LookMode mode = LookMode::Camera;
+    std::uint32_t uid = 0; // LookMode::Object
+    float point[3]{};      // LookMode::Point, world units
+    bool active() const noexcept { return mode != LookMode::Camera; }
+    bool same(const LookAim& other) const noexcept {
+        return mode == other.mode && (mode != LookMode::Object || uid == other.uid) &&
+               (mode != LookMode::Point ||
+                (point[0] == other.point[0] && point[1] == other.point[1] &&
+                 point[2] == other.point[2]));
+    }
+};
+
 struct Pose {
     std::array<float, kControlCount> controls{};
     std::vector<BoneOverride> bones;
@@ -462,9 +487,12 @@ struct Pose {
     // Bodygroups (a character) and the bone a placed prop rides on (a prop).
     MeshGroupMask mesh{};
     PropAttach attach{};
+    // Look at target (the camera unless the character picked another).
+    LookAim look_aim{};
 
     // No controls, no overrides, no details, no IK, no clip, default cloth, the
-    // default bodygroups, no attachment and the bind base.
+    // default bodygroups, no attachment, the camera look target and the bind
+    // base.
     bool empty() const noexcept;
     // Any quick control, detail or bone override (the base preset is not an edit).
     bool edited() const noexcept;
@@ -842,6 +870,21 @@ inline constexpr std::uint32_t kMeshGroupValid = 1u << 16;
 // blocks decode unchanged. The bare bit (bone 0x80000000) is never accepted.
 inline constexpr std::uint32_t kAttachKey = 0x106;
 inline constexpr std::uint32_t kAttachBonePoint = 5;
+// Row kind 0x107 (kLookTargetKey): the character's Look at target, one row
+// and only while it is not the viewport camera. Exact integers:
+//   value[0] = 1 (a placed object), value[1] = uid & 0xFFFF, value[2] = uid >> 16
+//   value[0] = 2 (a world point),   value[1] = value[2] = 0, followed by one
+// kLookPointKey (0x108) row holding the point x, y, z (|v| <= kLookPointLimit).
+// A zero or self uid, a second target, a point row without its target (or a
+// point target without its row) rejects the rows: the eyes keep the camera.
+inline constexpr std::uint32_t kLookTargetKey = 0x107;
+inline constexpr std::uint32_t kLookPointKey = 0x108;
+inline constexpr float kLookPointLimit = 1.0e6f;
+// SceneSandboxRigDetail pose[0] for a Look at target edit (dolly/editor_dispatch.py
+// SCENE_RIG_DETAIL_LOOK_TARGET): pose[1] LookMode, pose[2] the uid or x,
+// pose[3] y, pose[4] z, pose[5] 1 merges a drag, pose[6] 0. It follows the
+// four detail groups, so no new editor action is needed.
+inline constexpr std::uint32_t kDetailLookTarget = 4;
 static_assert(kAttachBonePoint == kAttachPointCount, "the any-bone point follows the sockets");
 constexpr bool is_attach_key(std::uint32_t key) noexcept {
     return (key & kBoneKeyBit) == 0 && (key & 0xFFFFu) == kAttachKey;
@@ -874,6 +917,19 @@ bool encode_attach_row(const PropAttach& attach, std::uint32_t uid, std::uint32_
                        float out[3]) noexcept;
 bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t uid,
                        PropAttach& out) noexcept;
+// The Look at rows of `aim`: 0 for the camera, 1 (a target row) for an
+// object, 2 (target + point) for a world point; `uid` is the character's own
+// (an object target equal to it is refused, returning 0).
+std::uint32_t encode_look_rows(const LookAim& aim, std::uint32_t uid, std::uint32_t keys[2],
+                               float values[2][3]) noexcept;
+// One kLookTargetKey row into `out` (a point target waits for its point row:
+// `point_pending` is set); false for anything encode_look_rows never writes.
+bool decode_look_target_row(const float value[3], std::uint32_t uid, LookAim& out,
+                            bool& point_pending) noexcept;
+bool decode_look_point_row(const float value[3], LookAim& out) noexcept;
+// The scene drawer's Look at target request (SceneSandboxRigDetail with
+// pose[0] == kDetailLookTarget): false for a payload the editor refuses.
+bool valid_look_target_request(const double pose[7]) noexcept;
 
 // Scene drawer Attachment request (EditorAction::SceneSandboxAttach): the
 // event `value` packs the prop's placed index, the op, the parent character's

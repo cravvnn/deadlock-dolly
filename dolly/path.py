@@ -1602,10 +1602,12 @@ class Project:
                for key in self.keyframes):
             version = RIGID_ATTACH_FORMAT_VERSION
             particles_used = True
-        # Weather is written only when a preset is on (or the shot's sky and fog layer
-        # or wet ground are used), so a shot without it keeps the older format earlier editors open.
+        # Weather is written only when a preset is on (or the shot's sky and fog layer,
+        # wet ground or Lens Rain are used), so a shot without it keeps the older format
+        # earlier editors open. Lens Rain counts on its own: with the preset off its
+        # settings would otherwise be dropped on save.
         weather_used = (self.weather.enabled or self.weather.atmosphere_used
-                        or self.weather.wet_ground > 0.0)
+                        or self.weather.wet_ground > 0.0 or self.weather.lens_used)
         if weather_used:
             version = WEATHER_FORMAT_VERSION
             particles_used = True

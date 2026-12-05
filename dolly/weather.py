@@ -255,6 +255,15 @@ class WeatherSettings:
                    for name, default in ATMOSPHERE_DEFAULTS.items())
 
     @property
+    def lens_used(self) -> bool:
+        """Whether Lens Rain is on or any lens control (the Motion reaction
+        included) differs from its default; the weather block is then saved
+        even with the preset off, so the lens settings survive a save."""
+        return (self.lens_rain or self.lens_motion_reaction > 0.0
+                or any(getattr(self, name) != default
+                       for name, (_low, _high, default) in LENS_RANGES.items()))
+
+    @property
     def tracks_shown(self) -> bool:
         """Whether this weather draws hero tracks (a ground-cover preset with coating, or wet ground)."""
         return self.hero_tracks and ((self.preset in TRACK_PRESETS and self.coating > 0.0)

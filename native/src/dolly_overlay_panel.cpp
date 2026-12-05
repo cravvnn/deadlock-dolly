@@ -8,6 +8,7 @@
 #include "dolly_attach.hpp"
 #include "dolly_ui_tokens_generated.hpp"
 #include "dolly_rail_tokens_generated.hpp"
+#include "dolly_rail_theme.hpp"
 #include "dolly_visualization_runtime.hpp"
 #include "dolly_video.hpp"
 #include "dolly_reshade.hpp"
@@ -357,6 +358,7 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
     const float slider_min = timeline_mode ? timeline_view_start_ : minimum;
     const float slider_max = timeline_mode ? timeline_view_end_ : maximum;
     const bool rail_track=rail_drawing_ && timeline_mode && rail_track_rect_.z>rail_track_rect_.x;
+    const bool rail_band=rail_track && rail_track_rect_.w>rail_track_rect_.y+2*panel_scale;
     if(!rail_track) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", label);
@@ -369,9 +371,14 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
     const float value_width = format ? 55 * panel_scale : 0;
     const float start = label_width * panel_scale;
     const float width = std::max(24.0f, right - start - value_width - 10 * panel_scale);
-    if(rail_track)ImGui::SetCursorScreenPos(ImVec2(rail_track_rect_.x-4*panel_scale,rail_track_rect_.y-(ImGui::GetFontSize()+4*panel_scale)*.5f));
+    const float band_h = rail_band ? (rail_track_rect_.w - rail_track_rect_.y) : 0.0f;
+    const float pad_y = rail_band
+                            ? std::max(1.0f, (band_h - ImGui::GetFontSize()) * .5f)
+                            : 2 * panel_scale * (card_open_ ? card_vertical_scale_ : 1);
+    if(rail_band)ImGui::SetCursorScreenPos(ImVec2(rail_track_rect_.x-4*panel_scale,rail_track_rect_.y));
+    else if(rail_track)ImGui::SetCursorScreenPos(ImVec2(rail_track_rect_.x-4*panel_scale,rail_track_rect_.y-(ImGui::GetFontSize()+4*panel_scale)*.5f));
     ImGui::SetNextItemWidth(rail_track?rail_track_rect_.z-rail_track_rect_.x+8*panel_scale:width);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, 2 * panel_scale * (card_open_ ? card_vertical_scale_ : 1)));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0, pad_y));
     ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 5 * panel_scale);
     for (const auto color : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive,
                              ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive, ImGuiCol_Border})
@@ -400,10 +407,28 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
         const float t = std::clamp((*value - slider_min) / (slider_max - slider_min), 0.0f, 1.0f);
         const float x = x0 + (x1 - x0) * t;
         auto* draw = ImGui::GetWindowDrawList();
-        draw->AddLine(ImVec2(x0, y), ImVec2(x1, y),
-                      ImGui::GetColorU32(panel_color(dolly::ui::TRACK)), (rail_track?4:6) * panel_scale);
-        draw->AddLine(ImVec2(x0, y), ImVec2(x, y),
-                      ImGui::GetColorU32(panel_color(dolly::ui::ACCENT_ACTIVE)), (rail_track?4:6) * panel_scale);
+        if (rail_band) {
+            const ImVec2 box_lo(x0, rail_track_rect_.y), box_hi(x1, rail_track_rect_.w);
+            const float rad = 4.0f * panel_scale;
+            draw->AddRectFilled(box_lo, box_hi, ImGui::GetColorU32(rail_theme::bg_window), rad);
+            if (x > x0 + 0.5f) {
+                ImVec4 wash = rail_theme::accent_default;
+                wash.w = 0.11f;
+                draw->AddRectFilled(box_lo, ImVec2(x, box_hi.y), ImGui::GetColorU32(wash), rad,
+                                    ImDrawFlags_RoundCornersLeft);
+                draw->AddLine(ImVec2(x0 + 1 * panel_scale, box_hi.y - 1.5f * panel_scale),
+                              ImVec2(x, box_hi.y - 1.5f * panel_scale),
+                              ImGui::GetColorU32(rail_theme::accent_default), 2.0f * panel_scale);
+            }
+            draw->AddRect(ImVec2(box_lo.x + .5f, box_lo.y + .5f),
+                          ImVec2(box_hi.x - .5f, box_hi.y - .5f),
+                          ImGui::GetColorU32(rail_theme::border_soft), rad, 0, panel_scale);
+        } else {
+            draw->AddLine(ImVec2(x0, y), ImVec2(x1, y),
+                          ImGui::GetColorU32(panel_color(dolly::ui::TRACK)), (rail_track?4:6) * panel_scale);
+            draw->AddLine(ImVec2(x0, y), ImVec2(x, y),
+                          ImGui::GetColorU32(panel_color(dolly::ui::ACCENT_ACTIVE)), (rail_track?4:6) * panel_scale);
+        }
         int hovered_tick = -1;
         double hovered_time = 0;
         if (timeline_mode) {
@@ -437,17 +462,20 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
                 const float next_start =
                     std::clamp(anchor - fraction * next_span, minimum, maximum - next_span);
                 timeline_view_start_ = next_start;
-                timeline_view_end_ = next_start + next_span;
-                *value = std::clamp(*value, timeline_view_start_, timeline_view_end_);
+                timeline_view_end_ = std::min(maximum, next_start + next_span);
+                if (!rail_band)
+                    *value = std::clamp(*value, timeline_view_start_, timeline_view_end_);
             }
-            if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Right)
-                    && span < maximum - minimum) {
+            if (ImGui::IsItemHovered() &&
+                (ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                 (rail_band && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))) &&
+                span < maximum - minimum) {
                 timeline_panning_ = true;
                 timeline_pan_anchor_ = io.MousePos.x;
                 timeline_pan_start_ = timeline_view_start_;
                 timeline_pan_end_ = timeline_view_end_;
             }
-            if (timeline_panning_) {
+            if (timeline_panning_ && !rail_band) {
                 if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
                     const float pan_span = timeline_pan_end_ - timeline_pan_start_;
                     const float shift = -(io.MousePos.x - timeline_pan_anchor_) /
@@ -455,7 +483,7 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
                     const float next_start = std::clamp(timeline_pan_start_ + shift,
                                                         minimum, maximum - pan_span);
                     timeline_view_start_ = next_start;
-                    timeline_view_end_ = next_start + pan_span;
+                    timeline_view_end_ = std::min(maximum, next_start + pan_span);
                     *value = std::clamp(*value, timeline_view_start_, timeline_view_end_);
                 }
                 if (!ImGui::IsMouseDown(ImGuiMouseButton_Right))
@@ -466,7 +494,7 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
             // the next time the timeline is drawn.
             if (dragged_tick >= 0 && !result.active && !deactivated)
                 dragged_tick = -1;
-            if (!result.active && io.KeyAlt && ImGui::IsItemHovered()) {
+            if (!result.active && ImGui::IsItemHovered()) {
                 float best = 8 * panel_scale;
                 for (const auto& camera : timeline->cameras()) {
                     if (!in_view(camera.time))
@@ -478,11 +506,12 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
                         hovered_time = camera.time;
                     }
                 }
-                if (hovered_tick >= 0) {
+                if (hovered_tick >= 0 && (io.KeyAlt || rail_band)) {
                     ImGui::SetTooltip(
                         "Camera %02u arrives at %.2f s. Alt+drag to change it.",
                         hovered_tick + 1, hovered_time);
-                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (io.KeyAlt)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                 }
             }
             if (ImGui::IsItemActivated() && io.KeyAlt) {
@@ -526,8 +555,11 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
                               ImGui::GetColorU32(panel_color(dragged_color)), 2 * panel_scale);
                 char text[64]{};
                 std::snprintf(text, sizeof(text), "T %lld  %.3f s", static_cast<long long>(tick), dragged_time);
-                draw->AddText(ImVec2(ghost + 5 * panel_scale, y - 20 * panel_scale),
-                              ImGui::GetColorU32(panel_color(dragged_color)), text);
+                if (rail_band)
+                    ImGui::SetTooltip("%s", text);
+                else
+                    draw->AddText(ImVec2(ghost + 5 * panel_scale, y - 20 * panel_scale),
+                                  ImGui::GetColorU32(panel_color(dragged_color)), text);
                 if (deactivated) {
                     EditorCameraList list{};
                     if (editor_camera_list(list) && list.revision == dragged_revision) {
@@ -548,17 +580,30 @@ OverlayPanel::SliderRow OverlayPanel::slider_row(const char* id, const char* lab
                 const float marker = marker_x(camera.time);
                 const bool selected = camera.index == timeline->selected_camera();
                 const bool highlighted = int(camera.index) == hovered_tick;
-                const auto color = selected || highlighted ? 0xe8c879 : 0x9caeb8;
-                const float tick_width = highlighted ? 2 * panel_scale : panel_scale;
-                draw->AddLine(ImVec2(marker, y - 8 * panel_scale),
-                              ImVec2(marker, y + 8 * panel_scale),
-                              ImGui::GetColorU32(panel_color(color)), tick_width);
+                if (rail_band) {
+                    const float r = (selected || highlighted ? 5.5f : 4.5f) * panel_scale;
+                    const ImVec2 pts[4]{ImVec2(marker, y - r), ImVec2(marker + r, y),
+                                        ImVec2(marker, y + r), ImVec2(marker - r, y)};
+                    const ImU32 fill =
+                        selected || highlighted
+                            ? ImGui::GetColorU32(rail_theme::camera_marker_selected)
+                            : ImGui::GetColorU32(rail_theme::Rgb(0x9caeb8));
+                    draw->AddConvexPolyFilled(pts, 4, fill);
+                    draw->AddPolyline(pts, 4, ImGui::GetColorU32(rail_theme::bg_window),
+                                      ImDrawFlags_Closed, panel_scale);
+                } else {
+                    const auto color = selected || highlighted ? 0xe8c879 : 0x9caeb8;
+                    const float tick_width = highlighted ? 2 * panel_scale : panel_scale;
+                    draw->AddLine(ImVec2(marker, y - 8 * panel_scale),
+                                  ImVec2(marker, y + 8 * panel_scale),
+                                  ImGui::GetColorU32(panel_color(color)), tick_width);
+                }
             }
             }
         }
-        if (rail_drawing_)
+        if (rail_drawing_ && !rail_band)
             draw->AddCircleFilled(ImVec2(x,y),6*panel_scale,ImGui::GetColorU32(panel_color(ui::STRONG)));
-        else {
+        else if (!rail_band) {
         draw->AddRectFilled(ImVec2(x - 2.5f * panel_scale, y - 6 * panel_scale),
                             ImVec2(x + 2.5f * panel_scale, y + 6 * panel_scale),
                             ImGui::GetColorU32(panel_color(dolly::ui::ACCENT)), 2.5f * panel_scale);

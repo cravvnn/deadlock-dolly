@@ -46,9 +46,9 @@ bool decode_payload(const WirePoseRow* rows, std::uint32_t count, rig::RigWireBl
     for (std::uint32_t i = 0; i < count; ++i) {
         const std::uint32_t key = rows[i].key;
         // A pose key holds only the pose layers and cloth: no preset, clip,
-        // bodygroups or attachment.
+        // bodygroups, attachment or Look at target.
         if (key == rig::kPresetKey || key == rig::kClipKey || key == rig::kMeshGroupKey ||
-            rig::is_attach_key(key))
+            rig::is_attach_key(key) || key == rig::kLookTargetKey || key == rig::kLookPointKey)
             return false;
         cloth = cloth || key == rig::kClothKey;
         scratch.rows[i].uid = 1;
@@ -592,17 +592,51 @@ std::vector<std::size_t> chain_order(const Timeline& timeline, std::uint32_t uid
 }
 
 ChainPlan plan_chain(const Timeline& timeline, std::uint32_t uid, float length,
-                     float blend) noexcept {
+                     float blend, float at_time) noexcept {
     ChainPlan plan;
     plan.duration = timeline.duration;
     if (!finite(length) || length < kStripMinLength)
         length = kStripMinLength;
     const Strip* last = nullptr;
-    for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
-        const Strip& strip = timeline.strips[i];
-        if (strip.uid == uid && (!last || strip.end() >= last->end())) {
-            last = &strip;
-            plan.after = i;
+    const bool at_playhead = finite(at_time);
+    if (at_playhead) {
+        const float at = std::round(std::clamp(at_time, 0.0f, kDurationMax) * 10000.0f) / 10000.0f;
+        // The latest-ending strip under the playhead, carried along any strips
+        // that touch or overlap it so a chain run is never split.
+        for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
+            const Strip& strip = timeline.strips[i];
+            if (strip.uid == uid && strip.start - 1e-4f <= at && at <= strip.end() + 1e-4f
+                && (!last || strip.end() >= last->end())) {
+                last = &strip;
+                plan.after = i;
+            }
+        }
+        while (last) {
+            const float reach = last->end();
+            const Strip* next = nullptr;
+            std::size_t next_index = 0;
+            for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
+                const Strip& strip = timeline.strips[i];
+                if (strip.uid == uid && strip.start <= reach + 1e-4f && strip.end() > reach + 1e-4f
+                    && (!next || strip.end() > next->end())) {
+                    next = &strip;
+                    next_index = i;
+                }
+            }
+            if (!next)
+                break;
+            last = next;
+            plan.after = next_index;
+        }
+        if (!last)
+            plan.start = at;
+    } else {
+        for (std::size_t i = 0; i < timeline.strips.size(); ++i) {
+            const Strip& strip = timeline.strips[i];
+            if (strip.uid == uid && (!last || strip.end() >= last->end())) {
+                last = &strip;
+                plan.after = i;
+            }
         }
     }
     if (last) {

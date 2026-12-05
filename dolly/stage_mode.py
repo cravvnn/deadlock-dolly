@@ -51,6 +51,18 @@ STAGE_QUIET_CVARS = {
     "citadel_tick_gold_start_time": 999999,
     "citadel_bot_passive_gold_enabled": 0,
     "citadel_crate_spawn_enabled": 0,
+    "citadel_tick_gold_periods": 0,
+    "citadel_tick_gold_pulse_per_period": 0,
+    "citadel_pickup_spawner_enabled": 0,
+    "citadel_powerup_spawn_enabled": 0,
+    "citadel_koth_enabled": 0,
+    "citadel_midboss_initial_spawn_time_override": 999999,
+    # Hero chatter and announcer voice lines (build 6897, server.dll and
+    # soundsystem.dll). Only the voice bus is muted: footsteps, gunfire and
+    # other Stage sound effects keep playing. Journaled and restored like the rest.
+    "announcer_vo_disable_hero_test": 1,
+    "announcer_vo_disable_hideout": 1,
+    "snd_gamevoicevolume": 0,
 }
 NPC_CLEAR_COMMAND = "citadel_destroy_all_npcs; citadel_force_kill troopers"
 # "Pause map events" (the Scene drawer's Stage setting, on by default) keeps
@@ -173,7 +185,7 @@ class StageModeMixin:
 
     def start_stage(self, game_path, stage_map, protocol="netcon", native=True,
                     launch_options="", cancel_event=None, graphics_profile="",
-                    allow_mod_overrides=False, nvidia_dlss=False):
+                    allow_mod_overrides=False, nvidia_dlss=False, skip_game_mods=False):
         """Launch, initialize in the Hideout, enter the stage map on a playable hero."""
         stage_map = validate_stage_map(stage_map)
         if not native:
@@ -185,6 +197,8 @@ class StageModeMixin:
                 options = {"graphics_profile": graphics_profile} if graphics_profile else {}
                 if nvidia_dlss:
                     options["nvidia_dlss"] = True
+                if skip_game_mods:
+                    options["skip_game_mods"] = True
                 self.launch(game_path, None, protocol, native=True, launch_options=launch_options,
                             allow_mod_overrides=allow_mod_overrides, stage=stage_map, **options)
                 self._message("Starting Deadlock for the stage. Waiting for its console connection...",
@@ -261,6 +275,8 @@ class StageModeMixin:
             # native camera hides that hero only while the stage camera owns
             # the view.
             self._startup_evidence["stage"] = {"map": HIDEOUT_MAP, "loaded": False}
+            # The Hideout keeps its announcer and hero voice lines otherwise.
+            self._stage_silence_economy()
             return
         # NPC spawning is off before the match world exists, so no lane
         # trooper wave or practice bot is ever created.
@@ -303,7 +319,10 @@ class StageModeMixin:
         self._stage_npc_preamble(clear=True)
         hero = self._stage_spawn_playable_hero(cancel_event)
         self._check_startup_cancelled(cancel_event)
+        # Spawning the hero and its testing controller must not bring back any
+        # soul drip, pickup or voice line: set the quiet cvars once more after.
         self._request(STAGE_SWAP_HERO_COMMAND, allow_error=True)
+        self._stage_silence_economy()
         evidence.update(map=self._stage_map, loaded=True, hero=STAGE_HERO, team=STAGE_TEAM,
                         hero_spawned=hero == STAGE_HERO)
         self._startup_evidence["stage"] = evidence
@@ -356,8 +375,8 @@ class StageModeMixin:
         return journal
 
     def _stage_silence_economy(self):
-        """Journal and silence Midtown's passive soul-drip and crate cvars
-        (skipped while the user resumed map events)."""
+        """Journal and silence the map's passive soul-drip, pickup, crate and
+        voice-line cvars (skipped while the user resumed map events)."""
         if not self.stage_map_events_paused():
             return
         journal = self._stage_journal()

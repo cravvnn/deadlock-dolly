@@ -18,6 +18,7 @@
 // samples clips and writes palettes, this file only says what to show.
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 #include "dolly_rig_pose.hpp"
 
@@ -345,9 +346,11 @@ struct ChainPlan {
 };
 // Where + Chain puts a `length`-second strip on `uid`: after the strip that
 // ends last, overlapping it by chain_blend; at 0 s when the character has no
-// strip. The duration grows to the next whole second past the chain's end.
+// strip. With a finite `at_time` (the playhead): after the chain run under
+// it (overlapping by chain_blend), or right at `at_time` in a gap. The
+// duration grows to the next whole second past the chain's end.
 ChainPlan plan_chain(const Timeline& timeline, std::uint32_t uid, float length,
-                     float blend) noexcept;
+                     float blend, float at_time = std::numeric_limits<float>::quiet_NaN()) noexcept;
 // The strips of `uid` in play order (start, then index).
 std::vector<std::size_t> chain_order(const Timeline& timeline, std::uint32_t uid);
 

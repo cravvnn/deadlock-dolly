@@ -22,12 +22,25 @@ or ``DOLLY_PARTICLE_CATALOG_DIR``): UTF-8, LF line endings, tab separated::
 (``particles/.../x.vpcf``, the compiled ``_c`` dropped). Ids are the row
 order, stable for one VPK build; curated favorites come first. The index is
 rebuilt when the VPK's size or modification time changes.
+
+The user's own favorites live beside the index, like the model browser's
+``user_favorites.json``::
+
+    user_fx_favorites.json   {"format": 1, "added": [...], "removed": [...]}
+
+Effective favorites are ``(FAVORITES | added) - removed``, intersected with the
+rows this VPK build has. A star click in Browse FX (``scene_anim_fx_favorite``)
+rewrites both the JSON file and ``vpk_particles.idx`` (same rows, same ids,
+one changed favorite bit), so the popup's star and Favorites pill follow on
+its next reload; a rebuilt index keeps the overrides.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path, PurePosixPath
+import threading
 
 from . import panorama_assets, stage_fx, vpk_models
 
@@ -36,6 +49,9 @@ INDEX_NAME = "vpk_particles.idx"
 INDEX_HEADER_MAGIC = "DLYVPIDX"
 INDEX_HEADER_COLUMNS = ("id", "category", "favorite", "display_name", "vpcf_path")
 CATALOG_DIR_ENV = "DOLLY_PARTICLE_CATALOG_DIR"
+USER_FAVORITES_NAME = "user_fx_favorites.json"
+USER_FAVORITES_FORMAT = 1
+MAX_USER_FAVORITES = 4096
 
 CATEGORIES = ("Abilities", "Weapons", "Environment", "Items", "NPC")
 CATEGORY_FILTERS = ("All", "Favorites") + CATEGORIES
@@ -268,6 +284,106 @@ def read_index(cache_dir=None) -> ParticleCatalog | None:
     return ParticleCatalog(header[5], size, mtime_ns, tuple(rows))
 
 
+# -- persistent user favorites -------------------------------------------------
+_FAVORITES_GUARD = threading.Lock()
+
+
+def _favorite_paths(value) -> frozenset[str]:
+    """A bounded, validated ``.vpcf`` path set from one JSON list (never raises)."""
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(item for item in value[:MAX_USER_FAVORITES]
+                     if isinstance(item, str) and stage_fx.valid_path(item))
+
+
+def read_user_favorites(cache_dir=None) -> tuple[frozenset[str], frozenset[str]]:
+    """The user's ``(added, removed)`` effect overrides; a corrupt or missing
+    file is empty."""
+    root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    try:
+        document = json.loads((root / USER_FAVORITES_NAME).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return frozenset(), frozenset()
+    fmt = document.get("format") if isinstance(document, dict) else None
+    if type(fmt) is not int or fmt != USER_FAVORITES_FORMAT:
+        return frozenset(), frozenset()
+    return _favorite_paths(document.get("added")), _favorite_paths(document.get("removed"))
+
+
+def write_user_favorites(added, removed, cache_dir=None) -> Path:
+    """Atomically write the bounded effect overrides; returns the file path."""
+    def clean(values):
+        return sorted({value for value in values or ()
+                       if isinstance(value, str) and stage_fx.valid_path(value)})
+    document = {"format": USER_FAVORITES_FORMAT,
+                "added": clean(added)[:MAX_USER_FAVORITES],
+                "removed": clean(removed)[:MAX_USER_FAVORITES]}
+    root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    path = root / USER_FAVORITES_NAME
+    vpk_models._atomic_write(path, json.dumps(document, ensure_ascii=False,
+                                              separators=(",", ":")).encode("utf-8"))
+    return path
+
+
+def _favorite_state(path: str, added, removed) -> bool:
+    """``(FAVORITES | added) - removed`` for one catalog path."""
+    return (path in _FAVORITE_SET or path in added) and path not in removed
+
+
+def _apply_favorite_sets(catalog: ParticleCatalog, added, removed) -> ParticleCatalog:
+    rows = tuple(ParticleRow(row.id, row.category, _favorite_state(row.path, added, removed),
+                             row.name, row.path)
+                 for row in catalog.rows)
+    if rows == catalog.rows:
+        return catalog
+    return ParticleCatalog(catalog.vpk, catalog.size, catalog.mtime_ns, rows)
+
+
+def apply_user_favorites(catalog: ParticleCatalog, cache_dir=None) -> ParticleCatalog:
+    """``catalog`` with the persisted favorite overrides applied. Overrides for
+    effects this catalog lacks are ignored; row order and ids never change."""
+    if not isinstance(catalog, ParticleCatalog):
+        raise ValueError("Expected a stock effect catalog")
+    added, removed = read_user_favorites(cache_dir)
+    return _apply_favorite_sets(catalog, added, removed)
+
+
+def toggle_favorite(effect_path, cache_dir=None) -> bool:
+    """Toggle one catalog effect's favorite bit and rewrite the native index.
+
+    Returns the new favorite state. The index must already exist (Browse FX
+    lists it). ``user_fx_favorites.json`` and ``vpk_particles.idx`` are
+    rewritten atomically with the exact same rows, ids and order; only the
+    row's favorite bit changes.
+    """
+    if not isinstance(effect_path, str) or not stage_fx.valid_path(effect_path):
+        raise ValueError("Choose an effect from the stock catalog")
+    root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    with _FAVORITES_GUARD:
+        catalog = read_index(root)
+        if catalog is None:
+            raise ValueError("Open Browse FX before changing favorites")
+        row = next((row for row in catalog.rows if row.path == effect_path), None)
+        if row is None:
+            raise ValueError("Choose an effect from the stock catalog")
+        # Flip the star the popup shows (the index's bit).
+        added, removed = read_user_favorites(root)
+        favorite = not row.favorite
+        # Minimal overrides: a curated effect is only ever "removed", any
+        # other only ever "added".
+        curated = effect_path in _FAVORITE_SET
+        added, removed = added - {effect_path}, removed - {effect_path}
+        if favorite and not curated:
+            added = added | {effect_path}
+        elif not favorite and curated:
+            removed = removed | {effect_path}
+        write_user_favorites(added, removed, root)
+        rows = tuple(ParticleRow(item.id, item.category, favorite, item.name, item.path)
+                     if item.path == effect_path else item for item in catalog.rows)
+        write_index(ParticleCatalog(catalog.vpk, catalog.size, catalog.mtime_ns, rows), root)
+        return favorite
+
+
 def ensure_catalog(vpk_path, *, cache_dir=None, force: bool = False) -> ParticleCatalog:
     """The catalog for ``vpk_path`` (any path ``vpk_models.resolve_vpk``
     understands), rescanned and rewritten only when the VPK changed."""
@@ -279,10 +395,14 @@ def ensure_catalog(vpk_path, *, cache_dir=None, force: bool = False) -> Particle
         cached = read_index(cache_dir)
         if cached is not None and cached.fingerprint == expected \
                 and Path(cached.vpk) == Path(vpk):
-            return cached
+            catalog = apply_user_favorites(cached, cache_dir)
+            if catalog is not cached:
+                write_index(catalog, cache_dir)
+            return catalog
     catalog = scan(vpk)
     if catalog.fingerprint != expected:
         raise ValueError("Deadlock's stock archive is changing; try Browse FX again")
+    catalog = apply_user_favorites(catalog, cache_dir)
     write_index(catalog, cache_dir)
     return catalog
 
@@ -290,7 +410,9 @@ def ensure_catalog(vpk_path, *, cache_dir=None, force: bool = False) -> Particle
 __all__ = [
     "CACHE_FORMAT", "CATALOG_DIR_ENV", "CATEGORIES", "CATEGORY_FILTERS", "FAVORITE_LABELS",
     "FAVORITES", "display_name",
-    "INDEX_HEADER_COLUMNS", "INDEX_HEADER_MAGIC", "INDEX_NAME", "ParticleCatalog",
-    "ParticleRow", "category_for", "default_cache_dir", "ensure_catalog", "is_stageable",
-    "read_index", "scan", "search", "standalone", "write_index",
+    "INDEX_HEADER_COLUMNS", "INDEX_HEADER_MAGIC", "INDEX_NAME", "MAX_USER_FAVORITES",
+    "ParticleCatalog", "ParticleRow", "USER_FAVORITES_FORMAT", "USER_FAVORITES_NAME",
+    "apply_user_favorites", "category_for", "default_cache_dir", "ensure_catalog",
+    "is_stageable", "read_index", "read_user_favorites", "scan", "search", "standalone",
+    "toggle_favorite", "write_index", "write_user_favorites",
 ]

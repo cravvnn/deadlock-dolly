@@ -1,7 +1,8 @@
 """Stage FX: stock particle cues on the Anim timeline (dolly/stage_fx.py), the
 Browse FX catalog (dolly/vpk_particles.py), the DLYFX001 wire, the project
-format and editor actions 192..193."""
+format and editor actions 192..193 (and the Browse FX star, 211)."""
 import os
+import json
 import struct
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from unittest import mock
 from dataclasses import replace
 
 from dolly import (anim_timeline, editor_dispatch, editor_wire, object_wire, rig_pose,
-                   stage_fx, vpk_clip_events, vpk_particles)
+                   stage_fx, vpk_clip_events, vpk_models, vpk_particles)
 from dolly.path import (CINEMA_FORMAT_VERSION, LATEST_FORMAT_VERSION, STAGE_FX_FORMAT_VERSION,
                         Project)
 
@@ -252,11 +253,11 @@ class WireTests(unittest.TestCase):
     def test_action_ids_are_appended_after_the_cinematography_pack(self):
         self.assertEqual(editor_wire.STAGE_FX_ACTIONS, ("scene_anim_fx_add", "scene_anim_fx_edit"))
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-19:-17], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-20:-18], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 210", header)
+        self.assertIn("kEditorActionLast) == 211", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
@@ -402,6 +403,97 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(vpk_particles.standalone(entries), [splash + "_c"])
 
 
+class FavoriteTests(unittest.TestCase):
+    """Browse FX stars: user overrides in user_fx_favorites.json, the index's
+    favorite bit and the Favorites filter."""
+
+    def catalog(self):
+        rows = (vpk_particles.ParticleRow(0, "Abilities", True, "Dynamo Singularity", DYNAMO),
+                vpk_particles.ParticleRow(1, "Environment", False, "Fire Large", FIRE),
+                vpk_particles.ParticleRow(2, "Weapons", False, "Tracer Heavy",
+                                          "particles/weapons/tracer_heavy.vpcf"))
+        return vpk_particles.ParticleCatalog("C:/game/citadel/pak01_dir.vpk", 4096, 17, rows)
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.root = Path(self.folder.name)
+
+    def test_toggle_rewrites_the_index_and_the_overrides(self):
+        vpk_particles.write_index(self.catalog(), self.root)
+        self.assertTrue(vpk_particles.toggle_favorite(FIRE, self.root))
+        back = vpk_particles.read_index(self.root)
+        self.assertEqual([row.favorite for row in back.rows], [True, True, False])
+        # Same rows, same ids, same order: only the bit changed.
+        self.assertEqual([(r.id, r.path, r.name) for r in back.rows],
+                         [(r.id, r.path, r.name) for r in self.catalog().rows])
+        self.assertEqual([r.id for r in vpk_particles.search(back, "", "Favorites")], [0, 1])
+        self.assertEqual(vpk_particles.read_user_favorites(self.root),
+                         (frozenset({FIRE}), frozenset()))
+        # Unstar a curated favorite: it lands in "removed".
+        self.assertFalse(vpk_particles.toggle_favorite(DYNAMO, self.root))
+        back = vpk_particles.read_index(self.root)
+        self.assertEqual([row.favorite for row in back.rows], [False, True, False])
+        self.assertEqual(vpk_particles.read_user_favorites(self.root),
+                         (frozenset({FIRE}), frozenset({DYNAMO})))
+        # Toggling back restores the curated state.
+        self.assertTrue(vpk_particles.toggle_favorite(DYNAMO, self.root))
+        self.assertFalse(vpk_particles.toggle_favorite(FIRE, self.root))
+        back = vpk_particles.read_index(self.root)
+        self.assertEqual([row.favorite for row in back.rows], [True, False, False])
+        # Back where it started: the overrides are empty again.
+        self.assertEqual(vpk_particles.read_user_favorites(self.root),
+                         (frozenset(), frozenset()))
+        saved = json.loads((self.root / vpk_particles.USER_FAVORITES_NAME).read_text("utf-8"))
+        self.assertEqual(saved, {"format": 1, "added": [], "removed": []})
+
+    def test_overrides_survive_a_rebuilt_index(self):
+        vpk_particles.write_index(self.catalog(), self.root)
+        vpk_particles.toggle_favorite(FIRE, self.root)
+        vpk_particles.toggle_favorite(DYNAMO, self.root)
+        # A rescan writes the curated bits; the overrides are applied on top.
+        rebuilt = vpk_particles.apply_user_favorites(self.catalog(), self.root)
+        self.assertEqual([row.favorite for row in rebuilt.rows], [False, True, False])
+        self.assertIs(vpk_particles.apply_user_favorites(rebuilt, self.root), rebuilt)
+        with mock.patch.object(vpk_models, "resolve_vpk", return_value=Path("pak01_dir.vpk")), \
+                mock.patch.object(vpk_models, "vpk_fingerprint", return_value=(4096, 17)), \
+                mock.patch.object(vpk_particles, "scan", return_value=self.catalog()):
+            fresh = vpk_particles.ensure_catalog("C:/game", cache_dir=self.root, force=True)
+        self.assertEqual([row.favorite for row in fresh.rows], [False, True, False])
+        self.assertEqual(vpk_particles.read_index(self.root), fresh)
+
+    def test_corrupt_or_foreign_overrides_are_ignored(self):
+        path = self.root / vpk_particles.USER_FAVORITES_NAME
+        for text in ("{", "[]", '{"format": 2, "added": ["%s"]}' % FIRE,
+                     '{"format": 1, "added": ["../x.vpcf", 5, "models/a.vmdl_c"]}'):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(vpk_particles.read_user_favorites(self.root),
+                                 (frozenset(), frozenset()))
+        vpk_particles.write_user_favorites([FIRE, "bad path", FIRE], ["../evil.vpcf"], self.root)
+        self.assertEqual(vpk_particles.read_user_favorites(self.root),
+                         (frozenset({FIRE}), frozenset()))
+
+    def test_bad_toggles_refuse(self):
+        with self.assertRaises(ValueError):
+            vpk_particles.toggle_favorite(FIRE, self.root)  # no index yet
+        vpk_particles.write_index(self.catalog(), self.root)
+        for bad in ("particles/not/listed.vpcf", "../x.vpcf", 5, None):
+            with self.subTest(path=bad), self.assertRaises(ValueError):
+                vpk_particles.toggle_favorite(bad, self.root)
+        self.assertFalse((self.root / vpk_particles.USER_FAVORITES_NAME).exists())
+
+    def test_action_is_appended_after_the_surface_extras(self):
+        names = editor_wire.EXTRA_ACTIONS
+        self.assertEqual(editor_wire.STAGE_FX_FAVORITE_ACTIONS, ("scene_anim_fx_favorite",))
+        self.assertEqual(names[-1], "scene_anim_fx_favorite")
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("SceneAnimFxFavorite) == 211", header)
+        self.assertIn("kEditorActionLast = EditorAction::SceneAnimFxFavorite", header)
+        panel = (ROOT / "native" / "src" / "dolly_anim_panel.cpp").read_text(encoding="utf-8")
+        self.assertIn("EditorAction::SceneAnimFxFavorite", panel)
+
+
 class DispatchTests(unittest.TestCase):
     make_app = appearance.AppearanceDispatchTests.make_app
     dispatch = appearance.AppearanceDispatchTests.dispatch
@@ -448,6 +540,25 @@ class DispatchTests(unittest.TestCase):
                             (0, [0, 0, 0, 0.01, 0, 0, 0])):
             with self.subTest(value=value, pose=pose), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_fx_add", value, pose)
+
+    def test_favorite_star_toggles_without_an_undo_step(self):
+        app = self.make_app()
+        steps = len(app.history_keys)
+        project = app.project
+        self.dispatch(app, "scene_anim_fx_favorite", 1)
+        self.assertIn("no longer a favorite", app.status)
+        catalog = vpk_particles.read_index()
+        self.assertEqual([row.favorite for row in catalog.rows], [True, False, True])
+        self.dispatch(app, "scene_anim_fx_favorite", 1)
+        self.assertIn("Dynamo Singularity is now a favorite", app.status)
+        self.assertTrue(vpk_particles.read_index().rows[1].favorite)
+        # A user setting: the shot and its history are untouched.
+        self.assertEqual(len(app.history_keys), steps)
+        self.assertIs(app.project, project)
+        for value, pose in ((3, None), (-1, None), (0.5, None), (True, None),
+                            (float("nan"), None), (0, [1, 0, 0, 0, 0, 0, 0])):
+            with self.subTest(value=value, pose=pose), self.assertRaises(ValueError):
+                self.dispatch(app, "scene_anim_fx_favorite", value, pose)
 
     def test_muzzle_fx_on_a_character_snaps_to_the_muzzle(self):
         app = self.make_app()

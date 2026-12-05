@@ -98,10 +98,12 @@ std::size_t muzzle_slot(stage_fx::Anchor anchor) noexcept {
 }
 
 // Where one cue sits at `t`: its own position and angles for a world cue,
-// else on its anchor frame (stage_fx::place_on_frame). The frame is the
-// target's shown position (move keys win) and facing, a body anchor's bone
-// moved onto that root, or a muzzle socket's full frame (its +X along the
-// barrel) on the same root.
+// else on its anchor frame (stage_fx::place_on_frame). The origin anchor's
+// frame is the target's shown position (move keys win) and facing. A
+// character's body anchor (pelvis, chest, head, a hand) and a muzzle socket
+// alike use that bone's full frame, position and rotation, carried from the
+// solved root onto the shown root (stage_fx::rebase_frame): the effect turns
+// with the bone and the cue's offset and angles stay local to it.
 bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
              float angles[3]) noexcept {
     const auto& context = *static_cast<const Context*>(raw);
@@ -134,24 +136,20 @@ bool resolve(void* raw, const stage_fx::Cue& cue, double t, float origin[3],
         if (const auto info = scene_sandbox_runtime::rig_info(cue.uid)) {
             // The bone relative to the solved root, on the shown root: exact
             // while the clock matches, and it follows move keys.
+            const float root_rotation[4]{info->root_rotation.x, info->root_rotation.y,
+                                         info->root_rotation.z, info->root_rotation.w};
+            const float shown_rotation[4]{rotation[0], rotation[1], rotation[2], rotation[3]};
             auto on_root = [&](const rig::BoneTransform& frame) {
-                bool finite = true;
-                for (int i = 0; i < 3; ++i) {
-                    base[i] = position[i] + (frame.position[i] - info->root_position[i]);
-                    finite = finite && std::isfinite(base[i]);
-                }
-                return finite;
+                const float bone_rotation[4]{frame.rotation.x, frame.rotation.y, frame.rotation.z,
+                                             frame.rotation.w};
+                return stage_fx::rebase_frame(info->root_position, root_rotation, position,
+                                              shown_rotation, frame.position, bone_rotation, base,
+                                              rotation);
             };
+            // A muzzle the model lacks rides its hand's frame instead.
             const std::size_t slot = muzzle_slot(cue.anchor);
             if (stage_fx::is_muzzle(cue.anchor) && (info->muzzle_valid & (1u << slot))) {
-                const auto& frame = info->muzzle_frames[slot];
-                placed = on_root(frame);
-                if (placed) {
-                    rotation[0] = frame.rotation.x;
-                    rotation[1] = frame.rotation.y;
-                    rotation[2] = frame.rotation.z;
-                    rotation[3] = frame.rotation.w;
-                }
+                placed = on_root(info->muzzle_frames[slot]);
             } else {
                 const auto point = std::size_t(attach_point(cue.anchor));
                 if (info->attach_valid & (1u << point))

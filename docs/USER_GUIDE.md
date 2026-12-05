@@ -752,6 +752,49 @@ native typed setters with readback. **Updates / s** affects editor monitoring
 only. See [native DOF support](internal/NATIVE_EFFECTS.md) for the exact controls and
 restoration behavior. Other camera cvars require Console mode.
 
+## Plumes, lights and model swaps
+
+The Scene drawer's **Lights** tab has a **Plume** tile beside the lights, and
+the drawer's top row a **+ Plume** button with a count (up to 16 plumes per
+scene). A plume is a column of smoke, steam, mist or embers that the weather
+pass draws in the air. It renders even with Weather set to Off, and it is
+listed in the outliner with a **Plume** badge. Select it to edit it:
+
+- **Smoke**, **Steam**, **Mist** and **Ember** set the colour, density, jet
+  speed and cone in one Undo step. Fine-tune from there.
+- **Colour** (with R / G / B), **Density** (0..4), **Radius** (32..2048
+  units) and **Jet speed** (0..2000 u/s) shape the plume. **Cone** spreads the
+  jet from 5 to 89.5 degrees. **Omni** fills a sphere instead of a jet.
+- **Aim & direction** sets the jet's pitch and yaw. The viewport also draws
+  the plume's origin ring, jet arrow and cone, and the gizmo moves and turns
+  it like a light.
+- **Transform & layers** has the position, the Visible toggle and key
+  diamonds. **+ Key Move** keys a plume's place, density and colour like a
+  light's.
+
+Light inspector additions:
+
+- **Volumetric fog** (spot, omni and barn lights) makes the light shine into
+  the weather pass's fog, so its beam shows in the air.
+- An ortho light's **Outer cone** sets the width of its parallel beam.
+- A barn light can turn on **Independent X / Y softness** to feather its
+  horizontal and vertical edges separately (**Soft X**, **Soft Y**).
+- **Luminaire** (0.1..10x) scales the size of the light's glowing source, so
+  its highlights and shadows get softer or sharper.
+
+On the desktop **Scene** page, the Add light row has a **Plume** button and
+the light controls have a **Fog** checkbox beside **Shadows**.
+
+**Swap…** beside a prop's model path opens the Library in swap mode
+(**Swap Prop Model**). Click a prop there to swap the model in place: the
+position, rotation, scale and keys stay the same. **Cancel** or **Escape**
+leaves without swapping. Characters and props held in a hand cannot be
+swapped.
+
+In the camera drawer's look-at section, the **Offset** fields (X / Y / Z,
+within 1000 units) move the point the camera aims at away from the target,
+for example to frame above a head. **Reset** sets them back to zero.
+
 ## Pose a placed character
 
 The Scene drawer's **Library** has a **Characters** category with the hero and
@@ -875,7 +918,12 @@ toggle or a Reset.
   eases them back to rest when the camera goes behind the head. **Head
   follow** (0..60%, with Look at camera on) turns the head and neck part of
   the way too. **Eye yaw** (+/-40 degrees) and **Eye pitch** (+/-30 degrees)
-  aim the eyes by hand, or offset the look. **Blink** closes the eyelids,
+  aim the eyes by hand, or offset the look. With Look at camera on,
+  **Target** picks what the eyes follow: the **Viewport camera** (the
+  default), another placed object (a character's head, or a prop), or a
+  **World point** with X / Y / Z fields and a **From camera** button that drops
+  the point where the viewport camera is. If the target object is deleted,
+  the eyes go back to following the camera. **Blink** closes the eyelids,
   **Smile** lifts (or, negative, lowers) the mouth corners, **Brows** raise or
   furrow the brows and **Jaw** opens the mouth. A hero shows only the
   controls its face has bones for.
@@ -1091,7 +1139,7 @@ game builds this shadow is off, and everything else works as before.
 
 A pose with no keys is a still: the character holds it for the whole shot. To
 change it over time, key it on the **Anim** timeline (below). The scene can
-hold 152 posed controls and bones in total, and one character up to 64 bone
+hold 512 posed controls and bones in total, and one character up to 64 bone
 overrides.
 
 ### Animate the scene (Anim timeline)
@@ -1138,7 +1186,12 @@ Click a diamond to select it and jump to its time. Drag it to retime it.
 Right-click it to choose **Smooth**, **Linear** or **Step** easing, or to
 delete it. Right-click a clip bar for **Toggle In place**, **Toggle Loop**,
 **Duplicate after** (chains another copy after the character's last clip)
-and **Delete**. **Delete** in the toolbar removes the selection. Drag the ruler or
+and **Delete**. The same menu has a **Speed** slider (0.25x to 2x; **1.0x**
+resets it), and a drag is one Undo step. A clip that loops seamlessly shows a
+gold infinity sign on its bar, a **Seamless** row in that menu and a badge in
+**Browse clips**. Click the camera selector pill and choose **Rename** to
+name the edited camera (up to 23 characters; **Enter** saves, **Escape** cancels). A
+rename is one Undo step and is saved with the shot. **Delete** in the toolbar removes the selection. Drag the ruler or
 any empty lane to scrub. The scene follows the pointer without adding an Undo
 step. The mouse wheel scrolls the lanes; over the ruler, or with **Ctrl**, it
 zooms the time. Hold **Alt** while dragging to skip the 0.01 s snap.

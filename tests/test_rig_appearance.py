@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 import unittest
 
-from dolly import (editor_wire, hero_props, object_picker as picks, object_wire, rig_pose,
-                   vpk_models)
+from dolly import (anim_timeline, editor_wire, hero_props, object_picker as picks, object_wire,
+                   rig_pose, vpk_models)
 from dolly.object_model import PlacedObject, validate_objects
 from dolly.path import Project
 import test_scene_sandbox_wire as sandbox_cases
@@ -298,6 +298,84 @@ class AnyBoneAttachTests(unittest.TestCase):
             picks.detach(project, 2, **pose)
 
 
+def keyed(project, index, times=(0.0, 2.0)):
+    """``project`` with move keys on object ``index`` (and one on object 0)."""
+    from copy import deepcopy
+    project = deepcopy(project)
+    picks.assign_uids(project.objects)
+    timeline = getattr(project, "anim_timeline", None) or {}
+    for time_s in times:
+        timeline, _ = anim_timeline.capture_move(timeline, project.objects[index].uid, time_s,
+                                                 project.objects[index])
+    timeline, _ = anim_timeline.capture_move(timeline, project.objects[0].uid, 1.0,
+                                             project.objects[0])
+    project.anim_timeline = timeline
+    return project
+
+
+def move_uids(project):
+    return [key["uid"] for key in (project.anim_timeline or {}).get("moves", [])]
+
+
+class AttachSpaceTests(unittest.TestCase):
+    """Move keys hold a prop's transform in one space (world for a free
+    prop, bone-local for a held one); a change of space clears them."""
+
+    def test_attaching_clears_the_world_move_keys(self):
+        project = keyed(heroes(), 2)
+        crate, hero = project.objects[2].uid, project.objects[0].uid
+        self.assertEqual(move_uids(project).count(crate), 2)
+        held = picks.attach(project, 2, 0, "hand_R", position=[0, 0, 5], angles=[0, 0, 0],
+                            scale=1)
+        self.assertNotIn(crate, move_uids(held))
+        # Other objects' keys and the timeline settings are untouched.
+        self.assertEqual(move_uids(held), [hero])
+        self.assertEqual(anim_timeline.settings(held.anim_timeline),
+                         anim_timeline.settings(project.anim_timeline))
+        # The input project is never mutated.
+        self.assertEqual(move_uids(project).count(crate), 2)
+
+    def test_detaching_clears_the_bone_local_move_keys(self):
+        held = picks.attach(heroes(), 2, 0, "hand_R", position=[0, 0, 5], angles=[0, 0, 0],
+                            scale=1)
+        held = keyed(held, 2)
+        crate, hero = held.objects[2].uid, held.objects[0].uid
+        self.assertEqual(move_uids(held).count(crate), 2)
+        free = picks.detach(held, 2, position=[140, -35, 72], angles=[0, 45, 0], scale=1)
+        self.assertEqual(move_uids(free), [hero])
+        self.assertEqual(free.objects[2].position, [140.0, -35.0, 72.0])
+
+    def test_retarget_clears_but_same_bone_keeps_the_keys(self):
+        held = keyed(picks.attach(heroes(), 2, 0, "hand_R", position=[0, 0, 5],
+                                  angles=[0, 0, 0], scale=1), 2)
+        crate = held.objects[2].uid
+        # Same character and bone: only the offset changes, the frame does not.
+        nudged = picks.attach(held, 2, 0, "hand_R", position=[1, 2, 3], angles=[0, 0, 0],
+                              scale=1)
+        self.assertEqual(move_uids(nudged).count(crate), 2)
+        for parent, target in ((0, "hand_L"), (1, "hand_R")):
+            with self.subTest(parent=parent, target=target):
+                moved = picks.attach(held, 2, parent, target, position=[0, 0, 0],
+                                     angles=[0, 0, 0], scale=1)
+                self.assertNotIn(crate, move_uids(moved))
+
+    def test_a_prop_without_keys_attaches_and_detaches_cleanly(self):
+        project = heroes()
+        held = picks.attach(project, 2, 0, "head", position=[0, 0, 0], angles=[0, 0, 0],
+                            scale=1)
+        self.assertFalse((held.anim_timeline or {}).get("moves"))
+        free = picks.detach(held, 2, position=[0, 0, 0], angles=[0, 0, 0], scale=1)
+        self.assertFalse((free.anim_timeline or {}).get("moves"))
+
+    def test_clear_moves_keeps_every_other_track(self):
+        timeline, _ = anim_timeline.capture_move({}, 7, 0.0, {"position": [1, 2, 3]})
+        timeline, _ = anim_timeline.capture_move(timeline, 8, 1.0, {"position": [4, 5, 6]})
+        cleared = anim_timeline.clear_moves(timeline, 7)
+        self.assertEqual([key["uid"] for key in cleared["moves"]], [8])
+        self.assertEqual(anim_timeline.clear_moves(cleared, 7), cleared)
+        self.assertEqual(anim_timeline.clear_moves({}, 7), {})
+
+
 class AppearanceDispatchTests(unittest.TestCase):
     def make_app(self):
         app = sandbox_cases.DispatchTests.make_app(self, history=True)
@@ -315,15 +393,15 @@ class AppearanceDispatchTests(unittest.TestCase):
     def test_actions_are_appended_after_limb_ik(self):
         self.assertEqual(editor_wire.SANDBOX_APPEARANCE_ACTIONS,
                          ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-33:-31], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-34:-32], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
         self.assertIn("SceneSandboxRigProp) == 179", header)
         # The Anim timeline (180..183) follows the appearance actions.
-        self.assertIn("kEditorActionLast) == 210", header)
+        self.assertIn("kEditorActionLast) == 211", header)
         wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
             encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 210", wire_doc)
+        self.assertIn("kEditorActionLast) == 211", wire_doc)
 
     def test_bodygroups_set_and_reset_with_undo(self):
         app = self.make_app()
@@ -384,7 +462,7 @@ class AppearanceDispatchTests(unittest.TestCase):
 
     def test_attachment_action_is_appended_last(self):
         self.assertEqual(editor_wire.SANDBOX_ATTACH_ACTIONS, ("scene_sandbox_attach",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-17], "scene_sandbox_attach")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-18], "scene_sandbox_attach")
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxAttach) == 194", header)
 
@@ -421,6 +499,20 @@ class AppearanceDispatchTests(unittest.TestCase):
         self.assertEqual(state.project.objects[crate].attach_bone, "hand_R")
         state = app.shot_history.move(redo=True)
         self.assertEqual(state.project.objects[crate].attach_bone, rig_pose.key_text(spine))
+
+    def test_attach_and_detach_report_the_cleared_move_keys(self):
+        app = self.make_app()
+        app.project = keyed(heroes(), 2)
+        crate = app.project.objects[2].uid
+        attach = rig_pose.encode_attach_request(2, rig_pose.ATTACH_OP_ATTACH, 0, 0)
+        self.dispatch(app, "scene_sandbox_attach", attach, [0, 0, 5, 0, 0, 0, 1])
+        self.assertNotIn(crate, move_uids(app.project))
+        self.assertIn("cleared its 2 move keys", app.status)
+        app.project = keyed(app.project, 2, times=(0.5,))
+        detach = rig_pose.encode_attach_request(2, rig_pose.ATTACH_OP_DETACH)
+        self.dispatch(app, "scene_sandbox_attach", detach, [140, -35, 72, 0, 45, 0, 1])
+        self.assertNotIn(crate, move_uids(app.project))
+        self.assertIn("cleared its 1 move key from", app.status)
 
     def test_bad_attachment_requests_reject(self):
         app = self.make_app()

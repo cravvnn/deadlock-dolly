@@ -1,3 +1,15 @@
+### Deadlock Dolly v0.8.2-beta
+
+**0.8.2-beta**
+
+- **Volumetric Smoke & Vapor Plumes + Expanded Scene Lighting.** *Before:* atmospheric fog only covered the whole map globally and lights lacked volumetric fog, ortho outer cone, and easy in-place prop swapping. *After:* place up to 16 GPU volumetric smoke/steam/vapor plumes that work even with Weather off, dial volumetric fog and ortho outer cone on Scene lights, swap any placed prop's model without losing its transform or keyframes, rename multi-cam tracks, offset camera Look At targets, and aim hero eye/head Look At toward any object or world point.
+
+- **NLE-Style Replay & Campaths Dock + Reliable Curve Handles & Bone Picker.** *Before:* the Replay and Campaths timelines used a basic thin slider bar, empty-plot drags in the Curve Editor could hijack Bezier handle grabs, Bone Picker could silently refuse shots loaded or carried over without a highlighted camera row, and switching between Stage and Replay silently carried over placed objects. *After:* Replay and Campaths now feature an Anim-style NLE ruler (`mm:ss · tick` and seconds), framed event/camera lanes, blue vertical playhead needle, and mini-map zoom/scroll bar; Curve Editor scrubbing stays on the ruler and playhead needle so Bezier handles always grab cleanly; Bone Picker works on loaded and carried-over shots; and switching between Stage, Replay, maps, or `.dem` files offers Save & start fresh / Start fresh / Keep scene.
+
+- **Root-Motion Clip Controls, Selected-Bone `G` / `R` Posing & Timeline Right-Click FX.** *Before:* unchecking "In place" in the Rig drawer or Browse Clips did not update active timeline strips, characters with root motion walked away from their gizmo, `G` and `R` viewport transforms paused while the Rig drawer was open, and right-clicking a clip offered no general FX browser or track creation. *After:* Rig and Browse Clips controls edit the active strip live, selection markers/gizmos/`F` focus follow walking characters, `+ Chain` inserts at the playhead in gaps, strip menus add speed controls and a `Seamless` badge, right-clicking clips or clip lanes adds FX and extra FX tracks below the character, and `G`/`R` modal bone and IK transforms work even with the Rig drawer open.
+
+- **Quieter Live Stages, Vanilla Launch Toggle & Crash Diagnostics.** *Before:* Stage mode in Midtown or Hideout could still emit passive souls, pickups, and announcer/hero voicelines, troubleshooting broken map/addon mods required uninstalling them manually, and `engine2.dll` resource-manifest crashes showed a generic error. *After:* Stage mode silences background souls, pickups, midboss timers, and voice chatter cleanly, Launch Setup adds a one-click **Skip game mods (vanilla assets)** toggle, `engine2.dll` read-at-`0x158` crashes show a targeted troubleshooting hint, 32-tick replays warn upfront, and bundled FFmpeg selection gives clear feedback.
+
 ### Deadlock Dolly v0.8.0-beta
 
 **0.8.0-beta**

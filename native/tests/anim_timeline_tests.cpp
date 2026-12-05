@@ -457,6 +457,27 @@ void test_plan_chain() {
     plan = anim::plan_chain(timeline_of(*edge), 3, 5.0f, 0.15f);
     require(plan.ok && near(plan.start + plan.length, 300.0, 1e-3) && plan.duration == 300.0f,
             "the last strip is cut at 300 s");
+    // At the playhead: in a gap it starts right there; on a strip it follows
+    // that chain run (strips touching it included) with the blend.
+    auto gaps = empty_block(10.0f);
+    add_strip(*gaps, 3, 100, 0.0f, 1.0f);
+    add_strip(*gaps, 3, 200, 0.85f, 1.0f);
+    add_strip(*gaps, 3, 300, 5.0f, 1.0f);
+    plan = anim::plan_chain(timeline_of(*gaps), 3, 1.0f, 0.15f, 3.0f);
+    require(plan.ok && !plan.chained && near(plan.start, 3.0) && plan.blend == 0.0f,
+            "playhead gap: starts at the playhead");
+    plan = anim::plan_chain(timeline_of(*gaps), 3, 1.0f, 0.15f, 8.25f);
+    require(plan.ok && !plan.chained && near(plan.start, 8.25) && near(plan.duration, 10.0),
+            "playhead past the last strip");
+    plan = anim::plan_chain(timeline_of(*gaps), 3, 1.0f, 0.15f, 0.2f);
+    require(plan.chained && plan.after == 1 && near(plan.start, 1.70) && near(plan.blend, 0.15),
+            "playhead on a strip: after its chain run");
+    plan = anim::plan_chain(timeline_of(*gaps), 3, 1.0f, 0.15f, 5.5f);
+    require(plan.chained && plan.after == 2 && near(plan.start, 5.85), "playhead on a later strip");
+    plan = anim::plan_chain(timeline_of(*gaps), 3, 3.0f, 0.15f, 9.0f);
+    require(near(plan.start, 9.0) && near(plan.duration, 12.0), "playhead chain grows the duration");
+    plan = anim::plan_chain(timeline_of(*gaps), 3, 1.0f, 0.15f);
+    require(plan.after == 2 && near(plan.start, 5.85), "no playhead: after the last strip");
     auto order_block = empty_block();
     add_strip(*order_block, 3, 100, 2.0f, 1.0f);
     add_strip(*order_block, 4, 100, 0.0f, 1.0f);

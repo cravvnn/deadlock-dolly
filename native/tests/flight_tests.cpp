@@ -304,6 +304,7 @@ int main() {
                 !editor_action_accepts_pose(EditorAction::SetFogOpacity) &&
                 !editor_action_accepts_pose(EditorAction::SetLensMotionReaction) &&
                 !editor_action_accepts_pose(EditorAction::SetWetGround) &&
+                !editor_action_accepts_pose(EditorAction::SceneAnimFxFavorite) &&
                 !editor_action_accepts_pose(EditorAction::ReShade));
     }
     std::cout << "Native flight integration tests passed.\n";

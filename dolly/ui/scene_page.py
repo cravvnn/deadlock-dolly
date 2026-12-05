@@ -84,6 +84,8 @@ INSPECTOR_INFO = "Lights are drawn by Dolly; props place the stock model in the 
 CAMERA_INFO = ("Focus camera moves only the paused view to frame this object. "
                "Aim from camera points this object along your current view.")
 PLAYERS_INFO = "Off by default: custom lights stay in Color and World, never the Players layer."
+# The Add light row's volumetric plume button and the placed list's type label.
+PLUME_LABEL = "Plume"
 
 MODE_WEATHER = "weather"
 MODE_OBJECTS = "objects"
@@ -121,8 +123,9 @@ class SceneState:
     catalog_status: tk.Variable | None = None
     object_count: tk.Variable | None = None
     object_vars: dict = field(default_factory=dict)
+    # vpk_models.CATEGORY_FILTERS (the stock catalog's own categories).
     category_labels: tuple = ("All", "Favorites", "Props", "Street", "Architecture",
-                              "Vehicles", "Foliage", "Misc")
+                              "Vehicles", "Foliage", "Misc", "Characters")
     light_labels: tuple = ("Omni", "Spot", "Directional", "Ortho", "Barn")
     max_objects: int = 64
     # Sky and fog (optional: without them the page has no Sky and fog card).
@@ -387,6 +390,10 @@ class ScenePage:
                 ttk.Button(row.host, text=label, style="Kit.Tab.TButton",
                            command=lambda value=label: commands.add_light(value)), width=84)
             row.gap(CLUSTER_GAP)
+        # A volumetric plume of smoke, steam or mist (drawn with the weather off too).
+        self.add_plume_button = row.widget(
+            ttk.Button(row.host, text=PLUME_LABEL, style="Kit.Tab.TButton",
+                       command=lambda: commands.add_light(PLUME_LABEL)), width=84)
 
         placed = self.placed_card = page.add_card("Placed objects", info=PLACED_INFO,
                                                   edge="card_edge_pinned")
@@ -432,6 +439,7 @@ class ScenePage:
             ("cast_shadows", tk.BooleanVar, True),
             ("include_in_players", tk.BooleanVar, False),
             ("visible", tk.BooleanVar, True),
+            ("volumetric_fog", tk.BooleanVar, False),
         ):
             variables[name] = self._object_var(state, name, factory, value)
 
@@ -455,6 +463,12 @@ class ScenePage:
         row.gap(10)
         self.shadows_checkbox = row.widget(
             ttk.Checkbutton(row.host, text="Shadows", variable=variables["cast_shadows"],
+                            command=lambda: commands.object_changed("flags"),
+                            style="Kit.TCheckbutton"))
+        row.gap(10)
+        # Omni, spot and barn lights scatter in the map's volumetric fog.
+        self.fog_checkbox = row.widget(
+            ttk.Checkbutton(row.host, text="Fog", variable=variables["volumetric_fog"],
                             command=lambda: commands.object_changed("flags"),
                             style="Kit.TCheckbutton"))
 
@@ -528,9 +542,13 @@ class ScenePage:
                           command=lambda _value: None), width="fill")
             sliders.append(slider)
             slider.bind("<ButtonRelease-1>",
-                        lambda _event, name=key: commands.object_changed(name), add="+")
+                        lambda _event, w=slider, name=key:
+                            commands.object_changed(name) if str(w.cget("state")) != "disabled" else None,
+                        add="+")
             slider.bind("<KeyRelease>",
-                        lambda _event, name=key: commands.object_changed(name), add="+")
+                        lambda _event, w=slider, name=key:
+                            commands.object_changed(name) if str(w.cget("state")) != "disabled" else None,
+                        add="+")
 
         # Softness 0-100 % (Blender's light Radius / spot Blend), with a key
         # diamond that keys the light's look at the Anim playhead.
@@ -541,10 +559,16 @@ class ScenePage:
             KitSlider(row.host, from_=0.0, to=100.0, variable=variables["softness"],
                       command=lambda _value: None), width="fill")
         sliders.append(self.softness_slider)
-        self.softness_slider.bind("<ButtonRelease-1>",
-                                  lambda _event: commands.object_changed("softness"), add="+")
-        self.softness_slider.bind("<KeyRelease>",
-                                  lambda _event: commands.object_changed("softness"), add="+")
+        self.softness_slider.bind(
+            "<ButtonRelease-1>",
+            lambda _event, w=self.softness_slider:
+                commands.object_changed("softness") if str(w.cget("state")) != "disabled" else None,
+            add="+")
+        self.softness_slider.bind(
+            "<KeyRelease>",
+            lambda _event, w=self.softness_slider:
+                commands.object_changed("softness") if str(w.cget("state")) != "disabled" else None,
+            add="+")
         row.gap(CLUSTER_GAP)
         self.softness_key_button = row.button("\u25c6", lambda: commands.key_object("softness"),
                                               width=30)
@@ -558,30 +582,54 @@ class ScenePage:
         row.gap(6)
         row.info(SOFT_REFLECTION_INFO)
 
-        self._inspector_controls = [self.name_entry, self.light_combo, self.visible_checkbox,
+        # A prop or character shares the transform, flags and camera controls;
+        # the light type, colour, intensity, radius, cones, softness and the
+        # Soft reflection look apply to lights only.
+        self._light_controls = [self.light_combo, self.softness_key_button,
+                                self.soft_reflection_button, self.fog_checkbox,
+                                *(self._entries[key] for key in ("color_r", "color_g", "color_b"))]
+        self._inspector_controls = [self.name_entry, self.visible_checkbox,
                                     self.shadows_checkbox, self.players_checkbox,
                                     self.focus_camera_button, self.aim_from_camera_button,
-                                    self.softness_key_button, self.soft_reflection_button, *self._entries.values()]
+                                    *(entry for key, entry in self._entries.items()
+                                      if key not in ("color_r", "color_g", "color_b"))]
         self._inspector_sliders = sliders
         self.catalog_rows = []
         self._set_inspector_enabled(False)
         self._sync_category_styles()
 
-    def _set_inspector_enabled(self, enabled: bool):
-        state = "normal" if enabled else "disabled"
-        for widget in getattr(self, "_inspector_controls", []):
-            if widget is None:
-                continue
-            try:
-                widget.configure(state="readonly" if enabled and isinstance(widget, ttk.Combobox)
-                                 else state)
-            except tk.TclError:
-                pass
-        for slider in getattr(self, "_inspector_sliders", []):
-            try:
-                slider.configure(state=state)
-            except tk.TclError:
-                pass
+    def _set_inspector_enabled(self, enabled: bool, *, light: bool = False, sun: bool = False,
+                               plume: bool = False):
+        """Enable the inspector for a selected object. The light-only controls
+        follow ``light`` (off for a prop or character); Soft reflection also
+        needs a light that is not a sun (directional / ortho). A volumetric
+        ``plume`` shares the colour, intensity (density), radius, cone and
+        softness (jet speed) controls, never the light type, Soft reflection
+        or Fog."""
+        def apply(widgets, on):
+            for widget in widgets:
+                if widget is None:
+                    continue
+                try:
+                    widget.configure(state=("readonly" if isinstance(widget, ttk.Combobox)
+                                            else "normal") if on else "disabled")
+                except tk.TclError:
+                    pass
+        apply(getattr(self, "_inspector_controls", []), enabled)
+        if plume:
+            apply([getattr(self, "shadows_checkbox", None),
+                   getattr(self, "players_checkbox", None)], False)
+        lights = list(getattr(self, "_light_controls", []))
+        soft = getattr(self, "soft_reflection_button", None)
+        fog = getattr(self, "fog_checkbox", None)
+        combo = getattr(self, "light_combo", None)
+        light_only = {id(widget) for widget in (soft, fog, combo) if widget is not None}
+        apply([widget for widget in lights if id(widget) not in light_only],
+              enabled and (light or plume))
+        apply([combo] if combo in lights else [], enabled and light)
+        apply([soft] if soft in lights else [], enabled and light and not sun)
+        apply([fog] if fog in lights else [], enabled and light and not sun)
+        apply(getattr(self, "_inspector_sliders", []), enabled and (light or plume))
 
     # -- mode ------------------------------------------------------------------------------------
     def _mode_changed(self, mode):
@@ -800,7 +848,8 @@ class ScenePage:
                 tree.delete(item)
             for index, obj in enumerate(objects):
                 label = getattr(obj, "name", "") or self._object_name(obj)
-                kind = "Light" if getattr(obj, "is_light", False) else "Prop"
+                kind = ("Light" if getattr(obj, "is_light", False)
+                        else PLUME_LABEL if getattr(obj, "is_plume", False) else "Prop")
                 if kind == "Light":
                     from ..vpk_thumbnails import LIGHT_LABELS
                     kind = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Light")
@@ -810,14 +859,10 @@ class ScenePage:
                 tree.see(str(selected))
                 obj = objects[selected]
                 self._fill_object(obj)
-                self._set_inspector_enabled(True)
                 is_light = bool(getattr(obj, "is_light", False))
                 sun = getattr(obj, "light_type", "") in ("directional", "ortho")
-                try:
-                    self.soft_reflection_button.configure(
-                        state="normal" if (is_light and not sun) else "disabled")
-                except tk.TclError:
-                    pass
+                self._set_inspector_enabled(True, light=is_light, sun=sun,
+                                            plume=bool(getattr(obj, "is_plume", False)))
             else:
                 tree.selection_remove(*tree.selection())
                 self._set_inspector_enabled(False)
@@ -855,6 +900,7 @@ class ScenePage:
             "cast_shadows": getattr(obj, "cast_shadows", True),
             "include_in_players": getattr(obj, "include_in_players", False),
             "visible": getattr(obj, "visible", True),
+            "volumetric_fog": bool(getattr(obj, "volumetric_fog", False)),
         }
         from ..vpk_thumbnails import LIGHT_LABELS
         values["light_type"] = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Spot")

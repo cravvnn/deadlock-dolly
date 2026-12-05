@@ -51,6 +51,9 @@ class AppSettings:
     framing_grid_enabled: bool = False
     pause_after_capture: bool = False
     allow_mod_overrides: bool = False
+    # Launch with stock assets only. Persisted in library.json, not settings.json,
+    # so older Dolly copies can still read the shared settings file.
+    skip_game_mods: bool = False
     nvidia_dlss: bool = False
     discord_presence: bool = True
     migration_warnings: tuple[str, ...] = field(default=(), compare=False, repr=False)
@@ -69,6 +72,8 @@ class AppSettings:
             raise ValueError("pause_after_capture must be a boolean.")
         if type(self.allow_mod_overrides) is not bool:
             raise ValueError("allow_mod_overrides must be a boolean.")
+        if type(self.skip_game_mods) is not bool:
+            raise ValueError("skip_game_mods must be a boolean.")
         if type(self.nvidia_dlss) is not bool:
             raise ValueError("nvidia_dlss must be a boolean.")
         if type(self.discord_presence) is not bool:
@@ -194,7 +199,23 @@ def _library_values(raw: dict) -> dict:
         values["session_mode"] = raw["session_mode"]
     if raw.get("stage_map") in STAGE_MAP_IDS:
         values["stage_map"] = raw["stage_map"]
+    if type(raw.get("skip_game_mods")) is bool:
+        values["skip_game_mods"] = raw["skip_game_mods"]
     return values
+
+
+def load_skip_game_mods(path: str | os.PathLike[str] | None = None) -> bool:
+    """Saved "Skip game mods (vanilla assets)" choice; off when missing or invalid."""
+    target = Path(path) if path is not None else library_state_path()
+    value = _read_library_state(target).get("skip_game_mods")
+    return value if type(value) is bool else False
+
+
+def save_skip_game_mods(enabled: bool, path: str | os.PathLike[str] | None = None) -> None:
+    """Atomically save the vanilla-assets launch choice beside the settings file."""
+    if type(enabled) is not bool:
+        raise ValueError("skip_game_mods must be a boolean.")
+    _save_library_state({"skip_game_mods": enabled}, path)
 
 
 def load_replay_sort(path: str | os.PathLike[str] | None = None) -> str:
@@ -357,13 +378,19 @@ def load_settings(path: str | os.PathLike[str] | None = None) -> AppSettings:
     try:
         data = retry_locked(read)  # A scanner may hold the file just after a save.
     except FileNotFoundError:
-        return AppSettings()
+        return _with_library_prefs(AppSettings(), target)
     except OSError:
         # The file exists but could not be read (locked, permissions). Whoever
         # falls back to defaults must not silently replace it on the next save.
         _UNREAD.add(os.path.normcase(os.path.abspath(target)))
         raise
-    return _decode_settings(data)
+    return _with_library_prefs(_decode_settings(data), target)
+
+
+def _with_library_prefs(settings: AppSettings, target: Path) -> AppSettings:
+    """Overlay the preferences kept in library.json beside ``target``."""
+    skip = load_skip_game_mods(target.parent / "library.json")
+    return replace(settings, skip_game_mods=skip) if skip != settings.skip_game_mods else settings
 
 
 # Settings files whose last load failed with an I/O error in this process.
@@ -458,6 +485,9 @@ def save_settings(
         _backup_invalid_settings(target)
         replace_retrying(temporary, target)
         _UNREAD.discard(os.path.normcase(os.path.abspath(target)))
+        library = target.parent / "library.json"
+        if load_skip_game_mods(library) != settings.skip_game_mods:
+            save_skip_game_mods(settings.skip_game_mods, library)
     finally:
         if temporary is not None:
             try:

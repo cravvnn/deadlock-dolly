@@ -108,6 +108,14 @@ State fx_size_spec(const std::string& vpcf_path, std::shared_ptr<const stage_fx:
 // A model's constraint list with its fallback twists, bound to `bind`.
 std::shared_ptr<const rig::ConstraintRig> bind_model_constraints(const rig::ConstraintList& list,
                                                                  const rig::Skeleton& bind);
+// Any thread: whether clip `clip_id` loops seamlessly (its last frame
+// repeats the first): -1 while it has never been decoded, 0 no, 1 yes. Reads
+// the worker's decoded metadata only; never decodes or blocks on I/O.
+int seamless_state(std::uint32_t clip_id);
+// Any thread: whether clip `clip_id` bakes root motion (it travels;
+// vnmclip::DecodedClip::has_root_motion): -1 while it has never been decoded,
+// 0 no, 1 yes. Reads the worker's decoded metadata only; never decodes.
+int root_motion_state(std::uint32_t clip_id);
 // Blocks until the worker has drained its queue (tests only).
 bool wait_idle(int timeout_ms);
 // Joins the worker and drops the library, caches and results.

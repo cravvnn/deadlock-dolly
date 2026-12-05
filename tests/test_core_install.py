@@ -130,6 +130,25 @@ class InstallTests(unittest.TestCase):
         (editing / 'profile.json').write_text(json.dumps(profile))
         return editing
 
+    def test_p02b_skip_game_mods_launches_with_stock_assets_only(self):
+        editing = self.editing_fixture()
+        replay = self.root / 'chosen.dem'; replay.write_bytes(b'replay')
+        (self.game / 'citadel/addons/models').mkdir(parents=True); (self.game / 'citadel/hyperline/panorama').mkdir(parents=True)
+        before = tree(self.game)
+        process = MagicMock(); process.pid = 4321; process.poll.return_value = 0
+        with patch.object(launcher, '_check_runtime'), patch.object(launcher, 'PACKAGE_ROOT', self.package),              patch.object(launcher, 'EDITING_ROOT', editing), patch.object(game_processes, 'running_processes', return_value={'steam.exe'}),              patch.object(launcher, 'running_processes', return_value={'steam.exe'}),              patch('dolly.stock_provenance.verify', return_value={}),              patch.object(launcher.threading, 'Thread'), patch.object(launcher.subprocess, 'Popen', return_value=process):
+            session = launcher.launch(self.paths.root, replay, allow_mod_overrides=True, skip_game_mods=True)
+            record = json.loads((session.session_dir / 'session.json').read_text())
+            self.assertEqual(record['carried_addon_mounts'], [])
+            self.assertTrue(record['excluded_addon_mounts'])
+            for mount in record['excluded_addon_mounts']:
+                self.assertEqual(mount['reason'], 'Skipped (vanilla assets mode)')
+            self.assertIs(record['skip_game_mods'], True)
+            self.assertTrue(session.close())
+        self.assertEqual(tree(self.game), before)
+        with self.assertRaises(LaunchError):
+            launcher.launch(self.paths.root, replay, skip_game_mods=1)
+
     def test_p02_launch_transaction_restores_install_on_exit_and_failure(self):
         from dolly import editing_assets, editing_session
         editing = self.editing_fixture()

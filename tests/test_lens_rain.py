@@ -31,6 +31,39 @@ class LensSettings(unittest.TestCase):
         loaded = Project.from_dict(project.to_dict())
         self.assertEqual(loaded.weather, settings)
 
+    def test_lens_rain_survives_a_save_with_weather_off(self):
+        # Preset off, no sky / fog, no wet ground: Lens Rain alone keeps the block.
+        cases = {"switch": dict(lens_rain=True),
+                 "amount": dict(lens_amount=0.8),
+                 "switch and tuning": dict(lens_rain=True, lens_size=2.0, lens_trails=0.0,
+                                           lens_refraction=1.5, lens_softness=0.1,
+                                           lens_slide=0.25),
+                 "motion reaction": dict(lens_motion_reaction=0.6)}
+        for label, changes in cases.items():
+            with self.subTest(label):
+                settings = replace(weather.WEATHER_OFF, **changes)
+                self.assertFalse(settings.enabled or settings.atmosphere_used
+                                 or settings.wet_ground > 0.0)
+                self.assertTrue(settings.lens_used)
+                saved = _shot(weather=settings).to_dict()
+                self.assertIn("weather", saved)
+                self.assertEqual(saved["weather"]["preset"], "off")
+                loaded = Project.from_dict(saved)
+                self.assertEqual(loaded.weather, settings)
+                # A second round trip is stable.
+                self.assertEqual(Project.from_dict(loaded.to_dict()).to_dict(), saved)
+
+    def test_untouched_lens_rain_keeps_a_clean_save(self):
+        self.assertFalse(weather.WEATHER_OFF.lens_used)
+        saved = _shot().to_dict()
+        self.assertNotIn("weather", saved)
+        self.assertEqual(Project.from_dict(saved).weather, weather.WEATHER_OFF)
+        # Back at the defaults (switched off again) the block drops out too.
+        reset = replace(weather.WEATHER_OFF, lens_rain=False,
+                        lens_amount=LENS_RANGES["lens_amount"][2])
+        self.assertNotIn("weather", _shot(weather=reset).to_dict())
+        self.assertEqual(_shot(weather=reset).to_dict()["version"], saved["version"])
+
     def test_weather_saved_before_lens_rain_still_loads(self):
         data = preset_settings("blizzard").to_dict()
         for name in ("lens_rain", *LENS_RANGES):

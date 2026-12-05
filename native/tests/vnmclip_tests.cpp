@@ -371,6 +371,52 @@ void parsing() {
     require(decode(still)->seamless, "first frame repeated: seamless");
 }
 
+void root_motion_flags() {
+    // A travelling clip: root motion and its total delta.
+    const auto travel = decode(test_synth());
+    require(travel->has_root_motion, "a travelling clip has root motion");
+    require(near(travel->root_total.position[0], 60.0, 1e-3), "total delta read");
+    // No m_totalDelta: the last root transform is the clip's travel.
+    s2::Kv3Doc doc = encode(test_synth());
+    for (auto& [key, value] : doc.root.obj)
+        if (key == "m_rootMotion") {
+            auto& members = value.obj;
+            for (std::size_t i = 0; i < members.size(); ++i)
+                if (members[i].first == "m_totalDelta") {
+                    members.erase(members.begin() + std::ptrdiff_t(i));
+                    break;
+                }
+        }
+    vc::DecodedClip missing;
+    std::string error;
+    require(vc::parse_clip_document(doc, missing, &error), "clip without m_totalDelta parses");
+    require(near(missing.root_total.position[0], 60.0, 1e-3) &&
+                near(missing.root_total.position[2], 8.0, 1e-3),
+            "missing m_totalDelta falls back to the last root transform");
+    require(missing.has_root_motion, "missing total delta keeps root motion");
+    // An in-place clip: a still root and no average speed.
+    Synth still = test_synth();
+    for (auto& t : still.root_motion)
+        t = make(0, 0, 0);
+    s2::Kv3Doc in_place = encode(still);
+    for (auto& [key, value] : in_place.root.obj)
+        if (key == "m_rootMotion")
+            for (auto& [name, item] : value.obj)
+                if (name == "m_flAverageLinearVelocity")
+                    item.d = 0.0;
+    vc::DecodedClip planted;
+    require(vc::parse_clip_document(in_place, planted, &error), "in-place clip parses");
+    require(!planted.has_root_motion, "an in-place clip has no root motion");
+    // Vertical bob alone is not travel; average speed alone is.
+    Synth bob = still;
+    for (std::uint32_t f = 0; f < bob.frames; ++f)
+        bob.root_motion[f] = make(0, 0, 5.0f * f);
+    s2::Kv3Doc bob_doc = encode(bob);
+    vc::DecodedClip bobbing;
+    require(vc::parse_clip_document(bob_doc, bobbing, &error), "bobbing clip parses");
+    require(bobbing.has_root_motion, "average speed above 1 u/s counts as root motion");
+}
+
 void interpolation_and_loops() {
     const auto clip = decode(test_synth());
     const auto skeleton = clip->skeleton;
@@ -1339,6 +1385,7 @@ int main() {
     try {
         quantization();
         parsing();
+        root_motion_flags();
         interpolation_and_loops();
         additive();
         naming();

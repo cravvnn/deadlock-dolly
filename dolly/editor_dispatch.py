@@ -368,10 +368,18 @@ def _scene_place_prop(app, event, publish):
     _scene_changed(app, publish, f"Placed {row.name}.")
 
 
+# scene_sandbox_place_light value 5 places a volumetric plume
+# (scene_sandbox.hpp kPlacePlume); 0..4 are the light types.
+SCENE_SANDBOX_PLACE_PLUME = 5
+
+
 def _scene_place_light(app, event, publish):
     from . import object_picker as picks
     from .object_library import LIGHT_LABELS, LIGHT_TYPES
     index = _scene_index(event)
+    if index == SCENE_SANDBOX_PLACE_PLUME:
+        _scene_place_plume(app, event, publish)
+        return
     if not 0 <= index < len(LIGHT_TYPES):
         raise ValueError("Choose a light type from the library")
     light_type = LIGHT_TYPES[index]
@@ -380,6 +388,19 @@ def _scene_place_light(app, event, publish):
                                     angles=_scene_drop_angles(event))
     app._scene_selected = len(app.project.objects) - 1
     _scene_changed(app, publish, f"Placed a {LIGHT_LABELS[light_type]} light.")
+
+
+def _scene_place_plume(app, event, publish):
+    """A volumetric plume at the drop point (else ahead of the camera),
+    selected, in one Undo step."""
+    from . import object_picker as picks
+    position = _scene_point(event, _scene_position(app)[0])
+    drop = _scene_drop_angles(event)
+    angles = [-90.0, drop[1], 0.0] if drop else None
+    app.project = picks.place_plume(app.project, position, angles=angles)
+    app._scene_selected = len(app.project.objects) - 1
+    name = app.project.objects[-1].name or "a volumetric plume"
+    _scene_changed(app, publish, f"Placed {name}.")
 
 
 def _scene_select(app, event, publish):
@@ -425,7 +446,7 @@ def _shown_move_project(app, project, index):
         "scale": float(shown["scale"]),
         "visible": bool(shown.get("visible", obj.visible)),
     }
-    if getattr(obj, "is_light", False):
+    if getattr(obj, "is_light", False) or getattr(obj, "is_plume", False):
         for field in ("intensity", "radius", "inner_cone", "outer_cone", "softness"):
             if field in shown:
                 updates[field] = float(shown[field])
@@ -497,14 +518,35 @@ def _scene_set_radius(app, event, publish):
 
 
 def _scene_set_softness(app, event, publish):
+    """pose[0] softness (Soft X), pose[1] 0 or the Soft reflection intensity,
+    pose[2] the vertical barn softness (-1 linked to pose[0], else 0..1) and
+    pose[3] the luminaire scale (0 keeps both pose[2] and pose[3] as they
+    are, else 0.1..10). A plume reads pose[0] as its jet speed / 2000, and
+    pose[4] 1..4 applies its Smoke / Steam / Mist / Ember preset (colour,
+    density, jet speed and cone) as one Undo step instead."""
+    from .object_model import LUMINAIRE_SCALE_MAX, LUMINAIRE_SCALE_MIN
     pose = event.get("pose")
-    if isinstance(pose, (list, tuple)) and len(pose) == 1:
+    count = len(pose) if isinstance(pose, (list, tuple)) else 0
+    if count >= 5 and _scene_pose_values(event, 5)[4]:
+        _scene_plume_preset(app, event, publish, _scene_pose_values(event, 5)[4])
+        return
+    if count == 1:
         value, intensity = _scene_pose_values(event, 1)[0], 0.0
-    else:
+        soft_y, luminaire = 0.0, 0.0
+    elif count < 4:
         value, intensity = _scene_pose_values(event, 2)
+        soft_y, luminaire = 0.0, 0.0
+    else:
+        value, intensity, soft_y, luminaire = _scene_pose_values(event, 4)
     if not 0.0 <= value <= 1.0:
         raise ValueError("Light softness must be between 0 and 100 %")
+    if not (soft_y == -1.0 or 0.0 <= soft_y <= 1.0) \
+            or not (luminaire == 0.0 or LUMINAIRE_SCALE_MIN <= luminaire <= LUMINAIRE_SCALE_MAX):
+        raise ValueError("Light barn softness or luminaire scale is out of range")
     changes = {"softness": round(value, 4) + 0.0}
+    if luminaire:
+        changes["soft_y"] = None if soft_y == -1.0 else round(soft_y, 4) + 0.0
+        changes["luminaire_scale"] = round(luminaire, 4) + 0.0
     # pose[1] > 0 is the Soft reflection preset: the subtler intensity lands
     # in the same Undo step as the broad softness, under its own merge key.
     if intensity:
@@ -515,6 +557,24 @@ def _scene_set_softness(app, event, publish):
     _scene_set(app, event, publish, kind="soft_reflection" if intensity else "softness", **changes)
 
 
+SCENE_PLUME_PRESET_COUNT = 4
+
+
+def _scene_plume_preset(app, event, publish, value):
+    """One plume preset pill (SceneSandboxSetSoftness pose[4] = 1..4, in
+    object_picker.PLUME_PRESET_IDS order)."""
+    from . import object_picker as picks
+    if value != int(value) or not 1 <= int(value) <= len(picks.PLUME_PRESET_IDS):
+        raise ValueError("Choose a plume preset")
+    index = _scene_index(event)
+    objects = list(getattr(app.project, "objects", None) or ())
+    if not (0 <= index < len(objects) and objects[index].is_plume):
+        raise ValueError("Presets apply to a volumetric plume")
+    preset = picks.PLUME_PRESET_IDS[int(value) - 1]
+    _scene_set(app, event, publish, kind="plume_preset", move=True,
+               **picks.plume_preset_changes(preset))
+
+
 def _scene_set_cone(app, event, publish):
     inner, outer = _scene_pose_values(event, 2)
     _scene_set(app, event, publish, kind="cone", inner_cone=inner, outer_cone=outer)
@@ -522,17 +582,30 @@ def _scene_set_cone(app, event, publish):
 
 def _scene_set_flags(app, event, publish):
     from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
+                              SCENE_SANDBOX_ROW_FLAG_PLUME,
                               SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE,
                               SCENE_SANDBOX_ROW_FLAG_SHADOWS,
-                              SCENE_SANDBOX_ROW_FLAG_VISIBLE)
+                              SCENE_SANDBOX_ROW_FLAG_VISIBLE,
+                              SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
     raw = _scene_pose_values(event, 1)[0]
-    # Retired light-mode bits (5..6) are tolerated and ignored.
-    if raw != int(raw) or int(raw) < 0 or (
-            int(raw) & ~(0b1111 | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE)):
+    # Retired light-mode bits (5..6) and the derived plume bit (7) are
+    # tolerated and ignored; bit 8 is a light's Volumetric fog.
+    allowed = (0b1111 | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE | SCENE_SANDBOX_ROW_FLAG_PLUME
+               | SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
+    if raw != int(raw) or int(raw) < 0 or int(raw) & ~allowed:
         raise ValueError("Unknown scene sandbox flags")
     flags = int(raw)
     visible = bool(flags & SCENE_SANDBOX_ROW_FLAG_VISIBLE)
     index = _scene_index(event)
+    fog = {}
+    objects = list(getattr(app.project, "objects", None) or ())
+    if 0 <= index < len(objects) and objects[index].is_light:
+        fog["volumetric_fog"] = bool(flags & SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
+    elif flags & SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG:
+        raise ValueError("Only a light scatters in volumetric fog")
+    if flags & SCENE_SANDBOX_ROW_FLAG_PLUME and not (
+            0 <= index < len(objects) and objects[index].is_plume):
+        raise ValueError("Unknown scene sandbox flags")
     shown_proj = _shown_move_project(app, app.project, index)
     shown_objs = list(getattr(shown_proj, "objects", None) or ())
     visible_changed = (0 <= index < len(shown_objs)
@@ -540,7 +613,7 @@ def _scene_set_flags(app, event, publish):
     _scene_set(app, event, publish, kind="flags", move=visible_changed,
                visible=visible,
                cast_shadows=bool(flags & SCENE_SANDBOX_ROW_FLAG_SHADOWS),
-               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS))
+               include_in_players=bool(flags & SCENE_SANDBOX_ROW_FLAG_PLAYERS), **fog)
 
 
 def _scene_set_model(app, event, publish):
@@ -551,7 +624,12 @@ def _scene_set_model(app, event, publish):
     if catalog_id != int(catalog_id):
         raise ValueError("Choose a model from the stock catalog")
     row = _scene_catalog(app).by_id(int(catalog_id))
+    current = picks.objects(app.project)
+    uid = current[index].uid if 0 <= index < len(current) else 0
     app.project = picks.set_model(app.project, index, row.model, name=row.name)
+    if uid:
+        updated = picks.objects(app.project)
+        app._scene_selected = next((i for i, obj in enumerate(updated) if obj.uid == uid), -1)
     _scene_changed(app, publish, f"Changed the prop to {row.name}.")
 
 
@@ -649,6 +727,16 @@ def _scene_focus_camera(app, event, publish):
     if target.attach_uid:
         # A held prop's transform is its offset on the bone: frame the hero.
         target = next((obj for obj in objects if obj.uid == target.attach_uid), target)
+    raw_pose = event.get("pose")
+    if isinstance(raw_pose, (list, tuple)) and len(raw_pose) >= 3:
+        try:
+            offset = tuple(float(raw_pose[i]) for i in range(3))
+        except (TypeError, ValueError):
+            offset = (0.0, 0.0, 0.0)
+        if all(math.isfinite(v) for v in offset) and any(v != 0.0 for v in offset):
+            from dataclasses import replace
+            target = replace(target, position=tuple(
+                float(target.position[i]) + offset[i] for i in range(3)))
     pose = picks.focus_pose(target)
     project = app.project
     shot_time = float(_value(app, "shot_time", 0) or 0)
@@ -919,7 +1007,11 @@ def _scene_rig_detail(app, event, publish):
     from . import object_picker as picks
     from . import rig_pose
     index = _scene_index(event)
-    group, low, high, merge, *rest = _scene_pose_values(event, 7)
+    values = _scene_pose_values(event, 7)
+    if values[0] == SCENE_RIG_DETAIL_LOOK_TARGET:
+        _scene_rig_look_target(app, index, values[1:], publish)
+        return
+    group, low, high, merge, *rest = values
     packed = (low, high)
     if group != int(group) or not 0 <= group < len(rig_pose.DETAIL_GROUPS) \
             or merge not in (0, 1, 2) or (merge == 2 and int(group) not in (1, 3)) or any(rest) \
@@ -959,6 +1051,50 @@ def _scene_rig_detail(app, event, publish):
         merge_key = _scene_merge_key(app, index, f"rig:detail:{name}")
     else:
         merge_key = None
+    _scene_changed(app, publish, message, merge_key=merge_key)
+
+
+# scene_sandbox_rig_detail group 4 (rig_pose.hpp kDetailLookTarget): pose[1]
+# mode (0 camera, 1 a placed object, 2 a world point), pose[2] the object uid
+# or x, pose[3] y, pose[4] z, pose[5] 1 merges a drag, pose[6] 0.
+SCENE_RIG_DETAIL_LOOK_TARGET = 4
+
+
+def _scene_rig_look_target(app, index, values, publish):
+    """Where a character's eyes and head aim while Look at is on."""
+    from . import object_picker as picks
+    from . import rig_pose
+    mode, first, y, z, merge, rest = values
+    if mode not in (0, 1, 2) or merge not in (0, 1) or rest:
+        raise ValueError("The look target is invalid")
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    label = current[index].name or "the character"
+    if mode == 0:
+        if first or y or z:
+            raise ValueError("The camera look target carries no values")
+        target, message = None, f"{label} looks at the viewport camera."
+    elif mode == 1:
+        if first != int(first) or not 0 < first <= 0xFFFFFFFF or y or z:
+            raise ValueError("The look target object is invalid")
+        uid = int(first)
+        found = next((obj for obj in current if obj.uid == uid), None)
+        if found is None or uid == current[index].uid:
+            raise ValueError("Choose another placed object to look at")
+        target = {"mode": "object", "uid": uid}
+        message = f"{label} looks at {found.name or 'the placed object'}."
+    else:
+        target = {"mode": "point", "pos": [round(first, 4) + 0.0, round(y, 4) + 0.0,
+                                           round(z, 4) + 0.0]}
+        message = None if merge else f"{label} looks at a world point."
+    base = current[index].rig_pose
+    pose = rig_pose.with_look_target(base, target)
+    if rig_pose.look_target_of(pose) == rig_pose.look_target_of(base):
+        publish()
+        return
+    _commit_edit(app, picks.set_rig_pose(app.project, index, pose), index)
+    merge_key = _scene_merge_key(app, index, "rig:look_target") if merge else None
     _scene_changed(app, publish, message, merge_key=merge_key)
 
 
@@ -1095,7 +1231,16 @@ def _scene_attach(app, event, publish):
         holder = current[parent].name or "the character"
         where = text.replace("_", " ") if text in rig_pose.ATTACH_POINTS else "a bone"
         message = f"Attached {label} to {holder} ({where})."
-    # No auto-key: the move keys would mix world and bone-local offsets.
+    # No auto-key: the move keys would mix world and bone-local offsets. A
+    # change of frame clears the prop's keys (object_picker.attach / detach).
+    uid = current[index].uid
+    before = sum(1 for key in _anim_of(app).get("moves", []) if uid and key["uid"] == uid)
+    after = sum(1 for key in (getattr(project, "anim_timeline", None) or {}).get("moves", [])
+                if uid and key["uid"] == uid)
+    if after < before:
+        cleared = before - after
+        message = message[:-1] + (f"; cleared its {cleared} move "
+                                  f"{'key' if cleared == 1 else 'keys'} from the old space.")
     app.project = project
     app._scene_selected = index
     _scene_changed(app, publish, message)
@@ -1491,10 +1636,11 @@ def _scene_anim_timeline(app, event, publish):
 
 
 def _anim_chain(app, event, publish, values):
-    """+ Chain (op 3): place clip ``a`` after the character's last strip with
-    a short crossfade, as one Undo step. A character with no strip yet first
-    turns its playing clip into strip 0 (and stops it), so the chain starts
-    from what is on screen; chaining that same clip only promotes it."""
+    """+ Chain (op 3): place clip ``a`` at the Anim playhead, as one Undo step.
+    On a strip it follows that chain run with a short crossfade; in a gap it
+    starts right at the playhead. A character with no strip yet first turns
+    its playing clip into a strip at the playhead (and stops it), so the chain
+    starts from what is on screen; chaining that same clip only promotes it."""
     from . import anim_timeline, rig_pose
     from . import object_picker as picks
     _op, a, length, blend, speed, flags, promote = values
@@ -1514,10 +1660,12 @@ def _anim_chain(app, event, publish, values):
     chained = True
     promoted = False
     active = rig_pose.clip_of(obj.rig_pose)
+    playhead = _anim_playhead(app)
     if promote and active and not anim_timeline.chain_count(timeline, obj.uid):
         timeline, _strip = anim_timeline.chain_strip(
             timeline, obj.uid, active["clip_id"], promote, blend, path=active.get("path"),
-            speed=active["speed"], loop=active["loop"], in_place=active["in_place"])
+            speed=active["speed"], loop=active["loop"], in_place=active["in_place"],
+            at_time=playhead)
         promoted = True
         chained = active["clip_id"] != identity
     path = _scene_clip_path(app, identity)
@@ -1525,7 +1673,7 @@ def _anim_chain(app, event, publish, values):
         timeline, _strip = anim_timeline.chain_strip(
             timeline, obj.uid, identity, length, blend, path=path, speed=speed,
             loop=bool(flags & anim_timeline.STRIP_LOOP),
-            in_place=bool(flags & anim_timeline.STRIP_IN_PLACE))
+            in_place=bool(flags & anim_timeline.STRIP_IN_PLACE), at_time=playhead)
     if active:
         app.project = picks.set_rig_pose(app.project, index,
                                          rig_pose.with_clip(obj.rig_pose, None))
@@ -1687,7 +1835,7 @@ def _scene_anim_key(app, event, publish, name):
             shown = anim_timeline.evaluate_move(timeline, obj.uid, a)
             source = obj
             if shown is not None:
-                source = {"kind": "light" if obj.is_light else "prop",
+                source = {"kind": obj.resolved_kind,
                           **anim_timeline.move_values(obj), **shown}
             timeline, _key = anim_timeline.capture_move(timeline, obj.uid, a, source)
         _anim_set(app, timeline)
@@ -1781,6 +1929,14 @@ def _scene_anim_camera(app, event, publish):
                 else "Right-click the camera lane to capture its first key.")
         _camera_commit(app, publish, candidate,
                        f"Added {candidate.camera_name(cam_id)}. {hint}")
+    elif op == camera_cuts.CAMERA_RENAME:
+        previous = project.camera_name(cam_id)
+        name = camera_cuts.decode_name(values[1:7]).strip()
+        if name == previous:
+            publish()
+            return
+        candidate = camera_cuts.rename_camera(project, cam_id, name)
+        _camera_commit(app, publish, candidate, f"Renamed {previous} to {name}.")
     else:
         name = project.camera_name(cam_id)
         candidate = camera_cuts.delete_camera(project, cam_id)
@@ -1905,14 +2061,10 @@ def _clipboard_paste(app, publish, items, target, *, duplicate=False, stack_fx=F
             pasted_fx = stacked_fx
         else:
             pasted_fx = stage_fx.paste_cues(updated.get("fx", []), cues, offset)
+        # set_fx grows the duration to the next whole second past the latest
+        # cue end (clamped to DURATION_MAX), so a duplicate pushed past the
+        # end still plays whole.
         updated = anim_timeline.set_fx(updated, pasted_fx)
-        if duplicate:
-            fx_end = stage_fx.content_end(pasted_fx)
-            cur_duration, cur_loop = anim_timeline.settings(updated)
-            if fx_end > cur_duration:
-                grown = max(anim_timeline.DURATION_MIN,
-                            min(anim_timeline.DURATION_MAX, float(math.ceil(fx_end - 1e-4))))
-                updated = anim_timeline.set_settings(updated, duration_s=grown, loop=cur_loop)
     project = app.project
     if cuts:
         project = camera_cuts.paste_cuts(project, cuts, offset)
@@ -2031,6 +2183,24 @@ def _stage_fx_catalog(app):
     game_path = getattr(app, "game_path", None)
     path = game_path.get() if hasattr(game_path, "get") else game_path
     return vpk_particles.ensure_catalog(path)
+
+
+def _scene_anim_fx_favorite(app, event, publish):
+    """Browse FX star: toggle one effect's favorite (a user setting, never an
+    Undo step). The rewritten index carries the star back to the popup."""
+    from . import vpk_particles
+    raw = event.get("value")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) \
+            or raw != int(raw) or not 0 <= raw < vpk_particles._MAX_EFFECTS:
+        raise ValueError("Choose an effect in Browse FX first")
+    if any(event.get("pose") or ()):
+        raise ValueError("The favorite request is invalid")
+    cache = vpk_particles.default_cache_dir()
+    row = _stage_fx_catalog(app).by_id(int(raw))
+    favorite = vpk_particles.toggle_favorite(row.path, cache_dir=cache)
+    app.status_text.set(f"{row.name} is now a favorite." if favorite
+                        else f"{row.name} is no longer a favorite.")
+    publish()
 
 
 def _stage_fx_target(app, uid):
@@ -2744,6 +2914,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_fx_add(app, event, publish)
     elif action == "scene_anim_fx_edit":
         _scene_anim_fx_edit(app, event, publish)
+    elif action == "scene_anim_fx_favorite":
+        _scene_anim_fx_favorite(app, event, publish)
     elif action == "scene_sandbox_attach":
         _scene_attach(app, event, publish)
     elif action == "scene_anim_camera":
@@ -3239,7 +3411,8 @@ def _dispatch(app, event, bridge, *, publish):
         if isinstance(event["value"], bool) or event["value"] not in (0, 1):
             raise ValueError("Vertical aim lock must be on or off.")
         pose = event.get("pose") or ()
-        index = app._selection_index(app.camera_tree)
+        from .bone_picker import _selected_camera_index
+        index = _selected_camera_index(app)
         history = getattr(app, "shot_history", None)
         if (len(pose) != 7 or history is None or pose[0] != history.revision or
                 index is None or pose[1] != index):
@@ -3314,7 +3487,8 @@ def _dispatch(app, event, bridge, *, publish):
 
 def _request_snap(app, bridge, publish):
     """Ask native for offsets that reproduce the free camera, then attach with them."""
-    index = app._selection_index(app.camera_tree)
+    from .bone_picker import _selected_camera_index
+    index = _selected_camera_index(app, select_default=True)
     if index is None or not 0 <= index < len(app.project.keyframes):
         raise ValueError("Select an attached camera before attaching.")
     selected = app.project.keyframes[index]
@@ -3578,11 +3752,16 @@ def _edit_camera_value(app, action, index, value, *, snap_to_tick=False):
 
 
 def _attach_edit(app, mutate):
-    """Apply an in-game attach edit to the selected camera key."""
-    index = app._selection_index(app.camera_tree)
-    if index is None or not 0 <= index < len(app.project.keyframes):
+    """Apply an in-game attach edit to the selected camera key (falling back to
+    camera 0 when the shot has cameras but no desktop row is highlighted,
+    matching editor_publication.configure)."""
+    count = len(app.project.keyframes)
+    if not count:
         app.status_text.set("Select a camera view before editing the attach camera.")
         return
+    index = app._selection_index(app.camera_tree)
+    if index is None or not 0 <= index < count:
+        index = 0
     keys = copy.deepcopy(app.project.keyframes)
     key = keys[index]
     mutate(key)

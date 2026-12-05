@@ -135,6 +135,9 @@ void InfoIcon(const char* tooltip); // 13x13, tooltip on hover
 bool InfoButton(const char* id, const char* tooltip);
 // The same button at `topLeft` (screen px) on `dl`, for hand-laid headers; `hovered` brightens it.
 void PaintInfoButton(ImDrawList* dl, ImVec2 topLeft, bool hovered);
+// A vector infinity sign (a lemniscate, no font glyph) `width` screen px wide around `centre`: the
+// read-only "Seamless" loop badge on clips.
+void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float thickness);
 constexpr float kInfoButtonSize = 16.0f;
 void ItemTooltip(const char* text); // call right after any item: Figma info-bubble tooltip on hover
 void ShowTooltip(const char* text); // shows the info-bubble tooltip now (at the mouse)

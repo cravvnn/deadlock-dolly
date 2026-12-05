@@ -630,25 +630,67 @@ def chain_blend(blend, previous_length, length) -> float:
     return max(0.0, min(blend, values[1] * CHAIN_BLEND_SHARE, values[2] * CHAIN_BLEND_SHARE))
 
 
-def plan_chain(timeline, uid, length, blend=CHAIN_BLEND_DEFAULT) -> dict | None:
+def _chain_anchor(strips, at_time):
+    """The strip a playhead chain follows: the latest-ending strip under
+    ``at_time``, carried along any strips that touch or overlap it so a chain
+    run is never split. ``None`` when ``at_time`` sits in a gap."""
+    hit = None
+    for index, strip in strips:
+        if strip["start_s"] - 1e-4 <= at_time <= strip_end(strip) + 1e-4 and (
+                hit is None or strip_end(strip) >= strip_end(hit[1])):
+            hit = (index, strip)
+    while hit is not None:
+        reach = strip_end(hit[1])
+        later = [(index, strip) for index, strip in strips
+                 if strip["start_s"] <= reach + 1e-4 and strip_end(strip) > reach + 1e-4]
+        if not later:
+            break
+        hit = max(later, key=lambda item: strip_end(item[1]))
+    return hit
+
+
+def plan_chain(timeline, uid, length, blend=CHAIN_BLEND_DEFAULT, *, at_time=None) -> dict | None:
     """Where + Chain puts a ``length``-second strip on ``uid`` (mirrors
-    ``anim::plan_chain``): after the strip that ends last, overlapping it by
-    ``chain_blend``; at 0 s for the character's first strip. The duration grows
-    to the next whole second past the end. ``None`` when no room is left."""
+    ``anim::plan_chain``).
+
+    Without ``at_time``: after the strip that ends last, overlapping it by
+    ``chain_blend``; at 0 s for the character's first strip. With ``at_time``
+    (the playhead): after the chain run under it, overlapping by
+    ``chain_blend``; in a gap (before, between or past the strips) the strip
+    starts right at ``at_time`` with no overlap. The duration grows to the
+    next whole second past the end. ``None`` when no room is left."""
     timeline = timeline or {}
     duration, _loop = settings(timeline)
     length = float(length)
     if not math.isfinite(length) or length < STRIP_MIN:
         length = STRIP_MIN
-    last = after = None
-    for index, strip in enumerate(timeline.get("clips", [])):
-        if strip["uid"] == uid and (last is None or strip_end(strip) >= strip_end(last)):
-            last, after = strip, index
+    strips = [(index, strip) for index, strip in enumerate(timeline.get("clips", []))
+              if strip["uid"] == uid]
+    at = None
+    if at_time is not None:
+        try:
+            at = float(at_time)
+        except (TypeError, ValueError):
+            at = None
+        if at is not None and not math.isfinite(at):
+            at = None
+    if at is not None:
+        at = round(min(DURATION_MAX, max(0.0, at)), 4) + 0.0
+        hit = _chain_anchor(strips, at)
+    else:
+        hit = None
+        for index, strip in strips:
+            if hit is None or strip_end(strip) >= strip_end(hit[1]):
+                hit = (index, strip)
     start = overlap = 0.0
-    if last is not None:
+    after = None
+    if hit is not None:
+        after, last = hit
         overlap = chain_blend(blend, last["duration_s"], length)
         start = round(max(0.0, strip_end(last) - overlap), 4) + 0.0
         overlap = max(0.0, strip_end(last) - start)
+    elif at is not None:
+        start = at
     if start > DURATION_MAX - STRIP_MIN:
         return None
     length = min(length, DURATION_MAX - start)
@@ -660,10 +702,11 @@ def plan_chain(timeline, uid, length, blend=CHAIN_BLEND_DEFAULT) -> dict | None:
 
 
 def chain_strip(timeline, uid, clip_id, length, blend=CHAIN_BLEND_DEFAULT, *, path=None,
-                trim_in=0.0, speed=1.0, loop=True, in_place=True) -> tuple[dict, int]:
-    """+ Chain: append a strip after ``uid``'s chain (``plan_chain``) and grow
-    the duration so the whole chain plays. Returns the timeline and the index."""
-    plan = plan_chain(timeline, uid, length, blend)
+                trim_in=0.0, speed=1.0, loop=True, in_place=True, at_time=None) -> tuple[dict, int]:
+    """+ Chain: add a strip on ``uid`` where ``plan_chain`` puts it (after the
+    chain, or at / after the playhead ``at_time``) and grow the duration so
+    the whole chain plays. Returns the timeline and the index."""
+    plan = plan_chain(timeline, uid, length, blend, at_time=at_time)
     if plan is None:
         raise ValueError(f"The timeline ends at {DURATION_MAX:g} s; there is no room to chain")
     result, index = add_strip(timeline, uid, clip_id, plan["start_s"], plan["duration_s"],
@@ -733,8 +776,10 @@ def _flag_of(obj, name) -> bool:
 
 
 def _is_light(obj) -> bool:
+    """A light, or a volumetric plume: both key their look (color, intensity,
+    radius, cones, softness) on Move keys."""
     kind = obj.get("kind", "") if isinstance(obj, dict) else getattr(obj, "kind", "")
-    return kind == "light" or _flag_of(obj, "is_light")
+    return kind in ("light", "plume") or _flag_of(obj, "is_light") or _flag_of(obj, "is_plume")
 
 
 def move_values(obj) -> dict:
@@ -883,6 +928,22 @@ def key_at(timeline, name, uid, time_s):
 
 def has_track(timeline, name, uid) -> bool:
     return any(item["uid"] == uid for item in (timeline or {}).get(name, []))
+
+
+def clear_moves(timeline, uid) -> dict:
+    """Drop every move key of ``uid`` and keep the rest of the timeline.
+
+    A prop's move keys hold its transform in the space it had when keyed:
+    world for a free-standing prop, bone-local offsets for a held one.
+    Attaching, detaching or moving a prop onto another bone changes that
+    space, so object_picker clears the stale keys rather than feed world
+    coordinates in as a bone offset (or the reverse)."""
+    timeline = validate(timeline)
+    if not timeline or not any(key["uid"] == uid for key in timeline.get("moves", [])):
+        return timeline
+    result = dict(timeline)
+    result["moves"] = [key for key in result["moves"] if key["uid"] != uid]
+    return validate(result)
 
 
 def prune(timeline, objects) -> dict:

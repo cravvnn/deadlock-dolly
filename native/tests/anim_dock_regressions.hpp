@@ -1435,6 +1435,18 @@ static void anim_dock_regressions(const char* output) {
         button(0, true);
         button(0, false);
         settle(2);
+        // + Chain may first hand the editor the dock's live time (a playhead
+        // set, no undo step) so it chains where the clock is, not where it was.
+        const auto drop_playhead_syncs = [&] {
+            observed_actions.erase(
+                std::remove_if(observed_actions.begin(), observed_actions.end(),
+                               [](const auto& event) {
+                                   return event.action == dolly::EditorAction::SceneAnimTimeline &&
+                                          event.value == 0 && event.pose[0] == 1;
+                               }),
+                observed_actions.end());
+        };
+        drop_playhead_syncs();
         require(observed_actions.size() == 1 &&
                     observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
                     observed_actions[0].value == 1 && observed_actions[0].pose[0] == 3 &&
@@ -1455,6 +1467,7 @@ static void anim_dock_regressions(const char* output) {
         // chain action each), never Apply's single looping clip.
         {
             auto one_chain = [&](const char* what) {
+                drop_playhead_syncs();
                 require(observed_actions.size() == 1 &&
                             observed_actions[0].action == dolly::EditorAction::SceneAnimClip &&
                             observed_actions[0].value == 1 && observed_actions[0].pose[0] == 3,

@@ -18,6 +18,7 @@ def build_library(app):
         startup_progress=app.startup_progress,
         session_mode=app.session_mode,
         stage_map=app.stage_map,
+        skip_game_mods=getattr(app, "skip_game_mods", None),
     )
     commands = LibraryActions(
         browse_demo=app._browse_demo,
@@ -37,6 +38,7 @@ def build_library(app):
         save=app.save,
         stop_session=lambda: app._session_operation("Stopping", app.controller.stop),
         save_as=lambda: app.save(save_as=True),
+        save_skip_game_mods=getattr(app, "_save_skip_game_mods", None),
     )
     view = LibraryPage(app.setup_tab, state, commands)
     app.library_view = view
@@ -51,6 +53,7 @@ def build_library(app):
     app.capture_hotkey_checkboxes.append(view.library_capture_toggle)
     app.capture_hotkey_checkboxes.append(view.stage_capture_toggle)
     app.stage_map_combo = view.stage_map_combo
+    app.skip_game_mods_toggle = view.skip_game_mods_toggle
     app._build_advanced_startup()
 
 
@@ -176,7 +179,7 @@ def build_look(app):
 
 def build_scene(app):
     """The Scene page: the shot's weather or its objects and lights, mirroring the in-game drawer."""
-    from . import skybox
+    from . import skybox, vpk_models
     from . import weather as w
     from .ui.scene_page import (BUILD_UP_INFO, LENS_MOTION_INFO, WET_GROUND_INFO, Control,
                                 SceneActions, ScenePage, SceneState)
@@ -224,6 +227,7 @@ def build_scene(app):
         controls=controls,
         mode=app.scene_mode,
         category=app.scene_object_category,
+        category_labels=vpk_models.CATEGORY_FILTERS,
         catalog_status=app.scene_catalog_status,
         object_count=app.scene_object_count,
         object_vars=app.scene_object_vars,

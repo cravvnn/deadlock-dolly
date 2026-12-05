@@ -493,10 +493,15 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
     // Cancel before DragScalar can blur/commit a typed value. The same right
     // click must not turn into a horizontal pan after the edit is cleared.
     const bool right_cancelled =
-        (curve_editing() || curve_camera_ease_drag_.active) &&
+        (curve_editing() || curve_camera_ease_drag_.active || curve_scrubbing_) &&
         IsMouseClicked(ImGuiMouseButton_Right);
     if (right_cancelled) {
         curve_camera_ease_drag_ = {};
+        if (curve_scrubbing_) {
+            lite_shot_time_ = curve_scrub_origin_;
+            curve_scrubbing_ = false;
+            scene_sandbox_runtime::clear_anim_scrub();
+        }
         if (curve_editing()) {
             position_graph_draft_ = position_graph_original_;
             cancel_position_graph();
@@ -1811,7 +1816,9 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     hit = index;
                 }
             }
+            bool handle_hovered = false;
             int handle_hit = -1;
+            float handle_best = 12 * s;
             double handle_times[2]{};
             // Both of the selected key's handles: its left (arrival) handle
             // and its right (departure) handle, each wherever a neighbour exists.
@@ -1943,11 +1950,18 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         draw->AddCircleFilled(tip, 3 * s,
                                               GetColorU32(curve_color(channel_color(channel))),
                                               12);
-                    if (hovered && std::hypot(io.MousePos.x - tip.x, io.MousePos.y - tip.y) < 9 * s)
-                        handle_hit = int(side);
+                    if (hovered) {
+                        const float d = std::hypot(io.MousePos.x - tip.x, io.MousePos.y - tip.y);
+                        if (d < handle_best) {
+                            handle_best = d;
+                            handle_hit = int(side);
+                        }
+                    }
                 }
                 if (handle_hit >= 0 && !curve_editing()) {
                     hit = ~0u;
+                    handle_hovered = true;
+                    SetMouseCursor(ImGuiMouseCursor_Hand);
                     curve_tooltip(
                         s, handle_hit ? "Departure handle" : "Arrival handle", nullptr,
                         "Drag vertically to change the slope.\nRight-click cancels the adjustment.");
@@ -2055,39 +2069,48 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     }
                 }
                 int ease_hit = -1, drag_shown = -1;
+                float ease_best = 12 * s;
+                ImVec2 shown_points[3]{}, shown_anchors[3]{};
+                for (int i = 0; i < shown_count; ++i) {
+                    const auto& sh = shown_handles[i];
+                    double h[4];
+                    segment_handles(std::size_t(sh.g.from), h);
+                    shown_anchors[i] = sh.handle == 0 ? sh.g.p0 : sh.g.p1;
+                    const ImVec2 raw_point =
+                        handle_screen(sh.g, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]);
+                    const ImVec2 handle_lo(origin.x + 6 * s, origin.y + 6 * s);
+                    const ImVec2 handle_hi(origin.x + extent.x - 6 * s, origin.y + extent.y - 6 * s);
+                    shown_points[i] = clamp_handle_to_rect(shown_anchors[i], raw_point, handle_lo, handle_hi);
+                    curve_camera_handle_points_[sh.slot] = shown_points[i];
+                    if (ease_drag.active && ease_drag.slot == sh.slot)
+                        drag_shown = i;
+                    if (hovered && !ease_drag.active && !curve_editing()) {
+                        const float dist = std::hypot(io.MousePos.x - shown_points[i].x,
+                                                      io.MousePos.y - shown_points[i].y);
+                        if (dist < ease_best) {
+                            ease_best = dist;
+                            ease_hit = i;
+                        }
+                    }
+                }
                 const ImU32 arm = GetColorU32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
                 // Widen clip to the lane field and clamp overshoot handles inside
                 // the clickable interior so a handle dragged to -0.5 or 1.5 keeps
                 // its tangent angle and always remains visible and grabbable.
                 draw->PopClipRect();
                 draw->PushClipRect(origin, ImVec2(origin.x + extent.x, origin.y + extent.y), true);
-                const ImVec2 handle_lo(origin.x + 6 * s, origin.y + 6 * s);
-                const ImVec2 handle_hi(origin.x + extent.x - 6 * s, origin.y + extent.y - 6 * s);
                 for (int i = 0; i < shown_count; ++i) {
-                    const auto& sh = shown_handles[i];
-                    double h[4];
-                    segment_handles(std::size_t(sh.g.from), h);
-                    const ImVec2 anchor = sh.handle == 0 ? sh.g.p0 : sh.g.p1;
-                    const ImVec2 raw_point =
-                        handle_screen(sh.g, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]);
-                    const ImVec2 point = clamp_handle_to_rect(anchor, raw_point, handle_lo, handle_hi);
-                    curve_camera_handle_points_[sh.slot] = point;
-                    draw->AddLine(anchor, point, arm, s);
-                    const bool grabbed = ease_drag.active && ease_drag.slot == sh.slot;
-                    if (grabbed)
-                        drag_shown = i;
-                    const bool hot =
-                        grabbed || (hovered && !ease_drag.active && !curve_editing() &&
-                                    std::hypot(io.MousePos.x - point.x, io.MousePos.y - point.y) <
-                                        9 * s);
-                    if (hot && !ease_drag.active && ease_hit < 0)
-                        ease_hit = i;
-                    handle_dot(draw, point, anchor, s, hot, grabbed);
+                    const bool grabbed = drag_shown == i;
+                    const bool hot = grabbed || ease_hit == i;
+                    draw->AddLine(shown_anchors[i], shown_points[i], arm, s);
+                    handle_dot(draw, shown_points[i], shown_anchors[i], s, hot, grabbed);
                 }
                 draw->PopClipRect();
                 draw->PushClipRect(a, b, true);
                 if (ease_hit >= 0) {
                     hit = ~0u;
+                    handle_hovered = true;
+                    SetMouseCursor(ImGuiMouseCursor_Hand);
                     const auto& hit_sh = shown_handles[ease_hit];
                     const int slot = hit_sh.slot;
                     curve_tooltip(s,
@@ -2281,18 +2304,19 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                         scene_sandbox_runtime::clear_anim_scrub();
                     }
                     frame_all();
-                } else if (rail_drawing_ && !curve_scrubbing_ && hit == ~0u) {
+                } else if (rail_drawing_ && !curve_scrubbing_ && hit == ~0u && !handle_hovered &&
+                           !state.playing && !state.attach_preview && !locked) {
                     const bool on_ruler = io.MousePos.y > b.y && io.MousePos.x >= a.x &&
                                           io.MousePos.x <= b.x;
-                    const bool on_playhead = std::abs(io.MousePos.x - playhead_x) <= 8 * s &&
+                    const bool on_playhead = playhead_x >= a.x && playhead_x <= b.x &&
+                                             std::abs(io.MousePos.x - playhead_x) <= 9 * s &&
                                              io.MousePos.y >= a.y - 4 * s && io.MousePos.y <= b.y;
-                    const bool drag_empty = io.MousePos.x >= a.x && io.MousePos.x <= b.x &&
-                                            io.MousePos.y >= a.y &&
-                                            IsMouseDragging(ImGuiMouseButton_Left, 4 * s);
-                    if ((IsMouseClicked(ImGuiMouseButton_Left) &&
-                         !IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
-                         (on_ruler || on_playhead)) ||
-                        drag_empty) {
+                    if (on_ruler || on_playhead)
+                        SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    if (IsMouseClicked(ImGuiMouseButton_Left) &&
+                        !IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
+                        (on_ruler || on_playhead)) {
+                        curve_scrub_origin_ = lite_shot_time_;
                         curve_scrubbing_ = true;
                         if (scene_sandbox_runtime::anim_clock().playing)
                             scene_sandbox_runtime::set_anim_playing(false);
@@ -2319,7 +2343,9 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 }
             }
             if (curve_scrubbing_) {
+                SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                 if (IsMouseClicked(ImGuiMouseButton_Right) || IsKeyPressed(ImGuiKey_Escape, false)) {
+                    lite_shot_time_ = curve_scrub_origin_;
                     curve_scrubbing_ = false;
                     scene_sandbox_runtime::clear_anim_scrub();
                 } else {
@@ -2329,19 +2355,21 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                     const double t = std::clamp(frame_start + view_span * fraction, shot_start,
                                                 std::max(shot_start, shot_end));
                     lite_shot_time_ = float(t);
-                    const bool has_anim =
-                        state.stage || editor_scene_anim_snapshot() != nullptr;
-                    if (has_anim)
-                        scene_sandbox_runtime::set_anim_scrub(t);
+                    const auto anim_tl = editor_scene_anim_snapshot();
+                    const double anim_t =
+                        anim_tl ? std::clamp(t, 0.0, double(anim_tl->duration)) : 0.0;
+                    if (anim_tl)
+                        scene_sandbox_runtime::set_anim_scrub(anim_t);
                     if (IsMouseReleased(ImGuiMouseButton_Left) ||
                         !IsMouseDown(ImGuiMouseButton_Left)) {
                         curve_scrubbing_ = false;
                         lite_shot_playhead_ = state.playhead;
-                        if (has_anim) {
+                        if (anim_tl) {
                             scene_sandbox_runtime::clear_anim_scrub();
                             CameraPose p{};
                             p[0] = 1;
-                            editor_enqueue(EditorAction::SceneAnimTimeline, t, &p);
+                            p[1] = anim_t;
+                            editor_enqueue(EditorAction::SceneAnimTimeline, 0, &p);
                         }
                         if (!state.stage && state.ready && !state.busy && !locked &&
                             !state.playing && !state.attach_preview)
@@ -2605,7 +2633,8 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
                 scene_sandbox_runtime::set_anim_playing(false);
                 CameraPose tp{};
                 tp[0] = 1;
-                d.send(EditorAction::SceneAnimTimeline, stage_clk.time, &tp);
+                tp[1] = std::clamp(stage_clk.time, 0.0, double(stage_tl->duration));
+                d.send(EditorAction::SceneAnimTimeline, 0, &tp);
             } else {
                 if (state.camera_count > 0)
                     editor_set_anim_camera_lock(true);
@@ -2665,7 +2694,8 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
                     scene_sandbox_runtime::set_anim_playing(false);
                     CameraPose tp{};
                     tp[0] = 1;
-                    d.send(EditorAction::SceneAnimTimeline, stage_clk.time, &tp);
+                    tp[1] = std::clamp(stage_clk.time, 0.0, double(stage_tl->duration));
+                    d.send(EditorAction::SceneAnimTimeline, 0, &tp);
                 } else {
                     const double play_end = anim::playback_end(*stage_tl);
                     const double now_t =
@@ -3590,33 +3620,42 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     }
     int handle_hit = -1, drag_shown = -1;
     if (shown_count) {
-        const ImU32 arm = t::U32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
-        dl->PushClipRect(box0, box1, true);
+        float handle_best = 12 * s;
+        ImVec2 shown_points[3]{}, shown_anchors[3]{};
         const ImVec2 handle_lo(box0.x + 6 * s, box0.y + 6 * s);
         const ImVec2 handle_hi(box1.x - 6 * s, box1.y - 6 * s);
         for (int i = 0; i < shown_count; ++i) {
             const auto& sh = shown_handles[i];
             float h[4];
             segment_handles(sh.g.from, h);
-            const ImVec2 anchor = sh.handle == 0 ? sh.g.p0 : sh.g.p1;
+            shown_anchors[i] = sh.handle == 0 ? sh.g.p0 : sh.g.p1;
             const ImVec2 raw_point =
                 handle_screen(sh.g, sh.handle, h[sh.handle * 2], h[sh.handle * 2 + 1]);
-            const ImVec2 point = clamp_handle_to_rect(anchor, raw_point, handle_lo, handle_hi);
-            curve_bezier_points_[sh.slot] = point;
-            dl->AddLine(anchor, point, arm, s);
-            const bool grabbed = curve_bezier_drag_.active && curve_bezier_drag_.slot == sh.slot;
-            if (grabbed)
+            shown_points[i] = clamp_handle_to_rect(shown_anchors[i], raw_point, handle_lo, handle_hi);
+            curve_bezier_points_[sh.slot] = shown_points[i];
+            if (curve_bezier_drag_.active && curve_bezier_drag_.slot == sh.slot)
                 drag_shown = i;
-            const bool hot =
-                grabbed || (hovered && !curve_bezier_drag_.active &&
-                            std::hypot(io.MousePos.x - point.x, io.MousePos.y - point.y) < 9 * s);
-            if (hot && !curve_bezier_drag_.active && handle_hit < 0)
-                handle_hit = i;
-            handle_dot(dl, point, anchor, s, hot, grabbed);
+            if (hovered && !curve_bezier_drag_.active) {
+                const float dist = std::hypot(io.MousePos.x - shown_points[i].x,
+                                              io.MousePos.y - shown_points[i].y);
+                if (dist < handle_best) {
+                    handle_best = dist;
+                    handle_hit = i;
+                }
+            }
+        }
+        const ImU32 arm = t::U32(ImVec4(kEaseGold.x, kEaseGold.y, kEaseGold.z, .7f));
+        dl->PushClipRect(box0, box1, true);
+        for (int i = 0; i < shown_count; ++i) {
+            const bool grabbed = drag_shown == i;
+            const bool hot = grabbed || handle_hit == i;
+            dl->AddLine(shown_anchors[i], shown_points[i], arm, s);
+            handle_dot(dl, shown_points[i], shown_anchors[i], s, hot, grabbed);
         }
         dl->PopClipRect();
         if (handle_hit >= 0) {
             hit = -1;
+            SetMouseCursor(ImGuiMouseCursor_Hand);
             const int slot = shown_handles[handle_hit].slot;
             k::ShowTooltip(slot == 2 ? "Ease into this key (its left handle): drag to shape the "
                                        "incoming segment (snaps to Linear and Easy Ease).\n"
@@ -3753,14 +3792,20 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         }
         request_fit();
     }
-    // Click selects a key (and starts a drag), grabs the ruler/playhead to
-    // scrub, or clears the selection on empty space (dragging empty space also scrubs).
+    // Click selects a key (and starts a drag), grabs the ruler or playhead
+    // needle to scrub, or clears the selection on empty plot space.
+    const bool anim_scrub_ok =
+        timeline && !state.playing && !state.attach_preview &&
+        !editor_recording_locks_cameras(editor_recording_status().state);
     const bool on_time_ruler =
         io.MousePos.y > b.y && io.MousePos.x >= a.x && io.MousePos.x <= b.x;
-    const bool on_playhead = timeline && std::abs(io.MousePos.x - playhead_x) <= 8 * s &&
+    const bool on_playhead = anim_scrub_ok && playhead_x >= a.x && playhead_x <= b.x &&
+                             std::abs(io.MousePos.x - playhead_x) <= 9 * s &&
                              io.MousePos.y >= a.y - 4 * s && io.MousePos.y <= b.y;
     if (hovered && !ruler_double_click && !curve_anim_drag_.active && !curve_bezier_drag_.active &&
         !curve_anim_scrubbing_ && handle_hit < 0) {
+        if (hit < 0 && anim_scrub_ok && (on_time_ruler || on_playhead))
+            SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         if (IsMouseClicked(ImGuiMouseButton_Left)) {
             if (hit >= 0 && io.MousePos.x >= a.x && io.MousePos.y <= b.y + 2 * s) {
                 curve_anim_key_ = hit;
@@ -3773,7 +3818,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                     curve_anim_drag_.time = curve_anim_drag_.original_time = key_time(hit);
                     curve_anim_drag_.mouse = io.MousePos;
                 }
-            } else if (timeline && (on_time_ruler || on_playhead)) {
+            } else if (anim_scrub_ok && (on_time_ruler || on_playhead)) {
                 curve_anim_scrubbing_ = true;
                 if (scene_sandbox_runtime::anim_clock().playing)
                     scene_sandbox_runtime::set_anim_playing(false);
@@ -3781,14 +3826,10 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 curve_anim_key_ = -1;
                 curve_anim_key_at_ = -1;
             }
-        } else if (timeline && hit < 0 && io.MousePos.x >= a.x && io.MousePos.x <= b.x &&
-                   io.MousePos.y >= a.y && IsMouseDragging(ImGuiMouseButton_Left, 4 * s)) {
-            curve_anim_scrubbing_ = true;
-            if (scene_sandbox_runtime::anim_clock().playing)
-                scene_sandbox_runtime::set_anim_playing(false);
         }
     }
     if (curve_anim_scrubbing_) {
+        SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         if (!timeline || IsMouseClicked(ImGuiMouseButton_Right) ||
             IsKeyPressed(ImGuiKey_Escape, false)) {
             curve_anim_scrubbing_ = false;
@@ -3805,7 +3846,8 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
                 scene_sandbox_runtime::clear_anim_scrub();
                 CameraPose p{};
                 p[0] = 1;
-                d.send(EditorAction::SceneAnimTimeline, t, &p);
+                p[1] = t;
+                d.send(EditorAction::SceneAnimTimeline, 0, &p);
             }
         }
     }

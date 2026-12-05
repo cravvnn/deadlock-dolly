@@ -94,3 +94,45 @@ def analyse(path: Path) -> dict:
             report["module_offset"] = "0x%X" % (address - module_base)
             break
     return report
+
+
+KNOWN_MANIFEST_CRASH_HINT = (
+    "This matches a known Source 2 resource-manifest crash (engine2.dll reading 0x158 during "
+    "map/replay load), commonly triggered by map/addon mods (such as map reskins) or an older "
+    "cross-build replay. Try enabling 'Skip game mods (vanilla assets)' in Launch Setup before "
+    "relaunching.")
+
+
+def _hex_int(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return int(text, 16)
+    except ValueError:
+        return None
+
+
+def known_crash_hint(report: dict | None) -> str | None:
+    """A short, factual hint for a recognised crash signature, else None.
+
+    Currently one signature: engine2.dll's AppendToResourceManifest reading
+    0x158 (an access violation) while a map or replay loads.
+    """
+    if not isinstance(report, dict):
+        return None
+    if str(report.get("faulting_module") or "").casefold() != "engine2.dll":
+        return None
+    if str(report.get("access") or "").casefold() != "read":
+        return None
+    if _hex_int(report.get("access_address")) != 0x158:
+        return None
+    raw_code = report.get("exception_code")
+    if raw_code is not None and str(raw_code).strip() != "":
+        if _hex_int(raw_code) != 0xC0000005:
+            return None
+    return KNOWN_MANIFEST_CRASH_HINT

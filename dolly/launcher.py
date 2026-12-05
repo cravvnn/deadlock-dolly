@@ -231,6 +231,9 @@ def _search_paths_entries(entries: list[_Entry]) -> list[_Entry]:
     return searches[0].children
 
 
+SKIPPED_VANILLA_REASON = "Skipped (vanilla assets mode)"
+
+
 def mod_search_paths(text: str) -> list[tuple[str, str]]:
     """Addon mounts a mod manager installed into the live gameinfo.gi.
 
@@ -917,7 +920,7 @@ class Session:
         return False
 
 
-def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False) -> Session:
+def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] | None = None, port: int = 29090, protocol: str = "netcon", native: bool = False, launch_options: str = "", graphics_profile: str = "", allow_mod_overrides: bool = False, nvidia_dlss: bool = False, skip_game_mods: bool = False) -> Session:
     _check_runtime()
     from .replays import parse_launch_options
     parse_launch_options(launch_options)  # Validate before changing game files.
@@ -936,6 +939,8 @@ def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] 
         raise LaunchError("The mixed-mod allowance must be a boolean.")
     if type(nvidia_dlss) is not bool:
         raise LaunchError("NVIDIA DLSS support must be a boolean.")
+    if type(skip_game_mods) is not bool:
+        raise LaunchError("The vanilla assets choice must be a boolean.")
     native_dll = _verified_native(paths) if native else None
     # Hold the cross-window game-file lock from recovery until the game process
     # exists, so another Dolly's recovery cannot restore this session's journal
@@ -944,13 +949,14 @@ def launch(game_path: str | os.PathLike[str], demo_path: str | os.PathLike[str] 
     with contextlib.ExitStack() as config_lock:
         config_lock.enter_context(game_config_lock())
         return _launch_locked(config_lock, paths, demo, port, protocol, native, native_dll, processes,
-                              launch_options, graphics_profile, allow_mod_overrides, nvidia_dlss)
+                              launch_options, graphics_profile, allow_mod_overrides, nvidia_dlss,
+                              skip_game_mods=skip_game_mods)
 
 
 def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Path | None, port: int,
                    protocol: str, native: bool, native_dll: Path | None, processes: set[str],
                    launch_options: str, graphics_profile: str, allow_mod_overrides: bool,
-                   nvidia_dlss: bool) -> Session:
+                   nvidia_dlss: bool, *, skip_game_mods: bool = False) -> Session:
     # Recover any unfinished previous session first, so the original we back up
     # and journal is the user's true file, not a still-mounted Dolly session.
     recover_pending(paths.root)
@@ -966,8 +972,15 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         raise LaunchError("Could not read the installed UTF-8 gameinfo.gi; no game files were changed.") from exc
     installed_mounts = tuple(mod_search_paths(original_text))
     from . import mod_policy
-    carried_mounts, excluded_mounts = mod_policy.split_mounts(
-        installed_mounts, paths.game_dir, allow_overrides=allow_mod_overrides)
+    if skip_game_mods:
+        # Vanilla assets: no installed mod mount joins the session, whatever its
+        # content or the mixed-mod allowance. The original file is untouched.
+        carried_mounts = []
+        excluded_mounts = [{"key": key, "path": value, "reason": SKIPPED_VANILLA_REASON, "evidence": []}
+                           for key, value in installed_mounts]
+    else:
+        carried_mounts, excluded_mounts = mod_policy.split_mounts(
+            installed_mounts, paths.game_dir, allow_overrides=allow_mod_overrides)
     carried_pairs = tuple((record["key"], record["path"]) for record in carried_mounts)
     carried_content = sum(record["key"].casefold() in mod_policy.CONTENT_MOUNT_KEYS
                           for record in carried_mounts)
@@ -1055,6 +1068,8 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
         metadata["carried_addon_mounts"] = carried_mounts
         metadata["excluded_addon_mounts"] = excluded_mounts
         metadata["allow_mod_overrides"] = allow_mod_overrides
+        if skip_game_mods:
+            metadata["skip_game_mods"] = True
         metadata["configuration_mode"] = "isolated_editing"
         if native:
             metadata["native_camera"] = {"abi": NATIVE_ABI, "game_sha256": game_pins(),

@@ -367,6 +367,16 @@ EXTRA_ACTIONS += ANIM_CLIPBOARD_ACTIONS
 # Exact ids: 209 set_lens_motion_reaction, 210 set_wet_ground.
 SURFACE_ACTIONS = ("set_lens_motion_reaction", "set_wet_ground")
 EXTRA_ACTIONS += SURFACE_ACTIONS
+# Browse FX favorites, appended strictly after 210 (dolly_editor.hpp
+# SceneAnimFxFavorite):
+#   scene_anim_fx_favorite: value = row id in vpk_particles.idx; no pose.
+#                           Toggles the effect's star (vpk_particles.
+#                           toggle_favorite rewrites user_fx_favorites.json and
+#                           the index, which the popup reloads). Not an Undo
+#                           step: favorites are user settings, not the shot.
+# Exact id: 211 scene_anim_fx_favorite.
+STAGE_FX_FAVORITE_ACTIONS = ("scene_anim_fx_favorite",)
+EXTRA_ACTIONS += STAGE_FX_FAVORITE_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000

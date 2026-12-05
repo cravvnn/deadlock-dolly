@@ -137,6 +137,8 @@ void test_valid_action() {
         require(cc::valid_action(0, 3, pose), "A camera op was rejected");
     }
     pose[0] = 3;
+    require(!cc::valid_action(0, 3, pose), "A rename without a name accepted");
+    pose[0] = 4;
     require(!cc::valid_action(0, 3, pose), "An unknown camera op accepted");
     pose[0] = 0;
     require(!cc::valid_action(0, 8, pose) && !cc::valid_action(0, -1, pose) &&
@@ -248,9 +250,50 @@ void test_frustum_tag() {
 }
 }  // namespace
 
+// Camera rename: the name rides in pose[1..6] as six little-endian words.
+void test_names() {
+    require(cc::kCameraRename == 3 && cc::kCameraOps == 4 && cc::kNameWords == 6 &&
+                cc::kNameMaxBytes == 23,
+            "Rename is camera op 3 with a 23-byte name");
+    double words[cc::kNameWords]{};
+    require(cc::encode_name("Wide", words), "A short name was refused");
+    require(words[0] == double(0x65646957u) && words[1] == 0 && words[5] == 0,
+            "Name words are little-endian and zero padded");
+    char back[cc::kNameBytes]{};
+    require(cc::decode_name(words, back) && std::strcmp(back, "Wide") == 0,
+            "A name did not round-trip");
+    // Exactly 23 bytes fit; 24 do not.
+    require(cc::encode_name("ABCDEFGHIJKLMNOPQRSTUVW", words) && cc::decode_name(words, back) &&
+                std::strcmp(back, "ABCDEFGHIJKLMNOPQRSTUVW") == 0,
+            "A 23-byte name was refused");
+    require(!cc::encode_name("ABCDEFGHIJKLMNOPQRSTUVWX", words), "A 24-byte name accepted");
+    // UTF-8: a two-byte character survives; a broken sequence does not.
+    require(cc::encode_name("Cam \xC3\xA9", words) && cc::decode_name(words, back) &&
+                std::strcmp(back, "Cam \xC3\xA9") == 0,
+            "A UTF-8 name did not round-trip");
+    require(!cc::encode_name("Cam \xC3", words), "A truncated UTF-8 name accepted");
+    require(!cc::encode_name("", words) && !cc::encode_name("   ", words),
+            "An empty or blank name accepted");
+    require(!cc::encode_name("Tab\tName", words) && !cc::encode_name("Del\x7F", words),
+            "A control character accepted");
+    // Words beyond 32 bits, fractions or bytes after the terminator are refused.
+    double bad[cc::kNameWords]{};
+    bad[0] = 4294967296.0;
+    require(!cc::decode_name(bad, back), "A word beyond 32 bits accepted");
+    bad[0] = 65.5;
+    require(!cc::decode_name(bad, back), "A fractional word accepted");
+    bad[0] = double(0x00410041u); // "A\0A": a byte after the end
+    require(!cc::decode_name(bad, back), "Bytes after the terminator accepted");
+    double pose[7]{};
+    pose[0] = cc::kCameraRename;
+    require(cc::encode_name("Close-up", pose + 1) && cc::valid_action(0, 2, pose),
+            "A rename was rejected");
+}
+
 int main() {
     try {
         test_decode();
+        test_names();
         test_time_helpers();
         test_valid_action();
         test_plus_cut();

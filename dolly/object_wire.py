@@ -28,9 +28,27 @@ little-endian and tightly packed (no struct alignment padding)::
 
 Row flag bits: 1 visible, 2 cast_shadows, 4 include_in_players, 8 is_light,
 16 rig (a character model path; the runtime spawns it as a posable animatable
-object when its skeleton is a character, else as a static prop). Bits 32 and
-64 once carried a retired directional / ortho light mode: never written, and
-dropped when read.
+object when its skeleton is a character, else as a static prop), 128 plume
+(the "plume" library row: a GPU volumetric emitter, never an engine entity),
+256 volumetric_fog (a barn-backed light that scatters in the map's volumetric
+fog). Bits 32 and 64 once carried a retired directional / ortho light mode:
+never written, and dropped when read; they are never reused.
+
+A plume row carries its look in the light fields: color, intensity (density
+0..4), radius (32..2048), outer_cone (jet cone 5..89.5, 89.5 omnidirectional)
+and softness (jet speed / 2000).
+
+Barn-backed lights add the DLYLGT01 extension block in the sandbox page's
+free tail (``SCENE_LIGHT_EXT_OFFSET`` = sandbox page + 25,664, ending well
+before the status tail at + 28,672)::
+
+    header  <8sI2H>   magic "DLYLGT01", sequence, abi=1, count
+    row     <I3f>     uid, soft_y (-1 = linked to softness), luminaire_scale
+                      (1 = default), reserved = 0
+    total   16 + 64 * 16 = 1,040 bytes
+
+Only lights with a non-default vertical softness or luminaire scale get a row;
+an unpublished block (or a missing row) keeps the legacy desc bit for bit.
 
 Riggable characters add a DLYRIG01 block in its own 12 KiB rig page right
 after the sandbox page (``SCENE_RIG_OFFSET`` = 2 MiB + 94,208; ABI 1 sat at
@@ -76,7 +94,8 @@ from __future__ import annotations
 import math
 import struct
 
-from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, is_light_id)
+from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, is_light_id,
+                             is_plume_id)
 from . import rig_pose
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
                            DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES,
@@ -142,7 +161,9 @@ SCENE_SANDBOX_ROW_FLAG_SHADOWS = 2
 SCENE_SANDBOX_ROW_FLAG_PLAYERS = 4
 SCENE_SANDBOX_ROW_FLAG_LIGHT = 8
 SCENE_SANDBOX_ROW_FLAG_RIG = 16
-SCENE_SANDBOX_ROW_FLAGS = 0b11111
+SCENE_SANDBOX_ROW_FLAG_PLUME = 128
+SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG = 256
+SCENE_SANDBOX_ROW_FLAGS = 0b110011111
 # Retired light-mode bits (scene_sandbox.hpp kRowRetiredLightMode).
 SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE = 0b1100000
 
@@ -171,6 +192,18 @@ SCENE_RIG_ROW = struct.Struct("<2I3f")
 SCENE_RIG = struct.Struct("<8s4I" + "2I3f" * SCENE_RIG_MAX_ROWS)
 assert SCENE_SANDBOX.size == 25640 and SCENE_RIG.size == 10264
 assert SCENE_SANDBOX.size <= SCENE_SANDBOX_STATUS_OFFSET - SCENE_SANDBOX_OFFSET
+# Editor -> native barn light extension (scene_sandbox.hpp kLightExt*), in the
+# sandbox page between DLYSCN01 (25,640) and the status tail (28,672).
+SCENE_LIGHT_EXT_OFFSET = SCENE_SANDBOX_OFFSET + 25664
+SCENE_LIGHT_EXT_MAGIC = b"DLYLGT01"
+SCENE_LIGHT_EXT_ABI = 1
+SCENE_LIGHT_EXT_HEADER = struct.Struct("<8sI2H")
+SCENE_LIGHT_EXT_ROW = struct.Struct("<I3f")
+SCENE_LIGHT_EXT = struct.Struct("<8sI2H" + "I3f" * MAX_OBJECTS)
+SCENE_LIGHT_EXT_LINKED = -1.0
+assert SCENE_LIGHT_EXT.size == 1040
+assert SCENE_LIGHT_EXT_OFFSET >= SCENE_SANDBOX_OFFSET + SCENE_SANDBOX.size
+assert SCENE_LIGHT_EXT_OFFSET + SCENE_LIGHT_EXT.size <= SCENE_SANDBOX_STATUS_OFFSET
 assert SCENE_RIG.size <= SCENE_RIG_PAGE_BYTES
 # Editor -> native animation timeline (dolly_anim_timeline.hpp anim::WireBlock):
 # its own 64 KiB Anim page right after the rig page (``anim_timeline.pack``).
@@ -198,13 +231,69 @@ def scene_row_flags(obj) -> int:
     if _truth(obj, "include_in_players", False):
         flags |= SCENE_SANDBOX_ROW_FLAG_PLAYERS
     library_id = obj.library_id if hasattr(obj, "library_id") else obj["library_id"]
-    if (obj.kind if hasattr(obj, "kind") else obj.get("kind", "")) == "light" \
-            or is_light_id(library_id):
+    kind = obj.kind if hasattr(obj, "kind") else obj.get("kind", "")
+    if kind == "light" or is_light_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
+        if _truth(obj, "volumetric_fog", False):
+            flags |= SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG
+    elif kind == "plume" or is_plume_id(library_id):
+        flags |= SCENE_SANDBOX_ROW_FLAG_PLUME
     elif is_character_model(_attr(obj, "model", "") or "") \
             and not _attr(obj, "attach_uid", 0):
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     return flags
+
+
+def pack_light_ext(sequence, objects):
+    """Pack the DLYLGT01 barn light extension: one row per light whose
+    vertical softness or luminaire scale differs from the default."""
+    sequence = _uint(sequence, "sequence")
+    if not isinstance(objects, (list, tuple)) or len(objects) > MAX_OBJECTS:
+        raise ValueError(f"At most {MAX_OBJECTS} objects can be placed")
+    rows = []
+    for index, obj in enumerate(objects):
+        if not scene_row_flags(obj) & SCENE_SANDBOX_ROW_FLAG_LIGHT:
+            continue
+        soft_y = _attr(obj, "soft_y", None)
+        scale = _attr(obj, "luminaire_scale", 1.0)
+        if soft_y is None and scale == 1.0:
+            continue
+        soft_y = SCENE_LIGHT_EXT_LINKED if soft_y is None else _finite(soft_y, 0.0, 1.0,
+                                                                         "vertical softness")
+        scale = _finite(scale, 0.1, 10.0, "luminaire scale")
+        rows.append((_uint(_attr(obj, "uid", 0) or index + 1, "uid"), soft_y, scale, 0.0))
+    data = bytearray(SCENE_LIGHT_EXT.size)
+    SCENE_LIGHT_EXT_HEADER.pack_into(data, 0, SCENE_LIGHT_EXT_MAGIC, sequence,
+                                     SCENE_LIGHT_EXT_ABI, len(rows))
+    offset = SCENE_LIGHT_EXT_HEADER.size
+    for row in rows:
+        SCENE_LIGHT_EXT_ROW.pack_into(data, offset, *row)
+        offset += SCENE_LIGHT_EXT_ROW.size
+    return bytes(data)
+
+
+def unpack_light_ext(data):
+    """Parse a DLYLGT01 block back into ``{uid: {"soft_y", "luminaire_scale"}}``."""
+    if len(data) != SCENE_LIGHT_EXT.size:
+        raise ValueError("Light extension block returned the wrong size")
+    if not any(data):
+        return None
+    magic, sequence, abi, count = SCENE_LIGHT_EXT_HEADER.unpack_from(data)
+    if magic != SCENE_LIGHT_EXT_MAGIC or abi != SCENE_LIGHT_EXT_ABI or sequence & 1 \
+            or count > MAX_OBJECTS:
+        raise ValueError("Light extension block does not match this build")
+    rows = {}
+    offset = SCENE_LIGHT_EXT_HEADER.size
+    for _index in range(count):
+        uid, soft_y, scale, reserved = SCENE_LIGHT_EXT_ROW.unpack_from(data, offset)
+        offset += SCENE_LIGHT_EXT_ROW.size
+        if not uid or uid in rows or reserved or not math.isfinite(soft_y) \
+                or not math.isfinite(scale) or not 0.1 <= scale <= 10.0 \
+                or not (soft_y == SCENE_LIGHT_EXT_LINKED or 0.0 <= soft_y <= 1.0):
+            raise ValueError("Light extension row is invalid")
+        rows[uid] = {"soft_y": None if soft_y == SCENE_LIGHT_EXT_LINKED else soft_y,
+                     "luminaire_scale": scale}
+    return {"sequence": sequence, "rows": rows}
 
 
 def pack_rig(sequence, objects):
@@ -298,6 +387,18 @@ def unpack_rig(data):
             if "mesh_group_mask" in pose:
                 raise ValueError("Rig pose block holds two bodygroup rows for one character")
             pose["mesh_group_mask"] = rig_pose.decode_mesh_row(v0, v1, v2)
+        elif key == rig_pose.LOOK_TARGET_KEY:
+            if "look_target" in pose:
+                raise ValueError("Rig pose block holds two look targets for one character")
+            target = rig_pose.decode_look_target_row(v0, v1, v2)
+            if target.get("mode") == "object" and target.get("uid") == uid:
+                raise ValueError("Rig pose look target names its own character")
+            pose["look_target"] = target
+        elif key == rig_pose.LOOK_POINT_KEY:
+            target = pose.get("look_target")
+            if not target or target.get("mode") != "point" or "pos" in target:
+                raise ValueError("Rig pose look point row has no point target")
+            target["pos"] = rig_pose.decode_look_point_row(v0, v1, v2)
         elif rig_pose.is_attach_key(key):
             if "attach" in pose:
                 raise ValueError("Rig pose block holds two attach rows for one prop")
@@ -315,6 +416,10 @@ def unpack_rig(data):
             controls[control_id] = v0
         else:
             raise ValueError("Rig pose row names an unknown control")
+    for pose in poses.values():
+        target = pose.get("look_target")
+        if target and target.get("mode") == "point" and "pos" not in target:
+            raise ValueError("Rig pose look target point is missing its coordinates")
     return {"sequence": sequence, "poses": poses}
 
 
@@ -352,12 +457,15 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
         if library_id not in _OBJECT_INDEX:
             raise ValueError("Object names an entry outside the library")
         kind = obj.kind if hasattr(obj, "kind") else obj.get("kind", "")
-        if kind and kind not in ("prop", "light"):
-            raise ValueError("Object kind must be prop or light")
+        if kind and kind not in ("prop", "light", "plume"):
+            raise ValueError("Object kind must be prop, light or plume")
         library_light = is_light_id(library_id)
-        if kind and (kind == "light") != library_light:
+        library_plume = is_plume_id(library_id)
+        if kind and ((kind == "light") != library_light
+                     or (kind == "plume") != library_plume):
             raise ValueError("Object kind does not match its library entry")
         light = kind == "light" or library_light
+        plume = kind == "plume" or library_plume
         uid = _uint(_attr(obj, "uid", 0) or index + 1, "uid")
         if not uid or uid in seen_uids:
             raise ValueError("Object uids must be distinct and non-zero")
@@ -383,8 +491,8 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
         if light_type not in LIGHT_TYPE_IDS:
             raise ValueError("Object light type is unknown")
         model = _attr(obj, "model", "") or ""
-        if light and model:
-            raise ValueError("A light cannot name a model")
+        if (light or plume) and model:
+            raise ValueError("A light or plume cannot name a model")
         if model:
             _model(model)
         name = str(_attr(obj, "name", "") or "")
@@ -392,7 +500,8 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
             data, offset, uid, scene_row_flags(obj), _OBJECT_INDEX[library_id],
             LIGHT_TYPE_IDS[light_type], *position, *angles, scale, *color,
             intensity, radius, inner, outer, model.encode("utf-8"),
-            _text(name, SCENE_SANDBOX_NAME_BYTES, "name"), softness if light else 0.0)
+            _text(name, SCENE_SANDBOX_NAME_BYTES, "name"),
+            softness if light or plume else 0.0)
         offset += SCENE_SANDBOX_ROW.size
     return bytes(data)
 

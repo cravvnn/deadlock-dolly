@@ -218,9 +218,13 @@ class BlockPublishTests(unittest.TestCase):
              object_wire.SCENE_SANDBOX_OFFSET,
              # The DLYRIG01 pose block rides in the same page, after a gap,
              # with its own sequence (also 4 after two publications).
+             # The DLYLGT01 light extension sits in the gap before it (also 4).
              lambda odd: object_wire.pack_sandbox(odd, [], active=True)
-             + bytes(object_wire.SCENE_RIG_OFFSET - object_wire.SCENE_SANDBOX_OFFSET
+             + bytes(object_wire.SCENE_LIGHT_EXT_OFFSET - object_wire.SCENE_SANDBOX_OFFSET
                      - object_wire.SCENE_SANDBOX.size)
+             + object_wire.pack_light_ext(4, [])
+             + bytes(object_wire.SCENE_RIG_OFFSET - object_wire.SCENE_LIGHT_EXT_OFFSET
+                     - object_wire.SCENE_LIGHT_EXT.size)
              + object_wire.pack_rig(4, [])
              # The DLYANM01 timeline follows in the Anim page (empty, also 4).
              + bytes(object_wire.SCENE_ANIM_OFFSET - object_wire.SCENE_RIG_OFFSET

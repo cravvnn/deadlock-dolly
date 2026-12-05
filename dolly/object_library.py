@@ -35,6 +35,9 @@ OBJECTS = (
     # One generic row for a placed stock VPK model: the wire row carries the
     # real .vmdl_c path; the proxy shape is only the editor's fallback glyph.
     ("stock_prop", "Stock prop", "Props", "box", 48.0, 48.0, 48.0, ""),
+    # A volumetric plume: a GPU smoke / steam emitter the weather pass draws.
+    # It never becomes an engine entity (scene_sandbox::spawnable is false).
+    ("plume", "Volumetric plume", "Atmosphere", "arrow", 32.0, 32.0, 32.0, ""),
 )
 PROXY_SHAPES = ("box", "sphere", "cylinder", "arrow")
 MAX_OBJECTS = 64
@@ -50,7 +53,7 @@ OBJECT_SHAPES = {item[0]: item[3] for item in OBJECTS}
 OBJECT_DEFAULT_MODEL = {item[0]: item[7] for item in OBJECTS}
 OBJECT_DEFAULT_SIZE = {item[0]: (item[4], item[5], item[6]) for item in OBJECTS}
 OBJECT_DEFAULT = OBJECT_IDS[0]
-CATEGORY_ORDER = ("Guides", "Props", "Lights")
+CATEGORY_ORDER = ("Guides", "Props", "Lights", "Atmosphere")
 
 # Light presets and the native light type each one places. ``LIGHT_IDS`` is
 # protocol-stable: the indices of these names in OBJECT_IDS are published as the
@@ -75,6 +78,10 @@ LIGHT_LABELS = {
 }
 LIGHT_TYPE_IDS = {name: index for index, name in enumerate(LIGHT_TYPES)}
 STOCK_PROP_ID = "stock_prop"
+# Volumetric plumes: at most MAX_PLUMES per shot (the GPU solver's 16
+# directional emitter slots, env::kMaxFluidEmitters).
+PLUME_ID = "plume"
+MAX_PLUMES = 16
 
 
 def object_index(name: str) -> int:
@@ -105,6 +112,11 @@ def is_light_id(name: str) -> bool:
     return name in LIGHT_LIBRARY_TYPES
 
 
+def is_plume_id(name: str) -> bool:
+    """True for the library entry that places a volumetric plume."""
+    return name == PLUME_ID
+
+
 def light_type_for(name: str) -> str:
     """The native light type a library id places; props fall back to ``spot``."""
     return LIGHT_LIBRARY_TYPES.get(name, "spot")
@@ -121,6 +133,7 @@ def catalog() -> list[dict]:
     """Portable catalog rows for the desktop UI (no persistent state)."""
     return [{"id": item[0], "label": item[1], "category": item[2], "shape": item[3],
              "size": [item[4], item[5], item[6]], "model": item[7],
-             "kind": "light" if item[0] in LIGHT_LIBRARY_TYPES else "prop",
+             "kind": ("light" if item[0] in LIGHT_LIBRARY_TYPES
+                      else "plume" if item[0] == PLUME_ID else "prop"),
              "light_type": LIGHT_LIBRARY_TYPES.get(item[0], "")}
             for item in OBJECTS]

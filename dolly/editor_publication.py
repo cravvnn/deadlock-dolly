@@ -374,7 +374,8 @@ def configure(app):
                             tuple(obj.color), obj.intensity, obj.radius, obj.inner_cone,
                             obj.outer_cone, obj.cast_shadows, obj.include_in_players,
                             obj.visible, tuple(rig_pose.wire_rows(obj.rig_pose)),
-                            obj.attach_uid, obj.attach_bone, obj.softness)
+                            obj.attach_uid, obj.attach_bone, obj.softness,
+                            obj.volumetric_fog, obj.soft_y, obj.luminaire_scale)
                            for obj in objects),
                      sandbox_active, selected, cache,
                      bool(getattr(app, "_vpk_thumbs_warmed", False)),

@@ -187,6 +187,58 @@ void angles_rotation(const float angles[3], float rotation[4]) noexcept {
     rotation[3] = q.w;
 }
 
+bool rebase_frame(const float root_position[3], const float root_rotation[4],
+                  const float shown_position[3], const float shown_rotation[4],
+                  const float bone_position[3], const float bone_rotation[4], float base[3],
+                  float rotation[4]) noexcept {
+    if (!root_position || !root_rotation || !shown_position || !shown_rotation || !bone_position ||
+        !bone_rotation || !base || !rotation)
+        return false;
+    auto unit = [](const float q[4], rig::Quat& out) noexcept {
+        float length = 0.0f;
+        for (int i = 0; i < 4; ++i) {
+            if (!std::isfinite(q[i]))
+                return false;
+            length += q[i] * q[i];
+        }
+        if (!(length > 1e-8f))
+            return false;
+        out = rig::quat_normalize({q[0], q[1], q[2], q[3]});
+        return true;
+    };
+    rig::Quat root{}, shown{}, bone{};
+    if (!unit(root_rotation, root) || !unit(shown_rotation, shown) || !unit(bone_rotation, bone))
+        return false;
+    float relative[3]{};
+    for (int i = 0; i < 3; ++i) {
+        if (!std::isfinite(root_position[i]) || !std::isfinite(shown_position[i]) ||
+            !std::isfinite(bone_position[i]))
+            return false;
+        relative[i] = bone_position[i] - root_position[i];
+    }
+    // The turn from the solved root to the shown root, applied to the bone.
+    const rig::Quat delta =
+        rig::quat_normalize(rig::quat_multiply(shown, rig::quat_conjugate(root)));
+    float turned[3]{};
+    rig::quat_rotate(delta, relative, turned);
+    const rig::Quat frame = rig::quat_normalize(rig::quat_multiply(delta, bone));
+    float placed[3]{};
+    for (int i = 0; i < 3; ++i) {
+        placed[i] = shown_position[i] + turned[i];
+        if (!std::isfinite(placed[i]))
+            return false;
+    }
+    const float out[4]{frame.x, frame.y, frame.z, frame.w};
+    for (float value : out)
+        if (!std::isfinite(value))
+            return false;
+    for (int i = 0; i < 3; ++i)
+        base[i] = placed[i];
+    for (int i = 0; i < 4; ++i)
+        rotation[i] = out[i];
+    return true;
+}
+
 bool place_on_frame(const float base[3], const float rotation[4], const Cue& cue,
                     float origin[3], float angles[3]) noexcept {
     if (!base || !rotation || !origin || !angles)

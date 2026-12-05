@@ -92,8 +92,10 @@ void OverlayPanel::cancel_position_graph() noexcept {
     tangent_dragging_ = tangent_value_editing_ = false;
     position_graph_escape_ = true;
     curve_panning_ = false;
-    if (curve_scrubbing_ || curve_anim_scrubbing_) {
-        curve_scrubbing_ = curve_anim_scrubbing_ = false;
+    curve_camera_ease_drag_ = {};
+    if (curve_scrubbing_) {
+        lite_shot_time_ = curve_scrub_origin_;
+        curve_scrubbing_ = false;
         scene_sandbox_runtime::clear_anim_scrub();
     }
 }

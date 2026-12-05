@@ -182,6 +182,63 @@ class SceneSandboxUiTests(unittest.TestCase):
         self.assertIn(("changed", "transform"), self.calls)
         self.assertEqual(str(self.view.name_entry.get()), "Renamed light")
 
+    def test_category_chips_match_the_stock_catalog(self):
+        self.assertEqual(SceneState.__dataclass_fields__["category_labels"].default,
+                         vpk_models.CATEGORY_FILTERS)
+        self.assertEqual(tuple(self.view.category_buttons), vpk_models.CATEGORY_FILTERS)
+        self.view.set_mode("objects")
+        self.view.category_buttons["Characters"].invoke()
+        self.assertEqual(self.state.category.get(), "Characters")
+
+    def _light_states(self):
+        view = self.view
+        light = {"light_combo": view.light_combo, "soft_reflection": view.soft_reflection_button,
+                 "softness_key": view.softness_key_button,
+                 **{key: view._entries[key] for key in ("color_r", "color_g", "color_b")}}
+        states = {name: str(widget.cget("state")) for name, widget in light.items()}
+        states.update({f"slider{index}": str(slider.cget("state"))
+                       for index, slider in enumerate(view._inspector_sliders)})
+        return states
+
+    def test_light_controls_are_gated_to_lights(self):
+        self.view.set_mode("objects")
+        prop = PlacedObject(library_id="stock_prop",
+                            model="models/props_street/citi_crate_01.vmdl_c", name="Crate", uid=4)
+        hero = PlacedObject(library_id="stock_prop",
+                            model="models/heroes_staging/bebop/bebop.vmdl_c", name="Bebop", uid=5)
+        spot = PlacedObject(library_id="spot_light", kind="light", light_type="spot",
+                            name="Key Spot", uid=6)
+        sun = PlacedObject(library_id="directional_light", kind="light",
+                           light_type="directional", name="Sun", uid=7)
+        objects = [prop, hero, spot, sun]
+        shared = (self.view.name_entry, self.view.visible_checkbox, self.view.shadows_checkbox,
+                  self.view.players_checkbox, self.view._entries["pos_x"],
+                  self.view._entries["scale"], self.view.focus_camera_button)
+        for index in (0, 1):
+            with self.subTest(selected=objects[index].name):
+                self.view.refresh_objects(objects, index)
+                self.root.update()
+                self.assertEqual(set(self._light_states().values()), {"disabled"})
+                for widget in shared:
+                    self.assertEqual(str(widget.cget("state")), "normal")
+        self.view.refresh_objects(objects, 2)
+        self.root.update()
+        states = self._light_states()
+        self.assertEqual(states.pop("light_combo"), "readonly")
+        self.assertEqual(set(states.values()), {"normal"})
+        # A sun has no Soft reflection look, but keeps the other light controls.
+        self.view.refresh_objects(objects, 3)
+        self.root.update()
+        states = self._light_states()
+        self.assertEqual(states.pop("soft_reflection"), "disabled")
+        self.assertEqual(states.pop("light_combo"), "readonly")
+        self.assertEqual(set(states.values()), {"normal"})
+        # Nothing selected: everything is off again.
+        self.view.refresh_objects(objects, -1)
+        self.root.update()
+        self.assertEqual(set(self._light_states().values()), {"disabled"})
+        self.assertEqual(str(self.view.name_entry.cget("state")), "disabled")
+
     def test_light_softness_slider_and_key_diamond(self):
         self.view.set_mode("objects")
         placed = PlacedObject(library_id="spot_light", kind="light", light_type="spot",

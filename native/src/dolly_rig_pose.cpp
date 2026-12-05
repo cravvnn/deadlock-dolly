@@ -310,6 +310,37 @@ bool valid_skeleton(const Skeleton& skeleton) noexcept {
 
 // ----- classification ----------------------------------------------------------
 
+int bone_move_target(const BoneClass& cls, std::string_view name) noexcept {
+    const auto same = [&](std::string_view word) {
+        if (name.size() != word.size())
+            return false;
+        for (std::size_t i = 0; i < name.size(); ++i) {
+            const char c = name[i] >= 'A' && name[i] <= 'Z' ? char(name[i] - 'A' + 'a') : name[i];
+            if (c != word[i])
+                return false;
+        }
+        return true;
+    };
+    if (cls.role == Role::Pelvis || same("pelvis") || same("root_motion"))
+        return kBoneMovePelvis;
+    if (cls.side == Side::Center || cls.helper)
+        return kBoneMoveNone;
+    const bool left = cls.side == Side::Left;
+    switch (cls.role) {
+    case Role::ArmUpper:
+    case Role::ArmLower:
+    case Role::Hand:
+        return int(left ? Limb::ArmL : Limb::ArmR);
+    case Role::LegUpper:
+    case Role::LegLower:
+    case Role::Ankle:
+    case Role::Ball:
+        return int(left ? Limb::LegL : Limb::LegR);
+    default:
+        return kBoneMoveNone;
+    }
+}
+
 BoneClass classify_name(std::string_view name) noexcept {
     BoneClass result{};
     Tokens tokens;
@@ -672,7 +703,7 @@ bool Pose::edited() const noexcept {
 
 bool Pose::empty() const noexcept {
     return preset == Preset::Bind && !edited() && !clip.active() && cloth.is_default() &&
-           !ik.active() && !ik.stretch && !mesh.active && !attach.active();
+           !ik.active() && !ik.stretch && !mesh.active && !attach.active() && !look_aim.active();
 }
 
 bool LimbIk::any_limb() const noexcept {
@@ -2201,6 +2232,93 @@ bool decode_attach_row(std::uint32_t key, const float value[3], std::uint32_t ui
     return true;
 }
 
+std::uint32_t encode_look_rows(const LookAim& aim, std::uint32_t uid, std::uint32_t keys[2],
+                               float values[2][3]) noexcept {
+    if (!keys || !values)
+        return 0;
+    if (aim.mode == LookMode::Object) {
+        if (!aim.uid || aim.uid == uid)
+            return 0;
+        keys[0] = kLookTargetKey;
+        values[0][0] = 1.0f;
+        values[0][1] = float(aim.uid & 0xFFFFu);
+        values[0][2] = float(aim.uid >> 16);
+        return 1;
+    }
+    if (aim.mode == LookMode::Point) {
+        for (float v : aim.point)
+            if (!finite(v) || std::abs(v) > kLookPointLimit)
+                return 0;
+        keys[0] = kLookTargetKey;
+        values[0][0] = 2.0f;
+        values[0][1] = 0.0f;
+        values[0][2] = 0.0f;
+        keys[1] = kLookPointKey;
+        for (int axis = 0; axis < 3; ++axis)
+            values[1][axis] = aim.point[axis];
+        return 2;
+    }
+    return 0;
+}
+
+bool decode_look_target_row(const float value[3], std::uint32_t uid, LookAim& out,
+                            bool& point_pending) noexcept {
+    if (!value || out.active() || point_pending)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!finite(value[i]) || value[i] < 0.0f || value[i] > 65535.0f ||
+            value[i] != std::floor(value[i]))
+            return false;
+    if (value[0] == 1.0f) {
+        const std::uint32_t target = std::uint32_t(value[1]) | (std::uint32_t(value[2]) << 16);
+        if (!target || target == uid)
+            return false;
+        out = LookAim{};
+        out.mode = LookMode::Object;
+        out.uid = target;
+        return true;
+    }
+    if (value[0] == 2.0f && value[1] == 0.0f && value[2] == 0.0f) {
+        point_pending = true;
+        return true;
+    }
+    return false;
+}
+
+bool decode_look_point_row(const float value[3], LookAim& out) noexcept {
+    if (!value)
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!finite(value[i]) || std::abs(value[i]) > kLookPointLimit)
+            return false;
+    out = LookAim{};
+    out.mode = LookMode::Point;
+    for (int i = 0; i < 3; ++i)
+        out.point[i] = value[i];
+    return true;
+}
+
+bool valid_look_target_request(const double pose[7]) noexcept {
+    if (!pose)
+        return false;
+    for (int i = 0; i < 7; ++i)
+        if (!std::isfinite(pose[i]))
+            return false;
+    if (pose[0] != double(kDetailLookTarget) || pose[1] != std::floor(pose[1]) || pose[1] < 0 ||
+        pose[1] >= double(kLookModes) || (pose[5] != 0 && pose[5] != 1) || pose[6] != 0)
+        return false;
+    const auto mode = LookMode(std::uint8_t(pose[1]));
+    if (mode == LookMode::Camera)
+        return pose[2] == 0 && pose[3] == 0 && pose[4] == 0;
+    if (mode == LookMode::Object)
+        return pose[2] >= 1 && pose[2] <= 4294967295.0 && pose[2] == std::floor(pose[2]) &&
+               pose[3] == 0 && pose[4] == 0;
+    for (int i = 2; i < 5; ++i)
+        if (std::abs(pose[i]) > double(kLookPointLimit))
+            return false;
+    return true;
+}
+
 double encode_attach_request(const AttachRequest& request) noexcept {
     if (request.index >= 64u || request.op >= 64u || request.parent >= 64u)
         return -1.0;
@@ -2241,6 +2359,11 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
         return false;
     PoseConfig result;
     result.sequence = header.sequence;
+    // Characters whose point look target still waits for its point row.
+    std::vector<std::uint32_t> pending_points;
+    auto pending = [&pending_points](std::uint32_t uid) {
+        return std::find(pending_points.begin(), pending_points.end(), uid) != pending_points.end();
+    };
     for (std::uint32_t i = 0; i < header.count; ++i) {
         const RigWireRow& row = block.rows[i];
         const bool values_finite =
@@ -2321,6 +2444,20 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
                 ++result.rejected;
                 continue;
             }
+        } else if (row.key == kLookTargetKey) {
+            bool waits = pending(row.uid);
+            if (!decode_look_target_row(row.value, row.uid, entry->pose.look_aim, waits)) {
+                ++result.rejected;
+                continue;
+            }
+            if (waits)
+                pending_points.push_back(row.uid);
+        } else if (row.key == kLookPointKey) {
+            if (!pending(row.uid) || !decode_look_point_row(row.value, entry->pose.look_aim)) {
+                ++result.rejected;
+                continue;
+            }
+            pending_points.erase(std::find(pending_points.begin(), pending_points.end(), row.uid));
         } else if (row.key < kControlCount) {
             const Control control = Control(row.key);
             const ControlInfo& info = control_info(control);
@@ -2334,6 +2471,8 @@ bool decode(const RigWireBlock& block, PoseConfig& out) {
             ++result.rejected;
         }
     }
+    // A point target whose point row never came keeps the camera.
+    result.rejected += std::uint32_t(pending_points.size());
     // Drop entries whose every row was rejected or zero.
     result.entries.erase(std::remove_if(result.entries.begin(), result.entries.end(),
                                         [](const PoseEntry& e) { return e.pose.empty(); }),

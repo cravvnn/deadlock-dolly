@@ -925,6 +925,22 @@ void InfoIcon(const char* tooltip) {
         ShowTooltip(tooltip);
 }
 
+void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float thickness) {
+    if (!dl || !(width > 0.0f))
+        return;
+    // Bernoulli's lemniscate x = a cos t / (1 + sin^2 t), y = a sin t cos t / (1 + sin^2 t).
+    constexpr int kPoints = 32;
+    ImVec2 points[kPoints];
+    const float a = width * 0.5f;
+    for (int i = 0; i < kPoints; ++i) {
+        const float angle = 6.2831853f * float(i) / float(kPoints);
+        const float s = std::sin(angle), c = std::cos(angle);
+        const float d = 1.0f + s * s;
+        points[i] = ImVec2(centre.x + a * c / d, centre.y + a * s * c / d * 1.15f);
+    }
+    dl->AddPolyline(points, kPoints, col, ImDrawFlags_Closed, thickness);
+}
+
 void PaintInfoButton(ImDrawList* dl, ImVec2 o, bool hovered) {
     const float s = S();
     const float r = kInfoButtonSize * 0.5f * s;

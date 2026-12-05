@@ -24,8 +24,8 @@ import math
 from dataclasses import dataclass, field
 
 from . import rig_pose
-from .object_library import (OBJECT_IDS, SCALE_MAX, SCALE_MIN, is_light_id,
-                             light_type_for)
+from .object_library import (MAX_PLUMES, OBJECT_IDS, SCALE_MAX, SCALE_MIN,
+                             is_light_id, is_plume_id, light_type_for)
 
 POSITION_LIMIT = 1_000_000.0
 ANGLE_LIMIT = 100_000.0
@@ -41,7 +41,7 @@ DEFAULT_RADIUS = 640.0
 DEFAULT_INNER_CONE = 22.0
 DEFAULT_OUTER_CONE = 42.0
 DEFAULT_SOFTNESS = 0.0
-KINDS = ("prop", "light")
+KINDS = ("prop", "light", "plume")
 LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
 # A retired directional / ortho "light_mode" (Both | Reflections | Diffuse):
 # Source 2's dynamic light binner ignores that split on live lights. Shots
@@ -52,11 +52,31 @@ RETIRED_LIGHT_MODES = ("both", "reflections_only", "diffuse_only")
 # at a subtler intensity, capped so a repeat click changes nothing.
 SOFT_REFLECTION_SOFTNESS = 0.85
 SOFT_REFLECTION_INTENSITY_CAP = 1.5
+# Barn-backed lights (omni, spot, barn): an independent vertical barn-door
+# feather (``soft_y``; None keeps it linked to ``softness``) and the luminaire
+# scale the DLYLGT01 extension block carries (scene_sandbox.hpp kLightExt*).
+SOFT_Y_MIN, SOFT_Y_MAX = 0.0, 1.0
+LUMINAIRE_SCALE_MIN, LUMINAIRE_SCALE_MAX = 0.1, 10.0
+DEFAULT_LUMINAIRE_SCALE = 1.0
+# Volumetric plumes (library id "plume"): a GPU smoke / steam emitter drawn by
+# the weather pass. The light fields carry its look: ``intensity`` is the
+# density, ``radius`` the plume radius, ``outer_cone`` the jet cone half-angle
+# (89.5 = omnidirectional) and ``softness`` the jet speed / PLUME_JET_MAX.
+PLUME_DENSITY_MIN, PLUME_DENSITY_MAX = 0.0, 4.0
+PLUME_RADIUS_MIN, PLUME_RADIUS_MAX = 32.0, 2048.0
+PLUME_CONE_MIN, PLUME_CONE_MAX = 5.0, 89.5
+PLUME_JET_MAX = 2000.0
+PLUME_DEFAULT_COLOR = (0.76, 0.80, 0.86)
+PLUME_DEFAULT_DENSITY = 1.0
+PLUME_DEFAULT_RADIUS = 320.0
+PLUME_DEFAULT_CONE = 63.3
+PLUME_DEFAULT_SOFTNESS = 0.325  # 650 u/s
 
 _LEGACY_FIELDS = ("library_id", "model", "position", "angles", "scale")
 _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
-                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness")
+                   "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
+                   "volumetric_fog", "soft_y", "luminaire_scale")
 # Stock model folders whose skinned models are posable characters (heroes, their
 # work-in-progress and staging variants, NPCs). A model here that turns out to
 # carry no character skeleton is spawned as an ordinary static prop.
@@ -101,17 +121,29 @@ class PlacedObject:
     # on (0 and "" for a free-standing object).
     attach_uid: int = 0
     attach_bone: str = ""
+    # Barn-backed lights only (omni, spot, barn), each omitted from the saved
+    # JSON while at its default so older shots stay byte-identical:
+    # ``volumetric_fog`` lets the light scatter in the map's volumetric fog
+    # (row flag 256); ``soft_y`` is an independent vertical barn-door feather
+    # (None = linked to ``softness``); ``luminaire_scale`` scales the source.
+    volumetric_fog: bool = False
+    soft_y: float | None = None
+    luminaire_scale: float = DEFAULT_LUMINAIRE_SCALE
 
     @property
     def resolved_kind(self) -> str:
-        """``"light"`` for a light library entry (or an explicit light), else ``"prop"``."""
+        """``"light"`` / ``"plume"`` for those library entries, else ``"prop"``."""
         if self.kind in KINDS:
             return self.kind
-        return "light" if is_light_id(self.library_id) else "prop"
+        return _inferred_kind(self.library_id)
 
     @property
     def is_light(self) -> bool:
         return self.resolved_kind == "light"
+
+    @property
+    def is_plume(self) -> bool:
+        return self.resolved_kind == "plume"
 
     @property
     def is_attached(self) -> bool:
@@ -120,7 +152,8 @@ class PlacedObject:
     @property
     def is_character(self) -> bool:
         # A held prop can live in a hero's model folder; it never poses.
-        return not self.is_light and not self.attach_uid and is_character_model(self.model)
+        return (not self.is_light and not self.is_plume and not self.attach_uid
+                and is_character_model(self.model))
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -138,8 +171,8 @@ class PlacedObject:
                 or not math.isfinite(self.scale) or not SCALE_MIN <= self.scale <= SCALE_MAX:
             raise ValueError(f"{label} scale must be between {SCALE_MIN:g} and {SCALE_MAX:g}")
         if self.kind not in ("",) + KINDS:
-            raise ValueError(f"{label} kind must be prop or light")
-        inferred = "light" if is_light_id(self.library_id) else "prop"
+            raise ValueError(f"{label} kind must be prop, light or plume")
+        inferred = _inferred_kind(self.library_id)
         if self.kind and self.kind != inferred:
             raise ValueError(f"{label} kind does not match its library entry")
         if not isinstance(self.name, str) or len(self.name) > NAME_MAX or "\0" in self.name:
@@ -154,6 +187,23 @@ class PlacedObject:
         if outer < inner:
             raise ValueError(f"{label} outer cone must be at least its inner cone")
         _number(self.softness, SOFTNESS_MIN, SOFTNESS_MAX, label + " softness")
+        if type(self.volumetric_fog) is not bool:
+            raise ValueError(f"{label} volumetric fog must be true or false")
+        if self.soft_y is not None:
+            _number(self.soft_y, SOFT_Y_MIN, SOFT_Y_MAX, label + " vertical softness")
+        _number(self.luminaire_scale, LUMINAIRE_SCALE_MIN, LUMINAIRE_SCALE_MAX,
+                label + " luminaire scale")
+        if not self.is_light and (self.volumetric_fog or self.soft_y is not None
+                                  or self.luminaire_scale != DEFAULT_LUMINAIRE_SCALE):
+            raise ValueError(f"{label} only a light has fog, barn and luminaire settings")
+        if self.is_plume:
+            _number(self.intensity, PLUME_DENSITY_MIN, PLUME_DENSITY_MAX, label + " density")
+            _number(self.radius, PLUME_RADIUS_MIN, PLUME_RADIUS_MAX, label + " radius")
+            _number(self.outer_cone, PLUME_CONE_MIN, PLUME_CONE_MAX, label + " cone")
+            if self.model:
+                raise ValueError(f"{label} plume cannot name a model")
+            if self.attach_uid or self.attach_bone:
+                raise ValueError(f"{label} plume cannot ride on a character")
         for name in ("cast_shadows", "include_in_players", "visible"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{label} {name.replace('_', ' ')} must be true or false")
@@ -215,6 +265,12 @@ class PlacedObject:
             result["attach_bone"] = self.attach_bone
         if self.softness:
             result["softness"] = float(self.softness)
+        if self.volumetric_fog:
+            result["volumetric_fog"] = True
+        if self.soft_y is not None:
+            result["soft_y"] = float(self.soft_y)
+        if self.luminaire_scale != DEFAULT_LUMINAIRE_SCALE:
+            result["luminaire_scale"] = float(self.luminaire_scale)
         return result
 
     @classmethod
@@ -249,6 +305,12 @@ class PlacedObject:
             raise ValueError(f"Invalid object entry: {exc}") from exc
         obj.validate()
         return obj
+
+
+def _inferred_kind(library_id) -> str:
+    if is_light_id(library_id):
+        return "light"
+    return "plume" if is_plume_id(library_id) else "prop"
 
 
 def _vec(value, label: str) -> None:
@@ -300,10 +362,17 @@ def validate_objects(objects, label: str = "Objects") -> None:
             if obj.uid in seen:
                 raise ValueError(f"{label} entry {index} has a duplicate uid")
             seen.add(obj.uid)
+    if sum(1 for obj in objects if obj.is_plume) > MAX_PLUMES:
+        raise ValueError(f"{label} can hold at most {MAX_PLUMES} volumetric plumes")
     characters = {obj.uid for obj in objects if obj.uid and obj.is_character}
     for index, obj in enumerate(objects):
         if obj.attach_uid and obj.attach_uid not in characters:
             raise ValueError(f"{label} entry {index} rides on a character that is not placed")
+    uids = {obj.uid for obj in objects if obj.uid}
+    for index, obj in enumerate(objects):
+        target = rig_pose.look_target_uid(obj.rig_pose)
+        if target and (target == obj.uid or target not in uids):
+            raise ValueError(f"{label} entry {index} looks at an object that is not placed")
     if rig_rows > rig_pose.MAX_WIRE_ROWS:
         raise ValueError(
             f"{label} can store at most {rig_pose.MAX_WIRE_ROWS} pose entries across all characters")

@@ -260,6 +260,65 @@ void test_placement() {
             "an attached muzzle cue round-trips");
 }
 
+void test_body_anchor_rotation() {
+    // A hand bone pitched 90 degrees (its +X points down) on a root at the
+    // origin facing +X. Equal roots keep the bone frame exactly.
+    const float root_position[3]{0, 0, 0};
+    const float root_facing[3]{0, 0, 0};
+    float root_rotation[4]{};
+    angles_rotation(root_facing, root_rotation);
+    const float bone_position[3]{10, -5, 42};
+    const float bone_angles[3]{90, 0, 0};
+    float bone_rotation[4]{};
+    angles_rotation(bone_angles, bone_rotation);
+    float base[3]{}, rotation[4]{};
+    require(rebase_frame(root_position, root_rotation, root_position, root_rotation, bone_position,
+                         bone_rotation, base, rotation),
+            "rebases on an equal root");
+    require(near(base[0], 10) && near(base[1], -5) && near(base[2], 42),
+            "an equal root keeps the bone's position");
+    float dot = 0;
+    for (int i = 0; i < 4; ++i)
+        dot += rotation[i] * bone_rotation[i];
+    require(near(std::abs(dot), 1), "an equal root keeps the bone's rotation");
+    // The bone's rotation reaches the cue: +X offset follows the pitched
+    // bone (down), not the character's facing (forward).
+    Cue c = cue(1, "particles/a/one.vpcf", 0, 1, 7, Anchor::HandR);
+    c.position[0] = 10;
+    float origin[3]{}, turned[3]{};
+    require(place_on_frame(base, rotation, c, origin, turned), "places on the hand");
+    require(near(origin[0], 10) && near(origin[1], -5) && near(origin[2], 32),
+            "a hand cue's offset runs along the bone's +X");
+    require(near(turned[0], 90), "a hand cue turns with the bone");
+    // The shown root moved and turned 90 degrees of yaw since the solve: the
+    // bone's offset and turn ride along.
+    const float shown_position[3]{100, 200, 0};
+    const float shown_facing[3]{0, 90, 0};
+    float shown_rotation[4]{};
+    angles_rotation(shown_facing, shown_rotation);
+    const float flat[3]{0, 0, 0};
+    angles_rotation(flat, bone_rotation);
+    require(rebase_frame(root_position, root_rotation, shown_position, shown_rotation,
+                         bone_position, bone_rotation, base, rotation),
+            "rebases on a turned root");
+    require(near(base[0], 105) && near(base[1], 210) && near(base[2], 42),
+            "the bone's offset turns with the shown root");
+    c.position[0] = 0;
+    require(place_on_frame(base, rotation, c, origin, turned), "places on the turned hand");
+    require(near(turned[1], 90), "the bone's turn follows the shown root's yaw");
+    // Refusals leave the outputs untouched.
+    const float zero[4]{0, 0, 0, 0};
+    const float bad[4]{NAN, 0, 0, 1};
+    base[0] = 7;
+    require(!rebase_frame(root_position, zero, shown_position, shown_rotation, bone_position,
+                          bone_rotation, base, rotation),
+            "a zero-length root rotation is refused");
+    require(!rebase_frame(root_position, root_rotation, shown_position, shown_rotation,
+                          bone_position, bad, base, rotation),
+            "a non-finite bone rotation is refused");
+    require(base[0] == 7, "a refusal leaves the outputs untouched");
+}
+
 struct Recorder final : Backend {
     bool is_ready = true;
     std::uintptr_t token = 1;
@@ -556,6 +615,7 @@ int main() {
         test_evaluator();
         test_actions();
         test_placement();
+        test_body_anchor_rotation();
         test_reconciler();
         test_size();
     } catch (const std::exception& error) {

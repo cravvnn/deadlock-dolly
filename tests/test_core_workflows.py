@@ -746,6 +746,86 @@ set_target_properties(native-path-runner PROPERTIES RUNTIME_OUTPUT_DIRECTORY_REL
             launch.assert_called_once()
 
 
+class LaunchSetupPreferences(unittest.TestCase):
+    def test_skip_game_mods_lives_in_library_json_not_settings_json(self):
+        from dolly.settings import load_skip_game_mods, save_skip_game_mods
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder / "settings.json"
+            library = folder / "library.json"
+            self.assertFalse(load_skip_game_mods(library))
+            save_settings(AppSettings(skip_game_mods=True), path)
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(raw["version"], 11)
+            self.assertNotIn("skip_game_mods", raw)
+            self.assertTrue(load_skip_game_mods(library))
+            self.assertTrue(load_settings(path).skip_game_mods)
+            # Other library.json preferences survive the toggle.
+            from dolly.settings import load_replay_sort, save_replay_sort
+            save_replay_sort("name_asc", library)
+            save_skip_game_mods(False, library)
+            self.assertFalse(load_settings(path).skip_game_mods)
+            self.assertEqual(load_replay_sort(library), "name_asc")
+            # A broken or wrong-typed value reads as off.
+            library.write_text('{"skip_game_mods": "yes"}', encoding="utf-8")
+            self.assertFalse(load_skip_game_mods(library))
+            library.write_text("{not json", encoding="utf-8")
+            self.assertFalse(load_settings(path).skip_game_mods)
+            with self.assertRaises(ValueError):
+                save_skip_game_mods(1, library)
+            with self.assertRaises(ValueError):
+                AppSettings(skip_game_mods="on")
+
+    def test_use_bundled_ffmpeg_selects_it_or_explains_how_to_get_it(self):
+        from dolly import gui
+        from dolly.gui import DollyApp
+        def fake_app(viewable):
+            return SimpleNamespace(
+                busy=False, video_export=SimpleNamespace(status=lambda: {"state": "idle"}),
+                ffmpeg_path=Mock(), status_text=Mock(), _save_ffmpeg_preference=Mock(),
+                _background_dialog=Mock(),
+                root=SimpleNamespace(winfo_viewable=lambda: viewable))
+        app = fake_app(True)
+        with patch.object(gui, "bundled_ffmpeg_path", return_value=Path("C:/ff/ffmpeg.exe")):
+            DollyApp._use_bundled_ffmpeg(app)
+        app.ffmpeg_path.set.assert_called_once_with(str(Path("C:/ff/ffmpeg.exe")))
+        app._save_ffmpeg_preference.assert_called_once_with()
+        app.status_text.set.assert_called_once_with("Using bundled FFmpeg.")
+        app._background_dialog.assert_not_called()
+        app = fake_app(True)
+        with patch.object(gui, "bundled_ffmpeg_path", return_value=None):
+            DollyApp._use_bundled_ffmpeg(app)
+        app.ffmpeg_path.set.assert_not_called()
+        self.assertIn("Browse FFmpeg", app.status_text.set.call_args.args[0])
+        app._background_dialog.assert_called_once()
+        self.assertIn("tools/fetch_ffmpeg.py", app._background_dialog.call_args.args[2])
+        # Headless (hidden window): the status line only, no dialog.
+        app = fake_app(False)
+        with patch.object(gui, "bundled_ffmpeg_path", return_value=None):
+            DollyApp._use_bundled_ffmpeg(app)
+        app._background_dialog.assert_not_called()
+        app.status_text.set.assert_called_once()
+
+    def test_known_manifest_crash_hint_matches_only_its_signature(self):
+        from dolly.crash_dumps import KNOWN_MANIFEST_CRASH_HINT, known_crash_hint
+        report = {"faulting_module": "engine2.dll", "access": "read",
+                  "access_address": "0x158", "exception_code": "0xC0000005"}
+        self.assertEqual(known_crash_hint(report), KNOWN_MANIFEST_CRASH_HINT)
+        self.assertIn("Skip game mods (vanilla assets)", KNOWN_MANIFEST_CRASH_HINT)
+        self.assertEqual(known_crash_hint(dict(report, faulting_module="ENGINE2.DLL")),
+                         KNOWN_MANIFEST_CRASH_HINT)
+        self.assertEqual(known_crash_hint(dict(report, access="READ", access_address="0x00000158",
+                                               exception_code="")),
+                         KNOWN_MANIFEST_CRASH_HINT)
+        self.assertEqual(known_crash_hint(dict(report, exception_code=None)),
+                         KNOWN_MANIFEST_CRASH_HINT)
+        for change in ({"faulting_module": "client.dll"}, {"access": "write"},
+                       {"access_address": "0x160"}, {"exception_code": "0x80000003"}):
+            self.assertIsNone(known_crash_hint(dict(report, **change)), change)
+        self.assertIsNone(known_crash_hint(None))
+        self.assertIsNone(known_crash_hint({}))
+
+
 class ReplaySortSetting(unittest.TestCase):
     def test_library_sort_defaults_to_newest_and_is_remembered(self):
         from dolly.replays import replay_sort_id, replay_sort_label

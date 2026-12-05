@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import re
 import struct
 import unittest
 
@@ -78,16 +79,37 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
                          ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                           "scene_anim_move_key"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-31:-27], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-32:-28], editor_wire.SANDBOX_ANIM_ACTIONS)
         # Light softness (184) follows the Anim actions, then the filmmaker pack.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-27:-26], editor_wire.SANDBOX_LIGHT_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-26:-23], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-28:-27], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-27:-24], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 210", header)
+        self.assertIn("kEditorActionLast) == 211", header)
+
+    def test_every_native_timeline_send_puts_the_time_in_the_pose(self):
+        # scene_anim_timeline carries value 0 and the op's value in pose[1]
+        # (_scene_anim_timeline refuses anything else): the Curves scrub
+        # commit and the Stage Stop / Space stop must match the Anim dock.
+        sends = re.compile(
+            r"(?:d\.send|editor_enqueue)\(EditorAction::SceneAnimTimeline,\s*([^,]+),\s*&(\w+)\)")
+        for name in ("dolly_curve_panel.cpp", "dolly_anim_panel.cpp"):
+            source = (ROOT / "native" / "src" / name).read_text(encoding="utf-8")
+            found = sends.findall(source)
+            self.assertTrue(found, name)
+            for value, pose in found:
+                with self.subTest(file=name, value=value, pose=pose):
+                    self.assertIn(value.strip(), ("0", "0.0"))
+        curve = (ROOT / "native" / "src" / "dolly_curve_panel.cpp").read_text(encoding="utf-8")
+        # The playhead sends (op 1) that are not a rewind to 0 clamp their time
+        # into [0, duration] so Replay/long-shot scrubs never exceed the timeline.
+        self.assertEqual(
+            curve.count("tp[1] = std::clamp(stage_clk.time, 0.0, double(stage_tl->duration));"), 2)
+        self.assertEqual(curve.count("p[1] = anim_t;"), 1)
+        self.assertEqual(curve.count("p[1] = t;"), 1)
 
 
 class ValidationTests(unittest.TestCase):
@@ -394,6 +416,46 @@ class EvaluatorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             anim.chain_strip(full, 3, 0x2004, 1.0, 0.0)
 
+    def test_plan_chain_at_the_playhead(self):
+        value = anim.validate({"duration_s": 10.0, "clips": [
+            strip(uid=3, start=0.0, length=1.0), strip(uid=3, clip_id=0x1002, start=0.85, length=1.0),
+            strip(uid=3, clip_id=0x1003, start=5.0, length=1.0), strip(uid=4, start=2.0, length=2.0)]})
+        # Without a playhead nothing changes: after the strip that ends last.
+        self.assertAlmostEqual(anim.plan_chain(value, 3, 1.0, 0.15)["start_s"], 5.85)
+        # In a gap between strips: starts right at the playhead, no blend.
+        plan = anim.plan_chain(value, 3, 1.0, 0.15, at_time=3.0)
+        self.assertEqual((plan["start_s"], plan["blend_s"], plan["after"]), (3.0, 0.0, None))
+        # Before every strip and past the last one: also right at the playhead.
+        late = anim.validate({"duration_s": 10.0, "clips": [strip(uid=3, start=2.0, length=1.0)]})
+        self.assertEqual(anim.plan_chain(late, 3, 1.0, 0.15, at_time=0.5)["start_s"], 0.5)
+        plan = anim.plan_chain(value, 3, 1.0, 0.15, at_time=8.25)
+        self.assertEqual((plan["start_s"], plan["blend_s"]), (8.25, 0.0))
+        self.assertEqual(plan["timeline_s"], 10.0)
+        # On a strip: after its chain run (strips 0 and 1 touch), with the blend.
+        plan = anim.plan_chain(value, 3, 1.0, 0.15, at_time=0.2)
+        self.assertEqual(plan["after"], 1)
+        self.assertAlmostEqual(plan["start_s"], 1.85 - 0.15)
+        self.assertAlmostEqual(plan["blend_s"], 0.15)
+        plan = anim.plan_chain(value, 3, 1.0, 0.15, at_time=5.5)
+        self.assertEqual(plan["after"], 2)
+        self.assertAlmostEqual(plan["start_s"], 5.85)
+        # Another character's strips never anchor the chain.
+        self.assertEqual(anim.plan_chain(value, 4, 1.0, 0.15, at_time=1.0)["start_s"], 1.0)
+        # A chain past the duration grows it; out-of-range playheads clamp.
+        plan = anim.plan_chain(value, 3, 3.0, 0.15, at_time=9.0)
+        self.assertEqual((plan["start_s"], plan["timeline_s"]), (9.0, 12.0))
+        self.assertEqual(anim.plan_chain(value, 9, 1.0, 0.15, at_time=-4.0)["start_s"], 0.0)
+        self.assertAlmostEqual(anim.plan_chain(value, 3, 1.0, 0.15, at_time=NAN)["start_s"], 5.85)
+        result, index = anim.chain_strip(value, 3, 0x2001, 1.0, 0.15, at_time=3.0)
+        self.assertEqual((result["clips"][index]["start_s"], result["clips"][index]["clip_id"]),
+                         (3.0, 0x2001))
+        # Unrounded playhead that rounds up at the 4th decimal (e.g. 1.23456 -> 1.2346):
+        # a second chain at the same playhead anchors on strip 0 instead of stacking on top.
+        first_tl, first_idx = anim.chain_strip({}, 7, 0x3001, 1.0, 0.15, at_time=1.23456)
+        self.assertAlmostEqual(first_tl["clips"][first_idx]["start_s"], 1.2346)
+        second_tl, second_idx = anim.chain_strip(first_tl, 7, 0x3002, 1.0, 0.15, at_time=1.23456)
+        self.assertAlmostEqual(second_tl["clips"][second_idx]["start_s"], 1.2346 + 1.0 - 0.15)
+
     def test_continuous_root_motion_and_hold(self):
         # Clip 100 runs +100 u/s along X; clip 200 turns 90 deg/s and drifts
         # +10 Y/s when travelling.
@@ -692,6 +754,31 @@ class DispatchTests(unittest.TestCase):
         state = app.shot_history.move()
         self.assertEqual(state.project.anim_timeline, {})
         self.assertTrue(rig_pose.clip_of(state.project.objects[hero].rig_pose))
+
+    def test_chain_places_at_the_playhead_gap(self):
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_anim_clip", hero, [0, 0x1001, 0.0, 1.0, 1.0, 3, 0])
+        # Playhead in the empty gap at 4 s: the chained clip starts right there.
+        app._anim_playhead = 4.0
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1002, 1.0, 0.15, 1.0, 3, 0])
+        clips = app.project.anim_timeline["clips"]
+        self.assertEqual((clips[1]["clip_id"], clips[1]["start_s"]), (0x1002, 4.0))
+        # Playhead on the first strip: it follows that strip with the blend.
+        app._anim_playhead = 0.5
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1003, 1.0, 0.15, 1.0, 3, 0])
+        clips = app.project.anim_timeline["clips"]
+        self.assertAlmostEqual(clips[2]["start_s"], 0.85)
+        # A playing clip with no strip yet is promoted at the playhead.
+        app = self.make_app()
+        hero = self.place_character(app)
+        self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1001, 0.0, 1.0, 3, 0])
+        app._anim_playhead = 2.0
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1002, 1.0, 0.15, 1.0, 3, 0.6])
+        clips = app.project.anim_timeline["clips"]
+        self.assertEqual([c["clip_id"] for c in clips], [0x1001, 0x1002])
+        self.assertEqual(clips[0]["start_s"], 2.0)
+        self.assertAlmostEqual(clips[1]["start_s"], 2.6 - 0.15)
 
     def test_add_clip_stops_the_active_clip_in_one_undo_step(self):
         app = self.make_app()
@@ -993,7 +1080,7 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 210", doc)
+        self.assertIn("kEditorActionLast) == 211", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)

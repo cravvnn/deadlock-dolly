@@ -422,6 +422,21 @@ void classification() {
                 classify_name("thigh_l").side == Side::Left,
             "thigh synonym");
     require(classify_name("hand").role == Role::None, "an unsided hand must not take a role");
+    // Modal G on a picked bone: limbs drive their IK target, the pelvis its
+    // height, everything else only rotates.
+    const auto move_of = [](const char* name) {
+        return bone_move_target(classify_name(name), name);
+    };
+    require(move_of("hand_L") == int(Limb::ArmL) && move_of("arm_lower_R") == int(Limb::ArmR) &&
+                move_of("arm_upper_L") == int(Limb::ArmL),
+            "arm bones move their arm's IK target");
+    require(move_of("thigh_l") == int(Limb::LegL) && move_of("ankle_R") == int(Limb::LegR),
+            "leg bones move their leg's IK target");
+    require(move_of("pelvis") == kBoneMovePelvis && move_of("root_motion") == kBoneMovePelvis,
+            "pelvis and root_motion move the pelvis height");
+    require(move_of("head") == kBoneMoveNone && move_of("spine_1") == kBoneMoveNone &&
+                move_of("neck_0") == kBoneMoveNone,
+            "head, spine and neck only rotate");
     require(classify_name("").region == Region::Other, "empty name classified");
     // A prop skeleton (one bone, no limbs) is not a character.
     Skeleton prop;
@@ -546,6 +561,82 @@ RigWireBlock block_with(std::uint32_t count) {
     block.header.abi = kWireAbi;
     block.header.count = count;
     return block;
+}
+
+// Look at targets (DLYRIG01 rows kLookTargetKey / kLookPointKey).
+void look_targets() {
+    require(kLookTargetKey == 0x107u && kLookPointKey == 0x108u && kDetailLookTarget == 4,
+            "look keys follow the attach key");
+    std::uint32_t keys[2]{};
+    float values[2][3]{};
+    LookAim camera{};
+    require(!camera.active() && encode_look_rows(camera, 7, keys, values) == 0,
+            "the camera target writes no rows");
+    LookAim object{};
+    object.mode = LookMode::Object;
+    object.uid = 0x12345u;
+    require(object.active() && encode_look_rows(object, 7, keys, values) == 1 &&
+                keys[0] == kLookTargetKey,
+            "an object target is one row");
+    require(values[0][0] == 1.0f && values[0][1] == float(0x2345u) && values[0][2] == 1.0f,
+            "the uid rides as two 16-bit halves");
+    require(encode_look_rows(LookAim{LookMode::Object, 7, {}}, 7, keys, values) == 0,
+            "a character never looks at itself");
+    LookAim point{};
+    point.mode = LookMode::Point;
+    point.point[0] = 120.5f;
+    point.point[1] = -64.0f;
+    point.point[2] = 2000.0f;
+    require(encode_look_rows(point, 7, keys, values) == 2 && keys[0] == kLookTargetKey &&
+                keys[1] == kLookPointKey && values[0][0] == 2.0f && values[1][2] == 2000.0f,
+            "a point target is a target row plus its point");
+    LookAim decoded{};
+    bool pending = false;
+    require(decode_look_target_row(values[0], 7, decoded, pending) && pending,
+            "a point target waits for its point");
+    require(decode_look_point_row(values[1], decoded) && decoded.mode == LookMode::Point &&
+                decoded.same(point),
+            "the point row completes it");
+    const float self[3] = {1.0f, 7.0f, 0.0f};
+    require(!decode_look_target_row(self, 7, decoded, pending), "a self target is refused");
+    const float stray[3] = {3.0f, 0.0f, 0.0f};
+    require(!decode_look_target_row(stray, 7, decoded, pending), "an unknown mode is refused");
+    const float far[3] = {kLookPointLimit * 2.0f, 0.0f, 0.0f};
+    require(!decode_look_point_row(far, decoded), "a point beyond the limit is refused");
+
+    // Whole block: object and point targets decode; a point row alone is rejected.
+    RigWireBlock block = block_with(4);
+    std::uint32_t object_keys[2]{};
+    float object_values[2][3]{};
+    require(encode_look_rows(object, 3, object_keys, object_values) == 1, "object rows");
+    block.rows[0] = {
+        3, object_keys[0], {object_values[0][0], object_values[0][1], object_values[0][2]}};
+    block.rows[1] = {5, keys[0], {values[0][0], values[0][1], values[0][2]}};
+    block.rows[2] = {5, keys[1], {values[1][0], values[1][1], values[1][2]}};
+    block.rows[3] = {6, keys[1], {values[1][0], values[1][1], values[1][2]}}; // orphan point
+    PoseConfig config;
+    require(decode(block, config), "look block decodes");
+    const Pose* three = config.find(3);
+    const Pose* five = config.find(5);
+    require(three && three->look_aim.mode == LookMode::Object && three->look_aim.uid == 0x12345u,
+            "object target decoded");
+    require(five && five->look_aim.same(point), "point target decoded");
+    require(config.rejected == 1 && !config.find(6), "an orphan point row is rejected");
+
+    // The drawer's request (SceneSandboxRigDetail group 4).
+    const double camera_request[7] = {4, 0, 0, 0, 0, 0, 0};
+    const double object_request[7] = {4, 1, 42, 0, 0, 0, 0};
+    const double point_request[7] = {4, 2, 10.5, -20, 30, 1, 0};
+    require(valid_look_target_request(camera_request) &&
+                valid_look_target_request(object_request) &&
+                valid_look_target_request(point_request),
+            "camera, object and point requests pass");
+    const double bad_requests[][7] = {{4, 0, 1, 0, 0, 0, 0},   {4, 1, 0, 0, 0, 0, 0},
+                                      {4, 1, 4.5, 0, 0, 0, 0}, {4, 3, 0, 0, 0, 0, 0},
+                                      {4, 2, 1e7, 0, 0, 0, 0}, {4, 2, 0, 0, 0, 2, 0},
+                                      {4, 2, 0, 0, 0, 0, 1},   {3, 0, 0, 0, 0, 0, 0}};
+    for (const auto& request : bad_requests)
+        require(!valid_look_target_request(request), "a bad look request is refused");
 }
 
 void wire() {
@@ -1460,6 +1551,7 @@ int main() {
         quick_controls();
         pose_model();
         wire();
+        look_targets();
         preset_wire();
         clip_wire();
         freeze();

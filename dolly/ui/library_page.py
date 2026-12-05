@@ -45,6 +45,9 @@ STAGE_SUBTITLE = "Choose a live map, open it in Dolly, then stage and frame your
 STAGE_INFO = ("Open a live map with no replay. Place characters and props, "
               "author a camera path and record inside Deadlock.")
 STAGE_DRIVER_NOTE = "Stage mode needs the Native camera driver."
+SKIP_MODS_LABEL = "Skip game mods (vanilla assets)"
+SKIP_MODS_INFO = ("Launch Deadlock with stock assets only, ignoring installed mods and addons. "
+                  "Helpful when a map or skin mod crashes replay loading.")
 # (id, switch label, START sticker title)
 MODES = (("replay", "Replay", "Open replay in Dolly"), ("stage", "Stage", "Open stage in Dolly"))
 # The live maps verified on the current game build: (id, label, description).
@@ -74,6 +77,8 @@ class LibraryState:
     # "replay" or "stage", and the Stage map id; the page makes its own when absent.
     session_mode: tk.Variable | None = None
     stage_map: tk.Variable | None = None
+    # "Skip game mods (vanilla assets)"; the page makes its own when absent.
+    skip_game_mods: tk.Variable | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +100,7 @@ class LibraryActions:
     save: Callable[..., object]
     stop_session: Callable[..., object]
     save_as: Callable[..., object]
+    save_skip_game_mods: Callable[..., object] | None = None
 
 
 class LibraryPage:
@@ -121,9 +127,21 @@ class LibraryPage:
         KitButton(row, text="Browse", command=commands.browse_game, width=button_width).grid(
             row=0, column=2, padx=(gap, 0))
         row, _ = form_row(launch.body, "Camera driver", pady=(gap, 0))
+        self._driver_row = row
         self.home_camera_driver_combo = ttk.Combobox(row, textvariable=state.camera_driver, values=DRIVERS,
                                                      state="readonly", style="Stage.Card.TCombobox")
         self.home_camera_driver_combo.grid(row=0, column=1, sticky="ew", padx=(gap, 0))
+        # Vanilla assets: on Launch Setup (beside the driver, so the card keeps
+        # its height), where Replay and Stage both reach it.
+        self.skip_game_mods = (state.skip_game_mods if state.skip_game_mods is not None
+                               else tk.BooleanVar(page, value=False))
+        skip = ttk.Frame(row, style="Card.TFrame")
+        skip.grid(row=0, column=2, sticky="e", padx=(px(s, 16), 0))
+        self.skip_game_mods_toggle = ttk.Checkbutton(
+            skip, text=SKIP_MODS_LABEL, variable=self.skip_game_mods,
+            command=commands.save_skip_game_mods or (lambda: None))
+        self.skip_game_mods_toggle.grid(row=0, column=0)
+        InfoIcon(skip, SKIP_MODS_INFO, page=page).grid(row=0, column=1, padx=(px(s, 5), 0))
         # Stage mode with the Console driver: a quiet line under the driver row.
         self.stage_driver_note = ttk.Label(launch.body, text=STAGE_DRIVER_NOTE, style="Stage.CardMuted.TLabel")
         self._note_pady = (px(s, 10), 0)
@@ -232,6 +250,7 @@ class LibraryPage:
         state = "readonly" if enabled else "disabled"
         if str(self.stage_map_combo.cget("state")) != state:
             self.stage_map_combo.configure(state=state)
+        self.skip_game_mods_toggle.state(["!disabled"] if enabled else ["disabled"])
 
     def _show_mode(self):
         stage = self.mode == "stage"
@@ -250,7 +269,7 @@ class LibraryPage:
         wanted = self.mode == "stage" and self.state.camera_driver.get() != NATIVE_DRIVER
         if wanted != bool(self.stage_driver_note.winfo_manager()):
             if wanted:
-                self.stage_driver_note.pack(anchor="w", pady=self._note_pady)
+                self.stage_driver_note.pack(anchor="w", pady=self._note_pady, after=self._driver_row)
             else:
                 self.stage_driver_note.pack_forget()
             self.library_page.layout()

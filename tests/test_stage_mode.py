@@ -160,6 +160,26 @@ class StageWireTests(unittest.TestCase):
             editor_wire.unpack_status(self.status_bytes(1 | 256))
 
 
+# Plausible live values for every quiet cvar, so restore can be checked.
+QUIET_ORIGINALS = {
+    "citadel_tick_gold_payout_for_lowest": 60.0,
+    "citadel_tick_gold_payout_for_second_lowest": 30.0,
+    "citadel_tick_gold_comeback_redirect_payout": 15.0,
+    "citadel_tick_gold_start_time": 120.0,
+    "citadel_bot_passive_gold_enabled": 1.0,
+    "citadel_crate_spawn_enabled": 1.0,
+    "citadel_tick_gold_periods": 4.0,
+    "citadel_tick_gold_pulse_per_period": 2.0,
+    "citadel_pickup_spawner_enabled": 1.0,
+    "citadel_powerup_spawn_enabled": 1.0,
+    "citadel_koth_enabled": 1.0,
+    "citadel_midboss_initial_spawn_time_override": -1.0,
+    "announcer_vo_disable_hero_test": 0.0,
+    "announcer_vo_disable_hideout": 0.0,
+    "snd_gamevoicevolume": 0.8,
+}
+
+
 class StageControllerTests(unittest.TestCase):
     def test_launch_takes_no_replay(self):
         controller = Controller()
@@ -227,14 +247,7 @@ class StageControllerTests(unittest.TestCase):
 
     def test_stage_npc_preamble_silences_and_restores_passive_souls(self):
         controller, console = stage_controller()
-        originals = {
-            "citadel_tick_gold_payout_for_lowest": 60.0,
-            "citadel_tick_gold_payout_for_second_lowest": 30.0,
-            "citadel_tick_gold_comeback_redirect_payout": 15.0,
-            "citadel_tick_gold_start_time": 120.0,
-            "citadel_bot_passive_gold_enabled": 1.0,
-            "citadel_crate_spawn_enabled": 1.0,
-        }
+        originals = dict(QUIET_ORIGINALS)
         console.values.update(originals)
         controller._stage_npc_preamble()
         for name, quiet in stage_mode.STAGE_QUIET_CVARS.items():
@@ -254,14 +267,7 @@ class StageControllerTests(unittest.TestCase):
             self.assertNotIn(name, controller2._stage_restore)
 
     def test_pause_map_events_is_stage_only_and_journaled(self):
-        originals = {
-            "citadel_tick_gold_payout_for_lowest": 60.0,
-            "citadel_tick_gold_payout_for_second_lowest": 30.0,
-            "citadel_tick_gold_comeback_redirect_payout": 15.0,
-            "citadel_tick_gold_start_time": 120.0,
-            "citadel_bot_passive_gold_enabled": 1.0,
-            "citadel_crate_spawn_enabled": 1.0,
-        }
+        originals = dict(QUIET_ORIGINALS)
         controller, console = stage_controller()
         console.values.update(originals)
         # On by default: the preamble pauses them and the flag publishes bit 3.
@@ -293,6 +299,58 @@ class StageControllerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             controller.set_stage_map_events(1)
 
+    def test_hideout_stage_silences_voice_lines_and_restores_them(self):
+        controller, console = stage_controller(stage=stage_mode.HIDEOUT_MAP)
+        console.values.update(QUIET_ORIGINALS)
+        controller._enter_stage_map(None, None)
+        self.assertEqual(controller._startup_evidence["stage"]["map"], stage_mode.HIDEOUT_MAP)
+        for name in ("snd_gamevoicevolume", "announcer_vo_disable_hero_test",
+                     "announcer_vo_disable_hideout", "citadel_tick_gold_start_time"):
+            self.assertEqual(console.values[name], stage_mode.STAGE_QUIET_CVARS[name], name)
+            self.assertEqual(controller._stage_restore[name], QUIET_ORIGINALS[name], name)
+        self.assertIsNone(controller._restore_stage_settings())
+        for name, original in QUIET_ORIGINALS.items():
+            self.assertEqual(console.values[name], original, name)
+
+    def test_voice_and_pickup_cvars_are_quiet_and_resume_restores_them(self):
+        quiet = stage_mode.STAGE_QUIET_CVARS
+        for name, value in {"snd_gamevoicevolume": 0, "announcer_vo_disable_hero_test": 1,
+                            "announcer_vo_disable_hideout": 1, "citadel_tick_gold_periods": 0,
+                            "citadel_tick_gold_pulse_per_period": 0, "citadel_pickup_spawner_enabled": 0,
+                            "citadel_powerup_spawn_enabled": 0, "citadel_koth_enabled": 0,
+                            "citadel_midboss_initial_spawn_time_override": 999999}.items():
+            self.assertEqual(quiet[name], value, name)
+        controller, console = stage_controller()
+        console.values.update(QUIET_ORIGINALS)
+        controller._stage_silence_economy()
+        self.assertEqual(console.values["snd_gamevoicevolume"], 0)
+        controller.set_stage_map_events(False)
+        self.assertEqual(console.values["snd_gamevoicevolume"], 0.8)
+        self.assertEqual(console.values["announcer_vo_disable_hideout"], 0.0)
+        self.assertNotIn("snd_gamevoicevolume", controller._stage_restore)
+
+    def test_midtown_silences_again_after_the_hero_spawns(self):
+        controller, console = stage_controller()
+        calls = []
+        original_request = controller._request
+
+        def record_request(command, *args, **kwargs):
+            if command == stage_mode.STAGE_SWAP_HERO_COMMAND:
+                calls.append(("swap_hero_controller",))
+            return original_request(command, *args, **kwargs)
+
+        bridge = SimpleNamespace(scene_sandbox_status=lambda: {"world_generation": 1},
+                                 status=lambda: {"frame_count": 0})
+        controller._request = record_request
+        controller._stage_npc_preamble = lambda clear=True: calls.append(("preamble", clear))
+        controller._stage_silence_economy = lambda: calls.append(("silence",))
+        controller._stage_spawn_playable_hero = lambda cancel: calls.append(("hero",)) or stage_mode.STAGE_HERO
+        controller._startup_wait = lambda *args, **kwargs: {}
+        controller._message = lambda *args, **kwargs: None
+        controller._enter_stage_map(bridge, None)
+        self.assertLess(calls.index(("hero",)), calls.index(("swap_hero_controller",)))
+        self.assertLess(calls.index(("swap_hero_controller",)), calls.index(("silence",)))
+
     def test_pause_map_events_never_touches_a_replay(self):
         controller, console = stage_controller()
         controller._stage_map = None  # a Replay session
@@ -308,7 +366,7 @@ class StageControllerTests(unittest.TestCase):
     def test_pause_map_events_action_is_stage_only(self):
         from dolly import editor_dispatch
         self.assertEqual(editor_wire.STAGE_SETTING_ACTIONS, ("set_stage_map_events",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-14], "set_stage_map_events")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-15], "set_stage_map_events")
         header = (Path(__file__).resolve().parents[1] / "native" / "include"
                   / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SetStageMapEvents) == 197", header)
@@ -1232,6 +1290,102 @@ class StageRigResetTests(unittest.TestCase):
         self.assertEqual(shown, {})
         for part in ("controls", "bones", "hands", "face", "extras", "ik", "clip"):
             self.assertNotIn(part, app.project.objects[hero].rig_pose)
+
+
+class SessionCarryoverPromptTests(unittest.TestCase):
+    def _make_app(self, *, objects=(), keyframes=(), dirty=False, origin=None):
+        from dolly.gui import DollyApp
+        from dolly.path import Project
+
+        resets = []
+        saves = []
+        app = SimpleNamespace(
+            project=Project(name="Test shot", keyframes=list(keyframes), objects=list(objects)),
+            dirty=dirty,
+            _session_origin=origin,
+            root=None,
+            save=lambda: (saves.append(True) or True),
+            _reset_project_fresh=lambda: resets.append(True),
+        )
+        app._project_work_summary = lambda: DollyApp._project_work_summary(app)
+        app._confirm_session_carryover = lambda mode, ref: DollyApp._confirm_session_carryover(
+            app, mode, ref)
+        return app, saves, resets
+
+    def test_stage_to_replay_prompts_and_handles_all_choices(self):
+        from unittest.mock import patch
+        from dolly import gui
+        from dolly.object_model import PlacedObject
+
+        obj = PlacedObject(uid=1, name="Hero", model="models/heroes/hornet/hornet.vmdl",
+                           position=(0, 0, 0), angles=(0, 0, 0), scale=1.0)
+        for choice, want_ok, want_save, want_reset in (
+            ("first", True, 1, 1),
+            ("second", True, 0, 1),
+            ("third", True, 0, 0),
+            (None, False, 0, 0),
+        ):
+            with self.subTest(choice=choice):
+                app, saves, resets = self._make_app(objects=[obj], origin=("stage", "dl_midtown"))
+                with patch.object(gui.messagebox, "askthreechoice", return_value=choice) as ask:
+                    ok = app._confirm_session_carryover("replay", "c:\\replays\\match1.dem")
+                self.assertEqual(ok, want_ok)
+                self.assertEqual(len(saves), want_save)
+                self.assertEqual(len(resets), want_reset)
+                ask.assert_called_once()
+
+    def test_save_cancelled_aborts_launch_without_clearing(self):
+        from unittest.mock import patch
+        from dolly import gui
+        from dolly.path import Keyframe
+
+        key = Keyframe(0, 1, 2, 3, 4, 5, 6, 90)
+        app, _saves, resets = self._make_app(keyframes=[key], origin=("stage", "dl_midtown"))
+        app.save = lambda: False
+        with patch.object(gui.messagebox, "askthreechoice", return_value="first"):
+            ok = app._confirm_session_carryover("replay", "c:\\replays\\match1.dem")
+        self.assertFalse(ok)
+        self.assertEqual(resets, [])
+
+    def test_different_demo_replay_prompts_while_same_demo_does_not(self):
+        from unittest.mock import patch
+        from dolly import gui
+        from dolly.path import Keyframe
+
+        key = Keyframe(0, 1, 2, 3, 4, 5, 6, 90)
+        demo_a = gui.DollyApp._normalize_demo_ref("C:/replays/match_a.dem")
+        demo_b = gui.DollyApp._normalize_demo_ref("C:/replays/match_b.dem")
+        app, _saves, resets = self._make_app(keyframes=[key], origin=("replay", demo_a))
+        with patch.object(gui.messagebox, "askthreechoice", return_value="second") as ask:
+            self.assertTrue(app._confirm_session_carryover("replay", demo_a))
+            ask.assert_not_called()
+            self.assertTrue(app._confirm_session_carryover("replay", demo_b))
+            ask.assert_called_once()
+        self.assertEqual(len(resets), 1)
+
+    def test_empty_project_never_prompts(self):
+        from unittest.mock import patch
+        from dolly import gui
+
+        app, _saves, _resets = self._make_app(origin=("stage", "dl_midtown"))
+        with patch.object(gui.messagebox, "askthreechoice") as ask:
+            self.assertTrue(app._confirm_session_carryover("replay", "c:\\replays\\match1.dem"))
+        ask.assert_not_called()
+
+    def test_stage_map_switch_prompts(self):
+        from unittest.mock import patch
+        from dolly import gui
+        from dolly.object_model import PlacedObject
+
+        obj = PlacedObject(uid=1, name="Hero", model="models/heroes/hornet/hornet.vmdl",
+                           position=(0, 0, 0), angles=(0, 0, 0), scale=1.0)
+        app, _saves, resets = self._make_app(objects=[obj], origin=("stage", "dl_hideout"))
+        with patch.object(gui.messagebox, "askthreechoice", return_value="second") as ask:
+            self.assertTrue(app._confirm_session_carryover("stage", "dl_hideout"))
+            ask.assert_not_called()
+            self.assertTrue(app._confirm_session_carryover("stage", "dl_midtown"))
+            ask.assert_called_once()
+        self.assertEqual(len(resets), 1)
 
 
 if __name__ == "__main__":

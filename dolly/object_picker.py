@@ -15,10 +15,13 @@ from copy import deepcopy
 import math
 import re
 
-from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS, OBJECT_LABELS,
-                             STOCK_PROP_ID, is_light_id, light_library_id, light_type_for)
+from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, MAX_PLUMES, OBJECT_IDS,
+                             OBJECT_LABELS, PLUME_ID, STOCK_PROP_ID, is_light_id,
+                             is_plume_id, light_library_id, light_type_for)
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
                            DEFAULT_OUTER_CONE, DEFAULT_RADIUS, NAME_MAX,
+                           PLUME_DEFAULT_COLOR, PLUME_DEFAULT_CONE, PLUME_DEFAULT_DENSITY,
+                           PLUME_DEFAULT_RADIUS, PLUME_DEFAULT_SOFTNESS,
                            POSITION_LIMIT, PlacedObject, assign_uids)
 
 DISTANCE_MIN = 10.0
@@ -48,6 +51,17 @@ def _rig_rows(obj) -> int:
     return rig_pose.row_count(obj.rig_pose) + (1 if getattr(obj, "attach_uid", 0) else 0)
 
 
+def plume_count(project) -> int:
+    """How many volumetric plumes the shot holds (at most MAX_PLUMES)."""
+    return sum(1 for obj in objects(project) if obj.is_plume)
+
+
+def _check_plume_room(items, adding: int = 1) -> None:
+    if sum(1 for obj in items if obj.is_plume) + adding > MAX_PLUMES:
+        raise ValueError(f"A shot holds at most {MAX_PLUMES} volumetric plumes; "
+                         "delete one before adding another")
+
+
 def _next_uid(items) -> int:
     """A stable non-zero identity for a new row (legacy rows may still carry 0)."""
     highest = max((getattr(item, "uid", 0) for item in items), default=0)
@@ -64,16 +78,28 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
         raise ValueError(f"Place at most {MAX_OBJECTS} objects in a shot")
     if not isinstance(position, (list, tuple)) or len(position) != 3:
         raise ValueError("Placement needs a world position")
+    plume = is_plume_id(library_id)
+    if plume:
+        _check_plume_room(current)
     candidate = deepcopy(project)
     existing = list(getattr(candidate, "objects", None) or [])
     assign_uids(existing)
     light = is_light_id(library_id)
-    item = PlacedObject(library_id=library_id, model="" if light else str(model),
+    item = PlacedObject(library_id=library_id, model="" if light or plume else str(model),
                         position=[float(v) for v in position],
                         angles=[float(v) for v in (angles or (0.0, 0.0, 0.0))],
-                        scale=float(scale), kind="light" if light else "prop",
+                        scale=float(scale),
+                        kind="light" if light else "plume" if plume else "prop",
                         name=str(name), uid=_next_uid(existing),
                         light_type=str(light_type or light_type_for(library_id)))
+    if plume:
+        item.color = list(PLUME_DEFAULT_COLOR)
+        item.intensity = PLUME_DEFAULT_DENSITY
+        item.radius = PLUME_DEFAULT_RADIUS
+        item.inner_cone = 0.0
+        item.outer_cone = PLUME_DEFAULT_CONE
+        item.softness = PLUME_DEFAULT_SOFTNESS
+        item.cast_shadows = False
     candidate.objects = existing + [item]
     candidate.validate()
     return candidate
@@ -130,6 +156,37 @@ def place_light(project, light_type, position, *, name="", angles=None, scale=1.
     return candidate
 
 
+# Plume presets (the Scene drawer's pills): color, density, jet speed (u/s)
+# and cone half-angle. PLUME_PRESET_IDS is the order the native drawer sends.
+PLUME_PRESETS = {
+    "smoke": {"color": [0.42, 0.42, 0.44], "intensity": 1.6, "jet": 420.0, "cone": 45.0},
+    "steam": {"color": [0.92, 0.94, 0.97], "intensity": 1.0, "jet": 900.0, "cone": 28.0},
+    "mist": {"color": [0.76, 0.80, 0.86], "intensity": 0.55, "jet": 120.0, "cone": 89.5},
+    "ember": {"color": [1.0, 0.52, 0.22], "intensity": 1.2, "jet": 650.0, "cone": 35.0},
+}
+PLUME_PRESET_IDS = tuple(PLUME_PRESETS)
+
+
+def place_plume(project, position, *, name="", angles=None):
+    """Place one volumetric plume at a world point with the plume defaults:
+    a soft blue-grey jet pointing up unless ``angles`` say otherwise."""
+    taken = {obj.name for obj in objects(project) if obj.name}
+    label = name or _unique_light_name(OBJECT_LABELS[PLUME_ID], taken)
+    return place(project, PLUME_ID, position,
+                 angles=angles if angles is not None else (-90.0, 0.0, 0.0), name=label)
+
+
+def plume_preset_changes(preset: str) -> dict:
+    """The set_properties changes of one plume preset pill."""
+    from .object_model import PLUME_JET_MAX
+    if preset not in PLUME_PRESETS:
+        raise ValueError("Choose a plume preset")
+    values = PLUME_PRESETS[preset]
+    return {"color": list(values["color"]), "intensity": values["intensity"],
+            "softness": round(values["jet"] / PLUME_JET_MAX, 4) + 0.0,
+            "inner_cone": 0.0, "outer_cone": values["cone"]}
+
+
 def _model_label(model: str) -> str:
     from .vpk_models import display_name
     return display_name(model)
@@ -144,6 +201,18 @@ def _prune_cinema(project):
         project.cinema = cinema.prune(current, project.objects)
 
 
+def _prune_look_targets(project):
+    """Characters looking at a removed object look at the camera again, in
+    the same edit (and Undo step) as the removal."""
+    from . import rig_pose
+    current = list(getattr(project, "objects", None) or [])
+    uids = {obj.uid for obj in current if obj.uid}
+    for obj in current:
+        target = rig_pose.look_target_uid(obj.rig_pose)
+        if target and (target not in uids or target == obj.uid):
+            obj.rig_pose = rig_pose.with_look_target(obj.rig_pose, None)
+
+
 def _prune_anim_timeline(project):
     """Prune timeline tracks and FX cues referencing removed objects (or
     character tracks/body anchors on an object that stopped being a character)."""
@@ -151,6 +220,14 @@ def _prune_anim_timeline(project):
     current = getattr(project, "anim_timeline", None)
     if isinstance(current, dict) and current:
         project.anim_timeline = anim_timeline.prune(current, project.objects)
+
+
+def _clear_stale_moves(project, uid):
+    """Drop the move keys of ``uid`` after its transform space changed."""
+    from . import anim_timeline
+    current = getattr(project, "anim_timeline", None)
+    if uid and isinstance(current, dict) and current:
+        project.anim_timeline = anim_timeline.clear_moves(current, uid)
 
 
 def remove(project, index):
@@ -161,8 +238,9 @@ def remove(project, index):
         raise ValueError("Choose a placed object first")
     gone = current[index].uid
     candidate = deepcopy(project)
-    candidate.objects = [obj for i, obj in enumerate(current)
+    candidate.objects = [obj for i, obj in enumerate(candidate.objects)
                          if i != index and not (gone and obj.attach_uid == gone)]
+    _prune_look_targets(candidate)
     _prune_cinema(candidate)
     _prune_anim_timeline(candidate)
     candidate.validate()
@@ -270,6 +348,8 @@ def duplicate(project, index, *, offset=DUPLICATE_OFFSET):
     existing = list(getattr(candidate, "objects", None) or [])
     assign_uids(existing)
     source = existing[index]
+    if source.is_plume:
+        _check_plume_room(existing)
     clone = deepcopy(source)
     clone.uid = _next_uid(existing)
     offset_x = source.position[0] + float(offset)
@@ -311,7 +391,7 @@ def aim_from_camera(project, index, position, angles):
                    or not math.isfinite(value) for value in angles):
         raise ValueError("Camera aim needs three camera angles")
     values = [float(value) for value in angles]
-    if current[index].is_light:
+    if current[index].is_light or current[index].is_plume:
         values[2] = 0.0
     return set_transform(project, index, position=[float(v) for v in position], angles=values)
 
@@ -383,7 +463,12 @@ def attach(project, index, parent_index, target, *, position, angles, scale):
     of any bone of that character; ``position``, ``angles`` and ``scale`` are
     the prop's new offset in that bone's frame (the native drawer computes it
     from the live bone, zero for Snap to bone or the current world pose for
-    Keep world pose). Re-attaching a held prop retargets it in one edit."""
+    Keep world pose). Re-attaching a held prop retargets it in one edit.
+
+    The prop's move keys are cleared whenever its frame changes (a world prop
+    attaching, or a held prop moving to another character or bone): they hold
+    world positions (or offsets in the old bone's frame) that the bone-local
+    follow would misplace. Re-attaching to the same bone keeps them."""
     from . import rig_pose
     current = objects(project)
     if not 0 <= index < len(current) or not 0 <= parent_index < len(current):
@@ -410,18 +495,24 @@ def attach(project, index, parent_index, target, *, position, angles, scale):
     existing = list(getattr(candidate, "objects", None) or [])
     assign_uids(existing)
     item = existing[index]
+    same_frame = bool(prop.attach_uid) and prop.attach_uid == existing[parent_index].uid \
+        and prop.attach_bone == target
     item.attach_uid = existing[parent_index].uid
     item.attach_bone = target
     item.position, item.angles, item.scale = position, angles, float(scale)
     candidate.objects = existing
     _prune_anim_timeline(candidate)
+    if not same_frame:
+        _clear_stale_moves(candidate, item.uid)
     candidate.validate()
     return candidate
 
 
 def detach(project, index, *, position, angles, scale):
     """Let the held prop at ``index`` stand on its own at the world pose the
-    native drawer baked from its bone (so it never jumps)."""
+    native drawer baked from its bone (so it never jumps). Its move keys held
+    bone-local offsets, so they are cleared rather than read as world
+    positions."""
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed prop first")
@@ -434,13 +525,15 @@ def detach(project, index, *, position, angles, scale):
     item.attach_uid, item.attach_bone = 0, ""
     item.position, item.angles, item.scale = position, angles, float(scale)
     _prune_anim_timeline(candidate)
+    _clear_stale_moves(candidate, item.uid)
     candidate.validate()
     return candidate
 
 
 _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_cone",
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
-                           "name", "softness"))
+                           "name", "softness", "volumetric_fog", "soft_y",
+                           "luminaire_scale"))
 
 
 def set_properties(project, index, **changes):
@@ -478,9 +571,23 @@ def set_properties(project, index, **changes):
         elif name in ("intensity", "radius", "inner_cone", "outer_cone"):
             setattr(item, name, float(value))
         elif name == "softness":
-            if not item.is_light:
+            if not item.is_light and not item.is_plume:
                 raise ValueError("A placed prop is not a light")
             item.softness = float(value)
+        elif name == "volumetric_fog":
+            if type(value) is not bool:
+                raise ValueError("volumetric fog must be true or false")
+            if not item.is_light:
+                raise ValueError("Only a light scatters in volumetric fog")
+            item.volumetric_fog = value
+        elif name == "soft_y":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            item.soft_y = None if value is None else float(value)
+        elif name == "luminaire_scale":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            item.luminaire_scale = float(value)
         else:
             raise ValueError(f"Unsupported object property: {name}")
     candidate.validate()
@@ -492,8 +599,8 @@ def set_model(project, index, model, *, name=None):
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    if current[index].is_light:
-        raise ValueError("A placed light has no model")
+    if current[index].is_light or current[index].is_plume:
+        raise ValueError("A placed light or plume has no model")
     if not isinstance(model, str) or not model.casefold().endswith(".vmdl_c"):
         raise ValueError("Choose a stock model from the catalog")
     candidate = deepcopy(project)
@@ -512,6 +619,7 @@ def set_model(project, index, model, *, name=None):
             # A different model starts over without the previous model's held props.
             candidate.objects = [obj for obj in candidate.objects
                                  if obj.attach_uid != item.uid]
+            _prune_look_targets(candidate)
             _prune_cinema(candidate)
             _prune_anim_timeline(candidate)
     else:

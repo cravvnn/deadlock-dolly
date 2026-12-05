@@ -611,6 +611,9 @@ struct IkDragOverride {
     rig::Limb limb = rig::Limb::ArmL;
     float target[3]{};
     float roll = 0.0f;
+    // A modal pelvis move instead of a limb target.
+    bool pelvis = false;
+    float pelvis_z = 0.0f;
 };
 IkDragOverride gIkDrag;
 std::uint64_t gIkDragRevision = 0;
@@ -703,6 +706,9 @@ std::atomic<bool> gViewCameraSet{false};
 constexpr std::uint32_t kViewCameraTicks = 30;
 // How far the camera moves before a looking character re-solves (units).
 constexpr double kLookResolve = 0.05;
+// A hero's eye height over its origin (world units at scale 1) when Look at
+// aims at an unposed character with no head socket solved yet.
+constexpr double kLookHeadHeight = 66.0;
 
 // Model cache slots (async manifests via ResourceSystem013 slot 22/25).
 std::array<LoadSlot, kModelSlots> gSlots;
@@ -1239,6 +1245,8 @@ void add_owned(void* object, const Item& item, LiveState state,
     owned.state.inner_cone = item.inner_cone;
     owned.state.outer_cone = item.outer_cone;
     owned.state.softness = item.softness;
+    owned.state.soft_y = item.soft_y;
+    owned.state.luminaire_scale = item.luminaire_scale;
     std::memcpy(owned.state.model, item.model, sizeof(owned.state.model));
     owned.state.is_light = item.is_light;
     owned.state.state = state;
@@ -2065,6 +2073,10 @@ struct ClipFrame {
     bool from_timeline = false;
     double timeline_time = 0.0;
     std::uint32_t timeline_revision = 0;
+    // Ground travel (model units, model X / Y) the shown frame puts under the
+    // roots: root motion plus a chain's carried offset. RigInfo turns it into
+    // the world offset the viewport marker follows.
+    float travel[2]{};
 };
 
 void publish_clip_status(const ClipStatus& status) noexcept {
@@ -2201,6 +2213,29 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.status.frames = shown.clip->frame_count;
     frame.status.matched = std::uint32_t(shown.binding.matched);
     frame.status.retargeted = shown.retargeted;
+    frame.status.has_root_motion = shown.clip->has_root_motion;
+    {
+        // The marker follows the mesh: each sampled layer's travel, blended
+        // like the frame itself.
+        float travel[2][2]{};
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!ready[i] || (!blend && i != dominant))
+                continue;
+            const anim::Strip& layer = *layers[i].strip;
+            anim::Planar offset;
+            anim::chain_offset(*gAnim, layers[i].index, &chain_motion, &state, offset);
+            const anim::Planar moved = anim::compose(
+                offset, anim::planar_of(vnmclip::root_motion(*prepared[i]->clip, layers[i].clip_time,
+                                                             layer.loop, layer.in_place)));
+            travel[i][0] = moved.x;
+            travel[i][1] = moved.y;
+        }
+        const float w = blend ? layers[1].weight : (dominant == 1 ? 1.0f : 0.0f);
+        for (int axis = 0; axis < 2; ++axis) {
+            const float v = travel[0][axis] + (travel[1][axis] - travel[0][axis]) * w;
+            frame.travel[axis] = std::isfinite(v) ? v : 0.0f;
+        }
+    }
     if (state.prepared != prepared[dominant])
         state.prepared = prepared[dominant];
     frame.active = true;
@@ -2291,6 +2326,12 @@ void evaluate_clip(RigState& state, const Item& item, const rig::Pose* pose,
     frame.status.frames = clip.frame_count;
     frame.status.matched = std::uint32_t(prepared->binding.matched);
     frame.status.retargeted = prepared->retargeted;
+    frame.status.has_root_motion = clip.has_root_motion;
+    {
+        const anim::Planar moved = anim::planar_of(vnmclip::root_motion(clip, time, loop, in_place));
+        frame.travel[0] = std::isfinite(moved.x) ? moved.x : 0.0f;
+        frame.travel[1] = std::isfinite(moved.y) ? moved.y : 0.0f;
+    }
     frame.changed = !(state.animating && state.shown_id == id && state.shown_time == time &&
                       state.shown_in_place == in_place && state.shown_loop == loop &&
                       state.shown_idle == idle);
@@ -2659,6 +2700,87 @@ void solve_cloth(RigState& state, std::uint32_t uid, const rig::Pose* pose,
         rig::apply_cloth(*state.cloth, settings, cloth_wind(), step, root, model, state.cloth_state);
 }
 
+bool view_camera(double out[3]) noexcept;
+const rig::Pose* attached_pose(std::uint32_t uid) noexcept;
+
+// Game thread: the config the current reconcile applies (kept alive by
+// gLookHold), through which a Look at target finds its object.
+std::shared_ptr<const Config> gLookHold;
+const Config* gLookConfig = nullptr;
+
+void set_look_config(const std::shared_ptr<const Config>& hold, const Config* config) noexcept {
+    gLookHold = hold;
+    gLookConfig = hold ? config : nullptr;
+}
+
+// Where a character with Look at on aims (world units): the viewport camera,
+// a placed object (a character's head socket on its last solve, else its
+// origin lifted to head height for an unposed hero), or a world point. False
+// when the target is unknown (the eyes then stay as posed).
+bool look_position(const rig::Pose& pose, std::uint32_t self, double out[3]) noexcept {
+    const rig::LookAim& aim = pose.look_aim;
+    if (aim.mode == rig::LookMode::Point) {
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = aim.point[axis];
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    }
+    if (aim.mode == rig::LookMode::Object) {
+        if (!gLookConfig || !aim.uid || aim.uid == self)
+            return false;
+        const Item* target = gLookConfig->find(aim.uid);
+        if (!target)
+            return false;
+        if (const Owned* owned = find_owned(aim.uid); owned && owned->rig) {
+            rig::PropAttach head{};
+            head.parent = aim.uid;
+            head.point = rig::AttachPoint::Head;
+            rig::BoneTransform frame{};
+            if (rig::resolve_attach_frame(head, owned->rig->skeleton.names,
+                                          owned->rig->world_frames, owned->rig->attach_frames,
+                                          owned->rig->attach_valid, frame)) {
+                for (int axis = 0; axis < 3; ++axis)
+                    out[axis] = frame.position[axis];
+                return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+            }
+        }
+        if (const rig::Pose* attach_pose = attached_pose(aim.uid); attach_pose) {
+            const rig::PropAttach& attach = attach_pose->attach;
+            rig::BoneTransform frame{};
+            frame.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+            const Owned* parent = find_owned(attach.parent);
+            const Item* parent_item = gLookConfig->find(attach.parent);
+            const bool on_rig =
+                parent && parent->rig &&
+                rig::resolve_attach_frame(attach, parent->rig->skeleton.names,
+                                          parent->rig->world_frames, parent->rig->attach_frames,
+                                          parent->rig->attach_valid, frame);
+            if (!on_rig && parent_item) {
+                scene_sandbox::Transform transform{};
+                if (scene_sandbox::build_transform(*parent_item, transform)) {
+                    for (int axis = 0; axis < 3; ++axis)
+                        frame.position[axis] = transform.position[axis];
+                    frame.scale = transform.scale;
+                    frame.rotation = {transform.quat[0], transform.quat[1], transform.quat[2],
+                                      transform.quat[3]};
+                }
+            }
+            rig::BoneTransform world{};
+            if (rig::attached_world(frame, target->position, target->angles, target->scale,
+                                    world)) {
+                for (int axis = 0; axis < 3; ++axis)
+                    out[axis] = world.position[axis];
+                return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+            }
+        }
+        for (int axis = 0; axis < 3; ++axis)
+            out[axis] = target->position[axis];
+        if (target->rig())
+            out[2] += kLookHeadHeight * double(target->scale);
+        return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+    }
+    return view_camera(out);
+}
+
 bool view_camera(double out[3]) noexcept {
     if (!gViewCameraSet.load(std::memory_order_acquire))
         return false;
@@ -2670,13 +2792,14 @@ bool view_camera(double out[3]) noexcept {
     return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
 }
 
-// Whether a character with Look at camera on should re-solve: the camera
-// moved since its last solve, or it appeared or went away.
-bool look_moved(const RigState& state, const rig::Pose* pose) noexcept {
+// Whether a character with Look at on should re-solve: its target (the
+// camera, an object or a point) moved since its last solve, or it appeared or
+// went away.
+bool look_moved(const RigState& state, const rig::Pose* pose, std::uint32_t uid) noexcept {
     if (!pose || !pose->looking() || !(state.expressions.features & rig::kFeatureEyes))
         return state.look_live;
     double camera[3];
-    if (!view_camera(camera))
+    if (!look_position(*pose, uid, camera))
         return state.look_live;
     if (!state.look_live)
         return true;
@@ -2710,7 +2833,12 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             pose = &dragged;
         }
         // A live IK handle drag does the same for one limb's target.
-        if (gIkDragLive.active && gIkDragLive.uid == item.uid &&
+        if (gIkDragLive.active && gIkDragLive.uid == item.uid && gIkDragLive.pelvis) {
+            if (pose && pose != &dragged)
+                dragged = *pose;
+            dragged.ik.pelvis_z = rig::quantize_pelvis(gIkDragLive.pelvis_z);
+            pose = &dragged;
+        } else if (gIkDragLive.active && gIkDragLive.uid == item.uid &&
             std::size_t(gIkDragLive.limb) < rig::kLimbCount) {
             if (pose && pose != &dragged)
                 dragged = *pose;
@@ -2738,7 +2866,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         const rig::Skeleton* face_reference = (clipped || idle) ? &state.skeleton : nullptr;
         // Hands, face and extras: a preset hand starts from the bind fingers
         // and Smile / Brows shift the face bones, on a scratch copy of the
-        // base; Look at camera aims at the main view's camera.
+        // base; Look at aims at its target (the main view's camera by default).
         const bool details = pose && !pose->details_default() && state.expressions.fits(base);
         const rig::Skeleton& shown =
             details && rig::shape_skeleton(base, state.skeleton, state.expressions, *pose,
@@ -2749,7 +2877,7 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         state.look_live = false;
         if (details && pose->looking() && (state.expressions.features & rig::kFeatureEyes)) {
             double camera[3];
-            if (view_camera(camera) && rig::look_target(root, camera, look)) {
+            if (look_position(*pose, item.uid, camera) && rig::look_target(root, camera, look)) {
                 for (int axis = 0; axis < 3; ++axis)
                     state.look_camera[axis] = camera[axis];
                 state.look_live = true;
@@ -2899,6 +3027,20 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
             info->root_position[axis] = world_root.position[axis];
         info->root_rotation = world_root.rotation;
         info->root_scale = world_root.scale;
+        if (clip && clip->active) {
+            // The clip's ground travel in world space (the object's turn and
+            // scale applied): where the mesh actually stands.
+            const float local[3]{clip->travel[0] * world_root.scale,
+                                 clip->travel[1] * world_root.scale, 0.0f};
+            float world[3]{};
+            rig::quat_rotate(world_root.rotation, local, world);
+            if (std::isfinite(world[0]) && std::isfinite(world[1]) && std::isfinite(world[2]) &&
+                world[0] * world[0] + world[1] * world[1] + world[2] * world[2] > 0.25f) {
+                for (int axis = 0; axis < 3; ++axis)
+                    info->root_motion_world[axis] = world[axis];
+                info->has_root_motion_offset = true;
+            }
+        }
         std::memcpy(info->attach_frames, state.attach_frames, sizeof(info->attach_frames));
         info->attach_valid = state.attach_valid;
         std::memcpy(info->muzzle_frames, state.muzzle_frames, sizeof(info->muzzle_frames));
@@ -2978,7 +3120,7 @@ bool apply_rig_pose(Owned& owned, const Item& item, bool force = true) noexcept 
     const bool restore = !clip.active && state.animating;
     const bool draping = cloth_ticking(state, pose) ||
                          gClothResetUid.load(std::memory_order_acquire) == item.uid ||
-                         look_moved(state, pose);
+                         look_moved(state, pose, item.uid);
     if (!force && clip.active && !clip.changed && !restore && !draping &&
         gFreezeUid.load(std::memory_order_acquire) != item.uid) {
         publish_clip_status(clip.status);
@@ -3197,7 +3339,17 @@ bool apply_anim_moves(Config& config) noexcept {
             item.flags |= scene_sandbox::kRowVisible;
         else
             item.flags &= ~scene_sandbox::kRowVisible;
-        if (item.is_light && sample.light) {
+        if (item.plume() && sample.light) {
+            // A plume keys its density, color, radius, cone and jet speed.
+            item.intensity = std::clamp(sample.intensity, 0.0f, scene_sandbox::kPlumeDensityMax);
+            for (int axis = 0; axis < 3; ++axis)
+                item.color[axis] = std::clamp(sample.color[axis], 0.0f, 1.0f);
+            item.radius = std::clamp(sample.radius, scene_sandbox::kPlumeRadiusMin,
+                                     scene_sandbox::kPlumeRadiusMax);
+            item.outer_cone = std::clamp(sample.outer_cone, scene_sandbox::kPlumeConeMin,
+                                         scene_sandbox::kPlumeConeMax);
+            item.softness = scene_sandbox::clamp_softness(sample.softness);
+        } else if (item.is_light && sample.light) {
             item.intensity = std::clamp(sample.intensity, 0.0f, 100.0f);
             for (int axis = 0; axis < 3; ++axis)
                 item.color[axis] = std::clamp(sample.color[axis], 0.0f, 1.0f);
@@ -3232,12 +3384,11 @@ void animate_clips(const Config& config) noexcept {
         // Constraints landing from the worker re-solve a still pose once.
         const bool constraints_arrived = poll_constraints(state);
         const bool arrived = poll_mesh_groups(state) || constraints_arrived;
-        const bool wants = timeline_moved || (pose && pose->clip.active()) ||
-                           (gClipPreviewLive.active && gClipPreviewLive.uid == uid) ||
-                           state.animating || freeze == uid || arrived ||
-                           cloth_ticking(state, pose) ||
-                           gClothResetUid.load(std::memory_order_acquire) == uid ||
-                           look_moved(state, pose);
+        const bool wants =
+            timeline_moved || (pose && pose->clip.active()) ||
+            (gClipPreviewLive.active && gClipPreviewLive.uid == uid) || state.animating ||
+            freeze == uid || arrived || cloth_ticking(state, pose) ||
+            gClothResetUid.load(std::memory_order_acquire) == uid || look_moved(state, pose, uid);
         if (!wants || (state.solved_tick == tick && !arrived))
             continue;
         const Item* item = config.find(uid);
@@ -3819,7 +3970,8 @@ bool configure_barn_object(void* object, const scene_sandbox::BarnLight& light,
                                                      std::int32_t(light.count)))
             return false;
         auto* type_flags = reinterpret_cast<std::uint64_t*>(bytes + kObjectTypeFlags);
-        const std::uint64_t next = scene_sandbox::barn_type_flags(*type_flags);
+        const std::uint64_t next =
+            scene_sandbox::barn_type_flags(*type_flags, light.volumetric_fog);
         if (next != *type_flags) {
             *type_flags = next;
             gSyncFlags(gScene, object);
@@ -4057,6 +4209,8 @@ void apply_plan(const Plan& plan, const Config& desired, void* world) noexcept {
             owned->state.inner_cone = item->inner_cone;
             owned->state.outer_cone = item->outer_cone;
             owned->state.softness = item->softness;
+            owned->state.soft_y = item->soft_y;
+            owned->state.luminaire_scale = item->luminaire_scale;
         }
     }
     for (std::size_t index = 0; index < plan.flags_count; ++index) {
@@ -4487,6 +4641,18 @@ void set_ik_drag_override(std::uint32_t uid, rig::Limb limb, const float target[
     for (int axis = 0; axis < 3; ++axis)
         gIkDrag.target[axis] = target[axis];
     gIkDrag.roll = roll;
+    gIkDrag.pelvis = false;
+    ++gIkDragRevision;
+}
+
+void set_ik_pelvis_drag_override(std::uint32_t uid, float pelvis_z) noexcept {
+    if (!uid || !std::isfinite(pelvis_z))
+        return;
+    std::lock_guard<std::mutex> lock(gDragMutex);
+    gIkDrag.active = true;
+    gIkDrag.uid = uid;
+    gIkDrag.pelvis = true;
+    gIkDrag.pelvis_z = std::clamp(pelvis_z, -rig::kPelvisMax, rig::kPelvisMax);
     ++gIkDragRevision;
 }
 
@@ -4587,6 +4753,26 @@ bool clip_status(std::uint32_t uid, ClipStatus& out) noexcept {
             return true;
         }
     return false;
+}
+
+int clip_root_motion_state(std::uint32_t clip_id) noexcept {
+    if (!clip_id)
+        return -1;
+    try {
+        return clip_service::root_motion_state(clip_id);
+    } catch (...) {
+        return -1;
+    }
+}
+
+int clip_seamless_state(std::uint32_t clip_id) noexcept {
+    if (!clip_id)
+        return -1;
+    try {
+        return clip_service::seamless_state(clip_id);
+    } catch (...) {
+        return -1;
+    }
 }
 
 ClipPoseState sample_clip_pose(std::uint32_t uid, std::uint32_t id, double time, bool loop,
@@ -4755,6 +4941,39 @@ double stage_timescale() noexcept {
     return gStageTimescale.load(std::memory_order_acquire);
 }
 
+// Game thread: the plumes last handed to the weather pass (count ~0u forces
+// the next publish).
+std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> gPlumes{};
+std::uint32_t gPlumeCount = ~0u;
+
+bool same_emitter(const env::DirectionalEmitter& a, const env::DirectionalEmitter& b) noexcept {
+    return std::memcmp(&a, &b, sizeof(a)) == 0;
+}
+
+// Hands the visible plumes of `config` (none when null) to the weather pass,
+// only when they changed, so a still scene costs a 16-row scan per frame.
+void publish_plumes(const Config* config) noexcept {
+    std::array<env::DirectionalEmitter, env::kMaxFluidEmitters> next{};
+    const std::uint32_t count = config ? scene_sandbox::collect_plume_emitters(
+                                             *config, next.data(), std::uint32_t(next.size()))
+                                       : 0u;
+    if (count == gPlumeCount) {
+        bool same = true;
+        for (std::uint32_t i = 0; i < count && same; ++i)
+            same = same_emitter(next[i], gPlumes[i]);
+        if (same)
+            return;
+    }
+    gPlumes = next;
+    gPlumeCount = count;
+    weather_runtime::set_emitters(count ? gPlumes.data() : nullptr, count);
+}
+
+void clear_plumes() noexcept {
+    gPlumeCount = 0;
+    weather_runtime::clear_emitters();
+}
+
 void tick_on_game_thread() noexcept {
     gTicks.fetch_add(1, std::memory_order_relaxed);
     const bool stopping = gShutdownRequested.load(std::memory_order_acquire) != 0;
@@ -4786,6 +5005,8 @@ void tick_on_game_thread() noexcept {
             drop_all(false);
         else
             drop_all(true);
+        clear_plumes();
+        set_look_config({}, nullptr);
         release_models();
         gWorld.store(nullptr, std::memory_order_release);
         gWorldReady.store(0, std::memory_order_relaxed);
@@ -4807,6 +5028,8 @@ void tick_on_game_thread() noexcept {
             gClothResetUid.store(0, std::memory_order_release);
             destroy_drag_preview(true);
             drop_all(true);
+            clear_plumes();
+            set_look_config({}, nullptr);
             gWorld.store(nullptr, std::memory_order_release);
             gWorldReady.store(0, std::memory_order_relaxed);
             gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -4827,6 +5050,8 @@ void tick_on_game_thread() noexcept {
         gClothResetUid.store(0, std::memory_order_release);
         destroy_drag_preview(true);
         drop_all(true);
+        clear_plumes();
+        set_look_config({}, nullptr);
         gWorld.store(nullptr, std::memory_order_release);
         gWorldReady.store(0, std::memory_order_relaxed);
         gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
@@ -4865,6 +5090,9 @@ void tick_on_game_thread() noexcept {
     tick_drag_preview(world);
     std::shared_ptr<const Config> desired = std::atomic_load(&gDesired);
     if (!desired) {
+        if (gPlumeCount)
+            clear_plumes();
+        set_look_config({}, nullptr);
         advance_anim_clock(advance_stage_clock());
         return;
     }
@@ -4920,8 +5148,10 @@ void tick_on_game_thread() noexcept {
         // Playing clips still move every frame (the held gizmo pose and the
         // timeline's moves stay on the private copy while they rest).
         const Config& current = override_used ? override_config : *desired;
+        set_look_config(desired, &current);
         animate_clips(current);
         sync_appearance(current);
+        publish_plumes(&current);
         return;
     }
     const bool pose_changed = pose_revision != gAppliedPoseRevision;
@@ -4948,6 +5178,7 @@ void tick_on_game_thread() noexcept {
         gReconcileInput[index] = gLive[index].state;
     const Plan plan = scene_sandbox::reconcile(*effective, gReconcileInput.data(), gLiveCount,
                                                gHandlesGeneration, generation);
+    set_look_config(desired, effective);
     apply_plan(plan, *effective, world);
     if (pose_changed) {
         // A pose edit re-solves every live character; a row the plan just
@@ -4988,6 +5219,7 @@ void tick_on_game_thread() noexcept {
     gAppliedIkDragRevision = ik_revision;
     animate_clips(*effective);
     sync_appearance(*effective);
+    publish_plumes(effective);
     gAppliedSequence = effective->sequence;
     gAppliedLoadRevision = revision;
     gHandlesGeneration = generation;
@@ -5029,6 +5261,8 @@ void shutdown() noexcept {
         gWorld.store(nullptr, std::memory_order_release);
         gWorldGeneration.fetch_add(1, std::memory_order_acq_rel);
         gHandlesGeneration = gWorldGeneration.load(std::memory_order_relaxed);
+        gPlumeCount = ~0u;
+        set_look_config({}, nullptr);
         gLock.clear(std::memory_order_release);
     } else {
         // The game thread still owns gLock: never clear a lock we do not hold.
@@ -5062,6 +5296,7 @@ void shutdown() noexcept {
     gAnimRevision.fetch_add(1, std::memory_order_acq_rel);
     std::atomic_store(&gDesired, std::shared_ptr<const Config>{});
     std::atomic_store(&gDesiredPose, std::shared_ptr<const rig::PoseConfig>{});
+    weather_runtime::clear_emitters();
     gPoseRevision.fetch_add(1, std::memory_order_acq_rel);
     clear_rig_infos();
 }

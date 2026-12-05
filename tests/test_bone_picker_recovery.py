@@ -84,5 +84,49 @@ class BonePickerBusyReads(unittest.TestCase):
         changed.assert_not_called()
 
 
+class BonePickerCarryoverSelection(unittest.TestCase):
+    def test_attach_target_and_open_picker_fall_back_to_camera_zero(self):
+        """Loaded or carried-over shots with no highlighted Tk camera row still
+        attach a chosen player and open Bone Picker on camera 0."""
+        key0 = Keyframe(0, 1, 2, 3, 4, 5, 6, 90)
+        key1 = Keyframe(2, 5, 6, 7, 8, 9, 10, 90)
+        project = Project(keyframes=[key0, key1])
+        selected_rows = []
+        tree = NS(get_children=lambda: ("0", "1"),
+                  selection_set=lambda iid: selected_rows.append(iid))
+        bridge = NS(editor_status=lambda: {"ready": True, "flight_active": True, "paused": True},
+                    configure_editor=Mock())
+        player = {"handle": 4097, "entity_index": 3, "model_path": "models/heroes/hornet/hornet.vmdl"}
+        app = NS(
+            project=project,
+            attach_roster={"players": [player]},
+            attach_fields={"origin": 16},
+            preview_attach=False,
+            busy=False,
+            playing=False,
+            controller=NS(_native_bridge=lambda: bridge, _follow_active=False,
+                          _recorder_active=lambda: False),
+            camera_tree=tree,
+            status_text=NS(set=Mock()),
+            _selection_index=lambda _tree: None if not selected_rows else int(selected_rows[-1]),
+            _history_edit_group=None,
+        )
+        app._commit_project = lambda candidate, *args: setattr(app, "project", candidate)
+        app._commit_camera = lambda keys, time: DollyApp._commit_camera(app, keys, time)
+        app._submit = lambda _label, fn, cb=None: (cb(fn()) if cb else fn())
+        published = Mock()
+        editor_dispatch.dispatch(app, {"action": "set_attach_target", "value": 0}, bridge,
+                                 publish=published)
+        self.assertEqual(app.project.keyframes[0].source, "attach")
+        self.assertEqual(app.project.keyframes[0].attach.handle, 4097)
+        # Even if Tk tree selection is still empty, open_picker falls back to camera 0.
+        selected_rows.clear()
+        bone_picker.open_picker(app, publish=published)
+        self.assertIsNotNone(getattr(app, "_bone_picker_context", None))
+        self.assertEqual(app._bone_picker_context["index"], 0)
+        self.assertEqual(selected_rows, ["0"])
+        self.assertTrue(bone_picker.still_current(app, app._bone_picker_context))
+
+
 if __name__ == "__main__":
     unittest.main()

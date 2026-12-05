@@ -83,7 +83,8 @@ public:
     }
     bool curve_gesture_active() const noexcept {
         return curve_anim_drag_.active || curve_bezier_drag_.active ||
-               curve_camera_ease_drag_.active || curve_editing() ||
+               curve_camera_ease_drag_.active || curve_scrubbing_ || curve_anim_scrubbing_ ||
+               timeline_ruler_scrubbing_ || timeline_bar_drag_ != 0 || curve_editing() ||
                (curve_view_ && curve_fullscreen_);
     }
     void clear_curve_and_anim_holds() noexcept {
@@ -760,6 +761,16 @@ private:
         // space at menu_time (a capture there).
         int menu_kind = 0, menu_index = -1;
         double menu_time = 0;
+        // The placed strip menu's Speed draft (shown while it is dragged).
+        int menu_speed_index = -1;
+        float menu_speed = 1.0f;
+        // Camera rename (##anim-cam-rename): the camera, its draft name (23
+        // UTF-8 bytes at most), the request to open the popup next frame and
+        // whether its field takes keyboard focus.
+        std::uint32_t cam_rename_id = 0;
+        char cam_rename[24]{};
+        bool cam_rename_request = false;
+        bool cam_rename_focus = false;
         // A dragged camera key: its time at the press and the draft (shot s).
         double camera_origin = 0, camera_draft = 0;
         bool camera_lock_shown = false;
@@ -839,6 +850,7 @@ private:
         bool fx_add_override = false;
         std::uint32_t fx_add_uid = 0;
         int fx_add_track = 0;
+        double fx_add_time = -1.0;
         // Multi-selection (clips, FX, pose keys, move keys) + marquee box +
         // Shift-snap guide while dragging or trimming.
         struct AnimSelItem {
@@ -1039,5 +1051,11 @@ private:
     double timeline_fit_first_ = 0, timeline_fit_last_ = 0;
     bool timeline_panning_ = false;
     float timeline_pan_anchor_ = 0, timeline_pan_start_ = 0, timeline_pan_end_ = 0;
+    int timeline_bar_drag_ = 0;
+    float timeline_bar_press_x_ = 0, timeline_bar_start_ = 0, timeline_bar_end_ = 0;
+    float timeline_bar_cancel_start_ = 0, timeline_bar_cancel_end_ = 0;
+    bool timeline_ruler_scrubbing_ = false;
+    float timeline_ruler_scrub_origin_ = 0;
+    float curve_scrub_origin_ = 0;
 };
 } // namespace dolly

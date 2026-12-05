@@ -30,3 +30,6 @@ Desktop.ini
 
 # Local source-model dependencies are not application runtime files.
 /tools/tla/node_modules/
+
+# Locally staged FFmpeg runtime (tools/fetch_ffmpeg.py); never committed.
+/third_party/ffmpeg/

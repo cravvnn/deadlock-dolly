@@ -18,6 +18,7 @@
 #include <thread>
 #include "MinHook.h"
 #include "dolly_editor.hpp"
+#include "dolly_sandbox_catalog.hpp"
 #include "dolly_rig_appearance.hpp"
 #include "dolly_lite.hpp"
 #include "dolly_replay_events.hpp"
@@ -1622,20 +1623,32 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if ((*pose_override)[6] < 0.05 || (*pose_override)[6] > 20.0)
                 return false;
         } else if (action == EditorAction::SceneSandboxSetSoftness) {
-            // pose[0] is the light softness 0..1; pose[1] is 0 (keep the
-            // intensity) or the Soft reflection preset's intensity 0..100,
-            // committed in the same Undo step. Nothing else is carried.
-            if ((*pose_override)[0] < 0.0 || (*pose_override)[0] > 1.0 ||
-                (*pose_override)[1] < 0.0 || (*pose_override)[1] > 100.0)
+            // pose[0] is the light softness 0..1 (a plume's jet speed / 2000);
+            // pose[1] is 0 (keep the intensity) or the Soft reflection
+            // preset's intensity 0..100, committed in the same Undo step;
+            // pose[2] the barn's vertical softness (-1 linked, else 0..1) and
+            // pose[3] the luminaire scale (0 keeps pose[2] and pose[3] as they
+            // are, else 0.1..10); pose[4] 0, or 1..4 a plume's Smoke / Steam /
+            // Mist / Ember preset (scene_sandbox::kPlumePresetCount).
+            // pose[5..6] are zero.
+            const auto& p = *pose_override;
+            if (p[0] < 0.0 || p[0] > 1.0 || p[1] < 0.0 || p[1] > 100.0 ||
+                !(p[2] == double(scene_sandbox::kSoftYLinked) || (p[2] >= 0.0 && p[2] <= 1.0)) ||
+                !(p[3] == 0.0 || (p[3] >= double(scene_sandbox::kLuminaireScaleMin) - 1e-6 &&
+                                  p[3] <= double(scene_sandbox::kLuminaireScaleMax) + 1e-6)))
                 return false;
-            for (unsigned i = 2; i < 7; ++i)
-                if ((*pose_override)[i] != 0.0)
+            if (p[4] < 0.0 || p[4] > double(scene_sandbox::kPlumePresetCount) ||
+                p[4] != std::floor(p[4]))
+                return false;
+            for (unsigned i = 5; i < 7; ++i)
+                if (p[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxSetFlags) {
-            // pose[0] is the row flag word (visible, shadows, players, light;
-            // retired bits 5..6 are accepted and dropped by the editor).
+            // pose[0] is the row flag word (visible, shadows, players, light,
+            // plume, volumetric fog; retired bits 5..6 are accepted and
+            // dropped by the editor).
             const double raw = (*pose_override)[0];
-            if (raw < 0 || raw > 127 || raw != std::floor(raw))
+            if (raw < 0 || raw > 511 || raw != std::floor(raw))
                 return false;
             const unsigned bits = unsigned(raw);
             if (bits & 0x10u)
@@ -1669,6 +1682,10 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                     return false;
         } else if (action == EditorAction::SceneSandboxPlaceProp ||
                    action == EditorAction::SceneSandboxPlaceLight) {
+            // A light type 0..4, or kPlacePlume for a volumetric plume.
+            if (action == EditorAction::SceneSandboxPlaceLight &&
+                value > double(scene_sandbox::kPlacePlume))
+                return false;
             for (unsigned i = 0; i < 3; ++i)
                 if (std::abs((*pose_override)[i]) > 1.0e6)
                     return false;
@@ -1768,6 +1785,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             for (unsigned i = 1; i < 7; ++i)
                 if (p[i] != 0)
                     return false;
+        } else if (action == EditorAction::SceneSandboxRigDetail &&
+                   (*pose_override)[0] == double(rig::kDetailLookTarget)) {
+            // The Look at target: pose[1] mode, [2] uid or x, [3] y, [4] z,
+            // [5] 1 merges a drag, [6] zero.
+            if (!rig::valid_look_target_request(pose_override->data()))
+                return false;
         } else if (action == EditorAction::SceneSandboxRigDetail) {
             // pose[0] group (rig::DetailGroup), [1] controls 0..3 and [2]
             // controls 4..7 of the group as biased bytes (value + 128, low
@@ -1965,6 +1988,12 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         return false;
     if ((action == EditorAction::SetLensMotionReaction || action == EditorAction::SetWetGround) &&
         (pose_override || !lens_rain::valid_extra_value(value)))
+        return false;
+    // Browse FX star (211): a catalog row id, no pose; the desktop resolves it
+    // against vpk_particles.idx.
+    if (action == EditorAction::SceneAnimFxFavorite &&
+        (pose_override || value != std::floor(value) || value < 0 ||
+         value >= double(sandbox_catalog::particles::kMaxRows)))
         return false;
     if (action == EditorAction::SetAttachBone) {
         EditorBones bones{};
@@ -2547,17 +2576,45 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                 if (first == InterlockedCompareExchange(sequence, 0, 0)) {
                     SceneSandboxConfig decoded{};
                     if (scene_sandbox::decode(block, decoded)) {
-                        try {
-                            std::atomic_store(
-                                &gSceneSandboxWire,
-                                std::make_shared<const SceneSandboxWireBlock>(block));
-                            std::atomic_store(
-                                &gSceneSandboxConfig,
-                                std::make_shared<const SceneSandboxConfig>(decoded));
-                        } catch (...) {
+                        // DLYLGT01 (barn light extension) is published just
+                        // before this block, so it is settled by now. A zero
+                        // sequence means the block was never published (keep
+                        // legacy light values); an odd or torn read skips
+                        // committing this poll so the next tick reads cleanly
+                        // without a 1-frame flash to defaults.
+                        auto* ext_source = source + scene_sandbox::kLightExtPageOffset;
+                        auto* ext_sequence = reinterpret_cast<volatile LONG*>(ext_source + 8);
+                        bool ext_settled = false;
+                        for (int attempt = 0; attempt < 4; ++attempt) {
+                            const LONG ext_first = InterlockedCompareExchange(ext_sequence, 0, 0);
+                            if (!ext_first) {
+                                ext_settled = true;
+                                break;
+                            }
+                            if (ext_first & 1)
+                                continue;
+                            scene_sandbox::LightExtBlock ext{};
+                            std::memcpy(&ext, ext_source, sizeof(ext));
+                            MemoryBarrier();
+                            if (ext_first == InterlockedCompareExchange(ext_sequence, 0, 0)) {
+                                scene_sandbox::apply_light_ext(ext, decoded);
+                                ext_settled = true;
+                                break;
+                            }
                         }
-                        scene_sandbox_runtime::submit_desired(decoded);
-                        gSceneSandboxCleared = false;
+                        if (ext_settled) {
+                            try {
+                                std::atomic_store(
+                                    &gSceneSandboxWire,
+                                    std::make_shared<const SceneSandboxWireBlock>(block));
+                                std::atomic_store(
+                                    &gSceneSandboxConfig,
+                                    std::make_shared<const SceneSandboxConfig>(decoded));
+                            } catch (...) {
+                            }
+                            scene_sandbox_runtime::submit_desired(decoded);
+                            gSceneSandboxCleared = false;
+                        }
                     }
                 }
             }
