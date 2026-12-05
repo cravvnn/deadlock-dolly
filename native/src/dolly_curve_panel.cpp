@@ -1291,7 +1291,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                 for (auto& scale : curve_scales_)
                     scale.fitted = false;
         }
-        if (!curve_editing() && lite_shot_playhead_ != state.playhead) {
+        if (!curve_editing() && !curve_scrubbing_ && !curve_anim_scrubbing_ &&
+            lite_shot_playhead_ != state.playhead) {
             lite_shot_time_ =
                 float(std::clamp(state.playhead, shot_start, std::max(shot_start, shot_end)));
             lite_shot_playhead_ = state.playhead;
@@ -2293,8 +2294,12 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                          (on_ruler || on_playhead)) ||
                         drag_empty) {
                         curve_scrubbing_ = true;
-                        if (state.stage && scene_sandbox_runtime::anim_clock().playing)
-                            scene_sandbox_runtime::set_anim_playing(false);
+                        if (state.stage) {
+                            if (scene_sandbox_runtime::anim_clock().playing)
+                                scene_sandbox_runtime::set_anim_playing(false);
+                            if (state.camera_count > 0)
+                                editor_set_anim_camera_lock(true);
+                        }
                     }
                 }
                 if (io.MouseWheel != 0) {
@@ -2339,8 +2344,8 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                             p[0] = 1;
                             editor_enqueue(EditorAction::SceneAnimTimeline, t, &p);
                         }
-                        if (state.ready && !state.busy && !locked && !state.playing &&
-                            !state.attach_preview)
+                        if (!state.stage && state.ready && !state.busy && !locked &&
+                            !state.playing && !state.attach_preview)
                             editor_enqueue(EditorAction::SeekShot, t);
                     }
                 }
@@ -2533,22 +2538,22 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
         SameLine();
         action_button(state.paused ? "Resume" : "Pause", EditorAction::PlayPause, 74 * s);
         EndDisabled();
-    }
-    EditorCinematicStatus preparation{};
-    const bool have_preparation = editor_cinematic_status(preparation) &&
-                                  preparation.token == cinematic_token_ &&
-                                  preparation.revision == cinematic_revision_;
-    if (cinematic_preparing_) {
-        if (!matching || list.revision != cinematic_revision_ ||
-            IsKeyPressed(ImGuiKey_Escape, false))
-            cinematic_preparing_ = false;
-        else if (have_preparation) {
-            if (preparation.state == 3)
+        EditorCinematicStatus preparation{};
+        const bool have_preparation = editor_cinematic_status(preparation) &&
+                                      preparation.token == cinematic_token_ &&
+                                      preparation.revision == cinematic_revision_;
+        if (cinematic_preparing_) {
+            if (!matching || list.revision != cinematic_revision_ ||
+                IsKeyPressed(ImGuiKey_Escape, false))
                 cinematic_preparing_ = false;
-            else if (preparation.state == 2 && state.ready && !state.busy && state.paused &&
-                     !state.playing && !state.attach_preview && !locked &&
-                     state.camera_count >= 2 && editor_enqueue(EditorAction::PlayPath, 0))
-                cinematic_preparing_ = false;
+            else if (have_preparation) {
+                if (preparation.state == 3)
+                    cinematic_preparing_ = false;
+                else if (preparation.state == 2 && state.ready && !state.busy && state.paused &&
+                         !state.playing && !state.attach_preview && !locked &&
+                         state.camera_count >= 2 && editor_enqueue(EditorAction::PlayPath, 0))
+                    cinematic_preparing_ = false;
+            }
         }
     }
 }
@@ -2566,6 +2571,8 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
     const auto o = GetWindowPos();
     const float win_w = std::max(1120.0f, GetWindowWidth() / s);
     const float y = GetWindowHeight() / s - 47;
+    const auto stage_tl = editor_scene_anim_snapshot();
+    const auto stage_clk = scene_sandbox_runtime::anim_clock();
     k::BeginRegion(o, win_w);
     k::At(17, y - 37);
     k::Text(reason, t::text_dim);
@@ -2573,21 +2580,72 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
     const auto divider = k::Place(win_w - 34, 1);
     GetWindowDrawList()->AddRectFilled(divider.Min, divider.Max, t::U32(t::border_default));
     k::At(17, y);
-    if (k::Button("Play cinematic", 108, k::Btn::Primary,
-                  !state.ready || state.busy || locked || state.camera_count < 2 || !matching ||
-                      state.playing || !state.paused || state.attach_preview ||
-                      cinematic_preparing_)) {
-        EditorCinematicStatus previous{};
-        if (editor_cinematic_status(previous) &&
-            (!cinematic_token_ || std::int32_t(previous.token - cinematic_token_) > 0))
-            cinematic_token_ = previous.token;
-        if (!++cinematic_token_)
-            ++cinematic_token_;
-        CameraPose p{};
-        p[0] = list.revision;
-        if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
-            cinematic_revision_ = list.revision;
-            cinematic_preparing_ = true;
+    if (state.stage) {
+        // Stage mode: play the live timeline + camera path directly in native
+        // with zero seek/skip, looping cleanly to the Anim loop distance.
+        const bool anim_playing = stage_clk.playing;
+        const bool can_stage_play = stage_tl != nullptr && state.ready && !state.busy && !locked &&
+                                    !state.playing && !state.attach_preview;
+        if (k::Button(anim_playing ? "Stop###curve-stage-play"
+                                   : "Play cinematic###curve-stage-play",
+                      108, k::Btn::Primary, !can_stage_play)) {
+            if (anim_playing) {
+                scene_sandbox_runtime::set_anim_playing(false);
+                CameraPose tp{};
+                tp[0] = 1;
+                d.send(EditorAction::SceneAnimTimeline, stage_clk.time, &tp);
+            } else {
+                if (state.camera_count > 0)
+                    editor_set_anim_camera_lock(true);
+                const double play_end = anim::playback_end(*stage_tl);
+                const double now_t =
+                    stage_clk.running ? stage_clk.time : double(stage_tl->playhead);
+                if (now_t >= play_end - 1e-3) {
+                    CameraPose tp{};
+                    tp[0] = 1;
+                    d.send(EditorAction::SceneAnimTimeline, 0.0, &tp);
+                }
+                scene_sandbox_runtime::set_anim_playing(true);
+            }
+        }
+        k::ItemTooltip(anim_playing
+                           ? "Stop Stage playback at the current playhead."
+                           : "Play the Stage camera path and animations live (loops at the Anim "
+                             "loop distance when Loop is on).");
+    } else {
+        if (k::Button("Play cinematic", 108, k::Btn::Primary,
+                      !state.ready || state.busy || locked || state.camera_count < 2 || !matching ||
+                          state.playing || !state.paused || state.attach_preview ||
+                          cinematic_preparing_)) {
+            EditorCinematicStatus previous{};
+            if (editor_cinematic_status(previous) &&
+                (!cinematic_token_ || std::int32_t(previous.token - cinematic_token_) > 0))
+                cinematic_token_ = previous.token;
+            if (!++cinematic_token_)
+                ++cinematic_token_;
+            CameraPose p{};
+            p[0] = list.revision;
+            if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
+                cinematic_revision_ = list.revision;
+                cinematic_preparing_ = true;
+            }
+        }
+        EditorCinematicStatus preparation{};
+        const bool have_preparation = editor_cinematic_status(preparation) &&
+                                      preparation.token == cinematic_token_ &&
+                                      preparation.revision == cinematic_revision_;
+        if (cinematic_preparing_) {
+            if (!matching || list.revision != cinematic_revision_ ||
+                IsKeyPressed(ImGuiKey_Escape, false))
+                cinematic_preparing_ = false;
+            else if (have_preparation) {
+                if (preparation.state == 3)
+                    cinematic_preparing_ = false;
+                else if (preparation.state == 2 && state.ready && !state.busy && state.paused &&
+                         !state.playing && !state.attach_preview && !locked &&
+                         state.camera_count >= 2 && editor_enqueue(EditorAction::PlayPath, 0))
+                    cinematic_preparing_ = false;
+            }
         }
     }
     k::At(135, y);
@@ -2595,13 +2653,14 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
                   !state.ready || state.busy || locked || state.playing ||
                       state.attach_preview || !matching))
         d.send(EditorAction::SeekShot, lite_shot_time_);
-    const auto stage_tl = editor_scene_anim_snapshot();
-    const auto stage_clk = scene_sandbox_runtime::anim_clock();
     char shot[64];
-    if (state.stage && curve_source_ != 0 && stage_tl) {
+    if (state.stage && stage_tl) {
         const double shown_t = stage_clk.running ? stage_clk.time : double(stage_tl->playhead);
-        std::snprintf(shot, sizeof(shot), "%.2f / %.2f s", shown_t,
-                      double(std::max(stage_tl->duration, 0.1f)));
+        const double shown_dur =
+            curve_source_ == 0 && state.duration > 0.0
+                ? state.duration
+                : double(std::max(stage_tl->duration, 0.1f));
+        std::snprintf(shot, sizeof(shot), "%.2f / %.2f s", shown_t, shown_dur);
     } else {
         std::snprintf(shot, sizeof(shot), "%.2f / %.2f s", lite_shot_time_, state.duration);
     }
@@ -2661,36 +2720,25 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
         if (std::abs(speeds[i] - state.playback_speed) < .0001)
             speed = i;
     if (state.stage) {
-        k::At(win_w - 229, y + 7);
+        const bool loop_on = stage_tl != nullptr && stage_tl->loop;
+        const bool loop_live =
+            stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
+        k::At(win_w - 220, y);
+        if (k::Button("Loop###curve-stage-loop", 64,
+                      loop_on ? k::Btn::Primary : k::Btn::Secondary, !loop_live)) {
+            CameraPose tp{};
+            tp[0] = 2;
+            tp[1] = loop_on ? 0 : 1;
+            d.send(EditorAction::SceneAnimTimeline, 0.0, &tp);
+        }
+        k::ItemTooltip(loop_on ? "Loop on: playback repeats at the Anim loop distance."
+                               : "Loop off: playback stops at the Anim loop distance.");
+        k::At(win_w - 144, y + 7);
         k::Text("Speed", t::text_muted);
-        k::At(win_w - 184, y);
+        k::At(win_w - 97, y);
         if (k::Dropdown("##curve-speed", &speed, labels, 7, 80,
                         !state.ready || state.busy || locked))
             d.send(EditorAction::SetPlaybackSpeed, speeds[speed]);
-        const bool anim_playing = stage_clk.playing;
-        const bool anim_can_play =
-            stage_tl != nullptr && state.ready && !state.busy && !locked && !state.playing;
-        k::At(win_w - 95, y);
-        if (k::Button(anim_playing ? "Pause###curve-stage-play" : "Play###curve-stage-play", 78,
-                      anim_playing ? k::Btn::Primary : k::Btn::Secondary, !anim_can_play)) {
-            if (anim_playing) {
-                scene_sandbox_runtime::set_anim_playing(false);
-                CameraPose tp{};
-                tp[0] = 1;
-                d.send(EditorAction::SceneAnimTimeline, stage_clk.time, &tp);
-            } else {
-                const double dur = double(std::max(stage_tl->duration, 0.1f));
-                const double now_t =
-                    stage_clk.running ? stage_clk.time : double(stage_tl->playhead);
-                if (now_t >= dur - 1e-3) {
-                    CameraPose tp{};
-                    tp[0] = 1;
-                    d.send(EditorAction::SceneAnimTimeline, 0.0, &tp);
-                }
-                scene_sandbox_runtime::set_anim_playing(true);
-            }
-        }
-        k::ItemTooltip("Play / Pause Stage animation timeline.");
     } else {
         k::At(win_w - 369, y + 7);
         k::Text("Speed", t::text_muted);

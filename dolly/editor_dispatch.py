@@ -2792,6 +2792,15 @@ def _dispatch(app, event, bridge, *, publish):
         bridge.configure_editor_cinematic(token, revision, 1)
         app._native_cinematic_request = (token, revision)
 
+        status_fn = getattr(getattr(app, "controller", None), "status", None)
+        stage_active = bool(status_fn().get("stage_map")) if callable(status_fn) else False
+        if stage_active:
+            # Stage has no replay to seek before playback; mark ready right away
+            # so PlayPath starts directly without a stop-snap-restart hiccup.
+            bridge.configure_editor_cinematic(token, revision, 2)
+            app._set_time(0)
+            return
+
         def prepare():
             try:
                 return app.controller.seek(snapshot, 0)

@@ -1807,16 +1807,16 @@ static void anim_dock_regressions(const char* output) {
                     require(panel.sandbox_rig_show_bone() == bones_before,
                             "Bones: the pill did not toggle Show bones back");
                 }
-                require(panel.anim_motion_trails() && !panel.anim_onion_ghosts(),
-                        "Blocking: Trails should start on and Ghosts off");
+                require(!panel.anim_motion_trails() && !panel.anim_onion_ghosts(),
+                        "Blocking: Trails and Ghosts should start off");
                 click(center(ghosts));
                 require(panel.anim_onion_ghosts(), "Blocking: the Ghosts pill did not turn on");
                 click(center(ghosts));
                 click(center(trails));
-                require(!panel.anim_onion_ghosts() && !panel.anim_motion_trails(),
-                        "Blocking: the pills did not toggle off");
+                require(!panel.anim_onion_ghosts() && panel.anim_motion_trails(),
+                        "Blocking: Trails did not turn on or Ghosts did not turn off");
                 click(center(trails));
-                require(panel.anim_motion_trails(), "Blocking: the Trails pill did not turn on");
+                require(!panel.anim_motion_trails(), "Blocking: the Trails pill did not turn off");
                 move(ImVec2(-100, -100));
                 settle(20);
             }

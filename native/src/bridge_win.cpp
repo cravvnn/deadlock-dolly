@@ -2528,11 +2528,12 @@ static DWORD WINAPI worker(void*) {
                 }
             }
             renderer_diagnostics_tick(gMemory);
-            // Apply the reversible render relief while the replay is seeking
+            // Apply the reversible render relief while a replay is seeking
             // (the main cause of the vertex-buffer overflow and lingering
             // effects) or the engine's buffer queue is already near capacity.
-            // The editor can opt out per command with kNoSeekRelief.
+            // Stage sessions never seek a replay, so skip relief there.
             seek_relief_tick(
+                !editor_snapshot().stage &&
                 gReliefAllowed.load(std::memory_order_relaxed) &&
                 (gDemoSeeking.load(std::memory_order_relaxed) || overlay_renderer_pressure()));
             ControlHeader control{};

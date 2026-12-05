@@ -484,7 +484,7 @@ public:
     // edited camera's capture hint painted last frame.
     bool anim_empty_camera_hint() const noexcept { return anim_.empty_camera_hint; }
     // 3D blocking overlays (the ruler gutter's Trails / Ghosts pills): motion
-    // trails of the selected object's Move track (on by default) and onion-
+    // trails of the selected object's Move track (off by default) and onion-
     // skin ghosts of the selected character's previous / next Pose keys (off
     // by default). Both hide while recording, playing or in a clean Camera
     // preview.
@@ -887,8 +887,8 @@ private:
         bool cuts_lane_shown = false;
         bool camera_menu_open = false;
         bool empty_camera_hint = false;
-        // 3D blocking overlays: motion trails on, onion-skin ghosts off.
-        bool motion_trails = true;
+        // 3D blocking overlays: motion trails and onion-skin ghosts start off.
+        bool motion_trails = false;
         bool onion_ghosts = false;
     } anim_;
     // The viewport's blocking overlays (motion trail and onion-skin ghosts)

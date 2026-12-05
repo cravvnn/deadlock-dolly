@@ -939,10 +939,15 @@ void render_overlay(IDXGISwapChain* chain) {
     anim_dock_open.store(panel && !state.bone_picker && !state.object_picker &&
                              panel_ui.rail_enabled() && panel_ui.timeline_mode() == 3,
                          std::memory_order_release);
-    // The Anim Camera Lock only lives while its dock shows and the editor
-    // owns a paused (or Stage), unattached camera with at least one camera key.
+    // The Anim Camera Lock lives while the Anim dock shows (or Curves in Stage
+    // mode) and the editor owns a paused (or Stage), unattached camera with at
+    // least one camera key.
+    const bool camera_lock_dock_open =
+        anim_dock_open.load(std::memory_order_acquire) ||
+        (state.stage && panel && !state.bone_picker && !state.object_picker &&
+         panel_ui.rail_enabled() && panel_ui.timeline_mode() == 2);
     if (editor_anim_camera_lock() &&
-        (!anim_dock_open.load(std::memory_order_acquire) || state.playing ||
+        (!camera_lock_dock_open || state.playing ||
          state.attach_preview || !state.camera_count || state.owner != EditorOwner::Panel ||
          (!state.paused && !state.stage)))
         editor_set_anim_camera_lock(false);
