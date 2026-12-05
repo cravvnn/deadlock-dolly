@@ -8353,7 +8353,7 @@
     },
     {
       "path": "native/include/dolly_attach.hpp",
-      "sha256": "1f220776c2ff99cf285e145b65583eab0e7b33131595db4b4e0a95c991983ccb",
+      "sha256": "0aacfdded9ac14b7f2296d5da1152ed8680ea0c832f6661c8fb7171b06a48094",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -10843,7 +10843,7 @@
     },
     {
       "path": "native/src/dolly_attach.cpp",
-      "sha256": "2349619523517ae620cfc2cee02563f1f8e1e32a463dda37ea4f669be5472247",
+      "sha256": "060e35b5049b0b2604f28a745aa70439e9ad9b5985516d022cb1b235b409cb49",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",

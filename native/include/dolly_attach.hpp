@@ -186,20 +186,26 @@ struct AttachSampleFilters {
 
 // Exponential pose smoothing across rendered views. reset() on mode or target
 // changes; apply_anchored follows whole-player movement before filtering, while
-// apply_gimbal runs a 2-stage (cornerless) gimbal smoother across bone motion,
-// player movement, and aim with a soft distance leash.
+// apply_gimbal runs a 2-stage (cornerless) smoother on hero-local bone bob and
+// aim rotation with a tight micro-cushion on whole-player travel so the camera
+// never floats away during runs or dashes.
 class AttachSmoothing {
 public:
     void reset() noexcept;
     bool primed() const noexcept { return primed_; }
     void apply_anchored(CameraPose& pose, const std::array<double, 3>& anchor, double dt,
                         double tau, double max_error) noexcept;
-    void apply_gimbal(CameraPose& pose, double dt, double tau, double max_error) noexcept;
+    void apply_gimbal(CameraPose& pose, const std::array<double, 3>& anchor, double dt,
+                      double tau, double local_max_error, double anchor_max_error) noexcept;
 
 private:
     CameraPose stage1_{};
     CameraPose pose_{};
     std::array<double, 3> anchor_{};
+    std::array<double, 3> anchor_stage1_{};
+    std::array<double, 3> anchor_filtered_{};
+    std::array<double, 3> local_stage1_{};
+    std::array<double, 3> local_filtered_{};
     bool primed_ = false;
 };
 
@@ -221,19 +227,25 @@ inline double attach_smoothing_error_limit(const AttachSegment& segment) noexcep
     const double distance = std::hypot(offset[0], offset[1], offset[2]);
     return std::min(3.0, std::max(0.5, distance * 0.2));
 }
-// Soft world-space gimbal leash for smooth follow: tight near an unhidden
-// first-person head so smoothing never clips back into the face, and generous
-// at third-person offsets so replay micro-skips, stairs and dashes glide.
+// Hero-local bone smoothing leash: tight near an unhidden first-person head so
+// smoothing never clips into the face, and wide enough at third-person offsets
+// to absorb arm/shoulder bob without floating off the hero.
 inline double attach_gimbal_error_limit(const AttachSegment& segment) noexcept {
     const auto& offset = segment.offset;
     const double distance = std::hypot(offset[0], offset[1], offset[2]);
-    const double tau = std::clamp(segment.smoothing, 0.0, kAttachSmoothingLimit);
     const bool hidden = (segment.flags & 2) != 0;
     if (distance < 12.0 && !hidden)
-        return std::clamp(4.0 + distance * 0.35, 4.0, 10.0);
-    if (distance < 12.0)
-        return std::clamp(12.0 + tau * 30.0, 12.0, 48.0);
-    return std::clamp(distance * 0.75 + tau * 45.0, 14.0, 140.0);
+        return std::clamp(2.5 + distance * 0.25, 2.5, 5.5);
+    return std::clamp(distance * 0.30, 5.0, 14.0);
+}
+// Tight micro-cushion on whole-player travel (motion_anchor): softens 1-tick
+// replay hitches and stair steps without ever letting the camera drift away
+// during sprints, strafes or dashes.
+inline double attach_gimbal_anchor_limit(const AttachSegment& segment) noexcept {
+    const auto& offset = segment.offset;
+    const double distance = std::hypot(offset[0], offset[1], offset[2]);
+    const bool hidden = (segment.flags & 2) != 0;
+    return (distance < 12.0 && !hidden) ? 2.5 : 6.0;
 }
 
 // Validate the three floats read at m_vecViewOffset +16/+24/+32.

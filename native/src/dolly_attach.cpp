@@ -279,6 +279,10 @@ void AttachSmoothing::reset() noexcept {
     stage1_.fill(0);
     pose_.fill(0);
     anchor_.fill(0);
+    anchor_stage1_.fill(0);
+    anchor_filtered_.fill(0);
+    local_stage1_.fill(0);
+    local_filtered_.fill(0);
     stage1_[6] = pose_[6] = 16.0 / 9;
 }
 
@@ -290,7 +294,9 @@ void AttachSmoothing::apply_anchored(CameraPose& pose, const std::array<double, 
     }
     if (!primed_ || !(tau > 0) || !(dt > 0)) {
         stage1_ = pose_ = pose;
-        anchor_ = anchor;
+        anchor_ = anchor_stage1_ = anchor_filtered_ = anchor;
+        for (int i = 0; i < 3; ++i)
+            local_stage1_[i] = local_filtered_[i] = pose[i] - anchor[i];
         primed_ = true;
         return;
     }
@@ -312,49 +318,72 @@ void AttachSmoothing::apply_anchored(CameraPose& pose, const std::array<double, 
         for (int i = 0; i < 3; ++i)
             pose_[i] = pose[i] + (pose_[i] - pose[i]) * fraction;
     }
-    anchor_ = anchor;
+    anchor_ = anchor_stage1_ = anchor_filtered_ = anchor;
+    for (int i = 0; i < 3; ++i)
+        local_stage1_[i] = local_filtered_[i] = pose_[i] - anchor[i];
     pose_[6] = pose[6];
     stage1_ = pose_;
     pose = pose_;
 }
 
-void AttachSmoothing::apply_gimbal(CameraPose& pose, double dt, double tau,
-                                   double max_error) noexcept {
-    if (!std::isfinite(max_error) || max_error < 0) {
+void AttachSmoothing::apply_gimbal(CameraPose& pose, const std::array<double, 3>& anchor,
+                                   double dt, double tau, double local_max_error,
+                                   double anchor_max_error) noexcept {
+    if (!finite3(anchor, 1e8) || !std::isfinite(local_max_error) || local_max_error < 0 ||
+        !std::isfinite(anchor_max_error) || anchor_max_error < 0) {
         reset();
         return;
     }
+    std::array<double, 3> raw_local{};
+    for (int i = 0; i < 3; ++i)
+        raw_local[i] = pose[i] - anchor[i];
     if (!primed_ || !(tau > 0) || !(dt > 0)) {
         stage1_ = pose_ = pose;
-        anchor_ = {pose[0], pose[1], pose[2]};
+        anchor_ = anchor_stage1_ = anchor_filtered_ = anchor;
+        local_stage1_ = local_filtered_ = raw_local;
         primed_ = true;
         return;
     }
     dt = std::min(dt, 0.25);
-    // Two equal exponential stages (critically-damped feel, cornerless velocity)
-    // with half time constant per stage so settling time matches the slider tau.
-    const double alpha = 1.0 - std::exp(-dt / std::max(1e-4, tau * 0.5));
-    for (int i = 0; i < 3; ++i) {
-        stage1_[i] += (pose[i] - stage1_[i]) * alpha;
-        pose_[i] += (stage1_[i] - pose_[i]) * alpha;
-    }
-    for (int i = 3; i < 6; ++i) {
-        stage1_[i] += std::remainder(pose[i] - stage1_[i], 360.0) * alpha;
-        pose_[i] += std::remainder(stage1_[i] - pose_[i], 360.0) * alpha;
-    }
-    auto clamp_leash = [&](CameraPose& state) {
+    auto clamp_vec = [](std::array<double, 3>& state, const std::array<double, 3>& target,
+                        double limit) {
         double error_squared = 0;
         for (int i = 0; i < 3; ++i)
-            error_squared += (state[i] - pose[i]) * (state[i] - pose[i]);
-        if (error_squared > max_error * max_error) {
-            const double fraction = max_error / std::sqrt(error_squared);
+            error_squared += (state[i] - target[i]) * (state[i] - target[i]);
+        if (error_squared > limit * limit) {
+            const double fraction = limit / std::sqrt(error_squared);
             for (int i = 0; i < 3; ++i)
-                state[i] = pose[i] + (state[i] - pose[i]) * fraction;
+                state[i] = target[i] + (state[i] - target[i]) * fraction;
         }
     };
-    clamp_leash(stage1_);
-    clamp_leash(pose_);
-    anchor_ = {pose[0], pose[1], pose[2]};
+    // 1. Whole-player travel (anchor): very short high-frequency micro-cushion
+    //    (<= 45 ms, <= 6 u) absorbs 1-tick hitches and stair steps without ever
+    //    floating away from the hero during sprints, strafes or dashes.
+    const double tau_anchor = std::min(tau * 0.15, 0.045);
+    const double alpha_a = 1.0 - std::exp(-dt / std::max(1e-4, tau_anchor * 0.5));
+    for (int i = 0; i < 3; ++i) {
+        anchor_stage1_[i] += (anchor[i] - anchor_stage1_[i]) * alpha_a;
+        anchor_filtered_[i] += (anchor_stage1_[i] - anchor_filtered_[i]) * alpha_a;
+    }
+    clamp_vec(anchor_stage1_, anchor, anchor_max_error);
+    clamp_vec(anchor_filtered_, anchor, anchor_max_error);
+
+    // 2. Hero-local bone bob/whip and aim rotation: full user tau through a
+    //    2-stage critically-damped filter (cornerless velocity, shortest-arc wrap).
+    const double alpha_l = 1.0 - std::exp(-dt / std::max(1e-4, tau * 0.5));
+    for (int i = 0; i < 3; ++i) {
+        local_stage1_[i] += (raw_local[i] - local_stage1_[i]) * alpha_l;
+        local_filtered_[i] += (local_stage1_[i] - local_filtered_[i]) * alpha_l;
+    }
+    clamp_vec(local_stage1_, raw_local, local_max_error);
+    clamp_vec(local_filtered_, raw_local, local_max_error);
+    for (int i = 3; i < 6; ++i) {
+        stage1_[i] += std::remainder(pose[i] - stage1_[i], 360.0) * alpha_l;
+        pose_[i] += std::remainder(stage1_[i] - pose_[i], 360.0) * alpha_l;
+    }
+    for (int i = 0; i < 3; ++i)
+        pose_[i] = anchor_filtered_[i] + local_filtered_[i];
+    anchor_ = anchor;
     stage1_[6] = pose_[6] = pose[6];
     pose = pose_;
 }
@@ -681,7 +710,9 @@ bool resolve_attach_view(const AttachSample& sample, const AttachSegment& segmen
     CameraPose frame = out;
     if (!resolve_attach_pose(sample, point, frame))
         return false;
-    smoothing.apply_gimbal(frame, dt, segment.smoothing, attach_gimbal_error_limit(segment));
+    smoothing.apply_gimbal(frame, sample.motion_anchor, dt, segment.smoothing,
+                           attach_gimbal_error_limit(segment),
+                           attach_gimbal_anchor_limit(segment));
     AttachSample filtered = sample;
     for (int i = 0; i < 3; ++i) {
         filtered.origin[i] = frame[i];

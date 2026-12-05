@@ -825,36 +825,41 @@ void smoothing_behavior() {
     require(near(dolly::attach_smoothing_error_limit(offset), 3.0),
             "An authored offset still has a finite drift limit");
 
-    // Gimbal follow: tight leash near an unhidden 1st-person head, generous at
-    // 3rd-person offsets, and smoothly absorbs 1-tick replay micro-skips.
+    // Gimbal follow: tight hero-local leash near an unhidden 1st-person head,
+    // comfortable bone-bob damping at 3rd-person offsets, and a tight anchor
+    // micro-cushion (<= 6 u) so the camera never floats away during sprints.
     dolly::AttachSegment fp_visible{};
     fp_visible.smoothing = 0.4;
-    require(dolly::attach_gimbal_error_limit(fp_visible) <= 10.0,
+    require(dolly::attach_gimbal_error_limit(fp_visible) <= 5.5 &&
+                dolly::attach_gimbal_anchor_limit(fp_visible) <= 2.5,
             "Unhidden 1st-person gimbal keeps a tight leash");
     dolly::AttachSegment shoulder{};
     shoulder.point = dolly::AttachPoint::bone;
     shoulder.flags = 1;
     shoulder.offset = {-31.5, 26.0, 5.7, 16.4, 0, 0};
     shoulder.smoothing = 0.4;
-    require(dolly::attach_gimbal_error_limit(shoulder) >= 30.0,
-            "Third-person bone camera gets a generous gimbal glide");
+    require(dolly::attach_gimbal_error_limit(shoulder) >= 10.0 &&
+                near(dolly::attach_gimbal_anchor_limit(shoulder), 6.0),
+            "Third-person bone camera smooths bone bob without floating away");
     dolly::AttachSmoothing gimbal;
     dolly::AttachSample skip_sample{};
     skip_sample.valid = true;
     skip_sample.point = dolly::AttachPoint::bone;
-    skip_sample.origin = skip_sample.motion_anchor = {100.0, 200.0, 300.0};
+    skip_sample.origin = {100.0, 200.0, 300.0};
+    skip_sample.motion_anchor = {100.0, 200.0, 260.0};
     skip_sample.angles = skip_sample.aim = {0.0, 0.0, 0.0};
     dolly::CameraPose out{};
     require(dolly::resolve_attach_view(skip_sample, shoulder, out, gimbal, 0.016),
             "Gimbal primes on first frame");
     const double start_x = out[0];
-    // Simulate a 1-tick 10-unit replay micro-skip + 25-degree aim snap.
-    skip_sample.origin = skip_sample.motion_anchor = {110.0, 200.0, 300.0};
+    // Simulate a 1-tick 5-unit replay micro-skip + 10-unit bone bob + 25-degree aim snap.
+    skip_sample.motion_anchor = {105.0, 200.0, 260.0};
+    skip_sample.origin = {115.0, 200.0, 300.0};
     skip_sample.angles = skip_sample.aim = {0.0, 25.0, 0.0};
     require(dolly::resolve_attach_view(skip_sample, shoulder, out, gimbal, 0.016),
             "Gimbal resolves on micro-skip frame");
-    require(std::abs(out[0] - start_x) < 2.0,
-            "Gimbal absorbs a 1-tick micro-skip instead of snapping 1:1");
+    require(std::abs(out[0] - start_x) < 4.5,
+            "Gimbal cushions a 1-tick micro-skip and bone bob instead of snapping 1:1");
     require(out[4] > 0.0 && out[4] < 10.0,
             "Gimbal eases aim turn cleanly on first frame");
 }
@@ -1303,9 +1308,9 @@ void snap_round_trip() {
         require(near(std::sqrt(distance), 100, 1e-6) && dot / std::sqrt(distance) > .999999,
                 "Rigid snap with zero smoothing changed distance or framing");
     }
-    // With Smooth > 0, gimbal follow smoothly absorbs player motion & micro-skips
-    // within the soft leash, then converges cleanly back onto exact bone framing.
-    const double gimbal_limit = dolly::attach_gimbal_error_limit(face);
+    // With Smooth > 0, gimbal follow stays tightly anchored on the hero during
+    // abrupt dashes (never floating away) while smoothing aim & bone motion.
+    const double anchor_limit = dolly::attach_gimbal_anchor_limit(face);
     for (int step = 0; step < 40; ++step) {
         moving.origin = moving.motion_anchor = {
             100.0 + step * 12.0, 200.0 - step * 3.0, 300.0 + (step % 3) * 25.0};
@@ -1319,8 +1324,8 @@ void snap_round_trip() {
         const double dist_to_bone = std::hypot(moving.origin[0] - smoothed[0],
                                                moving.origin[1] - smoothed[1],
                                                moving.origin[2] - smoothed[2]);
-        require(dist_to_bone <= 100.0 + gimbal_limit + 1e-3,
-                "Gimbal follow drifted beyond its soft leash during a dash");
+        require(dist_to_bone <= 100.0 + anchor_limit + 1e-3,
+                "Gimbal follow drifted beyond its tight anchor leash during a dash");
     }
     // Once the player settles, the gimbal smoother converges back onto the exact bone framing.
     moving.origin = moving.motion_anchor = {600.0, 80.0, 300.0};
