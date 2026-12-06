@@ -1,64 +1,52 @@
 # Dolly's redesigned interface
 
-Kara's desktop design and in-game top rail use Dolly's current replay, camera,
-attachment, curve and recording workflows. Existing shot files keep their saved
-camera behavior.
+Kara's desktop design, in-game top rail, left-edge Scene/Rig drawers and NLE
+bottom dock share one shot model across Replay mode and Stage mode. Existing
+shot files keep their saved camera behavior.
 
-- **Replay:** choose the game and replay, sort or filter the library, then use
-  **START**. **Repair...** remains beside the selected replay. Shot files are in
-  the File menu; Stop / restore and startup cancellation are footer controls.
-- **Camera:** capture and edit cameras, curves and attachment in their cards.
-  **Lock vertical aim** remains in Attach Camera. It affects Bone/Weapon aim;
-  Eyes is unaffected. Detach before changing it, then Snap again to keep framing.
-- **Look:** edit depth of field, effect tracks and scene appearance.
-- **Scene:** edit the shot's weather (preset, wind, precipitation, ground and
-  haze), the same settings as the in-game Scene drawer.
-- **Export:** choose the camera source, destination format, encoder, output
-  passes and still-image options. Current MP4, MOV and MKV handling, Players
-  processing, audio and camera exports are retained.
-- **Settings:** graphics profiles, recovery, ReShade and updates remain
-  available, along with Discord Rich Presence and replay mod preferences.
+## Desktop sidebar
 
-In game, the Camera, Follow, Bone Picker, Look, Scene and Export buttons open one
-left drawer at a time. Campaths can stay open alongside it. The Replay / Campaths /
-Curves transport uses the live replay and camera path, including camera timing,
-bank edits, curve gestures and undo/redo. Dropdowns and shortcut hints use the
-current values and bindings.
+- **Replay / Launch Setup:** choose Deadlock and a `.dem` replay (or launch
+  directly into **Stage mode** on Midtown or Hideout), sort or filter replays,
+  toggle **Skip game mods (vanilla assets)**, or use **Repair...** beside a
+  replay. Shot files are in the File menu; **Stop / restore** and startup
+  cancellation sit in the footer.
+- **Camera:** capture and edit camera paths, the unified **Curves** editor,
+  cinematography (**Look At**, **Rack Focus**, **Camera Shake**) and **Attach
+  Camera** (**Lock vertical aim** affects Bone/Weapon aim; Eyes is unaffected).
+- **Look:** edit depth of field, effect tracks, debug views and scene
+  appearance.
+- **Scene:** edit weather (collapsible **Wind**, **Precipitation**, **Ground and
+  haze**, **Sky and fog**, **Lens**), volumetric plumes, placed props, heroes,
+  lights and rigs — the same shot state as the in-game **Scene** and **Rig**
+  drawers.
+- **Export:** choose camera source, container (`MP4`, `MOV`, `MKV`), encoder,
+  fixed-step timing, depth/EXR, world/players/effects passes, audio/Stage SFX
+  reference WAV, camera tracks (`.jsx`/`.usd`/`.crav`) and still-image options.
+- **Controls & Settings:** rebind shortcuts, graphics profiles, recovery,
+  ReShade, updates, Discord Rich Presence and mod preferences.
 
-The rail uses Kara's component layouts: Camera and Follow use narrow drawers;
-Bone, Look, Scene and Export use two columns. Scene holds the shot's weather
-(preset, wind, precipitation, ground and haze) and the classic particles. Bone Picker uses the left-side joint
-panel and view tabs. Numeric fields retain exact entry, and Campaths bank edits
-retain live preview while waiting for the editor's acknowledgement.
-Scene joints use clickable blue circles with contrasting rings. Switch between
-Hero overview and Attached preview at the top of the picker; the duplicate lower
-preview button is removed.
-Campaths keeps **Seek camera**, **Replace selected**, then **Save Path** in
-matching full-width rows. The Replay bar keeps Resume/Pause and the view arrows;
-the Campaths timeline's **Seek here** still seeks along the shot.
-If a saved endpoint falls between recorded replay packets, paused seeking uses
-the next recorded packet while holding the final camera and effects at their
-saved time. It does not extend the shot or relax playback/export range checks.
+## In-game rail, drawers and dock
 
-**F8** shows or hides the complete editor. **Escape** closes open drawers first;
-the next press returns to flying. Text fields and popup dialogs retain Escape
-while they are active. Clicking empty game space closes drawers while keeping
-the editor's input ownership. The transport can be moved by dragging its empty
-background; double-clicking that background returns it to the bottom dock.
+- **Top rail:** **Camera**, **Follow** (Replay only), **Bone Picker**, **Look**
+  and **Export** open one top drawer at a time; **Campaths** on the right stays
+  open alongside them.
+- **Left-edge slide-outs:** **Scene** (**Weather**, **Library**, **Scene**
+  outliner/inspector) and, whenever a hero is placed, **Rig** (FK bones, Limb
+  IK, Quick Poses, Hands, Face morphs, Bodygroups, Look At, Cloth, VPK Clip
+  Browser). Opening a left drawer closes any open top drawer, and vice versa.
+- **Bottom NLE dock:** **Replay** (Replay only), **Campaths**, **Anim** and
+  **Curves** share an NLE ruler, blue vertical playhead needle and bottom
+  mini-map zoom/scroll bar. Drag empty dock background to float it; double-click
+  to return to the bottom dock.
+- **Shortcuts & input:** **F8** shows or hides the editor; **Escape** closes
+  open drawers first, then returns to flying (text fields and popups keep
+  Escape). Clicking empty viewport space closes drawers without releasing input.
+  See the [in-game editor guide](UI_REWORK.md) for the full control reference.
 
-The desktop sticker and backdrop retain the handoff's animation pace. Page
-titles keep Oracle Medium when available; card titles stay at 15 design pixels.
-Inter is bundled under its font license. Oracle faces use the user's available
-fonts with a fallback; Dolly does not distribute the game's fonts.
-The native overlay also reads the verified private Oracle cache. Font sizes
-follow the design's em sizes at each viewport scale.
+## Fonts and classic fallback
 
-The classic overlay remains available for comparison by setting
-`DOLLY_OVERLAY_UI=classic` before starting Dolly. This changes presentation only.
-The redesigned loading-shaders card is compiled into the native UI pack.
-
-The update notice's documented resize glitch remains a separate follow-up.
-Native-caption dialogs and the text-based detailed DOF report retain their
-existing workflows; the handoff does not provide complete redesigned versions
-of every dialog. Offline screenshots and synthetic checks do not establish
-in-game visual or camera-motion acceptance.
+Page titles use Oracle Medium when available (Dolly reads the verified private
+Oracle cache and never distributes game fonts), with bundled Inter for body and
+controls. The classic overlay remains available by setting
+`DOLLY_OVERLAY_UI=classic` before starting Dolly.

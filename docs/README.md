@@ -9,7 +9,7 @@ older screenshots and per-version notes may show controls that have changed.
 | --- | --- |
 | Find controls in Kara's desktop redesign and the in-game top rail | [Redesigned interface](UI_REDESIGN.md) |
 | Install, open a replay, capture cameras, use shortcuts and recover a session | [User guide](USER_GUIDE.md) |
-| Use Camera, Follow, Bone Picker, Look, Export, Campaths and the timelines | [In-game editor](UI_REWORK.md) |
+| Use Camera, Scene Builder, Weather/Plumes, Rigging, Follow, Bone Picker, Look, Export and the NLE timelines (Replay, Campaths, Anim, Curves) | [In-game editor](UI_REWORK.md) |
 | Attach a camera to a replay participant's bone | [Bone Picker](BONE_PICKER.md) |
 | Record video, choose an encoder, capture audio and use ReShade | [Video and ReShade](VIDEO_AND_RESHADE.md) |
 | Export the recorded camera to After Effects, Blender or other USD apps | [Export the camera](VIDEO_AND_RESHADE.md#export-the-camera) |

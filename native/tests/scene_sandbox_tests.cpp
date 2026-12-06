@@ -1279,7 +1279,8 @@ void test_barn_lights() {
     require(light.count == 6 && light.cast_shadows, "shadowed omni is six frusta");
     for (int axis = 0; axis < 3; ++axis)
         close_to(desc_f32(light.descs[0].data(), kBarnDescColor + std::size_t(axis) * 4),
-                 srgb_to_linear(omni.color[axis]) * omni.intensity * kBarnIntensityScale,
+                 static_cast<double>(srgb_to_linear(omni.color[axis])) *
+                     static_cast<double>(omni.intensity) * static_cast<double>(kBarnIntensityScale),
                  "omni color", 1e-2);
     Item unit = omni;
     unit.scale = 1;
