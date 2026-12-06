@@ -91,6 +91,111 @@ class WarmupCleanupTests(unittest.TestCase):
             requests = self._run(True)
         self.assertNotIn("demo_resume; demo_pause", requests)
 
+    def test_settled_start_check_accounts_for_cinema_shake(self):
+        from dolly.cinema import CinemaSettings
+        project = Project(
+            keyframes=[
+                Keyframe(0.0, 7491.373010535055, -611.610046128654, 150.11120559807216,
+                         2.5294810304655586, 1.8759625579705248, 1.3469536883530682,
+                         fov=90.0, aspect_ratio=1.77777778),
+                Keyframe(1.1875, 7480.66177778585, -284.58373690430756, 150.11120559807216,
+                         2.5294810304655586, 1.8759625579705248, 1.3469536883530682,
+                         fov=90.0, aspect_ratio=1.77777778),
+            ],
+            cinema=CinemaSettings(shake_preset="walk", shake_intensity=1.46,
+                                  shake_speed=0.76, shake_seed=1),
+        )
+        frame = project.evaluate(0.0)
+        # Native Mode::Hold pose with Walk shake at t = 0.0 (shifted +1.123 u in X).
+        native = {
+            "paused": True,
+            "tick": 5161,
+            "applied_pose": [
+                7492.496267034988, -611.7491629155546, 150.04457056691228,
+                2.499976280620744, 1.8887023996273755, 1.6836921104707587,
+                1.77777778,
+            ],
+        }
+        # Without the project's cinema settings the raw pose delta (> 1 u) fails.
+        with self.assertRaisesRegex(RuntimeError, "settled shot start"):
+            replay_warmup.ReplayWarmupMixin._check_warmed_native_view(native, frame, 5161)
+        # With cinema settings the shaken pose matches to < 1e-6 and passes.
+        replay_warmup.ReplayWarmupMixin._check_warmed_native_view(
+            native, frame, 5161, project=project, start=0.0)
+        # An actual camera mismatch away from the expected shaken pose still fails closed.
+        drifted = dict(native, applied_pose=[native["applied_pose"][0] + 2.5, *native["applied_pose"][1:]])
+        with self.assertRaisesRegex(RuntimeError, "settled shot start"):
+            replay_warmup.ReplayWarmupMixin._check_warmed_native_view(
+                drifted, frame, 5161, project=project, start=0.0)
+
+    def test_settled_start_check_accounts_for_cinema_look_at(self):
+        from dolly.cinema import CinemaSettings
+        project = Project(
+            keyframes=[
+                Keyframe(0.0, 100.0, 200.0, 50.0, 0.0, 0.0, 2.0, fov=90.0, aspect_ratio=1.77777778),
+                Keyframe(1.0, 110.0, 200.0, 50.0, 0.0, 0.0, 2.0, fov=90.0, aspect_ratio=1.77777778),
+            ],
+            cinema=CinemaSettings(look_at_uid=42, look_at_weight=1.0,
+                                  shake_preset="handheld", shake_intensity=1.0,
+                                  shake_speed=1.0, shake_seed=1),
+        )
+        frame = project.evaluate(0.0)
+        from dolly import cinema
+        offsets = cinema.evaluate_shake("handheld", 1.0, 1.0, 1, 0.0)
+        aimed = {
+            "paused": True,
+            "tick": 100,
+            "applied_pose": [100.2, 199.8, 50.1, -18.5, 132.0, 2.0 + offsets[5], 1.77777778],
+        }
+        replay_warmup.ReplayWarmupMixin._check_warmed_native_view(
+            aimed, frame, 100, project=project, start=0.0)
+        # Origin drift beyond shake radius + 1.0 still fails closed.
+        far = dict(aimed, applied_pose=[120.0, 200.0, 50.0, -18.5, 132.0, 2.0 + offsets[5], 1.77777778])
+        with self.assertRaisesRegex(RuntimeError, "settled shot start"):
+            replay_warmup.ReplayWarmupMixin._check_warmed_native_view(
+                far, frame, 100, project=project, start=0.0)
+
+
+class ReplayTickRateFallbackTests(unittest.TestCase):
+    def test_probe_falls_back_to_demo_info_tick_rate_when_packet_index_unavailable(self):
+        from pathlib import Path
+        from dolly import controller as ctrl
+        from tests.core_helpers import FakeConsole
+
+        class DemoInfoConsole(FakeConsole):
+            def request(self, command, timeout=2.5, *, completion_patterns=(), allow_truncated=False):
+                if command == "demo_goto":
+                    return "Currently playing 100 of 3200 ticks. Minutes:1.67 File:match32.dem\n"
+                if command == "demo_info":
+                    return (
+                        "Demo contents for match32.dem:\n"
+                        "DemoFileHeader:\n"
+                        "  demo_file_stamp: PBDEMS2\n"
+                        "DemoFileInfo:\n"
+                        "  playback_time: 100.0\n"
+                        "  playback_ticks: 3200\n"
+                    )
+                return super().request(command, timeout=timeout,
+                                       completion_patterns=completion_patterns,
+                                       allow_truncated=allow_truncated)
+
+        console = DemoInfoConsole()
+        controller = ctrl.Controller()
+        controller._session = NS(pid=4242, running=True, native=None,
+                                 process=NS(poll=lambda: None), log=lambda *a: None)
+        controller._console = console
+        controller._demo = Path("match32.dem")
+        controller._unlocker_pid = 4242
+        with patch.object(ctrl, "packet_index", return_value=None):
+            result = controller._probe()
+            self.assertAlmostEqual(result["replay_tick_rate"], 32.0)
+            self.assertAlmostEqual(result["demo"]["tick_rate"], 32.0)
+            self.assertAlmostEqual(controller.replay_tick_rate(), 32.0)
+            # Survives replay recovery replacing probe["demo"] with a demo_goto dict.
+            controller._probe_result = dict(controller._probe_result,
+                                            demo={"playing": True, "tick": 200, "name": "match32.dem"})
+            self.assertAlmostEqual(controller.replay_tick_rate(), 32.0)
+
 
 if __name__ == "__main__":
     unittest.main()

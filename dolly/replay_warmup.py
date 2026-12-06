@@ -196,7 +196,7 @@ class ReplayWarmupMixin:
             self._replay_warmup_active = False
 
     @staticmethod
-    def _check_warmed_native_view(native, frame, tick, *, attached=False):
+    def _check_warmed_native_view(native, frame, tick, *, attached=False, project=None, start=0.0):
         if not native.get("paused") or native.get("tick") != tick:
             raise RuntimeError("The replay moved after preparing the settled shot start.")
         pose = native.get("applied_pose")
@@ -205,6 +205,38 @@ class ReplayWarmupMixin:
         # Attached paths resolve their world pose in the native target callback.
         # Their normal typed attachment gates remain responsible for that pose.
         if not attached:
+            if any(not isinstance(value, (int, float)) or isinstance(value, bool)
+                   or not math.isfinite(value) for value in pose):
+                raise RuntimeError("The native camera did not match the settled shot start.")
+            settings = getattr(project, "cinema", None)
+            if settings is not None and (settings.look_at_enabled or settings.shake_enabled):
+                from . import cinema
+                xyz = (frame["x"], frame["y"], frame["z"])
+                angles = (frame["pitch"], frame["yaw"], frame["roll"])
+                if settings.look_at_enabled:
+                    # Look-At aims pitch/yaw toward a live scene target (which
+                    # may be a posed rig bone) while keeping roll and origin;
+                    # procedural shake shifts origin by at most its vector norm
+                    # and roll by its droll component.
+                    shake_radius = 0.0
+                    droll = 0.0
+                    if settings.shake_enabled:
+                        offsets = cinema.evaluate_shake(
+                            settings.shake_preset, settings.shake_intensity,
+                            settings.shake_speed, settings.shake_seed, start)
+                        shake_radius = math.sqrt(sum(c * c for c in offsets[:3]))
+                        droll = offsets[5]
+                    pos_delta = math.sqrt(sum((pose[i] - xyz[i]) ** 2 for i in range(3)))
+                    roll_delta = abs((pose[5] - (angles[2] + droll) + 180) % 360 - 180)
+                    aspect_delta = abs(pose[6] - frame["aspect_ratio"])
+                    if (not math.isfinite(pos_delta) or pos_delta > shake_radius + 1.0
+                            or not math.isfinite(roll_delta) or roll_delta > 1.0
+                            or not math.isfinite(aspect_delta) or aspect_delta > .001):
+                        raise RuntimeError("The native camera did not match the settled shot start.")
+                    return
+                xyz, angles = cinema.apply_camera(project, settings, start, xyz, angles)
+                frame = dict(frame, x=xyz[0], y=xyz[1], z=xyz[2],
+                             pitch=angles[0], yaw=angles[1], roll=angles[2])
             fields = ("x", "y", "z", "pitch", "yaw", "roll", "aspect_ratio")
             for i, name in enumerate(fields):
                 delta = abs(pose[i] - frame[name])

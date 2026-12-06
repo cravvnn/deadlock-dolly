@@ -377,6 +377,20 @@ class PlayerRecordedDemoTests(unittest.TestCase):
                 self.assertIsNone(demo_packets.recorded_by_player(path))
                 self.assertEqual(launcher._validate_demo(path), path.resolve())
 
+    def test_packet_index_accepts_zero_tick_file_header(self):
+        header_fields = b"\x0a\x08PBDEMS2\0\x10\x30"
+        body = record(1, 0, header_fields) + record(7, 32, b"\x01") + record(0, 64)
+        spawn_offset = 16 + len(body)
+        body += record(15, 64, b"\x01")
+        info_offset = 16 + len(body)
+        info_payload = b"\x0d" + struct.pack("<f", 2.0) + b"\x10" + varint(64)
+        body += record(2, 64, info_payload)
+        path = self.demo("tick0_header.dem",
+                         b"PBDEMS2\0" + struct.pack("<II", info_offset, spawn_offset) + body)
+        index = demo_packets.packet_index(path)
+        self.assertIsNotNone(index)
+        self.assertAlmostEqual(index.tick_rate, 32.0)
+
 
 if __name__ == "__main__":
     unittest.main()

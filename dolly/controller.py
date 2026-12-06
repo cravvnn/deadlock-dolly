@@ -942,12 +942,16 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
             index = packet_index(self._demo)
             if index is not None and index.tick_rate:
                 return float(index.tick_rate)
-        demo = self._probe_result.get("demo") if isinstance(self._probe_result, dict) else None
-        if isinstance(demo, dict):
-            rate = demo.get("tick_rate")
-            if (isinstance(rate, (int, float)) and not isinstance(rate, bool)
-                    and math.isfinite(rate) and rate > 0):
-                return float(rate)
+        if isinstance(self._probe_result, dict):
+            demo = self._probe_result.get("demo")
+            candidates = (
+                self._probe_result.get("replay_tick_rate"),
+                demo.get("tick_rate") if isinstance(demo, dict) else None,
+            )
+            for rate in candidates:
+                if (isinstance(rate, (int, float)) and not isinstance(rate, bool)
+                        and math.isfinite(rate) and rate > 0):
+                    return float(rate)
         return None
 
     def _replay_tick_rate_warning(self, project):
@@ -2956,7 +2960,23 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                                   "live_tick_available": info.get("tick") is not None,
                                   "camera_effect_verified": False,
                                   "note": "Command availability only. Visual rotation, framing and DOF must be tested in the installed game."}
-            self._probe_result["replay_tick_rate"] = self.replay_tick_rate()
+            rate = self.replay_tick_rate()
+            if rate is None and capabilities.get("demo_info"):
+                try:
+                    meta = parse_demo_info(self._request("demo_info", allow_error=True))
+                except (ConsoleError, ValueError, RuntimeError):
+                    meta = None
+                if (isinstance(meta, dict) and meta.get("playing")
+                        and self._demo and same_replay_name(self._demo, meta.get("name"))):
+                    meta_rate = meta.get("tick_rate")
+                    if (isinstance(meta_rate, (int, float)) and not isinstance(meta_rate, bool)
+                            and math.isfinite(meta_rate) and meta_rate > 0):
+                        info = dict(info, tick_rate=float(meta_rate))
+                        if meta.get("playback_time") is not None:
+                            info["playback_time"] = meta["playback_time"]
+                        self._probe_result["demo"] = info
+                        rate = float(meta_rate)
+            self._probe_result["replay_tick_rate"] = rate
             native = self._native_bridge()
             if native is not None:
                 native_status = native.status()
@@ -5659,7 +5679,8 @@ class Controller(StageModeMixin, ReplayWarmupMixin, LayerModesMixin, ExportTimin
                     self._require_native_demo(self._native_last_status)
                     if positioned_demo.get("replay_warmup", {}).get("performed"):
                         self._check_warmed_native_view(self._native_last_status, frame, positioned_demo["tick"],
-                            attached=any(key.source != "free" for key in project.all_camera_keys()))
+                            attached=any(key.source != "free" for key in project.all_camera_keys()),
+                            project=project, start=start)
                     if frozen and (not self._native_last_status.get("paused") or
                                    int(self._native_last_status["tick"]) != positioned_demo["tick"]):
                         raise RuntimeError("The replay moved while preparing frozen native preview. Pause it and retry.")

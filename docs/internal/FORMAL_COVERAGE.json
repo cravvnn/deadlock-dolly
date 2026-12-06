@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "4198a06ebe1afe904d79577743093f0059d8bfe9aa2279664e24dfa2e3f2ffa8",
+      "sha256": "0669fa8a8cbde1a84c1bed84962a2369305f9e62e84df4ae06e57a7d884b3f11",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -952,7 +952,7 @@
     },
     {
       "path": "dolly/controller.py",
-      "sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c",
+      "sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -1526,7 +1526,7 @@
     },
     {
       "path": "dolly/demo_packets.py",
-      "sha256": "1884c792525a1f35975b3b5fb5270a7f2bb5cb4be18213644150db7d4762259e",
+      "sha256": "45fdfdef1f59abafa3104bc2079057f3568e7a827b170adb52017efd5a8fbd2e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -5128,7 +5128,7 @@
     },
     {
       "path": "dolly/replay_warmup.py",
-      "sha256": "7cdbecb9e1ef63205f96434e4ce0f391a1aa365d5baac718a5acdc88724a41c6",
+      "sha256": "50904b139f49b78c61d4494c7d8fd09f330bc66bcc0dfaa2e969a0d417da4125",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -15352,7 +15352,7 @@
       "instances": [
         "ArchiveCreateApi"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/AtomicCopy.tla": {
       "path": "dolly/update_worker.py",
@@ -15438,7 +15438,7 @@
         "dolly/CameraSessionJoin.cfg",
         "dolly/CameraSessionJoin-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/CameraSessionModes.tla": {
       "path": "dolly/controller.py",
@@ -15450,7 +15450,7 @@
       "instances": [
         "CameraRetirementApi"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/CaptureRestoreJoin.tla": {
       "path": "dolly/video_export.py",
@@ -15522,7 +15522,7 @@
       "instances": [
         "ConsoleReconnectApi"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/ConsoleStart.tla": {
       "path": "dolly/console.py",
@@ -15579,7 +15579,7 @@
         "dolly/DollyRoot.cfg",
         "dolly/DollyRoot-success.cfg"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/EditorEventQueue.tla": {
       "path": "dolly/editor_session.py",
@@ -15631,7 +15631,7 @@
         "dolly/FollowSelection.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/GameExitClose.tla": {
       "path": "dolly/native_bridge.py",
@@ -15723,7 +15723,7 @@
         "dolly/HudOwnership.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/LaunchRecovery.tla": {
       "path": "dolly/launcher.py",
@@ -15819,7 +15819,7 @@
         "dolly/PlaybackIdentity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/PlaybackStart.tla": {
       "path": "dolly/controller.py",
@@ -15830,7 +15830,7 @@
       "instances": [
         "PlaybackStartApi"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/PlayerFailure.tla": {
       "path": "dolly/video_export.py",
@@ -15878,7 +15878,7 @@
       "configs": [
         "dolly/PreparedShot.cfg"
       ],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/PresetPublish.tla": {
       "path": "dolly/reshade_setup.py",
@@ -16022,7 +16022,7 @@
         "dolly/SceneOpacity.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "86ca294bd6e98b9706dd86024ae499db277bdfe4d9eb70c18e36db663862689c"
+      "owner_utf8_lf_sha256": "fd752f1768029a94117a39901c7bcac47fd7ca0002545deabc8cdd0df3a1f0c7"
     },
     "dolly/ScratchCompletion.tla": {
       "path": "dolly/player_layer.py",
@@ -17749,6 +17749,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.8.2-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.8.3-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24951,7 +24956,7 @@
     }
   ],
   "export_categories": {
-    "metadata/configuration/documentation input": 636,
+    "metadata/configuration/documentation input": 637,
     "implementation/tool": 419,
     "asset/compiled helper input": 29,
     "formal spec/interface": 169,

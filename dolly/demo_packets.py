@@ -163,7 +163,9 @@ def _scan(stream, size, check_cancelled):
         if payload_size > _MAX_PAYLOAD or payload_end > size:
             raise _InvalidIndex("Replay payload outside file")
         if records == 1:
-            if command != 1 or tick != 0xffffffff or payload_size > _MAX_HEADER:
+            # SourceTV stamps the file header with signon tick 0xffffffff; a
+            # player's own ``record`` demo stamps it with tick 0.
+            if command != 1 or tick not in (0, 0xffffffff) or payload_size > _MAX_HEADER:
                 raise _InvalidIndex("Missing initial file header")
             fields = _fields(stream.read(payload_size))
             if fields.get(1) != (2, _MAGIC):
