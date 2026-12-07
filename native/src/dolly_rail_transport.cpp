@@ -54,6 +54,8 @@ float OverlayPanel::docked_transport_height(const EditorSnapshot& state) const {
     return docked_transport_height(state, panel_scale);
 }
 float OverlayPanel::docked_transport_height(const EditorSnapshot& state, float s) const {
+    if (anim_whisper_ && !(curve_view_ && curve_fullscreen_))
+        return 48 * s;
     if (anim_view_)
         return anim_dock_height() * s;
     (void)state;
@@ -69,6 +71,16 @@ ImVec4 OverlayPanel::scene_transport_guard(const EditorSnapshot& state, ImVec2 d
     if (curve_view_ && curve_fullscreen_) {
         const float margin = 12 * scale;
         return ImVec4(0.0f, 0.0f, display.x, display.y - 0.0f * margin);
+    }
+    if (anim_whisper_) {
+        // The Whisper Bar always sits centred at the bottom regardless of any
+        // prior drag offset on the full dock.
+        const float width = std::min(880.0f * scale, display.x - 24.0f * scale);
+        const float height = 40.0f * scale;
+        const float x0 = (display.x - width) * .5f;
+        const float top = display.y - height - 10.0f * scale;
+        return ImVec4(x0 - 8 * scale, top - 8 * scale, x0 + width + 8 * scale,
+                      top + height + 8 * scale);
     }
     const float height = docked_transport_height(state, scale);
     const float width = 1120 * scale;
@@ -105,6 +117,10 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
         }
     }
     const bool curves_full = curve_view_ && curve_fullscreen_;
+    if (anim_whisper_ && !curves_full) {
+        draw_studio_whisper(state);
+        return;
+    }
     const float full_margin = 12 * s;
     const float width = curves_full ? std::max(640 * s, io.DisplaySize.x - 2 * full_margin) : 1120 * s;
     const float height = curves_full ? std::max(341 * s, io.DisplaySize.y - 2 * full_margin)
@@ -114,8 +130,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
     } else {
         const float left = (io.DisplaySize.x - width) * .5f;
         rail_bar_offset_.x = std::clamp(rail_bar_offset_.x, -left, left);
-        rail_bar_offset_.y =
-            std::clamp(rail_bar_offset_.y, -(io.DisplaySize.y - height - 8 * s), 8 * s);
+        // The Studio tool strip rides on the dock's top edge: a dragged dock
+        // stops where the strip would leave the screen.
+        const float top_room =
+            std::max(0.f, io.DisplaySize.y - height - 8 * s - studio_strip_reserve_);
+        rail_bar_offset_.y = std::clamp(rail_bar_offset_.y, -top_room, 8 * s);
         ImGui::SetNextWindowPos(ImVec2(left + rail_bar_offset_.x,
                                        io.DisplaySize.y - height - 8 * s + rail_bar_offset_.y));
     }

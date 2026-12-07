@@ -389,13 +389,14 @@ DEBUG_VIEW_ABI = 1
 DEBUG_VIEW_MAGIC = b"DLYDBGV1"
 DEBUG_VIEW_CONFIG = struct.Struct("<8s4I")
 
-# Optional Scene Builder viewport keys after the debug view block: the six
-# rebindable Move / Rotate / Scale / X / Y / Z chords as (vk, modifiers)
-# pairs. Unpublished, native falls back to G / R / S / X / Y / Z.
+# Optional Scene Builder viewport & studio keys after the debug view block:
+# the 6 Move / Rotate / Scale / X / Y / Z chords + 5 Scene Studio chords
+# (Outliner / Whisper / Search / Drop / Layout) as (vk, modifiers) pairs.
+# Unpublished, native falls back to G / R / S / X / Y / Z / O / T / K / Shift+D / U.
 SCENE_KEYS_OFFSET = 2 * 1024 * 1024 + 60064
 SCENE_KEYS_ABI = 1
 SCENE_KEYS_MAGIC = b"DLYSCNK1"
-SCENE_KEYS = struct.Struct("<8s2I12H")
+SCENE_KEYS = struct.Struct("<8s2I22H")
 
 CAMERA_LIST_OFFSET = 2 * 1024 * 1024 + 23360
 CAMERA_LIST_COUNT = 32

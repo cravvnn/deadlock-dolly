@@ -240,10 +240,10 @@ class EditingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             anim.set_key_value(timeline, "moves", 0, 7, 1.0)  # not a light key
         with self.assertRaises(ValueError):
-            anim.set_key_value(timeline, "moves", 0, 9, 1.0)
+            anim.set_key_value(timeline, "moves", 0, 15, 1.0)
         with self.assertRaises(ValueError):
             anim.set_key_value(timeline, "moves", 0, 0, float("nan"))
-        self.assertEqual(len(anim.MOVE_CHANNELS), 9)
+        self.assertEqual(len(anim.MOVE_CHANNELS), 15)
         self.assertEqual(len(anim.FACE_CURVE_DETAILS), 9)
 
     def test_retime_refuses_a_twin_and_prune_drops_gone_objects(self):
@@ -717,7 +717,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(state.project.anim_timeline["clips"]), 2)
         state = app.shot_history.move(redo=True)
         self.assertEqual(len(state.project.anim_timeline["clips"]), 1)
-        for bad in ([0, 0, 0, 1, 1, 3, 0], [1, 0, 1, 0, 1, 4, 0], [9, 0, 0, 0, 0, 0, 0],
+        for bad in ([0, 0, 0, 1, 1, 3, 0], [1, 0, 1, 0, 1, 64, 0], [9, 0, 0, 0, 0, 0, 0],
                     [2, 1, 0, 0, 0, 0, 0]):
             with self.subTest(pose=bad), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_anim_clip", 0, bad)
@@ -918,7 +918,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(app.history_keys), steps + 2)
         state = app.shot_history.move()
         self.assertEqual(state.project.anim_timeline["moves"][1]["time_s"], 2.0)
-        for bad in ([4, 9, 1.0, 0, 0, 0, 0], [4, 0, 1.0, 0, 1.5, 0, 0],
+        for bad in ([4, 15, 1.0, 0, 0, 0, 0], [4, 0, 1.0, 0, 1.5, 0, 0],
                     [4, 0, 1.0, 2, 1.5, 0, 0], [4, 0, 1.0, 0, 0, 1, 0],
                     [4, 0.5, 1.0, 0, 0, 0, 0], [4, 0, 1.0, 0, 0, 0, 2]):
             with self.subTest(pose=bad), self.assertRaises(ValueError):

@@ -119,7 +119,10 @@ bool decode(const WireBlock& block, Timeline& out) {
     result.autokey = (header.flags & kFlagAutoKey) != 0;
     for (std::uint32_t i = 0; i < header.strip_count; ++i) {
         const WireStrip& row = block.strips[i];
+        const std::uint32_t mask_raw = (row.flags & kStripMaskBits) >> kStripMaskShift;
+        const std::uint32_t weight_raw = (row.flags & kStripWeightBits) >> kStripWeightShift;
         if (!row.uid || !row.clip_id || (row.flags & ~kStripFlags) ||
+            mask_raw >= std::uint32_t(StripMask::Count) || weight_raw > 101u ||
             !time_ok(row.start, kDurationMax) || !finite(row.length) ||
             row.length < kStripMinLength || row.length > kDurationMax ||
             !time_ok(row.trim_in, kTrimMax) || !finite(row.speed) ||
@@ -136,6 +139,9 @@ bool decode(const WireBlock& block, Timeline& out) {
         strip.speed = row.speed;
         strip.loop = (row.flags & kStripLoop) != 0;
         strip.in_place = (row.flags & kStripInPlace) != 0;
+        strip.mask = strip_mask_from_flags(row.flags);
+        strip.additive = (row.flags & kStripAdditive) != 0;
+        strip.weight = strip_weight_from_flags(row.flags);
         result.strips.push_back(strip);
     }
     // A key's easing word: a preset (0..2) or, from ABI 4, Bezier handles.
@@ -397,6 +403,73 @@ bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std:
         return false;
     for (std::size_t bone = 0; bone < count; ++bone)
         out[bone] = blend(a[bone], b[bone], u);
+    return true;
+}
+
+bool bone_in_strip_mask(const rig::BoneClass& cls, StripMask mask) noexcept {
+    switch (mask) {
+    case StripMask::Full:
+        return true;
+    case StripMask::UpperBody:
+        return cls.region == rig::Region::Head || cls.region == rig::Region::Torso ||
+               cls.region == rig::Region::LeftArm || cls.region == rig::Region::RightArm ||
+               cls.region == rig::Region::Extras;
+    case StripMask::LowerBody:
+        return cls.region == rig::Region::LeftLeg || cls.region == rig::Region::RightLeg ||
+               cls.role == rig::Role::Pelvis;
+    case StripMask::Arms:
+        return cls.region == rig::Region::LeftArm || cls.region == rig::Region::RightArm;
+    case StripMask::Head:
+        return cls.region == rig::Region::Head;
+    case StripMask::Count:
+        break;
+    }
+    return true;
+}
+
+bool blend_frames_masked(const rig::BoneTransform* base, const rig::BoneTransform* overlay,
+                         const rig::BoneTransform* rest, const rig::BoneClass* classes,
+                         std::size_t count, StripMask mask, bool additive, float weight,
+                         rig::BoneTransform* out) noexcept {
+    if (!base || !overlay || !out || !finite(weight))
+        return false;
+    const float w = std::clamp(weight, 0.0f, 1.0f);
+    for (std::size_t bone = 0; bone < count; ++bone) {
+        const bool in_mask =
+            mask == StripMask::Full || !classes || bone_in_strip_mask(classes[bone], mask);
+        if (!in_mask || w <= 0.0f) {
+            out[bone] = base[bone];
+            continue;
+        }
+        if (additive && rest) {
+            // Additive delta relative to rest pose: pos += (overlay - rest) * w,
+            // rot = base * slerp(I, inv(rest) * overlay, w).
+            rig::BoneTransform res = base[bone];
+            for (int axis = 0; axis < 3; ++axis)
+                res.position[axis] += (overlay[bone].position[axis] - rest[bone].position[axis]) * w;
+            res.scale = std::max(0.01f, res.scale + (overlay[bone].scale - rest[bone].scale) * w);
+            const rig::Quat r = rest[bone].rotation;
+            const rig::Quat inv_r{-r.x, -r.y, -r.z, r.w};
+            const rig::Quat ov = overlay[bone].rotation;
+            const rig::Quat delta = normalized({
+                inv_r.w * ov.x + inv_r.x * ov.w + inv_r.y * ov.z - inv_r.z * ov.y,
+                inv_r.w * ov.y - inv_r.x * ov.z + inv_r.y * ov.w + inv_r.z * ov.x,
+                inv_r.w * ov.z + inv_r.x * ov.y - inv_r.y * ov.x + inv_r.z * ov.w,
+                inv_r.w * ov.w - inv_r.x * ov.x - inv_r.y * ov.y - inv_r.z * ov.z,
+            });
+            const rig::Quat scaled = slerp(rig::Quat{0.0f, 0.0f, 0.0f, 1.0f}, delta, w);
+            const rig::Quat b = base[bone].rotation;
+            res.rotation = normalized({
+                b.w * scaled.x + b.x * scaled.w + b.y * scaled.z - b.z * scaled.y,
+                b.w * scaled.y - b.x * scaled.z + b.y * scaled.w + b.z * scaled.x,
+                b.w * scaled.z + b.x * scaled.y - b.y * scaled.x + b.z * scaled.w,
+                b.w * scaled.w - b.x * scaled.x - b.y * scaled.y - b.z * scaled.z,
+            });
+            out[bone] = res;
+        } else {
+            out[bone] = blend(base[bone], overlay[bone], w);
+        }
+    }
     return true;
 }
 
@@ -923,7 +996,16 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
     auto in_time = [](double t) { return t >= 0.0 && t <= double(kDurationMax); };
     auto merge_ok = [](double m) { return m == 0.0 || m == 1.0; };
     auto flags_ok = [](double f) {
-        return f >= 0 && f <= double(kStripFlags) && f == std::floor(f);
+        if (f < 0 || f > double(kStripFlags) || f != std::floor(f))
+            return false;
+        const std::uint32_t bits = std::uint32_t(f);
+        if (bits & ~kStripFlags)
+            return false;
+        if (((bits & kStripMaskBits) >> kStripMaskShift) >= std::uint32_t(StripMask::Count))
+            return false;
+        if (((bits & kStripWeightBits) >> kStripWeightShift) > 101u)
+            return false;
+        return true;
     };
     auto speed_ok = [](double v) {
         return v >= double(rig::kClipSpeedMin) - 1e-6 && v <= double(rig::kClipSpeedMax) + 1e-6;
@@ -1038,6 +1120,12 @@ float move_channel_of(const T& key, unsigned channel) noexcept {
     case 6: return key.scale;
     case 7: return key.intensity;
     case 8: return key.softness;
+    case 9: return key.color[0];
+    case 10: return key.color[1];
+    case 11: return key.color[2];
+    case 12: return key.radius;
+    case 13: return key.inner_cone;
+    case 14: return key.outer_cone;
     default: return 0.0f;
     }
 }
@@ -1061,8 +1149,16 @@ bool set_move_channel(MoveKey& key, unsigned channel, float value) noexcept {
         key.scale = std::clamp(value, 0.05f, 20.0f);
     else if (channel == 7)
         key.intensity = std::clamp(value, 0.0f, 100.0f);
-    else
+    else if (channel == 8)
         key.softness = std::clamp(value, 0.0f, 1.0f);
+    else if (channel >= 9 && channel <= 11)
+        key.color[channel - 9] = std::clamp(value, 0.0f, 1.0f);
+    else if (channel == 12)
+        key.radius = std::clamp(value, kRadiusMin, kRadiusMax);
+    else if (channel == 13)
+        key.inner_cone = std::clamp(value, 0.0f, kInnerConeMax);
+    else if (channel == 14)
+        key.outer_cone = std::clamp(value, kOuterConeMin, kOuterConeMax);
     return true;
 }
 
@@ -1115,7 +1211,7 @@ bool sample_curve(const Timeline& timeline, bool face, std::uint32_t uid, unsign
 const char* curve_unit(bool face, unsigned channel) noexcept {
     if (face)
         return "";
-    if (channel >= 3 && channel < 6)
+    if ((channel >= 3 && channel < 6) || channel == 13 || channel == 14)
         return "\xC2\xB0";
     if (channel == 6)
         return "x";

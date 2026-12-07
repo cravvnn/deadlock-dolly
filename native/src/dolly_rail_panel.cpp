@@ -116,12 +116,14 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
                        ImGuiWindowFlags_NoScrollWithMouse;
-    // Smooth chrome fade while a tile drag or a gizmo gesture owns the pointer.
-    // The 3D scene overlay is drawn elsewhere and never fades.
+    // Smooth chrome fade (UX1) while a tile drag, gizmo, bone ring, IK drag,
+    // orbit or RMB flight owns the viewport. The 3D overlay never fades.
     {
-        const float fade_target =
-            (d.sandbox.drag_active || d.sandbox.gizmo.active || d.sandbox.ring.active) ? .14f
-                                                                                         : 1.f;
+        const bool acting =
+            d.sandbox.drag_active || d.sandbox.gizmo.active || d.sandbox.ring.active ||
+            d.sandbox.ik_drag.active || d.sandbox.orbit.active || d.sandbox.fly.active ||
+            state.owner == EditorOwner::Flight;
+        const float fade_target = acting ? .14f : 1.f;
         if (reduced_motion_)
             d.ui_fade_alpha = fade_target;
         else {
@@ -133,10 +135,21 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         }
         rail_chrome_alpha_ = d.ui_fade_alpha;
     }
+    handle_studio_hotkeys(state);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, previous.Alpha * d.ui_fade_alpha);
     bool hovered_ui = false;
+    const bool studio_mode = studio_layout_active(state) && !rail_picker_mode_;
+    if (studio_mode) {
+        draw_studio_overlay(state);
+    } else {
+        studio_strip_reserve_ = 0;
+        for (auto& rect : studio_rects_)
+            rect = ImVec4();
+    }
     float next_x = origin + 59 * s;
     for (unsigned tab : order) {
+        if (studio_mode)
+            break;
         if (rail_picker_mode_ && tab != 5) {
             rail_drawer_rects_[tab] = ImVec4();
             rail_tab_rects_[tab] = ImVec4();
@@ -290,7 +303,7 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     // compete with the top rail and the transport stays untouched: Weather /
     // Scene (tab 6) and, while the scene holds a character, Rig (tab 7) right
     // below it. The two closed pills are centred together as one pair.
-    {
+    if (!studio_mode) {
         // Kara's 22 px drawer pad on the left, top and bottom; on the right the
         // 44 px handle strip is the only gutter, so the 20 px stacked icon sits
         // centred with 12 px either side and no doubled right padding.
@@ -536,6 +549,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         }
     }
     draw_kara_transport(state);
+    if (!studio_mode && studio_palette_open_)
+        draw_studio_palette(state);
     // The floating Browse clips popup (Rig drawer) sits above every drawer.
     if (!rail_picker_mode_)
         draw_clip_popup(state);

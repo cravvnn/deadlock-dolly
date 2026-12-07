@@ -20,10 +20,13 @@ class SceneBuilderBindingTests(unittest.TestCase):
     def test_defaults_labels_and_stable_action_table(self):
         defaults = default_action_bindings()
         self.assertEqual([defaults[name].label for name in SCENE_BUILDER_ACTIONS],
-                         ["G", "R", "S", "X", "Y", "Z"])
+                         ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U"])
         self.assertEqual([ACTION_LABELS[name] for name in SCENE_BUILDER_ACTIONS],
                          ["Move object", "Rotate object", "Scale object",
-                          "Lock X axis", "Lock Y axis", "Lock Z axis"])
+                          "Lock X axis", "Lock Y axis", "Lock Z axis",
+                          "Toggle Scene Outliner", "Collapse / expand timeline",
+                          "Quick search palette", "Drop object to surface",
+                          "Toggle Studio / Classic layout"])
         # The 26-entry wire action table (an ABI) is untouched.
         self.assertEqual(len(ACTION_ORDER), 26)
         self.assertEqual(len(ACTION_IDS), 26)
@@ -45,6 +48,15 @@ class SceneBuilderBindingTests(unittest.TestCase):
             validate_action_bindings({"scene_rotate": EditorBinding("G")})
         with self.assertRaises(ValueError):
             validate_action_bindings({"scene_axis_y": EditorBinding("X")})
+        with self.assertRaisesRegex(ValueError, "Quick search palette"):
+            validate_action_bindings({"scene_outliner": EditorBinding("K")})
+        with self.assertRaisesRegex(ValueError, "Toggle Studio / Classic layout"):
+            validate_action_bindings({"scene_whisper": EditorBinding("U")})
+        # Scene Studio keys also reject overlaps with Replay shortcuts in both directions.
+        with self.assertRaisesRegex(ValueError, "Pause / resume replay and Quick search palette"):
+            validate_action_bindings({"scene_search": EditorBinding("P")})
+        with self.assertRaisesRegex(ValueError, "Pause / resume replay and Quick search palette"):
+            validate_action_bindings({"play_pause": EditorBinding("K")})
         # Clearing one frees its key for another.
         bindings = validate_action_bindings({"scene_move": None, "scene_rotate": EditorBinding("G")})
         self.assertIsNone(bindings["scene_move"])
@@ -67,8 +79,8 @@ class SceneBuilderBindingTests(unittest.TestCase):
                 raw["action_bindings"].pop(name)
             path.write_text(json.dumps(raw), encoding="utf-8")
             loaded = load_settings(path)
-            self.assertEqual([loaded.action_bindings[name].key for name in SCENE_BUILDER_ACTIONS],
-                             ["G", "R", "S", "X", "Y", "Z"])
+            self.assertEqual([loaded.action_bindings[name].label for name in SCENE_BUILDER_ACTIONS],
+                             ["G", "R", "S", "X", "Y", "Z", "O", "T", "K", "Shift+D", "U"])
             # A rebinding round-trips.
             changed = dict(loaded.action_bindings)
             changed["scene_move"] = EditorBinding("T", ctrl=True)
@@ -80,7 +92,7 @@ class SceneBuilderBindingTests(unittest.TestCase):
 class SceneKeysWireTests(unittest.TestCase):
     def test_layout_follows_the_debug_view_block(self):
         self.assertEqual(editor_wire.SCENE_KEYS_OFFSET, 2 * 1024 * 1024 + 60064)
-        self.assertEqual(editor_wire.SCENE_KEYS.size, 40)
+        self.assertEqual(editor_wire.SCENE_KEYS.size, 60)
         self.assertGreaterEqual(editor_wire.SCENE_KEYS_OFFSET,
                                 editor_wire.DEBUG_VIEW_OFFSET + editor_wire.DEBUG_VIEW_CONFIG.size)
         self.assertLessEqual(editor_wire.SCENE_KEYS_OFFSET + editor_wire.SCENE_KEYS.size,
@@ -95,7 +107,9 @@ class SceneKeysWireTests(unittest.TestCase):
         magic, sequence, abi, *keys = editor_wire.SCENE_KEYS.unpack(packed)
         self.assertEqual((magic, sequence, abi), (b"DLYSCNK1", 6, 1))
         self.assertEqual(keys, [ord("G"), 0, ord("R"), 5, 0, 0,
-                                ord("X"), 0, ord("Y"), 0, ord("Z"), 0])
+                                ord("X"), 0, ord("Y"), 0, ord("Z"), 0,
+                                ord("O"), 0, ord("T"), 0, ord("K"), 0,
+                                ord("D"), 4, ord("U"), 0])
         with self.assertRaises(ValueError):
             editor_wire.pack_scene_keys(2, {"scene_move": "G"})
 
@@ -103,8 +117,8 @@ class SceneKeysWireTests(unittest.TestCase):
         header = (Path(__file__).resolve().parents[1] / "native" / "include" / "dolly_editor.hpp")
         text = header.read_text(encoding="utf-8")
         self.assertIn("kEditorSceneKeysOffset = 2 * 1024 * 1024 + 60064", text)
-        self.assertIn("sizeof(EditorSceneKeysConfig) == 40", text)
-        self.assertEqual(struct.calcsize("<8s2I12H"), 40)
+        self.assertIn("sizeof(EditorSceneKeysConfig) == 60", text)
+        self.assertEqual(struct.calcsize("<8s2I22H"), 60)
 
 
 if __name__ == "__main__":

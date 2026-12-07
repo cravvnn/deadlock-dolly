@@ -90,7 +90,7 @@ the viewport:
   and **S** (scale) with **X** / **Y** / **Z** axis locks, numeric typing and
   **F** to focus the camera on the selection.
 - Light controls include color, intensity, radius, inner/outer cones, softness,
-  **Ortho outer cone**, **Volumetric fog** and reflections-only lighting.
+  **Ortho outer cone** and **Volumetric fog**.
 
 ## Rigging, Posing and Clips
 

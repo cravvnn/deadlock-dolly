@@ -248,6 +248,8 @@ ImGuiKey imgui_key_for_vk(unsigned vk) noexcept {
     }
 }
 
+}  // namespace
+
 // A fresh press of the configured Scene Builder chord. `loose` ignores held
 // scrub keys for a chord without modifiers, so Ctrl / Shift / Alt shaping a
 // modal transform never block X / Y / Z.
@@ -261,8 +263,8 @@ bool scene_chord_pressed(SceneKey key, bool loose) {
     return held == binding.modifiers || (loose && binding.modifiers == 0);
 }
 
-// Human-readable label of a Scene Builder chord for the modal HUD ("X",
-// "Shift+X", "Mouse4", "Comma"); "" when unbound.
+// Human-readable label of a Scene Builder chord for the modal HUD / Studio
+// chrome ("X", "Shift+D", "Mouse4", "K"); "" when unbound.
 void scene_key_label(SceneKey key, char* out, std::size_t size) {
     if (!size)
         return;
@@ -310,6 +312,8 @@ void scene_key_label(SceneKey key, char* out, std::size_t size) {
                   (binding.modifiers & 2u) ? "Alt+" : "",
                   (binding.modifiers & 4u) ? "Shift+" : "", base);
 }
+
+namespace {
 
 // Small camera-facing quad, used for the object marker and axis tips.
 void diamond(ImDrawList* dl, ImVec2 centre, float radius, ImU32 colour) {
@@ -1462,21 +1466,23 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // The Scene drawer is the left-edge slide-out now, so the viewport stays
     // pickable whenever objects exist even while every drawer is closed: flying
     // in Native Camera then pressing F8 always lets you click a placed prop.
+    const bool studio_mode = studio_layout_active(state) && !rail_picker_mode_;
     const bool scene_drawer_open = rail_scene_drawer_open();
     // Rig drawer: posing mode. The object gizmo steps aside for the bone
     // rings and dots, and every opening of the drawer shows the bones.
-    const bool rig_mode = rail_rig_drawer_open();
+    const bool rig_mode =
+        studio_mode ? studio_rig_mode() : rail_rig_drawer_open();
     if (rig_mode && !sandbox.rig_drawer_seen)
         sandbox.rig_show_bone = true;
     sandbox.rig_drawer_seen = rig_mode;
     clip_browser_frame(d);
-    const bool scene_page = sandbox.page == 1 || sandbox.page == 2;
+    const bool scene_page = studio_mode || sandbox.page == 1 || sandbox.page == 2;
     auto& io = ImGui::GetIO();
     // The scene window covers the stage and is created before the rail, so the
     // rail, its drawers and the transport stay on top for input and pixels.
     // Drops and gizmos are refused geometrically over any of that chrome.
     const float scale = rail_layout_scale(io.DisplaySize);
-    const float top = 74 * scale;
+    const float top = studio_mode ? 0.0f : 74 * scale;
     const float display_w = io.DisplaySize.x, display_h = io.DisplaySize.y;
     bool over_drawer = false;
     // Closed left-edge pills included: rail_drawer_rect(6) / (7) is the pill
@@ -1531,7 +1537,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     update_viewport_orbit(state, !in_scene);
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
-        ((scene_drawer_open && scene_page) ||
+        ((studio_mode && !rail_other_drawer_open()) ||
+         (scene_drawer_open && scene_page) ||
          (scene_count > 0 && !rail_other_drawer_open() &&
           (!scene_drawer_open || scene_page)));
     auto abandon = [&] {
@@ -3545,6 +3552,17 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             sandbox_pointer_consumed_ = true;
             sandbox.rig_bone_viewport_uid = 0;
             const unsigned index = unsigned(hit);
+            const std::uint64_t bit = index < 64u ? (1ull << index) : 0ull;
+            if (io.KeyShift && bit) {
+                if (sandbox.selected < scene_count && sandbox.selected < 64u)
+                    sandbox.multi_select_mask |= (1ull << sandbox.selected);
+                if ((sandbox.multi_select_mask & bit) && sandbox.multi_select_mask != bit)
+                    sandbox.multi_select_mask &= ~bit;
+                else
+                    sandbox.multi_select_mask |= bit;
+            } else {
+                sandbox.multi_select_mask = bit;
+            }
             if (index != sandbox.selected) {
                 sandbox.selected = index;
                 sandbox.select_pending = true;
@@ -3862,6 +3880,91 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 d.send(EditorAction::SceneSandboxFocusCamera, selected, &p);
             } else {
                 d.send(EditorAction::SceneSandboxFocusCamera, selected);
+            }
+        } else if (has_selected &&
+                   (sandbox.drop_to_surface_req || scene_chord_pressed(SceneKey::Drop, false))) {
+            sandbox.drop_to_surface_req = false;
+            std::uint64_t mask = sandbox.multi_select_mask;
+            if (selected < 64u)
+                mask |= (1ull << selected);
+            bool dropped_any = false;
+            for (unsigned idx = 0; idx < scene_count && idx < 64u; ++idx) {
+                if (!(mask & (1ull << idx)))
+                    continue;
+                const auto& item = scene.items[idx];
+                // Bone-attached children use local offsets relative to their parent;
+                // never teleport them with raw world coordinates.
+                rig::BoneTransform held_frame{};
+                if (sandbox_held_frame(scene, scene_count, rig_poses.get(), item.uid, held_frame))
+                    continue;
+                double pose[7]{};
+                world_of(item, pose);
+                float hit_z = float(pose[2]);
+                if (weather_runtime::ground_height_at(float(pose[0]), float(pose[1]),
+                                                      float(pose[2]) + 48.0f, hit_z)) {
+                    CameraPose p{};
+                    p[0] = pose[0];
+                    p[1] = pose[1];
+                    p[2] = double(hit_z);
+                    p[3] = pose[3];
+                    p[4] = pose[4];
+                    p[5] = pose[5];
+                    p[6] = pose[6];
+                    if (d.send(EditorAction::SceneSandboxTransform, idx, &p))
+                        dropped_any = true;
+                }
+            }
+            if (dropped_any)
+                clear_sandbox_override();
+        }
+    }
+    if (sandbox.selected >= scene_count)
+        sandbox.drop_to_surface_req = false;
+
+    // Track 1D: Multi-select highlight rings & Centroid/Active pivot crosshair.
+    if (scene_count > 0) {
+        const std::uint64_t valid_mask =
+            scene_count >= 64u ? ~0ull : ((1ull << scene_count) - 1ull);
+        sandbox.multi_select_mask &= valid_mask;
+        unsigned multi_count = 0;
+        Vec3 centroid{0.0, 0.0, 0.0};
+        for (unsigned idx = 0; idx < scene_count && idx < 64u; ++idx) {
+            if (!(sandbox.multi_select_mask & (1ull << idx)))
+                continue;
+            ++multi_count;
+            double wp[7]{};
+            world_of(scene.items[idx], wp);
+            centroid[0] += wp[0];
+            centroid[1] += wp[1];
+            centroid[2] += wp[2];
+        }
+        if (multi_count > 1u) {
+            for (unsigned idx = 0; idx < scene_count && idx < 64u; ++idx) {
+                if (!(sandbox.multi_select_mask & (1ull << idx)))
+                    continue;
+                double wp[7]{};
+                world_of(scene.items[idx], wp);
+                VisualizationPoint pt{};
+                if (project_visualization_point(view, {wp[0], wp[1], wp[2]}, pt)) {
+                    dl->AddCircle(ImVec2(pt.x, pt.y), 14.0f * scale,
+                                  IM_COL32(0x50, 0xAA, 0xFF, 0xCC), 20, 1.5f * scale);
+                }
+            }
+            Vec3 pivot = {centroid[0] / multi_count, centroid[1] / multi_count,
+                          centroid[2] / multi_count};
+            if (sandbox.group_pivot_mode == 1 && sandbox.selected < scene_count) {
+                double ap[7]{};
+                world_of(scene.items[sandbox.selected], ap);
+                pivot = {ap[0], ap[1], ap[2]};
+            }
+            VisualizationPoint cp{};
+            if (project_visualization_point(view, pivot, cp)) {
+                const ImU32 col = IM_COL32(0x50, 0xAA, 0xFF, 0xEE);
+                dl->AddCircle(ImVec2(cp.x, cp.y), 8.0f * scale, col, 20, 1.6f * scale);
+                dl->AddLine(ImVec2(cp.x - 13 * scale, cp.y), ImVec2(cp.x + 13 * scale, cp.y), col,
+                            1.4f * scale);
+                dl->AddLine(ImVec2(cp.x, cp.y - 13 * scale), ImVec2(cp.x, cp.y + 13 * scale), col,
+                            1.4f * scale);
             }
         }
     }

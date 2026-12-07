@@ -980,10 +980,11 @@ EditorBinding editor_binding_snapshot(EditorAction action) noexcept {
     }
     return binding;
 }
-// Scene Builder viewport chords (DLYSCNK1): the editor's G / R / S / X / Y / Z
-// defaults unless a test rebinds them.
-EditorBinding scene_keys_stub[kSceneKeyCount]{{'G', 0}, {'R', 0}, {'S', 0},
-                                               {'X', 0}, {'Y', 0}, {'Z', 0}};
+// Scene Builder viewport & studio chords (DLYSCNK1): defaults unless rebound.
+EditorBinding scene_keys_stub[kSceneKeyCount]{
+    {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
+    {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0},
+};
 EditorBinding editor_scene_key(SceneKey key) noexcept {
     return unsigned(key) < kSceneKeyCount ? scene_keys_stub[unsigned(key)] : EditorBinding{};
 }
@@ -994,7 +995,8 @@ bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mas
         const auto& binding = scene_keys_stub[index];
         if (!binding.vk || binding.vk != vk)
             continue;
-        if (binding.modifiers == modifiers || (index >= 3 && binding.modifiers == 0))
+        if (binding.modifiers == modifiers ||
+            (index >= 3 && index <= 5 && binding.modifiers == 0))
             return true;
     }
     return false;
@@ -4781,6 +4783,7 @@ static void shader_notice_regressions(float scale) {
 #include "anim_dock_regressions.hpp"
 #include "stage_dock_regressions.hpp"
 #include "stage_ui_regressions.hpp"
+#include "studio_ui_regressions.hpp"
 // The drag-start surface snapshot (no GPU): every depth format decodes row by
 // row with its real pitch and texel stride, sky and invalid texels read as
 // empty, a Ready snapshot answers O(1) lookups, a session without scene depth
@@ -4952,10 +4955,21 @@ int main(int argc, char** argv) {
             scene_gizmo_regressions(nullptr);
             stage_dock_regressions();
             stage_ui_captures(nullptr);
+            studio_ui_regressions(nullptr, ImVec2(1280, 720), 1.0f, "720p");
+            studio_ui_regressions(nullptr, ImVec2(1920, 1080), 1.0f, "1080p");
+            studio_ui_regressions(nullptr, ImVec2(2560, 1440), 1.0f, "1440p");
+            studio_ui_regressions(nullptr, ImVec2(3840, 2160), 1.5f, "2160p");
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-stage") == 0) {
             stage_ui_captures(argv[2]);
+            return 0;
+        }
+        if (argc == 3 && std::strcmp(argv[1], "--rail-studio") == 0) {
+            studio_ui_regressions(argv[2], ImVec2(1280, 720), 1.0f, "720p");
+            studio_ui_regressions(argv[2], ImVec2(1920, 1080), 1.0f, "1080p");
+            studio_ui_regressions(argv[2], ImVec2(2560, 1440), 1.0f, "1440p");
+            studio_ui_regressions(argv[2], ImVec2(3840, 2160), 1.5f, "2160p");
             return 0;
         }
         if (argc == 3 && std::strcmp(argv[1], "--rail-motion") == 0) {

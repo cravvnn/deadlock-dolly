@@ -37,6 +37,7 @@ from .ui.scale import chars, enable_dpi_awareness, even_px, px, ui_scale
 from .ui.stage_page import end_gap
 from .ui.sidebar import Sidebar
 from dolly.editor_actions import (ACTION_LABELS, ACTION_ORDER, OBJECT_PICKER_ENABLED, SCENE_BUILDER_ACTIONS,
+                                   SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
                                    default_action_bindings)
 from dolly.replays import discover_replays, find_replay_folder, parse_launch_options
 from dolly.bindings import CaptureBinding, DEFAULT_BINDING
@@ -206,8 +207,8 @@ def take_estimate_text(app):
                and app.video_source.get() == "Player POV")
         if pov or (not stage and len(keys) == 1 and keys[0].source == "attach"):
             duration = float(app.video_pov_duration.get())
-        elif len(keys) >= 2:
-            duration = app.project.duration
+        elif app.project.is_playable_shot():
+            duration = app.project.shot_duration()
         else:
             return None
         fixed = bool(app.video_fixed_step.get())
@@ -1962,7 +1963,8 @@ class DollyApp:
         # The generated endpoint belongs to this take, not the authored shot.
         # Keep the single attached view editable for another chosen duration.
         self._bone_take_project = copy.deepcopy(bone_project)
-        project = self._pov_project or bone_project or (Project.from_dict(self.project.to_dict()) if len(self.project.keyframes) >= 2 else None)
+        project = self._pov_project or bone_project or (
+            self.project.playable_copy() if self.project.is_playable_shot() else None)
         frozen = False if pov else self.frozen.get()
         if frozen and project is not None:
             self._warn_frozen_tracks()
@@ -2380,9 +2382,9 @@ class DollyApp:
         """Preflight estimate; actual capture uses the completed color take's count."""
         player_layer.validate_engine_rate(base.fps, base.speed)
         project = project or getattr(self, "_pov_project", None) or self.project
-        if project is None or len(project.keyframes) < 2:
+        if project is None or not project.is_playable_shot():
             raise RuntimeError("The players layer needs a camera path so its frames match the color take.")
-        frames = int(math.ceil(project.duration * base.fps / base.speed - 1e-6))
+        frames = int(math.ceil(project.shot_duration() * base.fps / base.speed - 1e-6))
         if not player_layer.MIN_FRAMES <= frames <= player_layer.MAX_FRAMES:
             raise RuntimeError("The players layer supports %d..%d frames at %d FPS."
                                % (player_layer.MIN_FRAMES, player_layer.MAX_FRAMES, base.fps))
@@ -3183,8 +3185,9 @@ class DollyApp:
             "Replay": ("play_pause", "seek_back", "seek_forward"),
             "Interface": ("panel", "game_ui", "framing_grid", "object_picker", "reshade"),
             "Movement": ACTION_ORDER[12:],
-            # The Scene Builder tab's rebindable viewport transforms (G / R / S, X / Y / Z).
-            "Object Transforms": SCENE_BUILDER_ACTIONS,
+            # The Scene Builder tab's rebindable viewport transforms and Studio controls.
+            "Object Transforms": SCENE_TRANSFORM_ACTIONS,
+            "Scene Studio": SCENE_STUDIO_ACTIONS,
         }
         records = [(action, "Toggle ReShade menu" if action == "reshade" else ACTION_LABELS[action], group)
                    for group, actions in groups.items() for action in actions
@@ -4345,7 +4348,8 @@ class DollyApp:
                       or dict(getattr(self, "_anim_idle", None) or {})),
                 anim_playhead=float(getattr(self, "_anim_playhead", 0.0) or 0.0),
                 anim_playhead_epoch=int(getattr(self, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF,
-                anim_autokey=bool(getattr(self, "_anim_autokey_enabled", False)))
+                anim_autokey=bool(getattr(self, "_anim_autokey_enabled", False)),
+                cameras=self.project)
         except Exception:  # a closed or old bridge must not block the desktop edit
             LOG.debug("Scene sandbox publication skipped", exc_info=True)
 

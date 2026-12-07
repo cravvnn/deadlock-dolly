@@ -2781,24 +2781,36 @@ void editor_framing_checks() {
         require(editor_scene_key(SceneKey::Move).vk == 'G' &&
                     editor_scene_key(SceneKey::Rotate).vk == 'R' &&
                     editor_scene_key(SceneKey::AxisZ).vk == 'Z' &&
-                    editor_scene_key(SceneKey::Scale).modifiers == 0,
-                "Scene Builder keys did not default to G / R / S / X / Y / Z");
-        require(editor_scene_key_matches('R', 0) && !editor_scene_key_matches('R', 1),
+                    editor_scene_key(SceneKey::Scale).modifiers == 0 &&
+                    editor_scene_key(SceneKey::Outliner).vk == 'O' &&
+                    editor_scene_key(SceneKey::Whisper).vk == 'T' &&
+                    editor_scene_key(SceneKey::Search).vk == 'K' &&
+                    editor_scene_key(SceneKey::Drop).vk == 'D' &&
+                    editor_scene_key(SceneKey::Drop).modifiers == 4 &&
+                    editor_scene_key(SceneKey::StudioLayout).vk == 'U',
+                "Scene Builder keys did not default to G/R/S/X/Y/Z and O/T/K/Shift+D/U");
+        require(editor_scene_key_matches('R', 0) && !editor_scene_key_matches('R', 1) &&
+                    editor_scene_key_matches('K', 0) && !editor_scene_key_matches('K', 3) &&
+                    editor_scene_key_matches('D', 4) && !editor_scene_key_matches('D', 0),
                 "Scene Builder chord match ignored the modifiers");
         std::vector<unsigned char> keys_memory(kMappingBytes);
         EditorSceneKeysConfig keys{};
         std::memcpy(keys.magic, "DLYSCNK1", 8);
         keys.sequence = 2;
         keys.abi = kEditorSceneKeysAbi;
-        const std::uint16_t chords[kSceneKeyCount][2]{{'T', 0}, {'R', 1}, {0, 0},
-                                                      {'X', 0}, {'Y', 0}, {'Z', 4}};
+        const std::uint16_t chords[kSceneKeyCount][2]{
+            {'T', 0}, {'R', 1}, {0, 0}, {'X', 0}, {'Y', 0}, {'Z', 4},
+            {'O', 0}, {'H', 0}, {'K', 1}, {'D', 4}, {'U', 0},
+        };
         std::memcpy(keys.keys, chords, sizeof(chords));
         std::memcpy(keys_memory.data() + kEditorSceneKeysOffset, &keys, sizeof(keys));
         editor_worker_tick(keys_memory.data(), true);
         require(editor_scene_key(SceneKey::Move).vk == 'T' &&
                     editor_scene_key(SceneKey::Rotate).modifiers == 1 &&
                     editor_scene_key(SceneKey::Scale).vk == 0 &&
-                    editor_scene_key(SceneKey::AxisZ).modifiers == 4,
+                    editor_scene_key(SceneKey::AxisZ).modifiers == 4 &&
+                    editor_scene_key(SceneKey::Search).modifiers == 1 &&
+                    editor_scene_key(SceneKey::Whisper).vk == 'H',
                 "Scene Builder keys did not publish");
         require(!editor_scene_key_matches('G', 0) && editor_scene_key_matches('R', 1) &&
                     !editor_scene_key_matches('R', 0),
@@ -2811,8 +2823,10 @@ void editor_framing_checks() {
                     editor_scene_key(SceneKey::Move).modifiers == 0,
                 "Invalid Scene Builder modifiers replaced the published block");
         // Back to the defaults for the rest of the smoke.
-        const std::uint16_t defaults[kSceneKeyCount][2]{{'G', 0}, {'R', 0}, {'S', 0},
-                                                        {'X', 0}, {'Y', 0}, {'Z', 0}};
+        const std::uint16_t defaults[kSceneKeyCount][2]{
+            {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
+            {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0},
+        };
         std::memcpy(keys.keys, defaults, sizeof(defaults));
         keys.sequence = 8;
         std::memcpy(keys_memory.data() + kEditorSceneKeysOffset, &keys, sizeof(keys));

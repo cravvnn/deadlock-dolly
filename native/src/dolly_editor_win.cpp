@@ -991,8 +991,11 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
         return EditorBinding{};
     if (auto keys = std::atomic_load(&gSceneKeysConfig))
         return EditorBinding{keys->keys[index][0], keys->keys[index][1]};
-    constexpr std::uint16_t kDefaults[kSceneKeyCount]{'G', 'R', 'S', 'X', 'Y', 'Z'};
-    return EditorBinding{kDefaults[index], 0};
+    constexpr std::uint16_t kDefaults[kSceneKeyCount][2]{
+        {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
+        {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0},
+    };
+    return EditorBinding{kDefaults[index][0], kDefaults[index][1]};
 }
 bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mask) noexcept {
     for (unsigned index = 0; index < kSceneKeyCount; ++index) {
@@ -1001,7 +1004,8 @@ bool editor_scene_key_matches(unsigned vk, unsigned modifiers, std::uint32_t mas
         const EditorBinding binding = editor_scene_key(SceneKey(index));
         if (!binding.vk || binding.vk != vk)
             continue;
-        if (binding.modifiers == modifiers || (index >= 3 && binding.modifiers == 0))
+        if (binding.modifiers == modifiers ||
+            (index >= 3 && index <= 5 && binding.modifiers == 0))
             return true;
     }
     return false;

@@ -786,20 +786,34 @@ static_assert(kEditorDebugViewOffset >= kEditorCinematicOffset + sizeof(EditorCi
               "Debug view config follows cinematic status");
 static_assert(kEditorDebugViewOffset + sizeof(EditorDebugViewConfig) <= 2 * 1024 * 1024 + 61440,
               "Debug view config fits the existing mapping");
-// Optional Scene Builder viewport keys after the debug view block: the six
-// rebindable Move / Rotate / Scale and X / Y / Z axis-lock chords, each as
-// (vk, modifiers) with Ctrl 1, Alt 2, Shift 4; vk 0 is a cleared action.
-// Unpublished (tests, standalone), the keys are G / R / S / X / Y / Z.
+// Optional Scene Builder viewport & studio keys after the debug view block:
+// the 6 Move / Rotate / Scale / X / Y / Z chords + 5 Scene Studio chords
+// (Outliner / Whisper / Search / Drop / Layout), each as (vk, modifiers) with
+// Ctrl 1, Alt 2, Shift 4; vk 0 is a cleared action.
+// Unpublished (tests, standalone), defaults are G/R/S/X/Y/Z and O/T/K/Shift+D/U.
 constexpr std::size_t kEditorSceneKeysOffset = 2 * 1024 * 1024 + 60064;
 constexpr std::uint32_t kEditorSceneKeysAbi = 1;
-enum class SceneKey : unsigned { Move = 0, Rotate, Scale, AxisX, AxisY, AxisZ, Count };
+enum class SceneKey : unsigned {
+    Move = 0,
+    Rotate,
+    Scale,
+    AxisX,
+    AxisY,
+    AxisZ,
+    Outliner,
+    Whisper,
+    Search,
+    Drop,
+    StudioLayout,
+    Count
+};
 constexpr unsigned kSceneKeyCount = unsigned(SceneKey::Count);
 struct EditorSceneKeysConfig {
     char magic[8];
     std::uint32_t sequence, abi;
     std::uint16_t keys[kSceneKeyCount][2];
 };
-static_assert(sizeof(EditorSceneKeysConfig) == 40, "Python scene keys layout");
+static_assert(sizeof(EditorSceneKeysConfig) == 60, "Python scene keys layout");
 static_assert(offsetof(EditorSceneKeysConfig, sequence) == 8, "Seqlocked block layout");
 static_assert(kEditorSceneKeysOffset >= kEditorDebugViewOffset + sizeof(EditorDebugViewConfig),
               "Scene keys follow the debug view config");

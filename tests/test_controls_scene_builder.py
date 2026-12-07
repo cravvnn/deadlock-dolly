@@ -178,10 +178,14 @@ class ControlsSceneBuilderTests(unittest.TestCase):
         self.assertEqual(view.active_tab, TAB_REPLAY)
 
     def test_scene_builder_actions_land_on_their_card_whatever_their_group(self):
-        view = self.build(REPLAY_RECORDS + (("scene_scale", ACTION_LABELS["scene_scale"], "Camera"),))
+        view = self.build(REPLAY_RECORDS + (("scene_scale", ACTION_LABELS["scene_scale"], "Camera"),
+                                            ("scene_search", ACTION_LABELS["scene_search"], "Camera")))
         self.assertIn("Object Transforms", view.groups)
+        self.assertIn("Scene Studio", view.groups)
         view.select_tab(TAB_SCENE_BUILDER)
         self.assertTrue(view.rows["scene_scale"].visible)
+        self.assertTrue(view.rows["scene_search"].visible)
+        self.assertEqual(view.binding_buttons["scene_search"].cget("text"), "K")
         self.assertFalse(view.groups["Camera"].visible)
 
 

@@ -364,6 +364,7 @@ struct LoadSlot {
     std::atomic<std::uint32_t> length{0};
     std::atomic<std::uint32_t> state{0};  // 0 empty, 1 pending, 2 ready, 3 failed
     std::atomic<void*> handle{nullptr};
+    std::atomic<std::uint32_t> last_used_tick{0};
     void* manifest = nullptr;
     std::uint32_t start_tick = 0;
     char path[scene_sandbox::kModelBytes]{};
@@ -1298,10 +1299,67 @@ LoadSlot* find_slot(const char* path) noexcept {
         if (slot.hash.load(std::memory_order_acquire) != hash ||
             slot.length.load(std::memory_order_acquire) != length)
             continue;
-        if (std::memcmp(slot.path, path, length) == 0)
+        if (std::memcmp(slot.path, path, length) == 0) {
+            slot.last_used_tick.store(gTicks.load(std::memory_order_relaxed),
+                                      std::memory_order_relaxed);
             return &slot;
+        }
     }
     return nullptr;
+}
+
+bool slot_in_use(const LoadSlot& slot) noexcept {
+    const std::size_t length = slot.length.load(std::memory_order_acquire);
+    if (!length || length >= sizeof(slot.path))
+        return false;
+    for (std::size_t index = 0; index < gLiveCount; ++index) {
+        if (!gLive[index].state.is_light && std::strcmp(gLive[index].state.model, slot.path) == 0)
+            return true;
+    }
+    if (gDragPreview.object && std::strcmp(gDragPreview.model, slot.path) == 0)
+        return true;
+    if (const auto desired = gDesired) {
+        const std::size_t count =
+            std::min<std::size_t>(desired->count, scene_sandbox::kMaxItems);
+        for (std::size_t index = 0; index < count; ++index) {
+            if (!desired->items[index].is_light &&
+                std::strcmp(desired->items[index].model, slot.path) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
+void release_manifest(void*& manifest) noexcept;
+
+LoadSlot* evict_lru_slot() noexcept {
+    LoadSlot* victim = nullptr;
+    std::uint32_t oldest = ~0u;
+    for (auto& slot : gSlots) {
+        const auto st = LoadState(slot.state.load(std::memory_order_acquire));
+        if (st != LoadState::Ready && st != LoadState::Failed)
+            continue;
+        if (slot_in_use(slot))
+            continue;
+        const std::uint32_t used = slot.last_used_tick.load(std::memory_order_relaxed);
+        if (!victim || used < oldest) {
+            victim = &slot;
+            oldest = used;
+        }
+    }
+    if (!victim)
+        return nullptr;
+    release_manifest(victim->manifest);
+    void* handle = victim->handle.exchange(nullptr, std::memory_order_acq_rel);
+    if (handle)
+        InterlockedDecrement(reinterpret_cast<volatile LONG*>(
+            static_cast<unsigned char*>(handle) + kResourceRefcount));
+    victim->state.store(std::uint32_t(LoadState::Empty), std::memory_order_release);
+    victim->hash.store(0, std::memory_order_release);
+    victim->length.store(0, std::memory_order_release);
+    victim->last_used_tick.store(0, std::memory_order_relaxed);
+    std::memset(victim->path, 0, sizeof(victim->path));
+    return victim;
 }
 
 bool init_resource_name(unsigned char* name, const char* path) noexcept {
@@ -1396,70 +1454,80 @@ bool manifest_done(void* manifest) noexcept {
 void request_model(const char* path) noexcept {
     if (!path || !path[0] || find_slot(path))
         return;
-    for (auto& slot : gSlots) {
-        if (slot.hash.load(std::memory_order_relaxed))
-            continue;
-        std::memset(slot.path, 0, sizeof(slot.path));
-        std::snprintf(slot.path, sizeof(slot.path), "%s", path);
-        slot.length.store(std::uint32_t(std::strlen(slot.path)), std::memory_order_relaxed);
-        slot.handle.store(nullptr, std::memory_order_relaxed);
-        slot.manifest = nullptr;
-        slot.start_tick = gTicks.load(std::memory_order_relaxed);
-        alignas(16) unsigned char name[kResourceNameBytes]{};
-        if (!init_resource_name(name, slot.path)) {
-            slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
-            slot.hash.store(hash_path(slot.path), std::memory_order_release);
-            ++gLoadRevision;
-            set_error(Error::ModelFailed, "The engine refused the model resource name.");
-            return;
+    LoadSlot* target = nullptr;
+    for (auto& candidate : gSlots) {
+        if (!candidate.hash.load(std::memory_order_relaxed)) {
+            target = &candidate;
+            break;
         }
-        bool fallback = false;
-        if (void* resident = try_acquire_resident_handle(name, fallback)) {
-            slot.handle.store(resident, std::memory_order_release);
-            slot.state.store(std::uint32_t(LoadState::Ready), std::memory_order_release);
-            slot.hash.store(hash_path(slot.path), std::memory_order_release);
-            ++gLoadRevision;
-            return;
-        }
-        if (fallback) {
-            slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
-            slot.hash.store(hash_path(slot.path), std::memory_order_release);
-            ++gLoadRevision;
-            set_error(Error::ModelFailed, "A stock model resolved to the engine error fallback; the row is skipped.");
-            return;
-        }
-        // Enqueue a non-blocking async manifest into CResourceSystem's own
-        // streaming queue (slot 22, blocking = 0) so engine worker + render
-        // threads stream the VMDL without blocking the frame.
-        void* manifest = nullptr;
-        if (gRequestGroup && gResource) {
-            const char* name_ptr = slot.path;
-            ResourceManifestLoadDesc desc{};
-            desc.count = 1;
-            desc.names = &name_ptr;
-            desc.blocking = 0;
-            desc.immediate = 0;
-            desc.context = "dolly_sandbox";
-            desc.priority = 0xFFu;
-            __try {
-                manifest = gRequestGroup(gResource, &desc);
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                manifest = nullptr;
-            }
-        }
-        if (!manifest) {
-            slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
-            slot.hash.store(hash_path(slot.path), std::memory_order_release);
-            ++gLoadRevision;
-            set_error(Error::ModelFailed, "ResourceSystem013 refused the async model manifest.");
-            return;
-        }
-        slot.manifest = manifest;
-        slot.state.store(std::uint32_t(LoadState::Pending), std::memory_order_release);
-        slot.hash.store(hash_path(slot.path), std::memory_order_release);
+    }
+    if (!target)
+        target = evict_lru_slot();
+    if (!target) {
+        set_error(Error::ModelFailed, "The Scene sandbox model cache is full.");
         return;
     }
-    set_error(Error::ModelFailed, "The Scene sandbox model cache is full.");
+    LoadSlot& slot = *target;
+    std::memset(slot.path, 0, sizeof(slot.path));
+    std::snprintf(slot.path, sizeof(slot.path), "%s", path);
+    slot.length.store(std::uint32_t(std::strlen(slot.path)), std::memory_order_relaxed);
+    slot.handle.store(nullptr, std::memory_order_relaxed);
+    slot.manifest = nullptr;
+    const std::uint32_t now_tick = gTicks.load(std::memory_order_relaxed);
+    slot.start_tick = now_tick;
+    slot.last_used_tick.store(now_tick, std::memory_order_relaxed);
+    alignas(16) unsigned char name[kResourceNameBytes]{};
+    if (!init_resource_name(name, slot.path)) {
+        slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
+        slot.hash.store(hash_path(slot.path), std::memory_order_release);
+        ++gLoadRevision;
+        set_error(Error::ModelFailed, "The engine refused the model resource name.");
+        return;
+    }
+    bool fallback = false;
+    if (void* resident = try_acquire_resident_handle(name, fallback)) {
+        slot.handle.store(resident, std::memory_order_release);
+        slot.state.store(std::uint32_t(LoadState::Ready), std::memory_order_release);
+        slot.hash.store(hash_path(slot.path), std::memory_order_release);
+        ++gLoadRevision;
+        return;
+    }
+    if (fallback) {
+        slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
+        slot.hash.store(hash_path(slot.path), std::memory_order_release);
+        ++gLoadRevision;
+        set_error(Error::ModelFailed, "A stock model resolved to the engine error fallback; the row is skipped.");
+        return;
+    }
+    // Enqueue a non-blocking async manifest into CResourceSystem's own
+    // streaming queue (slot 22, blocking = 0) so engine worker + render
+    // threads stream the VMDL without blocking the frame.
+    void* manifest = nullptr;
+    if (gRequestGroup && gResource) {
+        const char* name_ptr = slot.path;
+        ResourceManifestLoadDesc desc{};
+        desc.count = 1;
+        desc.names = &name_ptr;
+        desc.blocking = 0;
+        desc.immediate = 0;
+        desc.context = "dolly_sandbox";
+        desc.priority = 0xFFu;
+        __try {
+            manifest = gRequestGroup(gResource, &desc);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            manifest = nullptr;
+        }
+    }
+    if (!manifest) {
+        slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
+        slot.hash.store(hash_path(slot.path), std::memory_order_release);
+        ++gLoadRevision;
+        set_error(Error::ModelFailed, "ResourceSystem013 refused the async model manifest.");
+        return;
+    }
+    slot.manifest = manifest;
+    slot.state.store(std::uint32_t(LoadState::Pending), std::memory_order_release);
+    slot.hash.store(hash_path(slot.path), std::memory_order_release);
 }
 
 void poll_pending_models() noexcept {
@@ -2189,12 +2257,40 @@ void timeline_clip(RigState& state, const Item& item, const rig::Pose* pose,
             if (blend) {
                 state.fade_a.resize(bones);
                 state.fade_b.resize(bones);
+                const anim::Strip& top_strip = *layers[1].strip;
+                const bool masked_or_add =
+                    top_strip.mask != anim::StripMask::Full || top_strip.additive ||
+                    top_strip.weight < 0.995f;
+                const rig::BoneClass* cls =
+                    state.classes.size() == bones ? state.classes.data() : nullptr;
+                const rig::BoneTransform* rest_ptr =
+                    base.bind_local.size() == bones ? base.bind_local.data() : nullptr;
                 sampled = sample(0, state.fade_a.data()) && sample(1, state.fade_b.data()) &&
-                          anim::blend_frames(state.fade_a.data(), state.fade_b.data(), bones,
-                                             layers[1].weight,
-                                             state.clip_pose.bind_local.data());
+                          (masked_or_add
+                               ? anim::blend_frames_masked(
+                                     state.fade_a.data(), state.fade_b.data(), rest_ptr, cls, bones,
+                                     top_strip.mask, top_strip.additive,
+                                     top_strip.weight * layers[1].weight,
+                                     state.clip_pose.bind_local.data())
+                               : anim::blend_frames(state.fade_a.data(), state.fade_b.data(), bones,
+                                                    layers[1].weight,
+                                                    state.clip_pose.bind_local.data()));
             } else {
-                sampled = sample(dominant, state.clip_pose.bind_local.data());
+                const anim::Strip& only = *layers[dominant].strip;
+                const bool masked_or_add =
+                    only.mask != anim::StripMask::Full || only.additive || only.weight < 0.995f;
+                if (masked_or_add && base.bind_local.size() == bones) {
+                    state.fade_b.resize(bones);
+                    const rig::BoneClass* cls =
+                        state.classes.size() == bones ? state.classes.data() : nullptr;
+                    sampled = sample(dominant, state.fade_b.data()) &&
+                              anim::blend_frames_masked(base.bind_local.data(), state.fade_b.data(),
+                                                        base.bind_local.data(), cls, bones,
+                                                        only.mask, only.additive, only.weight,
+                                                        state.clip_pose.bind_local.data());
+                } else {
+                    sampled = sample(dominant, state.clip_pose.bind_local.data());
+                }
             }
         } catch (...) {
             sampled = false;
@@ -3509,47 +3605,44 @@ bool write_object_matrix(void* object, const rig::Matrix3x4& matrix) noexcept {
     }
 }
 
-// Every attached prop onto its bone: the parent's socket or any-bone frame
-// from its last solve, else the parent row's own root (still loading, a static
-// fallback or a skeleton without that bone), else its offset as world (the
-// parent row is gone). Runs after every solve of the tick.
+void update_barn_light(Owned& owned, const Item& item, void* world) noexcept;
+void update_light_object(void* object, const Item& item) noexcept;
+
+// Track 1A: Parent Anything to Anything (full scene hierarchy).
+// Resolves props, lights (CreateLightObject + Barn), plumes and rigs attached
+// to any parent object or character socket/bone, in topological parent-first
+// order with cycle protection (up to depth 8). Runs after every solve of the tick.
 void follow_attached(const Config& config) noexcept {
-    std::uint32_t attached = 0;
-    for (std::size_t index = 0; index < gLiveCount; ++index) {
-        Owned& owned = gLive[index];
-        if (!owned.object || owned.rig || owned.state.is_light || owned.barn_count)
-            continue;
-        const rig::Pose* pose = attached_pose(owned.state.uid);
-        if (!pose)
-            continue;
-        const Item* item = config.find(owned.state.uid);
-        if (!item)
-            continue;
-        const rig::PropAttach& attach = pose->attach;
-        rig::BoneTransform frame{};
-        frame.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
-        const Owned* parent = find_owned(attach.parent);
+    void* world_ptr = gWorld.load(std::memory_order_acquire);
+    std::array<rig::BoneTransform, scene_sandbox::kMaxItems> solved_world{};
+    std::array<bool, scene_sandbox::kMaxItems> has_solved{};
+    std::array<bool, scene_sandbox::kMaxItems> eff_vis_table{};
+    for (std::size_t i = 0; i < gLiveCount; ++i) {
+        const Item* it = config.find(gLive[i].state.uid);
+        eff_vis_table[i] = !it || it->visible();
+    }
+
+    auto resolve_parent_frame = [&](const rig::PropAttach& attach, rig::BoneTransform& frame,
+                                    bool& parent_visible) -> bool {
+        parent_visible = true;
+        std::size_t parent_idx = gLiveCount;
+        const Owned* parent = find_owned(attach.parent, &parent_idx);
         const Item* parent_item = config.find(attach.parent);
-        const bool parent_visible = !parent_item || parent_item->visible();
-        const bool eff_visible = item->visible() && parent_visible;
-        Item effective = *item;
-        if (eff_visible)
-            effective.flags |= scene_sandbox::kRowVisible;
-        else
-            effective.flags &= ~scene_sandbox::kRowVisible;
-        const std::int8_t vis_byte = eff_visible ? 1 : 0;
-        if (owned.attached_visible != vis_byte) {
-            sync_flags(owned.object, effective);
-            owned.attached_visible = vis_byte;
-        }
-        // A socket or any bone of the parent's last solve; a bone this
-        // skeleton lacks (or a non-finite frame) rides on the parent's root.
-        const bool on_rig =
-            parent && parent->rig &&
+        if (parent_idx < gLiveCount)
+            parent_visible = eff_vis_table[parent_idx];
+        else if (parent_item)
+            parent_visible = parent_item->visible();
+        if (parent && parent->rig &&
             rig::resolve_attach_frame(attach, parent->rig->skeleton.names,
                                       parent->rig->world_frames, parent->rig->attach_frames,
-                                      parent->rig->attach_valid, frame);
-        if (!on_rig && parent_item) {
+                                      parent->rig->attach_valid, frame)) {
+            return true;
+        }
+        if (parent_idx < gLiveCount && has_solved[parent_idx]) {
+            frame = solved_world[parent_idx];
+            return true;
+        }
+        if (parent_item) {
             scene_sandbox::Transform transform{};
             if (scene_sandbox::build_transform(*parent_item, transform)) {
                 for (int axis = 0; axis < 3; ++axis)
@@ -3557,14 +3650,89 @@ void follow_attached(const Config& config) noexcept {
                 frame.scale = transform.scale;
                 frame.rotation = {transform.quat[0], transform.quat[1], transform.quat[2],
                                   transform.quat[3]};
+                return true;
             }
         }
-        rig::BoneTransform world{};
-        if (!rig::attached_world(frame, item->position, item->angles, item->scale, world))
-            continue;
-        ++attached;
-        if (write_object_matrix(owned.object, rig::to_matrix(world)))
-            sync_drop_shadow(owned, effective);
+        return false;
+    };
+
+    std::uint32_t attached = 0;
+    // Multi-pass topological resolution (up to 8 levels deep) with cycle guard.
+    for (int pass = 0; pass < 8; ++pass) {
+        bool progressed = false;
+        for (std::size_t index = 0; index < gLiveCount; ++index) {
+            if (has_solved[index])
+                continue;
+            Owned& owned = gLive[index];
+            if (!owned.object && !owned.barn_count)
+                continue;
+            const rig::Pose* pose = attached_pose(owned.state.uid);
+            if (!pose)
+                continue;
+            const Item* item = config.find(owned.state.uid);
+            if (!item)
+                continue;
+            const rig::PropAttach& attach = pose->attach;
+            // Cycle guard: never attach to self, and wait if parent is itself attached & unsolved.
+            if (attach.parent == owned.state.uid)
+                continue;
+            std::size_t parent_idx = gLiveCount;
+            if (find_owned(attach.parent, &parent_idx) && attached_pose(attach.parent) &&
+                !has_solved[parent_idx] && pass < 7) {
+                continue;
+            }
+            rig::BoneTransform frame{};
+            frame.rotation = {0.0f, 0.0f, 0.0f, 1.0f};
+            bool parent_visible = true;
+            resolve_parent_frame(attach, frame, parent_visible);
+            const bool eff_visible = item->visible() && parent_visible;
+            eff_vis_table[index] = eff_visible;
+            Item effective = *item;
+            if (eff_visible)
+                effective.flags |= scene_sandbox::kRowVisible;
+            else
+                effective.flags &= ~scene_sandbox::kRowVisible;
+
+            rig::BoneTransform world{};
+            if (!rig::attached_world(frame, item->position, item->angles, item->scale, world))
+                continue;
+            solved_world[index] = world;
+            has_solved[index] = true;
+            progressed = true;
+            ++attached;
+
+            const std::int8_t vis_byte = eff_visible ? 1 : 0;
+            if (owned.state.is_light || owned.barn_count) {
+                double local[7]{item->position[0], item->position[1], item->position[2],
+                                item->angles[0],   item->angles[1],   item->angles[2],
+                                item->scale};
+                double wpose[7]{};
+                if (rig::attached_pose_to_world(frame, local, wpose)) {
+                    for (int axis = 0; axis < 3; ++axis) {
+                        effective.position[axis] = float(wpose[axis]);
+                        effective.angles[axis] = float(wpose[axis + 3]);
+                    }
+                    if (owned.barn_count) {
+                        update_barn_light(owned, effective, world_ptr);
+                    } else if (owned.object) {
+                        update_light_object(owned.object, effective);
+                        if (owned.attached_visible != vis_byte) {
+                            sync_flags(owned.object, effective);
+                            owned.attached_visible = vis_byte;
+                        }
+                    }
+                }
+            } else if (owned.object) {
+                if (owned.attached_visible != vis_byte) {
+                    sync_flags(owned.object, effective);
+                    owned.attached_visible = vis_byte;
+                }
+                if (write_object_matrix(owned.object, rig::to_matrix(world)))
+                    sync_drop_shadow(owned, effective, owned.rig != nullptr);
+            }
+        }
+        if (!progressed)
+            break;
     }
     gAttachedProps.store(attached, std::memory_order_relaxed);
 }

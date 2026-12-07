@@ -219,7 +219,7 @@ if(WIN32)
     # online dependency fetches or third-party installer are needed to build.
     add_library(dolly_overlay STATIC
         src/dolly_overlay_win.cpp src/dolly_weather_runtime_win.cpp src/dolly_lens_rain_runtime_win.cpp
-        src/dolly_rail_panel.cpp src/dolly_rail_icons.cpp src/dolly_overlay_assets.cpp
+        src/dolly_rail_panel.cpp src/dolly_studio_panel.cpp src/dolly_rail_icons.cpp src/dolly_overlay_assets.cpp
         src/dolly_rail_kit.cpp src/dolly_rail_fields.cpp src/dolly_rail_drawers.cpp src/dolly_rail_transport.cpp
         src/dolly_overlay_panel.cpp src/dolly_lite_panel.cpp src/dolly_curve_panel.cpp src/dolly_ui_layout.cpp src/dolly_ui_storage.cpp
         src/dolly_bone_picker_ui.cpp

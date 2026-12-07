@@ -1297,6 +1297,35 @@ class Project:
         ends.extend(cut.end_s for cut in self.camera_cuts)
         return float(max(ends))
 
+    def shot_duration(self) -> float:
+        """Playable shot length, including active Anim timeline content on tripod shots."""
+        end = self.duration
+        anim_end = anim_timeline.content_end(self.anim_timeline) if self.anim_timeline else 0.0
+        return float(max(end, anim_end))
+
+    def is_playable_shot(self) -> bool:
+        """True when the shot has a playable span: >=2 keys on active camera,
+        a multicam cut span, or a locked 1-key tripod camera with an active Anim timeline."""
+        if len(self.keyframes) >= 2:
+            return True
+        if self.camera_cuts and self.duration > 0.0 and any(
+                self.camera_keys(cid) for cid in self.camera_ids()):
+            return True
+        if len(self.keyframes) == 1 and self.anim_timeline:
+            return anim_timeline.content_end(self.anim_timeline) > 0.0
+        return False
+
+    def playable_copy(self) -> "Project":
+        """A standalone copy ready for compilation/recording; extends a 1-key
+        tripod shot with an active Anim timeline into a matching 2-key hold."""
+        copied = Project.from_dict(self.to_dict())
+        if len(copied.keyframes) == 1 and not copied.camera_cuts:
+            span = copied.shot_duration()
+            if span > copied.keyframes[0].time:
+                hold = Keyframe(**{**copied.keyframes[0].__dict__, "time": span})
+                copied.keyframes.append(hold)
+        return copied
+
     def retime(self, tick_rate: float) -> None:
         """Reinterpret every authored time at a corrected replay tick rate.
 

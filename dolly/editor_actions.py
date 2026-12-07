@@ -22,13 +22,29 @@ ACTION_ORDER = (
 # Their bindings travel in dedicated trailing config fields, so the stable
 # ACTION_ORDER/ID ABI and every extra action ID stay untouched.
 # Scene Builder viewport transforms (Blender-style G / R / S, then X / Y / Z
-# to lock an axis). They only act in the Scene viewport while an object is
-# selected, so they form their own duplicate-chord scope and may reuse keys
-# from Replay / Flight (plain R is Level view elsewhere, S is Move backward).
-# They travel in the dedicated DLYSCNK1 block (editor_wire.SCENE_KEYS_OFFSET).
-SCENE_BUILDER_ACTIONS = ("scene_move", "scene_rotate", "scene_scale",
-                         "scene_axis_x", "scene_axis_y", "scene_axis_z")
-SCENE_BUILDER_DEFAULTS = dict(zip(SCENE_BUILDER_ACTIONS, ("G", "R", "S", "X", "Y", "Z")))
+# to lock an axis) and Scene Studio shortcuts (O / T / K / Shift+D / U). They
+# only act in the Scene / Stage overlay, so they form their own duplicate-chord
+# scope and may reuse keys from Replay / Flight (plain R is Level view
+# elsewhere, S is Move backward). They travel in the dedicated DLYSCNK1 block
+# (editor_wire.SCENE_KEYS_OFFSET).
+SCENE_TRANSFORM_ACTIONS = ("scene_move", "scene_rotate", "scene_scale",
+                           "scene_axis_x", "scene_axis_y", "scene_axis_z")
+SCENE_STUDIO_ACTIONS = ("scene_outliner", "scene_whisper", "scene_search",
+                        "scene_drop", "scene_studio_layout")
+SCENE_BUILDER_ACTIONS = SCENE_TRANSFORM_ACTIONS + SCENE_STUDIO_ACTIONS
+SCENE_BUILDER_DEFAULTS = {
+    "scene_move": ("G", False, False, False),
+    "scene_rotate": ("R", False, False, False),
+    "scene_scale": ("S", False, False, False),
+    "scene_axis_x": ("X", False, False, False),
+    "scene_axis_y": ("Y", False, False, False),
+    "scene_axis_z": ("Z", False, False, False),
+    "scene_outliner": ("O", False, False, False),
+    "scene_whisper": ("T", False, False, False),
+    "scene_search": ("K", False, False, False),
+    "scene_drop": ("D", False, False, True),
+    "scene_studio_layout": ("U", False, False, False),
+}
 # Confirm / cancel own these keys during a viewport transform.
 SCENE_BUILDER_RESERVED = frozenset(("Enter", "Escape", "MiddleMouse"))
 BINDABLE_EXTRA = ("framing_grid", "object_picker", "level_view") + SCENE_BUILDER_ACTIONS
@@ -53,6 +69,8 @@ ACTION_LABELS["object_picker"] = "Toggle Object Picker"
 ACTION_LABELS["level_view"] = "Level view and normal framing"
 ACTION_LABELS.update(zip(SCENE_BUILDER_ACTIONS, (
     "Move object", "Rotate object", "Scale object", "Lock X axis", "Lock Y axis", "Lock Z axis",
+    "Toggle Scene Outliner", "Collapse / expand timeline", "Quick search palette",
+    "Drop object to surface", "Toggle Studio / Classic layout",
 )))
 MOVEMENT_ACTIONS = frozenset(ACTION_ORDER[12:])
 MODIFIER_KEYS = {"Ctrl": 0x11, "Alt": 0x12, "Shift": 0x10}
@@ -133,8 +151,8 @@ def default_action_bindings(capture_binding: CaptureBinding = DEFAULT_BINDING) -
     # Re-enable it only with a free key, or the duplicate-chord check below
     # rejects the whole binding set.
     result["object_picker"] = EditorBinding("B") if OBJECT_PICKER_ENABLED else None
-    for name, key in SCENE_BUILDER_DEFAULTS.items():
-        result[name] = EditorBinding(key)
+    for name, (key, ctrl, alt, shift) in SCENE_BUILDER_DEFAULTS.items():
+        result[name] = EditorBinding(key, ctrl=ctrl, alt=alt, shift=shift)
     return result
 
 
@@ -178,11 +196,22 @@ def validate_action_bindings(bindings: Mapping[str, EditorBinding | CaptureBindi
             if name in SCENE_BUILDER_ACTIONS and value.key in SCENE_BUILDER_RESERVED:
                 raise ValueError(f"{value.key} confirms, cancels or orbits a viewport transform. Choose another key for {ACTION_LABELS[name]}.")
             identity = (value.vk, value.modifiers)
-            scope = scene_assigned if name in SCENE_BUILDER_ACTIONS else assigned
-            if identity in scope:
-                previous = scope[identity]
-                raise ValueError(f"{value.label} is assigned to both {ACTION_LABELS[previous]} and {ACTION_LABELS[name]}. Choose a different binding or clear one.")
-            scope[identity] = name
+            if name in SCENE_STUDIO_ACTIONS:
+                # Scene Studio shortcuts live across the overlay (not only while
+                # a single object is transformed), so they must not overlap with
+                # either Replay / Flight chords or other Scene Builder chords.
+                for scope in (assigned, scene_assigned):
+                    if identity in scope:
+                        previous = scope[identity]
+                        raise ValueError(f"{value.label} is assigned to both {ACTION_LABELS[previous]} and {ACTION_LABELS[name]}. Choose a different binding or clear one.")
+                assigned[identity] = name
+                scene_assigned[identity] = name
+            else:
+                scope = scene_assigned if name in SCENE_TRANSFORM_ACTIONS else assigned
+                if identity in scope:
+                    previous = scope[identity]
+                    raise ValueError(f"{value.label} is assigned to both {ACTION_LABELS[previous]} and {ACTION_LABELS[name]}. Choose a different binding or clear one.")
+                scope[identity] = name
         result[name] = value
     return result
 

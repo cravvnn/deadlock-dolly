@@ -195,7 +195,7 @@ void test_rejection() {
         add_strip(*block, 1, 5, 0, 0.01f);     // too short
         add_strip(*block, 1, 5, 0, 1, -1.0f);  // negative trim
         add_strip(*block, 1, 5, 0, 1, 0, 9.0f);  // speed out of range
-        add_strip(*block, 1, 5, 0, 1, 0, 1, 8);  // stray flags
+        add_strip(*block, 1, 5, 0, 1, 0, 1, 64);  // stray flags
         add_strip(*block, 1, 5, 0, 1);         // good
         add_pose(*block, 1, 1.0f, Easing::Count, {control_row(rig::Control::HeadYaw, 1)});
         add_pose(*block, 1, inf, Easing::Smooth, {control_row(rig::Control::HeadYaw, 1)});
@@ -272,7 +272,7 @@ void test_actions() {
     require(!anim::valid_action(1, 3, p), "zero clip id");
     set({0, 1.5, 1.0, 2.0, 1.0, 3});
     require(!anim::valid_action(1, 3, p), "fractional clip id");
-    set({0, 7, 1.0, 2.0, 1.0, 4});
+    set({0, 7, 1.0, 2.0, 1.0, 64});
     require(!anim::valid_action(1, 3, p), "stray strip flags");
     set({1, 1.0, 2.0, 0.5, 1.0, 1, 1});
     require(anim::valid_action(1, 3, p), "edit strip with merge");
@@ -860,7 +860,9 @@ void test_curve_channels() {
     move_edit[4] = 1.5;
     require(!anim::valid_action(3, 2, move_edit), "a stray time without the retime flag");
     move_edit[4] = 0;
-    move_edit[1] = 9;
+    move_edit[1] = 14;
+    require(anim::valid_action(3, 2, move_edit), "light outer cone channel 14 is valid");
+    move_edit[1] = 15;
     require(!anim::valid_action(3, 2, move_edit), "an unknown move channel");
     double face_edit[7]{4, double(unsigned(rig::Detail::Smile)), 40, 0, 0, 0, 1};
     require(anim::valid_action(2, 0, face_edit), "a merged face value edit is valid");
@@ -1428,6 +1430,69 @@ void test_installed_crossfade() {
     std::printf("  abrams chain: travel %.1f u, widest 10 ms step %.2f u\n", travel, step);
 }
 
+// Track 1B & 1C: bone-masked / additive / weighted clip strips and light curve channels.
+void test_strip_mask_and_light_channels() {
+    auto block = empty_block();
+    add_strip(*block, 7, 1, 0.0f, 2.0f, 0.0f, 1.0f,
+              anim::pack_strip_flags(true, true, anim::StripMask::UpperBody, true, 0.75f));
+    const float zero[3]{};
+    const float c0[3]{0.2f, 0.4f, 0.6f};
+    const float c1[3]{0.8f, 0.6f, 0.2f};
+    add_move(*block, 8, 0.0f, Easing::Linear, zero, zero, 1.0f, true, 2.0f, c0);
+    add_move(*block, 8, 2.0f, Easing::Linear, zero, zero, 1.0f, true, 4.0f, c1);
+    block->moves[0].radius = 200.0f;
+    block->moves[1].radius = 600.0f;
+    block->moves[0].inner_cone = 10.0f;
+    block->moves[1].inner_cone = 30.0f;
+    block->moves[0].outer_cone = 40.0f;
+    block->moves[1].outer_cone = 80.0f;
+
+    anim::Timeline tl;
+    require(anim::decode(*block, tl) && tl.rejected == 0 && tl.strips.size() == 1,
+            "masked additive strip and light moves decode");
+    const auto& s = tl.strips[0];
+    require(s.loop && s.mask == anim::StripMask::UpperBody && s.additive &&
+                near(s.weight, 0.75, 0.015),
+            "strip mask, additive flag, and weight round-trip through wire flags");
+
+    // Masked override should only touch UpperBody bones (Torso, Head, Arms).
+    rig::BoneClass classes[4]{};
+    classes[0].role = rig::Role::Pelvis;
+    classes[0].region = rig::Region::RightLeg;
+    classes[1].region = rig::Region::LeftLeg;
+    classes[2].region = rig::Region::Torso;
+    classes[3].region = rig::Region::RightArm;
+    rig::BoneTransform base[4]{}, over[4]{}, rest[4]{}, out[4]{};
+    for (int i = 0; i < 4; ++i) {
+        base[i].position[0] = 10.0f;
+        over[i].position[0] = 30.0f;
+        rest[i].position[0] = 20.0f;
+    }
+    require(anim::blend_frames_masked(base, over, rest, classes, 4, anim::StripMask::UpperBody,
+                                      false, 1.0f, out),
+            "blend_frames_masked override succeeds");
+    require(near(out[0].position[0], 10.0) && near(out[1].position[0], 10.0) &&
+                near(out[2].position[0], 30.0) && near(out[3].position[0], 30.0),
+            "UpperBody mask leaves root/leg untouched and overrides spine/arm");
+
+    // Additive blend relative to rest (+10 delta at weight 0.5 -> +5 on UpperBody).
+    require(anim::blend_frames_masked(base, over, rest, classes, 4, anim::StripMask::UpperBody,
+                                      true, 0.5f, out),
+            "blend_frames_masked additive succeeds");
+    require(near(out[0].position[0], 10.0) && near(out[1].position[0], 10.0) &&
+                near(out[2].position[0], 15.0) && near(out[3].position[0], 15.0),
+            "UpperBody additive delta applies only to upper-body bones");
+
+    // Light curve channels 9..14 sample accurately.
+    float v = 0.0f;
+    require(anim::sample_curve(tl, false, 8, 9, 1.0, v) && near(v, 0.5, 1e-4), "Color R curve");
+    require(anim::sample_curve(tl, false, 8, 12, 1.0, v) && near(v, 400.0, 1e-3), "Radius curve");
+    require(anim::sample_curve(tl, false, 8, 13, 1.0, v) && near(v, 20.0, 1e-3),
+            "Inner cone curve");
+    require(anim::sample_curve(tl, false, 8, 14, 1.0, v) && near(v, 60.0, 1e-3),
+            "Outer cone curve");
+}
+
 }  // namespace
 
 int main() {
@@ -1450,6 +1515,7 @@ int main() {
         test_playback_end_and_snap();
         test_bezier_easing();
         test_installed_crossfade();
+        test_strip_mask_and_light_channels();
     } catch (const std::exception& e) {
         std::cerr << "anim_timeline_tests FAILED: " << e.what() << "\n";
         return 1;

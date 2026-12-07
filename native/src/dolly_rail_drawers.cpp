@@ -3131,7 +3131,9 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
     }
 
     // 1. Character header: its name, or a selector across the scene's characters.
-    if (characters.size() > 1) {
+    // In Studio mode the card header already names the selected hero, so both
+    // single-hero and multi-hero scenes show the quiet "Rig pose" caption.
+    if (characters.size() > 1 && !studio_hide_titles_) {
         std::vector<const char*> labels;
         int current = 0;
         for (std::size_t at = 0; at < characters.size(); ++at) {
@@ -3161,9 +3163,14 @@ void OverlayPanel::draw_rig_drawer(const EditorSnapshot& s, bool measuring, bool
         }
     } else {
         // Name on the left, Kara's (i) on the right; "Not live" only while
-        // the character has not spawned.
+        // the character has not spawned. The Studio inspector card already
+        // names the character in its header, so its Rig tab starts on a
+        // quiet "Rig pose" caption instead of a second title.
         k::BeginRow(18, 8);
-        k::Text(item.name[0] ? item.name : "Character", t::text_primary, k::Role::Title, 18);
+        if (studio_hide_titles_)
+            k::Text("Rig pose", t::text_muted, k::Role::Body, 18);
+        else
+            k::Text(item.name[0] ? item.name : "Character", t::text_primary, k::Role::Title, 18);
         const char* state = rig_info ? nullptr : "Not live";
         const float state_width = state ? std::ceil(k::TextWidth(state, k::Role::Small)) + 8 : 0;
         k::Spring(state_width + k::kInfoButtonSize);
@@ -4608,25 +4615,28 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (page != 0)
                     prewarm();
             };
-            k::BeginRow(30, 4);
-            const float page_width = (k::Avail() - 2 * 4) / 3;
-            if (k::Tab("Weather##scene-page", sandbox.page == 0, page_width) &&
-                sandbox.page != 0)
-                switch_page(0);
-            if (k::Tab("Library##scene-page", sandbox.page == 1, page_width) &&
-                sandbox.page != 1)
-                switch_page(1);
-            char scene_label[48];
-            if (scene_count)
-                std::snprintf(scene_label, sizeof(scene_label), "Scene (%u)##scene-page",
-                              scene_count);
-            else
-                std::snprintf(scene_label, sizeof(scene_label), "Scene##scene-page");
-            if (k::Tab(scene_label, sandbox.page == 2, page_width) && sandbox.page != 2)
-                switch_page(2);
-            k::EndRow();
+            if (!studio_hide_scene_tabs_) {
+                k::BeginRow(30, 4);
+                const float page_width = (k::Avail() - 2 * 4) / 3;
+                if (k::Tab("Weather##scene-page", sandbox.page == 0, page_width) &&
+                    sandbox.page != 0)
+                    switch_page(0);
+                if (k::Tab("Library##scene-page", sandbox.page == 1, page_width) &&
+                    sandbox.page != 1)
+                    switch_page(1);
+                char scene_label[48];
+                if (scene_count)
+                    std::snprintf(scene_label, sizeof(scene_label), "Scene (%u)##scene-page",
+                                  scene_count);
+                else
+                    std::snprintf(scene_label, sizeof(scene_label), "Scene##scene-page");
+                if (k::Tab(scene_label, sandbox.page == 2, page_width) && sandbox.page != 2)
+                    switch_page(2);
+                k::EndRow();
+            }
         }
-        split();
+        if (!studio_hide_scene_tabs_)
+            split();
         // A disclosure with Kara's dim right-hand summary, 18 px tall.
         // `keyed`: a key diamond follows the summary in the same row.
         auto disclosure_row = [&](const char* label, bool* open, const char* summary,
@@ -4637,7 +4647,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::Text(summary, t::text_dim, k::Role::Small, 18, width);
             return changed;
         };
-        if (sandbox.page != 1 && sandbox.swap_uid && !measuring) {
+        // A Studio card overrides the page for its own draw: Swap... lives on
+        // across the inspector card until the Library shelf picks a model.
+        if (sandbox.page != 1 && sandbox.swap_uid && !measuring && !studio_hide_scene_tabs_) {
             sandbox.swap_index = ~0u;
             sandbox.swap_uid = 0;
         }
@@ -4687,14 +4699,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     end_swap();
                 k::ItemTooltip("Keep the current model.");
                 k::EndRow();
-            } else {
+            } else if (!studio_hide_titles_) {
+                // The Studio shelf's own + Library header is the title.
                 k::SectionTitle(
                     "Asset browser",
                     s.stage ? "Search Deadlock stock models or lights and drag into the stage."
                             : "Search Deadlock stock models or lights and drag into the replay.",
                     "Drag into world");
             }
-            k::VGap(15);
+            if (swapping || !studio_hide_titles_)
+                k::VGap(15);
             k::BeginRow(30, 4);
             {
                 const float source_width = (k::Avail() - 4) / 2;
@@ -4961,6 +4975,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 keyed_item);
             for (auto& rect : sandbox.key_rects)
                 rect = ImVec4();
+            if (!studio_inspector_only_) {
             char count_detail[32];
             std::snprintf(count_detail, sizeof(count_detail), "%u / %u", scene_count,
                           unsigned(ss::kMaxItems));
@@ -5169,6 +5184,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 ImGui::EndChild();
             }
             split();
+            } // !studio_inspector_only_
             if (!item) {
                 k::Notice("Select an object to edit it.", t::text_dim);
             } else {
@@ -5259,12 +5275,15 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                                  : item->plume() ? "Plume"
                                                                  : "Prop"),
                                 k::Avail() - 80, k::Role::Title);
-                k::SectionTitle(inspector_title.c_str(),
-                                item->is_light || item->plume()
-                                    ? "Drawn by Dolly and saved with the shot."
-                                    : "Places the stock model in the scene.",
-                                kind_detail);
-                k::VGap(15);
+                // The Studio inspector card's header carries the name and kind.
+                if (!studio_hide_titles_) {
+                    k::SectionTitle(inspector_title.c_str(),
+                                    item->is_light || item->plume()
+                                        ? "Drawn by Dolly and saved with the shot."
+                                        : "Places the stock model in the scene.",
+                                    kind_detail);
+                    k::VGap(15);
+                }
                 k::BeginRow(30, 4);
                 {
                     constexpr const char* tools[]{"Move##sandbox-tool",
@@ -6225,10 +6244,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                           selected_index, rig_button, measuring);
                         if (k::Button("Open Rig##sandbox-open-rig", open_width,
                                       k::Btn::Secondary) &&
-                            !measuring)
-                            open_rail_rig_drawer();
-                        k::ItemTooltip("Pose this character in the left Rig drawer: bones, "
-                                       "rotate rings and quick pose.");
+                            !measuring) {
+                            if (studio_inspector_only_)
+                                studio_right_tab_ = 1;
+                            else
+                                open_rail_rig_drawer();
+                        }
+                        k::ItemTooltip(studio_inspector_only_
+                                           ? "Switch to the Rig tab to pose bones, rings and clips."
+                                           : "Pose this character in the left Rig drawer: bones, "
+                                             "rotate rings and quick pose.");
                         k::EndRow();
                     }
                 }
@@ -6280,10 +6305,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 // A 10 px title gap (instead of the usual 15) keeps every row
                 // plus Stop / restore inside the 786 px drawer at 1080p.
                 constexpr float kWeatherTitleGap = 10;
-                k::SectionTitle("Weather",
-                                "Saved with the shot. Playback, scrubbing and export match exactly.",
-                                published ? names[std::clamp(preset, 0, 7)] : "Dolly weather");
-                k::VGap(kWeatherTitleGap);
+                // The Studio's upward drawer names the page in its handle bar.
+                if (!studio_hide_titles_) {
+                    k::SectionTitle(
+                        "Weather",
+                        "Saved with the shot. Playback, scrubbing and export match exactly.",
+                        published ? names[std::clamp(preset, 0, 7)] : "Dolly weather");
+                    k::VGap(kWeatherTitleGap);
+                }
                 {
                     f::Greyed none(!published);
                     // All eight presets visible at once: two rows of four Kara tabs.
@@ -6712,8 +6741,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 }
             }
         }
-        split();
-        draw_kara_footer(s);
+        // Stop / restore | F7 Console closes a drawer once; it is never
+        // stamped into the Studio's + Library shelf or its inspector card.
+        if (!studio_hide_footer_) {
+            split();
+            draw_kara_footer(s);
+        }
     } else if (tab == 7) {
         draw_rig_drawer(s, measuring);
     } else if (tab == 4) {

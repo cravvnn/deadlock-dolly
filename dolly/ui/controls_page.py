@@ -25,7 +25,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .. import ui_theme
-from ..editor_actions import SCENE_BUILDER_ACTIONS
+from ..editor_actions import SCENE_BUILDER_ACTIONS, SCENE_STUDIO_ACTIONS
 from . import boil
 from .camera_feel import FEEL_INFO, CameraFeel
 from .kit_controls import boil_while
@@ -65,6 +65,8 @@ TAB_HINT_GAP = 14
 TAB_PAD = 20            # design px of room each side of a tab's label
 TAB_MIN_WIDTH = 90
 SCENE_BUILDER_GROUP = "Object Transforms"
+SCENE_STUDIO_GROUP = "Scene Studio"
+SCENE_BUILDER_GROUPS = (SCENE_BUILDER_GROUP, SCENE_STUDIO_GROUP)
 REFERENCE_GROUP = "Viewport & Timeline"
 # Fixed gestures of the Scene viewport and the Anim timeline: shown, never rebound here.
 REFERENCE_ROWS = (
@@ -154,9 +156,13 @@ class ControlsPage:
         self.empty_label = _EmptyState(page)
         self._tab = TAB_REPLAY
         self._build_tabs()
-        # Scene Builder shortcuts always sit on their own card, whatever group the caller gave them.
-        self.records = tuple((action, label, SCENE_BUILDER_GROUP if tab_of(action) == TAB_SCENE_BUILDER else group)
-                             for action, label, group in self.records)
+        # Scene Builder shortcuts always sit on their own cards, whatever group the caller gave them.
+        self.records = tuple(
+            (action, label,
+             (group if group in SCENE_BUILDER_GROUPS
+              else (SCENE_STUDIO_GROUP if action in SCENE_STUDIO_ACTIONS else SCENE_BUILDER_GROUP))
+             if tab_of(action) == TAB_SCENE_BUILDER else group)
+            for action, label, group in self.records)
         # Cards top to bottom (= Tab order): the Replay shortcut groups in the records' order, Movement
         # (comment #1: Look & Roll below the Move rows, one list), the Scene Builder cards, then
         # Camera Feel and Camera Movement (Replay's).

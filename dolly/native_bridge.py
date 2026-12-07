@@ -687,9 +687,12 @@ class NativeBridge(MediaTransport):
             self._particles_preset = project.particles_preset
             self._particles_intensity = float(project.particles_intensity)
             # Weather first, so the helper holds it before the shot starts.
+            from . import stage_mode
             self._weather = project.weather
-            self._weather_start = int(project.start_tick)
+            self._weather_start = 0 if stage_mode.is_stage_session_name(demo_name) else int(project.start_tick)
             self._publish_weather()
+            if getattr(project, "objects", None):
+                self.wait_scene_sandbox_ready(timeout=min(float(timeout), 5.0))
             self._flags = self._compose_flags()
             command = self._publish(1, payload)
             try:
@@ -1164,10 +1167,29 @@ class NativeBridge(MediaTransport):
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
             # The shot's cameras and cut strips (DLYCUT01) sit in the gap
-            # between DLYANM01 and DLYFX001 of the same page.
+            # between DLYANM01 and DLYFX001 of the same page. Remember the last
+            # explicit project so callers that omit cameras= never wipe them.
+            if cameras is not None:
+                self._last_camera_cuts = cameras
+            cuts_source = cameras if cameras is not None else getattr(self, "_last_camera_cuts", None)
             from . import camera_cuts
             self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence",
-                                lambda odd: camera_cuts.pack(odd, cameras))
+                                lambda odd: camera_cuts.pack(odd, cuts_source))
+
+    def wait_scene_sandbox_ready(self, timeout=5.0) -> bool:
+        """Wait until any async Scene sandbox models finish streaming (or timeout)."""
+        deadline = self._clock() + max(0.0, float(timeout))
+        while True:
+            try:
+                status = self.scene_sandbox_status()
+            except Exception:
+                return True
+            if not status or int(status.get("loading_models", 0) or 0) <= 0:
+                return True
+            remaining = deadline - self._clock()
+            if remaining <= 0.0:
+                return False
+            self._sleep(min(0.02, remaining))
 
     def configure_stage_fx(self, fx_cues):
         """Optional Stage FX block (DLYFX001) in the Anim page's tail: the

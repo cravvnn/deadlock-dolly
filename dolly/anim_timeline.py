@@ -97,6 +97,12 @@ CHAIN_BLEND_SHARE = 0.4
 HOLD_LEAD = 1e-4
 STRIP_LOOP = 1
 STRIP_IN_PLACE = 2
+STRIP_MASKS = ("full", "upper", "lower", "arms", "head")
+STRIP_MASK_SHIFT = 2
+STRIP_MASK_BITS = 0x7 << STRIP_MASK_SHIFT
+STRIP_ADDITIVE = 1 << 5
+STRIP_WEIGHT_SHIFT = 8
+STRIP_WEIGHT_BITS = 0xFF << STRIP_WEIGHT_SHIFT
 MOVE_LIGHT = 1
 MOVE_HIDDEN = 2
 
@@ -118,7 +124,7 @@ assert MOVE_KEY.size == 76 and POSE_ROW.size == 16
 assert BLOCK_BYTES == 56624 and BLOCK_BYTES <= PAGE_BYTES
 
 _CLIP_FIELDS = ("uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed",
-                "loop", "in_place")
+                "loop", "in_place", "mask", "additive", "weight")
 _POSE_FIELDS = ("uid", "time_s", "easing", "pose", "cloth", "bezier")
 _MOVE_FIELDS = ("uid", "time_s", "easing", "position", "angles", "scale", "visible", "intensity",
                 "color", "radius", "inner_cone", "outer_cone", "softness", "bezier")
@@ -267,6 +273,23 @@ def _clip(value, label):
                             2) + 0.0
     result["loop"] = _flag(value.get("loop"), True, f"{label} loop")
     result["in_place"] = _flag(value.get("in_place"), True, f"{label} in place")
+    mask = value.get("mask")
+    if mask is not None:
+        if mask not in STRIP_MASKS:
+            raise ValueError(f"{label} mask must be one of {', '.join(STRIP_MASKS)}")
+        if mask != "full":
+            result["mask"] = mask
+    additive = value.get("additive")
+    if additive is not None:
+        if not isinstance(additive, bool):
+            raise ValueError(f"{label} additive must be true or false")
+        if additive:
+            result["additive"] = True
+    weight = value.get("weight")
+    if weight is not None:
+        w = round(_ranged(weight, 0.0, 1.0, f"{label} weight"), 2) + 0.0
+        if w < 0.995:
+            result["weight"] = w
     return result
 
 
@@ -521,14 +544,43 @@ def set_loop(timeline, loop) -> dict:
     return _finish(_base(timeline, loop=bool(loop)))
 
 
+def decode_strip_flags(flags: int) -> dict:
+    """Decode a DLYANM01 strip flags word into loop, in_place, mask, additive and weight."""
+    if isinstance(flags, bool) or not isinstance(flags, int) or flags < 0:
+        raise ValueError("The clip strip flags are invalid")
+    allowed = STRIP_LOOP | STRIP_IN_PLACE | STRIP_MASK_BITS | STRIP_ADDITIVE | STRIP_WEIGHT_BITS
+    if flags & ~allowed:
+        raise ValueError("The clip strip flags are invalid")
+    mask_idx = (flags & STRIP_MASK_BITS) >> STRIP_MASK_SHIFT
+    if mask_idx >= len(STRIP_MASKS):
+        raise ValueError("The clip strip mask is invalid")
+    w_raw = (flags & STRIP_WEIGHT_BITS) >> STRIP_WEIGHT_SHIFT
+    if w_raw > 101:
+        raise ValueError("The clip strip weight is invalid")
+    weight = 1.0 if w_raw == 0 else round((w_raw - 1) / 100.0, 2) + 0.0
+    return {
+        "loop": bool(flags & STRIP_LOOP),
+        "in_place": bool(flags & STRIP_IN_PLACE),
+        "mask": STRIP_MASKS[mask_idx],
+        "additive": bool(flags & STRIP_ADDITIVE),
+        "weight": weight,
+    }
+
+
 def add_strip(timeline, uid, clip_id, start, length, *, path=None, trim_in=0.0, speed=1.0,
-              loop=True, in_place=True) -> tuple[dict, int]:
+              loop=True, in_place=True, mask=None, additive=None, weight=None) -> tuple[dict, int]:
     """Append a clip strip; returns the timeline and the new strip's index."""
     result = _base(timeline)
     strip = {"uid": uid, "clip_id": clip_id, "start_s": start, "duration_s": length,
              "trim_in_s": trim_in, "speed": speed, "loop": loop, "in_place": in_place}
     if path:
         strip["path"] = path
+    if mask is not None and mask != "full":
+        strip["mask"] = mask
+    if additive:
+        strip["additive"] = True
+    if weight is not None and weight < 0.995:
+        strip["weight"] = weight
     clips = result.setdefault("clips", [])
     if len(clips) >= MAX_STRIPS:
         raise ValueError(f"The timeline holds at most {MAX_STRIPS} clip strips")
@@ -537,7 +589,7 @@ def add_strip(timeline, uid, clip_id, start, length, *, path=None, trim_in=0.0, 
 
 
 def update_strip(timeline, index, *, start=None, length=None, trim_in=None, speed=None,
-                 loop=None, in_place=None) -> dict:
+                 loop=None, in_place=None, mask=None, additive=None, weight=None) -> dict:
     result = _base(timeline)
     clips = result.get("clips", [])
     if not 0 <= index < len(clips):
@@ -547,6 +599,21 @@ def update_strip(timeline, index, *, start=None, length=None, trim_in=None, spee
                         ("speed", speed), ("loop", loop), ("in_place", in_place)):
         if value is not None:
             strip[name] = value
+    if mask is not None:
+        if mask == "full":
+            strip.pop("mask", None)
+        else:
+            strip["mask"] = mask
+    if additive is not None:
+        if additive:
+            strip["additive"] = True
+        else:
+            strip.pop("additive", None)
+    if weight is not None:
+        if weight >= 0.995:
+            strip.pop("weight", None)
+        else:
+            strip["weight"] = weight
     return _finish(result)
 
 
@@ -851,7 +918,8 @@ def set_key_bezier(timeline, name, index, handles) -> dict:
 # The Curves dock's graph channels (native anim::kMoveCurveChannels /
 # kFaceCurveDetails): a move key's X / Y / Z, Pitch / Yaw / Roll, Scale and a
 # light key's Intensity / Softness; a pose key's face sliders by detail index.
-MOVE_CHANNELS = ("x", "y", "z", "pitch", "yaw", "roll", "scale", "intensity", "softness")
+MOVE_CHANNELS = ("x", "y", "z", "pitch", "yaw", "roll", "scale", "intensity", "softness",
+                 "color_r", "color_g", "color_b", "radius", "inner_cone", "outer_cone")
 FACE_CURVE_DETAILS = ("strength", "blink", "smile", "brows", "brow_tilt", "squint", "sneer",
                       "pucker", "jaw")
 
@@ -879,8 +947,19 @@ def set_key_value(timeline, name, index, channel, value) -> dict:
         else:
             if key.get("intensity") is None:
                 raise ValueError("Intensity and softness belong to a light key")
-            low, high = INTENSITY_RANGE if channel == 7 else SOFTNESS_RANGE
-            key[MOVE_CHANNELS[channel]] = round(min(max(value, low), high), 4) + 0.0
+            if channel in (7, 8):
+                low, high = INTENSITY_RANGE if channel == 7 else SOFTNESS_RANGE
+                key[MOVE_CHANNELS[channel]] = round(min(max(value, low), high), 4) + 0.0
+            elif channel in (9, 10, 11):
+                color = list(key.get("color", (1.0, 1.0, 1.0)))
+                color[channel - 9] = round(min(max(value, 0.0), 1.0), 4) + 0.0
+                key["color"] = color
+            elif channel == 12:
+                key["radius"] = round(min(max(value, RADIUS_RANGE[0]), RADIUS_RANGE[1]), 4) + 0.0
+            elif channel == 13:
+                key["inner_cone"] = round(min(max(value, INNER_CONE_RANGE[0]), INNER_CONE_RANGE[1]), 4) + 0.0
+            elif channel == 14:
+                key["outer_cone"] = round(min(max(value, OUTER_CONE_RANGE[0]), OUTER_CONE_RANGE[1]), 4) + 0.0
     elif name == "poses":
         if not 0 <= channel < len(rig_pose.DETAIL_IDS) \
                 or rig_pose.DETAIL_IDS[channel] not in FACE_CURVE_DETAILS:
@@ -1013,6 +1092,15 @@ def pack(sequence, timeline, objects=None, *, playhead=0.0, playhead_epoch=0,
     rows = []
     for index, clip in enumerate(clips):
         flags = (STRIP_LOOP if clip["loop"] else 0) | (STRIP_IN_PLACE if clip["in_place"] else 0)
+        mask_idx = STRIP_MASKS.index(clip.get("mask", "full"))
+        if mask_idx:
+            flags |= mask_idx << STRIP_MASK_SHIFT
+        if clip.get("additive"):
+            flags |= STRIP_ADDITIVE
+        weight = clip.get("weight", 1.0)
+        if weight < 0.995:
+            enc = 1 + int(round(min(max(weight, 0.0), 1.0) * 100.0))
+            flags |= enc << STRIP_WEIGHT_SHIFT
         STRIP.pack_into(data, STRIPS_OFFSET + index * STRIP.size, clip["uid"], clip["clip_id"],
                         flags, clip["start_s"], clip["duration_s"], clip["trim_in_s"],
                         clip["speed"])
@@ -1087,10 +1175,19 @@ def unpack(data) -> dict | None:
     for index in range(strip_count):
         uid, identity, sflags, start, length, trim, speed = STRIP.unpack_from(
             data, STRIPS_OFFSET + index * STRIP.size)
-        clips.append({"uid": uid, "clip_id": identity, "start_s": round(start, 4),
-                      "duration_s": round(length, 4), "trim_in_s": round(trim, 4),
-                      "speed": round(speed, 2), "loop": bool(sflags & STRIP_LOOP),
-                      "in_place": bool(sflags & STRIP_IN_PLACE)})
+        entry = {"uid": uid, "clip_id": identity, "start_s": round(start, 4),
+                 "duration_s": round(length, 4), "trim_in_s": round(trim, 4),
+                 "speed": round(speed, 2), "loop": bool(sflags & STRIP_LOOP),
+                 "in_place": bool(sflags & STRIP_IN_PLACE)}
+        mask_idx = (sflags & STRIP_MASK_BITS) >> STRIP_MASK_SHIFT
+        if 0 < mask_idx < len(STRIP_MASKS):
+            entry["mask"] = STRIP_MASKS[mask_idx]
+        if sflags & STRIP_ADDITIVE:
+            entry["additive"] = True
+        w_raw = (sflags & STRIP_WEIGHT_BITS) >> STRIP_WEIGHT_SHIFT
+        if 1 <= w_raw <= 101:
+            entry["weight"] = round((w_raw - 1) / 100.0, 2) + 0.0
+        clips.append(entry)
     poses = []
     for index in range(pose_count):
         uid, easing, first, count, time_s = POSE_KEY.unpack_from(

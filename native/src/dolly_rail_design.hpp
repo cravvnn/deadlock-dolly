@@ -140,6 +140,11 @@ struct SandboxUiState {
     // The throttled index reader (also owns the current cache directory).
     sandbox_catalog::Cache catalog_cache;
     SandboxGizmoDrag gizmo;
+    // Track 1D: 64-object multi-select bitmask (bit i == scene.items[i]),
+    // group pivot mode (0 Centroid, 1 Active), and Drop-to-Surface request.
+    std::uint64_t multi_select_mask = 0;
+    int group_pivot_mode = 0;
+    bool drop_to_surface_req = false;
     // Last hovered Move axis (-1 none, 0/1/2 world X/Y/Z). Recomputed each
     // frame from the pointer so the highlight tracks the arrows exactly.
     int hover_axis = -1;

@@ -34,6 +34,7 @@ static void rail_motion_regressions() {
         io.IniFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         dolly::OverlayPanel panel;
+        panel.set_studio_layout(false);
         panel.style_panel();
         // Reserve non-white atlas UVs for glyphs in the opacity assertions;
         // ImGui can otherwise texture anti-aliased icon strokes from this atlas.
@@ -3196,6 +3197,7 @@ static void rail_ui_fix_regressions(const char* output) {
         io.DeltaTime = 1.f / 60;
         io.IniFilename = nullptr;
         dolly::OverlayPanel panel;
+        panel.set_studio_layout(false);
         panel.style_panel();
         panel.load_panel_fonts(config.dpi);
         // The overlay scales ImGui's own sizes (the scrollbar among them) by the DPI too.
@@ -6320,6 +6322,7 @@ static void rail_regressions(const char* output, bool motion = false) {
         io.IniFilename = nullptr;
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
         dolly::OverlayPanel panel;
+        panel.set_studio_layout(false);
         panel.style_panel();
         panel.load_panel_fonts(1.5f);
         io.Fonts->Build();

@@ -79,8 +79,10 @@ public:
     void draw_rail(const EditorSnapshot& state, ImTextureID background = 0);
     bool rail_enabled() const noexcept { return rail_enabled_; }
     bool rail_drawers_open() const noexcept {
-        return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open();
+        return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
+               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_swap_open();
     }
+    bool studio_swap_open() const noexcept;
     bool curve_gesture_active() const noexcept {
         return curve_anim_drag_.active || curve_bezier_drag_.active ||
                curve_camera_ease_drag_.active || curve_scrubbing_ || curve_anim_scrubbing_ ||
@@ -94,7 +96,12 @@ public:
         anim_.hold_kind = 0;
         clear_curve_preview();
     }
-    void close_rail_drawers() noexcept { rail_selected_ = -1; rail_paths_open_ = false; }
+    void close_rail_drawers() noexcept {
+        rail_selected_ = -1;
+        rail_paths_open_ = false;
+        studio_drawer_tab_ = -1;
+        studio_palette_open_ = false;
+    }
     // The editor's Escape: the Browse clips popup closes first (and an Escape
     // its own key handling just used is not spent twice), then the drawers.
     void escape_rail_drawers() noexcept;
@@ -138,7 +145,43 @@ public:
     }
     // True while a top rail drawer or Campaths owns the top edge.
     bool rail_other_drawer_open() const noexcept {
-        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_paths_open_;
+        return (rail_selected_ >= 0 && rail_selected_ < 6) || rail_paths_open_ ||
+               studio_drawer_tab_ >= 0 || studio_palette_open_;
+    }
+    // Unified Studio overlay layout (UX1-UX4): default ON in live Stage mode,
+    // toggleable anytime with U (or Quick Search K), and scriptable in tests.
+    bool studio_layout_active(const EditorSnapshot& state) const noexcept {
+        return studio_layout_override_ >= 0 ? (studio_layout_override_ != 0) : state.stage;
+    }
+    void set_studio_layout(bool enabled) noexcept {
+        studio_layout_override_ = enabled ? 1 : 0;
+        if (enabled) {
+            rail_selected_ = -1;
+            rail_paths_open_ = false;
+        } else {
+            studio_drawer_tab_ = -1;
+            studio_palette_open_ = false;
+        }
+    }
+    bool studio_outliner_open() const noexcept { return studio_outliner_open_; }
+    void set_studio_outliner_open(bool open) noexcept { studio_outliner_open_ = open; }
+    bool studio_library_open() const noexcept { return studio_library_open_; }
+    void set_studio_library_open(bool open) noexcept { studio_library_open_ = open; }
+    bool studio_whisper() const noexcept { return anim_whisper_; }
+    void set_studio_whisper(bool whisper) noexcept { anim_whisper_ = whisper; }
+    bool anim_focus_selected() const noexcept { return anim_focus_selected_; }
+    void set_anim_focus_selected(bool focus) noexcept { anim_focus_selected_ = focus; }
+    bool studio_palette_open() const noexcept { return studio_palette_open_; }
+    void set_studio_palette_open(bool open) noexcept { studio_palette_open_ = open; }
+    bool studio_rig_mode() const noexcept { return studio_right_tab_ == 1; }
+    int studio_drawer_tab() const noexcept { return studio_drawer_tab_; }
+    void set_studio_drawer_tab(int tab) noexcept { studio_drawer_tab_ = tab; }
+    void set_studio_right_tab(int tab) noexcept { studio_right_tab_ = tab; }
+    // A Studio window as drawn this frame (screen px; empty when hidden):
+    // 0 + Library, 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward
+    // drawer, 5 Quick Search card.
+    ImVec4 studio_rect(unsigned slot) const noexcept {
+        return slot < 6 ? studio_rects_[slot] : ImVec4();
     }
     // Smoothed chrome opacity during a tile/gizmo gesture (test + capture probe).
     float rail_chrome_alpha() const noexcept { return rail_chrome_alpha_; }
@@ -226,6 +269,7 @@ public:
     // Bitmask of Scene Builder chords (bit i = SceneKey(i)) live this frame.
     std::uint32_t sandbox_transform_keys_mask() const noexcept { return sandbox_keys_mask_; }
     bool sandbox_transform_keys_live() const noexcept { return sandbox_keys_mask_ != 0; }
+    std::uint32_t studio_keys_mask() const noexcept { return studio_keys_mask_; }
     // Rig drawer: the viewport rotate ring under the pointer (0 Pitch, 1 Yaw,
     // 2 Roll, -1 none), whether a ring drag is live and its live angles, and
     // the Quick pose group disclosures (0 Head & spine, 1 Arms, 2 Legs).
@@ -547,6 +591,7 @@ private:
     float rail_chrome_alpha_ = 1.f;
     bool sandbox_pointer_consumed_ = false;
     std::uint32_t sandbox_keys_mask_ = 0;
+    std::uint32_t studio_keys_mask_ = 0;
     bool sandbox_color_popup_ = false;
     ImVec2 rail_paths_position_{}, rail_paths_size_{};
     ImVec2 rail_bar_offset_{};
@@ -1057,5 +1102,51 @@ private:
     bool timeline_ruler_scrubbing_ = false;
     float timeline_ruler_scrub_origin_ = 0;
     float curve_scrub_origin_ = 0;
+    // Unified Studio overlay state (dolly_studio_panel.cpp).
+    int studio_layout_override_ = -1;  // -1 auto (Stage on, Replay off), 0 classic, 1 studio
+    bool studio_outliner_open_ = true;
+    bool studio_library_open_ = false;
+    int studio_right_tab_ = 0;         // 0 Object, 1 Rig
+    std::uint32_t studio_right_uid_ = 0;
+    int studio_drawer_tab_ = -1;       // -1 closed, else 0..6 (6 = Weather)
+    bool studio_palette_open_ = false;
+    bool studio_palette_focus_ = false;
+    char studio_palette_query_[96]{};
+    int studio_palette_cursor_ = 0;
+    char studio_outliner_filter_[64]{};
+    int studio_drag_row_ = -1;
+    bool anim_focus_selected_ = false;
+    bool anim_whisper_ = false;
+    // Embedding switches for Kara's Scene drawer inside a Studio card: no
+    // Weather | Library | Scene pages row, only the object inspector, no
+    // section title the card header already carries, and no Stop / restore
+    // footer (that belongs to a drawer, never to the shelf or the inspector).
+    bool studio_hide_scene_tabs_ = false;
+    bool studio_inspector_only_ = false;
+    bool studio_hide_titles_ = false;
+    bool studio_hide_footer_ = false;
+    // Measured Kara bodies (design px) and the animated card heights (screen
+    // px; 0 = not shown yet): [0] + Library, [1] Scene Outliner, [2] inspector.
+    float studio_lib_body_ = 446, studio_insp_body_ = 300, studio_weather_body_ = 420;
+    float studio_card_h_[3]{};
+    // The tool strip is docked on the dock's top edge: the dock keeps this
+    // many screen px above it free while it is dragged.
+    float studio_strip_reserve_ = 0;
+    // Studio windows as drawn (screen px; empty when hidden): 0 + Library,
+    // 1 Scene Outliner, 2 inspector, 3 tool strip, 4 upward drawer, 5 palette.
+    ImVec4 studio_rects_[6]{};
+    bool studio_palette_scroll_ = false;
+    float studio_card_height(int slot, float target);
+    template <class Draw>
+    float studio_embed_body(const char* id, ImVec2 at, float width, float view_height,
+                            bool scroll, Draw&& draw);
+    void draw_studio_overlay(const EditorSnapshot& state);
+    void draw_studio_whisper(const EditorSnapshot& state);
+    void draw_studio_palette(const EditorSnapshot& state);
+    void handle_studio_hotkeys(const EditorSnapshot& state);
 };
+
+// Shared Scene Builder key helpers (implemented in dolly_sandbox_scene_ui.cpp).
+bool scene_chord_pressed(SceneKey key, bool loose);
+void scene_key_label(SceneKey key, char* out, std::size_t size);
 } // namespace dolly

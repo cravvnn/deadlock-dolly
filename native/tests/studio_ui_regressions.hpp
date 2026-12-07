@@ -1,0 +1,452 @@
+#pragma once
+// The Unified Studio overlay at one resolution (WARP proof captures when
+// `output` is set): every card is a Kara surface that hugs its content.
+//  - + Library: Kara's asset browser at its real 378 px column, no second
+//    "Asset browser" title and no Stop / restore footer inside the shelf;
+//  - Scene Outliner: hugs its rows under the shelf, never under the dock;
+//  - inspector: one header, hugging Kara's inspector with no dead space and
+//    no footer; a hero adds Object | Rig;
+//  - tool strip: docked flush on the dock's top edge, following a dragged
+//    dock; Kara's drawers open upward from it and hug their bodies;
+//  - Whisper Bar and Quick Search stay on screen.
+static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920, 1080),
+                                  float dpi = 1.0f, const char* tag = "1080p") {
+    namespace ss = dolly::scene_sandbox;
+    namespace sr = dolly::scene_sandbox_runtime;
+    auto* previous = ImGui::GetCurrentContext();
+    const auto saved_snapshot = snapshot;
+    const auto saved_actions = observed_actions;
+    auto saved_stub = std::make_unique<dolly::SceneSandboxConfig>(dolly::scene_sandbox_stub);
+    const auto saved_info = sr::rig_info_stub;
+    const auto saved_poses = dolly::rig_pose_stub;
+    auto* ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(ctx);
+    auto& io = ImGui::GetIO();
+    io.DisplaySize = size;
+    io.DeltaTime = 1.f / 60;
+    io.IniFilename = nullptr;
+    dolly::OverlayPanel panel;
+    panel.set_studio_layout(true);
+    panel.set_studio_outliner_open(true);
+    panel.set_studio_library_open(false);
+    panel.style_panel();
+    panel.load_panel_fonts(dpi);
+    if (dpi != 1.0f)
+        ImGui::GetStyle().ScaleAllSizes(dpi);
+    io.Fonts->Build();
+    const float s = dolly::rail_layout_scale(io.DisplaySize);
+
+    snapshot = {};
+    snapshot.enabled = snapshot.focused = snapshot.ready = snapshot.paused = true;
+    snapshot.manual_active = true;
+    snapshot.stage = true;
+    snapshot.owner = dolly::EditorOwner::Panel;
+    snapshot.camera_count = 4;
+    snapshot.horizontal_fov = 90;
+    snapshot.duration = 8;
+    snapshot.speed = 400;
+    snapshot.pose = {-180, 0, 110, 10, 0, 0, 1.0};
+    std::snprintf(snapshot.message, sizeof(snapshot.message), "%s", "Stage ready.");
+
+    // A crate, Haze, a crate in her right hand and a spot light.
+    auto& sb = dolly::scene_sandbox_stub;
+    std::memset(&sb, 0, sizeof(sb));
+    sb.sequence = 8;
+    sb.flags = ss::kHeaderActive | ss::kHeaderThumbs;
+    sb.count = 4;
+    sb.selected = 0;
+    if (const char* local = std::getenv("LOCALAPPDATA"))
+        std::snprintf(sb.cache_dir.data(), sb.cache_dir.size(),
+                      "%s\\DeadlockDolly\\cache\\scene_sandbox", local);
+    auto& crate = sb.items[0];
+    crate.uid = 1;
+    crate.flags = ss::kRowVisible | ss::kRowShadows;
+    crate.library_index = ss::kStockPropIndex;
+    crate.position[0] = 170.0f;
+    crate.position[1] = -210.0f;
+    crate.position[2] = 35.0f;
+    crate.scale = 1.0f;
+    std::snprintf(crate.name, sizeof(crate.name), "Citi Crate 01");
+    std::snprintf(crate.model, sizeof(crate.model), "models/props_street/citi_crate_01.vmdl");
+    std::snprintf(crate.wire_model, sizeof(crate.wire_model),
+                  "models/props_street/citi_crate_01.vmdl_c");
+    auto& hero = sb.items[1];
+    hero = crate;
+    hero.uid = 5;
+    hero.flags |= ss::kRowRig;
+    hero.position[0] = 260.0f;
+    hero.position[1] = -40.0f;
+    hero.position[2] = 0.0f;
+    hero.angles[1] = 180.0f;
+    std::snprintf(hero.name, sizeof(hero.name), "Haze");
+    std::snprintf(hero.model, sizeof(hero.model), "models/heroes_staging/haze/haze.vmdl");
+    std::snprintf(hero.wire_model, sizeof(hero.wire_model),
+                  "models/heroes_staging/haze/haze.vmdl_c");
+    auto& held = sb.items[2];
+    held = crate;
+    held.uid = 7;
+    std::snprintf(held.name, sizeof(held.name), "Citi Crate 02");
+    auto& light = sb.items[3];
+    light.uid = 9;
+    light.flags = ss::kRowVisible | ss::kRowShadows | ss::kRowLight;
+    light.library_index = ss::kFirstLightIndex + 1;
+    light.light_type = 1u;
+    light.is_light = true;
+    light.scale = 1.0f;
+    light.position[0] = 220.0f;
+    light.position[1] = -150.0f;
+    light.position[2] = 140.0f;
+    light.color[0] = 1.0f;
+    light.color[1] = 0.85f;
+    light.color[2] = 0.65f;
+    light.intensity = 6.5f;
+    light.radius = 220.0f;
+    light.inner_cone = 22.0f;
+    light.outer_cone = 42.0f;
+    std::snprintf(light.name, sizeof(light.name), "Key Spot");
+    install_haze_rig(hero);
+    {
+        auto poses = std::make_shared<dolly::rig::PoseConfig>(*dolly::rig_pose_stub);
+        dolly::rig::PoseEntry entry;
+        entry.uid = held.uid;
+        entry.pose.attach.parent = hero.uid;
+        entry.pose.attach.point = dolly::rig::AttachPoint::HandR;
+        poses->entries.push_back(std::move(entry));
+        dolly::rig_pose_stub = poses;
+    }
+
+    ImTextureID background = 0;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    ID3D11Texture2D* target = nullptr;
+    ID3D11RenderTargetView* view = nullptr;
+    D3D11_TEXTURE2D_DESC desc{};
+    auto frame = [&] {
+        if (device)
+            ImGui_ImplDX11_NewFrame();
+        ImGui::NewFrame();
+        panel.draw_sandbox_scene(snapshot);
+        panel.draw_rail(snapshot, background);
+        ImGui::Render();
+    };
+    auto settle = [&](int count) {
+        for (int index = 0; index < count; ++index)
+            frame();
+    };
+    auto find = [&](const char* part) -> ImGuiWindow* {
+        for (auto* window : ctx->Windows)
+            if (window->Active && std::strstr(window->Name, part))
+                return window;
+        return nullptr;
+    };
+    const auto empty = [](ImVec4 r) { return r.z <= r.x || r.w <= r.y; };
+    const auto overlap = [](ImVec4 a, ImVec4 b) {
+        return std::min(a.z, b.z) > std::max(a.x, b.x) + .5f &&
+               std::min(a.w, b.w) > std::max(a.y, b.y) + .5f;
+    };
+    if (output) {
+        D3D_FEATURE_LEVEL level{};
+        require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
+                                            0, D3D11_SDK_VERSION, &device, &level, &context)),
+                "Studio capture WARP device failed");
+        require(ImGui_ImplDX11_Init(device, context), "Studio capture renderer failed");
+        ImGui_ImplDX11_NewFrame();
+        background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
+        require(background != 0, "Studio capture background missing");
+        dolly::sandbox_catalog::textures::attach(device);
+        desc.Width = static_cast<UINT>(size.x);
+        desc.Height = static_cast<UINT>(size.y);
+        desc.MipLevels = desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET;
+        require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &target)) &&
+                    SUCCEEDED(device->CreateRenderTargetView(target, nullptr, &view)),
+                "Studio capture target failed");
+        std::error_code error;
+        std::filesystem::create_directories(output, error);
+    }
+    auto capture = [&](const char* name) {
+        frame();
+        if (!device)
+            return;
+        frame();
+        // A mid-grey stage so the glass, edges and dim read like in game.
+        const float clear[] = {.36f, .38f, .42f, 1};
+        context->ClearRenderTargetView(view, clear);
+        context->OMSetRenderTargets(1, &view, nullptr);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        D3D11_TEXTURE2D_DESC staging = desc;
+        staging.BindFlags = 0;
+        staging.Usage = D3D11_USAGE_STAGING;
+        staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ID3D11Texture2D* readback = nullptr;
+        require(SUCCEEDED(device->CreateTexture2D(&staging, nullptr, &readback)),
+                "Studio capture readback failed");
+        context->CopyResource(readback, target);
+        D3D11_MAPPED_SUBRESOURCE pixels{};
+        require(SUCCEEDED(context->Map(readback, 0, D3D11_MAP_READ, 0, &pixels)),
+                "Studio capture map failed");
+        const auto path =
+            std::filesystem::path(output) / (std::string(name) + "_" + tag + ".ppm");
+        std::ofstream file(path, std::ios::binary);
+        file << "P6\n" << desc.Width << " " << desc.Height << "\n255\n";
+        for (unsigned y = 0; y < desc.Height; ++y)
+            for (unsigned x = 0; x < desc.Width; ++x)
+                file.write(static_cast<const char*>(pixels.pData) + y * pixels.RowPitch + x * 4,
+                           3);
+        context->Unmap(readback, 0);
+        readback->Release();
+        std::printf("Studio capture: %s\n", path.u8string().c_str());
+    };
+    auto select = [&](unsigned index) {
+        sb.selected = index;
+        ++sb.sequence;
+        settle(30);
+    };
+    // The cards never leave the screen, never overlap each other and never
+    // run under the dock or the strip.
+    auto layout_clean = [&](const char* what) {
+        auto* dock = find("##lite-timeline");
+        require(dock != nullptr, "Studio: the bottom dock is missing");
+        const ImVec4 dock_rect(dock->Pos.x, dock->Pos.y, dock->Pos.x + dock->Size.x,
+                               dock->Pos.y + dock->Size.y);
+        for (unsigned a = 0; a < 5; ++a) {
+            const ImVec4 ra = panel.studio_rect(a);
+            if (empty(ra))
+                continue;
+            if (ra.x < -.5f || ra.y < -.5f || ra.z > io.DisplaySize.x + .5f ||
+                ra.w > io.DisplaySize.y + .5f) {
+                std::fprintf(stderr, "%s: card %u = %.1f %.1f %.1f %.1f\n", what, a, ra.x, ra.y,
+                             ra.z, ra.w);
+                require(false, "Studio: a card leaves the screen");
+            }
+            if (overlap(ra, dock_rect)) {
+                std::fprintf(stderr, "%s: card %u overlaps the dock\n", what, a);
+                require(false, "Studio: a card runs under the dock");
+            }
+            for (unsigned b = a + 1; b < 5; ++b) {
+                const ImVec4 rb = panel.studio_rect(b);
+                if (!empty(rb) && overlap(ra, rb)) {
+                    std::fprintf(stderr, "%s: cards %u and %u overlap\n", what, a, b);
+                    require(false, "Studio: two cards overlap");
+                }
+            }
+        }
+    };
+    settle(30);
+
+    // 1. A prop: the inspector hugs Kara's inspector (no dead space), the
+    //    Outliner hugs its four rows, the strip sits flush on the dock.
+    require(panel.studio_layout_active(snapshot), "Studio: the layout did not activate");
+    require(find("##rail-tab0") == nullptr, "Studio: a top rail tab leaked into the open sky");
+    {
+        const ImVec4 insp = panel.studio_rect(2), out = panel.studio_rect(1),
+                     lib = panel.studio_rect(0), strip = panel.studio_rect(3);
+        auto* dock = find("##lite-timeline");
+        require(dock != nullptr && !empty(insp) && !empty(out) && !empty(lib) && !empty(strip),
+                "Studio: a card is missing with a prop selected");
+        const float room = dock->Pos.y - 10 * s - insp.y;
+        if (insp.w - insp.y > room * .75f) {
+            std::fprintf(stderr, "inspector %.1f tall of %.1f\n", insp.w - insp.y, room);
+            require(false, "Studio: the prop inspector does not hug its content");
+        }
+        require(insp.z - insp.x >= (378 + 28) * s - 1,
+                "Studio: the inspector is narrower than Kara's column");
+        require(out.w - out.y < room * .5f, "Studio: the Outliner does not hug its rows");
+        require(lib.w - lib.y <= 40 * s + 1, "Studio: the closed Library is not a 40 px header");
+        require(std::abs(strip.w - dock->Pos.y) <= 1.0f,
+                "Studio: the tool strip is not docked on the dock's top edge");
+        require(strip.x >= dock->Pos.x && strip.z <= dock->Pos.x + dock->Size.x,
+                "Studio: the tool strip is wider than the dock");
+        require(find("##studio-insp-scroll") == nullptr,
+                "Studio: a fitting inspector still scrolls");
+    }
+    layout_clean("prop");
+    capture("studio_prop_selected");
+
+    // 2. The Library shelf: Kara's 378 px column fits with both paddings, the
+    //    shelf hugs it and the Outliner keeps its place below.
+    panel.set_studio_library_open(true);
+    settle(40);
+    {
+        const ImVec4 lib = panel.studio_rect(0), out = panel.studio_rect(1);
+        require(!empty(lib) && !empty(out), "Studio: the Library or the Outliner is missing");
+        require(lib.z - lib.x >= (378 + 28) * s - 1,
+                "Studio: the Library is narrower than Kara's asset browser");
+        require(lib.w <= out.y + .5f, "Studio: the Library overlaps the Outliner");
+        require(find("##studio-lib-scroll") == nullptr,
+                "Studio: a fitting Library still scrolls");
+        auto* grid = find("##sandbox-grid");
+        if (grid)
+            require(grid->Pos.x >= lib.x + 13 * s && grid->Pos.x + grid->Size.x <= lib.z - 13 * s,
+                    "Studio: the asset grid is clipped by the Library card");
+    }
+    layout_clean("library");
+    capture("studio_library_open");
+
+    // 3. A hero: Object | Rig, the Rig tab embeds Kara's Rig drawer.
+    select(1);
+    capture("studio_hero_object");
+    panel.set_studio_right_tab(1);
+    settle(40);
+    require(panel.studio_rig_mode(), "Studio: the Rig tab did not open");
+    layout_clean("rig");
+    capture("studio_hero_rig");
+    panel.set_studio_right_tab(0);
+    panel.set_studio_library_open(false);
+
+    // 4. A light.
+    select(3);
+    layout_clean("light");
+    capture("studio_light_selected");
+
+    // 5. Kara's drawers open upward from the strip and hug their bodies.
+    select(0);
+    for (int tab : {0, 3, 6, 4}) {
+        panel.set_studio_drawer_tab(tab);
+        settle(30);
+        const ImVec4 drawer = panel.studio_rect(4), strip = panel.studio_rect(3);
+        require(!empty(drawer), "Studio: an upward drawer did not open");
+        require(drawer.w <= strip.y + .5f, "Studio: an upward drawer covers the tool strip");
+        require(drawer.y >= 0, "Studio: an upward drawer leaves the screen");
+        const char* names[]{"camera", "", "", "look", "export", "", "weather"};
+        capture((std::string("studio_drawer_") + names[tab]).c_str());
+    }
+    panel.set_studio_drawer_tab(-1);
+    settle(4);
+
+    // 6. A dragged dock takes its strip along.
+    {
+        auto* dock = find("##lite-timeline");
+        require(dock != nullptr, "Studio: the dock is missing before the drag");
+        const ImVec4 before = panel.studio_rect(3);
+        const ImVec2 grab(dock->Pos.x + dock->Size.x - 6 * s, dock->Pos.y + dock->Size.y - 4 * s);
+        io.AddMousePosEvent(grab.x, grab.y);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMousePosEvent(grab.x - 60, grab.y - 90);
+        frame();
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+        dock = find("##lite-timeline");
+        const ImVec4 after = panel.studio_rect(3);
+        if (std::abs(panel.rail_bar_offset().y) > 1.0f) {
+            require(std::abs(after.w - dock->Pos.y) <= 1.0f && after.y < before.y,
+                    "Studio: the tool strip did not follow the dragged dock");
+            capture("studio_dock_dragged");
+        }
+        // Double-click docks it again.
+        io.AddMousePosEvent(dock->Pos.x + dock->Size.x - 6 * s, dock->Pos.y + dock->Size.y - 4 * s);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        io.AddMousePosEvent(-100, -100);
+        settle(4);
+    }
+
+    // 7. Whisper Bar, with a drawer above it.
+    panel.set_studio_whisper(true);
+    settle(20);
+    {
+        auto* bar = find("##lite-timeline");
+        require(bar != nullptr && bar->Size.y <= 44 * s, "Studio: the Whisper Bar is not compact");
+        require(empty(panel.studio_rect(3)), "Studio: the tool strip stays over the Whisper Bar");
+    }
+    layout_clean("whisper");
+    capture("studio_whisper");
+    panel.set_studio_whisper(false);
+    settle(10);
+
+    // 8. Quick Search.
+    panel.set_studio_palette_open(true);
+    settle(6);
+    {
+        const ImVec4 card = panel.studio_rect(5);
+        require(find("##studio-palette") != nullptr && !empty(card),
+                "Studio: Quick Search did not open");
+        require(card.x >= 0 && card.y >= 0 && card.z <= io.DisplaySize.x &&
+                    card.w <= io.DisplaySize.y,
+                "Studio: Quick Search leaves the screen");
+    }
+    capture("studio_quick_search");
+    panel.set_studio_palette_open(false);
+    settle(2);
+
+    // 9. Nothing selected: the right edge is empty.
+    sb.selected = ss::kAllSelected;
+    ++sb.sequence;
+    settle(20);
+    require(find("##studio-inspector") == nullptr && empty(panel.studio_rect(2)),
+            "Studio: the right edge is not empty without a selection");
+    capture("studio_nothing_selected");
+
+    // 10. Escape handoff & Classic <-> Studio state hygiene.
+    panel.set_studio_palette_open(true);
+    settle(2);
+    require(panel.rail_drawers_open(), "Studio: rail_drawers_open ignores Quick Search");
+    panel.escape_rail_drawers();
+    settle(2);
+    require(!panel.studio_palette_open(), "Studio: escape_rail_drawers did not close Quick Search");
+
+    // Switching Classic (with open Camera or Rig drawer) -> Studio clears stale classic drawers.
+    panel.set_studio_layout(false);
+    settle(2);
+    panel.open_rail_rig_drawer();
+    require(panel.rail_rig_drawer_open(), "Classic: open_rail_rig_drawer did not open tab 7");
+    panel.set_studio_layout(true);
+    settle(2);
+    require(!panel.rail_rig_drawer_open() && !panel.rail_other_drawer_open(),
+            "Studio: Classic -> Studio left a stale classic drawer open");
+
+    // 2-level Outliner hierarchy (grandchild attached to child attached to hero) stays visible.
+    {
+        auto& g = sb.items[4];
+        g = sb.items[2];
+        g.uid = 105;
+        std::snprintf(g.name, sizeof(g.name), "Nested Crate");
+        sb.count = 5;
+        ++sb.sequence;
+        auto poses = std::make_shared<dolly::rig::PoseConfig>(*dolly::rig_pose_stub);
+        dolly::rig::PoseEntry g_attach{};
+        g_attach.uid = 105;
+        g_attach.pose.attach.parent = held.uid;
+        g_attach.pose.attach.point = dolly::rig::AttachPoint::Pelvis;
+        poses->entries.push_back(std::move(g_attach));
+        dolly::rig_pose_stub = poses;
+        panel.set_studio_outliner_open(true);
+        panel.set_studio_library_open(false);
+        settle(12);
+        const ImVec4 out_after = panel.studio_rect(1);
+        require(!empty(out_after) && out_after.w - out_after.y >= 200 * s,
+                "Studio: 2-level Outliner hierarchy did not grow to show nested child");
+    }
+
+    if (device) {
+        ImGui_ImplDX11_Shutdown();
+        view->Release();
+        target->Release();
+        context->Release();
+        device->Release();
+    }
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(previous);
+    snapshot = saved_snapshot;
+    observed_actions = saved_actions;
+    dolly::scene_sandbox_stub = *saved_stub;
+    sr::rig_info_stub = saved_info;
+    dolly::rig_pose_stub = saved_poses;
+    std::printf("Unified Studio %s: cards hug their content, the Library keeps Kara's column, the "
+                "strip rides the dock, upward drawers, Whisper Bar and Quick Search passed.\n",
+                tag);
+}

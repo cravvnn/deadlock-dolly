@@ -470,6 +470,10 @@ bool OverlayPanel::clip_popup_open() const noexcept {
     return rail_design_ && rail_design_->sandbox.clip_popup.open;
 }
 
+bool OverlayPanel::studio_swap_open() const noexcept {
+    return rail_design_ && rail_design_->sandbox.swap_uid != 0;
+}
+
 void OverlayPanel::escape_rail_drawers() noexcept {
     // Escape first cancels a Curves key, handle, scrub or transport bar drag;
     // the drawers stay open for that press.
@@ -533,6 +537,21 @@ void OverlayPanel::escape_rail_drawers() noexcept {
             popup.escape_at = -1;
             return;
         }
+    }
+    // Studio overlays dismiss in priority order before Classic drawers:
+    // Quick Search -> Swap model pick -> upward drawer -> Classic drawers.
+    if (studio_palette_open_) {
+        studio_palette_open_ = false;
+        return;
+    }
+    if (rail_design_ && rail_design_->sandbox.swap_uid != 0) {
+        rail_design_->sandbox.swap_index = ~0u;
+        rail_design_->sandbox.swap_uid = 0;
+        return;
+    }
+    if (studio_drawer_tab_ >= 0) {
+        studio_drawer_tab_ = -1;
+        return;
     }
     close_rail_drawers();
 }

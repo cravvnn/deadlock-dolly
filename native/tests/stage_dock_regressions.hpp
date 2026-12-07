@@ -33,6 +33,7 @@ static void stage_dock_regressions() {
         io.DeltaTime = 1.f / 60;
         io.IniFilename = nullptr;
         dolly::OverlayPanel panel;
+        panel.set_studio_layout(false);
         panel.style_panel();
         panel.load_panel_fonts(config.dpi);
         if (config.dpi != 1.0f)
@@ -162,13 +163,47 @@ static void stage_dock_regressions() {
         activate("Resume");
         require(pause_sent(), "Stage dock: the Replay control did not reach Pause / Resume");
 
+        // Unified Studio overlay check (UX1-UX4): default ON in Stage, open top
+        // sky, non-squishing + Library + Outliner, right edge empty until selection,
+        // 40 px Whisper Bar and Ctrl+K Quick Search palette.
+        snapshot.stage = true;
+        panel.set_studio_layout(true);
+        panel.set_studio_outliner_open(true);
+        panel.set_studio_library_open(true);
+        settle(4);
+        require(panel.studio_layout_active(snapshot), "Studio: did not activate");
+        require(find("##rail-tab0") == nullptr, "Studio: top rail tab leaked into open top sky");
+        auto* lib_win = find("##studio-library");
+        auto* out_win = find("##studio-outliner");
+        auto* bar_win = find("##lite-timeline");
+        require(lib_win != nullptr && out_win != nullptr && bar_win != nullptr,
+                "Studio: left Library/Outliner or bottom dock missing");
+        require(lib_win->Size.y >= 150.0f * s, "Studio: + Library got squished below safe floor");
+        require(lib_win->Pos.y + lib_win->Size.y <= out_win->Pos.y + 1.0f,
+                "Studio: + Library overlaps Scene Outliner");
+        require(out_win->Pos.y + out_win->Size.y <= bar_win->Pos.y + 1.0f,
+                "Studio: Outliner overlaps bottom timeline dock");
+        require(find("##studio-inspector") == nullptr,
+                "Studio: right edge should stay empty when nothing is selected");
+        panel.set_studio_whisper(true);
+        settle(3);
+        auto* wb_win = find("##lite-timeline");
+        require(wb_win != nullptr && wb_win->Size.y <= 52.0f * s,
+                "Studio: Whisper Bar did not collapse to compact height");
+        panel.set_studio_palette_open(true);
+        settle(2);
+        require(find("##studio-palette") != nullptr, "Studio: Ctrl+K palette missing");
+        panel.set_studio_palette_open(false);
+        panel.set_studio_whisper(false);
+        panel.set_studio_library_open(false);
+
         ImGui::DestroyContext(ctx);
         ImGui::SetCurrentContext(previous);
         snapshot = saved_snapshot;
         observed_actions = saved_actions;
         std::printf("Stage dock %s: opens on Anim, Anim | Curves clear of Play "
                     "cinematic, no Replay/Campaths pills or Pause / Resume, tick-free status pill on "
-                    "screen; Replay controls intact outside Stage.\n",
+                    "screen; Replay controls intact outside Stage; Unified Studio checks passed.\n",
                     config.tag);
     }
 }

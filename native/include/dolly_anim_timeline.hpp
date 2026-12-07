@@ -48,9 +48,53 @@ inline constexpr float kTrimMax = rig::kClipMaxTime;
 // panel's edits key the object at the playhead); the evaluator ignores it.
 inline constexpr std::uint32_t kFlagLoop = 1, kFlagAutoKey = 2;
 inline constexpr std::uint32_t kHeaderFlags = kFlagLoop | kFlagAutoKey;
-// Strip flags.
+// Strip flags: bits 0..1 loop & in-place; bits 2..4 bone-region mask
+// (StripMask 0..4); bit 5 additive layer; bits 8..15 blend weight (0 = 100%,
+// 1..101 = 0..100%). Old blocks with only bits 0..1 set decode identically as
+// Full / non-additive / 100% weight.
+enum class StripMask : std::uint8_t {
+    Full = 0,
+    UpperBody = 1,
+    LowerBody = 2,
+    Arms = 3,
+    Head = 4,
+    Count
+};
+inline constexpr const char* kStripMaskLabels[] = {"Full", "Upper Body", "Lower Body", "Arms",
+                                                   "Head"};
 inline constexpr std::uint32_t kStripLoop = 1, kStripInPlace = 2;
-inline constexpr std::uint32_t kStripFlags = kStripLoop | kStripInPlace;
+inline constexpr std::uint32_t kStripMaskShift = 2;
+inline constexpr std::uint32_t kStripMaskBits = 0x7u << kStripMaskShift;
+inline constexpr std::uint32_t kStripAdditive = 1u << 5;
+inline constexpr std::uint32_t kStripWeightShift = 8;
+inline constexpr std::uint32_t kStripWeightBits = 0xFFu << kStripWeightShift;
+inline constexpr std::uint32_t kStripFlags =
+    kStripLoop | kStripInPlace | kStripMaskBits | kStripAdditive | kStripWeightBits;
+
+inline StripMask strip_mask_from_flags(std::uint32_t flags) noexcept {
+    const std::uint32_t raw = (flags & kStripMaskBits) >> kStripMaskShift;
+    return raw < std::uint32_t(StripMask::Count) ? StripMask(raw) : StripMask::Full;
+}
+inline float strip_weight_from_flags(std::uint32_t flags) noexcept {
+    const std::uint32_t raw = (flags & kStripWeightBits) >> kStripWeightShift;
+    if (raw == 0)
+        return 1.0f;
+    return std::min(1.0f, float(raw - 1u) / 100.0f);
+}
+inline std::uint32_t pack_strip_flags(bool loop, bool in_place, StripMask mask = StripMask::Full,
+                                      bool additive = false, float weight = 1.0f) noexcept {
+    std::uint32_t f = (loop ? kStripLoop : 0u) | (in_place ? kStripInPlace : 0u);
+    if (mask != StripMask::Full && mask < StripMask::Count)
+        f |= (std::uint32_t(mask) << kStripMaskShift);
+    if (additive)
+        f |= kStripAdditive;
+    const float clamped = weight < 0.0f ? 0.0f : (weight > 1.0f ? 1.0f : weight);
+    if (clamped < 0.995f) {
+        const std::uint32_t enc = 1u + std::uint32_t(clamped * 100.0f + 0.5f);
+        f |= (enc << kStripWeightShift);
+    }
+    return f;
+}
 // Move key flags: the key carries a light's intensity, color, radius and
 // cones; the object is hidden at this key.
 inline constexpr std::uint32_t kMoveLight = 1, kMoveHidden = 2;
@@ -172,6 +216,9 @@ struct Strip {
     float speed = 1.0f;
     bool loop = true;
     bool in_place = true;
+    StripMask mask = StripMask::Full;
+    bool additive = false;
+    float weight = 1.0f;
     float end() const noexcept { return start + length; }
 };
 struct PoseKey {
@@ -251,6 +298,14 @@ rig::BoneTransform blend(const rig::BoneTransform& a, const rig::BoneTransform& 
 // Blend two sampled frames bone by bone into `out` (sizes must agree).
 bool blend_frames(const rig::BoneTransform* a, const rig::BoneTransform* b, std::size_t count,
                   float u, rig::BoneTransform* out) noexcept;
+// True when a classified bone belongs to `mask`.
+bool bone_in_strip_mask(const rig::BoneClass& cls, StripMask mask) noexcept;
+// Layer `overlay` onto `base` over the bones matching `mask` (optionally as an
+// additive delta relative to `rest`), writing `out`.
+bool blend_frames_masked(const rig::BoneTransform* base, const rig::BoneTransform* overlay,
+                         const rig::BoneTransform* rest, const rig::BoneClass* classes,
+                         std::size_t count, StripMask mask, bool additive, float weight,
+                         rig::BoneTransform* out) noexcept;
 
 // The timeline clock: `time` wrapped into [0, duration) when looping, else
 // clamped to [0, duration]. Non-finite time is 0.
@@ -442,12 +497,15 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept;
 // x2, y2 with x in [0, 1] and y in [-0.5, 1.5]; pose[5] = pose[6] = 0), one
 // Undo step on release; op 2 (an easing preset) clears them.
 // A move key's channels (anim_timeline.MOVE_CHANNELS): X / Y / Z,
-// Pitch / Yaw / Roll, Scale, then a light key's Intensity and Softness. A
-// pose key's channels are face details, addressed by their rig::Detail index.
-inline constexpr unsigned kMoveCurveChannels = 9;
-inline constexpr unsigned kMoveCurveObjectChannels = 7;  // without the light's two
+// Pitch / Yaw / Roll, Scale, then a light/plume key's Intensity, Softness,
+// Color R / G / B, Radius, Inner cone and Outer cone. A pose key's channels
+// are face details, addressed by their rig::Detail index.
+inline constexpr unsigned kMoveCurveChannels = 15;
+inline constexpr unsigned kMoveCurveObjectChannels = 7;  // without the light/plume channels
 inline constexpr const char* kMoveCurveLabels[kMoveCurveChannels] = {
-    "X", "Y", "Z", "Pitch", "Yaw", "Roll", "Scale", "Intensity", "Softness"};
+    "X",          "Y",          "Z",       "Pitch",  "Yaw",
+    "Roll",       "Scale",      "Intensity", "Softness", "Color R",
+    "Color G",    "Color B",    "Radius",  "Inner cone", "Outer cone"};
 inline constexpr unsigned kFaceCurveChannels = 9;
 inline constexpr rig::Detail kFaceCurveDetails[kFaceCurveChannels] = {
     rig::Detail::ExprStrength, rig::Detail::Blink,   rig::Detail::Smile,

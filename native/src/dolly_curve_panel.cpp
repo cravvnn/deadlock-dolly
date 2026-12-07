@@ -2852,11 +2852,13 @@ struct AnimCurveGroup {
     unsigned count;
     float w;
 };
-constexpr AnimCurveGroup kMoveCurveGroups[4]{
+constexpr AnimCurveGroup kMoveCurveGroups[6]{
     {"Position###curve-anim-group-0", {0, 1, 2}, 3, 72},
     {"Rotation###curve-anim-group-1", {3, 4, 5}, 3, 74},
     {"Scale###curve-anim-group-2", {6}, 1, 56},
-    {"Light###curve-anim-group-3", {7, 8}, 2, 52}};
+    {"Light###curve-anim-group-3", {7, 8}, 2, 52},
+    {"Color###curve-anim-group-4", {9, 10, 11}, 3, 54},
+    {"Beam###curve-anim-group-5", {12, 13, 14}, 3, 54}};
 constexpr AnimCurveGroup kFaceCurveGroups[4]{
     {"Eyes###curve-anim-group-0", {1, 5}, 2, 52},
     {"Brows###curve-anim-group-1", {3, 4}, 2, 58},
@@ -2881,9 +2883,9 @@ ImVec4 anim_curve_color(bool face, unsigned channel, float alpha = 1.f) {
 void format_anim_value(char* out, std::size_t size, bool face, unsigned channel, double value) {
     if (face)
         std::snprintf(out, size, "%.0f", value);
-    else if (channel < 3)
+    else if (channel < 3 || channel == 12)
         std::snprintf(out, size, "%.2f", value);
-    else if (channel < 6)
+    else if (channel < 6 || channel == 13 || channel == 14)
         std::snprintf(out, size, "%.1f\xC2\xB0", value);
     else if (channel == 6)
         std::snprintf(out, size, "%.3fx", value);
@@ -3219,7 +3221,7 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
         const float win_w = std::max(1120.0f, GetWindowWidth() / s);
         const float center_shift = std::max(0.0f, (win_w - 1120.0f) * 0.5f);
         const AnimCurveGroup* groups = face ? kFaceCurveGroups : kMoveCurveGroups;
-        const unsigned group_count = face || light ? 4u : 3u;
+        const unsigned group_count = face ? 4u : light ? 6u : 3u;
         unsigned group = 0;
         for (unsigned g = 0; g < group_count; ++g)
             for (unsigned c = 0; c < groups[g].count; ++c)

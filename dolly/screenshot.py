@@ -86,18 +86,66 @@ def default_still_path(shot_name: str, directory: Path, *, now: datetime | None 
     return candidate
 
 
-def still_project(base: Project, key: Keyframe, tick: int) -> Project:
+def _bake_anim_objects(base: Project, anim_time: float | None):
+    """Copy placed objects and bake evaluated Anim move/pose/cloth at ``anim_time``."""
+    objects = deepcopy(getattr(base, "objects", None) or [])
+    timeline = getattr(base, "anim_timeline", None)
+    if anim_time is None or not timeline or not objects:
+        return objects
+    from . import anim_timeline
+    t = float(anim_time)
+    for obj in objects:
+        uid = getattr(obj, "uid", 0)
+        if not uid:
+            continue
+        move = anim_timeline.evaluate_move(timeline, uid, t)
+        if move is not None:
+            obj.position = tuple(move["position"])
+            obj.angles = tuple(move["angles"])
+            obj.scale = float(move["scale"])
+            obj.visible = bool(move["visible"])
+            if move.get("light") and getattr(obj, "is_light", False):
+                obj.intensity = float(move["intensity"])
+                obj.color = tuple(move["color"])
+                obj.radius = float(move["radius"])
+                obj.inner_cone = float(move["inner_cone"])
+                obj.outer_cone = float(move["outer_cone"])
+                obj.softness = float(move["softness"])
+        pose_eval = anim_timeline.evaluate_pose(timeline, uid, t)
+        cloth_eval = anim_timeline.evaluate_cloth(timeline, uid, t)
+        if pose_eval is not None or cloth_eval is not None:
+            rig = deepcopy(getattr(obj, "rig_pose", None) or {})
+            if pose_eval is not None:
+                for layer in anim_timeline.POSE_LAYERS:
+                    if layer in pose_eval:
+                        rig[layer] = deepcopy(pose_eval[layer])
+                    else:
+                        rig.pop(layer, None)
+            if cloth_eval is not None:
+                rig["cloth"] = deepcopy(cloth_eval)
+            obj.rig_pose = rig
+    return objects
+
+
+def still_project(base: Project, key: Keyframe, tick: int, *, anim_time: float | None = None) -> Project:
     """A two-key hold of one captured pose, starting at the captured tick.
 
     Lens and cvar tracks are left out: the still uses the pose and lens that
-    were on screen. Visual shot settings (confetti, particles, setup values)
-    carry over so the still matches what the shot shows.
+    were on screen. Visual shot settings (confetti, particles, setup values,
+    cinema without shake) carry over, and when ``anim_time`` is given any
+    evaluated Anim Timeline transforms, poses and cloth are baked at that frame.
     """
     if isinstance(tick, bool) or not isinstance(tick, int) or tick < 0:
         raise ValueError("The screenshot needs the paused replay tick.")
     first = Keyframe(**{**key.__dict__, "time": 0.0, "source": "free", "attach": None,
                         "source_blend": 0.0})
     last = Keyframe(**{**first.__dict__, "time": STILL_DURATION})
+    from dataclasses import replace as _dc_replace
+    cinema = getattr(base, "cinema", None)
+    still_cinema = _dc_replace(cinema, shake_preset="off") if cinema is not None else None
+    kwargs = {}
+    if still_cinema is not None:
+        kwargs["cinema"] = still_cinema
     project = Project(
         name=(base.name or "Untitled") + " still", keyframes=[first, last],
         interpolation="linear", start_tick=tick, tick_rate=base.tick_rate,
@@ -106,7 +154,7 @@ def still_project(base: Project, key: Keyframe, tick: int) -> Project:
         confetti_spawn_height=base.confetti_spawn_height,
         confetti_despawn_on_ground=base.confetti_despawn_on_ground,
         particles_preset=base.particles_preset, particles_intensity=base.particles_intensity,
-        weather=base.weather, objects=deepcopy(getattr(base, "objects", None) or []))
+        weather=base.weather, objects=_bake_anim_objects(base, anim_time), **kwargs)
     project.validate()
     return project
 

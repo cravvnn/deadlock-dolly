@@ -1721,14 +1721,15 @@ def _scene_anim_clip(app, event, publish):
         obj = app.project.objects[index]
         if not obj.is_character:
             raise ValueError("Clip strips go on a character")
-        if a != int(a) or not 0 < a <= 0xFFFFFFFF or e != int(e) or not 0 <= e <= 3 or merge:
+        if a != int(a) or not 0 < a <= 0xFFFFFFFF or e != int(e) or merge:
             raise ValueError("The clip strip is invalid")
+        sflags = anim_timeline.decode_strip_flags(int(e))
         identity = int(a)
         path = _scene_clip_path(app, identity)
         timeline, _strip = anim_timeline.add_strip(
             timeline, obj.uid, identity, b, max(anim_timeline.STRIP_MIN, c), path=path,
-            speed=d, loop=bool(int(e) & anim_timeline.STRIP_LOOP),
-            in_place=bool(int(e) & anim_timeline.STRIP_IN_PLACE))
+            speed=d, loop=sflags["loop"], in_place=sflags["in_place"],
+            mask=sflags["mask"], additive=sflags["additive"], weight=sflags["weight"])
         # The timeline now drives the character: a single looping clip it
         # was playing stops in the same Undo step (as + Chain does), so the
         # strip is what shows.
@@ -1741,12 +1742,13 @@ def _scene_anim_clip(app, event, publish):
         return
     index = _anim_index(event, len(timeline.get("clips", [])))
     if op == 1:
-        if e != int(e) or not 0 <= e <= 3 or merge not in (0, 1):
+        if e != int(e) or merge not in (0, 1):
             raise ValueError("The clip strip is invalid")
+        sflags = anim_timeline.decode_strip_flags(int(e))
         updated = anim_timeline.update_strip(
             timeline, index, start=a, length=b, trim_in=c, speed=d,
-            loop=bool(int(e) & anim_timeline.STRIP_LOOP),
-            in_place=bool(int(e) & anim_timeline.STRIP_IN_PLACE))
+            loop=sflags["loop"], in_place=sflags["in_place"],
+            mask=sflags["mask"], additive=sflags["additive"], weight=sflags["weight"])
         if updated == timeline:
             return
         uid = timeline["clips"][index]["uid"]

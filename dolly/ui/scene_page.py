@@ -528,6 +528,7 @@ class ScenePage:
         row.label("0–1", width=30, tone="dim")
 
         sliders = []
+        self._slider_labels = {}
         for idx, (key, label, low, high) in enumerate((
             ("intensity", "Intensity", 0.0, 100.0),
             ("radius", "Radius", 16.0, 16384.0),
@@ -535,7 +536,7 @@ class ScenePage:
             ("outer_cone", "Outer cone", 1.0, 89.5),
         )):
             row = inspector.row(top=SECTION_GAP if idx == 0 else ROW_GAP)
-            row.label(label, width=80)
+            self._slider_labels[key] = row.label(label, width=80)
             row.gap(10)
             slider = row.widget(
                 KitSlider(row.host, from_=low, to=high, variable=variables[key],
@@ -553,7 +554,7 @@ class ScenePage:
         # Softness 0-100 % (Blender's light Radius / spot Blend), with a key
         # diamond that keys the light's look at the Anim playhead.
         row = inspector.row(top=ROW_GAP)
-        row.label("Softness", width=80, info=SOFTNESS_INFO)
+        self._slider_labels["softness"] = row.label("Softness", width=80, info=SOFTNESS_INFO)
         row.gap(10)
         self.softness_slider = row.widget(
             KitSlider(row.host, from_=0.0, to=100.0, variable=variables["softness"],
@@ -630,6 +631,17 @@ class ScenePage:
         apply([soft] if soft in lights else [], enabled and light and not sun)
         apply([fog] if fog in lights else [], enabled and light and not sun)
         apply(getattr(self, "_inspector_sliders", []), enabled and (light or plume))
+        slider_labels = getattr(self, "_slider_labels", {})
+        for key, light_lbl, plume_lbl in (
+            ("intensity", "Intensity", "Density"),
+            ("softness", "Softness", "Jet speed"),
+        ):
+            lbl_widget = slider_labels.get(key)
+            if lbl_widget is not None:
+                try:
+                    lbl_widget.configure(text=plume_lbl if plume else light_lbl)
+                except tk.TclError:
+                    pass
 
     # -- mode ------------------------------------------------------------------------------------
     def _mode_changed(self, mode):

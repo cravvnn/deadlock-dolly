@@ -17,7 +17,8 @@ import tempfile
 from .bindings import CaptureBinding, DEFAULT_BINDING
 from .editor_actions import (
     ACTION_LABELS, EditorBinding, bindings_from_dict, bindings_to_dict,
-    SCENE_BUILDER_ACTIONS, default_action_bindings, validate_action_bindings,
+    SCENE_BUILDER_ACTIONS, SCENE_STUDIO_ACTIONS, SCENE_TRANSFORM_ACTIONS,
+    default_action_bindings, validate_action_bindings,
 )
 from .file_ops import publish_new, replace_retrying, retry_locked
 from .replays import DEFAULT_REPLAY_SORT_ID, REPLAY_SORT_IDS, parse_launch_options
@@ -140,8 +141,9 @@ def validate_reshade_binding(binding, bindings):
     if binding.key in ("Ctrl", "Alt", "Shift"):
         raise ValueError("ReShade menu needs a keyboard key or mouse button, not a modifier alone.")
     for name, other in bindings.items():
-        # Scene Builder keys are viewport-scoped and checked among themselves.
-        if name in SCENE_BUILDER_ACTIONS:
+        # Viewport-only object transforms (G/R/S/X/Y/Z) are checked among themselves;
+        # Replay and Scene Studio shortcuts also check against ReShade.
+        if name in SCENE_TRANSFORM_ACTIONS:
             continue
         if other is not None and (binding.vk, binding.modifiers) == (other.vk, other.modifiers):
             raise ValueError(f"{binding.label} is assigned to both ReShade menu and {ACTION_LABELS[name]}. Choose a different binding or clear one.")
@@ -316,7 +318,7 @@ def _decode_settings(data: bytes) -> AppSettings:
         # Preserve a user's old binding, explicitly clearing a newly introduced
         # conflicting default instead of silently assigning the key two actions.
         for name, binding in bindings.items():
-            if (name != "capture" and name not in SCENE_BUILDER_ACTIONS
+            if (name != "capture" and name not in SCENE_TRANSFORM_ACTIONS
                     and binding == bindings["capture"]):
                 bindings[name] = None
                 warnings.append(f"Your existing capture key {capture.label} was kept. {ACTION_LABELS[name]} is unbound because its new default conflicts; choose a replacement in Controls.")
@@ -352,7 +354,29 @@ def _decode_settings(data: bytes) -> AppSettings:
     if "replay_sort" in values:
         values["legacy_replay_sort"] = values.pop("replay_sort")
     values["capture_binding"] = CaptureBinding.from_dict(raw["capture_binding"])
-    values["action_bindings"] = bindings_from_dict(raw["action_bindings"])
+    raw_bindings = raw["action_bindings"]
+    if isinstance(raw_bindings, dict):
+        # Older settings files omit newly added Scene Studio shortcuts: if the
+        # user previously bound any Replay or Scene key to one of their new
+        # defaults, keep the user's binding and leave the new shortcut unbound.
+        saved_chords = set()
+        for entry in raw_bindings.values():
+            if isinstance(entry, dict) and set(entry) == {"key", "ctrl", "alt", "shift"}:
+                try:
+                    b = EditorBinding.from_dict(entry)
+                    saved_chords.add((b.vk, b.modifiers))
+                except ValueError:
+                    pass
+        if saved_chords:
+            defaults = default_action_bindings()
+            patched = dict(raw_bindings)
+            for name in SCENE_STUDIO_ACTIONS:
+                if name not in patched:
+                    default_b = defaults[name]
+                    if default_b is not None and (default_b.vk, default_b.modifiers) in saved_chords:
+                        patched[name] = None
+            raw_bindings = patched
+    values["action_bindings"] = bindings_from_dict(raw_bindings)
     if raw["version"] == 2:
         warnings = []
         values["reshade_binding"] = _migrate_reshade_binding(values["action_bindings"], warnings)

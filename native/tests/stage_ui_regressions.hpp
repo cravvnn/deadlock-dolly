@@ -34,6 +34,7 @@ static void stage_ui_captures(const char* output) {
     io.DeltaTime = 1.f / 60;
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
+    panel.set_studio_layout(false);
     panel.style_panel();
     panel.load_panel_fonts(1.0f);
     io.Fonts->Build();

@@ -475,17 +475,22 @@ def attach(project, index, parent_index, target, *, position, angles, scale):
         raise ValueError("Choose a placed prop and character first")
     prop, parent = current[index], current[parent_index]
     if index == parent_index:
-        raise ValueError("A prop cannot ride on itself")
-    if prop.is_light or not prop.model:
-        raise ValueError("Only a placed model prop can ride on a character")
-    if not parent.is_character:
-        raise ValueError("Attach the prop to a placed character")
-    if prop.uid and any(obj.attach_uid == prop.uid for obj in current):
-        raise ValueError("A character holding props cannot ride on another character")
-    if rig_pose.validate(prop.rig_pose or {}):
-        raise ValueError("Reset the character's pose before attaching it as a prop")
+        raise ValueError("An object cannot ride on itself")
+    if not prop.is_light and not prop.model and not getattr(prop, "is_plume", False):
+        raise ValueError("Choose a valid placed object to attach")
     if not rig_pose.valid_attach_target(target):
         raise ValueError("Choose a socket or a bone to attach to")
+    # Cycle protection: walk ancestors of parent to ensure prop.uid is not an ancestor.
+    if prop.uid:
+        by_uid = {obj.uid: obj for obj in current if obj.uid}
+        cursor = parent.uid
+        hops = 0
+        while cursor and hops <= len(current):
+            if cursor == prop.uid:
+                raise ValueError("That parent link would form a cycle")
+            anc = by_uid.get(cursor)
+            cursor = anc.attach_uid if anc is not None else 0
+            hops += 1
     rows = sum(_rig_rows(obj) for obj in current)
     if not prop.attach_uid and rows + 1 > rig_pose.MAX_WIRE_ROWS:
         raise ValueError("The scene holds too many posed bones; reset a pose first")

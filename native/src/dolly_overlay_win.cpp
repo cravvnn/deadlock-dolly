@@ -929,9 +929,12 @@ void render_overlay(IDXGISwapChain* chain) {
     sandbox_interaction_active.store(
         panel && sandbox_drawn && panel_ui.sandbox_interaction_active(),
         std::memory_order_release);
-    scene_transform_keys_mask.store(
-        panel && sandbox_drawn && !state.playing ? panel_ui.sandbox_transform_keys_mask() : 0u,
-        std::memory_order_release);
+    const std::uint32_t scene_keys =
+        (panel && sandbox_drawn && !state.playing ? panel_ui.sandbox_transform_keys_mask() : 0u) |
+        (panel && panel_ui.rail_enabled() && !state.bone_picker && !state.object_picker
+             ? panel_ui.studio_keys_mask()
+             : 0u);
+    scene_transform_keys_mask.store(scene_keys, std::memory_order_release);
     curve_ease_key_live.store(panel && !state.bone_picker && !state.object_picker &&
                                   panel_ui.rail_enabled() && panel_ui.timeline_mode() == 2 &&
                                   panel_ui.curve_ease_key_live(),

@@ -146,7 +146,8 @@ def start(app) -> None:
         with controller._op_lock:
             snapshot = controller._sample_paused_native_view()
             key, tick = controller._record_native_capture(snapshot, 0.0, pause=False)
-        run.project = screenshot.still_project(base, key, tick)
+        run.project = screenshot.still_project(
+            base, key, tick, anim_time=float(getattr(app, "_anim_playhead", 0.0) or 0.0))
         LOG.info("Screenshot at tick %d into %s", tick, run.take_folder)
         return app.video_export.start(options, project=run.project, frozen=False)
 

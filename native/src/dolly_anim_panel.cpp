@@ -709,6 +709,27 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // ----- Toolbar -------------------------------------------------------------
     k::BeginRegion(o, 1120);
     draw_dock_modes();
+    if (stage_ui_) {
+        k::At(154, 17);
+        if (k::Tab(anim_focus_selected_ ? "Focus###anim-focus" : "All###anim-focus",
+                   anim_focus_selected_, 68))
+            anim_focus_selected_ = !anim_focus_selected_;
+        k::ItemTooltip("Focus: show only the selected object's timeline tracks (or All tracks).");
+        k::At(226, 17);
+        if (k::Button("Whisper###anim-whisper", 78, k::Btn::Secondary))
+            anim_whisper_ = true;
+        {
+            char wkey[32]{};
+            scene_key_label(SceneKey::Whisper, wkey, sizeof(wkey));
+            char wtip[96]{};
+            if (wkey[0])
+                std::snprintf(wtip, sizeof(wtip), "Collapse timeline to 40 px Whisper Bar (%s).",
+                              wkey);
+            else
+                std::snprintf(wtip, sizeof(wtip), "Collapse timeline to 40 px Whisper Bar.");
+            k::ItemTooltip(wtip);
+        }
+    }
     dl->AddRectFilled(screen(312, 22), screen(313, 42), t::U32(t::border_default));
     {
         const bool playing = clock.playing;
@@ -1243,8 +1264,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         p[3] = std::clamp(double(st.trim_in) + trim_shift * double(st.speed), 0.0,
                                           double(anim::kTrimMax));
                         p[4] = st.speed;
-                        p[5] = (st.loop ? anim::kStripLoop : 0u) |
-                               (st.in_place ? anim::kStripInPlace : 0u);
+                        p[5] = anim::pack_strip_flags(st.loop, st.in_place, st.mask, st.additive,
+                                                      st.weight);
                         d.send(EditorAction::SceneAnimClip, double(index), &p);
                     } else if (kind == 5) {
                         p[0] = stage_fx::kEditMove;
@@ -1381,6 +1402,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const auto& item = scene->items[i];
         if (!item.uid || !item.rig())
             continue;
+        if (anim_focus_selected_ && chosen && item.uid != chosen->uid)
+            continue;
         const char* name = item.name[0] ? item.name : "Character";
         lanes.push_back({LaneClip, item.uid, y, kClipLane, name, true, 0});
         y += kClipLane + kLaneGap;
@@ -1402,6 +1425,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const bool moves = timeline && timeline->has_moves(item.uid);
         const int nfx = item.uid && !item.rig() ? fx_track_count(item.uid, 0) : 0;
         if (!item.uid || item.rig() || (!moves && !nfx))
+            continue;
+        if (anim_focus_selected_ && chosen && item.uid != chosen->uid)
             continue;
         const char* name = item.name[0] ? item.name : (item.is_light ? "Light" : "Prop");
         if (moves) {
@@ -2275,8 +2300,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     p[2] = draft.length;
                     p[3] = draft.trim_in;
                     p[4] = draft.speed;
-                    p[5] = (draft.loop ? anim::kStripLoop : 0u) |
-                           (draft.in_place ? anim::kStripInPlace : 0u);
+                    p[5] = anim::pack_strip_flags(draft.loop, draft.in_place, draft.mask,
+                                                  draft.additive, draft.weight);
                     d.send(EditorAction::SceneAnimClip, double(anim_.drag_index), &p);
                 }
                 anim_.drag = DragNone;
@@ -2571,8 +2596,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                             p[2] = st.length;
                             p[3] = st.trim_in;
                             p[4] = st.speed;
-                            p[5] = (st.loop ? anim::kStripLoop : 0u) |
-                                   (st.in_place ? anim::kStripInPlace : 0u);
+                            p[5] = anim::pack_strip_flags(st.loop, st.in_place, st.mask,
+                                                          st.additive, st.weight);
                             d.send(EditorAction::SceneAnimClip, double(it.index), &p);
                         } else if (it.kind == 2 && timeline && it.index >= 0 &&
                                    std::size_t(it.index) < timeline->poses.size()) {
@@ -2942,15 +2967,19 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
         } else if (strip_menu) {
             const auto& strip = timeline->strips[std::size_t(anim_.menu_index)];
-            auto edit = [&](bool clip_loop, bool in_place) {
+            auto edit_full = [&](bool clip_loop, bool in_place, anim::StripMask mask,
+                                 bool additive, float weight) {
                 CameraPose p{};
                 p[0] = 1;
                 p[1] = strip.start;
                 p[2] = strip.length;
                 p[3] = strip.trim_in;
                 p[4] = strip.speed;
-                p[5] = (clip_loop ? anim::kStripLoop : 0u) | (in_place ? anim::kStripInPlace : 0u);
+                p[5] = anim::pack_strip_flags(clip_loop, in_place, mask, additive, weight);
                 d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
+            };
+            auto edit = [&](bool clip_loop, bool in_place) {
+                edit_full(clip_loop, in_place, strip.mask, strip.additive, strip.weight);
             };
             if (ImGui::MenuItem("Toggle In place", nullptr, strip.in_place))
                 edit(strip.loop, !strip.in_place);
@@ -2964,6 +2993,25 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             if (ImGui::MenuItem("Toggle Loop", nullptr, strip.loop))
                 edit(!strip.loop, strip.in_place);
+            if (ImGui::BeginMenu("Bone Mask")) {
+                for (unsigned m = 0; m < unsigned(anim::StripMask::Count); ++m) {
+                    const auto mv = anim::StripMask(m);
+                    if (ImGui::MenuItem(anim::kStripMaskLabels[m], nullptr, strip.mask == mv))
+                        edit_full(strip.loop, strip.in_place, mv, strip.additive, strip.weight);
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::MenuItem("Additive Layer", nullptr, strip.additive))
+                edit_full(strip.loop, strip.in_place, strip.mask, !strip.additive, strip.weight);
+            if (ImGui::BeginMenu("Blend Weight")) {
+                for (float w : {1.0f, 0.75f, 0.5f, 0.25f}) {
+                    char wl[16];
+                    std::snprintf(wl, sizeof(wl), "%.0f%%", double(w * 100.0f));
+                    if (ImGui::MenuItem(wl, nullptr, std::abs(strip.weight - w) < 0.03f))
+                        edit_full(strip.loop, strip.in_place, strip.mask, strip.additive, w);
+                }
+                ImGui::EndMenu();
+            }
             if (sr::clip_seamless_state(strip.clip_id) == 1) {
                 // Read-only: the clip itself loops without a seam.
                 const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -3003,8 +3051,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 p[2] = strip.length;
                 p[3] = strip.trim_in;
                 p[4] = std::clamp(anim_.menu_speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
-                p[5] = (strip.loop ? anim::kStripLoop : 0u) |
-                       (strip.in_place ? anim::kStripInPlace : 0u);
+                p[5] = anim::pack_strip_flags(strip.loop, strip.in_place, strip.mask,
+                                              strip.additive, strip.weight);
                 d.send(EditorAction::SceneAnimClip, double(anim_.menu_index), &p);
             }
             if (ImGui::MenuItem("Duplicate after")) {
