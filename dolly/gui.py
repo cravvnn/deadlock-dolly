@@ -7362,7 +7362,7 @@ class DollyApp:
         if not path:
             LOG.info("Open shot cancelled.")
             return
-        self.open_path(path)
+        DollyApp.open_path(self, path)
 
     def open_path(self, path):
         """Load a saved Dolly shot/scene JSON from ``path``."""
