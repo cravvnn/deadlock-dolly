@@ -67,8 +67,10 @@ class LayoutTests(unittest.TestCase):
         from dolly import native_bridge
         self.assertEqual(object_wire.SCENE_ANIM_OFFSET, 2203648)
         self.assertEqual(object_wire.SCENE_ANIM_PAGE_BYTES, 65536)
-        self.assertEqual(object_wire.SCENE_ANIM_MAPPING_BYTES, 2269184)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2269184)
+        self.assertEqual(object_wire.SCENE_ANIM_WAVE_OFFSET, 2269184)
+        self.assertEqual(object_wire.SCENE_ANIM_WAVE_PAGE_BYTES, 8192)
+        self.assertEqual(object_wire.SCENE_ANIM_MAPPING_BYTES, 2277376)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2277376)
         protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(
             encoding="utf-8")
         self.assertIn("kEditorSceneAnimOffset = kEditorSceneRigOffset + kEditorSceneRigPageBytes",

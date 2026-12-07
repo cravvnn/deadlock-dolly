@@ -138,8 +138,8 @@ class RigWireTests(unittest.TestCase):
         self.assertIn("kEditorSceneRigOffset = kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes",
                       protocol)
         self.assertIn("kEditorSceneRigPageBytes = 12288", protocol)
-        # The Anim page (DLYANM01) follows the rig page and ends the mapping.
-        self.assertIn("kMappingBytes == 2269184", protocol)
+        # The Anim page (DLYANM01) and Anim wave page (DLYWAV01) follow the rig page.
+        self.assertIn("kMappingBytes == 2277376", protocol)
         header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
         self.assertIn("kWireAbi = 2;", header)
         self.assertIn("sizeof(RigWireBlock) == 10264", header)

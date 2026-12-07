@@ -33,9 +33,11 @@ import atexit
 import ctypes
 import math
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
+import wave
 import weakref
 
 from . import audio_lipsync, rig_pose
@@ -49,6 +51,8 @@ MAX_BEATS = 512
 MAX_MARKERS = 64
 MARKER_LABEL_MAX = 32
 MAX_PEAKS = 256
+WAVE_BINS = 2048
+PLAYBACK_TARGET_RATE = 48000
 MARKER_SAME_TIME = 0.05
 SNAP_THRESHOLD = 0.12
 TIME_LIMIT = 4200.0  # any stored time (offset + duration) stays inside this
@@ -365,6 +369,287 @@ def detect_beats(samples, sample_rate: int) -> tuple[float, list[float]]:
     return round(bpm, 2), times[:MAX_BEATS]
 
 
+def _decode_wav_pcm(path: Path) -> tuple[array, int, int] | None:
+    """Decode uncompressed PCM WAV natively preserving stereo & sample rate."""
+    try:
+        with wave.open(str(path), "rb") as wf:
+            if wf.getcomptype() != "NONE":
+                return None
+            channels = wf.getnchannels()
+            width = wf.getsampwidth()
+            rate = wf.getframerate()
+            frames = wf.getnframes()
+            if channels <= 0 or rate <= 0 or frames <= 0 or width not in (1, 2, 3, 4):
+                return None
+            if rate not in PLAYBACK_RATES:
+                return None
+            raw = wf.readframes(frames)
+    except (wave.Error, OSError, EOFError):
+        return None
+    out_ch = 2 if channels >= 2 else 1
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if width == 2 and channels in (1, 2):
+        pcm = array("h")
+        pcm.frombytes(raw)
+        if sys.byteorder == "big":
+            pcm.byteswap()
+        return pcm, rate, channels
+    if np is not None:
+        if width == 1:
+            arr = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        elif width == 2:
+            arr = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        elif width == 3:
+            b = np.frombuffer(raw, dtype=np.uint8).reshape(-1, 3)
+            vals = (b[:, 0].astype(np.int32)
+                    | (b[:, 1].astype(np.int32) << 8)
+                    | (b[:, 2].astype(np.int32) << 16))
+            vals = np.where(vals >= 0x800000, vals - 0x1000000, vals)
+            arr = vals.astype(np.float32) / 8388608.0
+        else:
+            arr = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+        arr = arr.reshape(-1, channels)
+        if channels > 2:
+            arr = arr[:, :2]
+        scaled = np.clip(arr * 32767.0, -32767.0, 32767.0).astype("<i2").reshape(-1)
+        pcm = array("h")
+        pcm.frombytes(scaled.tobytes())
+        return pcm, rate, out_ch
+    # Pure-Python fallback for 1/3/4-byte or multi-channel WAV.
+    samples_f = []
+    if width == 1:
+        samples_f = [(b - 128) / 128.0 for b in raw]
+    elif width == 2:
+        a = array("h")
+        a.frombytes(raw)
+        if sys.byteorder == "big":
+            a.byteswap()
+        samples_f = [v / 32768.0 for v in a]
+    elif width == 3:
+        for i in range(0, len(raw) - 2, 3):
+            v = raw[i] | (raw[i + 1] << 8) | (raw[i + 2] << 16)
+            if v >= 0x800000:
+                v -= 0x1000000
+            samples_f.append(v / 8388608.0)
+    else:
+        a = array("i")
+        a.frombytes(raw)
+        if sys.byteorder == "big":
+            a.byteswap()
+        samples_f = [v / 2147483648.0 for v in a]
+    if channels > 2:
+        trimmed = []
+        for i in range(0, len(samples_f), channels):
+            trimmed.append(samples_f[i])
+            trimmed.append(samples_f[i + 1] if i + 1 < len(samples_f) else 0.0)
+        samples_f = trimmed
+    pcm = array("h", (max(-32767, min(32767, int(v * 32767.0))) for v in samples_f))
+    return pcm, rate, out_ch
+
+
+def _decode_ffmpeg_pcm(path: Path, ffmpeg: str, *, target_rate: int = PLAYBACK_TARGET_RATE,
+                       channels: int = 2) -> tuple[array, int, int]:
+    """Decode any audio file via FFmpeg at studio 48 kHz 16-bit stereo PCM."""
+    cmd = [
+        ffmpeg, "-v", "error", "-i", str(path),
+        "-vn", "-sn", "-dn",
+        "-ac", str(channels), "-ar", str(target_rate),
+        "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1",
+    ]
+    kwargs: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if sys.platform == "win32":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.run(cmd, timeout=60, **kwargs)
+    except OSError as exc:
+        raise AnimAudioError(f"Could not launch FFmpeg: {exc}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise AnimAudioError("Audio decoding timed out") from exc
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise AnimAudioError(err or f"FFmpeg exited with code {proc.returncode}")
+    raw = proc.stdout or b""
+    usable = len(raw) - (len(raw) % (2 * channels))
+    if usable <= 0:
+        raise AnimAudioError("Decoded audio contains no samples")
+    pcm = array("h")
+    pcm.frombytes(raw[:usable])
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    return pcm, target_rate, channels
+
+
+def load_audio_playback(path, *, ffmpeg=None,
+                        target_rate: int = PLAYBACK_TARGET_RATE) -> tuple[array, int, int]:
+    """Decode ``path`` as full-quality 16-bit PCM ``(pcm, sample_rate, channels)``.
+
+    Native PCM WAV files keep their original sample rate and channel count
+    (mono or stereo); compressed formats (MP3, FLAC, OGG, M4A, AAC, Opus, etc.)
+    decode through FFmpeg at 48 kHz 16-bit stereo instead of 16 kHz speech mono.
+    """
+    src = Path(path)
+    if not src.is_file():
+        raise AnimAudioError(f"Audio file not found: {src}")
+    if src.suffix.lower() == ".wav":
+        decoded = _decode_wav_pcm(src)
+        if decoded is not None:
+            return decoded
+    resolved = audio_lipsync._resolve_ffmpeg(ffmpeg)
+    if resolved:
+        return _decode_ffmpeg_pcm(src, resolved, target_rate=target_rate, channels=2)
+    # Fallback to audio_lipsync mono decoder if FFmpeg isn't available.
+    try:
+        samples, rate = audio_lipsync.load_audio_mono(src, ffmpeg=ffmpeg)
+    except audio_lipsync.AudioLipSyncError as exc:
+        raise AnimAudioError(str(exc)) from exc
+    pcm, out_rate = _resample_int16(samples, int(rate))
+    return pcm, out_rate, 1
+
+
+def compute_waveform_profile(pcm_or_samples, *, channels: int = 1,
+                             num_bins: int = WAVE_BINS,
+                             is_int16: bool = True) -> tuple[list[float], list[float]]:
+    """High-resolution ``(peaks, rms)`` lists in ``0..1`` across the full track.
+
+    Computed directly on the full-rate PCM so zoomed-in waveforms keep crisp
+    transients and rich RMS body without blocky stair-stepped bins.
+    """
+    num_bins = max(1, min(WAVE_BINS, int(num_bins)))
+    channels = max(1, int(channels))
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        if is_int16:
+            arr = np.frombuffer(pcm_or_samples, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+        else:
+            arr = np.asarray(pcm_or_samples, dtype=np.float32)
+        total = arr.size // channels
+        if total <= 0:
+            return [0.0] * num_bins, [0.0] * num_bins
+        if channels > 1:
+            mono = arr[:total * channels].reshape(total, channels).mean(axis=1)
+        else:
+            mono = arr[:total]
+        edges = np.linspace(0, total, num_bins + 1, dtype=np.int64)
+        peaks = np.zeros(num_bins, dtype=np.float32)
+        rms = np.zeros(num_bins, dtype=np.float32)
+        abs_mono = np.abs(mono)
+        sq_mono = mono * mono
+        for i in range(num_bins):
+            a = int(edges[i])
+            b = int(edges[i + 1])
+            if b <= a:
+                b = min(total, a + 1)
+            if a >= total:
+                break
+            peaks[i] = float(abs_mono[a:b].max())
+            rms[i] = math.sqrt(float(sq_mono[a:b].mean()))
+        top = float(peaks.max())
+        if top > 1e-6:
+            peaks = np.clip(peaks / top, 0.0, 1.0)
+            rms = np.clip(rms / top, 0.0, 1.0)
+        return [round(float(v), 4) for v in peaks], [round(float(v), 4) for v in rms]
+    # Pure-Python fallback.
+    scale = (1.0 / 32768.0) if is_int16 else 1.0
+    total = len(pcm_or_samples) // channels
+    if total <= 0:
+        return [0.0] * num_bins, [0.0] * num_bins
+    peaks_out = []
+    rms_out = []
+    for i in range(num_bins):
+        a = int(i * total / num_bins)
+        b = max(a + 1, int((i + 1) * total / num_bins))
+        b = min(total, b)
+        pk = 0.0
+        sq = 0.0
+        n = b - a
+        for f in range(a, b):
+            if channels == 1:
+                v = pcm_or_samples[f] * scale
+            else:
+                base = f * channels
+                v = 0.5 * (pcm_or_samples[base] + pcm_or_samples[base + 1]) * scale
+            av = abs(v)
+            if av > pk:
+                pk = av
+            sq += v * v
+        peaks_out.append(pk)
+        rms_out.append(math.sqrt(sq / n) if n else 0.0)
+    top = max(peaks_out) if peaks_out else 0.0
+    if top > 1e-6:
+        peaks_out = [round(min(1.0, v / top), 4) for v in peaks_out]
+        rms_out = [round(min(1.0, v / top), 4) for v in rms_out]
+    return peaks_out, rms_out
+
+
+def _pcm_to_analysis_mono(pcm: array, rate: int, channels: int,
+                          analysis_rate: int = 16000) -> tuple[list[float], int]:
+    """Fast mono downmix (at ~16 kHz) solely for beat detection."""
+    channels = max(1, int(channels))
+    try:
+        import numpy as np
+    except ImportError:
+        np = None
+    if np is not None:
+        arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32) * (1.0 / 32768.0)
+        total = arr.size // channels
+        if total <= 0:
+            return [], max(1, rate)
+        mono = arr[:total * channels].reshape(total, channels).mean(axis=1) if channels > 1 else arr[:total]
+        stride = max(1, int(rate // analysis_rate)) if rate > analysis_rate else 1
+        if stride > 1:
+            mono = mono[::stride]
+            rate = max(1, int(round(rate / stride)))
+        return mono.tolist(), rate
+    total = len(pcm) // channels
+    stride = max(1, int(rate // analysis_rate)) if rate > analysis_rate else 1
+    out_rate = max(1, int(round(rate / stride))) if stride > 1 else rate
+    scale = 1.0 / 32768.0
+    if channels == 1:
+        mono_list = [pcm[i] * scale for i in range(0, total, stride)]
+    else:
+        mono_list = [0.5 * (pcm[i * channels] + pcm[i * channels + 1]) * scale for i in range(0, total, stride)]
+    return mono_list, out_rate
+
+
+def load_track_studio(track, path, *, ffmpeg=None, num_bars: int = MAX_PEAKS,
+                      wave_bins: int = WAVE_BINS) -> tuple[dict, array, int, int, list[float], list[float]]:
+    """Decode ``path`` once at 48 kHz stereo and compute beats + 2048-bin waveform.
+
+    Returns ``(track_dict, pcm_int16, sample_rate, channels, wave_peaks, wave_rms)``.
+    """
+    base = _track(track)
+    pcm, rate, channels = load_audio_playback(path, ffmpeg=ffmpeg)
+    frames = len(pcm) // max(1, channels)
+    duration = frames / rate if rate > 0 else 0.0
+    wave_peaks, wave_rms = compute_waveform_profile(pcm, channels=channels, num_bins=wave_bins, is_int16=True)
+    # Compact 256-bar preview for project JSON / legacy DLYAUD01 compatibility.
+    bars = max(1, min(MAX_PEAKS, int(num_bars)))
+    if len(wave_peaks) >= bars:
+        step = len(wave_peaks) / bars
+        preview_peaks = [
+            round(max(wave_peaks[int(i * step):max(int(i * step) + 1, int((i + 1) * step))]), 3)
+            for i in range(bars)
+        ]
+    else:
+        preview_peaks = [round(v, 3) for v in wave_peaks]
+    mono, mono_rate = _pcm_to_analysis_mono(pcm, rate, channels)
+    bpm, beats = detect_beats(mono, mono_rate)
+    analyzed = validate({
+        "path": str(path), "name": Path(path).name,
+        "duration_s": round(min(DURATION_MAX, duration), 4),
+        "bpm": bpm, "beats": beats, "waveform_peaks": preview_peaks,
+    }) or {}
+    merged = _finish({**base, **{k: analyzed[k] for k in
+                                 ("path", "name", "duration_s", "bpm", "beats", "waveform_peaks")}})
+    return merged or {}, pcm, int(rate), int(channels), wave_peaks, wave_rms
+
+
 def analyze_samples(samples, sample_rate: int, *, num_bars: int = MAX_PEAKS) -> dict:
     """Duration, waveform peaks and beats of decoded mono samples."""
     num_bars = max(1, min(MAX_PEAKS, int(num_bars)))
@@ -456,6 +741,19 @@ def rename_marker(track, index: int, label: str) -> dict | None:
     if not 0 <= index < len(markers):
         raise IndexError("No marker at that index")
     markers[index]["label"] = _label(label, "Marker label") or markers[index]["label"]
+    return _finish({**value, "markers": markers})
+
+
+def move_marker(track, index: int, time_s: float) -> dict | None:
+    """Move marker ``index`` to ``time_s``, keeping its label."""
+    value = _track(track)
+    markers = [dict(m) for m in value["markers"]]
+    if not 0 <= index < len(markers):
+        raise IndexError("No marker at that index")
+    moved = markers.pop(index)
+    moved["time_s"] = round(_clamped(time_s, 0.0, TIME_LIMIT, "Marker time"), 4) + 0.0
+    # Append moved last so if it lands within MARKER_SAME_TIME of another, the moved one wins cleanly.
+    markers.append(moved)
     return _finish({**value, "markers": markers})
 
 
@@ -616,12 +914,16 @@ _WaveHdr._fields_ = [("lpData", ctypes.c_void_p), ("dwBufferLength", ctypes.c_ui
 
 
 class WinMMOutput:
-    """One ``waveOut`` stream of 16-bit mono PCM buffers held in memory."""
+    """One ``waveOut`` stream of 16-bit mono or stereo PCM buffers held in memory."""
 
-    def __init__(self, sample_rate: int):
+    def __init__(self, sample_rate: int, channels: int = 1):
+        channels = 2 if int(channels) >= 2 else 1
+        block_align = channels * 2
         self._winmm = ctypes.WinDLL("winmm")  # type: ignore[attr-defined]
         self._handle = ctypes.c_void_p()
-        fmt = _WaveFormatEx(_WAVE_FORMAT_PCM, 1, sample_rate, sample_rate * 2, 2, 16, 0)
+        self._channels = channels
+        fmt = _WaveFormatEx(_WAVE_FORMAT_PCM, channels, sample_rate, sample_rate * block_align,
+                            block_align, 16, 0)
         open_ = self._winmm.waveOutOpen
         open_.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_uint,
                           ctypes.POINTER(_WaveFormatEx), ctypes.c_size_t, ctypes.c_size_t,
@@ -669,11 +971,11 @@ class WinMMOutput:
         self._winmm.waveOutClose(handle)
 
 
-def _default_output(sample_rate: int):
+def _default_output(sample_rate: int, channels: int = 1):
     if sys.platform != "win32":
         return None
     try:
-        return WinMMOutput(sample_rate)
+        return WinMMOutput(sample_rate, channels=channels)
     except (OSError, AttributeError, ValueError):
         return None  # no device, or winmm unavailable
 
@@ -743,6 +1045,7 @@ class AnimAudioPlayer:
         self._lock = threading.RLock()
         self._pcm = array("h")
         self._rate = 0
+        self._channels = 1
         self._path = ""
         self._output = None
         self._gain_cache: tuple[float, array] | None = None
@@ -765,18 +1068,38 @@ class AnimAudioPlayer:
         return self._path
 
     @property
+    def channels(self) -> int:
+        return self._channels
+
+    @property
+    def sample_rate(self) -> int:
+        return self._rate
+
+    @property
     def duration_s(self) -> float:
-        return len(self._pcm) / self._rate if self._rate else 0.0
+        denom = self._rate * max(1, self._channels)
+        return len(self._pcm) / denom if denom else 0.0
 
     def load(self, path, *, ffmpeg=None) -> None:
-        samples, rate = audio_lipsync.load_audio_mono(path, ffmpeg=ffmpeg)
-        self.load_samples(samples, rate, path=str(path))
+        pcm, rate, channels = load_audio_playback(path, ffmpeg=ffmpeg)
+        self.load_pcm(pcm, rate, channels=channels, path=str(path))
+
+    def load_pcm(self, pcm: array, sample_rate: int, *, channels: int = 1, path: str = "") -> None:
+        ch = 2 if int(channels) >= 2 else 1
+        buf = pcm if isinstance(pcm, array) and pcm.typecode == "h" else array("h", pcm)
+        usable = len(buf) - (len(buf) % ch)
+        if usable != len(buf):
+            buf = buf[:usable]
+        with self._lock:
+            self.stop()
+            self._pcm, self._rate, self._channels, self._path = buf, int(sample_rate), ch, path
+            self._gain_cache = None
 
     def load_samples(self, samples, sample_rate: int, *, path: str = "") -> None:
         pcm, rate = _resample_int16(samples, int(sample_rate))
         with self._lock:
             self.stop()
-            self._pcm, self._rate, self._path = pcm, rate, path
+            self._pcm, self._rate, self._channels, self._path = pcm, rate, 1, path
             self._gain_cache = None
 
     # -- rendering
@@ -802,26 +1125,29 @@ class AnimAudioPlayer:
         return scaled
 
     def render(self, t0: float, t1: float, *, offset_s: float = 0.0, gain_db: float = 0.0) -> bytes:
-        """16-bit PCM of timeline span ``[t0, t1)``, silence outside the audio."""
+        """16-bit PCM (mono or interleaved stereo) of timeline span ``[t0, t1)``."""
         rate = self._rate
+        ch = max(1, self._channels)
         if rate <= 0 or t1 <= t0:
             return b""
         t1 = min(float(t1), float(t0) + MAX_RENDER_S)
-        start = int(round((t0 - offset_s) * rate))
-        count = int(round((t1 - t0) * rate))
+        start_frame = int(round((t0 - offset_s) * rate))
+        count_frames = int(round((t1 - t0) * rate))
         pcm = self._gained(gain_db)
+        total_frames = len(pcm) // ch
         out = array("h")
-        if start < 0:
-            pad = min(count, -start)
-            out.extend(array("h", bytes(2 * pad)))
-            count -= pad
-            start = 0
-        if count > 0 and start < len(pcm):
-            piece = pcm[start:start + count]
+        if start_frame < 0:
+            pad = min(count_frames, -start_frame)
+            out.extend(array("h", bytes(2 * ch * pad)))
+            count_frames -= pad
+            start_frame = 0
+        if count_frames > 0 and start_frame < total_frames:
+            take = min(count_frames, total_frames - start_frame)
+            piece = pcm[start_frame * ch:(start_frame + take) * ch]
             out.extend(piece)
-            count -= len(piece)
-        if count > 0:
-            out.extend(array("h", bytes(2 * count)))
+            count_frames -= take
+        if count_frames > 0:
+            out.extend(array("h", bytes(2 * ch * count_frames)))
         return out.tobytes()
 
     # -- transport
@@ -854,7 +1180,10 @@ class AnimAudioPlayer:
         head = self.render(playhead, end, offset_s=offset, gain_db=gain)
         if not head and not loop:
             return False
-        output = self._factory(self._rate)
+        try:
+            output = self._factory(self._rate, self._channels)
+        except TypeError:
+            output = self._factory(self._rate)
         if output is None:
             return False
         self._output = output
@@ -929,7 +1258,8 @@ class AnimAudioPlayer:
 __all__ = [
     "AnimAudioError", "AnimAudioPlayer", "WinMMOutput", "add_marker", "analyze_anim_audio",
     "analyze_samples", "beat_times_on_timeline", "clear_audio", "compute_face_activity_bars",
-    "detect_beats", "energy_envelope", "export_ready", "load_track", "novelty_curve",
+    "compute_waveform_profile", "detect_beats", "energy_envelope", "export_ready",
+    "load_audio_playback", "load_track", "load_track_studio", "move_marker", "novelty_curve",
     "pick_onsets", "remove_marker", "rename_marker", "set_gain_db", "set_offset_s",
     "shutdown_all_players", "snap_time", "toggle_export", "toggle_mute", "toggle_snap_beats",
     "validate",

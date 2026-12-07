@@ -2394,7 +2394,19 @@ def _scene_anim_fx_favorite(app, event, publish):
 ANIM_AUDIO_IMPORT, ANIM_AUDIO_ADD_MARKER, ANIM_AUDIO_REMOVE_MARKER = 0, 1, 2
 ANIM_AUDIO_TOGGLE_SNAP, ANIM_AUDIO_DETECT_BEATS, ANIM_AUDIO_SET_GAIN = 3, 4, 5
 ANIM_AUDIO_TOGGLE_MUTE, ANIM_AUDIO_TOGGLE_EXPORT, ANIM_AUDIO_CLEAR = 6, 7, 8
-ANIM_AUDIO_PLAYBACK = 9
+ANIM_AUDIO_PLAYBACK, ANIM_AUDIO_MOVE_MARKER, ANIM_AUDIO_RENAME_MARKER = 9, 10, 11
+
+
+def _decode_marker_label(values) -> str:
+    """Decode up to 24 UTF-8 bytes packed as four 48-bit little-endian ints in values[2..5]."""
+    raw = bytearray()
+    for word in values[2:6]:
+        if not math.isfinite(word) or word < 0.0 or word >= float(1 << 48):
+            raise ValueError("The marker label payload is invalid")
+        chunk = int(word)
+        for shift in range(0, 48, 8):
+            raw.append((chunk >> shift) & 0xFF)
+    return bytes(raw).split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
 
 
 def anim_audio_ffmpeg(app):
@@ -2415,6 +2427,23 @@ def anim_audio_player(app, *, create=True):
         from . import anim_audio
         player = app._anim_audio_player = anim_audio.AnimAudioPlayer()
     return player
+
+
+def anim_audio_load_pcm(app, path: str, pcm, sample_rate: int, *, channels: int = 2,
+                        wave_peaks=None, wave_rms=None) -> bool:
+    """Populate the app's audio player from already-decoded 16-bit PCM (mono or stereo)."""
+    if not path:
+        return False
+    player = anim_audio_player(app)
+    try:
+        player.load_pcm(pcm, int(sample_rate), channels=int(channels), path=str(path))
+    except Exception as exc:  # noqa: BLE001 - decode failures stay in the status line
+        LOG.warning("Anim audio could not be buffered: %s", exc)
+        return False
+    if wave_peaks is not None and wave_rms is not None:
+        app._anim_audio_wave_cache = (str(path), list(wave_peaks), list(wave_rms))
+    app._anim_audio_load_failed = None
+    return True
 
 
 def anim_audio_load_samples(app, path: str, samples, sample_rate: int) -> bool:
@@ -2517,8 +2546,9 @@ def _anim_audio_playback(app, values):
 
     def decode_bg():
         try:
-            from . import audio_lipsync
-            samples, rate = audio_lipsync.load_audio_mono(path, ffmpeg=ffmpeg)
+            pcm, rate, channels = anim_audio.load_audio_playback(path, ffmpeg=ffmpeg)
+            wave_peaks, wave_rms = anim_audio.compute_waveform_profile(
+                pcm, channels=channels, num_bins=anim_audio.WAVE_BINS, is_int16=True)
         except Exception as exc:  # noqa: BLE001 - report decode failures on UI thread
             err = str(exc)
             def report_err():
@@ -2537,7 +2567,13 @@ def _anim_audio_playback(app, values):
         def finish_load():
             if getattr(app, "_anim_audio_play_gen", 0) != gen or getattr(app, "closed", False):
                 return
-            if anim_audio_load_samples(app, path, samples, rate):
+            if anim_audio_load_pcm(app, path, pcm, rate, channels=channels,
+                                   wave_peaks=wave_peaks, wave_rms=wave_rms):
+                try:
+                    from . import editor_session
+                    editor_session.configure(app)
+                except Exception:
+                    pass
                 start_loaded()
         try:
             after(0, finish_load)
@@ -2587,7 +2623,7 @@ def _scene_anim_audio(app, event, publish):
         raise ValueError("The audio request is invalid")
     values = _scene_pose_values(event, 7)
     op = values[0]
-    if op != int(op) or not ANIM_AUDIO_IMPORT <= op <= ANIM_AUDIO_PLAYBACK:
+    if op != int(op) or not ANIM_AUDIO_IMPORT <= op <= ANIM_AUDIO_RENAME_MARKER:
         raise ValueError("The audio request is invalid")
     op = int(op)
     if op == ANIM_AUDIO_PLAYBACK:
@@ -2656,11 +2692,34 @@ def _scene_anim_audio(app, event, publish):
         _anim_audio_commit(app, publish, updated,
                            "Anim audio will be added to MP4 exports." if updated["include_in_export"]
                            else "Anim audio stays out of MP4 exports.")
+    elif op == ANIM_AUDIO_MOVE_MARKER:
+        index = values[1]
+        new_time = values[2]
+        markers = (track or {}).get("markers", [])
+        if index != int(index) or not 0 <= index < len(markers):
+            raise ValueError("That marker is no longer on the timeline")
+        if not 0.0 <= new_time <= anim_audio.TIME_LIMIT:
+            raise ValueError("The marker time is out of range")
+        label = markers[int(index)]["label"]
+        updated = anim_audio.move_marker(track, int(index), new_time)
+        _anim_audio_commit(app, publish, updated, f"Moved marker {label} to {new_time:.2f} s.")
+    elif op == ANIM_AUDIO_RENAME_MARKER:
+        index = values[1]
+        markers = (track or {}).get("markers", [])
+        if index != int(index) or not 0 <= index < len(markers):
+            raise ValueError("That marker is no longer on the timeline")
+        new_label = _decode_marker_label(values)
+        if not new_label:
+            publish()
+            return
+        updated = anim_audio.rename_marker(track, int(index), new_label)
+        _anim_audio_commit(app, publish, updated, f"Renamed marker to {new_label}.")
     else:  # ANIM_AUDIO_CLEAR
         if not track:
             publish()
             return
         anim_audio_stop(app)
+        app._anim_audio_wave_cache = None
         _anim_audio_commit(app, publish, anim_audio.clear_audio(track),
                            "Cleared the Anim audio and its markers.")
 

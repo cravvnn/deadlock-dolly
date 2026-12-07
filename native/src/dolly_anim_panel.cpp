@@ -121,29 +121,56 @@ constexpr const char* kModeNames[4]{"Replay", "Campaths", "Curves", "Anim"};
 constexpr float kGutter = 150;      // the lane labels
 constexpr float kTrackX = 175;      // the ruler and lanes start
 constexpr float kTrackEnd = 1103;   // and end
-constexpr float kRulerY = 57, kRulerH = 18;
-// The lanes start here; the Anim audio drawer (waveform + Face bar) pushes
-// them down by its height while open (0 px at rest).
-constexpr float kLanesYBase = 79;
-constexpr float kClipLane = 24, kKeyLane = 22, kCameraLane = 18, kLaneGap = 2;
+// The slim marker strip right above the ruler: Anim audio markers live here
+// as downward pins, clear of the ruler's loop handles, ticks and labels.
+// Collapses to 0 px when the shot has no markers so empty shots keep the
+// original 57 px ruler / 79 px lanes top.
+constexpr float kMarkerStripY = 55, kMarkerStripH = 12;
+constexpr float kRulerYRest = 57, kRulerH = 18;
+constexpr float kClipLane = 24, kKeyLane = 22, kCameraLane = 16, kFxLane = 18, kLaneGap = 2;
 // Expanded cuts: the Cuts lane grows in place into 42 px camera cards (+24 px).
 constexpr float kCutsLaneExpanded = 42;
 constexpr float kCutThumbW = 56, kCutThumbH = 32, kCutCardThumbMin = 110;
 constexpr float kEdgeGrab = 6;      // clip edge trim band
 constexpr float kDiamond = 5.5f;    // diamond half size
-// The toolbar's right end: Delete, the M (audio & markers) pill, the Blend
-// label + field and the (i) button, one left-to-right row with no overlap.
-constexpr float kDeleteX = 923, kDeleteW = 56;
-constexpr float kAudioBtnX = 983, kAudioBtnW = 34;
-constexpr float kBlendX = 1022;     // the Blend field's label
-constexpr float kBlendFieldDX = 32, kBlendFieldW = 40;
-constexpr float kInfoX = 1098;
+// The toolbar, one left-to-right row with no overlap: the transport and key
+// buttons 4 px apart after the mode pills' divider, then the right end's
+// Delete, the M (audio & markers) pill, the Blend label + field and the (i)
+// button with 6..9 px of air between groups. The (i) button ends at
+// kTrackEnd, so the toolbar's right margin matches its 17 px left margin.
+constexpr float kToolbarDividerX = 312;
+constexpr float kPlayX = 321, kPlayW = 64;
+constexpr float kLoopX = 389, kLoopW = 52;
+constexpr float kAutoX = 445, kAutoW = 58;
+constexpr float kTimeX = 507, kTimeW = 104;
+constexpr float kKeyPoseX = 615, kKeyPoseW = 76;
+constexpr float kKeyMoveX = 695, kKeyMoveW = 78;
+constexpr float kAddClipX = 777, kAddClipW = 72;
+constexpr float kAddFxX = 853, kAddFxW = 44;
+constexpr float kDeleteX = 903, kDeleteW = 52;
+constexpr float kAudioBtnX = 961, kAudioBtnW = 34;
+constexpr float kBlendX = 1002;     // the Blend field's label
+constexpr float kBlendFieldDX = 36, kBlendFieldW = 40;
+constexpr float kInfoX = 1087;
+static_assert(kInfoX + k::kInfoButtonSize == kTrackEnd && 1120 - kTrackEnd == 17,
+              "The (i) button's right margin matches the toolbar's 17 px left margin");
+static_assert(kPlayX + kPlayW + 4 == kLoopX && kLoopX + kLoopW + 4 == kAutoX &&
+                  kAutoX + kAutoW + 4 == kTimeX && kTimeX + kTimeW + 4 == kKeyPoseX &&
+                  kKeyPoseX + kKeyPoseW + 4 == kKeyMoveX &&
+                  kKeyMoveX + kKeyMoveW + 4 == kAddClipX && kAddClipX + kAddClipW + 4 == kAddFxX,
+              "The toolbar's middle buttons sit 4 px apart");
+static_assert(kAddFxX + kAddFxW + 6 == kDeleteX && kDeleteX + kDeleteW + 6 == kAudioBtnX &&
+                  kAudioBtnX + kAudioBtnW + 7 == kBlendX &&
+                  kBlendX + kBlendFieldDX + kBlendFieldW + 9 == kInfoX,
+              "The toolbar's right groups keep 6..9 px of air");
 // The Anim audio drawer under the ruler: the waveform band and the thinner
 // Face (mocap) bar beneath it.
 constexpr float kWaveDrawerH = 36, kFaceBarH = 18;
 // Beat pins along the ruler's bottom edge (downbeats taller) and marker flags
 // along its top edge.
-constexpr float kBeatPinH = 3, kDownbeatPinH = 6, kMarkerHit = 5;
+constexpr float kBeatPinH = 3, kDownbeatPinH = 6, kMarkerHit = 5.5f;
+// The marker pin: a 9 px wide shield with a 6.5 px body and a pointed tip.
+constexpr float kMarkerPinHalfW = 4.5f, kMarkerPinBodyH = 6.5f;
 constexpr ImU32 kFaceGold = IM_COL32(0xD7, 0xC2, 0x7F, 0xFF);
 // The zoom / scroll bar under the lanes (design px) and the view limits.
 constexpr float kBarH = 13, kBarGap = 4, kBarMargin = 11;
@@ -161,7 +188,7 @@ constexpr k::HelpRow kHelpPlayback[]{{"[Space]", "Play / pause"},
                                      {"Drag playhead", "Scrub ([Shift] snaps)"},
                                      {"[Home] / [End]", "Playhead to start / end"},
                                      {"[C]", "Camera preview / free view"},
-                                     {"[M] / [Shift]+[M]", "Drop marker / toggle waveform drawer"}};
+                                     {"[M] / [Shift]+[M]", "Drop / drag marker, toggle waveform"}};
 constexpr k::HelpRow kHelpNavigate[]{{"[Wheel] / [Shift]+[Wheel]", "Scroll lanes / pan time"},
                                      {"[Ctrl] / [Alt]+[Wheel]", "Zoom at cursor"},
                                      {"[RMB] / [MMB] drag", "Pan time & lanes"},
@@ -221,6 +248,7 @@ enum DragKind : int {
     DragLoopIn,
     DragLoopOut,
     DragLoopMove,
+    DragMarker,  // an Anim audio marker pin in the marker strip
 };
 // LaneFx: Stage FX cues, an "FX" sub-lane under the object they ride and the
 // bottom "Stage FX" lane (uid 0) for world effects.
@@ -533,6 +561,7 @@ void OverlayPanel::cancel_anim_interaction() noexcept {
     anim_.vbar_drag = false;
     anim_.drag = DragNone;
     anim_.drag_index = -1;
+    anim_.marker_drag_index = -1;
     anim_.scrub_snapped = false;
     anim_.drag_snap_active = false;
     anim_.fx_drop_new_track = false;
@@ -566,7 +595,7 @@ void OverlayPanel::stop_anim_transport() noexcept {
 }
 
 float OverlayPanel::anim_dock_height() const noexcept {
-    return std::clamp(anim_.height, 180.0f, 560.0f);
+    return std::clamp(anim_.height, 190.0f, 560.0f);
 }
 
 void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
@@ -623,6 +652,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float face_h = std::round(kFaceBarH * smooth01(anim_.face_anim));
     const float drawer_h = wave_h + face_h;
     anim_.drawer_h = drawer_h;
+    const float kRulerY = marker_count ? (kMarkerStripY + kMarkerStripH) : kRulerYRest;
+    const float kLanesYBase = kRulerY + kRulerH + 4.0f;
     const float kLanesY = kLanesYBase + drawer_h;
     // Beat and marker times for Shift-snapping while Snap to beats is on.
     auto add_audio_marks = [&](std::vector<double>& marks, double limit) {
@@ -631,9 +662,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         for (unsigned i = 0; i < beat_count; ++i)
             if (double(audio->beats[i]) >= 0.0 && double(audio->beats[i]) <= limit)
                 marks.push_back(double(audio->beats[i]));
-        for (unsigned i = 0; i < marker_count; ++i)
+        for (unsigned i = 0; i < marker_count; ++i) {
+            if (anim_.drag == DragMarker && int(i) == anim_.marker_drag_index)
+                continue;  // a dragged marker never snaps to itself
             if (double(audio->markers[i].time_s) >= 0.0 && double(audio->markers[i].time_s) <= limit)
                 marks.push_back(double(audio->markers[i].time_s));
+        }
     };
     // The shot's cameras (the full-shot guide, not the 32-row list page). A
     // freshly added camera without keys publishes the camera playback falls
@@ -928,7 +962,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ItemTooltip(stip);
         }
     }
-    dl->AddRectFilled(screen(312, 22), screen(313, 42), t::U32(t::border_default));
+    dl->AddRectFilled(screen(kToolbarDividerX, 22), screen(kToolbarDividerX + 1, 42),
+                      t::U32(t::border_default));
     {
         const bool playing = clock.playing;
         // Play / Pause, shared by the button and Space. Pause commits the
@@ -949,8 +984,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             sr::set_anim_playing(true);
         };
-        k::At(325, 17);
-        if (k::Button(playing ? "Pause###anim-play" : "Play###anim-play", 64,
+        k::At(kPlayX, 17);
+        if (k::Button(playing ? "Pause###anim-play" : "Play###anim-play", kPlayW,
                       playing ? k::Btn::Primary : k::Btn::Secondary, !transport || !editable))
             toggle_anim_play();
         k::ItemTooltip("Play / Pause animation timeline (Space).");
@@ -990,9 +1025,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         // Loop: an accent pill with a loop mark while on, a quiet field while
         // off, dim while inactive, so on and off read apart at a glance.
-        k::At(393, 17);
+        k::At(kLoopX, 17);
         {
-            const ImRect r = k::Place(52, 30);
+            const ImRect r = k::Place(kLoopW, 30);
             const ImGuiID id = ImGui::GetID("Loop###anim-loop");
             const bool live = transport && editable;
             const bool on = transport && loop;
@@ -1069,8 +1104,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 anim_.autokey_pending = -1;
             const bool on = anim_.autokey_pending >= 0 ? anim_.autokey_pending == 1 : published;
             anim_.autokey_shown = on;
-            k::At(449, 17);
-            if (k::Tab("   Auto###anim-autokey", on, 58) && timeline) {
+            k::At(kAutoX, 17);
+            if (k::Tab("   Auto###anim-autokey", on, kAutoW) && timeline) {
                 CameraPose p{};
                 p[0] = 3;
                 p[1] = on ? 0 : 1;
@@ -1091,9 +1126,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         }
         // Click-to-type time: "t" moves the playhead, "t / d" also sets the
         // timeline's duration.
-        k::At(513, 17);
+        k::At(kTimeX, 17);
         if (anim_.time_editing) {
-            const ImRect box = k::Place(104, 30);
+            const ImRect box = k::Place(kTimeW, 30);
             auto* bdl = ImGui::GetWindowDrawList();
             bdl->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 4.0f * s);
             bdl->AddRect(ImVec2(box.Min.x + .5f * s, box.Min.y + .5f * s),
@@ -1102,7 +1137,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const float unit_w = k::TextWidth(" s", k::Role::BodyMedium);
             const float draft_w = k::TextWidth(anim_.time_draft, k::Role::BodyMedium);
             const float total_w = draft_w + unit_w;
-            const float left_pad = std::clamp((104.0f - total_w) * 0.5f, 8.0f, 24.0f);
+            const float left_pad = std::clamp((kTimeW - total_w) * 0.5f, 8.0f, 24.0f);
             ImFont* f = rail_medium_ ? rail_medium_ : ImGui::GetFont();
             const float prev_scale = ImGui::GetCurrentWindow()->FontWindowScale;
             const float px_size = 12.0f * s;
@@ -1168,7 +1203,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             }
             anim_.rects[3] = ImVec4(box.Min.x, box.Min.y, box.Max.x, box.Max.y);
         } else {
-            if (k::Button("###anim-time", 104, k::Btn::Field, !editable, k::Align::Center)) {
+            if (k::Button("###anim-time", kTimeW, k::Btn::Field, !editable, k::Align::Center)) {
                 std::snprintf(anim_.time_draft, sizeof(anim_.time_draft), "%.2f / %.2f", now,
                               double(duration));
                 anim_.time_editing = true;
@@ -1197,8 +1232,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ItemTooltip("Click to type a time; \"t / d\" also sets the duration.");
             anim_.rects[3] = ImVec4(lo.x, lo.y, hi.x, hi.y);
         }
-        k::At(621, 17);
-        if (k::Button("+ Key Pose###anim-key-pose", 80, k::Btn::Secondary,
+        k::At(kKeyPoseX, 17);
+        if (k::Button("+ Key Pose###anim-key-pose", kKeyPoseW, k::Btn::Secondary,
                       !editable || !chosen_character)) {
             CameraPose p{};
             p[0] = 0;
@@ -1209,8 +1244,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ItemTooltip("Select a character in the Scene or Rig drawer first.");
         anim_.rects[4] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::At(705, 17);
-        if (k::Button("+ Key Move###anim-key-move", 80, k::Btn::Secondary,
+        k::At(kKeyMoveX, 17);
+        if (k::Button("+ Key Move###anim-key-move", kKeyMoveW, k::Btn::Secondary,
                       !editable || !chosen)) {
             CameraPose p{};
             p[0] = 0;
@@ -1221,8 +1256,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::ItemTooltip("Select a placed object in the Scene drawer first.");
         anim_.rects[5] = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
-        k::At(789, 17);
-        if (k::Button("+ Add Clip###anim-add-clip", 78, k::Btn::Secondary,
+        k::At(kAddClipX, 17);
+        if (k::Button("+ Add Clip###anim-add-clip", kAddClipW, k::Btn::Secondary,
                       !editable || !chosen_character)) {
             const auto poses = editor_scene_rig_snapshot();
             const rig::Pose* pose = poses ? poses->find(chosen->uid) : nullptr;
@@ -1259,8 +1294,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                 ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
         // Always-reachable + FX button right beside + Add Clip (even when
         // multiple lanes push Stage FX below the fold).
-        k::At(871, 17);
-        if (k::Button("+ FX###anim-add-fx", 48, k::Btn::Secondary, !editable)) {
+        k::At(kAddFxX, 17);
+        if (k::Button("+ FX###anim-add-fx", kAddFxW, k::Btn::Secondary, !editable)) {
             anim_.fx_add_override = false;
             anim_.fx_add_time = -1.0;
             open_fx_browser();
@@ -1857,8 +1892,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const int world_fx = fx_track_count(0, 1);
     for (int tr = 0; tr < world_fx; ++tr) {
         lanes.push_back(
-            {LaneFx, 0, y, kCameraLane, fx_track_label(tr, true), tr == 0, tr});
-        y += kCameraLane + kLaneGap;
+            {LaneFx, 0, y, kFxLane, fx_track_label(tr, true), tr == 0, tr});
+        y += kFxLane + kLaneGap;
     }
     anim_.fx_lanes_drawn = 0;
     for (const Lane& lane : lanes)
@@ -2005,9 +2040,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
 
     // ----- Hit testing and gestures (resolved before painting so the ruler,
     // lanes, tracks, playhead and zoom bar share one consistent view) -----------
-    ImGui::SetCursorScreenPos(screen(17, kRulerY));
+    const float hit_top = marker_count ? kMarkerStripY : kRulerY;
+    ImGui::SetCursorScreenPos(screen(17, hit_top));
     ImGui::InvisibleButton("##anim-tracks",
-                           ImVec2((track_end - 17) * s, (lanes_bottom - kRulerY) * s),
+                           ImVec2((track_end - 17) * s, (lanes_bottom - hit_top) * s),
                            ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                ImGuiButtonFlags_MouseButtonMiddle);
     const bool hovered = ImGui::IsItemHovered();
@@ -2015,33 +2051,48 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const float mouse_y = (mouse.y - o.y) / s;
     const float mouse_x = (mouse.x - o.x) / s;
     const bool in_ruler = mouse_y >= kRulerY && mouse_y < kRulerY + kRulerH + 2;
+    // The slim marker strip above the ruler (track columns only, only when
+    // markers exist) scrubs and zooms like the ruler wherever no pin sits.
+    const bool in_marker_strip = marker_count > 0 && mouse_y >= kMarkerStripY &&
+                                 mouse_y < kRulerY && mouse_x >= kTrackX && mouse_x <= track_end;
     // The open audio drawer (waveform + Face bar) scrubs like the ruler.
     const bool in_drawer = drawer_h > 0.0f && mouse_y >= kRulerY + kRulerH + 2 &&
                            mouse_y < kLanesY && mouse_x >= kTrackX;
-    // A marker flag on the ruler's top edge under the pointer (-1 none):
-    // right-click deletes it. Markers never show a hover tooltip.
+    // The marker pin under the pointer (-1 none): its shield in the marker
+    // strip, down to the seam with the ruler. A left drag retimes it, a click
+    // jumps the playhead there, a right click opens its menu. Markers never
+    // show a hover tooltip, and they always win over the ruler's loop bar.
     int marker_hit = -1;
-    if (hovered && in_ruler && marker_count && mouse_x >= kTrackX && mouse_y <= kRulerY + 9) {
+    if (hovered && marker_count && mouse_x >= kTrackX - kMarkerHit &&
+        mouse_x <= track_end + kMarkerHit && mouse_y >= kMarkerStripY - 1.0f &&
+        mouse_y <= kRulerY + 1.5f && anim_.drag == DragNone) {
         float best = kMarkerHit + 1e-3f;
         for (unsigned i = 0; i < marker_count; ++i) {
             const double time = double(audio->markers[i].time_s);
             if (time < anim_.view_start - 1e-6 || time > anim_.view_end + 1e-6)
                 continue;
-            const float dx = std::abs(mouse_x - (x_of(time) + 3.0f));
+            const float dx = std::abs(mouse_x - x_of(time));
             if (dx < best) {
                 best = dx;
                 marker_hit = int(i);
             }
         }
     }
+    if (anim_.drag == DragMarker &&
+        (anim_.marker_drag_index < 0 || unsigned(anim_.marker_drag_index) >= marker_count)) {
+        // The marker vanished mid-drag (cleared or undone on the desktop).
+        anim_.drag = DragNone;
+        anim_.marker_drag_index = -1;
+    }
     if (marker_hit >= 0 && editable && anim_.drag == DragNone && anim_.pan_button < 0 &&
         ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        CameraPose p{};
-        p[0] = double(kAnimAudioRemoveMarker);
-        p[1] = double(marker_hit);
-        d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+        anim_.marker_menu_index = marker_hit;
+        anim_.marker_menu_time = double(audio->markers[marker_hit].time_s);
+        ImGui::OpenPopup("##anim-marker-menu");
     }
-    if (marker_hit >= 0)
+    if (anim_.drag == DragMarker)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    else if (marker_hit >= 0)
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
     // The wheel, as in an NLE sequencer: over the ruler or the bottom zoom
@@ -2072,7 +2123,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 std::clamp(anim_.scroll - io.MouseWheel * 30.0f, 0.0f, scroll_max);
         };
         if (io.MouseWheel != 0.0f) {
-            const bool ruler = hovered && in_ruler;
+            const bool ruler = hovered && (in_ruler || in_marker_strip);
             if (io.KeyCtrl || io.KeyAlt) {
                 zoom();
             } else if (io.KeyShift && !vbar_hovered) {
@@ -2420,7 +2471,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // and top 5.5 px range bar between them.
     int loop_hover = 0; // 1 = in [, 2 = out ], 3 = bar move
     if (loop_handles_on && hovered && in_ruler && mouse_x >= kTrackX - 6.0f &&
-        mouse_x <= track_end + 6.0f && anim_.drag == DragNone && anim_.pan_button < 0) {
+        mouse_x <= track_end + 6.0f && anim_.drag == DragNone && anim_.pan_button < 0 &&
+        marker_hit < 0) {
         const bool in_vis = loop_in_design >= kTrackX - 1.0f && loop_in_design <= track_end + 1.0f;
         const bool out_vis = loop_out_design >= kTrackX - 1.0f && loop_out_design <= track_end + 1.0f;
         const float d_in = in_vis ? std::abs(mouse_x - loop_in_design) : 1e9f;
@@ -2433,9 +2485,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                  mouse_x > loop_in_design + 6.5f && mouse_x < loop_out_design - 6.5f)
             loop_hover = 3;
     }
-    if (loop_hover == 1 || loop_hover == 2 || anim_.drag == DragLoopIn || anim_.drag == DragLoopOut)
+    // A marker pin under the pointer (or being dragged) always wins over the
+    // loop handles and bar: never the 4-way loop cursor on a marker.
+    if (marker_hit >= 0 || anim_.drag == DragMarker)
+        loop_hover = 0;
+    anim_.loop_hover = loop_hover;
+    const bool marker_cursor = anim_.drag == DragMarker || marker_hit >= 0;  // set above
+    if (!marker_cursor && (loop_hover == 1 || loop_hover == 2 || anim_.drag == DragLoopIn ||
+                           anim_.drag == DragLoopOut))
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-    else if (loop_hover == 3 || anim_.drag == DragLoopMove)
+    else if (!marker_cursor && (loop_hover == 3 || anim_.drag == DragLoopMove))
         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
     if (loop_hover && anim_.drag == DragNone && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId)) {
         char ltip[160];
@@ -2464,7 +2523,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         eff_loop_out = play_end;
         sr::set_anim_loop_range(false, 0.0, 0.0);
     }
-    const bool ruler_fit = hovered && in_ruler && mouse_x >= kTrackX && !loop_reset_click &&
+    const bool ruler_fit = hovered && (in_ruler || in_marker_strip) && mouse_x >= kTrackX &&
+                           marker_hit < 0 && !loop_reset_click &&
                            ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) &&
                            anim_.drag == DragNone && anim_.pan_button < 0;
     if (ruler_fit)
@@ -2475,7 +2535,13 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         anim_.moved = false;
         anim_.drag_snap_active = false;
         const bool multi_mod = io.KeyShift || io.KeyCtrl;
-        if (cam_pill_hovered) {
+        if (marker_hit >= 0 && transport) {
+            // A marker pin: drag to retime it, a click jumps the playhead.
+            anim_.drag = DragMarker;
+            anim_.marker_drag_index = marker_hit;
+            anim_.marker_origin = double(audio->markers[marker_hit].time_s);
+            anim_.marker_draft = anim_.marker_origin;
+        } else if (cam_pill_hovered) {
             // The camera selector: edit / add / delete cameras.
             ImGui::OpenPopup("##anim-cam-menu");
         } else if (trails_hovered) {
@@ -2633,7 +2699,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.drag = loop_hover == 1 ? DragLoopIn
                          : loop_hover == 2 ? DragLoopOut
                                            : DragLoopMove;
-        } else if (transport && (in_ruler || in_drawer)) {
+        } else if (transport && (in_ruler || in_drawer || in_marker_strip)) {
             // The ruler (and the open audio drawer under it) scrubs the
             // playhead everywhere outside the loop handles.
             anim_.drag = DragScrub;
@@ -3266,6 +3332,46 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             sr::set_anim_loop_range(loop, eff_loop_in, eff_loop_out);
             if (!held)
                 anim_.drag = DragNone;
+            break;
+        }
+        case DragMarker: {
+            // Retime a marker pin: 0.01 s steps (Alt free, Shift snaps to
+            // keys, clips, cuts, beats and the playhead), inside 0 .. duration.
+            // A click without a drag jumps the playhead to the marker instead.
+            const double limit = std::min(double(duration), kAnimAudioTimeLimit);
+            const double anchor = std::clamp(anim_.marker_origin, 0.0, limit);
+            const double d_shift = snap_delta_to_landmarks(&anchor, 1, delta, -anchor,
+                                                           limit - anchor, 0, -1, false);
+            const double raw = anim_.drag_snap_active ? anchor + d_shift : snap(anchor + d_shift);
+            anim_.marker_draft = anim_.moved ? std::clamp(raw, 0.0, limit) : anim_.marker_origin;
+            if (!anim_.moved)
+                anim_.drag_snap_active = false;
+            if (!held) {
+                const int index = anim_.marker_drag_index;
+                if (!anim_.moved) {
+                    send_playhead(anim_.marker_origin);
+                } else if (index >= 0 && unsigned(index) < marker_count &&
+                           std::abs(anim_.marker_draft - anim_.marker_origin) > 1e-6) {
+                    CameraPose p{};
+                    p[0] = double(kAnimAudioMoveMarker);
+                    p[1] = double(index);
+                    p[2] = std::round(std::clamp(anim_.marker_draft, 0.0, kAnimAudioTimeLimit) *
+                                      10000.0) /
+                           10000.0;
+                    if (d.send(EditorAction::SceneAnimAudio, 0.0, &p)) {
+                        // Hold the dropped time until the desktop republishes
+                        // the markers (at most a second), so the pin never
+                        // snaps back for a frame.
+                        anim_.marker_pending_index = index;
+                        anim_.marker_pending_time = p[2];
+                        anim_.marker_pending_seq = audio->sequence;
+                        anim_.marker_pending_until = ImGui::GetTime() + 1.0;
+                    }
+                }
+                anim_.drag = DragNone;
+                anim_.marker_drag_index = -1;
+                anim_.drag_snap_active = false;
+            }
             break;
         }
         case DragLoopMove: {
@@ -4159,6 +4265,54 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     } else {
         anim_.audio_gain_dragging = false;
     }
+    // A marker pin's right-click menu: its label and time, then Jump, Rename
+    // and Delete. It opens at the pointer like the dock's other menus.
+    anim_.marker_menu_open = false;
+    for (auto& rect : anim_.marker_menu_rects)
+        rect = ImVec4();
+    if (ImGui::BeginPopup("##anim-marker-menu")) {
+        ImGui::SetWindowFontScale(popup_font_scale);
+        const int index = anim_.marker_menu_index;
+        if (!editable || !transport || index < 0 || unsigned(index) >= marker_count) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            anim_.marker_menu_open = true;
+            const auto& marker = audio->markers[index];
+            char header[64];
+            std::snprintf(header, sizeof(header), "%s \xC2\xB7 %.2f s",
+                          marker.label[0] ? marker.label : "Marker", double(marker.time_s));
+            popup_header(header);
+            ImGui::Separator();
+            auto item_rect = [&](int item) {
+                anim_.marker_menu_rects[item] =
+                    ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                           ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+            };
+            const bool jump = kara_menu_item("Jump playhead here");
+            item_rect(0);
+            if (jump)
+                send_playhead(double(marker.time_s));
+            const bool rename = kara_menu_item("Rename marker...");
+            item_rect(1);
+            if (rename) {
+                anim_.marker_rename_index = index;
+                std::snprintf(anim_.marker_rename, sizeof(anim_.marker_rename), "%s",
+                              marker.label);
+                anim_.marker_rename_request = true;
+                anim_.marker_rename_focus = true;
+            }
+            ImGui::Separator();
+            const bool remove = kara_menu_item("Delete marker");
+            item_rect(2);
+            if (remove) {
+                CameraPose p{};
+                p[0] = double(kAnimAudioRemoveMarker);
+                p[1] = double(index);
+                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
+            }
+        }
+        ImGui::EndPopup();
+    }
     // Rename a camera: Kara's compact popup, the name prefilled and focused
     // (23 UTF-8 bytes at most). Enter or Save commits one SceneAnimCamera
     // kCameraRename; Esc or Cancel leaves it. While the field has focus the
@@ -4215,6 +4369,65 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 for (std::size_t w = 0; w < camera_cuts::kNameWords; ++w)
                     p[1 + w] = words[w];
                 d.send(EditorAction::SceneAnimCamera, double(anim_.cam_rename_id), &p);
+                ImGui::CloseCurrentPopup();
+            } else if (cancel) {
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleColor(3);
+    ImGui::PopStyleVar(4);
+    // Rename a marker: the same compact popup, its label prefilled (23 UTF-8
+    // bytes at most). Enter or Save sends one SceneAnimAudio RenameMarker with
+    // the label packed as four exact 48-bit chunks; Esc or Cancel leaves it.
+    if (anim_.marker_rename_request) {
+        anim_.marker_rename_request = false;
+        ImGui::OpenPopup("##anim-marker-rename");
+    }
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10 * s, 10 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6 * s, 8 * s));
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4 * s);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1 * s);
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, t::Rgb(0x131418));
+    ImGui::PushStyleColor(ImGuiCol_Border, t::border_default);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, t::bg_field);
+    anim_.marker_rename_open = false;
+    if (ImGui::BeginPopup("##anim-marker-rename")) {
+        ImGui::SetWindowFontScale(popup_font_scale);
+        const int index = anim_.marker_rename_index;
+        if (!editable || index < 0 || unsigned(index) >= marker_count) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            anim_.marker_rename_open = true;
+            k::PaintText(ImGui::GetWindowDrawList(), k::Role::Small, "Rename marker",
+                         ImGui::GetCursorScreenPos(), 14, t::U32(t::text_muted));
+            ImGui::Dummy(ImVec2(1, 14 * s));
+            if (anim_.marker_rename_focus) {
+                ImGui::SetKeyboardFocusHere();
+                anim_.marker_rename_focus = false;
+            }
+            ImGui::SetNextItemWidth(200 * s);
+            const bool entered = ImGui::InputText(
+                "##anim-marker-rename-text", anim_.marker_rename, sizeof(anim_.marker_rename),
+                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            double chunks[kAnimAudioRenameChunks]{};
+            const bool valid = anim_marker_label_chunks(anim_.marker_rename, chunks);
+            ImGui::BeginDisabled(!valid);
+            const bool save =
+                ImGui::Button("Save##anim-marker-rename-save", ImVec2(96 * s, 26 * s));
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            const bool cancel =
+                ImGui::Button("Cancel##anim-marker-rename-cancel", ImVec2(96 * s, 26 * s)) ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape);
+            if ((save || entered) && valid) {
+                CameraPose p{};
+                p[0] = double(kAnimAudioRenameMarker);
+                p[1] = double(index);
+                for (unsigned c = 0; c < kAnimAudioRenameChunks; ++c)
+                    p[2 + c] = chunks[c];
+                d.send(EditorAction::SceneAnimAudio, 0.0, &p);
                 ImGui::CloseCurrentPopup();
             } else if (cancel) {
                 ImGui::CloseCurrentPopup();
@@ -4678,13 +4891,29 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     }
     dl->PopClipRect();
 
-    // ----- Anim audio on the ruler: beat pins along its bottom edge (taller
-    // on every 4th, the bar's downbeat) and named marker flags along its top
-    // edge. Neither costs a pixel of height; markers show no tooltip.
+    // ----- Anim audio: beat pins along the ruler's bottom edge (taller on
+    // every 4th, the bar's downbeat), and the named markers as downward
+    // shield pins in the slim marker strip above the ruler, their tips landing
+    // on the ruler at the marker's exact time. The strip sits clear of the
+    // loop handles, ticks and second labels; markers show no tooltip.
     anim_.beat_pins_drawn = anim_.marker_flags_drawn = anim_.beat_lines_drawn = 0;
+    anim_.marker_labels_drawn = 0;
+    anim_.marker_hair_x = -1.0f;
     for (auto& rect : anim_.marker_rects)
         rect = ImVec4();
-    if (beat_count || marker_count) {
+    if (anim_.marker_pending_index >= 0 &&
+        (!audio || audio->sequence != anim_.marker_pending_seq ||
+         unsigned(anim_.marker_pending_index) >= marker_count ||
+         ImGui::GetTime() > anim_.marker_pending_until))
+        anim_.marker_pending_index = -1;
+    auto marker_time = [&](unsigned i) -> double {
+        if (anim_.drag == DragMarker && int(i) == anim_.marker_drag_index)
+            return anim_.marker_draft;
+        if (int(i) == anim_.marker_pending_index)
+            return anim_.marker_pending_time;
+        return double(audio->markers[i].time_s);
+    };
+    if (beat_count) {
         dl->PushClipRect(screen(kTrackX, kRulerY), screen(track_end, kRulerY + kRulerH), true);
         const float foot = o.y + (kRulerY + kRulerH) * s;
         const ImU32 pin = t::U32(t::Mix(t::text_dim, t::accent_hover, .45f));
@@ -4699,25 +4928,107 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                         bar ? downbeat : pin, std::max(1.0f, s));
             ++anim_.beat_pins_drawn;
         }
+        dl->PopClipRect();
+    }
+    if (marker_count) {
+        // The visible pins, left to right (a label never runs into the next pin).
+        struct PinAt {
+            float x;  // design px
+            unsigned index;
+        };
+        PinAt pins[kAnimMarkerRects];
+        int pin_count = 0;
         for (unsigned i = 0; i < marker_count && int(i) < kAnimMarkerRects; ++i) {
-            const double time = double(audio->markers[i].time_s);
+            const double time = marker_time(i);
             if (time < anim_.view_start - 1e-6 || time > anim_.view_end + 1e-6)
                 continue;
-            const float px = std::round(o.x + x_of(time) * s) + .5f;
-            const bool hot = marker_hit == int(i);
-            const ImU32 flag = t::U32(hot ? t::text_primary : t::Mix(t::text_muted, ImGui::ColorConvertU32ToFloat4(kFaceGold), .55f));
-            const float top = o.y + kRulerY * s;
-            // A slim staff and a small pennant, the label beside it when it fits.
-            dl->AddLine(ImVec2(px, top), ImVec2(px, top + 9 * s), flag, std::max(1.0f, s));
-            dl->AddTriangleFilled(ImVec2(px, top), ImVec2(px + 6 * s, top + 2.5f * s),
-                                  ImVec2(px, top + 5 * s), flag);
-            const char* label = audio->markers[i].label;
-            if (label[0])
-                k::PaintText(dl, k::Role::Chip, label, ImVec2(px + 8 * s, top - 1 * s), 11, flag);
-            // The right-click target: the pennant (its pole + 3 px, +/- kMarkerHit).
-            anim_.marker_rects[i] = ImVec4(px + (3 - kMarkerHit) * s, top,
-                                           px + (3 + kMarkerHit) * s, top + 9 * s);
+            pins[pin_count++] = {x_of(time), i};
+        }
+        std::sort(pins, pins + pin_count,
+                  [](const PinAt& a, const PinAt& b) { return a.x < b.x; });
+        const float strip_top = o.y + kMarkerStripY * s;
+        const float strip_bottom = o.y + kRulerY * s;
+        // A whisper of a lane behind the pins so the strip reads as its own row.
+        dl->AddRectFilled(ImVec2(o.x + kTrackX * s, strip_top + 1.0f * s),
+                          ImVec2(o.x + track_end * s, strip_bottom - 1.0f * s),
+                          t::U32(ImVec4(t::bg_field.x, t::bg_field.y, t::bg_field.z, .35f)),
+                          3 * s);
+        dl->PushClipRect(ImVec2(o.x + (kTrackX - kMarkerPinHalfW - 1.0f) * s, strip_top),
+                         ImVec2(o.x + (track_end + kMarkerPinHalfW + 1.0f) * s,
+                                strip_bottom + 1.0f * s),
+                         true);
+        const ImVec4 gold = ImGui::ColorConvertU32ToFloat4(kFaceGold);
+        const ImVec4 amber = t::Rgb(0xF2C76B);
+        const float line_w = std::max(1.0f, std::round(s));
+        for (int n = 0; n < pin_count; ++n) {
+            const unsigned i = pins[n].index;
+            const bool dragging = anim_.drag == DragMarker && int(i) == anim_.marker_drag_index;
+            const bool hot = dragging || (anim_.drag == DragNone && marker_hit == int(i));
+            const float cx = std::round(o.x + pins[n].x * s);
+            const float half = std::round(kMarkerPinHalfW * s);
+            const float top = std::round(strip_top + 1.5f * s);
+            const float tip = strip_bottom;
+            const float shoulder = std::round(top + kMarkerPinBodyH * s);
+            ImVec4 fill = t::Mix(gold, amber, .35f);
+            if (!editable)
+                fill = t::Mix(t::text_dim, gold, .55f);
+            if (hot)
+                fill = t::Mix(amber, t::Rgb(0xFFF1C9), dragging ? .45f : .3f);
+            const ImVec2 shield[5]{ImVec2(cx - half, top), ImVec2(cx + half, top),
+                                   ImVec2(cx + half, shoulder), ImVec2(cx, tip),
+                                   ImVec2(cx - half, shoulder)};
+            dl->AddConvexPolyFilled(shield, 5, t::U32(fill));
+            // A crisp dark keyline so the pin pops on the dark header, and a
+            // warm 1 px highlight along its top.
+            dl->AddPolyline(shield, 5, t::U32(t::Rgb(0x0B0C0F, .85f)), ImDrawFlags_Closed,
+                            line_w);
+            dl->AddLine(ImVec2(cx - half + line_w, top + line_w),
+                        ImVec2(cx + half - line_w, top + line_w),
+                        t::U32(t::Rgb(0xFFF6DC, hot ? .85f : .55f)), line_w);
+            anim_.marker_rects[i] = ImVec4(cx - half, top, cx + half, tip);
             ++anim_.marker_flags_drawn;
+            if (hot)
+                anim_.marker_hair_x = cx;
+            // The label (or, while dragging, the live time) right of the pin,
+            // elided before the next pin and never past the track.
+            char text[32];
+            if (dragging)
+                std::snprintf(text, sizeof(text), "%.2f s", anim_.marker_draft);
+            else
+                std::snprintf(text, sizeof(text), "%s", audio->markers[i].label);
+            if (!text[0])
+                continue;
+            const float label_x = pins[n].x + kMarkerPinHalfW + 2.0f;
+            const float limit_x =
+                (n + 1 < pin_count ? pins[n + 1].x - kMarkerPinHalfW - 3.0f : track_end - 2.0f);
+            const float room = limit_x - label_x;
+            if (room < 10.0f)
+                continue;
+            if (k::TextWidth(text, k::Role::Chip) > room) {
+                // Elide on a UTF-8 boundary with a trailing ellipsis.
+                static constexpr char kEllipsis[] = "\xE2\x80\xA6";
+                std::size_t keep = std::strlen(text);
+                char elided[40];
+                bool fits = false;
+                while (keep > 0) {
+                    --keep;
+                    while (keep > 0 && (static_cast<unsigned char>(text[keep]) & 0xC0) == 0x80)
+                        --keep;
+                    std::snprintf(elided, sizeof(elided), "%.*s%s", int(keep), text, kEllipsis);
+                    if (keep >= 1 && k::TextWidth(elided, k::Role::Chip) <= room) {
+                        fits = true;
+                        break;
+                    }
+                }
+                if (!fits)
+                    continue;
+                std::snprintf(text, sizeof(text), "%s", elided);
+            }
+            const ImVec4 ink = hot ? t::Rgb(0xFFF1C9) : t::Mix(t::text_muted, gold, .55f);
+            k::PaintText(dl, k::Role::Chip, text,
+                         ImVec2(o.x + label_x * s, strip_top + .5f * s), kMarkerStripH,
+                         t::U32(ink));
+            ++anim_.marker_labels_drawn;
         }
         dl->PopClipRect();
     }
@@ -4749,6 +5060,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     // mirrored muted-cobalt waveform bars (bright up to the playhead, softer
     // past it or while muted), and the thinner warm Face activity bar.
     anim_.wave_bars_drawn = anim_.face_bars_drawn = 0;
+    anim_.wave_hi_res = false;
     anim_.wave_rect = anim_.face_rect = ImVec4();
     if (drawer_h > 0.0f) {
         const float band_top = kRulerY + kRulerH + 2;
@@ -4770,34 +5082,117 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 k::PaintText(dl, k::Role::Small, gutter,
                              screen(17, band_top + (wave_bottom - band_top - 14) * .5f), 14,
                              t::U32(t::text_muted));
-            const unsigned peaks = audio_loaded ? unsigned(audio->peak_count) : 0u;
-            if (peaks && audio->duration_s > 0.0f) {
+            // The high-resolution DLYWAV01 bins (2048 peak + RMS) when the
+            // desktop publishes them, else DLYAUD01's 256 peaks with a gentle
+            // 0.62 x peak core standing in for the RMS body.
+            const auto wave_hi = audio_loaded ? editor_anim_wave_snapshot() : nullptr;
+            const unsigned hi_bins =
+                wave_hi ? std::min<unsigned>(wave_hi->bin_count, unsigned(kAnimWaveBins)) : 0u;
+            const bool use_hi = hi_bins > 1;
+            const unsigned bins =
+                use_hi ? hi_bins : audio_loaded ? unsigned(audio->peak_count) : 0u;
+            const bool hi_rms = use_hi && wave_hi->has_rms();
+            anim_.wave_hi_res = use_hi;
+            if (bins && audio->duration_s > 0.0f) {
                 const double a0 = double(audio->offset_s);
                 const double a1 = a0 + double(audio->duration_s);
-                const float mid = o.y + (band_top + wave_bottom) * .5f * s;
+                const float mid_y = std::round(o.y + (band_top + wave_bottom) * .5f * s);
                 const float half = std::max(1.0f, (wave_bottom - band_top) * .5f - 2.0f) * s;
                 const float x_from = std::max(kTrackX, x_of(a0)), x_to = std::min(track_end, x_of(a1));
-                const float bar_step = 3.0f;  // design px per bar (2 px bar, 1 px gap)
-                const ImU32 lit = t::U32(muted ? t::Mix(t::text_dim, t::accent_default, .25f)
-                                               : t::Mix(t::accent_default, t::accent_hover, .35f));
-                const ImU32 dim = t::U32(muted ? t::Mix(t::bg_field, t::text_dim, .55f)
-                                               : t::Mix(t::bg_field, t::accent_default, .5f));
-                for (float x = x_from; x < x_to; x += bar_step) {
-                    const double time_a = time_of(o.x + x * s), time_b = time_of(o.x + (x + bar_step) * s);
-                    const double fa = std::clamp((time_a - a0) / (a1 - a0), 0.0, 1.0);
-                    const double fb = std::clamp((time_b - a0) / (a1 - a0), 0.0, 1.0);
-                    const unsigned ia = std::min(peaks - 1, unsigned(fa * peaks));
-                    const unsigned ib = std::max(ia, std::min(peaks - 1, unsigned(fb * peaks)));
-                    unsigned peak = 0;
-                    for (unsigned k2 = ia; k2 <= ib; ++k2)
-                        peak = std::max<unsigned>(peak, audio->peaks[k2]);
-                    const float h = std::max(1.0f * s, half * float(peak) / 255.0f);
-                    const float px0 = std::round(o.x + x * s);
-                    const float px1 = px0 + std::max(1.0f, std::round(2.0f * s));
-                    dl->AddRectFilled(ImVec2(px0, mid - h), ImVec2(px1, mid + h),
-                                      time_a <= now ? lit : dim);
+                auto peak_at = [&](unsigned i) {
+                    return float(use_hi ? wave_hi->peaks[i] : audio->peaks[i]) * (1.0f / 255.0f);
+                };
+                auto rms_at = [&](unsigned i) {
+                    return hi_rms ? float(wave_hi->rms[i]) * (1.0f / 255.0f)
+                                  : 0.62f * peak_at(i);
+                };
+                // Studio palette: a cobalt envelope (played) or muted steel
+                // slate (ahead of the playhead), a brighter richer RMS core,
+                // grey slate while the track is muted.
+                const ImVec4 env_played = t::Mix(t::Rgb(0x2F5FD0), t::accent_hover, .25f);
+                const ImVec4 env_ahead = t::Rgb(0x4A5870);
+                const ImVec4 env_muted = t::Rgb(0x474C55);
+                const ImVec4 core_played = t::Mix(t::accent_hover, t::Rgb(0xD8E4FF), .35f);
+                const ImVec4 core_ahead = t::Rgb(0x7C8AA3);
+                const ImVec4 core_muted = t::Rgb(0x6C717B);
+                auto with_alpha = [](ImVec4 c, float a) {
+                    c.w = a;
+                    return c;
+                };
+                const ImU32 env_lit = t::U32(with_alpha(muted ? env_muted : env_played, .82f));
+                const ImU32 env_dim = t::U32(with_alpha(muted ? env_muted : env_ahead, .78f));
+                const ImVec4 core_a = muted ? core_muted : core_played;
+                const ImVec4 core_b = muted ? core_muted : core_ahead;
+                const ImU32 core_lit = t::U32(with_alpha(core_a, .95f));
+                const ImU32 core_lit_edge = t::U32(with_alpha(core_a, .45f));
+                const ImU32 core_dim = t::U32(with_alpha(core_b, .85f));
+                const ImU32 core_dim_edge = t::U32(with_alpha(core_b, .38f));
+                const ImU32 rim = t::U32(muted ? with_alpha(core_muted, .55f)
+                                               : with_alpha(t::Rgb(0xA9C3FF), .9f));
+                // One column per physical pixel: no gaps, no plateaus.
+                const float px_from = std::floor(o.x + x_from * s);
+                const float px_to = std::ceil(o.x + x_to * s);
+                const double bins_d = double(bins);
+                const double audio_span = std::max(1e-6, a1 - a0);
+                for (float px = px_from; px < px_to; px += 1.0f) {
+                    const double t0 = time_of(px), t1 = time_of(px + 1.0f);
+                    if (t1 <= a0 || t0 >= a1)
+                        continue;
+                    const double f0 = (t0 - a0) / audio_span * bins_d;
+                    const double f1 = (t1 - a0) / audio_span * bins_d;
+                    float peak = 0.0f, rms = 0.0f;
+                    if (f1 - f0 < 1.0) {
+                        // Zoomed past one bin per column: interpolate between
+                        // bin centres for a smooth contour.
+                        const double fc = std::clamp((f0 + f1) * .5 - .5, 0.0, bins_d - 1.0);
+                        const unsigned i0 = unsigned(fc);
+                        const unsigned i1 = std::min(bins - 1, i0 + 1);
+                        const float w = float(fc - double(i0));
+                        peak = peak_at(i0) + (peak_at(i1) - peak_at(i0)) * w;
+                        rms = rms_at(i0) + (rms_at(i1) - rms_at(i0)) * w;
+                    } else {
+                        // Several bins per column: max-pool the peaks and
+                        // average the RMS.
+                        const unsigned i0 =
+                            unsigned(std::clamp(std::floor(f0), 0.0, bins_d - 1.0));
+                        const unsigned i1 = std::max(
+                            i0, unsigned(std::clamp(std::ceil(f1) - 1.0, 0.0, bins_d - 1.0)));
+                        float sum = 0.0f;
+                        for (unsigned i = i0; i <= i1; ++i) {
+                            peak = std::max(peak, peak_at(i));
+                            sum += rms_at(i);
+                        }
+                        rms = sum / float(i1 - i0 + 1);
+                    }
+                    rms = std::min(rms, peak);
+                    const bool played = (t0 + t1) * .5 <= now;
+                    const float hp = std::max(.5f, half * peak);
+                    const float hr = half * rms;
+                    dl->AddRectFilled(ImVec2(px, mid_y - hp), ImVec2(px + 1.0f, mid_y + hp),
+                                      played ? env_lit : env_dim);
+                    if (hr >= .5f) {
+                        // The RMS body, richest at the axis and softer toward
+                        // its edges.
+                        const ImU32 core = played ? core_lit : core_dim;
+                        const ImU32 edge = played ? core_lit_edge : core_dim_edge;
+                        dl->AddRectFilledMultiColor(ImVec2(px, mid_y - hr), ImVec2(px + 1.0f, mid_y),
+                                                    edge, edge, core, core);
+                        dl->AddRectFilledMultiColor(ImVec2(px, mid_y), ImVec2(px + 1.0f, mid_y + hr),
+                                                    core, core, edge, edge);
+                    }
+                    if (played && hp >= 1.5f) {
+                        // A crisp highlight along the played envelope's rim.
+                        dl->AddRectFilled(ImVec2(px, mid_y - hp), ImVec2(px + 1.0f, mid_y - hp + 1.0f),
+                                          rim);
+                        dl->AddRectFilled(ImVec2(px, mid_y + hp - 1.0f), ImVec2(px + 1.0f, mid_y + hp),
+                                          rim);
+                    }
                     ++anim_.wave_bars_drawn;
                 }
+                // The centre axis across the whole lane.
+                dl->AddRectFilled(ImVec2(o.x + kTrackX * s, mid_y),
+                                  ImVec2(o.x + track_end * s, mid_y + std::max(1.0f, std::round(s))),
+                                  t::U32(t::Rgb(0xDCE4F5, .10f)));
             } else if (wave_h >= 16.0f) {
                 const char* hint = "M > Import audio... to see its waveform and beats.";
                 const float hint_w = k::TextWidth(hint, k::Role::Small);
@@ -4871,8 +5266,20 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                               t::U32(ImVec4(t::border_default.x, t::border_default.y,
                                             t::border_default.z, t::border_default.w * .28f)));
         }
-        dl->AddRectFilled(screen(kTrackX, top), screen(track_end, top + lane.h),
-                          t::U32(camera_row ? t::bg_window : t::bg_field), 3 * s);
+        if (camera_row) {
+            const ImVec4 cam_bg = t::Mix(t::Mix(t::bg_window, t::bg_field, 0.44f),
+                                         ImGui::ColorConvertU32ToFloat4(kFaceGold), 0.045f);
+            const ImVec4 cam_edge = t::Mix(t::border_default,
+                                           ImGui::ColorConvertU32ToFloat4(kFaceGold), 0.14f);
+            dl->AddRectFilled(screen(kTrackX, top), screen(track_end, top + lane.h),
+                              t::U32(cam_bg), 3 * s);
+            dl->AddRect(ImVec2(o.x + kTrackX * s + .5f, o.y + top * s + .5f),
+                        ImVec2(o.x + track_end * s - .5f, o.y + (top + lane.h) * s - .5f),
+                        t::U32(ImVec4(cam_edge.x, cam_edge.y, cam_edge.z, 0.35f)), 3 * s, 0, s);
+        } else {
+            dl->AddRectFilled(screen(kTrackX, top), screen(track_end, top + lane.h),
+                              t::U32(t::bg_field), 3 * s);
+        }
         const bool title = lane.first || camera_row;
         if (title && lane.kind == LaneCamera) {
             // The camera selector pill: the edited camera's name and a
@@ -4907,8 +5314,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             for (std::size_t n = std::strlen(shown);
                  n > 1 && k::TextWidth(shown, k::Role::Small) > max_text; --n)
                 shown[n - 1] = '\0';
-            k::PaintText(dl, k::Role::Small, shown, screen(kCamPillX0 + 6, top + 2), 14,
-                         t::U32(ink));
+            k::PaintText(dl, k::Role::Small, shown,
+                         screen(kCamPillX0 + 6, top + (lane.h - 14.0f) * .5f), 14, t::U32(ink));
             const ImVec2 c = screen(kCamPillX1 - 8, top + lane.h * .5f);
             dl->AddTriangleFilled(ImVec2(c.x - 3 * s, c.y - 1.5f * s),
                                   ImVec2(c.x + 3 * s, c.y - 1.5f * s), ImVec2(c.x, c.y + 2 * s),
@@ -5101,8 +5508,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const char* text = on ? "Cam" : "Free";
                 const float text_w = k::TextWidth(text, k::Role::Small);
                 k::PaintText(dl, k::Role::Small, text,
-                             screen(kLockX0 + (kLockX1 - kLockX0 - text_w) * .5f, top + 2), 14,
-                             t::U32(ink));
+                             screen(kLockX0 + (kLockX1 - kLockX0 - text_w) * .5f,
+                                    top + (lane.h - 14.0f) * .5f),
+                             14, t::U32(ink));
                 anim_.camera_lock_shown = on;
                 anim_.rects[19] = ImVec4(lo.x, lo.y, hi.x, hi.y);
                 if (lock_hovered && anim_.drag == DragNone &&
@@ -5138,7 +5546,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     const float g_text_w = k::TextWidth("Guides", k::Role::Small);
                     k::PaintText(dl, k::Role::Small, "Guides",
                                  screen(kGuidesX0 + (kGuidesX1 - kGuidesX0 - g_text_w) * .5f,
-                                        top + 2),
+                                        top + (lane.h - 14.0f) * .5f),
                                  14, t::U32(g_ink));
                     anim_.guides_shown = guides_on;
                     anim_.rects[21] = ImVec4(g_lo.x, g_lo.y, g_hi.x, g_hi.y);
@@ -5209,16 +5617,6 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     anim_.cut_cards_drawn = anim_.cut_thumbs_drawn = 0;
     anim_.rects[27] = ImVec4();
     const bool expanded_cards = anim_.cuts_expanded;
-    cinema::Settings cinema{};
-    const bool cinema_ok = expanded_cards && editor_cinema_config(cinema);
-    // FOV badge: the edited camera's keys change the lens somewhere.
-    bool fov_keyed = false;
-    if (expanded_cards && graph)
-        for (const auto& key : graph->graph_keys())
-            if (std::abs(key.pose[6] - 1.0) > 1e-3) {
-                fov_keyed = true;
-                break;
-            }
     if (cuts_lane) {
         const Lane* cuts_row = nullptr;
         for (const Lane& lane : lanes)
@@ -5247,10 +5645,9 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             const bool edited = cut.cam_id == cameras.active;
             const char* name = cameras.name(cut.cam_id);
             if (expanded_cards) {
-                // A camera card: Kara plate, a 2 px stripe in the camera's
-                // color, a cobalt edge and progress hairline on the cut under
-                // the playhead, the thumbnail (or a framed camera badge), the
-                // name in Oracle, the time range and FOV / DOF / Shake badges.
+                // A camera card: Kara plate, a clean inset 2 px stripe in the
+                // camera's color, a cobalt edge on the active cut, the
+                // thumbnail (or framed camera icon), camera name and time range.
                 const bool active_cut = now >= start - 1e-6 && now < start + length - 1e-6;
                 dl->AddRectFilled(lo, hi,
                                   t::U32(t::Mix(t::bg_field, tint, selected ? .22f
@@ -5258,8 +5655,10 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                                                             : .08f)),
                                   4 * s);
                 dl->PushClipRect(lo, hi, true);
-                dl->AddRectFilled(lo, ImVec2(hi.x, lo.y + 2 * s), t::U32(tint), 4 * s,
-                                  ImDrawFlags_RoundCornersTop);
+                const float stripe_inset = std::min(4.0f * s, (hi.x - lo.x) * .25f);
+                dl->AddRectFilled(ImVec2(lo.x + stripe_inset, lo.y + 1.0f * s),
+                                  ImVec2(hi.x - stripe_inset, lo.y + 2.5f * s),
+                                  t::U32(ImVec4(tint.x, tint.y, tint.z, 0.90f)));
                 const float card_w = x1 - x0;
                 float text_x = x0 + 7;
                 if (card_w >= kCutCardThumbMin) {
@@ -5295,32 +5694,6 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     std::snprintf(range, sizeof(range), "%.1f - %.1f s", start, start + length);
                     k::PaintText(dl, k::Role::Small, range, screen(text_x, top + 22), 14,
                                  t::U32(t::text_muted));
-                    // Micro badges, right-aligned on the time row while there is room.
-                    float bx = tx_end;
-                    auto badge = [&](const char* text) {
-                        const float w = k::TextWidth(text, k::Role::Chip) + 8;
-                        const float range_w = k::TextWidth(range, k::Role::Small);
-                        if (bx - w < text_x + range_w + 6)
-                            return;
-                        bx -= w;
-                        const ImVec2 b0 = screen(bx, top + 23), b1 = screen(bx + w - 2, top + 35);
-                        dl->AddRectFilled(b0, b1, t::U32(t::Mix(t::bg_window, tint, .18f)), 3 * s);
-                        k::PaintText(dl, k::Role::Chip, text, screen(bx + 3, top + 23), 12,
-                                     t::U32(t::Mix(t::text_muted, t::text_primary, .35f)));
-                        bx -= 2;
-                    };
-                    if (cinema_ok && cinema.shake_enabled())
-                        badge("Shake");
-                    if (cinema_ok && cinema.focus_enabled())
-                        badge("DOF");
-                    if (edited && fov_keyed)
-                        badge("FOV");
-                }
-                if (active_cut && length > 1e-6) {
-                    const float progress = float(std::clamp((now - start) / length, 0.0, 1.0));
-                    dl->AddRectFilled(ImVec2(lo.x, hi.y - std::max(1.0f, s)),
-                                      ImVec2(lo.x + (hi.x - lo.x) * progress, hi.y),
-                                      t::U32(t::accent_hover));
                 }
                 dl->PopClipRect();
                 dl->AddRect(ImVec2(lo.x + .5f, lo.y + .5f), ImVec2(hi.x - .5f, hi.y - .5f),
@@ -5359,7 +5732,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                 const float tx0 = std::max(x0 + 6, kTrackX + 2), tx1 = x1 - 6;
                 if (tx1 - tx0 >= k::TextWidth(name, k::Role::Small)) {
                     dl->PushClipRect(screen(tx0, top), screen(tx1, top + kCameraLane), true);
-                    k::PaintText(dl, k::Role::Small, name, screen(tx0, top + 2), 14,
+                    k::PaintText(dl, k::Role::Small, name,
+                                 screen(tx0, top + (kCameraLane - 14.0f) * .5f), 14,
                                  t::U32(t::text_primary));
                     dl->PopClipRect();
                 }
@@ -6041,6 +6415,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             k::PaintText(dl, k::Role::Body, hint, screen(kTrackX + 12, hint_y), 16,
                          t::U32(t::text_dim));
     }
+    // A hovered or dragged marker pin: a soft gold hairline from its tip down
+    // through the ruler, the audio drawer and the lanes.
+    if (anim_.marker_hair_x >= 0.0f) {
+        const float cx = anim_.marker_hair_x + .5f;
+        dl->PushClipRect(screen(kTrackX, kRulerY), screen(track_end, lanes_bottom), true);
+        dl->AddLine(ImVec2(cx, o.y + kRulerY * s), ImVec2(cx, o.y + lanes_bottom * s),
+                    t::U32(ImVec4(0.96f, 0.80f, 0.45f, anim_.drag == DragMarker ? .55f : .38f)),
+                    std::max(1.0f, s));
+        dl->PopClipRect();
+    }
     // Playhead: a crisp accent line through the ruler and every lane. When
     // Shift-snapped, brighten the head triangle cleanly with a subtle vertical
     // hairline (no ring clutter around the cap).
@@ -6139,7 +6523,7 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         if (grip_hot)
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
         if (ImGui::IsItemActive() && io.MouseDelta.y != 0.0f)
-            anim_.height = std::clamp(anim_.height - io.MouseDelta.y / s, 180.0f, 560.0f);
+            anim_.height = std::clamp(anim_.height - io.MouseDelta.y / s, 190.0f, 560.0f);
         // A small centred pill says the top edge drags the dock taller.
         const ImVec2 pill_min = screen(kGripX0, kGripY0), pill_max = screen(kGripX1, kGripY1);
         const ImVec4 pill = ImGui::IsItemActive() ? t::accent_hover

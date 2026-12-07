@@ -85,6 +85,8 @@ std::uint32_t gStageFxSequence = 0;
 std::shared_ptr<const camera_cuts::Config> gCameraCutsConfig;
 std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
 std::uint32_t gAnimAudioSequence = 0;
+std::shared_ptr<const EditorAnimWaveConfig> gAnimWaveConfig;
+std::uint32_t gAnimWaveSequence = 0;
 std::uint32_t gCameraCutsSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
@@ -1149,6 +1151,12 @@ std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcep
 }
 std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept {
     auto config = std::atomic_load(&gAnimAudioConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
+std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept {
+    auto config = std::atomic_load(&gAnimWaveConfig);
     if (!config || !gConnected.load())
         return {};
     return config;
@@ -2813,6 +2821,36 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYWAV01: the high-resolution Anim waveform (2048 peak + RMS
+            // bins) in its own appended page. A block with the wrong magic or
+            // ABI clears the copy, so the dock falls back to DLYAUD01's peaks.
+            {
+                auto* wave_source = memory + kEditorAnimWaveOffset;
+                auto* wave_sequence = reinterpret_cast<volatile LONG*>(wave_source + 8);
+                const LONG wave_first = InterlockedCompareExchange(wave_sequence, 0, 0);
+                if (!(wave_first & 1) && wave_first &&
+                    std::uint32_t(wave_first) != gAnimWaveSequence) {
+                    try {
+                        auto wave_block = std::make_shared<EditorAnimWaveConfig>();
+                        std::memcpy(wave_block.get(), wave_source, sizeof(EditorAnimWaveConfig));
+                        MemoryBarrier();
+                        if (wave_first == InterlockedCompareExchange(wave_sequence, 0, 0)) {
+                            gAnimWaveSequence = std::uint32_t(wave_first);
+                            if (std::memcmp(wave_block->magic, "DLYWAV01", 8) == 0 &&
+                                wave_block->abi == kEditorAnimWaveAbi) {
+                                wave_block->clamp_counts();
+                                std::atomic_store(
+                                    &gAnimWaveConfig,
+                                    std::shared_ptr<const EditorAnimWaveConfig>(wave_block));
+                            } else {
+                                std::atomic_store(&gAnimWaveConfig,
+                                                  std::shared_ptr<const EditorAnimWaveConfig>{});
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             if (anim_changed) {
                 try {
                     anim::Timeline timeline =
@@ -3015,6 +3053,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
             std::atomic_store(&gAnimAudioConfig, std::shared_ptr<const EditorAnimAudioConfig>{});
             gAnimAudioSequence = 0;
+            std::atomic_store(&gAnimWaveConfig, std::shared_ptr<const EditorAnimWaveConfig>{});
+            gAnimWaveSequence = 0;
             gCameraCutsSequence = 0;
             stage_fx_runtime::disable();
             gSceneSandboxCleared = true;

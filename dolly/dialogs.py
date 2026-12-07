@@ -198,6 +198,18 @@ def _native_dialog(parent, title: str, message: str, details: str) -> bool:
     # fatal PyEval_RestoreThread error, not a catchable Python exception.
     # Keep every native dialog operation on its own thread; Tk owns the main
     # thread's modal wait and continues servicing timers and worker results.
+    from .ui.stage_page import refresh_retained_surfaces
+    top = None
+    try:
+        top = parent.winfo_toplevel()
+        chrome = getattr(top, "_dolly_window_chrome", None)
+        if chrome is not None and chrome.active:
+            ensure = getattr(chrome, "ensure_restored", None)
+            if callable(ensure):
+                ensure()
+        refresh_retained_surfaces(top)
+    except Exception:
+        top = None
     owner = parent.winfo_id()
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.GetActiveWindow.restype = wintypes.HWND
@@ -253,6 +265,8 @@ def _native_dialog(parent, title: str, message: str, details: str) -> bool:
             if (focus and user32.IsWindow(focus) and user32.IsWindowEnabled(focus)
                     and (focus == active or user32.IsChild(active, focus))):
                 user32.SetFocus(focus)
+        if top is not None:
+            refresh_retained_surfaces(top)
     if result and isinstance(result[0], Exception):
         raise result[0]
     return bool(result and result[0])

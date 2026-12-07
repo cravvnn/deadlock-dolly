@@ -152,9 +152,10 @@ ImVec2 PlaceTooltip(ImVec2 mouse, ImVec2 size, ImVec2 disp);
 // The info bubble drawn this frame (screen px; rendered-UI regressions), false before any.
 bool LastTooltip(ImRect* out);
 
-// A structured help card: short sections (muted Small header) of "gesture  action" rows (BodyMedium gesture
-// column, Body action column), laid out in up to two columns on Kara's bubble (bg/field, border/default, radius 7,
-// drop shadow). It opens above `anchor` (screen px; below when there is no room), right-aligned to it, and always
+// A structured help card: a Title header with a "Shortcuts & gestures" caption, then sections (each on its own
+// translucent sub-card with an accent pip and uppercase Chip header) of "gesture  action" rows (bevelled keycap
+// chips, silver Body action column), in up to two columns on Kara's textured navy card (radius 8, layered drop
+// shadow, cobalt top hairline). It opens above `anchor` (screen px; below when there is no room), right-aligned to it, and always
 // stays inside the display.
 struct HelpRow {
     const char* keys;
@@ -171,6 +172,9 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count, con
 bool InfoButton(const char* id, const char* title, const HelpSection* sections, int count);
 // The help card drawn last (screen px; rendered-UI regressions), false before any.
 bool LastHelpCard(ImRect* out);
+// Kara's help card art: the atmospheric backdrop texture tinted across the card and the Deadlock compass emblem
+// watermarked in its bottom-right corner (0 = none; the card falls back to its plain navy fill).
+void SetHelpCardArt(ImTextureID backdrop, ImTextureID emblem);
 
 // Placeholder card used by the drawer stubs (dim outline + name) of the given content height.
 void Placeholder(const char* name, float height);

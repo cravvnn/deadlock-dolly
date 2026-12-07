@@ -567,6 +567,23 @@ public:
     ImVec4 anim_marker_rect(int index) const noexcept {
         return index >= 0 && index < kAnimMarkerRects ? anim_.marker_rects[index] : ImVec4();
     }
+    // Marker pins: the slim strip above the ruler, the pin being dragged (-1
+    // none) and its live time, the labels painted, whether the gold hairline
+    // showed, the right-click menu and rename popup, and the ruler's loop
+    // hover last frame (0 none, 1 in, 2 out, 3 bar), which a pin always wins.
+    int anim_marker_drag_index() const noexcept {
+        return anim_.drag != 0 ? anim_.marker_drag_index : -1;
+    }
+    double anim_marker_draft() const noexcept { return anim_.marker_draft; }
+    int anim_marker_labels_drawn() const noexcept { return anim_.marker_labels_drawn; }
+    bool anim_marker_hairline() const noexcept { return anim_.marker_hair_x >= 0.0f; }
+    bool anim_marker_menu_open() const noexcept { return anim_.marker_menu_open; }
+    bool anim_marker_rename_open() const noexcept { return anim_.marker_rename_open; }
+    int anim_loop_hover() const noexcept { return anim_.loop_hover; }
+    bool anim_wave_hi_res() const noexcept { return anim_.wave_hi_res; }
+    ImVec4 anim_marker_menu_rect(int item) const noexcept {
+        return item >= 0 && item < 3 ? anim_.marker_menu_rects[item] : ImVec4();
+    }
     // 3D blocking overlays (the ruler gutter's Trails / Ghosts pills): motion
     // trails of the selected object's Move track (off by default) and onion-
     // skin ghosts of the selected character's previous / next Pose keys (off
@@ -841,7 +858,8 @@ private:
     static constexpr unsigned kAnimRects = 32;
     static constexpr int kAnimMarkerRects = 64;
     struct AnimDock {
-        float height = 230.0f;
+        // 240 px: the 12 px marker strip above the ruler keeps the lanes' room.
+        float height = 240.0f;
         int drag = 0, drag_index = -1;
         // 1 strip, 2 pose key, 3 move key, 4 camera key, 5 Stage FX cue
         int sel_kind = 0, sel_index = -1;
@@ -1028,6 +1046,26 @@ private:
         int beat_pins_drawn = 0, marker_flags_drawn = 0, beat_lines_drawn = 0;
         int wave_bars_drawn = 0, face_bars_drawn = 0;
         ImVec4 marker_rects[kAnimMarkerRects]{};
+        // Marker pins in the marker strip: the pin being dragged (its time at
+        // the press and the live draft), a dropped time held until the
+        // desktop republishes, the right-click menu and the rename popup.
+        int marker_drag_index = -1;
+        double marker_origin = 0.0, marker_draft = 0.0;
+        int marker_pending_index = -1;
+        double marker_pending_time = 0.0, marker_pending_until = 0.0;
+        std::uint32_t marker_pending_seq = 0;
+        int marker_menu_index = -1;
+        double marker_menu_time = 0.0;
+        bool marker_menu_open = false;
+        int marker_rename_index = -1;
+        char marker_rename[24]{};
+        bool marker_rename_request = false, marker_rename_focus = false;
+        bool marker_rename_open = false;
+        int marker_labels_drawn = 0;
+        float marker_hair_x = -1.0f;  // screen px of the gold hairline (-1 none)
+        bool wave_hi_res = false;     // the waveform drew DLYWAV01 bins
+        int loop_hover = 0;           // the ruler's loop handle under the pointer
+        ImVec4 marker_menu_rects[3]{};  // Jump, Rename, Delete (screen px)
     } anim_;
     // The viewport's blocking overlays (motion trail and onion-skin ghosts)
     // as drawn last frame.

@@ -170,6 +170,8 @@ static void anim_dock_regressions(const char* output) {
         sr::anim_clock_stub.loop = true;
 
         ImTextureID background = 0;
+        ID3D11ShaderResourceView* help_backdrop = nullptr;
+        ID3D11ShaderResourceView* help_emblem = nullptr;
         ID3D11Device* device = nullptr;
         ID3D11DeviceContext* context = nullptr;
         ID3D11Texture2D* target = nullptr;
@@ -221,6 +223,11 @@ static void anim_dock_regressions(const char* output) {
             ImGui_ImplDX11_NewFrame();
             background = reinterpret_cast<ImTextureID>(dolly::load_rail_background(device));
             require(background != 0, "Anim dock capture background missing");
+            help_backdrop = dolly::load_help_card_backdrop(device);
+            help_emblem = dolly::load_help_card_emblem(device);
+            require(help_backdrop && help_emblem, "Anim dock capture help card art missing");
+            dolly::rail_kit::SetHelpCardArt(reinterpret_cast<ImTextureID>(help_backdrop),
+                                            reinterpret_cast<ImTextureID>(help_emblem));
             desc.Width = width;
             desc.Height = height;
             desc.MipLevels = desc.ArraySize = 1;
@@ -303,8 +310,8 @@ static void anim_dock_regressions(const char* output) {
         settle(4);
         pills_clear("Anim", 312);
         auto* dock = find("##lite-timeline");
-        require(dock != nullptr && std::abs(dock->Size.y - 230.0f * s) <= 1.0f,
-                "Anim dock: the dock is not 230 px tall");
+        require(dock != nullptr && std::abs(dock->Size.y - 240.0f * s) <= 1.0f,
+                "Anim dock: the dock is not 240 px tall");
         require(dock->Pos.y + dock->Size.y <= config.size.y,
                 "Anim dock: the dock leaves the screen");
         // 1b. The scene viewport refuses input over the whole Anim dock, at
@@ -321,7 +328,7 @@ static void anim_dock_regressions(const char* output) {
                 require(false, "Anim dock: the scene viewport takes input over the dock");
             }
         };
-        guards_dock("230 px");
+        guards_dock("240 px");
         // 1c. A drawer slider drag whose section stops drawing lapses after a
         //     frame, and a cancel drops every drawer drag at once.
         {
@@ -345,7 +352,7 @@ static void anim_dock_regressions(const char* output) {
         require(find("##lite-timeline")->Size.y > 300.0f * s,
                 "Anim dock: the dock did not grow");
         guards_dock("560 px");
-        panel.set_anim_dock_height(230.0f);
+        panel.set_anim_dock_height(240.0f);
         settle(3);
         dock = find("##lite-timeline");
 
@@ -368,12 +375,31 @@ static void anim_dock_regressions(const char* output) {
                 require(r.x >= panel.anim_rect(kToolbar[at - 1]).z,
                         "Anim dock: the toolbar is not one left-to-right row");
         }
+        // 2'. Balanced margins: the (i) button ends 17 px from the dock's
+        //     1120 px design edge, matching the mode pills' 17 px left margin,
+        //     with clear air before it and around Blend.
+        {
+            const ImVec4 info = panel.anim_rect(8), blend = panel.anim_rect(11),
+                         del = panel.anim_rect(7);
+            const float left_margin = panel.dock_mode_rect(0).x - dock->Pos.x;
+            const float right_margin = dock->Pos.x + 1120.0f * s - info.z;
+            if (std::abs(left_margin - 17.0f * s) > 1.0f ||
+                std::abs(right_margin - left_margin) > 1.0f) {
+                std::fprintf(stderr, "%s: toolbar margins left %.1f right %.1f\n", config.tag,
+                             left_margin, right_margin);
+                require(false, "Anim dock: the (i) button's right margin is not 17 px");
+            }
+            require(info.x - blend.z >= 8.0f * s - .5f && blend.x - del.z >= 80.0f * s - .5f,
+                    "Anim dock: the toolbar's right groups are cramped");
+        }
         const ImVec4 ruler = panel.anim_rect(9), lanes = panel.anim_rect(10);
         require(!empty(ruler) && !empty(lanes) && ruler.w <= lanes.y + 1.0f &&
                     lanes.w <= area.w,
                 "Anim dock: ruler and lanes out of place");
         const float x0 = ruler.x, x1 = ruler.z;
         auto x_at = [&](double time) { return x0 + float(time / 4.0) * (x1 - x0); };
+        // Lane centres in design px: with 0 markers the marker strip collapses
+        // to 0 px (ruler at 57, lanes at 79).
         auto y_at = [&](float design) { return dock->Pos.y + design * s; };
         capture("anim_dock_ui_warp");
 
@@ -390,7 +416,7 @@ static void anim_dock_regressions(const char* output) {
                     "Anim dock: the (i) help card leaves the display");
             require(card.Max.y <= info.y && card.Max.x >= info.z - 1.0f &&
                         card.GetWidth() >= 400.0f * s && card.GetHeight() >= 200.0f * s &&
-                        card.GetHeight() <= 420.0f * s,
+                        card.GetHeight() <= 470.0f * s,
                     "Anim dock: the (i) help card is not a compact card above the button");
             capture((std::string("stage39_anim_help_card_") + config.tag + "_warp").c_str());
             move(ImVec2(-100, -100));
@@ -1524,6 +1550,10 @@ static void anim_dock_regressions(const char* output) {
             {
                 const double saved_time = sr::anim_clock_stub.time;
                 const ImVec4 ruler_now = panel.anim_rect(9);
+            // The ruler as laid out now (the open drawer can add the lane scrollbar).
+            auto xr = [&](double time) {
+                return ruler_now.x + float(time / 4.0) * (ruler_now.z - ruler_now.x);
+            };
                 io.AddKeyEvent(ImGuiMod_Shift, true);
                 move(ImVec2(x_at(3.0) + 6.0f * s, (ruler_now.y + ruler_now.w) * .5f));
                 button(0, true);
@@ -2630,19 +2660,159 @@ static void anim_dock_regressions(const char* output) {
                         std::abs((face.w - face.y) - 16.0f * s) <= 1.0f,  // 18 px slot, 2 px gap
                     "Anim audio: the drawer pushes the lanes out of place");
             capture((std::string("anim_audio_drawer_") + config.tag + "_warp").c_str());
-            // Right-click on the second flag deletes marker 1 (no tooltip).
+            // The high-resolution DLYWAV01 waveform: one continuous column
+            // per physical pixel (no gaps), and DLYAUD01's peaks again once
+            // the block goes away.
+            {
+                const int low_res_columns = panel.anim_wave_bars_drawn();
+                require(!panel.anim_wave_hi_res(),
+                        "Anim audio: the waveform claims DLYWAV01 bins without the block");
+                auto hi = std::make_shared<dolly::EditorAnimWaveConfig>();
+                std::memcpy(hi->magic, "DLYWAV01", 8);
+                hi->sequence = 2;
+                hi->abi = dolly::kEditorAnimWaveAbi;
+                hi->flags = dolly::kAnimWaveHasRms;
+                hi->bin_count = std::uint32_t(dolly::kAnimWaveBins);
+                for (std::size_t i = 0; i < dolly::kAnimWaveBins; ++i) {
+                    hi->peaks[i] = std::uint8_t(60 + (i * 53) % 190);
+                    hi->rms[i] = std::uint8_t(hi->peaks[i] / 2);
+                }
+                dolly::anim_wave_stub = hi;
+                settle(2);
+                const float wave_px = wave.z - wave.x;
+                require(panel.anim_wave_hi_res() &&
+                            float(panel.anim_wave_bars_drawn()) >= wave_px * .9f,
+                        "Anim audio: DLYWAV01 does not paint one continuous column per pixel");
+                capture((std::string("anim_audio_wave_hi_") + config.tag + "_warp").c_str());
+                dolly::anim_wave_stub.reset();
+                settle(2);
+                require(!panel.anim_wave_hi_res() && panel.anim_wave_bars_drawn() > 0 &&
+                            panel.anim_wave_bars_drawn() >= low_res_columns - 2,
+                        "Anim audio: the DLYAUD01 fallback waveform is missing");
+            }
+            // Marker pins: in the slim strip above the ruler, tips on the
+            // ruler at the marker's time, labels beside them.
             const ImVec4 flag = panel.anim_marker_rect(1);
-            require(!empty(flag), "Anim audio: the marker flag has no hit rect");
-            move(ImVec2((flag.x + flag.z) * .5f, flag.y + 2.0f * s));
+            const ImVec4 ruler_now = panel.anim_rect(9);
+            // The ruler as laid out now (the open drawer can add the lane scrollbar).
+            auto xr = [&](double time) {
+                return ruler_now.x + float(time / 4.0) * (ruler_now.z - ruler_now.x);
+            };
+            require(!empty(flag), "Anim audio: the marker pin has no hit rect");
+            require(flag.w <= ruler_now.y + .5f && flag.y >= ruler_now.y - 12.0f * s - .5f &&
+                        std::abs((flag.x + flag.z) * .5f - xr(3.0)) <= 1.5f &&
+                        std::abs((flag.z - flag.x) - 9.0f * s) <= 1.5f,
+                    "Anim audio: the marker pin is not a 9 px pin in the strip above the ruler");
+            require(panel.anim_marker_labels_drawn() == 2,
+                    "Anim audio: the marker labels are not drawn beside their pins");
+            // Hovering a pin (even grazing the ruler seam inside the loop bar)
+            // never shows the loop cursor or any tooltip; the gold hairline shows.
+            const ImVec2 pin_at((flag.x + flag.z) * .5f, (flag.y + flag.w) * .5f);
+            for (const float y : {pin_at.y, flag.w + .5f * s}) {
+                move(ImVec2(pin_at.x, y));
+                frame();
+                require(panel.anim_loop_hover() == 0 && panel.anim_marker_hairline(),
+                        "Anim audio: a marker pin lost to the loop bar or shows no hairline");
+                require(ImGui::GetMouseCursor() != ImGuiMouseCursor_ResizeAll,
+                        "Anim audio: the 4-way loop cursor showed on a marker");
+                require(!dolly::rail_kit::LastTooltip(nullptr),
+                        "Anim audio: a marker pin showed a tooltip");
+            }
+            if (panel.anim_loop_shown()) {
+                move(ImVec2(xr(2.0), ruler_now.y + 2.0f * s));
+                frame();
+                require(panel.anim_loop_hover() == 3 && !panel.anim_marker_hairline(),
+                        "Anim audio: the loop bar away from the markers stopped working");
+            }
+            // A click without a drag jumps the playhead to the marker.
+            move(pin_at);
+            frame();
+            observed_actions.clear();
+            button(0, true);
+            button(0, false);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneAnimTimeline &&
+                        observed_actions[0].pose[0] == 1 &&
+                        std::abs(observed_actions[0].pose[1] - 3.0) < 1e-4,
+                    "Anim audio: a click on a marker pin did not jump the playhead there");
+            // A drag retimes it: one MoveMarker on release, at the dragged time.
+            move(pin_at);
+            frame();
+            observed_actions.clear();
+            button(0, true);
+            move(ImVec2(xr(3.5), pin_at.y + 3.0f * s));
+            move(ImVec2(xr(3.5), pin_at.y + 3.0f * s));
+            require(panel.anim_marker_drag_index() == 1 &&
+                        std::abs(panel.anim_marker_draft() - 3.5) <= .02 &&
+                        panel.anim_loop_hover() == 0 && observed_actions.empty(),
+                    "Anim audio: dragging a marker pin does not retime its draft live");
+            capture((std::string("anim_audio_marker_drag_") + config.tag + "_warp").c_str());
+            button(0, false);
+            require(audio_ops(dolly::kAnimAudioMoveMarker) == 1 && observed_actions.size() == 1 &&
+                        observed_actions[0].pose[1] == 1.0 &&
+                        std::abs(observed_actions[0].pose[2] - 3.5) <= .02 &&
+                        observed_actions[0].pose[2] ==
+                            std::round(observed_actions[0].pose[2] * 10000.0) / 10000.0,
+                    "Anim audio: releasing a marker drag did not send one MoveMarker");
+            require(panel.anim_marker_drag_index() == -1,
+                    "Anim audio: the marker drag did not end on release");
+            settle(70);  // the held drop time lapses (the stub never republishes)
+            // Right-click opens the marker menu (nothing deleted yet, no tooltip).
+            move(pin_at);
             frame();
             observed_actions.clear();
             button(1, true);
             button(1, false);
+            settle(2);
+            require(panel.anim_marker_menu_open() && observed_actions.empty(),
+                    "Anim audio: right-click on a marker did not open its menu alone");
+            capture((std::string("anim_audio_marker_menu_") + config.tag + "_warp").c_str());
+            auto click_menu = [&](int item) {
+                const ImVec4 r = panel.anim_marker_menu_rect(item);
+                require(!empty(r), "Anim audio: a marker menu item is missing");
+                move(ImVec2((r.x + r.z) * .5f, (r.y + r.w) * .5f));
+                frame();
+                button(0, true);
+                button(0, false);
+                settle(2);
+            };
+            click_menu(2);
             require(audio_ops(dolly::kAnimAudioRemoveMarker) == 1 &&
-                        observed_actions.back().pose[1] == 1.0,
-                    "Anim audio: right-click on a marker flag did not delete it once");
-            require(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId),
-                    "Anim audio: right-click on a marker also opened a menu");
+                        observed_actions.back().pose[1] == 1.0 && !panel.anim_marker_menu_open(),
+                    "Anim audio: Delete marker did not delete marker 1 once");
+            // Rename marker...: Enter commits one RenameMarker with the label
+            // packed as exact 48-bit chunks.
+            move(pin_at);
+            frame();
+            button(1, true);
+            button(1, false);
+            settle(2);
+            observed_actions.clear();
+            click_menu(1);
+            require(panel.anim_marker_rename_open(),
+                    "Anim audio: Rename marker... did not open the rename popup");
+            io.AddInputCharactersUTF8("Chorus \xC2\xB7 B");
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, true);
+            frame();
+            io.AddKeyEvent(ImGuiKey_Enter, false);
+            settle(2);
+            require(audio_ops(dolly::kAnimAudioRenameMarker) == 1 &&
+                        !panel.anim_marker_rename_open(),
+                    "Anim audio: Enter did not send one RenameMarker");
+            {
+                const auto& sent = observed_actions.back();
+                char decoded[25]{};
+                for (unsigned k = 0; k < dolly::kAnimAudioRenameChunks; ++k) {
+                    const std::uint64_t chunk = std::uint64_t(sent.pose[2 + k]);
+                    require(double(chunk) == sent.pose[2 + k] && chunk < (1ull << 48),
+                            "Anim audio: a rename chunk is not an exact 48-bit integer");
+                    for (unsigned b = 0; b < 6; ++b)
+                        decoded[k * 6 + b] = char((chunk >> (8 * b)) & 0xFF);
+                }
+                require(sent.pose[1] == 1.0 && std::strcmp(decoded, "Chorus \xC2\xB7 B") == 0,
+                        "Anim audio: the renamed label did not round-trip");
+            }
             move(ImVec2(-100, -100));
             settle(2);
             // The M menu opens above its pill.
@@ -2657,19 +2827,22 @@ static void anim_dock_regressions(const char* output) {
             button(0, false);
             settle(2);
             require(!panel.anim_audio_menu_open(), "Anim audio: a click outside left the M menu open");
-            // Shift+M again collapses the drawer to no height at all.
-            move(ImVec2(x_at(3.6), y_at(165.0f) + 54.0f * s));
+            // Shift+M again collapses the drawer to no height at all (markers still
+            // hold their 10 px strip until cleared, then lanes return to lanes_rest.y).
+            move(ImVec2(x_at(3.6), y_at(165.0f) + 64.0f * s));
             settle(2);
             chord(ImGuiKey_M, true);
             move(ImVec2(-100, -100));
             settle(30);
             require(!panel.anim_waveform_open() && panel.anim_audio_drawer_height() == 0.0f &&
-                        std::abs(panel.anim_rect(10).y - lanes_rest.y) <= .5f,
-                    "Anim audio: Shift+M did not collapse the drawer back to the rest layout");
+                        std::abs(panel.anim_rect(10).y - (lanes_rest.y + 10.0f * s)) <= .5f,
+                    "Anim audio: Shift+M did not collapse the drawer (keeping marker strip)");
             dolly::anim_audio_stub.reset();
             sr::anim_clock_stub.time = 2.0;
             observed_actions.clear();
             settle(2);
+            require(std::abs(panel.anim_rect(10).y - lanes_rest.y) <= .5f,
+                    "Anim audio: clearing markers did not auto-collapse the marker strip");
         }
 
         // 6zz. An empty timeline (no tracks; camera keys only) still scrubs
@@ -2773,6 +2946,9 @@ static void anim_dock_regressions(const char* output) {
 
         if (device) {
             reinterpret_cast<ID3D11ShaderResourceView*>(background)->Release();
+            dolly::rail_kit::SetHelpCardArt(0, 0);
+            help_backdrop->Release();
+            help_emblem->Release();
             view->Release();
             target->Release();
             ImGui_ImplDX11_Shutdown();

@@ -53,9 +53,10 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # dolly_protocol.hpp kMappingBytes. Replay events append a separate 32 KiB block
 # after dolly/object_wire.OBJECT_MAPPING_BYTES, the Scene sandbox appends its
 # own 32 KiB page after that, the character poses (DLYRIG01) a 12 KiB rig
-# page after the sandbox and the animation timeline (DLYANM01) a 64 KiB Anim
-# page after the rig page; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536
+# page after the sandbox, the animation timeline (DLYANM01) a 64 KiB Anim
+# page after the rig page, and the high-res waveform (DLYWAV01) an 8 KiB page
+# after that; no existing offsets move.
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1205,15 +1206,19 @@ class NativeBridge(MediaTransport):
                                 lambda odd: stage_fx.pack(odd, cues))
 
     def configure_anim_audio(self, values):
-        """Optional Anim audio block (DLYAUD01) in the Scene sandbox page's
-        tail: the dock's waveform, beats, markers, Face bar and the Face
-        Capture status / remote Play request (``editor_wire.pack_anim_audio``)."""
+        """Optional Anim audio block (DLYAUD01) plus high-resolution waveform
+        block (DLYWAV01) in the appended 8 KiB wave page."""
         from . import editor_wire as wire
         values = dict(values or {})
         with self._lock:
             self._check_open()
-            return self._publish_block(wire.ANIM_AUDIO_OFFSET, "_editor_anim_audio_sequence",
-                                       lambda odd: wire.pack_anim_audio(odd, values))
+            seq = self._publish_block(wire.ANIM_AUDIO_OFFSET, "_editor_anim_audio_sequence",
+                                      lambda odd: wire.pack_anim_audio(odd, values))
+            if len(self._mapping) >= wire.ANIM_WAVE_OFFSET + wire.ANIM_WAVE.size:
+                self._publish_block(
+                    wire.ANIM_WAVE_OFFSET, "_editor_anim_wave_sequence",
+                    lambda odd: wire.pack_anim_wave(odd, values.get("wave_peaks"), values.get("wave_rms")))
+            return seq
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""

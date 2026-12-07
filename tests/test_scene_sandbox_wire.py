@@ -64,12 +64,14 @@ class WireLayoutTests(unittest.TestCase):
                              object_wire.SCENE_SANDBOX_OFFSET)
         from dolly import native_bridge
         # The rig page (DLYRIG01) follows the sandbox page; the Anim page
-        # (DLYANM01) follows it and ends the mapping.
+        # (DLYANM01) and Anim wave page (DLYWAV01) follow it and end the mapping.
         self.assertEqual(object_wire.SCENE_RIG_OFFSET, object_wire.SCENE_SANDBOX_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_ANIM_OFFSET, object_wire.SCENE_RIG_MAPPING_BYTES)
+        self.assertEqual(object_wire.SCENE_ANIM_WAVE_OFFSET,
+                         object_wire.SCENE_ANIM_OFFSET + object_wire.SCENE_ANIM_PAGE_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_ANIM_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
-                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536)
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192)
 
     def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
         from dolly import editor_wire as wire

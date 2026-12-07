@@ -946,22 +946,31 @@ class DollyApp:
         self._font_request_job = self.root.after_idle(request)
 
     def _build_menu(self):
-        """The File and Edit menus, opened from the title bar (USER-ADDITIONS UPDATE 20)."""
+        """The File and Edit menus, opened from the title bar (USER-ADDITIONS UPDATE 20).
+
+        Commands that open native modal dialogs (file pickers, prompts) are
+        deferred via ``after_idle`` so ``TitleBar.open_menu`` finishes
+        ``menu.tk_popup`` and releases its menu grab before Win32 enters a
+        modal COM dialog loop.
+        """
+        def defer(fn):
+            return lambda fn=fn: self.root.after_idle(fn)
+
         file_menu = self.file_menu = tk.Menu(self.root, tearoff=False)
-        file_menu.add_command(label="New shot / scene", accelerator="Ctrl+N", command=self.new)
-        file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=self.open)
-        file_menu.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
-        file_menu.add_command(label="Save as…", command=lambda: self.save(save_as=True))
-        file_menu.add_command(label="Rename…", command=self.rename)
+        file_menu.add_command(label="New shot / scene", accelerator="Ctrl+N", command=defer(self.new))
+        file_menu.add_command(label="Open shot / scene…", accelerator="Ctrl+O", command=defer(self.open))
+        file_menu.add_command(label="Save", accelerator="Ctrl+S", command=defer(self.save))
+        file_menu.add_command(label="Save as…", command=defer(lambda: self.save(save_as=True)))
+        file_menu.add_command(label="Rename…", command=defer(self.rename))
         file_menu.add_separator()
-        file_menu.add_command(label="Controls…", command=self._show_keybinds)
-        file_menu.add_command(label="Face Capture…", command=self._open_face_capture)
-        file_menu.add_command(label="Import Anim Audio…", command=self._browse_anim_audio)
-        file_menu.add_command(label="Export diagnostics…", command=self._diagnostics)
-        file_menu.add_command(label="Check Native DOF support", command=self._check_dof)
+        file_menu.add_command(label="Controls…", command=defer(self._show_keybinds))
+        file_menu.add_command(label="Face Capture…", command=defer(self._open_face_capture))
+        file_menu.add_command(label="Import Anim Audio…", command=defer(self._browse_anim_audio))
+        file_menu.add_command(label="Export diagnostics…", command=defer(self._diagnostics))
+        file_menu.add_command(label="Check Native DOF support", command=defer(self._check_dof))
         file_menu.add_command(label="Refresh 3D character previews",
-                              command=self._refresh_character_previews)
-        file_menu.add_command(label="Recover game configuration…", command=self._recover_game_config)
+                              command=defer(self._refresh_character_previews))
+        file_menu.add_command(label="Recover game configuration…", command=defer(self._recover_game_config))
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_close)
         self.edit_menu = tk.Menu(self.root, tearoff=False, postcommand=self._refresh_history_menu)
@@ -4960,7 +4969,11 @@ class DollyApp:
             if root is not None:
                 try:
                     if frameless:
-                        wc.restore()
+                        ensure = getattr(wc, "ensure_restored", None)
+                        if callable(ensure):
+                            ensure()
+                        elif wc.minimized():
+                            wc.restore()
                     else:
                         topmost = bool(root.attributes("-topmost"))
                         root.deiconify()
@@ -4994,7 +5007,11 @@ class DollyApp:
             if root is not None:
                 try:
                     if frameless:
-                        wc.restore()
+                        ensure = getattr(wc, "ensure_restored", None)
+                        if callable(ensure):
+                            ensure()
+                        elif wc.minimized():
+                            wc.restore()
                     else:
                         topmost = bool(root.attributes("-topmost"))
                         root.deiconify()
@@ -5016,7 +5033,7 @@ class DollyApp:
 
     def _anim_audio_browse(self):
         from . import anim_audio
-        from .editor_dispatch import anim_audio_ffmpeg, anim_audio_load_samples, anim_audio_stop
+        from .editor_dispatch import anim_audio_ffmpeg, anim_audio_load_pcm, anim_audio_stop
 
         self._anim_audio_dialog_open = True
         try:
@@ -5035,19 +5052,20 @@ class DollyApp:
         base = getattr(self.project, "anim_audio", None)
 
         def work():
-            return anim_audio.load_track_with_samples(base, path, ffmpeg=ffmpeg)
+            return anim_audio.load_track_studio(base, path, ffmpeg=ffmpeg)
 
         def done(loaded):
             from .editor_dispatch import _scene_changed
-            track, samples, rate = loaded
+            track, pcm, rate, channels, wave_peaks, wave_rms = loaded
             anim_audio_stop(self)
             validated = anim_audio.validate(track)
             self.project = replace(self.project, anim_audio=validated)
+            anim_audio_load_pcm(self, path, pcm, rate, channels=channels,
+                                wave_peaks=wave_peaks, wave_rms=wave_rms)
             bpm = (validated or {}).get("bpm", 0.0)
             detail = f" · {bpm:.0f} BPM" if bpm else ""
             _scene_changed(self, lambda: editor_session.configure(self),
                            f"Anim audio: {Path(path).name}{detail}.")
-            anim_audio_load_samples(self, path, samples, rate)
 
         self._submit("Analyzing Anim audio", work, done)
 
@@ -7337,17 +7355,24 @@ class DollyApp:
     def open(self):
         if not self._allow_discard():
             return
+        LOG.info("Opening Open camera shot dialog.")
         path = _run_file_dialog(
             self, filedialog.askopenfilename, parent=self.root, title="Open camera shot",
             filetypes=(("Dolly shot", "*.json"), ("All files", "*.*")))
         if not path:
+            LOG.info("Open shot cancelled.")
             return
+        self.open_path(path)
+
+    def open_path(self, path):
+        """Load a saved Dolly shot/scene JSON from ``path``."""
         def operation():
             project, source_version = Project.load_versioned(path)
             legacy_project = source_version == 1
             project.validate()
             from .editor_dispatch import anim_audio_stop
             anim_audio_stop(self)
+            self._anim_audio_wave_cache = None
             self.project = project
             self.shot_history.reset(self.project)
             self._native_camera_page = 0
@@ -7368,6 +7393,7 @@ class DollyApp:
                 self.status_text.set("Shot imported: camera positions and timing are preserved. Framing starts at normal aspect; old FOV values are kept as inactive metadata.")
             else:
                 self.status_text.set(f"Opened {Path(path).name}.")
+            LOG.info("Opened camera shot: %s", path)
             self._offer_replay_tick_rate()
         self._guard("Open shot", operation)
 
@@ -7649,10 +7675,12 @@ def _run_file_dialog(app, opener, *args, **kwargs):
     """Run a native Tk file dialog safely over Dolly's frameless WindowChrome.
 
     Releases any active Tk menu grab first so Win32's modal dialog never
-    interleaves with a Tk grab, and on exit guarantees the owner HWND is
-    re-enabled, restyled, and brought back to the foreground so Cancel
-    never leaves Dolly unclickable or buried behind other windows.
+    interleaves with a Tk grab, lets a minimized frameless window finish
+    restoring before the modal disables it, and on exit guarantees the owner
+    HWND is re-enabled, restyled, repainted (including WS_EX_LAYERED child
+    sheets), and brought back to the foreground.
     """
+    from .ui.stage_page import refresh_retained_surfaces
     root = getattr(app, "root", None)
     hwnd = None
     user32 = None
@@ -7672,7 +7700,15 @@ def _run_file_dialog(app, opener, *args, **kwargs):
             try:
                 import ctypes
                 from ctypes import wintypes
-                user32 = ctypes.windll.user32
+                user32 = ctypes.WinDLL("user32")
+                user32.IsIconic.argtypes = (wintypes.HWND,)
+                user32.IsIconic.restype = wintypes.BOOL
+                user32.EnableWindow.argtypes = (wintypes.HWND, wintypes.BOOL)
+                user32.EnableWindow.restype = wintypes.BOOL
+                user32.BringWindowToTop.argtypes = (wintypes.HWND,)
+                user32.BringWindowToTop.restype = wintypes.BOOL
+                user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+                user32.SetForegroundWindow.restype = wintypes.BOOL
                 wc = getattr(app, "window_chrome", None)
                 raw_hwnd = (getattr(wc.hwnd, "value", wc.hwnd)
                             if (wc is not None and wc.active and wc.hwnd)
@@ -7680,7 +7716,11 @@ def _run_file_dialog(app, opener, *args, **kwargs):
                 if raw_hwnd:
                     hwnd = wintypes.HWND(raw_hwnd)
                     if user32.IsIconic(hwnd) and wc is not None:
-                        wc.restore()
+                        ensure = getattr(wc, "ensure_restored", None)
+                        if callable(ensure):
+                            ensure()
+                        else:
+                            wc.restore()
                     user32.EnableWindow(hwnd, True)
             except Exception:
                 hwnd = None
@@ -7695,28 +7735,38 @@ def _run_file_dialog(app, opener, *args, **kwargs):
                     grab.grab_release()
             except (tk.TclError, AttributeError):
                 pass
+            if user32 is not None and hwnd is not None:
+                try:
+                    user32.EnableWindow(hwnd, True)
+                except Exception:
+                    pass
             wc = getattr(app, "window_chrome", None)
             if wc is not None and wc.active:
                 wc.restyle()
+            iconic = False
             if user32 is not None and hwnd is not None and was_visible:
                 try:
-                    user32.EnableWindow(hwnd, True)
-                    if wc is not None and wc.active and user32.IsIconic(hwnd):
-                        wc.restore()
-                    user32.BringWindowToTop(hwnd)
-                    user32.SetForegroundWindow(hwnd)
+                    iconic = bool(user32.IsIconic(hwnd))
+                    if not iconic:
+                        user32.BringWindowToTop(hwnd)
+                        user32.SetForegroundWindow(hwnd)
                 except Exception:
                     pass
-            if was_visible:
+            if was_visible and not iconic:
                 try:
                     if str(root.wm_state()) not in ("withdrawn", "iconic"):
                         root.lift()
                         root.focus_force()
                 except (tk.TclError, AttributeError):
                     pass
+                refresh_retained_surfaces(root)
+                try:
+                    root.after_idle(lambda r=root: refresh_retained_surfaces(r))
+                except (tk.TclError, AttributeError):
+                    pass
 
 
-def main():
+def main(*, initial_shot=None):
     # Before the first window: Windows then draws Dolly at the display's real
     # DPI (sharp) and Tk reports it, so every design size scales by ui_scale.
     LOG.info("DPI aware: %s", enable_dpi_awareness())
@@ -7728,6 +7778,9 @@ def main():
         app._prewarm_auto_encoder()
         from .update_ui import UpdateUI
         app.update_manager = UpdateUI(app, skip_startup="--updated" in sys.argv)
+        if initial_shot:
+            target = Path(initial_shot)
+            root.after_idle(lambda p=target: app.open_path(p))
         root.mainloop()
     finally:
         # USER-ADDITIONS UPDATE 20: Windows must never call Dolly's window procedure once Python

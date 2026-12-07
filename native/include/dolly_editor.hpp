@@ -366,7 +366,10 @@ enum class EditorAction : std::uint32_t {
     // marker int(pose[1]), toggle Snap to beats, auto-detect beats, set gain
     // pose[1] dB, toggle Mute, toggle Include in MP4 export, clear the audio,
     // and live playback sync (pose[1] playing 0 / 1, pose[2] the playhead,
-    // pose[3..4] the loop start / end). Ops 1..8 are each one Undo step.
+    // pose[3..4] the loop start / end), move marker int(pose[1]) to pose[2] s
+    // and rename marker int(pose[1]) (pose[2..5] four exact 48-bit chunks of
+    // six UTF-8 bytes each, little-endian, NUL-padded). Ops 1..8, 10 and 11
+    // are each one Undo step.
     SceneAnimAudio,
     // The Rig drawer's Face Cap button: value 0, no pose. The desktop opens
     // (or lifts) its Face Capture window.
@@ -507,7 +510,57 @@ static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 214, "Last editor
 constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemoveMarker = 2,
                    kAnimAudioToggleSnap = 3, kAnimAudioDetectBeats = 4, kAnimAudioSetGain = 5,
                    kAnimAudioToggleMute = 6, kAnimAudioToggleExport = 7, kAnimAudioClear = 8,
-                   kAnimAudioPlayback = 9;
+                   kAnimAudioPlayback = 9, kAnimAudioMoveMarker = 10,
+                   kAnimAudioRenameMarker = 11;
+// kAnimAudioRenameMarker: the label as four 48-bit chunks (6 bytes each, 24
+// bytes NUL-padded; DLYAUD01 keeps at most 23 so the label stays terminated).
+constexpr unsigned kAnimAudioRenameChunks = 4, kAnimAudioRenameChunkBytes = 6;
+constexpr double kAnimAudioRenameChunkLimit = 281474976710656.0;  // 2^48
+// Packs a marker label for kAnimAudioRenameMarker: leading / trailing spaces
+// trimmed, 1..23 UTF-8 bytes (no control bytes, no cut sequence), each 6-byte
+// slot as an exact little-endian 48-bit integer. False leaves `chunks` zero.
+inline bool anim_marker_label_chunks(const char* label, double* chunks) noexcept {
+    constexpr std::size_t kMax = kAnimAudioRenameChunks * kAnimAudioRenameChunkBytes - 1;
+    for (unsigned k = 0; k < kAnimAudioRenameChunks; ++k)
+        chunks[k] = 0.0;
+    if (!label)
+        return false;
+    std::size_t length = std::strlen(label);
+    while (length && *label == ' ') {
+        ++label;
+        --length;
+    }
+    while (length && label[length - 1] == ' ')
+        --length;
+    if (!length || length > kMax)
+        return false;
+    unsigned char bytes[kAnimAudioRenameChunks * kAnimAudioRenameChunkBytes]{};
+    for (std::size_t i = 0; i < length; ++i) {
+        bytes[i] = static_cast<unsigned char>(label[i]);
+        if (bytes[i] < 0x20 || bytes[i] == 0x7F)
+            return false;
+    }
+    // The last character must be complete (a UTF-8 lead byte announces its
+    // continuation bytes).
+    for (std::size_t i = 0; i < length;) {
+        const unsigned char c = bytes[i];
+        const std::size_t n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3
+                              : (c >> 3) == 0x1E ? 4 : 0;
+        if (!n || i + n > length)
+            return false;
+        for (std::size_t j = 1; j < n; ++j)
+            if ((bytes[i + j] & 0xC0) != 0x80)
+                return false;
+        i += n;
+    }
+    for (unsigned k = 0; k < kAnimAudioRenameChunks; ++k) {
+        std::uint64_t chunk = 0;
+        for (unsigned b = 0; b < kAnimAudioRenameChunkBytes; ++b)
+            chunk |= std::uint64_t(bytes[k * kAnimAudioRenameChunkBytes + b]) << (8 * b);
+        chunks[k] = double(chunk);
+    }
+    return true;
+}
 constexpr double kAnimAudioGainMin = -36.0, kAnimAudioGainMax = 12.0;
 constexpr double kAnimAudioTimeLimit = 4200.0;
 // The SceneAnimAudio request's pose (finite values, an integer op in range,
@@ -515,13 +568,33 @@ constexpr double kAnimAudioTimeLimit = 4200.0;
 inline bool anim_audio_valid_request(double value, const double* pose) noexcept {
     if (value != 0.0 || !pose)
         return false;
-    for (int i = 0; i < 7; ++i)
-        if (!(pose[i] == pose[i]) || pose[i] > 1.0e9 || pose[i] < -1.0e9)
+    const bool rename = pose[0] == double(kAnimAudioRenameMarker);
+    for (int i = 0; i < 7; ++i) {
+        if (!(pose[i] == pose[i]))
             return false;
+        // The rename chunks are exact integers below 2^48, checked below.
+        if (rename && i >= 2 && i < 2 + int(kAnimAudioRenameChunks))
+            continue;
+        if (pose[i] > 1.0e9 || pose[i] < -1.0e9)
+            return false;
+    }
     const double op = pose[0];
-    if (op < 0 || op > kAnimAudioPlayback || op != double(unsigned(op)))
+    if (op < 0 || op > kAnimAudioRenameMarker || op != double(unsigned(op)))
         return false;
     switch (unsigned(op)) {
+    case kAnimAudioMoveMarker:
+        return pose[1] >= 0 && pose[1] < 64 && pose[1] == double(unsigned(pose[1])) &&
+               pose[2] >= 0 && pose[2] <= kAnimAudioTimeLimit;
+    case kAnimAudioRenameMarker:
+        if (!(pose[1] >= 0 && pose[1] < 64 && pose[1] == double(unsigned(pose[1]))))
+            return false;
+        for (unsigned k = 0; k < kAnimAudioRenameChunks; ++k) {
+            const double chunk = pose[2 + k];
+            if (!(chunk >= 0 && chunk < kAnimAudioRenameChunkLimit) ||
+                chunk != double(std::uint64_t(chunk)))
+                return false;
+        }
+        return true;
     case kAnimAudioAddMarker:
         return pose[1] >= 0 && pose[1] <= kAnimAudioTimeLimit;
     case kAnimAudioRemoveMarker:
@@ -1097,6 +1170,34 @@ static_assert(kEditorAnimAudioOffset + sizeof(EditorAnimAudioConfig) <=
                   kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes &&
                   kEditorAnimAudioOffset + sizeof(EditorAnimAudioConfig) <= kEditorSceneRigOffset,
               "DLYAUD01 fits the sandbox page before the rig page");
+// Editor -> native high-resolution Anim waveform (DLYWAV01, editor_wire.
+// ANIM_WAVE): 2048 quantized peak bins and, with flag 1, 2048 RMS bins over
+// the same audio span as DLYAUD01 (offset_s .. offset_s + duration_s). It owns
+// the appended 8 KiB page after the Anim page; DLYAUD01's 256 peaks stay the
+// fallback for an editor that never writes it. Seqlocked like every block.
+constexpr std::uint32_t kEditorAnimWaveAbi = 1;
+constexpr std::size_t kAnimWaveBins = 2048;
+constexpr std::uint32_t kAnimWaveHasRms = 1u;
+struct EditorAnimWaveConfig {
+    char magic[8];  // "DLYWAV01"
+    std::uint32_t sequence, abi, flags, bin_count;
+    std::uint8_t peaks[kAnimWaveBins];
+    std::uint8_t rms[kAnimWaveBins];
+    bool has_rms() const noexcept { return (flags & kAnimWaveHasRms) != 0; }
+    void clamp_counts() noexcept {
+        if (bin_count > kAnimWaveBins)
+            bin_count = std::uint32_t(kAnimWaveBins);
+    }
+};
+static_assert(sizeof(EditorAnimWaveConfig) == 4120, "Python Anim wave block layout");
+static_assert(offsetof(EditorAnimWaveConfig, sequence) == 8, "Seqlocked wave layout");
+static_assert(offsetof(EditorAnimWaveConfig, peaks) == 24 &&
+                  offsetof(EditorAnimWaveConfig, rms) == 2072,
+              "Python Anim wave field offsets");
+static_assert(kEditorAnimWaveOffset + sizeof(EditorAnimWaveConfig) <=
+                  kEditorAnimWaveOffset + kEditorAnimWavePageBytes &&
+                  kEditorAnimWaveOffset + sizeof(EditorAnimWaveConfig) <= kMappingBytes,
+              "DLYWAV01 fits the Anim wave page");
 // Native -> editor object status, written after the config in the same page.
 // Reports that the runtime accepted the list and how many objects it holds.
 constexpr std::size_t kEditorObjectStatusOffset = kEditorObjectOffset + sizeof(EditorObjectConfig);
@@ -1375,6 +1476,9 @@ bool editor_anim_camera_solo() noexcept;
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
 // The last accepted DLYAUD01 Anim audio block (null before the first one).
 std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept;
+// The last accepted DLYWAV01 high-resolution waveform (null before the first
+// one, after an invalid block and once the session closes).
+std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept;
 // The Scene Builder viewport chord for `key` (the published block, else the
 // G / R / S / X / Y / Z default). vk 0: the action is cleared.
 EditorBinding editor_scene_key(SceneKey key) noexcept;

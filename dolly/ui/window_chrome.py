@@ -44,10 +44,12 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 import tkinter as tk
 
 from .. import ui_theme
 from .scale import px, ui_scale
+from .stage_page import refresh_retained_surfaces
 
 LOG = logging.getLogger(__name__)
 ENV = "DOLLY_UI_CUSTOM_CHROME"
@@ -238,6 +240,8 @@ class WindowChrome:
         self.skipped = None          # why prepare() left the native frame, if it did
         self._proc = None            # keep the callback alive for as long as the window exists
         self._old_proc = None
+        self._refresh_job = None
+        self._surface_bindings: list[tuple[str, str, str]] = []
         # :func:`release` finds it here when the app fails or stops before it could clean up.
         root._dolly_window_chrome = self
 
@@ -354,7 +358,34 @@ class WindowChrome:
                 foreground(self.hwnd)
         except Exception:  # noqa: BLE001 - best-effort foreground activation on startup
             pass
+        self._watch_surface_refresh()
         return True
+
+    def _watch_surface_refresh(self) -> None:
+        """Repaint retained WS_EX_LAYERED child sheets whenever the window restores or activates."""
+        if self._surface_bindings:
+            return
+        try:
+            tag = window_tag(self.root)
+            for seq in ("<Map>", "<Activate>"):
+                bid = self.root.bind_class(tag, seq, self._schedule_surface_refresh, add="+")
+                self._surface_bindings.append((tag, seq, bid))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _schedule_surface_refresh(self, _event=None) -> None:
+        if self._refresh_job is not None:
+            return
+        try:
+            self._refresh_job = self.root.after_idle(self._run_surface_refresh)
+        except (tk.TclError, AttributeError):
+            self._refresh_job = None
+
+    def _run_surface_refresh(self) -> None:
+        self._refresh_job = None
+        if not self.active or self.minimized():
+            return
+        refresh_retained_surfaces(self.root)
 
     def fall_back(self, *, show: bool = False) -> None:
         """Give the window the native Windows frame back, opaque (``show``: also deiconify it).
@@ -405,8 +436,13 @@ class WindowChrome:
             # Explorer drops the taskbar button if Tk strips WS_EX_APPWINDOW
             # while the window is visible; cycling through Tk's withdraw/deiconify
             # restores it safely without calling Win32 ShowWindow from ctypes.
+            # Guard against IsIconic(): on an override-redirect window wm_state()
+            # stays 'normal' while minimized, and withdrawing/deiconifying a
+            # minimized window leaves it stuck hiding on click.
+            is_iconic = getattr(user32, "IsIconic", None)
+            iconic = bool(is_iconic(self.hwnd)) if callable(is_iconic) else False
             lost_taskbar = bool(old_ex & _WS_EX_TOOLWINDOW) or not bool(old_ex & _WS_EX_APPWINDOW)
-            was_visible = lost_taskbar and str(self.root.wm_state()) not in ("withdrawn", "iconic")
+            was_visible = lost_taskbar and not iconic and str(self.root.wm_state()) not in ("withdrawn", "iconic")
             if was_visible:
                 self.root.withdraw()
             user32.SetWindowLongPtrW(self.hwnd, _GWL_STYLE, style)
@@ -414,6 +450,17 @@ class WindowChrome:
             user32.SetWindowPos(self.hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
             if was_visible:
                 self.root.deiconify()
+                try:
+                    self.root.update_idletasks()
+                except (tk.TclError, AttributeError):
+                    pass
+                bring = getattr(user32, "BringWindowToTop", None)
+                if callable(bring):
+                    bring(self.hwnd)
+                foreground = getattr(user32, "SetForegroundWindow", None)
+                if callable(foreground):
+                    foreground(self.hwnd)
+                self._schedule_surface_refresh()
         except (OSError, AttributeError, ValueError, TypeError, tk.TclError):
             return False
         return True
@@ -548,11 +595,37 @@ class WindowChrome:
         """
         if self.active:
             self.api.user32.PostMessageW(self.hwnd, _WM_SYSCOMMAND, _SC_RESTORE, 0)
+            self._schedule_surface_refresh()
             return
         try:
             self.root.deiconify()
         except tk.TclError:
             pass
+
+    def ensure_restored(self, timeout_s: float = 0.25) -> bool:
+        """Restore only when actually minimized, waiting briefly for Windows to finish.
+
+        Calling ``SC_RESTORE`` unconditionally on a maximized window unmaximizes
+        it, and opening a native Win32 modal file dialog immediately after an
+        asynchronous ``PostMessageW(SC_RESTORE)`` disables the owner HWND before
+        Windows finishes restoring it, leaving layered child sheets blank.
+        """
+        if not self.active:
+            return True
+        if not self.minimized():
+            return True
+        self.restore()
+        deadline = time.monotonic() + max(0.0, float(timeout_s))
+        while self.minimized() and time.monotonic() < deadline:
+            try:
+                self.root.update()
+            except (tk.TclError, AttributeError):
+                break
+            if not self.minimized():
+                break
+            time.sleep(0.015)
+        self._schedule_surface_refresh()
+        return not self.minimized()
 
     def system_menu(self, x_root: int, y_root: int) -> None:
         """The window menu (Restore, Move, Size, Minimize, Maximize, Close) at the pointer.

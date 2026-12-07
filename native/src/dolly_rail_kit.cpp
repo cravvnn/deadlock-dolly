@@ -1080,8 +1080,13 @@ float HelpKeysLayout(ImDrawList* dl, const char* keys, ImVec2 originScreen, floa
                     const ImVec2 a(x0 + t * 0.5f, chipY + t * 0.5f);
                     const ImVec2 b(x1 - t * 0.5f, chipY + chipHpx - t * 0.5f);
                     const float r = ImMax(0.0f, 3.5f * s - t * 0.5f);
-                    dl->AddRectFilled(a, b, C(theme::bg_surface), r);
-                    dl->AddRect(a, b, C(theme::border_default), r, 0, t);
+                    // A Kara keycap: a dark bottom bevel under a slightly
+                    // raised face, a light keyline and a faint top highlight.
+                    dl->AddRectFilled(a, b, C(theme::Rgb(0x0C0E12)), r);
+                    dl->AddRectFilled(a, ImVec2(b.x, b.y - t), C(theme::Rgb(0x242833)), r);
+                    dl->AddRect(a, b, C(theme::Rgb(0x464C5A)), r, 0, t);
+                    dl->AddLine(ImVec2(a.x + r, a.y + t), ImVec2(b.x - r, a.y + t),
+                                C(theme::Rgb(0xFFFFFF, 0.08f)), t);
                     const float tx = std::floor(x0 + (x1 - x0 - tw * s) * 0.5f);
                     DrawRange(dl, Role::Chip, tb, te, ImVec2(tx, chipY), kChipH,
                               C(theme::text_primary));
@@ -1117,18 +1122,50 @@ float HelpKeysLayout(ImDrawList* dl, const char* keys, ImVec2 originScreen, floa
 }
 } // namespace
 
+namespace {
+ImTextureID gHelpBackdrop = 0, gHelpEmblem = 0;
+// Recolours the vertices `dl` gained since `first` with a vertical blend from
+// `top` to `bottom` across [y0, y1] (a gradient that keeps the shape's
+// rounded corners).
+void ShadeVertical(ImDrawList* dl, int first, float y0, float y1, const ImVec4& top,
+                   const ImVec4& bottom) {
+    const float span = ImMax(1.0f, y1 - y0);
+    for (int i = first; i < dl->VtxBuffer.Size; ++i) {
+        ImDrawVert& v = dl->VtxBuffer[i];
+        const float f = ImClamp((v.pos.y - y0) / span, 0.0f, 1.0f);
+        v.col = C(ImVec4(top.x + (bottom.x - top.x) * f, top.y + (bottom.y - top.y) * f,
+                         top.z + (bottom.z - top.z) * f, top.w + (bottom.w - top.w) * f));
+    }
+}
+} // namespace
+
+void SetHelpCardArt(ImTextureID backdrop, ImTextureID emblem) {
+    gHelpBackdrop = backdrop;
+    gHelpEmblem = emblem;
+}
+
 void ShowHelpCard(const char* title, const HelpSection* sections, int count,
                   const ImRect& anchor) {
     if (!sections || count <= 0)
         return;
-    // Design px: 12 padding, 20 px Oracle Title line + 8 px divider gap, sections of
-    // a 14 px Chip header + 3 px and 19 px rows, 10 px between sections, 14 px
-    // between gesture and action columns, 24 px between the two card columns.
+    // Design px: 16 padding; a 20 px Oracle Title header with a caption pill,
+    // a hairline and 10 px of air; sections on their own sub-cards (10 px side
+    // and 8 px top / bottom padding, a 14 px Chip header + 4 px, 18 px rows),
+    // 8 px between sub-cards, 14 px between gesture and action columns, 12 px
+    // between the two card columns.
     const float s = S();
-    constexpr float kPad = 12.0f, kTitle = 20.0f, kTitleGap = 8.0f, kHeader = 14.0f,
-                    kHeaderGap = 3.0f, kRow = 19.0f, kSectionGap = 10.0f, kKeyGap = 14.0f,
-                    kColumnGap = 24.0f;
-    float keysW[2]{}, actionW[2]{}, height[2]{};
+    constexpr float kPad = 16.0f, kTitle = 20.0f, kTitleGap = 10.0f, kHeader = 14.0f,
+                    kHeaderGap = 4.0f, kRow = 18.0f, kSectionGap = 8.0f, kKeyGap = 14.0f,
+                    kColumnGap = 12.0f, kSubPadX = 10.0f, kSubPadY = 8.0f, kPipW = 3.0f,
+                    kPipGap = 6.0f, kRadius = 8.0f;
+    static constexpr const char* kCaption = "Shortcuts & gestures";
+    auto upper = [](const char* text, char* out, std::size_t capacity) {
+        std::size_t n = 0;
+        for (; text && text[n] && n + 1 < capacity; ++n)
+            out[n] = (text[n] >= 'a' && text[n] <= 'z') ? char(text[n] - 32) : text[n];
+        out[n] = 0;
+    };
+    float keysW[2]{}, actionW[2]{}, headerW[2]{}, height[2]{};
     bool used[2]{};
     for (int i = 0; i < count; ++i) {
         const HelpSection& section = sections[i];
@@ -1137,9 +1174,12 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
         if (used[c])
             height[c] += kSectionGap;
         used[c] = true;
-        height[c] += kHeader + kHeaderGap + kRow * float(rows);
-        if (section.title)
-            keysW[c] = ImMax(keysW[c], TextWidth(section.title, Role::Chip));
+        height[c] += 2.0f * kSubPadY + kHeader + kHeaderGap + kRow * float(rows);
+        if (section.title) {
+            char caps[64];
+            upper(section.title, caps, sizeof(caps));
+            headerW[c] = ImMax(headerW[c], kPipW + kPipGap + TextWidth(caps, Role::Chip));
+        }
         for (int r = 0; r < rows; ++r) {
             if (section.rows[r].keys)
                 keysW[c] = ImMax(keysW[c], HelpKeysLayout(nullptr, section.rows[r].keys, ImVec2(), kRow));
@@ -1147,11 +1187,15 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
                 actionW[c] = ImMax(actionW[c], TextWidth(section.rows[r].action, Role::Body));
         }
     }
-    const float colW[2]{used[0] ? std::ceil(keysW[0] + kKeyGap + actionW[0]) : 0.0f,
-                        used[1] ? std::ceil(keysW[1] + kKeyGap + actionW[1]) : 0.0f};
+    float colW[2]{};
+    for (int c = 0; c < 2; ++c)
+        colW[c] = used[c] ? std::ceil(ImMax(keysW[c] + kKeyGap + actionW[c], headerW[c]) +
+                                      2.0f * kSubPadX)
+                          : 0.0f;
+    const float captionW = TextWidth(kCaption, Role::Small) + 16.0f;
+    const float headW = title ? TextWidth(title, Role::Title) + 16.0f + captionW : 0.0f;
     const float innerW =
-        ImMax(colW[0] + (used[0] && used[1] ? kColumnGap : 0.0f) + colW[1],
-              title ? TextWidth(title, Role::Title) : 0.0f);
+        ImMax(colW[0] + (used[0] && used[1] ? kColumnGap : 0.0f) + colW[1], headW);
     const float innerH = (title ? kTitle + kTitleGap : 0.0f) + ImMax(height[0], height[1]);
     const ImVec2 size(std::round((innerW + 2.0f * kPad) * s), std::round((innerH + 2.0f * kPad) * s));
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
@@ -1173,27 +1217,86 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const ImRect box(p, ImVec2(p.x + size.x, p.y + size.y));
-        const TooltipLook& look = Tooltips();
-        if (look.shadow.w > 0.0f)
-            DropShadow(dl, box, 7.0f, look.shadow, look.shadowBlur, look.shadowY);
-        else
-            DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.45f), 18.0f, 4.0f);
         const float t = ImMax(1.0f, std::round(s));
+        const float rr = kRadius * s;
+        // Layered drop shadow: a wide soft ambient pool and a tight contact edge.
+        DropShadow(dl, box, kRadius, ImVec4(0, 0, 0, 0.50f), 30.0f, 10.0f);
+        DropShadow(dl, box, kRadius, ImVec4(0, 0, 0, 0.35f), 8.0f, 2.0f);
+        // Deep navy-slate base, Kara's halftone backdrop tinted across it
+        // (cover-fit, so its dots keep their aspect), then a vertical vignette
+        // keeping the text razor-sharp.
+        dl->AddRectFilled(box.Min, box.Max, C(theme::Rgb(0x0E131B, 0.98f)), rr);
+        if (gHelpBackdrop) {
+            constexpr float kArtAspect = 1010.0f / 162.0f;
+            const float aspect = size.x / ImMax(1.0f, size.y);
+            const float u = ImMin(1.0f, aspect / kArtAspect);
+            dl->AddImageRounded(gHelpBackdrop, box.Min, box.Max, ImVec2(0.0f, 0.0f),
+                                ImVec2(u, 1.0f), C(ImVec4(1, 1, 1, 0.50f)), rr);
+        }
+        {
+            const int first = dl->VtxBuffer.Size;
+            dl->AddRectFilled(box.Min, box.Max, IM_COL32_WHITE, rr);
+            ShadeVertical(dl, first, box.Min.y, box.Max.y, ImVec4(0.02f, 0.03f, 0.05f, 0.10f),
+                          ImVec4(0.01f, 0.01f, 0.02f, 0.42f));
+        }
+        // The Deadlock compass emblem, a soft atmospheric watermark in the
+        // bottom-right corner (the wheel cropped square from playback_art, aspect kept).
+        if (gHelpEmblem) {
+            const float e = std::round(ImMin(size.y * 0.72f, size.x * 0.48f));
+            const ImVec2 e0(box.Max.x - e, box.Max.y - e);
+            dl->AddImageRounded(gHelpEmblem, e0, box.Max, ImVec2(0.339f, 0.0f),
+                                ImVec2(0.661f, 1.0f), C(ImVec4(1, 1, 1, 0.58f)), rr,
+                                ImDrawFlags_RoundCornersBottomRight);
+        }
+        // A cobalt hairline along the top, brightest at its centre, and the
+        // refined outer border (border/default cooled toward slate).
+        {
+            const float y = box.Min.y + t;
+            const float x0 = box.Min.x + rr, x1 = box.Max.x - rr, xm = (x0 + x1) * 0.5f;
+            const ImU32 clear = C(ImVec4(theme::accent_hover.x, theme::accent_hover.y,
+                                         theme::accent_hover.z, 0.0f));
+            const ImU32 lit = C(ImVec4(theme::accent_hover.x, theme::accent_hover.y,
+                                       theme::accent_hover.z, 0.70f));
+            dl->AddRectFilledMultiColor(ImVec2(x0, y), ImVec2(xm, y + t), clear, lit, lit, clear);
+            dl->AddRectFilledMultiColor(ImVec2(xm, y), ImVec2(x1, y + t), lit, clear, clear, lit);
+        }
         const ImVec2 ia(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f);
         const ImVec2 ib(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f);
-        const float rr = ImMax(0.0f, 7.0f * s - t * 0.5f);
-        dl->AddRectFilled(ia, ib, C(theme::bg_field), rr);
-        dl->AddRect(ia, ib, C(theme::border_default), rr, 0, t);
+        dl->AddRect(ia, ib, C(theme::Mix(theme::border_default, theme::Rgb(0x4A5670), 0.35f)),
+                    ImMax(0.0f, rr - t * 0.5f), 0, t);
         float top = kPad;
         if (title) {
             PaintText(dl, Role::Title, title, ImVec2(p.x + kPad * s, p.y + top * s), kTitle,
                       C(theme::text_primary));
+            // The caption pill, right-aligned on the title line.
+            const float pillH = 18.0f;
+            const ImVec2 c1(std::round(p.x + size.x - kPad * s),
+                            std::round(p.y + (top + (kTitle - pillH) * 0.5f + pillH) * s));
+            const ImVec2 c0(std::round(c1.x - captionW * s), std::round(c1.y - pillH * s));
+            dl->AddRectFilled(c0, c1, C(theme::Rgb(0xFFFFFF, 0.05f)), pillH * 0.5f * s);
+            dl->AddRect(ImVec2(c0.x + t * 0.5f, c0.y + t * 0.5f),
+                        ImVec2(c1.x - t * 0.5f, c1.y - t * 0.5f), C(theme::Rgb(0xFFFFFF, 0.09f)),
+                        pillH * 0.5f * s, 0, t);
+            PaintText(dl, Role::Small, kCaption, ImVec2(c0.x + 8.0f * s, c0.y + 2.0f * s), 14,
+                      C(theme::text_muted));
             top += kTitle + kTitleGap * 0.5f;
-            dl->AddRectFilled(ImVec2(p.x + kPad * s, std::round(p.y + top * s)),
-                              ImVec2(p.x + size.x - kPad * s, std::round(p.y + top * s) + t),
-                              C(theme::border_default));
+            // A hairline fading from cobalt into the border.
+            const float hy = std::round(p.y + top * s);
+            const float hx0 = p.x + kPad * s, hx1 = p.x + size.x - kPad * s;
+            dl->AddRectFilledMultiColor(
+                ImVec2(hx0, hy), ImVec2(hx1, hy + t),
+                C(ImVec4(theme::accent_default.x, theme::accent_default.y, theme::accent_default.z,
+                         0.55f)),
+                C(theme::Rgb(0xFFFFFF, 0.04f)), C(theme::Rgb(0xFFFFFF, 0.04f)),
+                C(ImVec4(theme::accent_default.x, theme::accent_default.y, theme::accent_default.z,
+                         0.55f)));
             top += kTitleGap * 0.5f;
         }
+        const ImU32 subFill = C(ImVec4(15.0f / 255.0f, 18.0f / 255.0f, 24.0f / 255.0f, 0.62f));
+        const ImU32 subEdge = C(theme::Rgb(0xFFFFFF, 0.06f));
+        const ImU32 headInk = C(theme::Mix(theme::text_primary, theme::accent_hover, 0.45f));
+        const ImU32 pipInk = C(theme::accent_hover);
+        const ImU32 actionInk = C(theme::Rgb(0xB4BAC6));
         float y[2]{top, top};
         bool started[2]{};
         for (int i = 0; i < count; ++i) {
@@ -1204,20 +1307,37 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
             if (started[c])
                 y[c] += kSectionGap;
             started[c] = true;
-            if (section.title)
-                PaintText(dl, Role::Chip, section.title, ImVec2(p.x + x * s, p.y + y[c] * s),
-                          kHeader, C(theme::text_primary));
-            y[c] += kHeader + kHeaderGap;
+            const float subH = 2.0f * kSubPadY + kHeader + kHeaderGap + kRow * float(rows);
+            const ImVec2 s0(std::round(p.x + x * s), std::round(p.y + y[c] * s));
+            const ImVec2 s1(std::round(p.x + (x + colW[c]) * s), std::round(p.y + (y[c] + subH) * s));
+            dl->AddRectFilled(s0, s1, subFill, 6.0f * s);
+            dl->AddRect(ImVec2(s0.x + t * 0.5f, s0.y + t * 0.5f),
+                        ImVec2(s1.x - t * 0.5f, s1.y - t * 0.5f), subEdge, 6.0f * s - t * 0.5f, 0,
+                        t);
+            const float ix = x + kSubPadX;
+            float iy = y[c] + kSubPadY;
+            if (section.title) {
+                char caps[64];
+                upper(section.title, caps, sizeof(caps));
+                dl->AddRectFilled(ImVec2(std::round(p.x + ix * s), std::round(p.y + (iy + 2.0f) * s)),
+                                  ImVec2(std::round(p.x + (ix + kPipW) * s),
+                                         std::round(p.y + (iy + kHeader - 2.0f) * s)),
+                                  pipInk, 1.5f * s);
+                PaintText(dl, Role::Chip, caps, ImVec2(p.x + (ix + kPipW + kPipGap) * s, p.y + iy * s),
+                          kHeader, headInk);
+            }
+            iy += kHeader + kHeaderGap;
             for (int r = 0; r < rows; ++r) {
                 if (section.rows[r].keys)
-                    HelpKeysLayout(dl, section.rows[r].keys, ImVec2(p.x + x * s, p.y + y[c] * s),
+                    HelpKeysLayout(dl, section.rows[r].keys, ImVec2(p.x + ix * s, p.y + iy * s),
                                    kRow);
                 if (section.rows[r].action)
                     PaintText(dl, Role::Body, section.rows[r].action,
-                              ImVec2(p.x + (x + keysW[c] + kKeyGap) * s, p.y + y[c] * s), kRow,
-                              C(theme::text_muted));
-                y[c] += kRow;
+                              ImVec2(p.x + (ix + keysW[c] + kKeyGap) * s, p.y + iy * s), kRow,
+                              actionInk);
+                iy += kRow;
             }
+            y[c] += subH;
         }
         ImGui::Dummy(size);
         ImGui::EndTooltip();

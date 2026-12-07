@@ -458,6 +458,18 @@ ANIM_AUDIO_REMOTE_PLAY_WANT = 128
 assert ANIM_AUDIO.size == 3312
 assert ANIM_AUDIO_OFFSET + ANIM_AUDIO.size <= 2 * 1024 * 1024 + 61440 + 32768
 
+# High-resolution Anim timeline waveform (DLYWAV01): 2048 peak + 2048 RMS bins
+# in its own 8 KiB page right after the Anim page (2,269,184 .. 2,277,376).
+ANIM_WAVE_OFFSET = 2269184
+ANIM_WAVE_PAGE_BYTES = 8192
+ANIM_WAVE_ABI = 1
+ANIM_WAVE_MAGIC = b"DLYWAV01"
+ANIM_WAVE_BINS = 2048
+ANIM_WAVE_HAS_RMS = 1
+ANIM_WAVE = struct.Struct("<8s4I2048s2048s")
+assert ANIM_WAVE.size == 4120
+assert ANIM_WAVE.size <= ANIM_WAVE_PAGE_BYTES
+
 
 def _utf8_bytes(text, limit):
     """UTF-8 bytes of ``text`` cut to ``limit - 1`` bytes on a character boundary."""
@@ -552,6 +564,31 @@ def unpack_anim_audio(data):
             "name": name.split(b"\0", 1)[0].decode("utf-8"),
             "peaks": list(peaks[:peak_count]), "beats": beats[:beat_count], "markers": markers,
             "face_peaks": list(face[:face_count])}
+
+
+def pack_anim_wave(sequence, peaks=None, rms=None):
+    """The DLYWAV01 high-resolution waveform block (up to 2048 peak + RMS bins)."""
+    peak_list = list(peaks or ())[:ANIM_WAVE_BINS]
+    rms_list = list(rms or ())[:ANIM_WAVE_BINS]
+    bin_count = len(peak_list)
+    flags = ANIM_WAVE_HAS_RMS if (bin_count > 0 and len(rms_list) >= bin_count) else 0
+    return ANIM_WAVE.pack(
+        ANIM_WAVE_MAGIC, int(sequence) & 0xFFFFFFFF, ANIM_WAVE_ABI, flags, bin_count,
+        _quantized(peak_list, ANIM_WAVE_BINS),
+        _quantized(rms_list, ANIM_WAVE_BINS) if flags else bytes(ANIM_WAVE_BINS))
+
+
+def unpack_anim_wave(data):
+    """The DLYWAV01 block as a dict (tests and diagnostics)."""
+    magic, sequence, abi, flags, bin_count, peaks, rms = ANIM_WAVE.unpack(bytes(data[:ANIM_WAVE.size]))
+    count = min(bin_count, ANIM_WAVE_BINS)
+    has_rms = bool(flags & ANIM_WAVE_HAS_RMS)
+    return {
+        "magic": magic, "sequence": sequence, "abi": abi, "flags": flags,
+        "bin_count": count,
+        "peaks": list(peaks[:count]),
+        "rms": list(rms[:count]) if has_rms else [],
+    }
 
 
 CAMERA_LIST_OFFSET = 2 * 1024 * 1024 + 23360

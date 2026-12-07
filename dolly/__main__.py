@@ -7,7 +7,7 @@ import traceback
 from .runtime import application_root
 
 
-def main():
+def main(*, initial_shot=None):
     root = application_root(Path(__file__).resolve().parents[1])
     logs = root / "logs"
     logger = logging.getLogger("dolly")
@@ -20,7 +20,7 @@ def main():
         from .branding import set_taskbar_identity
         set_taskbar_identity()
         from .gui import main as gui_main
-        gui_main()
+        gui_main(initial_shot=initial_shot)
     except Exception:
         logger.exception("Dolly failed")
         traceback.print_exc()

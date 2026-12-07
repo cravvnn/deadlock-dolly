@@ -117,9 +117,13 @@ ImFont* load_rail_title(float size) {
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
         owned, int(cached.size()), size * em_height(cached.data(), cached.size()), &config);
 }
-ID3D11ShaderResourceView* load_rail_background(ID3D11Device* device) noexcept {
+namespace {
+// An embedded PNG (RCDATA `resource_id`) decoded through WIC into an immutable
+// RGBA texture's shader resource view; null on any failure.
+ID3D11ShaderResourceView* load_resource_texture(ID3D11Device* device,
+                                                unsigned resource_id) noexcept {
     DWORD length = 0;
-    const void* data = resource(103, length);
+    const void* data = resource(resource_id, length);
     if (!device || !data || !length)
         return nullptr;
     const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -185,5 +189,15 @@ ID3D11ShaderResourceView* load_rail_background(ID3D11Device* device) noexcept {
     if (SUCCEEDED(apartment))
         CoUninitialize();
     return result;
+}
+} // namespace
+ID3D11ShaderResourceView* load_rail_background(ID3D11Device* device) noexcept {
+    return load_resource_texture(device, 103);
+}
+ID3D11ShaderResourceView* load_help_card_emblem(ID3D11Device* device) noexcept {
+    return load_resource_texture(device, 105);
+}
+ID3D11ShaderResourceView* load_help_card_backdrop(ID3D11Device* device) noexcept {
+    return load_resource_texture(device, 106);
 }
 }

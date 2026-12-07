@@ -55,7 +55,7 @@ from .kit_card import KitBlock, KitCard, KitColumn, KitFlow, KitRow, KitSection,
 from .kit_controls import RowLayout, SearchField, finish_motion
 from .scale import hairline, px, ui_scale
 from .stage_page import BUBBLE_RADIUS, BUBBLE_WIDTH, END_GAP, REVEAL_MARGIN, CanvasRail, StagePage, end_gap, \
-    retain_surface, set_window_region
+    refresh_retained_surface, retain_surface, set_window_region
 from .tween import WheelScroller
 from .widgets import WHEEL_PIXELS_PER_NOTCH, WHEEL_UNIT_PIXELS, safe_unbind
 
@@ -659,8 +659,11 @@ class KitPage(ttk.Frame):
 
     def _mapped(self, event):
         # A page shown again lays out what changed while it was hidden before its first paint.
-        if event.widget is self and self._dirty:
-            self.layout_now()
+        if event.widget is self:
+            if self._dirty:
+                self.layout_now()
+            if self.retained and self.sheet is not None:
+                self.after_idle(lambda s=self.sheet: refresh_retained_surface(s))
 
     def end_gap(self) -> int:
         """px between the viewport (or the docked card) and the footer's link row (``END_GAP``)."""

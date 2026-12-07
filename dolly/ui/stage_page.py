@@ -33,6 +33,7 @@ import os
 import sys
 import tkinter as tk
 from tkinter import ttk
+import weakref
 
 from .. import ui_theme
 from . import art, fonts
@@ -112,7 +113,9 @@ def _discard_expose(widget) -> None:
 
 
 _GWL_EXSTYLE, _WS_EX_LAYERED, _LWA_ALPHA = -20, 0x00080000, 0x2
+_RDW_REFRESH = 0x0001 | 0x0004 | 0x0080 | 0x0100 | 0x0400  # INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW|FRAME
 _layering = None   # user32 once loaded; False where layered child windows are unavailable
+_RETAINED_WIDGETS: "weakref.WeakSet[tk.Misc]" = weakref.WeakSet()
 
 
 def _user32_layering():
@@ -134,6 +137,8 @@ def _user32_layering():
                 wintypes.HWND, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_ubyte),
                 ctypes.POINTER(wintypes.DWORD))
             user32.GetLayeredWindowAttributes.restype = wintypes.BOOL
+            user32.RedrawWindow.argtypes = (wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT)
+            user32.RedrawWindow.restype = wintypes.BOOL
             _layering = user32
     return _layering
 
@@ -168,9 +173,59 @@ def retain_surface(widget) -> bool:
               and alpha.value == 255 and flags.value & _LWA_ALPHA)
         if not ok:
             user32.SetWindowLongW(hwnd, _GWL_EXSTYLE, style & ~_WS_EX_LAYERED)
+        else:
+            _RETAINED_WIDGETS.add(widget)
         return bool(ok)
     except (AttributeError, OSError, ValueError, tk.TclError):
         return False
+
+
+def refresh_retained_surface(widget) -> bool:
+    """Recommit a layered child window's DWM surface and force a clean repaint.
+
+    Windows drops or blanks a ``WS_EX_LAYERED`` child window's redirection surface
+    when its top-level window is minimized, withdrawn, or disabled by a native
+    modal dialog (file picker / MessageBox), leaving the surrounding canvas
+    visible while the card sheet inside goes blank. Re-applying constant alpha
+    255 and invalidating the child tree restores the surface immediately.
+    """
+    if widget is None:
+        return False
+    try:
+        if not widget.winfo_exists() or not widget.winfo_ismapped():
+            return False
+        user32 = _user32_layering()
+        if not user32:
+            return False
+        hwnd = widget.winfo_id()
+        if not hwnd:
+            return False
+        style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+        if not style & _WS_EX_LAYERED:
+            return False
+        user32.SetLayeredWindowAttributes(hwnd, 0, 255, _LWA_ALPHA)
+        user32.RedrawWindow(hwnd, None, None, _RDW_REFRESH)
+        return True
+    except (AttributeError, OSError, ValueError, tk.TclError):
+        return False
+
+
+def refresh_retained_surfaces(top=None) -> int:
+    """Refresh every mapped retained child surface belonging to ``top`` (or all)."""
+    refreshed = 0
+    for widget in list(_RETAINED_WIDGETS):
+        try:
+            if not widget.winfo_exists():
+                _RETAINED_WIDGETS.discard(widget)
+                continue
+            if top is not None and widget.winfo_toplevel() is not top:
+                continue
+        except (AttributeError, tk.TclError):
+            _RETAINED_WIDGETS.discard(widget)
+            continue
+        if refresh_retained_surface(widget):
+            refreshed += 1
+    return refreshed
 
 
 _regions = None   # (user32, gdi32) once loaded; False off Windows
@@ -864,6 +919,7 @@ class StagePage(ttk.Frame):
         self.side.bind("<Configure>", self._side_resized, add="+")
         self.foot.bind("<Configure>", self._foot_resized, add="+")
         self.bind_id = self.winfo_toplevel().bind("<MouseWheel>", self._wheel, add="+")
+        self.bind("<Map>", self._mapped, add="+")
         self.bind("<Unmap>", lambda e: self.scroller.stop() if e.widget is self else None, add="+")
         self.bind("<Destroy>", self._destroyed, add="+")
         self.backdrop = Backdrop.of(self)
@@ -1140,6 +1196,10 @@ class StagePage(ttk.Frame):
         canvas.yview_scroll(units, "units")
         self._follow_view()
         return int(round((canvas.canvasy(0) - before) / WHEEL_UNIT_PIXELS))
+
+    def _mapped(self, event):
+        if event.widget is self and self.retained and self.sheet is not None:
+            self.after_idle(lambda s=self.sheet: refresh_retained_surface(s))
 
     def _resized(self, _event=None):
         self.scroller.stop()

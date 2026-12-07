@@ -22,10 +22,14 @@ the replay-event page:
 | **Scene sandbox v2** (`DLYSCN01`) | **2,158,592** | **32,768** |
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
 | **Anim timeline** (`DLYANM01` ABI 4, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
-| total | | **2,269,184** |
+| **Anim waveform** (`DLYWAV01` ABI 1) | **2,269,184** | **8,192** |
+| total | | **2,277,376** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_ANIM_MAPPING_BYTES` are
-both 2,269,184 (`kMappingBytes`); the rig page still ends at 2,203,648
+both 2,277,376 (`kMappingBytes = kEditorAnimWaveOffset +
+kEditorAnimWavePageBytes`); the Anim page still ends at 2,269,184
+(`object_wire.SCENE_ANIM_WAVE_OFFSET`) where the waveform page starts (`kEditorAnimWaveOffset = kEditorSceneAnimOffset +
+kEditorSceneAnimPageBytes`, `kEditorAnimWavePageBytes = 8192`). The rig page still ends at 2,203,648
 (`object_wire.SCENE_RIG_MAPPING_BYTES`) where the Anim page starts
 (`kEditorSceneAnimOffset = kEditorSceneRigOffset + kEditorSceneRigPageBytes`,
 `kEditorSceneAnimPageBytes = 65536`). The sandbox page ends at 2,191,360
@@ -668,7 +672,7 @@ preset action, 168 before the stage 3 rig actions).
 | 210 | `set_wet_ground` | Wet ground `0..1` (`0` = off) | no pose; published in the `DLYLENS1` ABI 2 extras |
 | 211 | `scene_anim_fx_favorite` | `vpk_particles.idx` row id | no pose; toggles the effect's Browse FX star (`user_fx_favorites.json` plus a rewritten index the popup reloads); a user setting, never an Undo step |
 | 212 | `scene_sandbox_rename` | placed index (`0..63`) | `pose[0..5]` six little-endian uint32 words from `camera_cuts::encode_name` (up to 23 UTF-8 bytes), `pose[6] = 0`; one Undo step persisted in `Project.objects` |
-| 213 | `scene_anim_audio` | `0` | `pose[0]` op: `0` import (desktop file picker), `1` add marker at `pose[1]` s, `2` remove marker `int(pose[1])`, `3` toggle Snap to beats, `4` auto-detect beats, `5` gain `pose[1]` dB (`-36..12`, a drag merges), `6` toggle Mute, `7` toggle Include in MP4 export, `8` clear audio, `9` playback sync (`pose[1]` playing, `pose[2]` playhead, `pose[3..4]` loop); ops `1..8` are one Undo step each, `9` never edits the shot |
+| 213 | `scene_anim_audio` | `0` | `pose[0]` op: `0` import (desktop file picker), `1` add marker at `pose[1]` s, `2` remove marker `int(pose[1])`, `3` toggle Snap to beats, `4` auto-detect beats, `5` gain `pose[1]` dB (`-36..12`, a drag merges), `6` toggle Mute, `7` toggle Include in MP4 export, `8` clear audio, `9` playback sync (`pose[1]` playing, `pose[2]` playhead, `pose[3..4]` loop), `10` move marker `int(pose[1])` to `pose[2]` s (rounded to 4 decimals, `0..4200`), `11` rename marker `int(pose[1])` (`pose[2..5]` the UTF-8 label, see below); ops `1..8`, `10` and `11` are one Undo step each, `9` never edits the shot |
 | 214 | `scene_open_face_capture` | `0` | no pose; opens or lifts the desktop Face Capture window |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
@@ -1239,4 +1243,47 @@ Capture Play / Pause request), `duration_s`, `offset_s`, `gain_db`, `bpm`, the
 UTF-8 file name (64 bytes), 256 quantized waveform peaks, 128 quantized Face
 activity bars, 256 beat times (timeline seconds, `offset_s` applied) and 64
 markers (`time_s` + 24-byte UTF-8 label). `editor_wire.pack_anim_audio` writes
-it; `editor_anim_audio_snapshot()` is the dock's copy.
+it; `editor_anim_audio_snapshot()` is the dock's copy. Its layout and offset
+are frozen: the high-resolution waveform rides the separate `DLYWAV01` page.
+
+### Marker ops (SceneAnimAudio 10 and 11)
+
+`10` MoveMarker: `pose[0] = 10.0`, `pose[1] = double(marker_index)` (`0..63`),
+`pose[2] = new_time_s` rounded to 4 decimals and clamped to `0..4200`. The Anim
+dock sends it once on the release of a marker pin drag whose time changed.
+
+`11` RenameMarker: `pose[0] = 11.0`, `pose[1] = double(marker_index)`, and
+`pose[2..5]` the label's UTF-8 bytes (up to 24, NUL-padded; the dock sends at
+most 23 so the stored label stays terminated), six bytes per slot as an exact
+little-endian 48-bit unsigned integer:
+
+```
+chunk_k = sum(bytes[k * 6 + b] << (8 * b) for b in 0..5)
+pose[2 + k] = double(chunk_k)   # exact: chunk_k < 2^48 < 2^53
+```
+
+`anim_audio_valid_request` accepts each chunk as an integer in `[0, 2^48)`;
+every other op keeps the `|pose[i]| <= 1e9` bound.
+
+## Anim waveform block (DLYWAV01)
+
+`EditorAnimWaveConfig` (4,120 bytes, ABI 1) owns the appended 8 KiB page at
+`kEditorAnimWaveOffset = 2,269,184`:
+
+| offset | field | type |
+| --- | --- | --- |
+| 0 | magic `DLYWAV01` | 8 bytes |
+| 8 | sequence (seqlock) | u32 |
+| 12 | abi (`1`) | u32 |
+| 16 | flags (`1` RMS bins present) | u32 |
+| 20 | bin_count (`<= 2048`) | u32 |
+| 24 | peaks | 2048 x u8 |
+| 2072 | rms | 2048 x u8 |
+
+The bins cover the same audio span as `DLYAUD01` (`offset_s .. offset_s +
+duration_s`, timeline seconds), quantized `0..255`. The native reader clamps
+`bin_count`, publishes the copy through `editor_anim_wave_snapshot()` and
+clears it on a wrong magic / ABI or when the session closes. The Anim dock's
+waveform drawer prefers it (linear interpolation when zoomed past one bin per
+pixel, max-pooled peaks and averaged RMS when zoomed out) and falls back to
+`DLYAUD01`'s 256 peaks (with a `0.62 * peak` core) while it is absent.

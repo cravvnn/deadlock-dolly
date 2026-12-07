@@ -20,6 +20,7 @@
 #include "dolly_retry_backoff.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_cut_thumbs.hpp"
+#include "dolly_rail_kit.hpp"
 #include "MinHook.h"
 #include <d3d11_1.h>
 #include <dxgi.h>
@@ -93,6 +94,10 @@ ID3D11RenderTargetView* target = nullptr;
 ID3D11Texture2D* picker_portrait_texture = nullptr;
 ID3D11ShaderResourceView* picker_portrait_view = nullptr;
 ID3D11ShaderResourceView* rail_background_view = nullptr;
+// Kara's help card art (the (i) cards' backdrop and compass emblem), loaded
+// with the rail background and released with the device.
+ID3D11ShaderResourceView* help_card_backdrop_view = nullptr;
+ID3D11ShaderResourceView* help_card_emblem_view = nullptr;
 DXGI_FORMAT picker_portrait_format = DXGI_FORMAT_UNKNOWN;
 std::uint32_t picker_portrait_captured_request = 0;
 ImGuiContext* imgui = nullptr;
@@ -316,6 +321,9 @@ void release_device() noexcept {
     sandbox_cancel_requested.store(false, std::memory_order_release);
     rail_background_attempted = false;
     release(rail_background_view);
+    rail_kit::SetHelpCardArt(0, 0);
+    release(help_card_backdrop_view);
+    release(help_card_emblem_view);
     release_cut_thumbnails();
     // Release every thumbnail SRV before the device goes away; a reset must not
     // leave a reference behind.
@@ -1139,6 +1147,10 @@ void render_overlay(IDXGISwapChain* chain) {
             if (!rail_background_attempted) {
                 rail_background_attempted = true;
                 rail_background_view = load_rail_background(device);
+                help_card_backdrop_view = load_help_card_backdrop(device);
+                help_card_emblem_view = load_help_card_emblem(device);
+                rail_kit::SetHelpCardArt(reinterpret_cast<ImTextureID>(help_card_backdrop_view),
+                                         reinterpret_cast<ImTextureID>(help_card_emblem_view));
             }
             // Created before the rail so the drawer, tabs and transport stay on
             // top of the viewport gizmos; the scene window still receives every

@@ -283,6 +283,7 @@ docs/RELEASE_NOTES_0.8.4-beta.md
 docs/RELEASE_NOTES_0.8.5-beta.md
 docs/RELEASE_NOTES_0.8.6-beta.md
 docs/RELEASE_NOTES_0.8.7-beta.md
+docs/RELEASE_NOTES_0.8.8-beta.md
 docs/SCREENSHOTS.md
 docs/SUPPORTED_CAMERA_CVARS.json
 docs/SUPPORTED_CAMERA_CVARS.md
@@ -1427,6 +1428,7 @@ tests/test_vpk_clip_events.py
 tests/test_vpk_models.py
 tests/test_vpk_thumbnails.py
 tests/test_weather.py
+tests/test_window_chrome_dialogs.py
 tests/video_workflow.py
 tests/visual_baselines/studio_dpi_baselines.json
 third_party/cvar_unlocker/LICENSE.md

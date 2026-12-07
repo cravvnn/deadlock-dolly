@@ -177,15 +177,25 @@ def anim_audio_values(app):
                 face_peaks = []
             app._anim_face_bar_cache = (key, face_peaks)
     active, recording = _face_capture_state(app)
+    wave_peaks: list[float] = []
+    wave_rms: list[float] = []
+    wave_token = None
+    if track and track.get("path"):
+        cached_wave = getattr(app, "_anim_audio_wave_cache", None)
+        if cached_wave is not None and cached_wave[0] == track["path"]:
+            wave_peaks, wave_rms = cached_wave[1], cached_wave[2]
+            wave_token = (cached_wave[0], len(wave_peaks), len(wave_rms))
     return {"track": track, "face_peaks": list(face_peaks),
             "face_cap_active": active, "face_cap_recording": recording,
             "remote_play_seq": int(getattr(app, "_anim_remote_play_seq", 0) or 0) & 0xFFFFFFFF,
-            "remote_play_want": bool(getattr(app, "_anim_remote_play_want", False))}
+            "remote_play_want": bool(getattr(app, "_anim_remote_play_want", False)),
+            "wave_peaks": wave_peaks, "wave_rms": wave_rms, "_wave_token": wave_token}
 
 
 def _anim_audio_signature(values):
     return (repr(values["track"]), tuple(values["face_peaks"]), values["face_cap_active"],
-            values["face_cap_recording"], values["remote_play_seq"], values["remote_play_want"])
+            values["face_cap_recording"], values["remote_play_seq"], values["remote_play_want"],
+            values.get("_wave_token"))
 
 
 def configure(app):

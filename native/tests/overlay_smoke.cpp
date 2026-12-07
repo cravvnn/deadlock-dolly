@@ -1065,6 +1065,11 @@ std::shared_ptr<const EditorAnimAudioConfig> anim_audio_stub;
 std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept {
     return anim_audio_stub;
 }
+// DLYWAV01 high-resolution waveform (empty unless a test sets it).
+std::shared_ptr<const EditorAnimWaveConfig> anim_wave_stub;
+std::shared_ptr<const EditorAnimWaveConfig> editor_anim_wave_snapshot() noexcept {
+    return anim_wave_stub;
+}
 bool anim_camera_solo_stub = false;
 void editor_set_anim_camera_solo(bool solo) noexcept {
     anim_camera_solo_stub = solo;

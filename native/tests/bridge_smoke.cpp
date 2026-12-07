@@ -3525,6 +3525,103 @@ void editor_heartbeat_reconnect_checks() {
             "A returning heartbeat did not restore the published editor owner");
 }
 
+void anim_wave_wire_checks() {
+    // DLYWAV01: the appended 8 KiB high-resolution Anim waveform page sits
+    // right after the Anim page and is the mapping's last block.
+    static_assert(kEditorAnimWaveOffset == 2269184 && kMappingBytes == 2277376,
+                  "DLYWAV01 page offset and mapping size");
+    static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&
+                      sizeof(EditorAnimAudioConfig) == 3312,
+                  "DLYAUD01 stays unchanged");
+    std::vector<unsigned char> memory(kMappingBytes);
+    EditorConfig config{};
+    std::memcpy(config.magic, "DLYEDIT1", 8);
+    config.sequence = 0x7200;
+    config.abi = kEditorAbi;
+    config.enabled = 1;
+    config.owner = std::uint32_t(EditorOwner::Panel);
+    config.owner_sequence = 0x7201;
+    config.speed = 400;
+    config.sensitivity = .08;
+    std::memcpy(memory.data() + kEditorConfigOffset, &config, sizeof(config));
+    auto wave = std::make_unique<EditorAnimWaveConfig>();
+    std::memcpy(wave->magic, "DLYWAV01", 8);
+    wave->sequence = 2;
+    wave->abi = kEditorAnimWaveAbi;
+    wave->flags = kAnimWaveHasRms;
+    wave->bin_count = 9000;  // clamped to the 2048 bins
+    for (std::size_t i = 0; i < kAnimWaveBins; ++i) {
+        wave->peaks[i] = std::uint8_t(i * 7);
+        wave->rms[i] = std::uint8_t(i * 3);
+    }
+    std::memcpy(memory.data() + kEditorAnimWaveOffset, wave.get(), sizeof(EditorAnimWaveConfig));
+    editor_worker_tick(memory.data(), true);
+    auto got = editor_anim_wave_snapshot();
+    require(got && got->bin_count == kAnimWaveBins && got->has_rms() && got->peaks[5] == 35 &&
+                got->rms[2047] == std::uint8_t(2047 * 3),
+            "DLYWAV01 did not reach editor_anim_wave_snapshot()");
+    // An odd (mid-write) sequence keeps the last accepted block.
+    wave->sequence = 3;
+    wave->peaks[5] = 1;
+    std::memcpy(memory.data() + kEditorAnimWaveOffset, wave.get(), sizeof(EditorAnimWaveConfig));
+    editor_worker_tick(memory.data(), true);
+    got = editor_anim_wave_snapshot();
+    require(got && got->peaks[5] == 35, "A torn DLYWAV01 write replaced the waveform");
+    // A wrong magic (or ABI) clears it, so the dock falls back to DLYAUD01.
+    wave->sequence = 4;
+    std::memcpy(wave->magic, "DLYWAV02", 8);
+    std::memcpy(memory.data() + kEditorAnimWaveOffset, wave.get(), sizeof(EditorAnimWaveConfig));
+    editor_worker_tick(memory.data(), true);
+    require(!editor_anim_wave_snapshot(), "An invalid DLYWAV01 block kept the old waveform");
+    wave->sequence = 6;
+    std::memcpy(wave->magic, "DLYWAV01", 8);
+    wave->abi = kEditorAnimWaveAbi + 1;
+    std::memcpy(memory.data() + kEditorAnimWaveOffset, wave.get(), sizeof(EditorAnimWaveConfig));
+    editor_worker_tick(memory.data(), true);
+    require(!editor_anim_wave_snapshot(), "A DLYWAV01 block with a newer ABI was accepted");
+    wave->sequence = 8;
+    wave->abi = kEditorAnimWaveAbi;
+    std::memcpy(memory.data() + kEditorAnimWaveOffset, wave.get(), sizeof(EditorAnimWaveConfig));
+    editor_worker_tick(memory.data(), true);
+    require(editor_anim_wave_snapshot() != nullptr, "A valid DLYWAV01 block was not re-accepted");
+    // The session closing (heartbeat lapse) hides it.
+    editor_worker_tick(memory.data(), false);
+    require(!editor_anim_wave_snapshot(), "DLYWAV01 outlived the editor session");
+
+    // SceneAnimAudio ops 10 (move marker) and 11 (rename marker).
+    CameraPose move{double(kAnimAudioMoveMarker), 3, 4.7812, 0, 0, 0, 0};
+    require(anim_audio_valid_request(0.0, move.data()), "Move marker was rejected");
+    move[2] = kAnimAudioTimeLimit + 1;
+    require(!anim_audio_valid_request(0.0, move.data()), "Move marker past 4200 s was accepted");
+    move[2] = 1.0;
+    move[1] = 64;
+    require(!anim_audio_valid_request(0.0, move.data()), "Move marker 64 was accepted");
+    move[1] = 1.5;
+    require(!anim_audio_valid_request(0.0, move.data()), "A fractional marker index was accepted");
+    const char label[] = "Drop Â· chorus";
+    unsigned char bytes[24]{};
+    std::memcpy(bytes, label, std::strlen(label));
+    CameraPose rename{double(kAnimAudioRenameMarker), 1, 0, 0, 0, 0, 0};
+    for (unsigned k = 0; k < kAnimAudioRenameChunks; ++k) {
+        std::uint64_t chunk = 0;
+        for (unsigned b = 0; b < kAnimAudioRenameChunkBytes; ++b)
+            chunk |= std::uint64_t(bytes[k * 6 + b]) << (8 * b);
+        rename[2 + k] = double(chunk);
+        require(std::uint64_t(rename[2 + k]) == chunk, "A 48-bit label chunk is not exact");
+    }
+    require(rename[2] > 1.0e9, "The rename fixture does not exercise a large chunk");
+    require(anim_audio_valid_request(0.0, rename.data()), "Rename marker was rejected");
+    rename[3] = kAnimAudioRenameChunkLimit;
+    require(!anim_audio_valid_request(0.0, rename.data()), "A 2^48 label chunk was accepted");
+    rename[3] = 12.5;
+    require(!anim_audio_valid_request(0.0, rename.data()), "A fractional label chunk was accepted");
+    CameraPose big_add{double(kAnimAudioAddMarker), 1.0, 2.0e12, 0, 0, 0, 0};
+    require(!anim_audio_valid_request(0.0, big_add.data()),
+            "A huge payload rode a non-rename audio op");
+    CameraPose op12{12, 0, 0, 0, 0, 0, 0};
+    require(!anim_audio_valid_request(0.0, op12.data()), "Unknown audio op 12 was accepted");
+}
+
 void worker_session_release_checks() {
     // Both worker exits (editor gone, and the worker's catch) release the
     // editor's input and cursor ownership through one helper.
@@ -4682,6 +4779,7 @@ void run() {
     f.frame();
     f.unchanged();
     editor_heartbeat_reconnect_checks();
+    anim_wave_wire_checks();
 
     std::cout
         << "Actual native callback smoke tests passed (synthetic Windows memory; no game runtime claim)\n";

@@ -567,7 +567,7 @@ class AnimAudioDispatchTests(unittest.TestCase):
                 editor_dispatch._scene_anim_audio(
                     app, {"value": 0, "pose": [op, 0, 0, 0, 0, 0, 0]}, lambda: None)
         for bad in ({"value": 1, "pose": [3, 0, 0, 0, 0, 0, 0]},
-                    {"value": 0, "pose": [10, 0, 0, 0, 0, 0, 0]},
+                    {"value": 0, "pose": [12, 0, 0, 0, 0, 0, 0]},
                     {"value": 0, "pose": [1.5, 0, 0, 0, 0, 0, 0]}):
             with self.assertRaises(ValueError):
                 editor_dispatch._scene_anim_audio(app, bad, lambda: None)
@@ -597,6 +597,78 @@ class AnimAudioDispatchTests(unittest.TestCase):
         player.stop.assert_called_once()
         self.assertFalse(app._anim_playing)
         self.assertEqual(len(app.history_keys), steps)
+
+    def test_move_and_rename_marker_ops(self):
+        from dolly import editor_dispatch
+        app = self.make_app()
+        self.op(app, 1, 2.0)
+        self.op(app, 1, 5.0)
+        self.assertEqual([m["label"] for m in app.project.anim_audio["markers"]], ["M1", "M2"])
+        # Op 10: move M1 from 2.0 s -> 6.5 s (sorts past M2, keeps label M1).
+        self.op(app, 10, 0, 6.5)
+        self.assertEqual([(m["label"], m["time_s"]) for m in app.project.anim_audio["markers"]],
+                         [("M2", 5.0), ("M1", 6.5)])
+        # Op 11: rename index 1 ("M1") -> "Beat Drop" via four 48-bit LE chunks.
+        raw = b"Beat Drop".ljust(24, b"\x00")
+        chunks = [float(int.from_bytes(raw[k * 6:(k + 1) * 6], "little")) for k in range(4)]
+        self.dispatch(app, "scene_anim_audio", 0, [11, 1, chunks[0], chunks[1], chunks[2], chunks[3], 0])
+        self.assertEqual(app.project.anim_audio["markers"][1]["label"], "Beat Drop")
+        with self.assertRaises(ValueError):
+            editor_dispatch._scene_anim_audio(
+                app, {"value": 0, "pose": [10, 9, 1.0, 0, 0, 0, 0]}, lambda: None)
+
+    def test_stereo_48khz_playback_and_2048_waveform_wire(self):
+        import struct
+        import tempfile
+        import wave
+        from dolly import editor_wire as wire
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_path = Path(tmp) / "stereo48.wav"
+            rate = 48000
+            frames = rate // 4  # 0.25 s stereo 48 kHz
+            samples = bytearray()
+            for i in range(frames):
+                left = int(16000 * math.sin(2.0 * math.pi * 440.0 * i / rate))
+                right = int(8000 * math.sin(2.0 * math.pi * 880.0 * i / rate))
+                samples.extend(struct.pack("<hh", left, right))
+            with wave.open(str(wav_path), "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                wf.writeframes(bytes(samples))
+            track, pcm, out_rate, channels, peaks, rms = aa.load_track_studio(None, wav_path)
+            self.assertEqual(out_rate, 48000)
+            self.assertEqual(channels, 2)
+            self.assertEqual(len(peaks), aa.WAVE_BINS)
+            self.assertEqual(len(rms), aa.WAVE_BINS)
+            self.assertGreater(max(peaks), 0.9)
+            self.assertGreater(max(rms), 0.4)
+            opened = []
+
+            class FakeOut:
+                def __init__(self, r, ch):
+                    opened.append((r, ch))
+                    self.chunks = []
+                def write(self, data, *, loops=0):
+                    self.chunks.append((len(data), loops))
+                def close(self):
+                    pass
+
+            player = aa.AnimAudioPlayer(output_factory=FakeOut)
+            player.load_pcm(pcm, out_rate, channels=channels, path=str(wav_path))
+            self.assertEqual(player.channels, 2)
+            self.assertEqual(player.sample_rate, 48000)
+            self.assertAlmostEqual(player.duration_s, 0.25, places=3)
+            self.assertTrue(player.play(0.0))
+            self.assertEqual(opened, [(48000, 2)])
+            player.close()
+            packed = wire.pack_anim_wave(4, peaks, rms)
+            self.assertEqual(len(packed), 4120)
+            unpacked = wire.unpack_anim_wave(packed)
+            self.assertEqual(unpacked["magic"], b"DLYWAV01")
+            self.assertEqual(unpacked["bin_count"], 2048)
+            self.assertEqual(len(unpacked["peaks"]), 2048)
+            self.assertEqual(len(unpacked["rms"]), 2048)
 
     def test_open_face_capture(self):
         app = self.make_app()

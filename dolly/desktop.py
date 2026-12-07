@@ -168,6 +168,8 @@ def _run(argv: list[str]) -> int:
                        help=argparse.SUPPRESS)
     group.add_argument("--cleanup-session", nargs="+", metavar="SESSION_AND_HANDLES", help=argparse.SUPPRESS)
     group.add_argument("--updated", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("shot", nargs="?", type=Path,
+                        help="Optional saved Dolly shot/scene .json file to open on startup")
     options = parser.parse_args(argv)
     if options.cleanup_session:
         from .session_cleanup import wait_and_cleanup
@@ -189,7 +191,7 @@ def _run(argv: list[str]) -> int:
     if recover_pending():
         return 0
     from .__main__ import main as gui_main
-    return gui_main()
+    return gui_main(initial_shot=options.shot)
 
 
 def main(argv: list[str] | None = None) -> int:
