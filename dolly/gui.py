@@ -4966,8 +4966,8 @@ class DollyApp:
         def operation():
             self._sky_dialog_open = True
             try:
-                path = self._run_file_dialog(
-                    filedialog.askopenfilename,
+                path = _run_file_dialog(
+                    self, filedialog.askopenfilename,
                     parent=self.root, title="Custom sky image",
                     filetypes=(("Sky images", "*.png *.jpg *.jpeg *.hdr"), ("All files", "*.*")))
             finally:
@@ -7184,79 +7184,11 @@ class DollyApp:
             return
         DollyApp._reset_project_fresh(self)
 
-    def _run_file_dialog(self, opener, *args, **kwargs):
-        """Run a native Tk file dialog safely over Dolly's frameless WindowChrome.
-
-        Releases any active Tk menu grab first so Win32's modal dialog never
-        interleaves with a Tk grab, and on exit guarantees the owner HWND is
-        re-enabled, restyled, and brought back to the foreground so Cancel
-        never leaves Dolly unclickable or buried behind other windows.
-        """
-        root = getattr(self, "root", None)
-        hwnd = None
-        user32 = None
-        was_visible = False
-        if root is not None:
-            try:
-                grab = root.grab_current()
-                if grab is not None:
-                    grab.grab_release()
-            except tk.TclError:
-                pass
-            try:
-                was_visible = str(root.wm_state()) != "withdrawn"
-            except tk.TclError:
-                was_visible = False
-            if sys.platform == "win32" and was_visible:
-                try:
-                    import ctypes
-                    from ctypes import wintypes
-                    user32 = ctypes.windll.user32
-                    wc = getattr(self, "window_chrome", None)
-                    raw_hwnd = wc.hwnd if (wc is not None and wc.active) else int(root.wm_frame(), 16)
-                    if raw_hwnd:
-                        hwnd = wintypes.HWND(raw_hwnd)
-                        if user32.IsIconic(hwnd) and wc is not None:
-                            wc.restore()
-                        user32.EnableWindow(hwnd, True)
-                except Exception:
-                    hwnd = None
-                    user32 = None
-        try:
-            return opener(*args, **kwargs)
-        finally:
-            if root is not None:
-                try:
-                    grab = root.grab_current()
-                    if grab is not None:
-                        grab.grab_release()
-                except tk.TclError:
-                    pass
-                wc = getattr(self, "window_chrome", None)
-                if wc is not None and wc.active:
-                    wc.restyle()
-                if user32 is not None and hwnd is not None and was_visible:
-                    try:
-                        user32.EnableWindow(hwnd, True)
-                        # HWND_TOP = 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
-                        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-                        user32.BringWindowToTop(hwnd)
-                        user32.SetForegroundWindow(hwnd)
-                    except Exception:
-                        pass
-                if was_visible:
-                    try:
-                        if str(root.wm_state()) not in ("withdrawn", "iconic"):
-                            root.lift()
-                            root.focus_force()
-                    except tk.TclError:
-                        pass
-
     def open(self):
         if not self._allow_discard():
             return
-        path = self._run_file_dialog(
-            filedialog.askopenfilename, parent=self.root, title="Open camera shot",
+        path = _run_file_dialog(
+            self, filedialog.askopenfilename, parent=self.root, title="Open camera shot",
             filetypes=(("Dolly shot", "*.json"), ("All files", "*.*")))
         if not path:
             return
@@ -7303,8 +7235,8 @@ class DollyApp:
             if save_as or path is None:
                 filename = safe_stem(project.name)
                 LOG.info("Opening Save camera shot dialog.")
-                chosen = self._run_file_dialog(
-                    filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
+                chosen = _run_file_dialog(
+                    self, filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
                     defaultextension=".json", initialfile=filename + ".json",
                     filetypes=(("Dolly shot", "*.json"),))
                 if not chosen:
@@ -7343,8 +7275,8 @@ class DollyApp:
             self._mark_dirty()
 
     def _diagnostics(self):
-        path = self._run_file_dialog(
-            filedialog.asksaveasfilename, parent=self.root, title="Export diagnostics",
+        path = _run_file_dialog(
+            self, filedialog.asksaveasfilename, parent=self.root, title="Export diagnostics",
             defaultextension=".zip", initialfile="dolly-diagnostics.zip",
             filetypes=(("Diagnostic archive", "*.zip"),))
         if path:
@@ -7501,6 +7433,75 @@ def _clock(seconds):
     """m:ss for a span of the shot."""
     whole = max(int(round(seconds)), 0)
     return f"{whole // 60}:{whole % 60:02d}"
+
+
+def _run_file_dialog(app, opener, *args, **kwargs):
+    """Run a native Tk file dialog safely over Dolly's frameless WindowChrome.
+
+    Releases any active Tk menu grab first so Win32's modal dialog never
+    interleaves with a Tk grab, and on exit guarantees the owner HWND is
+    re-enabled, restyled, and brought back to the foreground so Cancel
+    never leaves Dolly unclickable or buried behind other windows.
+    """
+    root = getattr(app, "root", None)
+    hwnd = None
+    user32 = None
+    was_visible = False
+    if root is not None:
+        try:
+            grab = root.grab_current()
+            if grab is not None:
+                grab.grab_release()
+        except (tk.TclError, AttributeError):
+            pass
+        try:
+            was_visible = str(root.wm_state()) != "withdrawn"
+        except (tk.TclError, AttributeError):
+            was_visible = False
+        if sys.platform == "win32" and was_visible:
+            try:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                wc = getattr(app, "window_chrome", None)
+                raw_hwnd = wc.hwnd if (wc is not None and wc.active) else int(root.wm_frame(), 16)
+                if raw_hwnd:
+                    hwnd = wintypes.HWND(raw_hwnd)
+                    if user32.IsIconic(hwnd) and wc is not None:
+                        wc.restore()
+                    user32.EnableWindow(hwnd, True)
+            except Exception:
+                hwnd = None
+                user32 = None
+    try:
+        return opener(*args, **kwargs)
+    finally:
+        if root is not None:
+            try:
+                grab = root.grab_current()
+                if grab is not None:
+                    grab.grab_release()
+            except (tk.TclError, AttributeError):
+                pass
+            wc = getattr(app, "window_chrome", None)
+            if wc is not None and wc.active:
+                wc.restyle()
+            if user32 is not None and hwnd is not None and was_visible:
+                try:
+                    user32.EnableWindow(hwnd, True)
+                    # HWND_TOP = 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+                    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                except Exception:
+                    pass
+            if was_visible:
+                try:
+                    if str(root.wm_state()) not in ("withdrawn", "iconic"):
+                        root.lift()
+                        root.focus_force()
+                except (tk.TclError, AttributeError):
+                    pass
 
 
 def main():

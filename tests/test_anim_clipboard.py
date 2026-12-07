@@ -154,23 +154,23 @@ class ClipboardTests(unittest.TestCase):
     def test_duplicate_fx_past_the_end_grows_the_timeline(self):
         from dolly import stage_fx
         app = self.app
-        # No free track: the copy goes after the selection, past the end.
-        cues, _ = stage_fx.add_cue([], "particles/a.vpcf", start_s=9.0, duration_s=1.5)
+        # No free track: the copy goes after the selection, past the 15 s default end.
+        cues, _ = stage_fx.add_cue([], "particles/a.vpcf", start_s=14.0, duration_s=1.5)
         cues = stage_fx.update_cue(cues, 0, track=stage_fx.TRACK_MAX)
         self.set_cues(cues)
         duration = app.project.anim_timeline["duration_s"]
-        self.assertLessEqual(duration, 11.0)
+        self.assertLessEqual(duration, 16.0)
         steps = len(app.history_keys)
         self.dispatch(app, "scene_anim_clipboard", BEGIN, [0] * 7)
         self.stage(app, 5, 0b1)
         self.dispatch(app, "scene_anim_clipboard", DUPLICATE, [0.0, 0, 0, 0, 0, 0, 0])
         self.assertEqual(len(app.history_keys), steps + 1)
         fx = app.project.anim_timeline["fx"]
-        self.assertEqual([c["start_s"] for c in fx], [9.0, 10.5])
+        self.assertEqual([c["start_s"] for c in fx], [14.0, 15.5])
         end = stage_fx.content_end(fx)
-        self.assertEqual(end, 12.0)
+        self.assertEqual(end, 17.0)
         # The duration grew to the next whole second past the copy's end.
-        self.assertEqual(app.project.anim_timeline["duration_s"], 12.0)
+        self.assertEqual(app.project.anim_timeline["duration_s"], 17.0)
         self.assertGreater(app.project.anim_timeline["duration_s"], duration)
 
     def test_duplicate_fx_at_the_duration_limit_clamps_without_error(self):
