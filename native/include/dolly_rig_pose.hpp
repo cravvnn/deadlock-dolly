@@ -289,6 +289,9 @@ bool normalize_cloth(ClothSettings& settings) noexcept;
 //                       Wing flap, Wing fold, Tail curl, Tail sway (%).
 //   FaceExpr (group 3): an expression preset id (FacePreset) and its Strength,
 //                       Squint, Sneer, Pucker, Brow tilt, Jaw side, Tongue (%).
+//   FaceLR   (group 4): left-minus-right Blink / Smile / Brows / Squint deltas,
+//                       Cheek L / R, Upper lip (below 0: press) and Lower lip
+//                       (below 0: chin raise) (%). Driven by Face Capture.
 enum class Detail : std::uint8_t {
     HandPresetL = 0,
     HandCurlL,
@@ -322,14 +325,25 @@ enum class Detail : std::uint8_t {
     BrowTilt,
     JawSide,
     Tongue,
+    BlinkDelta,
+    SmileDelta,
+    BrowsDelta,
+    SquintDelta,
+    CheekL,
+    CheekR,
+    UpperLip,
+    LowerLip,
     Count
 };
 inline constexpr std::size_t kDetailCount = std::size_t(Detail::Count);
 inline constexpr std::size_t kDetailGroupSize = 8;
 inline constexpr std::size_t kDetailGroups = kDetailCount / kDetailGroupSize;
-static_assert(kDetailGroups * kDetailGroupSize == kDetailCount, "Four groups of eight");
-static_assert(kDetailCount <= 32, "detail_mask holds one bit per detail");
-enum class DetailGroup : std::uint8_t { Hands = 0, Face, Extras, FaceExpr };
+static_assert(kDetailGroups * kDetailGroupSize == kDetailCount, "Five groups of eight");
+// detail_mask holds one bit per drawer detail (groups 0..3); the FaceLR group
+// is capture-driven and has no drawer sliders.
+inline constexpr std::size_t kDrawerDetailCount = std::size_t(Detail::BlinkDelta);
+static_assert(kDrawerDetailCount == 32, "detail_mask holds one bit per drawer detail");
+enum class DetailGroup : std::uint8_t { Hands = 0, Face, Extras, FaceExpr, FaceLR };
 
 // One-click hand shapes. A preset starts the fingers from the bind (open)
 // hand, so it reads the same on Idle, Bind or a clip; with None the sliders

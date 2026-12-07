@@ -43,6 +43,46 @@ class LayerModeTests(unittest.TestCase):
             game.apply_layer_mode("players")
         self.assertEqual(game.commands, [])
 
+    def test_game_exit_clears_pending_layer_queue_and_restores_minimized_chrome(self):
+        from types import SimpleNamespace
+        from dolly.gui import DollyApp
+
+        session = object()
+        logged = []
+        restored = []
+        after_idle_calls = []
+        fake_chrome = SimpleNamespace(active=True, minimized=lambda: True)
+        app = SimpleNamespace(
+            controller=SimpleNamespace(_session=session),
+            _last_game_session=session,
+            _game_exit_shown=None,
+            busy=True,
+            playing=True,
+            preview_attach=False,
+            _bone_picker_context=None,
+            native_editor_active=True,
+            _native_editor_bridge=object(),
+            _native_visualization_bridge=object(),
+            _native_visualization_cache=object(),
+            _layer_queue=[("effects", "black"), ("effects", "white")],
+            _active_layer_take=("players", "capture"),
+            _pending_combine=None,
+            _pending_auto_play=True,
+            _auto_finish_layered=True,
+            startup_cancel=None,
+            window_chrome=fake_chrome,
+            root=SimpleNamespace(state=lambda: "normal", after_idle=lambda fn: after_idle_calls.append(fn)),
+            _log=lambda msg: logged.append(msg),
+            _restore_from_taskbar=lambda: restored.append(True),
+            _offer_session_graphics=lambda _s: None,
+        )
+        DollyApp._handle_game_exit(app, {"game_running": False, "startup_stage": "game_closed"})
+        self.assertEqual(app._layer_queue, [])
+        self.assertIsNone(app._active_layer_take)
+        self.assertFalse(app._auto_finish_layered)
+        self.assertEqual(restored, [True])
+        self.assertTrue(any("remaining layer passes" in m for m in logged))
+
 
 if __name__ == "__main__":
     unittest.main()

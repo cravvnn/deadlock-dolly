@@ -282,6 +282,7 @@ docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
 docs/RELEASE_NOTES_0.8.5-beta.md
 docs/RELEASE_NOTES_0.8.6-beta.md
+docs/RELEASE_NOTES_0.8.7-beta.md
 docs/SCREENSHOTS.md
 docs/SUPPORTED_CAMERA_CVARS.json
 docs/SUPPORTED_CAMERA_CVARS.md
@@ -624,9 +625,11 @@ dolly/WorkspaceEligibilityApi.tla
 dolly/__init__.py
 dolly/__main__.py
 dolly/_runtime_generated.py
+dolly/anim_audio.py
 dolly/anim_timeline.py
 dolly/assert_watcher.py
 dolly/attach_camera.py
+dolly/audio_lipsync.py
 dolly/bindings.py
 dolly/bone_picker.py
 dolly/bootstrap.py
@@ -1113,6 +1116,8 @@ native/src/dolly_compat_generated.hpp
 native/src/dolly_compat_runtime.hpp
 native/src/dolly_confetti.cpp
 native/src/dolly_curve_panel.cpp
+native/src/dolly_cut_thumbs.cpp
+native/src/dolly_cut_thumbs.hpp
 native/src/dolly_depth.cpp
 native/src/dolly_depth_hooks_win.cpp
 native/src/dolly_depth_readback_win.cpp
@@ -1337,6 +1342,7 @@ tests/core_helpers.py
 tests/native_helpers.py
 tests/stage_asset_fixtures.py
 tests/test_admission_cleanup.py
+tests/test_anim_audio.py
 tests/test_anim_clipboard.py
 tests/test_anim_left_panel.py
 tests/test_anim_timeline.py
@@ -1344,6 +1350,7 @@ tests/test_assert_watcher.py
 tests/test_atmosphere.py
 tests/test_audio_boundaries.py
 tests/test_audio_inventory.py
+tests/test_audio_lipsync.py
 tests/test_authoring_audit_boundaries.py
 tests/test_bone_picker_editor_loss.py
 tests/test_bone_picker_recovery.py

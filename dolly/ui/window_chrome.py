@@ -139,6 +139,7 @@ class _Win32:
                                   ctypes.c_int, wintypes.UINT), wintypes.BOOL),
                 ("ShowWindow", (wintypes.HWND, ctypes.c_int), wintypes.BOOL),
                 ("IsZoomed", (wintypes.HWND,), wintypes.BOOL),
+                ("IsIconic", (wintypes.HWND,), wintypes.BOOL),
                 ("ReleaseCapture", (), wintypes.BOOL),
                 ("BringWindowToTop", (wintypes.HWND,), wintypes.BOOL),
                 ("SetForegroundWindow", (wintypes.HWND,), wintypes.BOOL),
@@ -399,11 +400,20 @@ class WindowChrome:
                 return False
             style = user32.GetWindowLongPtrW(self.hwnd, _GWL_STYLE)
             style = (style & ~_WS_POPUP) | _WS_CAPTION | _WS_SYSMENU | _WS_MINIMIZEBOX | _WS_THICKFRAME | _WS_MAXIMIZEBOX
-            ex_style = (user32.GetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE)
-                        & ~(_WS_EX_TOOLWINDOW | _WS_EX_LAYERED)) | _WS_EX_APPWINDOW
+            old_ex = user32.GetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE)
+            ex_style = (old_ex & ~(_WS_EX_TOOLWINDOW | _WS_EX_LAYERED)) | _WS_EX_APPWINDOW
+            # Explorer drops the taskbar button if Tk strips WS_EX_APPWINDOW
+            # while the window is visible; cycling through Tk's withdraw/deiconify
+            # restores it safely without calling Win32 ShowWindow from ctypes.
+            lost_taskbar = bool(old_ex & _WS_EX_TOOLWINDOW) or not bool(old_ex & _WS_EX_APPWINDOW)
+            was_visible = lost_taskbar and str(self.root.wm_state()) not in ("withdrawn", "iconic")
+            if was_visible:
+                self.root.withdraw()
             user32.SetWindowLongPtrW(self.hwnd, _GWL_STYLE, style)
             user32.SetWindowLongPtrW(self.hwnd, _GWL_EXSTYLE, ex_style)
             user32.SetWindowPos(self.hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+            if was_visible:
+                self.root.deiconify()
         except (OSError, AttributeError, ValueError, TypeError, tk.TclError):
             return False
         return True
@@ -497,6 +507,18 @@ class WindowChrome:
             return False
         self._native(edge)
         return True
+
+    def minimized(self) -> bool:
+        """Whether the frameless window is minimized (``root.state()`` stays 'normal' on override-redirect)."""
+        if self.active and self.hwnd:
+            try:
+                return bool(self.api.user32.IsIconic(self.hwnd))
+            except Exception:
+                return False
+        try:
+            return str(self.root.state()) == "iconic"
+        except tk.TclError:
+            return False
 
     def minimize(self) -> None:
         if self.active:

@@ -390,6 +390,26 @@ EXTRA_ACTIONS += STAGE_FX_FAVORITE_ACTIONS
 # Exact id: 212 scene_sandbox_rename.
 SANDBOX_RENAME_ACTIONS = ("scene_sandbox_rename",)
 EXTRA_ACTIONS += SANDBOX_RENAME_ACTIONS
+# Anim timeline audio and Face Capture (the Anim dock's M menu and the Rig
+# drawer's Face Cap button), appended strictly after 212 (dolly_editor.hpp
+# SceneAnimAudio, SceneOpenFaceCapture):
+#   scene_anim_audio: value 0, pose[0] = op (ANIM_AUDIO_OPS):
+#                     0 import audio (the desktop file picker), 1 add a marker
+#                     at pose[1] s, 2 remove marker int(pose[1]), 3 toggle Snap
+#                     to beats, 4 auto-detect beats, 5 set gain pose[1] dB
+#                     (-36..12, a drag merges into one Undo step), 6 toggle
+#                     Mute, 7 toggle Include in MP4 export, 8 clear the audio,
+#                     9 live playback sync: pose[1] playing 0 / 1, pose[2] the
+#                     playhead s, pose[3..4] the loop start / end (end <= start:
+#                     no loop). Ops 1..8 are each one Undo step; 0 commits when
+#                     a file is chosen; 9 never touches the shot.
+#   scene_open_face_capture: value 0, no pose. Opens (or lifts) the desktop
+#                            Face Capture window.
+# Exact ids: 213 scene_anim_audio, 214 scene_open_face_capture.
+ANIM_AUDIO_ACTIONS = ("scene_anim_audio", "scene_open_face_capture")
+ANIM_AUDIO_OPS = ("import", "add_marker", "remove_marker", "toggle_snap", "detect_beats",
+                  "set_gain", "toggle_mute", "toggle_export", "clear", "playback")
+EXTRA_ACTIONS += ANIM_AUDIO_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -410,6 +430,129 @@ SCENE_KEYS_OFFSET = 2 * 1024 * 1024 + 60064
 SCENE_KEYS_ABI = 1
 SCENE_KEYS_MAGIC = b"DLYSCNK1"
 SCENE_KEYS = struct.Struct("<8s2I24H")
+
+# Anim timeline audio (DLYAUD01): the Anim dock's waveform, beat ticks,
+# markers, the Face activity bar and the Face Capture status / remote Play
+# request. Seqlocked, in the unused tail of the Scene sandbox page after the
+# DLYSNS01 status (sandbox page + 29,184 .. + 32,496 of 32,768).
+ANIM_AUDIO_OFFSET = 2 * 1024 * 1024 + 61440 + 29184
+ANIM_AUDIO_ABI = 1
+ANIM_AUDIO_MAGIC = b"DLYAUD01"
+ANIM_AUDIO_PEAKS = 256
+ANIM_AUDIO_BEATS = 256
+ANIM_AUDIO_MARKERS = 64
+ANIM_AUDIO_FACE_PEAKS = 128
+ANIM_AUDIO_NAME_BYTES = 64
+ANIM_AUDIO_LABEL_BYTES = 24
+ANIM_AUDIO_HEADER = struct.Struct("<8s4I4f4H64s")
+ANIM_AUDIO_MARKER = struct.Struct("<f24s")
+ANIM_AUDIO = struct.Struct("<8s4I4f4H64s256s128s256f" + "f24s" * ANIM_AUDIO_MARKERS)
+ANIM_AUDIO_HAS_AUDIO = 1
+ANIM_AUDIO_MUTED = 2
+ANIM_AUDIO_SNAP_BEATS = 4
+ANIM_AUDIO_INCLUDE_EXPORT = 8
+ANIM_AUDIO_HAS_FACE_BAR = 16
+ANIM_AUDIO_FACE_CAP_ACTIVE = 32
+ANIM_AUDIO_FACE_CAP_RECORDING = 64
+ANIM_AUDIO_REMOTE_PLAY_WANT = 128
+assert ANIM_AUDIO.size == 3312
+assert ANIM_AUDIO_OFFSET + ANIM_AUDIO.size <= 2 * 1024 * 1024 + 61440 + 32768
+
+
+def _utf8_bytes(text, limit):
+    """UTF-8 bytes of ``text`` cut to ``limit - 1`` bytes on a character boundary."""
+    raw = str(text or "").encode("utf-8", errors="replace")
+    if len(raw) < limit:
+        return raw
+    raw = raw[:limit - 1]
+    return raw.decode("utf-8", errors="ignore").encode("utf-8")
+
+
+def _quantized(values, count):
+    out = bytearray(count)
+    for index, value in enumerate(list(values or ())[:count]):
+        try:
+            v = float(value)
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(v):
+            out[index] = max(0, min(255, int(round(v * 255.0))))
+    return bytes(out)
+
+
+def pack_anim_audio(sequence, values=None):
+    """The DLYAUD01 block for ``values`` (``anim_audio_values`` output).
+
+    ``values`` keys: ``track`` (a validated anim_audio track or None),
+    ``face_peaks`` (0..1 floats), ``face_cap_active``, ``face_cap_recording``,
+    ``remote_play_seq`` and ``remote_play_want``. Beats are timeline seconds
+    (``offset_s`` already applied) and only those inside 0..4200 s travel.
+    """
+    values = dict(values or {})
+    track = values.get("track") or None
+    face = list(values.get("face_peaks") or ())[:ANIM_AUDIO_FACE_PEAKS]
+    flags = 0
+    name = b""
+    duration = offset = gain = bpm = 0.0
+    peaks = b""
+    beats: list[float] = []
+    markers: list[tuple[float, bytes]] = []
+    if track:
+        offset = float(track.get("offset_s", 0.0))
+        if track.get("path"):
+            flags |= ANIM_AUDIO_HAS_AUDIO
+            duration = float(track.get("duration_s", 0.0))
+            gain = float(track.get("gain_db", 0.0))
+            bpm = float(track.get("bpm", 0.0))
+            name = _utf8_bytes(track.get("name") or "", ANIM_AUDIO_NAME_BYTES)
+            peaks = _quantized(track.get("waveform_peaks"), ANIM_AUDIO_PEAKS)
+            beats = [round(float(b) + offset, 4) for b in track.get("beats", ())]
+            beats = [b for b in beats if 0.0 <= b <= 4200.0][:ANIM_AUDIO_BEATS]
+        for flag, bit in (("muted", ANIM_AUDIO_MUTED), ("snap_beats", ANIM_AUDIO_SNAP_BEATS),
+                          ("include_in_export", ANIM_AUDIO_INCLUDE_EXPORT)):
+            if track.get(flag):
+                flags |= bit
+        markers = [(float(m["time_s"]), _utf8_bytes(m.get("label", ""), ANIM_AUDIO_LABEL_BYTES))
+                   for m in track.get("markers", ())][:ANIM_AUDIO_MARKERS]
+    if any(float(v or 0.0) > 0.02 for v in face):
+        flags |= ANIM_AUDIO_HAS_FACE_BAR
+    if values.get("face_cap_active"):
+        flags |= ANIM_AUDIO_FACE_CAP_ACTIVE
+    if values.get("face_cap_recording"):
+        flags |= ANIM_AUDIO_FACE_CAP_RECORDING
+    if values.get("remote_play_want"):
+        flags |= ANIM_AUDIO_REMOTE_PLAY_WANT
+    peak_count = min(ANIM_AUDIO_PEAKS, len(track.get("waveform_peaks", ()))) if peaks else 0
+    face_bytes = _quantized(face, ANIM_AUDIO_FACE_PEAKS) if flags & ANIM_AUDIO_HAS_FACE_BAR else b""
+    beat_words = beats + [0.0] * (ANIM_AUDIO_BEATS - len(beats))
+    marker_words = []
+    for time_s, label in markers + [(0.0, b"")] * (ANIM_AUDIO_MARKERS - len(markers)):
+        marker_words += [time_s, label]
+    return ANIM_AUDIO.pack(
+        ANIM_AUDIO_MAGIC, int(sequence) & 0xFFFFFFFF, ANIM_AUDIO_ABI, flags,
+        int(values.get("remote_play_seq", 0) or 0) & 0xFFFFFFFF,
+        duration, offset, gain, bpm,
+        peak_count, len(beats), len(markers),
+        min(ANIM_AUDIO_FACE_PEAKS, len(face)) if face_bytes else 0,
+        name, peaks, face_bytes, *beat_words, *marker_words)
+
+
+def unpack_anim_audio(data):
+    """The DLYAUD01 block as a dict (tests and diagnostics)."""
+    fields = ANIM_AUDIO.unpack(bytes(data[:ANIM_AUDIO.size]))
+    (magic, sequence, abi, flags, remote_seq, duration, offset, gain, bpm,
+     peak_count, beat_count, marker_count, face_count, name, peaks, face) = fields[:16]
+    beats = list(fields[16:16 + ANIM_AUDIO_BEATS])
+    tail = fields[16 + ANIM_AUDIO_BEATS:]
+    markers = [{"time_s": tail[2 * i], "label": tail[2 * i + 1].split(b"\0", 1)[0].decode("utf-8")}
+               for i in range(min(marker_count, ANIM_AUDIO_MARKERS))]
+    return {"magic": magic, "sequence": sequence, "abi": abi, "flags": flags,
+            "remote_play_seq": remote_seq, "duration_s": duration, "offset_s": offset,
+            "gain_db": gain, "bpm": bpm,
+            "name": name.split(b"\0", 1)[0].decode("utf-8"),
+            "peaks": list(peaks[:peak_count]), "beats": beats[:beat_count], "markers": markers,
+            "face_peaks": list(face[:face_count])}
+
 
 CAMERA_LIST_OFFSET = 2 * 1024 * 1024 + 23360
 CAMERA_LIST_COUNT = 32

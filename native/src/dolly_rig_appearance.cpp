@@ -90,6 +90,18 @@ constexpr HeroProp kHeroProps[] = {
      AttachPoint::HandL, {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
     {"models/heroes_wip/baba/", "Pigeon", "models/heroes_wip/baba/baba_pigeon.vmdl_c",
      AttachPoint::HandL, {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
+    // Universal props (hero ""): nobody's signature prop, offered to every
+    // character through the drawer's Give Prop / Weapon list.
+    {"", "Haze Dagger", "models/abilities/haze_dagger_model.vmdl_c", AttachPoint::HandL,
+     {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
+    {"", "Riot Shield", "models/weapons/shieldguy/shieldguy_shield.vmdl_c", AttachPoint::HandL,
+     {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
+    {"", "Frag Grenade", "models/weapons/grenade/grenade.vmdl_c", AttachPoint::HandR,
+     {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
+    {"", "Vindicta Drone", "models/weapons/hornet/hornet_drone.vmdl_c", AttachPoint::Head,
+     {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
+    {"", "Abrams Tome", "models/heroes_staging/atlas_detective_v2/book_fx_model.vmdl_c",
+     AttachPoint::HandL, {3.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, 1.0f},
 };
 
 }  // namespace
@@ -256,11 +268,21 @@ std::vector<std::size_t> hero_props_for(std::string_view model) {
     const std::string key = model_key(model);
     for (std::size_t id = 0; id < std::size(kHeroProps); ++id) {
         const std::size_t length = std::strlen(kHeroProps[id].hero);
-        if (key.size() > length && key.compare(0, length, kHeroProps[id].hero) == 0 &&
+        if (length > 0 && key.size() > length && key.compare(0, length, kHeroProps[id].hero) == 0 &&
             model_key(kHeroProps[id].model) != key)
             out.push_back(id);
     }
     return out;
+}
+
+bool hero_prop_holdable(std::size_t id, std::string_view model) noexcept {
+    if (id >= std::size(kHeroProps) || model.empty())
+        return false;
+    try {
+        return model_key(model) != model_key(kHeroProps[id].model);
+    } catch (...) {
+        return false;
+    }
 }
 
 bool hero_prop_model(std::size_t id, std::string_view model) noexcept {

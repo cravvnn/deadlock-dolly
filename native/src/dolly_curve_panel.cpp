@@ -2685,9 +2685,19 @@ void OverlayPanel::draw_curve_rail_footer(const EditorSnapshot& state,
                 cinematic_preparing_ = true;
             }
         };
-        if (k::Button("Play cinematic", 108, k::Btn::Primary, !can_replay_play))
-            trigger_replay_play();
-        k::ItemTooltip("Play the camera path cinematic (Space).");
+        const bool can_stop_replay = state.playing && !locked;
+        if (k::Button(can_stop_replay ? "Stop cinematic###curve-replay-play"
+                                      : "Play cinematic###curve-replay-play",
+                      108, k::Btn::Primary, !(can_stop_replay || can_replay_play))) {
+            if (can_stop_replay) {
+                cinematic_preparing_ = false;
+                d.send(EditorAction::Stop);
+            } else {
+                trigger_replay_play();
+            }
+        }
+        k::ItemTooltip(can_stop_replay ? "Stop camera path playback and return to editing (Space)."
+                                       : "Play the camera path cinematic (Space).");
         if (space_pressed) {
             if (state.playing) {
                 d.send(EditorAction::Stop);

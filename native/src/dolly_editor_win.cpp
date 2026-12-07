@@ -83,6 +83,8 @@ std::shared_ptr<const stage_fx::Config> gStageFxConfig;
 std::uint32_t gStageFxSequence = 0;
 // DLYCUT01: the shot's cameras and cut strips, between DLYANM01 and DLYFX001.
 std::shared_ptr<const camera_cuts::Config> gCameraCutsConfig;
+std::shared_ptr<const EditorAnimAudioConfig> gAnimAudioConfig;
+std::uint32_t gAnimAudioSequence = 0;
 std::uint32_t gCameraCutsSequence = 0;
 bool gSceneSandboxCleared = true;
 std::shared_ptr<const EditorLiteReplayInfo> gLiteReplay;
@@ -1145,6 +1147,12 @@ std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcep
         return {};
     return config;
 }
+std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept {
+    auto config = std::atomic_load(&gAnimAudioConfig);
+    if (!config || !gConnected.load())
+        return {};
+    return config;
+}
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept {
     return scene_sandbox_runtime::status();
 }
@@ -2032,6 +2040,16 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (pose_override || value != std::floor(value) || value < 0 ||
          value >= double(sandbox_catalog::particles::kMaxRows)))
         return false;
+    // Anim audio (213): value 0, the op and its times / gain in the pose; the
+    // desktop re-validates markers and the track. Playback sync (op 9) never
+    // edits the shot, so it is accepted while the dock plays.
+    if (action == EditorAction::SceneAnimAudio &&
+        (!pose_override || !state.ready ||
+         !anim_audio_valid_request(value, pose_override->data())))
+        return false;
+    // Face Cap (214): value 0, no pose.
+    if (action == EditorAction::SceneOpenFaceCapture && (pose_override || value != 0))
+        return false;
     // Placed object rename (212): value = object index, pose[0..5] = encoded name words.
     if (action == EditorAction::SceneSandboxRename) {
         if (!pose_override || value != std::floor(value) || value < 0 ||
@@ -2769,6 +2787,32 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYAUD01: the Anim audio track, markers and Face bar (dock only)
+            // in the sandbox page's tail.
+            {
+                auto* audio_source = memory + kEditorAnimAudioOffset;
+                auto* audio_sequence = reinterpret_cast<volatile LONG*>(audio_source + 8);
+                const LONG audio_first = InterlockedCompareExchange(audio_sequence, 0, 0);
+                if (!(audio_first & 1) && audio_first &&
+                    std::uint32_t(audio_first) != gAnimAudioSequence) {
+                    try {
+                        auto audio_block = std::make_shared<EditorAnimAudioConfig>();
+                        std::memcpy(audio_block.get(), audio_source, sizeof(EditorAnimAudioConfig));
+                        MemoryBarrier();
+                        if (audio_first == InterlockedCompareExchange(audio_sequence, 0, 0)) {
+                            gAnimAudioSequence = std::uint32_t(audio_first);
+                            if (std::memcmp(audio_block->magic, "DLYAUD01", 8) == 0 &&
+                                audio_block->abi == kEditorAnimAudioAbi) {
+                                audio_block->clamp_counts();
+                                std::atomic_store(
+                                    &gAnimAudioConfig,
+                                    std::shared_ptr<const EditorAnimAudioConfig>(audio_block));
+                            }
+                        }
+                    } catch (...) {
+                    }
+                }
+            }
             if (anim_changed) {
                 try {
                     anim::Timeline timeline =
@@ -2969,6 +3013,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gStageFxConfig, std::shared_ptr<const stage_fx::Config>{});
             gStageFxSequence = 0;
             std::atomic_store(&gCameraCutsConfig, std::shared_ptr<const camera_cuts::Config>{});
+            std::atomic_store(&gAnimAudioConfig, std::shared_ptr<const EditorAnimAudioConfig>{});
+            gAnimAudioSequence = 0;
             gCameraCutsSequence = 0;
             stage_fx_runtime::disable();
             gSceneSandboxCleared = true;

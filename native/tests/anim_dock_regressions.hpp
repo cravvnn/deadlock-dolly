@@ -1790,6 +1790,53 @@ static void anim_dock_regressions(const char* output) {
                             observed_actions[0].action == dolly::EditorAction::SceneAnimCut &&
                             observed_actions[0].value == 0 && observed_actions[0].pose[0] == 4,
                         "Cut switcher: Delete did not delete the selected cut strip once");
+                // Shift+C expands the Cuts lane into 42 px camera cards and
+                // back; the Cam A menu offers the same toggle.
+                {
+                    const ImVec4 lanes_before = panel.anim_rect(10);
+                    const bool lock_before = dolly::anim_camera_lock_stub;
+                    require(!panel.anim_cuts_expanded() && panel.anim_cut_cards_drawn() == 0,
+                            "Expanded cuts: the Cuts lane does not start collapsed");
+                    move(ImVec2(cut_x(3.6), lanes_before.w - 4.0f * s));
+                    settle(2);
+                    io.AddKeyEvent(ImGuiMod_Shift, true);
+                    io.AddKeyEvent(ImGuiKey_C, true);
+                    frame();
+                    io.AddKeyEvent(ImGuiKey_C, false);
+                    io.AddKeyEvent(ImGuiMod_Shift, false);
+                    frame();
+                    require(panel.anim_cuts_expanded(), "Expanded cuts: Shift+C did not expand");
+                    require(dolly::anim_camera_lock_stub == lock_before,
+                            "Expanded cuts: Shift+C also flipped the camera lock");
+                    move(ImVec2(-100, -100));
+                    settle(3);
+                    require(panel.anim_cut_cards_drawn() == 2,
+                            "Expanded cuts: the two cut cards are not drawn");
+                    const ImVec4 card = panel.anim_rect(27);
+                    require(!empty(card) && std::abs((card.w - card.y) - 38.0f * s) <= 1.5f,
+                            "Expanded cuts: the cut card does not fill its 42 px lane");
+                    capture((std::string("multicam_cut_cards_") + config.tag + "_warp").c_str());
+                    // Clicking a card still selects its cut and queues a thumbnail.
+                    click(center(card));
+                    require(panel.anim_cut_selected() == 0,
+                            "Expanded cuts: a click did not select the cut card");
+                    settle(20);
+                    // The Cam A menu's Expanded cuts item collapses them again.
+                    click(center(panel.anim_rect(26)));
+                    settle(2);
+                    require(panel.anim_camera_menu_open(),
+                            "Expanded cuts: the camera pill did not open its menu");
+                    capture((std::string("multicam_camera_menu_expanded_") + config.tag + "_warp").c_str());
+                    panel.set_anim_cuts_expanded(false);
+                    click(center(panel.anim_rect(26)));
+                    settle(3);
+                    require(!panel.anim_camera_menu_open() && !panel.anim_cuts_expanded() &&
+                                panel.anim_cut_cards_drawn() == 0 &&
+                                std::abs(panel.anim_rect(27).w - panel.anim_rect(27).y -
+                                         (strip.w - strip.y)) <= 1.0f,
+                            "Expanded cuts: collapsing did not restore the 18 px Cuts lane");
+                    settle(20);
+                }
                 dolly::camera_cuts_stub.reset();
                 observed_actions.clear();
                 move(ImVec2(-100, -100));
@@ -2489,6 +2536,139 @@ static void anim_dock_regressions(const char* output) {
             observed_actions.clear();
             sr::anim_clock_stub.time = 2.0;
             move(ImVec2(-100, -100));
+            settle(2);
+        }
+
+        // 6zy. Audio & markers: the M pill sits in the toolbar row clear of
+        //      its neighbours; at rest the waveform drawer takes no height;
+        //      M drops one marker at the playhead, Shift+M eases the drawer
+        //      open (36 px waveform + 18 px Face bar) and shut again; the
+        //      M menu opens over the dock; beat pins and marker flags draw on
+        //      the ruler and a right-click on a flag deletes that marker.
+        {
+            auto chord = [&](ImGuiKey key, bool shift) {
+                if (shift)
+                    io.AddKeyEvent(ImGuiMod_Shift, true);
+                io.AddKeyEvent(key, true);
+                frame();
+                io.AddKeyEvent(key, false);
+                if (shift)
+                    io.AddKeyEvent(ImGuiMod_Shift, false);
+                frame();
+            };
+            auto audio_ops = [&](int op) {
+                int n = 0;
+                for (const auto& a : observed_actions)
+                    n += a.action == dolly::EditorAction::SceneAnimAudio && a.value == 0 &&
+                         a.pose[0] == op;
+                return n;
+            };
+            const ImVec4 m_btn = panel.anim_audio_button_rect();
+            require(!empty(m_btn) && m_btn.x >= area.x && m_btn.z <= area.z,
+                    "Anim audio: the M pill is missing or leaves the dock");
+            for (const unsigned tool : kToolbar)
+                require(!overlap(m_btn, panel.anim_rect(tool)),
+                        "Anim audio: the M pill overlaps a toolbar control");
+            for (unsigned pill = 0; pill < 4; ++pill)
+                require(!overlap(m_btn, panel.dock_mode_rect(pill)),
+                        "Anim audio: the M pill overlaps a mode pill");
+            require(panel.anim_audio_drawer_height() == 0.0f && !panel.anim_waveform_open() &&
+                        panel.anim_beat_pins_drawn() == 0 && panel.anim_marker_flags_drawn() == 0,
+                    "Anim audio: the dock at rest is not the plain layout");
+            const ImVec4 lanes_rest = panel.anim_rect(10);
+            sr::anim_clock_stub.playing = false;
+            sr::anim_clock_stub.time = 1.5;
+            move(ImVec2(x_at(3.6), y_at(165.0f)));
+            settle(2);
+            observed_actions.clear();
+            chord(ImGuiKey_M, false);
+            require(audio_ops(dolly::kAnimAudioAddMarker) == 1 &&
+                        std::abs(observed_actions.back().pose[1] - 1.5) < 1e-4,
+                    "Anim audio: M did not drop one marker at the playhead");
+            observed_actions.clear();
+            chord(ImGuiKey_M, true);
+            require(panel.anim_waveform_open() && audio_ops(dolly::kAnimAudioAddMarker) == 0,
+                    "Anim audio: Shift+M did not open the waveform drawer (or sent a marker)");
+            // A loaded track with beats, two markers and a Face bar.
+            auto track = std::make_shared<dolly::EditorAnimAudioConfig>();
+            std::memcpy(track->magic, "DLYAUD01", 8);
+            track->sequence = 2;
+            track->abi = 1;
+            track->flags = dolly::kAnimAudioHasAudio | dolly::kAnimAudioSnapBeats |
+                           dolly::kAnimAudioHasFaceBar;
+            track->duration_s = 4.0f;
+            track->bpm = 120.0f;
+            std::snprintf(track->name, sizeof(track->name), "%s", "song.wav");
+            track->peak_count = 64;
+            for (unsigned i = 0; i < 64; ++i)
+                track->peaks[i] = std::uint8_t(40 + (i * 37) % 200);
+            track->face_peak_count = 32;
+            for (unsigned i = 0; i < 32; ++i)
+                track->face_peaks[i] = std::uint8_t(i < 16 ? 0 : 180);
+            track->beat_count = 8;
+            for (unsigned i = 0; i < 8; ++i)
+                track->beats[i] = 0.5f * float(i) + 0.25f;
+            track->marker_count = 2;
+            track->markers[0].time_s = 1.0f;
+            std::snprintf(track->markers[0].label, sizeof(track->markers[0].label), "M1");
+            track->markers[1].time_s = 3.0f;
+            std::snprintf(track->markers[1].label, sizeof(track->markers[1].label), "Drop");
+            dolly::anim_audio_stub = track;
+            move(ImVec2(-100, -100));
+            settle(30);
+            require(panel.anim_audio_drawer_height() == 54.0f,
+                    "Anim audio: the drawer did not ease to 36 px waveform + 18 px Face bar");
+            require(panel.anim_wave_bars_drawn() > 0 && panel.anim_face_bars_drawn() > 0,
+                    "Anim audio: the waveform or Face bar is not painted");
+            require(panel.anim_beat_pins_drawn() == 8 && panel.anim_marker_flags_drawn() == 2 &&
+                        panel.anim_beat_lines_drawn() > 0,
+                    "Anim audio: beat pins, marker flags or snap hairlines are missing");
+            const ImVec4 wave = panel.anim_waveform_rect(), face = panel.anim_face_bar_rect();
+            require(!empty(wave) && !empty(face) && face.y >= wave.w - .5f &&
+                        panel.anim_rect(10).y >= face.w - .5f &&
+                        std::abs((face.y - wave.y) - 36.0f * s) <= 1.0f &&
+                        std::abs((face.w - face.y) - 16.0f * s) <= 1.0f,  // 18 px slot, 2 px gap
+                    "Anim audio: the drawer pushes the lanes out of place");
+            capture((std::string("anim_audio_drawer_") + config.tag + "_warp").c_str());
+            // Right-click on the second flag deletes marker 1 (no tooltip).
+            const ImVec4 flag = panel.anim_marker_rect(1);
+            require(!empty(flag), "Anim audio: the marker flag has no hit rect");
+            move(ImVec2((flag.x + flag.z) * .5f, flag.y + 2.0f * s));
+            frame();
+            observed_actions.clear();
+            button(1, true);
+            button(1, false);
+            require(audio_ops(dolly::kAnimAudioRemoveMarker) == 1 &&
+                        observed_actions.back().pose[1] == 1.0,
+                    "Anim audio: right-click on a marker flag did not delete it once");
+            require(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId),
+                    "Anim audio: right-click on a marker also opened a menu");
+            move(ImVec2(-100, -100));
+            settle(2);
+            // The M menu opens above its pill.
+            move(ImVec2((m_btn.x + m_btn.z) * .5f, (m_btn.y + m_btn.w) * .5f));
+            button(0, true);
+            button(0, false);
+            settle(2);
+            require(panel.anim_audio_menu_open(), "Anim audio: the M pill did not open its menu");
+            capture((std::string("anim_audio_menu_") + config.tag + "_warp").c_str());
+            // A click outside (here the pill itself) closes it again.
+            button(0, true);
+            button(0, false);
+            settle(2);
+            require(!panel.anim_audio_menu_open(), "Anim audio: a click outside left the M menu open");
+            // Shift+M again collapses the drawer to no height at all.
+            move(ImVec2(x_at(3.6), y_at(165.0f) + 54.0f * s));
+            settle(2);
+            chord(ImGuiKey_M, true);
+            move(ImVec2(-100, -100));
+            settle(30);
+            require(!panel.anim_waveform_open() && panel.anim_audio_drawer_height() == 0.0f &&
+                        std::abs(panel.anim_rect(10).y - lanes_rest.y) <= .5f,
+                    "Anim audio: Shift+M did not collapse the drawer back to the rest layout");
+            dolly::anim_audio_stub.reset();
+            sr::anim_clock_stub.time = 2.0;
+            observed_actions.clear();
             settle(2);
         }
 

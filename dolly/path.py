@@ -20,7 +20,7 @@ from typing import Any, Iterable
 from .particles import (PARTICLE_DEFAULT, PARTICLE_IDS, PARTICLE_INTENSITY_DEFAULT,
                         PARTICLE_INTENSITY_MAX, PARTICLE_INTENSITY_MIN)
 from .object_model import PlacedObject, assign_uids, validate_objects
-from . import anim_timeline
+from . import anim_audio, anim_timeline
 from .track_path import build_track
 from .weather import WEATHER_OFF, WeatherSettings
 from .cinema import CINEMA_DEFAULT, CinemaSettings
@@ -68,7 +68,11 @@ MULTICAM_FORMAT_VERSION = 20
 # camera key carries one, so every other shot keeps its older version and its
 # exact bytes.
 EASE_FORMAT_VERSION = 21
-LATEST_FORMAT_VERSION = EASE_FORMAT_VERSION
+# Anim timeline audio track (music / dialogue file, beats, markers and export
+# opt-in, dolly.anim_audio). Written only while the track holds a file or a
+# marker, so every other shot keeps its older version and its exact bytes.
+ANIM_AUDIO_FORMAT_VERSION = 22
+LATEST_FORMAT_VERSION = ANIM_AUDIO_FORMAT_VERSION
 MAX_OBJECTS = 64
 CONFETTI_SPAWN_HEIGHT_DEFAULT = 250.0
 CONFETTI_SPAWN_HEIGHT_MIN = 100.0
@@ -968,6 +972,8 @@ class Project:
     weather: WeatherSettings = WEATHER_OFF
     # dolly.anim_timeline JSON; {} while the timeline holds no track.
     anim_timeline: dict = field(default_factory=dict)
+    # dolly.anim_audio track; None while it holds neither a file nor a marker.
+    anim_audio: dict | None = None
     # dolly.cinema settings; CINEMA_DEFAULT keeps the saved file unchanged.
     cinema: CinemaSettings = CINEMA_DEFAULT
     # Multi-camera cut switcher (see ShotCamera). Empty for a single-camera
@@ -1044,6 +1050,7 @@ class Project:
             raise ValueError(f"A shot can hold at most {MAX_OBJECTS} placed objects")
         validate_objects(self.objects, "Placed objects")
         anim_timeline.validate(self.anim_timeline)
+        anim_audio.validate(self.anim_audio)
         if not isinstance(self.cinema, CinemaSettings):
             raise ValueError("Cinematography settings are invalid")
         # A target uid whose object is gone simply resolves to nothing; deleting
@@ -1666,6 +1673,10 @@ class Project:
         if any(_ease_authored(key) for key in self.all_camera_keys()):
             version = EASE_FORMAT_VERSION
             particles_used = True
+        audio = anim_audio.validate(self.anim_audio)
+        if audio:
+            version = ANIM_AUDIO_FORMAT_VERSION
+            particles_used = True
         return {
             "format": FORMAT_NAME,
             "version": version,
@@ -1683,6 +1694,7 @@ class Project:
             **({"objects": [obj.to_dict() for obj in self.objects]} if self.objects else {}),
             **({"weather": self.weather.to_dict()} if weather_used else {}),
             **({"anim_timeline": anim} if anim else {}),
+            **({"anim_audio": audio} if audio else {}),
             **({"cinema": self.cinema.to_dict()} if cinema_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
@@ -1744,6 +1756,8 @@ class Project:
             allowed += ("cinema",)
         if version >= MULTICAM_FORMAT_VERSION:
             allowed += ("cameras", "camera_cuts", "active_camera")
+        if version >= ANIM_AUDIO_FORMAT_VERSION:
+            allowed += ("anim_audio",)
         _members(obj, allowed, "project")
         keyframes = _parse_keyframes(obj.get("keyframes", []), version)
         tracks: list[CvarTrack] = []
@@ -1788,6 +1802,7 @@ class Project:
                       weather=(WeatherSettings.from_dict(obj["weather"])
                                if "weather" in obj else WEATHER_OFF),
                       anim_timeline=anim_timeline.validate(obj.get("anim_timeline")),
+                      anim_audio=anim_audio.validate(obj.get("anim_audio")),
                       cinema=(CinemaSettings.from_dict(obj["cinema"])
                               if "cinema" in obj else CINEMA_DEFAULT))
         cameras = _parse_cameras(obj.get("cameras", []), version)

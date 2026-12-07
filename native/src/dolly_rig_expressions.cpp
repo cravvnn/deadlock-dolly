@@ -1025,13 +1025,28 @@ FaceChannels face_channels(const Pose& pose) noexcept {
     // The manual sliders add on top of the preset.
     const float blink = amount(Detail::Blink), squint = amount(Detail::Squint),
                 smile = amount(Detail::Smile), brows = amount(Detail::Brows);
+    // FaceLR: per-side asymmetry (left minus right halves) and the sided
+    // cheeks, so a captured wink or half smirk reconstructs exactly.
+    const float side[2] = {1.0f, -1.0f};
+    const float blink_d = amount(Detail::BlinkDelta), squint_d = amount(Detail::SquintDelta),
+                smile_d = amount(Detail::SmileDelta), brows_d = amount(Detail::BrowsDelta);
+    const float cheek[2] = {amount(Detail::CheekL), amount(Detail::CheekR)};
     for (int s = 0; s < 2; ++s) {
-        c.blink[s] = std::clamp(c.blink[s] + blink, -1.0f, 1.0f);
-        c.squint[s] = std::clamp(c.squint[s] + squint, -1.0f, 1.0f);
-        c.smile[s] = std::clamp(c.smile[s] + smile, -1.0f, 1.0f);
-        c.cheek[s] = std::clamp(c.cheek[s], 0.0f, 1.0f);
-        c.brows[s] = std::clamp(c.brows[s] + brows, -1.0f, 1.0f);
+        c.blink[s] = std::clamp(c.blink[s] + blink + side[s] * blink_d, -1.0f, 1.0f);
+        c.squint[s] = std::clamp(c.squint[s] + squint + side[s] * squint_d, -1.0f, 1.0f);
+        c.smile[s] = std::clamp(c.smile[s] + smile + side[s] * smile_d, -1.0f, 1.0f);
+        c.cheek[s] = std::clamp(c.cheek[s] + cheek[s], 0.0f, 1.0f);
+        c.brows[s] = std::clamp(c.brows[s] + brows + side[s] * brows_d, -1.0f, 1.0f);
     }
+    const float upper = amount(Detail::UpperLip), lower = amount(Detail::LowerLip);
+    if (upper > 0.0f)
+        c.upper_lip += upper;
+    else
+        c.press -= upper;
+    if (lower > 0.0f)
+        c.lower_lip += lower;
+    else
+        c.chin -= lower;
     c.tilt = std::clamp(c.tilt + amount(Detail::BrowTilt), -1.0f, 1.0f);
     c.sneer = std::clamp(c.sneer + amount(Detail::Sneer), 0.0f, 1.0f);
     c.pucker = std::clamp(c.pucker + amount(Detail::MouthPucker), -1.0f, 1.0f);

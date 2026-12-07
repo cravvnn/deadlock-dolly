@@ -278,7 +278,8 @@ def hero_prop_index(project, index, identity) -> int:
 
 
 def toggle_hero_prop(project, index, identity):
-    """Spawn hero prop ``identity`` onto the character at ``index`` (its
+    """Spawn hero prop ``identity`` (any ``HERO_PROPS`` entry, not only the
+    character's own signature props) onto the character at ``index`` (its
     attach point, its curated offset), or remove it when the character
     already holds it. Returns ``(project, added)``."""
     from . import hero_props
@@ -289,9 +290,10 @@ def toggle_hero_prop(project, index, identity):
     character = current[index]
     if not character.is_character:
         raise ValueError("Only a placed character can hold a hero prop")
-    if isinstance(identity, bool) or not isinstance(identity, int) \
-            or identity not in hero_props.props_for(character.model):
-        raise ValueError("Choose one of this hero's props")
+    # Cross-hero equipping: any curated entry, except a copy of the
+    # character's own model.
+    if not hero_props.can_hold(character.model, identity):
+        raise ValueError("Choose one of the hero props")
     held = hero_prop_index(project, index, identity)
     if held >= 0:
         return remove(project, held), False

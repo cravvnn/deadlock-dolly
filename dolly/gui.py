@@ -75,7 +75,7 @@ from dolly import capture_estimate
 from dolly.video_export import (ACTIVE_STATES, BITRATE_PRESETS, CODEC_BY_KEY, CODEC_CHOICES,
                                 CODEC_LABEL_TO_KEY, CONTAINER_CHOICES, CONTAINER_LABEL_TO_KEY,
                                 DEFAULT_CODEC_KEY, DEFAULT_CONTAINER, LOST_FRAMES_ERROR, VideoExport, VideoOptions,
-                                bundled_ffmpeg_path, default_video_path, format_video_status,
+                                bundled_ffmpeg_path, default_ffmpeg_path, default_video_path, format_video_status,
                                 recording_ready, resolve_container, resolve_ffmpeg, safe_stem,
                                 video_suffix)
 
@@ -711,8 +711,9 @@ class DollyApp:
         self.video_layer_players = tk.BooleanVar(value=False)
         self.video_layer_effects = tk.BooleanVar(value=False)
         self.video_export_speed = tk.StringVar(value="1")
-        _bundled_ffmpeg = bundled_ffmpeg_path()
-        self.ffmpeg_path = tk.StringVar(value=self.app_settings.ffmpeg_path or (str(_bundled_ffmpeg) if _bundled_ffmpeg else ""))
+        _saved_ffmpeg = resolve_ffmpeg(self.app_settings.ffmpeg_path)
+        _active_ffmpeg = _saved_ffmpeg or default_ffmpeg_path()
+        self.ffmpeg_path = tk.StringVar(value=str(_active_ffmpeg) if _active_ffmpeg else "")
         self.video_status_text = tk.StringVar(value="Launch a replay to record video.")
         # Measured capture speed of this session's finished takes (the estimate's time).
         self._take_rates = capture_estimate.RateMemory()
@@ -955,6 +956,7 @@ class DollyApp:
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=self._show_keybinds)
         file_menu.add_command(label="Face Capture…", command=self._open_face_capture)
+        file_menu.add_command(label="Import Anim Audio…", command=self._browse_anim_audio)
         file_menu.add_command(label="Export diagnostics…", command=self._diagnostics)
         file_menu.add_command(label="Check Native DOF support", command=self._check_dof)
         file_menu.add_command(label="Refresh 3D character previews",
@@ -1427,9 +1429,9 @@ class DollyApp:
                      "mov": (("QuickTime movie", "*.mov"),)}[
                          resolve_container(codec_key, container,
                                            ffmpeg_available=self._ffmpeg_available())]
-        path = filedialog.asksaveasfilename(parent=self.root, title="Record video", defaultextension=suffix,
-                                          initialdir=str(current.parent), initialfile=current.name,
-                                          filetypes=filetypes, confirmoverwrite=False)
+        path = _run_file_dialog(self, filedialog.asksaveasfilename, parent=self.root, title="Record video", defaultextension=suffix,
+                                initialdir=str(current.parent), initialfile=current.name,
+                                filetypes=filetypes, confirmoverwrite=False)
         if path:
             self.video_path.set(path)
             self._remember_export_folder()
@@ -1483,7 +1485,8 @@ class DollyApp:
             self._renderlock_status(str(exc))
             return
         if destination is None:
-            destination = filedialog.asksaveasfilename(parent=self.root, title="Export for RenderLock",
+            destination = _run_file_dialog(
+                self, filedialog.asksaveasfilename, parent=self.root, title="Export for RenderLock",
                 defaultextension=".crav", initialfile="shot.crav",
                 filetypes=(("RenderLock camera", "*.crav"),))
             if not destination:
@@ -1650,7 +1653,8 @@ class DollyApp:
         if self.busy or self.video_export.status().get("state") in ACTIVE_STATES:
             return
         current = Path(self.ffmpeg_path.get()) if self.ffmpeg_path.get() else None
-        path = filedialog.askopenfilename(
+        path = _run_file_dialog(
+            self, filedialog.askopenfilename,
             parent=self.root, title="Select ffmpeg.exe",
             initialdir=str(current.parent) if current and current.parent.is_dir() else None,
             filetypes=(("FFmpeg", "ffmpeg.exe"), ("Executable", "*.exe"), ("All files", "*.*")))
@@ -1659,7 +1663,7 @@ class DollyApp:
             self._save_ffmpeg_preference()
 
     def _browse_players_scratch(self):
-        folder = filedialog.askdirectory(parent=self.root, title="Players scratch folder")
+        folder = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Players scratch folder")
         if folder:
             self.players_scratch.set(folder)
 
@@ -2138,6 +2142,11 @@ class DollyApp:
                         folder = audio.finish(status)
                         if folder:
                             status = {**status, "reconstructed_folder": str(folder)}
+                        # Bundled game audio is muxed in; mix the shot's
+                        # opted-in Anim audio track on top of it.
+                        mux_bundled = getattr(self.video_export, "mux_bundled_anim_audio", None)
+                        if callable(mux_bundled):
+                            status = mux_bundled(status, getattr(audio, "video", None))
                 except BaseException as exc:
                     try:
                         exited = self.controller.status().get("game_running") is False
@@ -2929,7 +2938,7 @@ class DollyApp:
             self._configure_reshade(automatic=True)
 
     def _browse_reshade(self):
-        path = filedialog.askopenfilename(parent=self.root, title="Choose the ReShade runtime", filetypes=(("ReShade runtime", "*.dll"),))
+        path = _run_file_dialog(self, filedialog.askopenfilename, parent=self.root, title="Choose the ReShade runtime", filetypes=(("ReShade runtime", "*.dll"),))
         if path:
             self._select_reshade_runtime(path)
 
@@ -2964,7 +2973,7 @@ class DollyApp:
         return True
 
     def _browse_reshade_library(self):
-        path = filedialog.askdirectory(parent=self.root, title="Choose the ReShade FX library folder")
+        path = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Choose the ReShade FX library folder")
         if path:
             self._select_reshade_library(path)
 
@@ -3229,7 +3238,7 @@ class DollyApp:
             self.status_text.set("Replay selected. Press START to begin.")
 
     def _browse_replay_folder(self):
-        folder = filedialog.askdirectory(parent=self.root, title="Choose replay folder", initialdir=self.replay_folder.get() or None)
+        folder = _run_file_dialog(self, filedialog.askdirectory, parent=self.root, title="Choose replay folder", initialdir=self.replay_folder.get() or None)
         if folder:
             self.replay_folder.set(folder)
             self._refresh_replays()
@@ -4018,6 +4027,8 @@ class DollyApp:
         return self._submit(label, function)
 
     def _disconnect(self):
+        from .editor_dispatch import anim_audio_stop
+        anim_audio_stop(self)
         def disconnect():
             return self._session_operation("Disconnecting", self.controller.disconnect)
         if self.busy:
@@ -4942,13 +4953,18 @@ class DollyApp:
         if getattr(self, "_sky_dialog_open", False):
             return
         root = getattr(self, "root", None)
+        wc = getattr(self, "window_chrome", None)
+        frameless = wc is not None and wc.active
         topmost = None
         try:
             if root is not None:
                 try:
-                    topmost = bool(root.attributes("-topmost"))
-                    root.deiconify()
-                    root.attributes("-topmost", True)
+                    if frameless:
+                        wc.restore()
+                    else:
+                        topmost = bool(root.attributes("-topmost"))
+                        root.deiconify()
+                        root.attributes("-topmost", True)
                     root.lift()
                     root.focus_force()
                 except (tk.TclError, AttributeError):
@@ -4961,9 +4977,107 @@ class DollyApp:
                     root.attributes("-topmost", topmost)
                 except (tk.TclError, AttributeError):
                     pass
-                wc = getattr(self, "window_chrome", None)
                 if wc is not None:
                     wc.restyle()
+
+    def _browse_anim_audio(self):
+        """The Anim dock's M menu (or File) asked for Import audio: the desktop
+        file picker, brought in front of the game. Cancelling keeps the track."""
+        self._anim_audio_dialog_pending = False
+        if getattr(self, "_anim_audio_dialog_open", False):
+            return
+        root = getattr(self, "root", None)
+        wc = getattr(self, "window_chrome", None)
+        frameless = wc is not None and wc.active
+        topmost = None
+        try:
+            if root is not None:
+                try:
+                    if frameless:
+                        wc.restore()
+                    else:
+                        topmost = bool(root.attributes("-topmost"))
+                        root.deiconify()
+                        root.attributes("-topmost", True)
+                    root.lift()
+                    root.focus_force()
+                except (tk.TclError, AttributeError):
+                    topmost = None
+            self._anim_audio_browse()
+        finally:
+            self._anim_audio_dialog_pending = False
+            if root is not None and topmost is not None:
+                try:
+                    root.attributes("-topmost", topmost)
+                except (tk.TclError, AttributeError):
+                    pass
+                if wc is not None:
+                    wc.restyle()
+
+    def _anim_audio_browse(self):
+        from . import anim_audio
+        from .editor_dispatch import anim_audio_ffmpeg, anim_audio_load_samples, anim_audio_stop
+
+        self._anim_audio_dialog_open = True
+        try:
+            path = _run_file_dialog(
+                self, filedialog.askopenfilename,
+                parent=self.root, title="Import Anim audio",
+                filetypes=(("Audio", "*.wav *.mp3 *.ogg *.flac *.m4a *.aac *.opus"),
+                           ("All files", "*.*")))
+        finally:
+            self._anim_audio_dialog_open = False
+        if not path:
+            self.status_text.set("Anim audio import cancelled; the track is unchanged.")
+            return
+        path = os.path.normpath(os.path.abspath(path))
+        ffmpeg = anim_audio_ffmpeg(self)
+        base = getattr(self.project, "anim_audio", None)
+
+        def work():
+            return anim_audio.load_track_with_samples(base, path, ffmpeg=ffmpeg)
+
+        def done(loaded):
+            from .editor_dispatch import _scene_changed
+            track, samples, rate = loaded
+            anim_audio_stop(self)
+            validated = anim_audio.validate(track)
+            self.project = replace(self.project, anim_audio=validated)
+            bpm = (validated or {}).get("bpm", 0.0)
+            detail = f" · {bpm:.0f} BPM" if bpm else ""
+            _scene_changed(self, lambda: editor_session.configure(self),
+                           f"Anim audio: {Path(path).name}{detail}.")
+            anim_audio_load_samples(self, path, samples, rate)
+
+        self._submit("Analyzing Anim audio", work, done)
+
+    def _anim_set_playing(self, playing):
+        """Start or pause the in-game Anim dock's playback (Face Capture's
+        "Sync with Anim playback"): a new remote Play request the dock picks
+        up from the DLYAUD01 block."""
+        self._anim_remote_play_seq = (int(getattr(self, "_anim_remote_play_seq", 0) or 0) + 1)             & 0xFFFFFFFF
+        self._anim_remote_play_want = bool(playing)
+        self._anim_playing = bool(playing)
+        try:
+            editor_session.configure(self)
+        except Exception:  # a closed or old bridge must not block the desktop
+            LOG.debug("Anim playback request publication skipped", exc_info=True)
+        return True
+
+    def _close_anim_audio(self):
+        player, self._anim_audio_player = getattr(self, "_anim_audio_player", None), None
+        if player is not None:
+            try:
+                player.close()
+            except Exception:
+                LOG.debug("Anim audio player cleanup failed during shutdown", exc_info=True)
+        module = sys.modules.get("dolly.anim_audio")
+        shutdown = getattr(module, "shutdown_all_players", None) if module is not None else None
+        if callable(shutdown):
+            try:
+                shutdown()
+            except Exception:
+                LOG.debug("Anim audio shutdown failed", exc_info=True)
 
     def _sky_browse(self):
         def operation():
@@ -5167,8 +5281,12 @@ class DollyApp:
             status = self.controller.status()
             self._handle_game_exit(status)
             self.playing = bool(status.get("playing"))
+            was_connected = bool(getattr(self, "_poll_connected", False))
             connected = bool(status.get("connected"))
             self._poll_connected = connected
+            if was_connected and not connected:
+                from .editor_dispatch import anim_audio_stop
+                anim_audio_stop(self)
             stage = str(status.get("startup_stage", "not_launched"))
             stage_labels = {
                 "not_launched": "Game not launched",
@@ -5384,7 +5502,29 @@ class DollyApp:
             self._native_visualization_cache = None
             if hasattr(self, "debug_view"):
                 _set_var(self.debug_view, debug_view_label(DEBUG_VIEW_DEFAULT))
-            if self.root.state() == 'iconic':
+            # If Deadlock exits while a multi-pass layered export is queued
+            # (e.g., while a Players encode is finishing), drop any remaining
+            # game-capture passes so completing the encode does not try to
+            # launch a new layer pass against a closed game.
+            if (getattr(self, "_layer_queue", None) or getattr(self, "_active_layer_take", None)
+                    or getattr(self, "_pending_combine", None)):
+                had_pending = bool(getattr(self, "_layer_queue", None))
+                self._layer_queue = []
+                self._active_layer_take = None
+                self._pending_combine = None
+                self._pending_auto_play = False
+                self._auto_finish_layered = False
+                if had_pending:
+                    self._log("Deadlock closed before the remaining layer passes ran.")
+            wc = getattr(self, 'window_chrome', None)
+            if wc is not None and wc.active:
+                minimized = wc.minimized()
+            else:
+                try:
+                    minimized = self.root.state() == 'iconic'
+                except (tk.TclError, AttributeError):
+                    minimized = False
+            if minimized:
                 self._restore_from_taskbar()
             if self.startup_cancel is not None:
                 if status.get('startup_stage') == 'failed':
@@ -5647,7 +5787,7 @@ class DollyApp:
             self._refresh_replays()
 
     def _browse_game(self):
-        path = filedialog.askopenfilename(parent=self.root, title="Find Deadlock executable", filetypes=(("Deadlock executable", "*.exe"), ("All files", "*.*")))
+        path = _run_file_dialog(self, filedialog.askopenfilename, parent=self.root, title="Find Deadlock executable", filetypes=(("Deadlock executable", "*.exe"), ("All files", "*.*")))
         if path:
             self.game_path.set(path)
             self.replay_folder.set(str(find_replay_folder(path)))
@@ -5655,7 +5795,7 @@ class DollyApp:
                 self._refresh_replays()
 
     def _browse_demo(self):
-        path = filedialog.askopenfilename(parent=self.root, title="Choose local replay", filetypes=(("Deadlock replay", "*.dem"),))
+        path = _run_file_dialog(self, filedialog.askopenfilename, parent=self.root, title="Choose local replay", filetypes=(("Deadlock replay", "*.dem"),))
         if path:
             self.demo_path.set(path)
             self.replay_folder.set(str(Path(path).parent))
@@ -5670,7 +5810,8 @@ class DollyApp:
             self._error("Replay repair", ValueError("Choose a replay to repair first."))
             return
         source = Path(selected)
-        destination = filedialog.asksaveasfilename(
+        destination = _run_file_dialog(
+            self, filedialog.asksaveasfilename,
             parent=self.root, title="Save experimental repaired replay",
             initialdir=str(source.parent), initialfile=source.stem + "-repaired.dem",
             defaultextension=".dem", filetypes=(("Deadlock replay", "*.dem"),))
@@ -7125,7 +7266,11 @@ class DollyApp:
         )
 
     def _restore_shot_history(self, state, redo):
+        prev_audio = getattr(self.project, "anim_audio", None)
         self.project = state.project
+        if getattr(self.project, "anim_audio", None) != prev_audio:
+            from .editor_dispatch import anim_audio_stop
+            anim_audio_stop(self)
         self.dirty = self.shot_history.is_dirty(self.project)
         self._native_editor_config_cache = None
         self._native_attach_cache = None
@@ -7166,6 +7311,8 @@ class DollyApp:
 
     def _reset_project_fresh(self):
         """Clear the open shot/scene to a fresh Untitled shot without prompting."""
+        from .editor_dispatch import anim_audio_stop
+        anim_audio_stop(self)
         self.project = Project(name="Untitled shot", keyframes=[], tracks=[],
                                interpolation=self.interpolation.get())
         self.shot_history.reset(self.project)
@@ -7199,6 +7346,8 @@ class DollyApp:
             project, source_version = Project.load_versioned(path)
             legacy_project = source_version == 1
             project.validate()
+            from .editor_dispatch import anim_audio_stop
+            anim_audio_stop(self)
             self.project = project
             self.shot_history.reset(self.project)
             self._native_camera_page = 0
@@ -7346,6 +7495,12 @@ class DollyApp:
                 fc_win.close()
             except Exception:
                 pass
+        player = getattr(self, "_anim_audio_player", None)
+        if player is not None:
+            try:
+                player.stop()
+            except Exception:
+                LOG.debug("Anim audio stop failed while closing", exc_info=True)
         self._cancel_renderlock_export()
         if self.busy:
             messagebox.showinfo("Operation in progress", "Wait for the current operation to finish before closing Dolly.", parent=self.root)
@@ -7448,6 +7603,7 @@ class DollyApp:
                         fn()
                     except Exception:
                         LOG.debug("Face capture backend shutdown failed", exc_info=True)
+        self._close_anim_audio()
         presence = getattr(self, "_discord_presence", None)
         if presence is not None:
             try:
@@ -7518,7 +7674,9 @@ def _run_file_dialog(app, opener, *args, **kwargs):
                 from ctypes import wintypes
                 user32 = ctypes.windll.user32
                 wc = getattr(app, "window_chrome", None)
-                raw_hwnd = wc.hwnd if (wc is not None and wc.active) else int(root.wm_frame(), 16)
+                raw_hwnd = (getattr(wc.hwnd, "value", wc.hwnd)
+                            if (wc is not None and wc.active and wc.hwnd)
+                            else int(root.wm_frame(), 16))
                 if raw_hwnd:
                     hwnd = wintypes.HWND(raw_hwnd)
                     if user32.IsIconic(hwnd) and wc is not None:
@@ -7543,8 +7701,8 @@ def _run_file_dialog(app, opener, *args, **kwargs):
             if user32 is not None and hwnd is not None and was_visible:
                 try:
                     user32.EnableWindow(hwnd, True)
-                    # HWND_TOP = 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
-                    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+                    if wc is not None and wc.active and user32.IsIconic(hwnd):
+                        wc.restore()
                     user32.BringWindowToTop(hwnd)
                     user32.SetForegroundWindow(hwnd)
                 except Exception:

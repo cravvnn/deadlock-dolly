@@ -77,6 +77,11 @@ struct SandboxGizmoDrag {
     // one; without it the move falls back to the plain move.
     bool surface_snap = false;
     bool surface_hit = false;
+    // This frame's snap target: the world point and whether it came from the
+    // depth surface (0: roofs, stairs, props) or the map ground plane (1); the
+    // viewport marks it with a ring and a Surface / Ground badge.
+    int surface_source = -1;
+    double surface_point[3]{};
     // The frame the modal HUD pill / axis guide was last drawn (tests).
     int hud_frame = -1;
     int guide_frame = -1;
@@ -153,6 +158,7 @@ struct SandboxUiState {
     std::uint64_t multi_select_mask = 0;
     int group_pivot_mode = 0;
     bool drop_to_surface_req = false;
+    bool drop_hide_active = false;
     int drop_wait_frames = 0;
     // Last hovered Move axis (-1 none, 0/1/2 world X/Y/Z). Recomputed each
     // frame from the pointer so the highlight tracks the arrows exactly.
@@ -403,6 +409,19 @@ struct SandboxUiState {
     bool attach_keep_world = true;
     bool attach_bone_browse = false;
     char attach_bone_search[48]{};
+    // Character inspector Props & weapons: the character's own signature
+    // props (rig::hero_props_for, rebuilt only when the row's model changes),
+    // the Give Prop / Weapon popup's search text, and the toggle shown while a
+    // click travels to the editor (action 179).
+    struct HeroPropEdit {
+        std::uint32_t uid = 0;
+        std::string model;
+        std::vector<std::size_t> signature;
+        int prop = -1;
+        bool held = false;
+        double until = -1;
+        char search[48]{};
+    } hero_prop;
     // Rig drawer of a placed character: region filter (rig::Region;
     // Region::Count is "All", the main control bones), the picked bone key and
     // the viewport bone dots (click one to pick it).

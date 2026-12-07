@@ -609,8 +609,12 @@ def arkit_to_rig_pose(
 ) -> dict[str, dict[str, float | int]]:
     """Map Apple ARKit 52 + head/eye angles (in degrees) onto a Deadlock Dolly ``rig_pose`` patch.
 
-    The returned dict contains ``controls``, ``face``, and ``face_expr`` sub-dicts
-    clamped strictly to ``rig_pose.CONTROL_RANGES`` and ``rig_pose.DETAIL_RANGES``.
+    The returned dict contains ``controls``, ``face``, ``face_expr`` and (with
+    ``drive_morphs``) ``face_lr`` sub-dicts clamped strictly to
+    ``rig_pose.CONTROL_RANGES`` and ``rig_pose.DETAIL_RANGES``. ``face_lr``
+    carries half the left-minus-right difference of the sided shapes, so
+    native ``face_channels`` rebuilds each side exactly (symmetric + delta on
+    the left, symmetric - delta on the right).
     """
     he = head_eyes or {}
     g = max(0.0, min(2.5, float(gain)))
@@ -631,6 +635,7 @@ def arkit_to_rig_pose(
     controls: dict[str, float] = {}
     face: dict[str, int] = {}
     face_expr: dict[str, int] = {}
+    face_lr: dict[str, int] = {}
 
     if drive_head and ("headYaw" in he or "headPitch" in he):
         yaw_deg = float(he.get("headYaw", 0.0)) * hg
@@ -660,15 +665,17 @@ def arkit_to_rig_pose(
 
     if drive_morphs:
         blink = 0.5 * (_b("eyeBlinkLeft") + _b("eyeBlinkRight")) * 100.0 * g
-        smile = (0.5 * (_b("mouthSmileLeft") + _b("mouthSmileRight"))
-                 - 0.5 * (_b("mouthFrownLeft") + _b("mouthFrownRight"))) * 100.0 * g
-        brow_up = max(_b("browInnerUp"), 0.5 * (_b("browOuterUpLeft") + _b("browOuterUpRight")))
-        brow_down = 0.5 * (_b("browDownLeft") + _b("browDownRight"))
-        brows = (brow_up - brow_down) * 100.0 * g
+        smile_l = _b("mouthSmileLeft") - _b("mouthFrownLeft")
+        smile_r = _b("mouthSmileRight") - _b("mouthFrownRight")
+        smile = 0.5 * (smile_l + smile_r) * 100.0 * g
+        brows_l = max(_b("browInnerUp"), _b("browOuterUpLeft")) - _b("browDownLeft")
+        brows_r = max(_b("browInnerUp"), _b("browOuterUpRight")) - _b("browDownRight")
+        brows = 0.5 * (brows_l + brows_r) * 100.0 * g
         jaw = _b("jawOpen") * (1.0 - 0.35 * _b("mouthClose")) * 100.0 * g
 
-        squint = (0.5 * (_b("eyeSquintLeft") + _b("eyeSquintRight"))
-                  - 0.5 * (_b("eyeWideLeft") + _b("eyeWideRight"))) * 100.0 * g
+        squint_l = _b("eyeSquintLeft") - _b("eyeWideLeft")
+        squint_r = _b("eyeSquintRight") - _b("eyeWideRight")
+        squint = 0.5 * (squint_l + squint_r) * 100.0 * g
         sneer = max(_b("noseSneerLeft"), _b("noseSneerRight")) * 100.0 * g
         pucker = (max(_b("mouthPucker"), _b("mouthFunnel") * 0.85)
                   - 0.5 * (_b("mouthStretchLeft") + _b("mouthStretchRight"))) * 100.0 * g
@@ -688,7 +695,46 @@ def arkit_to_rig_pose(
         face_expr["jaw_side"] = _det("jaw_side", jaw_side)
         face_expr["tongue"] = _det("tongue", tongue)
 
-    return {"controls": controls, "face": face, "face_expr": face_expr}
+        # Asymmetry: the midpoint rides the symmetric sliders above, the half
+        # difference rides face_lr (+ left, - right).
+        def _half_delta(left: float, right: float) -> float:
+            return 0.5 * (left - right) * 100.0 * g
+
+        face_lr["blink_delta"] = _det("blink_delta",
+                                      _half_delta(_b("eyeBlinkLeft"), _b("eyeBlinkRight")))
+        face_lr["smile_delta"] = _det("smile_delta", _half_delta(smile_l, smile_r))
+        face_lr["brows_delta"] = _det("brows_delta", _half_delta(brows_l, brows_r))
+        face_lr["squint_delta"] = _det("squint_delta", _half_delta(squint_l, squint_r))
+        face_lr["cheek_l"] = _det("cheek_l", _b("cheekSquintLeft") * 100.0 * g)
+        face_lr["cheek_r"] = _det("cheek_r", _b("cheekSquintRight") * 100.0 * g)
+        face_lr["upper_lip"] = _det("upper_lip", (
+            0.5 * (_b("mouthUpperUpLeft") + _b("mouthUpperUpRight"))
+            - 0.5 * (_b("mouthPressLeft") + _b("mouthPressRight"))) * 100.0 * g)
+        face_lr["lower_lip"] = _det("lower_lip", (
+            0.5 * (_b("mouthLowerDownLeft") + _b("mouthLowerDownRight"))
+            - _b("mouthShrugLower")) * 100.0 * g)
+
+    return {"controls": controls, "face": face, "face_expr": face_expr, "face_lr": face_lr}
+
+
+def face_asymmetry(patch: dict | None) -> dict[str, tuple[int, int]]:
+    """Per-side ``(left, right)`` percentages of the sided face channels that
+    a ``face_lr`` block splits (only the ones that differ)."""
+    patch = patch or {}
+    face = patch.get("face") or {}
+    expr = patch.get("face_expr") or {}
+    lr = patch.get("face_lr") or {}
+    result: dict[str, tuple[int, int]] = {}
+    for label, base, delta in (("Blink", face.get("blink", 0), lr.get("blink_delta", 0)),
+                               ("Smile", face.get("smile", 0), lr.get("smile_delta", 0)),
+                               ("Brows", face.get("brows", 0), lr.get("brows_delta", 0)),
+                               ("Squint", expr.get("squint", 0), lr.get("squint_delta", 0))):
+        if delta:
+            result[label] = (int(max(-100, min(100, base + delta))),
+                             int(max(-100, min(100, base - delta))))
+    if lr.get("cheek_l", 0) != lr.get("cheek_r", 0):
+        result["Cheek"] = (int(lr.get("cheek_l", 0)), int(lr.get("cheek_r", 0)))
+    return result
 
 
 def _pose_patch_vector(patch: dict[str, dict[str, float | int]]) -> tuple[float, ...]:
@@ -696,6 +742,7 @@ def _pose_patch_vector(patch: dict[str, dict[str, float | int]]) -> tuple[float,
     controls = patch.get("controls") or {}
     face = patch.get("face") or {}
     expr = patch.get("face_expr") or {}
+    lr = patch.get("face_lr") or {}
     return (
         float(controls.get("head_yaw", 0.0)),
         float(controls.get("head_pitch", 0.0)),
@@ -711,6 +758,7 @@ def _pose_patch_vector(patch: dict[str, dict[str, float | int]]) -> tuple[float,
         float(expr.get("brow_tilt", 0.0)),
         float(expr.get("jaw_side", 0.0)),
         float(expr.get("tongue", 0.0)),
+        *(float(lr.get(name, 0.0)) for name in rig_pose.GROUP_DETAILS["face_lr"]),
     )
 
 
@@ -772,6 +820,76 @@ def decimate_face_frames(
     return filtered
 
 
+# The layers a facial take owns: the head turn and every face detail group.
+FACE_TAKE_GROUPS = ("face", "face_expr", "face_lr")
+FACE_TAKE_CONTROLS = ("head_yaw", "head_pitch")
+
+
+def _is_face_only_key(key: dict) -> bool:
+    """Whether a Pose key holds nothing but facial-take layers (head turn and
+    face groups): no body controls, bones, hands, extras, IK or cloth."""
+    if key.get("cloth") is not None:
+        return False
+    for layer, value in (key.get("pose") or {}).items():
+        if not value:
+            continue
+        if layer in FACE_TAKE_GROUPS:
+            continue
+        if layer == "controls" and set(value) <= set(FACE_TAKE_CONTROLS):
+            continue
+        return False
+    return True
+
+
+def _sample_face_patch(take: list[tuple[float, dict]], t: float) -> dict:
+    """The facial take linearly interpolated at timeline time ``t`` (held at
+    either end). ``take`` is sorted ``(time, patch)``."""
+    if t <= take[0][0]:
+        return take[0][1]
+    if t >= take[-1][0]:
+        return take[-1][1]
+    for (t0, a), (t1, b) in zip(take, take[1:]):
+        if t0 <= t <= t1:
+            break
+    u = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+    result: dict[str, dict] = {}
+    for group in set(a) | set(b):
+        block_a, block_b = a.get(group) or {}, b.get(group) or {}
+        block = {}
+        for name in set(block_a) | set(block_b):
+            va, vb = float(block_a.get(name, 0.0)), float(block_b.get(name, 0.0))
+            value = va + (vb - va) * u
+            if group == "controls":
+                lo, hi = rig_pose.CONTROL_RANGES[name]
+                block[name] = round(_clamp(value, lo, hi), 2)
+            elif name == "look_at":
+                block[name] = int(block_a.get(name, 0) if u < 0.5 else block_b.get(name, 0))
+            else:
+                lo, hi = rig_pose.DETAIL_RANGES[name]
+                block[name] = int(round(_clamp(value, float(lo), float(hi))))
+        result[group] = block
+    return result
+
+
+def _merge_face_patch(pose: dict, patch: dict) -> dict:
+    """``pose`` with only the take's head turn and face groups replaced."""
+    merged = dict(pose or {})
+    for group in ("controls", *FACE_TAKE_GROUPS):
+        if not patch.get(group):
+            continue
+        existing = dict(merged.get(group) or {})
+        if group == "face_expr":
+            # Avoid stacking a static preset on top of live captured morphs.
+            existing.pop("preset", None)
+            existing.pop("strength", None)
+        if group == "controls":
+            existing.update({k: v for k, v in patch[group].items() if k in FACE_TAKE_CONTROLS})
+        else:
+            existing.update(patch[group])
+        merged[group] = existing
+    return merged
+
+
 def record_face_take_to_timeline(
     timeline: dict | None,
     uid: int,
@@ -782,8 +900,16 @@ def record_face_take_to_timeline(
     epsilon: float = 3.0,
     min_dt: float = 0.05,
     easing: str = anim_timeline.DEFAULT_EASING,
+    replace_range: bool = True,
 ) -> tuple[dict, int]:
     """Decimate a recorded facial take and capture Pose keyframes onto ``timeline``.
+
+    With ``replace_range`` the take owns its span: ``uid``'s earlier
+    face-only keys inside it are dropped, keys that also pose the body keep
+    every body layer and only take the recorded head turn and face (sampled
+    at their time), and each new key starts from the body pose the timeline
+    evaluates there (else ``base_pose``) so the body never snaps back. One
+    returned timeline, so the whole take is a single Undo step.
 
     Returns ``(updated_timeline, keys_written)``.
     """
@@ -791,30 +917,60 @@ def record_face_take_to_timeline(
     if not decimated:
         return anim_timeline.validate(timeline or {}), 0
     t_origin = decimated[0][0]
-    updated = timeline or {}
-    before_count = len((updated.get("poses") or []))
-    seen_times: list[float] = []
+
+    def _key_time(sample_t: float) -> float:
+        return round(max(0.0, float(start_time_s) + (sample_t - t_origin)), 4) + 0.0
+
+    take: list[tuple[float, dict]] = []
     for sample_t, patch in decimated:
-        key_t = round(max(0.0, float(start_time_s) + (sample_t - t_origin)), 4) + 0.0
+        key_t = _key_time(sample_t)
         if key_t > anim_timeline.DURATION_MAX:
             break
-        if seen_times and abs(key_t - seen_times[-1]) < anim_timeline.SAME_TIME:
+        if take and abs(key_t - take[-1][0]) < anim_timeline.SAME_TIME:
             continue
-        seen_times.append(key_t)
-        merged = dict(base_pose or {})
-        for group in ("controls", "face", "face_expr"):
-            if patch.get(group):
-                existing = dict(merged.get(group) or {})
-                if group == "face_expr":
-                    # Avoid stacking a static preset on top of live captured morphs.
-                    existing.pop("preset", None)
-                    existing.pop("strength", None)
-                existing.update(patch[group])
-                merged[group] = existing
-        normalized = rig_pose.validate(merged)
+        take.append((key_t, patch))
+    updated = anim_timeline.validate(timeline or {})
+    if not take:
+        return updated, 0
+
+    if replace_range:
+        t_start, t_end = take[0][0], take[-1][0]
+        # The dense take (not the decimated keys) for sampling under body keys.
+        dense = sorted(((_key_time(t), p) for t, p in samples), key=lambda pair: pair[0])
+        lo, hi = t_start - anim_timeline.SAME_TIME, t_end + anim_timeline.SAME_TIME
+        kept = []
+        for key in updated.get("poses", []):
+            if key["uid"] == uid and lo <= key["time_s"] <= hi:
+                if _is_face_only_key(key):
+                    continue  # a stale facial take over this span
+                key = dict(key)
+                key["pose"] = rig_pose.validate(
+                    _merge_face_patch(key["pose"], _sample_face_patch(dense, key["time_s"])))
+            kept.append(key)
+        updated = dict(updated)
+        updated["poses"] = kept
+        updated = anim_timeline.validate(updated)
+        body_timeline = updated
+        has_cloth = anim_timeline.has_cloth_track(body_timeline, uid)
+        for key_t, patch in take:
+            evaluated = anim_timeline.evaluate_pose(body_timeline, uid, key_t)
+            body = dict(evaluated) if evaluated is not None else dict(base_pose or {})
+            at = anim_timeline.key_at(updated, "poses", uid, key_t)
+            if at is not None and updated["poses"][at].get("cloth") is not None:
+                body["cloth"] = updated["poses"][at]["cloth"]  # keep the body key's cloth
+            elif has_cloth:
+                cloth_eval = anim_timeline.evaluate_cloth(body_timeline, uid, key_t)
+                if cloth_eval is not None:
+                    body["cloth"] = cloth_eval
+            normalized = rig_pose.validate(_merge_face_patch(body, patch))
+            updated, _idx = anim_timeline.capture_pose(updated, uid, key_t, normalized,
+                                                       easing=easing)
+        return updated, len(take)
+
+    for key_t, patch in take:
+        normalized = rig_pose.validate(_merge_face_patch(dict(base_pose or {}), patch))
         updated, _idx = anim_timeline.capture_pose(updated, uid, key_t, normalized, easing=easing)
-    written = max(len(seen_times), len(updated.get("poses", [])) - before_count)
-    return updated, len(seen_times)
+    return updated, len(take)
 
 
 @dataclass

@@ -26,7 +26,7 @@ physics, and VPK clip chaining, shape multi-camera cuts and After Effects-style
 2D Bezier curves, and export compositing-ready video, depth, and isolated layers
 — directly inside the game or from the desktop app.
 
-**Current source: 0.8.6-beta · Windows x64 · DirectX 11.**
+**Current source: 0.8.7-beta · Windows x64 · DirectX 11.**
 Native source changes need a matching rebuilt helper. The portable app includes
 Python and Tcl/Tk; no separate installation is needed.
 
@@ -290,6 +290,7 @@ separate terms in [assets/README.md](assets/README.md).
 ## Releases
 
 - [Downloads and published release notes](https://github.com/cravvnn/deadlock-dolly/releases)
+- [0.8.7-beta release notes](docs/RELEASE_NOTES_0.8.7-beta.md)
 - [0.8.6-beta release notes](docs/RELEASE_NOTES_0.8.6-beta.md)
 - [0.8.5-beta release notes](docs/RELEASE_NOTES_0.8.5-beta.md)
 - [0.8.4-beta release notes](docs/RELEASE_NOTES_0.8.4-beta.md)

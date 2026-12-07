@@ -273,7 +273,7 @@ static void pick_combo_row(ImGuiContext* ctx, ImGuiWindow* host, const char* com
     frame();
     frame();
     require(!ctx->OpenPopupStack.empty() && ctx->OpenPopupStack.back().Window,
-            "Combo pick: the dropdown did not open");
+            (std::string("Combo pick: the dropdown did not open: ") + combo).c_str());
     ImGuiWindow* list = ctx->OpenPopupStack.back().Window;
     // A tall list scrolls inside ##combo-scroll; the rows live there then.
     for (auto* window : ctx->Windows)
@@ -6128,6 +6128,10 @@ static void rig_tab_regressions(const char* output) {
         ctx->NavNextActivateId = drawer()->GetID("Attachment");
         frame();
         settle(10);
+        // The quick Give to row sits above the dropdown: bring it into view.
+        drawer()->Scroll.y = 9999.0f;
+        frame();
+        frame();
         // Character: Haze. Keep world pose (the default): the crate stays put.
         observed_actions.clear();
         pick_combo_row(ctx, drawer(), "##sandbox-attach-parent", 1, frame);
@@ -6223,9 +6227,70 @@ static void rig_tab_regressions(const char* output) {
         // A free prop picking None again sends nothing.
         publish([&](rig::PoseConfig& poses) { poses.entries.resize(1); });
         observed_actions.clear();
+        // Free again: the Give to row is back above the dropdown.
+        drawer()->Scroll.y = 9999.0f;
+        frame();
+        frame();
         pick_combo_row(ctx, drawer(), "##sandbox-attach-parent", 0, frame);
         settle(3);
         require(observed_actions.empty(), "Attachment: None on a free prop sent an action");
+        // Give to <nearest character>: one click attaches and snaps the free
+        // crate onto Haze's head (zero offset), one action 194.
+        observed_actions.clear();
+        ctx->NavNextActivateId = drawer()->GetID("Head##sandbox-give-to-2");
+        frame();
+        settle(3);
+        require(sent(rig::kAttachOpAttach, 1, std::uint32_t(rig::AttachPoint::Head)),
+                "Attachment: Give to Head did not send one attach to Head");
+        require(observed_actions[0].pose[0] == 0.0 && observed_actions[0].pose[1] == 0.0 &&
+                    observed_actions[0].pose[2] == 0.0,
+                "Attachment: Give to kept an offset instead of snapping");
+        observed_actions.clear();
+        // The character inspector: Give prop / weapon... lists every entry;
+        // one click on a universal weapon sends one action 179 for Haze.
+        sb.selected = 1;
+        sb.sequence += 1;
+        settle(10);
+        ctx->NavNextActivateId = drawer()->GetID("Give prop / weapon...##sandbox-give-prop");
+        frame();
+        settle(6);
+        ImGuiWindow* give_popup = nullptr;
+        for (auto* w : ctx->Windows)
+            if (w->Active && (w->Flags & ImGuiWindowFlags_Popup) &&
+                std::strncmp(w->Name, "##Popup_", 8) == 0)
+                give_popup = w;
+        require(give_popup != nullptr, "Props: Give prop / weapon did not open its popup");
+        {
+            std::size_t prop_count = 0;
+            const rig::HeroProp* table = rig::hero_props(prop_count);
+            std::size_t shield = prop_count;
+            for (std::size_t id = 0; id < prop_count; ++id)
+                if (std::strcmp(table[id].label, "Riot Shield") == 0)
+                    shield = id;
+            require(shield < prop_count, "Props: the Riot Shield entry is missing");
+            char row[40];
+            std::snprintf(row, sizeof(row), "##sandbox-give-prop-%zu", shield);
+            observed_actions.clear();
+            ImGuiWindow* give_list = nullptr;
+            for (auto* w : ctx->Windows)
+                if (w->Active && std::strstr(w->Name, "##sandbox-give-prop-list") != nullptr)
+                    give_list = w;
+            ctx->NavNextActivateId =
+                ImHashStr(row, 0, give_list ? give_list->ID : give_popup->ID);
+            frame();
+            settle(3);
+            require(observed_actions.size() == 1 &&
+                        observed_actions[0].action == dolly::EditorAction::SceneSandboxRigProp &&
+                        observed_actions[0].value == 1.0 &&
+                        observed_actions[0].pose[0] == double(shield),
+                    "Props: picking the Riot Shield did not send one action 179 for Haze");
+        }
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        settle(3);
+        sb.selected = 0;
+        sb.sequence += 1;
+        settle(6);
+        observed_actions.clear();
         info->bone_frames.clear();
         crate = free_crate;
         sb.selected = 1;

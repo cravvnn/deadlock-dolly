@@ -299,7 +299,7 @@ def _pose_key(value, label):
         raise ValueError(f"{label} must hold only {', '.join(_POSE_FIELDS)}")
     pose = rig_pose.validate(value.get("pose") or {}, f"{label} pose")
     if set(pose) - set(POSE_LAYERS):
-        raise ValueError(f"{label} pose holds only controls, bones, hands, face, extras, face_expr and ik")
+        raise ValueError(f"{label} pose holds only controls, bones, hands, face, extras, face_expr, face_lr and ik")
     if rig_pose.row_count(pose) + (value.get("cloth") is not None) > MAX_ROWS_PER_KEY:
         raise ValueError(f"{label} pose holds too many bones")
     result = {"uid": _uid(value.get("uid"), f"{label} uid"),

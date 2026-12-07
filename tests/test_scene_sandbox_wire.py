@@ -71,6 +71,60 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(native_bridge.MAPPING_BYTES,
                          2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536)
 
+    def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
+        from dolly import editor_wire as wire
+        start, end = wire.ANIM_AUDIO_OFFSET, wire.ANIM_AUDIO_OFFSET + wire.ANIM_AUDIO.size
+        self.assertEqual(wire.ANIM_AUDIO.size, 3312)
+        self.assertEqual(start, object_wire.SCENE_SANDBOX_OFFSET + 29184)
+        self.assertGreaterEqual(start, object_wire.SCENE_SANDBOX_STATUS_OFFSET
+                                + object_wire.SCENE_SANDBOX_STATUS.size)
+        self.assertLessEqual(end, object_wire.SCENE_SANDBOX_MAPPING_BYTES)
+        self.assertLessEqual(end, object_wire.SCENE_RIG_OFFSET)
+        blocks = [
+            (object_wire.SCENE_SANDBOX_OFFSET,
+             object_wire.SCENE_SANDBOX_OFFSET + object_wire.SCENE_SANDBOX.size),
+            (object_wire.SCENE_LIGHT_EXT_OFFSET,
+             object_wire.SCENE_LIGHT_EXT_OFFSET + object_wire.SCENE_LIGHT_EXT.size),
+            (object_wire.SCENE_SANDBOX_STATUS_OFFSET,
+             object_wire.SCENE_SANDBOX_STATUS_OFFSET + object_wire.SCENE_SANDBOX_STATUS.size),
+            (object_wire.SCENE_RIG_OFFSET, object_wire.SCENE_RIG_OFFSET + object_wire.SCENE_RIG.size),
+        ]
+        for low, high in blocks:
+            self.assertTrue(end <= low or start >= high, (low, high))
+        header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
+        self.assertIn("kEditorAnimAudioOffset = kEditorSceneSandboxOffset + 29184", header)
+        self.assertIn('sizeof(EditorAnimAudioConfig) == 3312', header)
+
+    def test_anim_audio_block_round_trips(self):
+        from dolly import editor_wire as wire
+        track = {"path": "C:/music/take.wav", "name": "take.wav", "duration_s": 12.5,
+                 "offset_s": 0.5, "gain_db": -3.0, "muted": True, "snap_beats": True,
+                 "include_in_export": True, "bpm": 120.0, "beats": [0.0, 0.5, 1.0],
+                 "markers": [{"time_s": 2.0, "label": "Drop"},
+                             {"time_s": 4.0, "label": "A very long marker label indeed"}],
+                 "waveform_peaks": [0.0, 0.5, 1.0]}
+        data = wire.pack_anim_audio(7, {"track": track, "face_peaks": [0.0, 0.25, 1.0],
+                                        "face_cap_active": True, "face_cap_recording": True,
+                                        "remote_play_seq": 9, "remote_play_want": True})
+        self.assertEqual(len(data), wire.ANIM_AUDIO.size)
+        block = wire.unpack_anim_audio(data)
+        self.assertEqual(block["magic"], wire.ANIM_AUDIO_MAGIC)
+        self.assertEqual(block["sequence"], 7)
+        self.assertEqual(block["abi"], wire.ANIM_AUDIO_ABI)
+        self.assertEqual(block["flags"], 255)
+        self.assertEqual(block["remote_play_seq"], 9)
+        self.assertEqual((block["duration_s"], block["offset_s"], block["gain_db"], block["bpm"]),
+                         (12.5, 0.5, -3.0, 120.0))
+        self.assertEqual(block["name"], "take.wav")
+        self.assertEqual(block["peaks"], [0, 128, 255])
+        self.assertEqual(block["beats"], [0.5, 1.0, 1.5])  # offset applied
+        self.assertEqual(block["markers"][0], {"time_s": 2.0, "label": "Drop"})
+        self.assertEqual(len(block["markers"][1]["label"].encode()), 23)
+        self.assertEqual(block["face_peaks"], [0, 64, 255])
+        empty = wire.unpack_anim_audio(wire.pack_anim_audio(2, {}))
+        self.assertEqual((empty["flags"], empty["peaks"], empty["beats"], empty["markers"]),
+                         (0, [], [], []))
+
     def test_legacy_object_block_is_unchanged(self):
         self.assertEqual(object_wire.OBJECT_CONFIG_MAGIC, b"DLYOBJ01")
         self.assertEqual(object_wire.OBJECT_STATUS_MAGIC, b"DLYOBS01")
@@ -344,8 +398,11 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[209:211], editor_wire.SURFACE_ACTIONS)
         self.assertEqual(names[211:212], editor_wire.STAGE_FX_FAVORITE_ACTIONS)
         self.assertEqual(names[211], "scene_anim_fx_favorite")
-        self.assertEqual(names[212:], editor_wire.SANDBOX_RENAME_ACTIONS)
+        self.assertEqual(names[212:213], editor_wire.SANDBOX_RENAME_ACTIONS)
         self.assertEqual(names[212], "scene_sandbox_rename")
+        self.assertEqual(names[213:], editor_wire.ANIM_AUDIO_ACTIONS)
+        self.assertEqual(names[213], "scene_anim_audio")
+        self.assertEqual(names[214], "scene_open_face_capture")
         self.assertEqual(names[209], "set_lens_motion_reaction")
         self.assertEqual(names[210], "set_wet_ground")
         self.assertEqual(names[199], "set_fog_color")
@@ -356,10 +413,10 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-17], "scene_anim_cut")
-        self.assertEqual(names[-16], "set_stage_map_events")
-        self.assertEqual(names[-15], "set_video_sfx_ref")
-        self.assertEqual(len(names), 213)
+        self.assertEqual(names[-19], "scene_anim_cut")
+        self.assertEqual(names[-18], "set_stage_map_events")
+        self.assertEqual(names[-17], "set_video_sfx_ref")
+        self.assertEqual(len(names), 215)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],

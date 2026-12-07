@@ -1044,7 +1044,7 @@ class ClothTests(unittest.TestCase):
     def test_native_cloth_action_and_row_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigCloth) == 175", header)
-        self.assertIn("kEditorActionLast) == 212", header)
+        self.assertIn("kEditorActionLast) == 214", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigCloth", source)
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
@@ -1084,7 +1084,7 @@ class DetailTests(unittest.TestCase):
                             r'(-?\d+|int\((?:Hand|Face)Preset::Count\) - 1), (?:true|false)\}',
                             source)
         self.assertEqual(len(native), len(rig_pose.DETAILS))
-        self.assertEqual(len(native), 32)
+        self.assertEqual(len(native), 40)
         for (name, _group, low, high), (n_name, n_low, n_high) in zip(rig_pose.DETAILS, native):
             with self.subTest(detail=name):
                 self.assertEqual(name, n_name)
@@ -1094,8 +1094,10 @@ class DetailTests(unittest.TestCase):
                     self.assertEqual((low, high), (int(n_low), len(rig_pose.FACE_PRESETS) - 1))
                 else:
                     self.assertEqual((low, high), (int(n_low), int(n_high)))
-        self.assertEqual([row[1] for row in rig_pose.DETAILS[24:]], ["face_expr"] * 8)
-        self.assertEqual(rig_pose.DETAIL_GROUPS, ("hands", "face", "extras", "face_expr"))
+        self.assertEqual([row[1] for row in rig_pose.DETAILS[24:32]], ["face_expr"] * 8)
+        self.assertEqual([row[1] for row in rig_pose.DETAILS[32:]], ["face_lr"] * 8)
+        self.assertEqual(rig_pose.DETAIL_GROUPS,
+                         ("hands", "face", "extras", "face_expr", "face_lr"))
         self.assertEqual(len(rig_pose.HAND_PRESETS), 6)
         for name, (curl, spread, thumb) in rig_pose.HAND_PRESET_SHAPES.items():
             with self.subTest(preset=name):
@@ -1137,10 +1139,11 @@ class DetailTests(unittest.TestCase):
                      "blink": 100, "smile": -100, "brows": 100, "jaw": 100},
             "extras": {"krill_yaw": -60, "krill_pitch": 45, "wing_fold": 100, "tail_sway": -100},
             "face_expr": {"preset": "surprised", "strength": 100, "squint": -100, "sneer": 100,
-                          "pucker": 100, "brow_tilt": -100, "jaw_side": 100, "tongue": 100}})
-        self.assertEqual(rig_pose.row_count(pose), 6)
+                          "pucker": 100, "brow_tilt": -100, "jaw_side": 100, "tongue": 100},
+            "face_lr": {"blink_delta": -100, "cheek_r": 100, "lower_lip": 100}})
+        self.assertEqual(rig_pose.row_count(pose), 7)
         rows = [row for row in rig_pose.wire_rows(pose) if row[0] == rig_pose.DETAIL_KEY]
-        self.assertEqual(len(rows), 4)
+        self.assertEqual(len(rows), 5)
         # FaceExpr is group 3: preset 4 and strength 100 in its first word.
         self.assertEqual(rows[3][1], float(3 | 132 << 8 | 228 << 16))
         hands = rows[0][1:]
@@ -1245,6 +1248,33 @@ class DetailTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_sandbox_rig_detail", 5, [0, *rest, 0, 0, 0, 0])
 
+    def test_face_lr_block_wire_and_mirror(self):
+        """face_lr (group 4) rides its own DLYRIG01 row after the older four
+        (their group ids never move) and mirrors by flipping the L-R deltas
+        and swapping the sided cheeks."""
+        header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(encoding="utf-8")
+        self.assertIn("FaceExpr, FaceLR }", header)
+        self.assertEqual(rig_pose.DETAIL_GROUPS.index("face_expr"), 3)
+        self.assertEqual(rig_pose.DETAIL_GROUPS.index("face_lr"), 4)
+        block = {"blink_delta": 50, "smile_delta": -40, "brows_delta": 100, "squint_delta": -100,
+                 "cheek_l": 70, "cheek_r": 10, "upper_lip": -30, "lower_lip": 25}
+        pose = rig_pose.validate({"face": {"blink": 50}, "face_lr": block})
+        self.assertEqual(pose["face_lr"], block)
+        row = rig_pose.encode_detail_row("face_lr", rig_pose.detail_values(pose, "face_lr"))
+        self.assertEqual(int(row[0]) & 0xFF, 4)
+        self.assertEqual(rig_pose.decode_detail_row(*row), ("face_lr", block))
+        self.assertIn((rig_pose.DETAIL_KEY, *row), rig_pose.wire_rows(pose))
+        for bad in ({"face_lr": {"cheek_l": -1}}, {"face_lr": {"blink_delta": 101}},
+                    {"face_lr": {"blink": 10}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rig_pose.validate(bad)
+        mirrored = rig_pose.mirror_pose(pose)["face_lr"]
+        self.assertEqual(mirrored, {"blink_delta": -50, "smile_delta": 40, "brows_delta": -100,
+                                    "squint_delta": 100, "cheek_l": 10, "cheek_r": 70,
+                                    "upper_lip": -30, "lower_lip": 25})
+        self.assertEqual(rig_pose.mirror_pose(rig_pose.mirror_pose(pose)), pose)
+        self.assertNotIn("face_lr", rig_pose.validate({"face_lr": {"cheek_l": 0}}))
+
     def test_face_expression_block(self):
         # Presets by name (ids accepted), zeros omitted, an empty block dropped.
         self.assertEqual(rig_pose.validate({"face_expr": {"preset": "none", "strength": 0}}), {})
@@ -1344,7 +1374,7 @@ class DetailTests(unittest.TestCase):
     def test_native_detail_action_is_declared_and_validated(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigDetail) == 176", header)
-        self.assertIn("kEditorActionLast) == 212", header)
+        self.assertIn("kEditorActionLast) == 214", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigDetail", source)
         self.assertEqual(editor_wire.SANDBOX_DETAIL_ACTIONS, ("scene_sandbox_rig_detail",))
@@ -1595,7 +1625,7 @@ class LimbIkTests(unittest.TestCase):
     def test_native_ik_action_section_and_rows_are_declared(self):
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigIk) == 177", header)
-        self.assertIn("kEditorActionLast) == 212", header)
+        self.assertIn("kEditorActionLast) == 214", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("action == EditorAction::SceneSandboxRigIk", source)
         self.assertEqual(editor_wire.SANDBOX_IK_ACTIONS, ("scene_sandbox_rig_ik",))
@@ -1603,7 +1633,7 @@ class LimbIkTests(unittest.TestCase):
         # softness (184), the filmmaker pack (185..187) and the cinematography
         # pack (188..191), Stage FX (192, 193), prop attachment (194), the
         # camera cut switcher (195, 196) and the Stage settings (197, 198) follow.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-36], "scene_sandbox_rig_ik")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-38], "scene_sandbox_rig_ik")
         pose_header = (ROOT / "native" / "include" / "dolly_rig_pose.hpp").read_text(
             encoding="utf-8")
         self.assertIn('{"L Arm", "R Arm", "L Leg", "R Leg"}', pose_header)

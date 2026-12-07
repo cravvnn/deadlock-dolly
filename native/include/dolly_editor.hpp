@@ -358,7 +358,19 @@ enum class EditorAction : std::uint32_t {
     // SANDBOX_RENAME_ACTIONS): value = placed object index (0..63),
     // pose[0..5] = six uint32 words from camera_cuts::encode_name (up to 23
     // UTF-8 bytes), pose[6] = 0. One Undo step; persisted in Project.objects.
-    SceneSandboxRename
+    SceneSandboxRename,
+    // Anim timeline audio (the Anim dock's M menu, M / Shift+M keys and the
+    // transport), appended strictly after 212 (editor_wire.ANIM_AUDIO_ACTIONS):
+    // value 0, pose[0] the op (kAnimAudioImport .. kAnimAudioPlayback):
+    // import (the desktop file picker), add a marker at pose[1] s, remove
+    // marker int(pose[1]), toggle Snap to beats, auto-detect beats, set gain
+    // pose[1] dB, toggle Mute, toggle Include in MP4 export, clear the audio,
+    // and live playback sync (pose[1] playing 0 / 1, pose[2] the playhead,
+    // pose[3..4] the loop start / end). Ops 1..8 are each one Undo step.
+    SceneAnimAudio,
+    // The Rig drawer's Face Cap button: value 0, no pose. The desktop opens
+    // (or lifts) its Face Capture window.
+    SceneOpenFaceCapture
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -486,8 +498,44 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxFavorite) == 2
               "Stable Browse FX favorite action ID");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRename) == 212,
               "Stable Scene sandbox rename action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRename;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 212, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimAudio) == 213 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneOpenFaceCapture) == 214,
+              "Stable Anim audio and Face Capture action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneOpenFaceCapture;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 214, "Last editor action ID");
+// SceneAnimAudio ops (pose[0]); editor_wire.ANIM_AUDIO_OPS.
+constexpr unsigned kAnimAudioImport = 0, kAnimAudioAddMarker = 1, kAnimAudioRemoveMarker = 2,
+                   kAnimAudioToggleSnap = 3, kAnimAudioDetectBeats = 4, kAnimAudioSetGain = 5,
+                   kAnimAudioToggleMute = 6, kAnimAudioToggleExport = 7, kAnimAudioClear = 8,
+                   kAnimAudioPlayback = 9;
+constexpr double kAnimAudioGainMin = -36.0, kAnimAudioGainMax = 12.0;
+constexpr double kAnimAudioTimeLimit = 4200.0;
+// The SceneAnimAudio request's pose (finite values, an integer op in range,
+// times inside the shot limit, the gain inside its range).
+inline bool anim_audio_valid_request(double value, const double* pose) noexcept {
+    if (value != 0.0 || !pose)
+        return false;
+    for (int i = 0; i < 7; ++i)
+        if (!(pose[i] == pose[i]) || pose[i] > 1.0e9 || pose[i] < -1.0e9)
+            return false;
+    const double op = pose[0];
+    if (op < 0 || op > kAnimAudioPlayback || op != double(unsigned(op)))
+        return false;
+    switch (unsigned(op)) {
+    case kAnimAudioAddMarker:
+        return pose[1] >= 0 && pose[1] <= kAnimAudioTimeLimit;
+    case kAnimAudioRemoveMarker:
+        return pose[1] >= 0 && pose[1] < 64 && pose[1] == double(unsigned(pose[1]));
+    case kAnimAudioSetGain:
+        return pose[1] >= kAnimAudioGainMin && pose[1] <= kAnimAudioGainMax;
+    case kAnimAudioPlayback:
+        return (pose[1] == 0 || pose[1] == 1) && pose[2] >= 0 && pose[2] <= kAnimAudioTimeLimit &&
+               pose[3] >= 0 && pose[3] <= kAnimAudioTimeLimit && pose[4] >= 0 &&
+               pose[4] <= kAnimAudioTimeLimit;
+    default:
+        return true;
+    }
+}
 // Actions whose request may carry a pose payload. editor_enqueue() rejects a
 // pose on any other action before its per-action checks run, so a new
 // pose-carrying action must be listed here or every send of it is dropped.
@@ -518,6 +566,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneSandboxSetFlags:
     case A::SceneSandboxSetModel:
     case A::SceneSandboxRename:
+    case A::SceneAnimAudio:
     case A::SceneSandboxAimFromCamera:
     case A::SceneSandboxRigControl:
     case A::SceneSandboxRigBone:
@@ -976,6 +1025,78 @@ static_assert(sizeof(EditorSceneSandboxStatus) == 272, "Scene sandbox status lay
 static_assert(kEditorSceneSandboxStatusOffset + sizeof(EditorSceneSandboxStatus) <=
                   kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes,
               "Scene sandbox status fits the 32 KiB sandbox page");
+// Editor -> native Anim timeline audio (DLYAUD01, editor_wire.ANIM_AUDIO): the
+// Anim dock's waveform peaks, beat ticks (timeline seconds, offset applied),
+// named markers, the Face activity bar and the desktop Face Capture status /
+// remote Play request. Seqlocked; it sits in the unused tail of the Scene
+// sandbox page after the DLYSNS01 status.
+constexpr std::size_t kEditorAnimAudioOffset = kEditorSceneSandboxOffset + 29184;
+constexpr std::uint32_t kEditorAnimAudioAbi = 1;
+constexpr std::size_t kAnimAudioPeaks = 256, kAnimAudioBeats = 256, kAnimAudioMarkers = 64,
+                      kAnimAudioFacePeaks = 128, kAnimAudioNameBytes = 64,
+                      kAnimAudioLabelBytes = 24;
+constexpr std::uint32_t kAnimAudioHasAudio = 1u, kAnimAudioMuted = 2u, kAnimAudioSnapBeats = 4u,
+                        kAnimAudioIncludeExport = 8u, kAnimAudioHasFaceBar = 16u,
+                        kAnimAudioFaceCapActive = 32u, kAnimAudioFaceCapRecording = 64u,
+                        kAnimAudioRemotePlayWant = 128u;
+struct EditorAnimAudioMarker {
+    float time_s;
+    char label[kAnimAudioLabelBytes];  // UTF-8, NUL-terminated
+};
+struct EditorAnimAudioConfig {
+    char magic[8];  // "DLYAUD01"
+    std::uint32_t sequence, abi, flags;
+    std::uint32_t remote_play_seq;  // bumps on every desktop Play / Pause request
+    float duration_s, offset_s, gain_db, bpm;
+    std::uint16_t peak_count, beat_count, marker_count, face_peak_count;
+    char name[kAnimAudioNameBytes];  // UTF-8 basename, NUL-terminated
+    std::uint8_t peaks[kAnimAudioPeaks];
+    std::uint8_t face_peaks[kAnimAudioFacePeaks];
+    float beats[kAnimAudioBeats];
+    EditorAnimAudioMarker markers[kAnimAudioMarkers];
+    bool has_audio() const noexcept { return (flags & kAnimAudioHasAudio) != 0; }
+    bool muted() const noexcept { return (flags & kAnimAudioMuted) != 0; }
+    bool snap_beats() const noexcept { return (flags & kAnimAudioSnapBeats) != 0; }
+    bool include_in_export() const noexcept { return (flags & kAnimAudioIncludeExport) != 0; }
+    bool has_face_bar() const noexcept {
+        return (flags & kAnimAudioHasFaceBar) != 0 && face_peak_count != 0;
+    }
+    bool face_cap_active() const noexcept { return (flags & kAnimAudioFaceCapActive) != 0; }
+    bool face_cap_recording() const noexcept {
+        return (flags & kAnimAudioFaceCapRecording) != 0;
+    }
+    bool remote_play_want() const noexcept { return (flags & kAnimAudioRemotePlayWant) != 0; }
+    // The counts clamped to their arrays (a block is trusted only after this).
+    void clamp_counts() noexcept {
+        if (peak_count > kAnimAudioPeaks)
+            peak_count = std::uint16_t(kAnimAudioPeaks);
+        if (beat_count > kAnimAudioBeats)
+            beat_count = std::uint16_t(kAnimAudioBeats);
+        if (marker_count > kAnimAudioMarkers)
+            marker_count = std::uint16_t(kAnimAudioMarkers);
+        if (face_peak_count > kAnimAudioFacePeaks)
+            face_peak_count = std::uint16_t(kAnimAudioFacePeaks);
+        name[kAnimAudioNameBytes - 1] = 0;
+        for (auto& marker : markers)
+            marker.label[kAnimAudioLabelBytes - 1] = 0;
+    }
+};
+static_assert(sizeof(EditorAnimAudioMarker) == 28, "Python Anim audio marker layout");
+static_assert(sizeof(EditorAnimAudioConfig) == 3312, "Python Anim audio block layout");
+static_assert(offsetof(EditorAnimAudioConfig, sequence) == 8, "Seqlocked block layout");
+static_assert(offsetof(EditorAnimAudioConfig, name) == 48 &&
+                  offsetof(EditorAnimAudioConfig, peaks) == 112 &&
+                  offsetof(EditorAnimAudioConfig, face_peaks) == 368 &&
+                  offsetof(EditorAnimAudioConfig, beats) == 496 &&
+                  offsetof(EditorAnimAudioConfig, markers) == 1520,
+              "Python Anim audio field offsets");
+static_assert(kEditorAnimAudioOffset >=
+                  kEditorSceneSandboxStatusOffset + sizeof(EditorSceneSandboxStatus),
+              "DLYAUD01 follows the sandbox status");
+static_assert(kEditorAnimAudioOffset + sizeof(EditorAnimAudioConfig) <=
+                  kEditorSceneSandboxOffset + kEditorSceneSandboxPageBytes &&
+                  kEditorAnimAudioOffset + sizeof(EditorAnimAudioConfig) <= kEditorSceneRigOffset,
+              "DLYAUD01 fits the sandbox page before the rig page");
 // Native -> editor object status, written after the config in the same page.
 // Reports that the runtime accepted the list and how many objects it holds.
 constexpr std::size_t kEditorObjectStatusOffset = kEditorObjectOffset + sizeof(EditorObjectConfig);
@@ -1252,6 +1373,8 @@ bool editor_anim_camera_solo() noexcept;
 // Published level-view config (binding and normal framing); false while no
 // valid block has arrived.
 bool editor_level_view_config(EditorLevelViewConfig& out) noexcept;
+// The last accepted DLYAUD01 Anim audio block (null before the first one).
+std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept;
 // The Scene Builder viewport chord for `key` (the published block, else the
 // G / R / S / X / Y / Z default). vk 0: the action is cleared.
 EditorBinding editor_scene_key(SceneKey key) noexcept;

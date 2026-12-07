@@ -131,6 +131,10 @@ bool surface_snapshot_pending() noexcept;
 // texel is sky / empty.
 bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float view_h,
                              float out_world[3]) noexcept;
+// Whether a Ready snapshot was taken for this camera pose (every component
+// within 0.1). A lookup for a view the camera has since left would answer
+// stale world points, so callers check this before sampling.
+bool surface_snapshot_matches(const double camera_pose[7]) noexcept;
 // Drop the snapshot, its CPU depth array and any staging copy now (drag end,
 // cancel, release).
 void clear_surface_snapshot() noexcept;

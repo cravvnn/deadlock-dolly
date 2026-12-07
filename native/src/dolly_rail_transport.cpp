@@ -117,8 +117,11 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             anim_session_ = graph->session_id();
         }
     }
+    if (locked)
+        stop_anim_audio_sync();
     const bool curves_full = curve_view_ && curve_fullscreen_;
     if (anim_whisper_ && !curves_full) {
+        stop_anim_audio_sync();
         draw_studio_whisper(state);
         return;
     }
@@ -181,20 +184,29 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             f::Greyed dim(!state.ready || state.busy);
             draw_dock_modes();
             k::At(312, 17);
-            if (k::Button("Play cinematic", 108, k::Btn::Primary,
-                          state.camera_count < 2 || !have_list || state.playing || !state.paused ||
-                              state.attach_preview || locked || cinematic_preparing_)) {
-                EditorCinematicStatus previous{};
-                if (editor_cinematic_status(previous) &&
-                    (!cinematic_token_ || std::int32_t(previous.token - cinematic_token_) > 0))
-                    cinematic_token_ = previous.token;
-                if (!++cinematic_token_)
-                    ++cinematic_token_;
-                CameraPose p{};
-                p[0] = list.revision;
-                if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
-                    cinematic_revision_ = list.revision;
-                    cinematic_preparing_ = true;
+            const bool can_stop_play = state.playing && !locked;
+            const bool can_start_play =
+                state.camera_count >= 2 && have_list && !state.playing && state.paused &&
+                !state.attach_preview && !locked && !cinematic_preparing_;
+            if (k::Button(can_stop_play ? "Stop cinematic###rail-play-cinematic"
+                                        : "Play cinematic###rail-play-cinematic",
+                          108, k::Btn::Primary, !(can_stop_play || can_start_play))) {
+                if (can_stop_play) {
+                    cinematic_preparing_ = false;
+                    d.send(EditorAction::Stop);
+                } else {
+                    EditorCinematicStatus previous{};
+                    if (editor_cinematic_status(previous) &&
+                        (!cinematic_token_ || std::int32_t(previous.token - cinematic_token_) > 0))
+                        cinematic_token_ = previous.token;
+                    if (!++cinematic_token_)
+                        ++cinematic_token_;
+                    CameraPose p{};
+                    p[0] = list.revision;
+                    if (d.send(EditorAction::PrepareCinematic, cinematic_token_, &p)) {
+                        cinematic_revision_ = list.revision;
+                        cinematic_preparing_ = true;
+                    }
                 }
             }
             if (cinematic_preparing_) {

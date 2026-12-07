@@ -552,25 +552,18 @@ HRESULT media_type(IMFMediaType* type, const GUID& subtype, const Session& s) {
     return hr;
 }
 
-HRESULT begin_writer(MediaApi& api, Session& s, Com<IMFByteStream>& file,
-                     Com<IMFSinkWriter>& writer, DWORD& stream, bool& created) {
-    // This operation atomically refuses existing files, including races after
-    // a file picker/launcher existence check. It never truncates another file.
-    if (GetFileAttributesW(s.path.c_str()) != INVALID_FILE_ATTRIBUTES)
-        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
-    HRESULT hr = api.MFCreateFile(MF_ACCESSMODE_WRITE, MF_OPENMODE_FAIL_IF_EXIST, MF_FILEFLAGS_NONE,
-                                  s.staging.c_str(), file.put());
-    if (FAILED(hr))
-        return hr;
-    created = true;
+HRESULT try_open_writer(MediaApi& api, const Session& s, IMFByteStream* file, BOOL hardware,
+                        UINT32 profile, Com<IMFSinkWriter>& writer, DWORD& stream) {
+    writer.reset();
+    stream = 0;
     Com<IMFAttributes> attributes;
-    hr = api.MFCreateAttributes(attributes.put(), 2);
+    HRESULT hr = api.MFCreateAttributes(attributes.put(), 2);
     if (SUCCEEDED(hr))
         hr = attributes->SetGUID(MF_TRANSCODE_CONTAINERTYPE, MFTranscodeContainerType_MPEG4);
     if (SUCCEEDED(hr))
-        hr = attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, TRUE);
+        hr = attributes->SetUINT32(MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, hardware);
     if (SUCCEEDED(hr))
-        hr = api.MFCreateSinkWriterFromURL(nullptr, file.p, attributes.p, writer.put());
+        hr = api.MFCreateSinkWriterFromURL(nullptr, file, attributes.p, writer.put());
     Com<IMFMediaType> output, input;
     if (SUCCEEDED(hr))
         hr = api.MFCreateMediaType(output.put());
@@ -578,8 +571,8 @@ HRESULT begin_writer(MediaApi& api, Session& s, Com<IMFByteStream>& file,
         hr = media_type(output.p, MFVideoFormat_H264, s);
     if (SUCCEEDED(hr))
         hr = output->SetUINT32(MF_MT_AVG_BITRATE, s.bitrate);
-    if (SUCCEEDED(hr))
-        hr = output->SetUINT32(MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base);
+    if (SUCCEEDED(hr) && profile != 0)
+        hr = output->SetUINT32(MF_MT_MPEG2_PROFILE, profile);
     if (SUCCEEDED(hr))
         hr = writer->AddStream(output.p, &stream);
     if (SUCCEEDED(hr))
@@ -594,7 +587,52 @@ HRESULT begin_writer(MediaApi& api, Session& s, Com<IMFByteStream>& file,
     // backpressure waits here on this worker, never on the render thread.
     if (SUCCEEDED(hr))
         hr = writer->BeginWriting();
+    if (FAILED(hr))
+        writer.reset();
     return hr;
+}
+
+HRESULT begin_writer(MediaApi& api, Session& s, Com<IMFByteStream>& file,
+                     Com<IMFSinkWriter>& writer, DWORD& stream, bool& created) {
+    // This operation atomically refuses existing files, including races after
+    // a file picker/launcher existence check. It never truncates another file.
+    if (GetFileAttributesW(s.path.c_str()) != INVALID_FILE_ATTRIBUTES)
+        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+    // Try hardware Main / default profile first, then fall back to software
+    // MFTs (Main / Base / default). Hardware MFTs and Baseline profile often
+    // reject 1440p, 4K or >60 FPS on Windows 10/11 drivers.
+    struct Attempt {
+        BOOL hardware;
+        UINT32 profile;
+    };
+    constexpr Attempt kAttempts[] = {
+        {TRUE, eAVEncH264VProfile_Main},
+        {TRUE, 0},
+        {FALSE, eAVEncH264VProfile_Main},
+        {FALSE, eAVEncH264VProfile_Base},
+        {FALSE, 0},
+    };
+    HRESULT first_err = E_FAIL;
+    for (std::size_t i = 0; i < std::size(kAttempts); ++i) {
+        // Releasing a failed IMFSinkWriter shuts down its MPEG-4 sink and
+        // closes the IMFByteStream it was given, so each retry opens a fresh
+        // byte stream on the already-claimed staging file.
+        const MF_FILE_OPENMODE mode =
+            i == 0 ? MF_OPENMODE_FAIL_IF_EXIST : MF_OPENMODE_DELETE_IF_EXIST;
+        HRESULT hr = api.MFCreateFile(MF_ACCESSMODE_WRITE, mode, MF_FILEFLAGS_NONE,
+                                      s.staging.c_str(), file.put());
+        if (FAILED(hr))
+            return i == 0 ? hr : first_err;
+        created = true;
+        hr = try_open_writer(api, s, file.p, kAttempts[i].hardware, kAttempts[i].profile, writer,
+                             stream);
+        if (SUCCEEDED(hr))
+            return S_OK;
+        file.reset();
+        if (first_err == E_FAIL)
+            first_err = hr;
+    }
+    return first_err;
 }
 
 HRESULT make_sample(MediaApi& api, const Session& s, const CpuFrame& frame,
@@ -1476,9 +1514,14 @@ void encode(std::shared_ptr<Session> s) noexcept {
             if (SUCCEEDED(hr))
                 hr = begin_writer(api, *s, file, writer, stream, created);
             if (FAILED(hr)) {
-                fail(
-                    *s, hr,
-                    L"MP4 encoder could not start. Check the output path, Windows Media Feature Pack and H.264 encoder support.");
+                wchar_t msg[256]{};
+                std::swprintf(
+                    msg, std::size(msg),
+                    L"MP4 encoder could not start (0x%08lX). Switch Encoder to Auto (FFmpeg) "
+                    L"in Video settings, or check the output path, Windows Media Feature Pack "
+                    L"and H.264 encoder support.",
+                    static_cast<unsigned long>(hr));
+                fail(*s, hr, msg);
             } else {
                 if (s->depth_enabled &&
                     !s->depth_output.begin(s->depth_directory.c_str(), s->depth_exr, false))

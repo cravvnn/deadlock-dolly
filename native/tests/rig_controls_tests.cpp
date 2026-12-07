@@ -1357,8 +1357,9 @@ void test_face_wire() {
             "the Hands row is byte-for-byte unchanged");
     require(std::size_t(Detail::Jaw) == 15 && std::size_t(Detail::TailSway) == 23 &&
                 std::size_t(Detail::FacePreset) == 24 && std::size_t(Detail::Tongue) == 31 &&
-                kDetailGroups == 4 && kDetailCount == 32,
-            "four groups of eight, the old indices unchanged");
+                std::size_t(Detail::BlinkDelta) == 32 && std::size_t(Detail::LowerLip) == 39 &&
+                kDetailGroups == 5 && kDetailCount == 40 && kDrawerDetailCount == 32,
+            "five groups of eight (FaceLR last), the old indices unchanged");
     Pose p;
     p.set_detail(Detail::FacePreset, float(int(FacePreset::Wink)));
     p.set_detail(Detail::ExprStrength, 80);

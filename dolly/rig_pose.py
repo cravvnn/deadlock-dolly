@@ -160,7 +160,7 @@ CLOTH_FIELDS = tuple(CLOTH_DEFAULTS)
 # order, eight per group; never reorder. (id, group, low, high).
 DETAIL_KEY = 0x103
 DETAIL_BIAS = 128
-DETAIL_GROUPS = ("hands", "face", "extras", "face_expr")
+DETAIL_GROUPS = ("hands", "face", "extras", "face_expr", "face_lr")
 DETAILS = (
     ("preset_l", "hands", 0, 5), ("curl_l", "hands", -30, 100),
     ("spread_l", "hands", -30, 100), ("thumb_l", "hands", -50, 100),
@@ -178,6 +178,13 @@ DETAILS = (
     ("squint", "face_expr", -100, 100), ("sneer", "face_expr", 0, 100),
     ("pucker", "face_expr", -100, 100), ("brow_tilt", "face_expr", -100, 100),
     ("jaw_side", "face_expr", -100, 100), ("tongue", "face_expr", 0, 100),
+    # face_lr (Face Capture): left-minus-right halves on top of the symmetric
+    # face sliders (+ left, - right), the sided cheeks, upper lip raise (-
+    # press) and lower lip depress (- chin raise).
+    ("blink_delta", "face_lr", -100, 100), ("smile_delta", "face_lr", -100, 100),
+    ("brows_delta", "face_lr", -100, 100), ("squint_delta", "face_lr", -100, 100),
+    ("cheek_l", "face_lr", 0, 100), ("cheek_r", "face_lr", 0, 100),
+    ("upper_lip", "face_lr", -100, 100), ("lower_lip", "face_lr", -100, 100),
 )
 DETAIL_IDS = tuple(row[0] for row in DETAILS)
 DETAIL_RANGES = {row[0]: (row[2], row[3]) for row in DETAILS}
@@ -1260,8 +1267,11 @@ _MIRROR_CONTROL_PAIRS = (("arm_l_raise", "arm_r_raise"), ("arm_l_swing", "arm_r_
                          ("knee_l", "knee_r"))
 _MIRROR_CONTROL_NEGATE = ("head_yaw", "spine_twist")
 _MIRROR_DETAIL_PAIRS = {"hands": (("preset_l", "preset_r"), ("curl_l", "curl_r"),
-                                  ("spread_l", "spread_r"), ("thumb_l", "thumb_r"))}
+                                  ("spread_l", "spread_r"), ("thumb_l", "thumb_r")),
+                        "face_lr": (("cheek_l", "cheek_r"),)}
 _MIRROR_DETAIL_NEGATE = {"face": ("eye_yaw",), "face_expr": ("jaw_side",),
+                         "face_lr": ("blink_delta", "smile_delta", "brows_delta",
+                                     "squint_delta"),
                          "extras": ("krill_yaw", "tail_sway")}
 _MIRROR_IK_PAIRS = (("arm_l", "arm_r"), ("leg_l", "leg_r"))
 # Sided bone names every hero skeleton shares; the bundled idle presets add
@@ -1388,7 +1398,7 @@ def mirror_pose(pose: dict, bone_names=None) -> dict:
             result[group] = _swap(current[group], pairs)
     for group, names in _MIRROR_DETAIL_NEGATE.items():
         if current.get(group):
-            result[group] = _negate(current[group], names)
+            result[group] = _negate(result[group], names)
     if current.get("ik"):
         ik = _swap(current["ik"], _MIRROR_IK_PAIRS)
         for limb in IK_LIMBS:

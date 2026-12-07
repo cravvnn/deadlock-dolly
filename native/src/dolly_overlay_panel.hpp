@@ -265,6 +265,10 @@ public:
     int sandbox_fly_steps() const noexcept;
     double sandbox_fly_speed() const noexcept;
     bool sandbox_gizmo_surface() const noexcept;
+    // The Left Alt snap target's source (0 depth surface, 1 map ground, -1
+    // none) and the frame its viewport ring and badge were last drawn (tests).
+    int sandbox_gizmo_surface_source() const noexcept;
+    int sandbox_surface_badge_frame() const noexcept { return gizmo_surface_badge_frame_; }
     // The live gesture's scrub keys (bit 0 Ctrl fine, 1 Shift fast, 2 Alt snap).
     unsigned sandbox_gizmo_mods() const noexcept;
     ImVec4 sandbox_modal_hud_rect() const noexcept;
@@ -536,6 +540,33 @@ public:
     // The Cuts lane gutter's + Cut pill (anim_rect(30)) and whether the empty
     // edited camera's capture hint painted last frame.
     bool anim_empty_camera_hint() const noexcept { return anim_.empty_camera_hint; }
+    // Expanded cuts (Shift+C or Cam A > Expanded cuts): the Cuts lane grows in
+    // place from 18 to 42 px into camera cards; the cards and captured
+    // thumbnails painted last frame.
+    bool anim_cuts_expanded() const noexcept { return anim_.cuts_expanded; }
+    void set_anim_cuts_expanded(bool on) noexcept { anim_.cuts_expanded = on; }
+    int anim_cut_cards_drawn() const noexcept { return anim_.cut_cards_drawn; }
+    int anim_cut_thumbs_drawn() const noexcept { return anim_.cut_thumbs_drawn; }
+    // Anim audio (the M menu): the waveform drawer (Shift+M, 0 or 36 px under
+    // the ruler) and its 18 px Face bar, the M button, the drawer / Face bar
+    // rects and what the ruler and drawer painted last frame.
+    bool anim_waveform_open() const noexcept { return anim_.wave_open; }
+    void set_anim_waveform_open(bool on) noexcept { anim_.wave_open = on; }
+    bool anim_face_bar_open() const noexcept { return anim_.face_bar_open; }
+    void set_anim_face_bar_open(bool on) noexcept { anim_.face_bar_open = on; }
+    float anim_audio_drawer_height() const noexcept { return anim_.drawer_h; }
+    bool anim_audio_menu_open() const noexcept { return anim_.audio_menu_open; }
+    ImVec4 anim_audio_button_rect() const noexcept { return anim_.audio_button_rect; }
+    ImVec4 anim_waveform_rect() const noexcept { return anim_.wave_rect; }
+    ImVec4 anim_face_bar_rect() const noexcept { return anim_.face_rect; }
+    int anim_beat_pins_drawn() const noexcept { return anim_.beat_pins_drawn; }
+    int anim_marker_flags_drawn() const noexcept { return anim_.marker_flags_drawn; }
+    int anim_beat_lines_drawn() const noexcept { return anim_.beat_lines_drawn; }
+    int anim_wave_bars_drawn() const noexcept { return anim_.wave_bars_drawn; }
+    int anim_face_bars_drawn() const noexcept { return anim_.face_bars_drawn; }
+    ImVec4 anim_marker_rect(int index) const noexcept {
+        return index >= 0 && index < kAnimMarkerRects ? anim_.marker_rects[index] : ImVec4();
+    }
     // 3D blocking overlays (the ruler gutter's Trails / Ghosts pills): motion
     // trails of the selected object's Move track (off by default) and onion-
     // skin ghosts of the selected character's previous / next Pose keys (off
@@ -556,6 +587,7 @@ public:
     void set_anim_dock_height(float height) noexcept { anim_.height = height; }
     void cancel_anim_interaction() noexcept;
     void stop_anim_transport() noexcept;
+    void stop_anim_audio_sync() noexcept;
     ImVec2 position_graph_selected_point() const noexcept { return position_graph_selected_point_; }
     int curve_group() const noexcept { return curve_group_; }
     bool curve_compare() const noexcept { return curve_compare_; }
@@ -807,6 +839,7 @@ private:
     std::uint64_t anim_session_ = 0;
     ImVec4 dock_mode_rects_[4]{};
     static constexpr unsigned kAnimRects = 32;
+    static constexpr int kAnimMarkerRects = 64;
     struct AnimDock {
         float height = 230.0f;
         int drag = 0, drag_index = -1;
@@ -970,6 +1003,31 @@ private:
         bool obj_rename_request = false;
         bool obj_rename_focus = false;
         char obj_rename[camera_cuts::kNameBytes]{};
+        // Expanded cuts: the Cuts lane as 42 px camera cards (Shift+C or the
+        // camera menu); cards and thumbnails painted last frame, and the cut
+        // count last seen (a new cut asks for its thumbnail).
+        bool cuts_expanded = false;
+        int cut_cards_drawn = 0, cut_thumbs_drawn = 0;
+        std::size_t cuts_seen = 0;
+        // Anim audio: the waveform drawer (Shift+M) and its Face bar, their
+        // eased 0..1 openness and the drawer height laid out this frame.
+        bool wave_open = false, face_bar_open = true;
+        float wave_anim = 0.0f, face_anim = 0.0f, drawer_h = 0.0f;
+        bool audio_menu_open = false;
+        // The M menu's Gain slider while it drags (one merged Undo step).
+        float audio_gain_draft = 0.0f;
+        bool audio_gain_dragging = false;
+        // Playback sync: the transport last told to the desktop player, and the
+        // desktop's remote Play request sequence last acted on.
+        bool audio_sync_playing = false;
+        double audio_sync_time = 0.0;
+        double audio_sync_loop_a = 0.0, audio_sync_loop_b = 0.0;
+        bool audio_remote_seen = false;
+        std::uint32_t audio_remote_seq = 0;
+        ImVec4 audio_button_rect{}, wave_rect{}, face_rect{};
+        int beat_pins_drawn = 0, marker_flags_drawn = 0, beat_lines_drawn = 0;
+        int wave_bars_drawn = 0, face_bars_drawn = 0;
+        ImVec4 marker_rects[kAnimMarkerRects]{};
     } anim_;
     // The viewport's blocking overlays (motion trail and onion-skin ghosts)
     // as drawn last frame.
@@ -1064,6 +1122,7 @@ private:
     ImVec2 curve_camera_handle_points_[3]{};
     std::vector<ImVec2> curve_camera_draft_line_;
     std::uint32_t scene_clipboard_uid_ = 0;
+    int gizmo_surface_badge_frame_ = -1;
     // A released Move / Face edit held on screen until the timeline's
     // sequence advances (or a short timeout): 1 value / time, 2 Bezier
     // handles, 3 an easing preset.

@@ -1637,9 +1637,13 @@ std::atomic<bool> gSnapshotPending{false};
 std::atomic<bool> gSnapshotActive{false};
 
 bool same_pose(const std::array<double, 7>& a, const double* b) noexcept {
-    for (std::size_t index = 0; index < a.size(); ++index)
-        if (!(std::abs(a[index] - b[index]) <= kSnapshotPoseTolerance))
+    for (std::size_t index = 0; index < a.size(); ++index) {
+        double delta = a[index] - b[index];
+        if (index >= 3 && index <= 5)
+            delta = std::remainder(delta, 360.0);
+        if (!(std::abs(delta) <= kSnapshotPoseTolerance))
             return false;
+    }
     return true;
 }
 
@@ -1865,6 +1869,16 @@ bool sample_surface_snapshot(float screen_x, float screen_y, float view_w, float
         return false;
     std::memcpy(out_world, world, sizeof(world));
     return true;
+}
+
+bool surface_snapshot_matches(const double camera_pose[7]) noexcept {
+    if (!camera_pose)
+        return false;
+    for (int index = 0; index < 7; ++index)
+        if (!std::isfinite(camera_pose[index]))
+            return false;
+    std::lock_guard<std::mutex> lock(gSnapshotMutex);
+    return gSnapshot.state == SnapshotState::Ready && same_pose(gSnapshot.pose, camera_pose);
 }
 
 void clear_surface_snapshot() noexcept {

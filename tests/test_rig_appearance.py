@@ -102,7 +102,7 @@ class HeroPropTableTests(unittest.TestCase):
         table = source[source.index("kHeroProps[] = {"):]
         table = table[:table.index("\n};")]
         rows = re.findall(
-            r'\{"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*AttachPoint::(\w+),\s*'
+            r'\{"([^"]*)",\s*"([^"]+)",\s*"([^"]+)",\s*AttachPoint::(\w+),\s*'
             r'\{([^}]*)\},\s*\{([^}]*)\},\s*([0-9.]+)f\}', table)
         points = {"HandR": "hand_R", "HandL": "hand_L", "Head": "head", "Pelvis": "pelvis",
                   "Chest": "chest"}
@@ -122,7 +122,9 @@ class HeroPropTableTests(unittest.TestCase):
     def test_labels_are_plain_ascii_and_models_are_stock_paths(self):
         for prop in hero_props.HERO_PROPS:
             self.assertTrue(prop.label.isascii() and 0 < len(prop.label) <= 16)
-            self.assertTrue(prop.model.startswith(prop.hero.split("/")[0] + "/heroes"))
+            self.assertTrue(prop.model.startswith("models/"))
+            if prop.hero:
+                self.assertTrue(prop.model.startswith(prop.hero.split("/")[0] + "/heroes"))
             self.assertTrue(prop.model.endswith(".vmdl_c"))
 
     def test_props_offered_per_hero(self):
@@ -131,6 +133,25 @@ class HeroPropTableTests(unittest.TestCase):
         self.assertEqual(hero_props.props_for("models/heroes_staging/haze/haze.vmdl_c"), ())
         # A prop never offers a copy of itself.
         self.assertNotIn(0, hero_props.props_for(hero_props.HERO_PROPS[0].model))
+
+    def test_universal_props_are_appended_and_nobodys_signature(self):
+        # Ids 0..21 never shift; the stock weapons ride at the end.
+        self.assertEqual(hero_props.HERO_PROPS[21].label, "Pigeon")
+        universal = [prop for prop in hero_props.HERO_PROPS if not prop.hero]
+        self.assertEqual([prop.label for prop in universal],
+                         ["Haze Dagger", "Riot Shield", "Frag Grenade", "Vindicta Drone",
+                          "Abrams Tome"])
+        self.assertEqual(hero_props.HERO_PROPS[22:], tuple(universal))
+        for model in (BEBOP, BILLY, "models/heroes_staging/haze/haze.vmdl_c", CRATE):
+            self.assertFalse(set(hero_props.props_for(model)) & set(range(22, 27)))
+
+    def test_any_character_can_hold_any_entry(self):
+        for identity in range(len(hero_props.HERO_PROPS)):
+            self.assertTrue(hero_props.can_hold(BEBOP, identity))
+        self.assertFalse(hero_props.can_hold(BEBOP, len(hero_props.HERO_PROPS)))
+        self.assertFalse(hero_props.can_hold(BEBOP, -1))
+        self.assertFalse(hero_props.can_hold(BEBOP, True))
+        self.assertFalse(hero_props.can_hold(hero_props.HERO_PROPS[0].model, 0))
 
 
 class AttachedPropTests(unittest.TestCase):
@@ -154,9 +175,28 @@ class AttachedPropTests(unittest.TestCase):
         self.assertFalse(added)
         self.assertEqual(len(again.objects), 3)
 
-    def test_wrong_hero_and_non_characters_reject(self):
+    def test_cross_hero_prop_toggles_on_and_off(self):
+        # Bebop holds Billy's Chain and the universal Riot Shield.
+        shield = next(i for i, p in enumerate(hero_props.HERO_PROPS) if p.label == "Riot Shield")
+        project, added = picks.toggle_hero_prop(heroes(), 0, CHAIN)
+        self.assertTrue(added)
+        project, added = picks.toggle_hero_prop(project, 0, shield)
+        self.assertTrue(added)
+        held = project.objects[-1]
+        self.assertEqual((held.attach_uid, held.attach_bone), (project.objects[0].uid, "hand_L"))
+        self.assertEqual(held.model, hero_props.HERO_PROPS[shield].model)
+        self.assertGreaterEqual(picks.hero_prop_index(project, 0, CHAIN), 0)
+        # Billy holds none of them.
+        self.assertEqual(picks.hero_prop_index(project, 1, CHAIN), -1)
+        project, added = picks.toggle_hero_prop(project, 0, CHAIN)
+        self.assertFalse(added)
+        project, added = picks.toggle_hero_prop(project, 0, shield)
+        self.assertFalse(added)
+        self.assertEqual(len(project.objects), 3)
+
+    def test_non_characters_and_bad_ids_reject(self):
         with self.assertRaises(ValueError):
-            picks.toggle_hero_prop(heroes(), 0, CHAIN)
+            picks.toggle_hero_prop(heroes(), 0, True)
         with self.assertRaises(ValueError):
             picks.toggle_hero_prop(heroes(), 2, HOOK)
         with self.assertRaises(ValueError):
@@ -399,15 +439,15 @@ class AppearanceDispatchTests(unittest.TestCase):
     def test_actions_are_appended_after_limb_ik(self):
         self.assertEqual(editor_wire.SANDBOX_APPEARANCE_ACTIONS,
                          ("scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_prop"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-35:-33], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-37:-35], editor_wire.SANDBOX_APPEARANCE_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxRigMeshGroups) == 178", header)
         self.assertIn("SceneSandboxRigProp) == 179", header)
         # The Anim timeline (180..183) follows the appearance actions.
-        self.assertIn("kEditorActionLast) == 212", header)
+        self.assertIn("kEditorActionLast) == 214", header)
         wire_doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(
             encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 212", wire_doc)
+        self.assertIn("kEditorActionLast) == 214", wire_doc)
 
     def test_bodygroups_set_and_reset_with_undo(self):
         app = self.make_app()
@@ -446,10 +486,22 @@ class AppearanceDispatchTests(unittest.TestCase):
         self.assertEqual(len(state.project.objects), 1)
         state = app.shot_history.move(redo=True)
         self.assertEqual(state.project.objects[1].attach_uid, state.project.objects[0].uid)
-        for bad in ([CHAIN, 0, 0, 0, 0, 0, 0], [HOOK, 1, 0, 0, 0, 0, 0],
+        for bad in ([HOOK, 1, 0, 0, 0, 0, 0], [-1, 0, 0, 0, 0, 0, 0],
                     [len(hero_props.HERO_PROPS), 0, 0, 0, 0, 0, 0]):
             with self.subTest(pose=bad), self.assertRaises(ValueError):
                 self.dispatch(app, "scene_sandbox_rig_prop", 0, bad)
+
+    def test_cross_hero_prop_is_one_undo_step(self):
+        app = self.make_app()
+        self.dispatch(app, "scene_sandbox_place_prop", 2, [10, 20, 30, 0, 0, 0, 1])
+        steps = len(app.history_keys)
+        self.dispatch(app, "scene_sandbox_rig_prop", 0, [CHAIN, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.history_keys), steps + 1)
+        self.assertEqual(len(app.project.objects), 2)
+        self.assertEqual(app.project.objects[1].attach_bone, "hand_L")
+        self.assertEqual(app.project.objects[1].model, hero_props.HERO_PROPS[CHAIN].model)
+        state = app.shot_history.move()
+        self.assertEqual(len(state.project.objects), 1)
 
     def test_held_prop_moves_in_its_bone_frame(self):
         app = self.make_app()
@@ -468,7 +520,7 @@ class AppearanceDispatchTests(unittest.TestCase):
 
     def test_attachment_action_is_appended_last(self):
         self.assertEqual(editor_wire.SANDBOX_ATTACH_ACTIONS, ("scene_sandbox_attach",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-19], "scene_sandbox_attach")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-21], "scene_sandbox_attach")
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneSandboxAttach) == 194", header)
 

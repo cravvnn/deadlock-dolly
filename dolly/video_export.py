@@ -13,6 +13,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -104,6 +105,22 @@ def bundled_ffmpeg_path() -> "Path | None":
                 return candidate
         except OSError:
             continue
+    return None
+
+
+def default_ffmpeg_path() -> "Path | None":
+    """Return bundled FFmpeg if present, else an ``ffmpeg`` executable on PATH."""
+    bundled = bundled_ffmpeg_path()
+    if bundled is not None:
+        return bundled
+    found = shutil.which("ffmpeg")
+    if found:
+        try:
+            candidate = Path(found)
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            pass
     return None
 
 
@@ -455,6 +472,11 @@ class VideoOptions:
                         f"The selected encoder '{encoder_name}' is not available in the "
                         "configured FFmpeg build. Choose Auto, a hardware encoder, or the "
                         "built-in writer, or point Dolly at an FFmpeg build that includes it.")
+        if resolve_backend(result)[0] == 0 and self.fps > 120:
+            raise ValueError(
+                f"Built-in Windows Media Foundation does not support {self.fps} FPS H.264. "
+                f"Choose 30, 60, or 120 FPS, or install/select FFmpeg (included in the Windows "
+                f"release ZIP) for {self.fps} FPS export.")
         if self.depth:
             encoder, _codec_id = resolve_backend(result)
             if encoder != 1:
@@ -471,6 +493,158 @@ class VideoOptions:
                 raise ValueError("A take folder with this name already exists. Choose a new filename.")
             _check_take_folder_length(folder, path.name, result)
         return result
+
+
+# --------------------------------------------------------------------------- Anim audio mux
+
+ANIM_AUDIO_CONTAINERS = (".mp4", ".mov", ".mkv")
+_AUDIO_STREAM = re.compile(r"^\s*Stream #0:\d+(?:\[[^\]]*\])?(?:\([^)]*\))?: Audio:", re.MULTILINE)
+
+
+def build_anim_audio_mux_args(video_path, audio_track, output_path, *, duration_s=None,
+                              ffmpeg="ffmpeg", video_audio_streams: int = 0) -> list[str]:
+    """FFmpeg arguments that add the Anim audio track to a finished video.
+
+    Returns ``[]`` when the track is empty, muted or not opted into export.
+    Video time 0 is Anim timeline time 0: a positive ``offset_s`` delays the
+    track (``adelay``), a negative one skips into the file (``-ss``).
+    ``gain_db`` becomes a ``volume`` filter. With existing audio streams the
+    track is mixed into the first one (the others are copied); otherwise it
+    becomes the only audio stream, padded or cut to ``duration_s``. The video
+    stream is always copied.
+    """
+    from . import anim_audio
+
+    track = anim_audio.validate(audio_track)
+    if not track or not track["include_in_export"] or track["muted"] or not track["path"]:
+        return []
+    offset = track["offset_s"]
+    streams = max(0, int(video_audio_streams))
+    command = [str(ffmpeg), "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
+               "-i", str(video_path)]
+    if offset < 0:
+        command += ["-ss", f"{-offset:.3f}"]
+    command += ["-i", track["path"]]
+    chain = ["aresample=48000", "aformat=channel_layouts=stereo"]
+    delay_ms = round(offset * 1000)
+    if delay_ms > 0:
+        chain.append(f"adelay={delay_ms}:all=1")
+    if track["gain_db"] != 0.0:
+        chain.append(f"volume={track['gain_db']:.1f}dB")
+    if streams:
+        graph = (f"[1:a:0]{','.join(chain)}[anim];"
+                 "[0:a:0]aresample=48000,aformat=channel_layouts=stereo[game];"
+                 "[game][anim]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]")
+    else:
+        if duration_s:
+            chain.append("apad")
+        graph = f"[1:a:0]{','.join(chain)}[aout]"
+    command += ["-filter_complex", graph, "-map", "0:v:0", "-map", "[aout]"]
+    for index in range(1, streams):
+        command += ["-map", f"0:a:{index}"]
+    if streams > 1:
+        command += ["-c:v", "copy", "-c:a:0", "aac", "-b:a:0", "256k"]
+        for index in range(1, streams):
+            command += [f"-c:a:{index}", "copy"]
+    else:
+        command += ["-c:v", "copy", "-c:a", "aac", "-b:a", "256k"]
+    if not streams:
+        if duration_s:
+            command += ["-t", f"{float(duration_s):.3f}"]
+        else:
+            command.append("-shortest")
+    command.append(str(output_path))
+    return command
+
+
+def _count_audio_streams(ffmpeg: Path, video: Path) -> int:
+    """Audio streams in ``video`` (FFmpeg prints them while probing ``-i``)."""
+    try:
+        with external_program_environment() as environment:
+            result = run_ffmpeg([str(ffmpeg), "-hide_banner", "-nostdin", "-i", str(video)],
+                                timeout=60.0, env=environment)
+    except (OSError, subprocess.SubprocessError, RuntimeError):
+        return 0
+    return len(_AUDIO_STREAM.findall(result.stderr or ""))
+
+
+def mux_anim_audio(video, audio_track, *, ffmpeg: "Path | None" = None,
+                   duration_s: "float | None" = None) -> bool:
+    """Add the opted-in Anim audio track to ``video`` in place.
+
+    Writes a sibling temporary file and replaces the video only after FFmpeg
+    succeeded, so a failure never touches the finished export. Returns True
+    when the video now carries the track; failures are logged, not raised.
+    """
+    from . import anim_audio
+
+    video = Path(video)
+    if not anim_audio.export_ready(audio_track):
+        return False
+    if video.suffix.lower() not in ANIM_AUDIO_CONTAINERS or not video.is_file():
+        LOG.warning("Anim audio was not added: %s is not an MP4, MOV or MKV video.", video.name)
+        return False
+    from .audio_lipsync import find_ffmpeg
+
+    exe = find_ffmpeg(ffmpeg)
+    if exe is None:
+        LOG.warning("Anim audio was not added: FFmpeg is unavailable.")
+        return False
+    target = video.with_name(f".{video.stem}.anim-audio-{os.getpid()}{video.suffix}")
+    command = build_anim_audio_mux_args(video, audio_track, target, duration_s=duration_s,
+                                        ffmpeg=exe,
+                                        video_audio_streams=_count_audio_streams(exe, video))
+    if not command:
+        return False
+    try:
+        with external_program_environment() as environment:
+            result = run_ffmpeg(command, timeout=scaled_timeout(120.0, 2.0, duration_s or 0.0),
+                                env=environment, partial=target,
+                                timeout_message="FFmpeg timed out adding the Anim audio track")
+        if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
+            LOG.warning("Anim audio was not added: %s", last_line(result))
+            remove_partial(target)
+            return False
+        os.replace(target, video)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        LOG.warning("Anim audio was not added; the exported video is unchanged: %s", exc)
+        remove_partial(target)
+        return False
+    LOG.info("Anim audio track added to %s", video)
+    return True
+
+
+def _anim_audio_for_take(options: "VideoOptions", project) -> "dict | None":
+    """The Anim audio track a take should carry, or None.
+
+    Only a normal-speed color take of a shot whose track is opted in, audible
+    and on disk. Takes that bundle game audio are skipped: their clip audio
+    mux runs later and keeps only the video stream and the game tracks.
+    """
+    from . import anim_audio
+
+    track = getattr(project, "anim_audio", None) if project is not None else None
+    if not anim_audio.export_ready(track):
+        return None
+    if (options.speed != 1.0 or options.plate != "color" or options.white_clear
+            or options.camera_only or options.bundle_audio):
+        LOG.info("Anim audio is not added to this take (slow motion, layer pass or game audio).")
+        return None
+    return anim_audio.validate(track)
+
+
+def _anim_audio_for_bundled_take(options: "VideoOptions", project) -> "dict | None":
+    """The Anim audio track a take that bundles game audio should carry
+    after its clip audio mux (normal-speed color takes only), or None."""
+    from . import anim_audio
+
+    track = getattr(project, "anim_audio", None) if project is not None else None
+    if not getattr(options, "bundle_audio", False) or not anim_audio.export_ready(track):
+        return None
+    if (options.speed != 1.0 or options.plate != "color" or options.white_clear
+            or options.camera_only):
+        return None
+    return anim_audio.validate(track)
 
 
 def recording_ready(status: dict) -> bool:
@@ -538,6 +712,12 @@ class VideoExport:
         # layered take created one) and the current layered folder, if any.
         self.output_directory: Path | None = None
         self._layer_folder: Path | None = None
+        # The opted-in Anim audio track muxed into this take when it finishes.
+        self._anim_audio: dict | None = None
+        # The same for a take that bundles game audio: mixed in by the
+        # desktop after its clip audio mux (mux_bundled_anim_audio).
+        self._bundled_anim_audio: dict | None = None
+        self._anim_audio_ffmpeg: "Path | None" = None
 
     @property
     def finish_pending(self) -> bool:
@@ -773,6 +953,9 @@ class VideoExport:
             self._depth_options = options if options.depth else None
             self._finish_pending = True
             self._finished_status = None
+            self._anim_audio = _anim_audio_for_take(options, project)
+            self._bundled_anim_audio = _anim_audio_for_bundled_take(options, project)
+            self._anim_audio_ffmpeg = options.ffmpeg_path
         mark = getattr(self.controller, "mark_recording_pending", None)
         if callable(mark):
             mark(True)
@@ -1013,13 +1196,53 @@ class VideoExport:
                 return {**status, **finished}
             self._finish_layered_sidecar()
             status = self._encode_depth_preview(status)
+            status = self._mux_anim_audio(status)
             status = self._audit_take(status)
             with self._lock:
                 self._finished_status = dict(status)
         else:
             self._depth_options = None
+            self._anim_audio = None
+            self._bundled_anim_audio = None
             if cancel or status.get("state") in ("cancelled", "failed"):
                 self._discard_empty_layer_folder()
+        return status
+
+    def mux_bundled_anim_audio(self, status: dict, video=None) -> dict:
+        """After a take's bundled game audio was muxed in, also mix in the
+        shot's opted-in Anim audio track (best-effort, never raises)."""
+        with self._lock:
+            track = getattr(self, "_bundled_anim_audio", None)
+            self._bundled_anim_audio = None
+            output = Path(video) if video is not None else self.output_path
+        return self._mux_track(status, track, output)
+
+    def _mux_anim_audio(self, status: dict) -> dict:
+        """Add the shot's opted-in Anim audio track to the finished color video.
+
+        Best-effort like the depth preview: a failure is logged and the
+        exported video stays exactly as the recorder wrote it.
+        """
+        with self._lock:
+            track, self._anim_audio = getattr(self, "_anim_audio", None), None
+            output = self.output_path
+        return self._mux_track(status, track, output)
+
+    def _mux_track(self, status: dict, track, output) -> dict:
+        if track is None or output is None:
+            return status
+        frames, fps = status.get("frames_written"), status.get("fps")
+        duration = status.get("duration")
+        try:
+            duration = float(duration) if duration else (
+                int(frames) / int(fps) if frames and fps else None)
+        except (TypeError, ValueError, ZeroDivisionError):
+            duration = None
+        if duration is not None and not (math.isfinite(duration) and duration > 0):
+            duration = None
+        ffmpeg = resolve_ffmpeg(getattr(self, "_anim_audio_ffmpeg", None))
+        if mux_anim_audio(output, track, ffmpeg=ffmpeg, duration_s=duration):
+            return {**status, "anim_audio": True}
         return status
 
     def _audit_take(self, status: dict) -> dict:

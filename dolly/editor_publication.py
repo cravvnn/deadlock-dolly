@@ -124,6 +124,70 @@ def _configure_visualization(app, bridge, active, selected):
         LOG.warning("Path guides unavailable: %s", exc)
 
 
+def _face_bar_uid(app, timeline):
+    """The character whose facial keys the Anim dock's Face bar shows: the
+    selected placed character when it has face keys, else the first one that
+    does (0 when none)."""
+    from .anim_audio import _FACE_GROUPS
+    poses = timeline.get("poses", []) if isinstance(timeline, dict) else []
+    keyed = [p.get("uid") for p in poses if isinstance(p, dict) and isinstance(p.get("pose"), dict)
+             and any(group in p["pose"] for group in _FACE_GROUPS)]
+    if not keyed:
+        return 0
+    objects = list(getattr(getattr(app, "project", None), "objects", None) or [])
+    index = getattr(app, "_scene_selected", -1)
+    if isinstance(index, int) and 0 <= index < len(objects):
+        uid = getattr(objects[index], "uid", 0)
+        if uid in keyed:
+            return uid
+    return keyed[0]
+
+
+def _face_capture_state(app):
+    """(active, recording) of the desktop Face Capture window."""
+    window = getattr(app, "_face_capture_window", None)
+    if window is None or getattr(window, "_closed", False):
+        return False, False
+    recording = bool(getattr(window, "_recording", False))
+    active = recording or getattr(window, "_active_source", None) is not None
+    return bool(active), recording
+
+
+def anim_audio_values(app):
+    """What the DLYAUD01 block carries for ``app`` (editor_wire.pack_anim_audio)."""
+    from . import anim_audio, anim_timeline
+    project = getattr(app, "project", None)
+    try:
+        track = anim_audio.validate(getattr(project, "anim_audio", None))
+    except (TypeError, ValueError):
+        track = None
+    timeline = getattr(project, "anim_timeline", None) or {}
+    face_peaks: list[float] = []
+    uid = _face_bar_uid(app, timeline)
+    if uid:
+        duration, _loop = anim_timeline.settings(timeline)
+        key = (uid, duration, repr(timeline.get("poses")))
+        cached = getattr(app, "_anim_face_bar_cache", None)
+        if cached is not None and cached[0] == key:
+            face_peaks = cached[1]
+        else:
+            try:
+                face_peaks, _spans = anim_audio.compute_face_activity_bars(timeline, uid, duration)
+            except (TypeError, ValueError):
+                face_peaks = []
+            app._anim_face_bar_cache = (key, face_peaks)
+    active, recording = _face_capture_state(app)
+    return {"track": track, "face_peaks": list(face_peaks),
+            "face_cap_active": active, "face_cap_recording": recording,
+            "remote_play_seq": int(getattr(app, "_anim_remote_play_seq", 0) or 0) & 0xFFFFFFFF,
+            "remote_play_want": bool(getattr(app, "_anim_remote_play_want", False))}
+
+
+def _anim_audio_signature(values):
+    return (repr(values["track"]), tuple(values["face_peaks"]), values["face_cap_active"],
+            values["face_cap_recording"], values["remote_play_seq"], values["remote_play_want"])
+
+
 def configure(app):
     # After close() the controller still reports the editor active until its
     # disconnect finishes; never re-enable it while that close runs.
@@ -390,6 +454,14 @@ def configure(app):
                             anim_playhead_epoch=anim_playhead_epoch,
                             anim_autokey=anim_autokey, cameras=app.project)
             app._native_sandbox_bridge, app._native_sandbox_cache = bridge, signature
+    publish_audio = getattr(bridge, "configure_anim_audio", None)
+    if callable(publish_audio) and active:
+        audio_values = anim_audio_values(app)
+        signature = _anim_audio_signature(audio_values)
+        if (getattr(app, "_native_anim_audio_bridge", None) is not bridge
+                or getattr(app, "_native_anim_audio_cache", None) != signature):
+            publish_audio(audio_values)
+            app._native_anim_audio_bridge, app._native_anim_audio_cache = bridge, signature
     publish_follow = getattr(bridge, "configure_editor_follow", None)
     if callable(publish_follow):
         from .follow_camera import FollowSettings

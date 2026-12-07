@@ -19,6 +19,7 @@
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_retry_backoff.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
+#include "dolly_cut_thumbs.hpp"
 #include "MinHook.h"
 #include <d3d11_1.h>
 #include <dxgi.h>
@@ -300,6 +301,7 @@ void reset_depth_lifecycle() noexcept {
     classify::probe(false);
     depth_live.clear_device();
 }
+void release_cut_thumbnails() noexcept;
 void release_device() noexcept {
     rail_drawers_open.store(false);
     anim_dock_open.store(false, std::memory_order_release);
@@ -314,6 +316,7 @@ void release_device() noexcept {
     sandbox_cancel_requested.store(false, std::memory_order_release);
     rail_background_attempted = false;
     release(rail_background_view);
+    release_cut_thumbnails();
     // Release every thumbnail SRV before the device goes away; a reset must not
     // leave a reference behind.
     sandbox_catalog::textures::release_device_resources();
@@ -416,6 +419,228 @@ void update_picker_portrait(const PickerFrame& frame) noexcept {
         release(picker_portrait_view);
         release(picker_portrait_texture);
     }
+}
+
+// Expanded cuts' thumbnails: release every cached view (device loss, resize).
+void release_cut_thumbnails() noexcept {
+    void* views[cut_thumbs::kSlots]{};
+    cut_thumbs::take_all(views);
+    for (void* view : views)
+        if (view)
+            static_cast<ID3D11ShaderResourceView*>(view)->Release();
+}
+
+float half_to_float(std::uint16_t h) noexcept {
+    const std::uint32_t sign = std::uint32_t(h & 0x8000u) << 16;
+    std::uint32_t exponent = (h >> 10) & 0x1Fu, mantissa = h & 0x3FFu;
+    std::uint32_t bits;
+    if (exponent == 0) {
+        if (mantissa == 0) {
+            bits = sign;
+        } else {
+            exponent = 127 - 15 + 1;
+            while (!(mantissa & 0x400u)) {
+                mantissa <<= 1;
+                --exponent;
+            }
+            mantissa &= 0x3FFu;
+            bits = sign | (exponent << 23) | (mantissa << 13);
+        }
+    } else if (exponent == 31) {
+        bits = sign | 0x7F800000u | (mantissa << 13);
+    } else {
+        bits = sign | ((exponent + 127 - 15) << 23) | (mantissa << 13);
+    }
+    float out;
+    std::memcpy(&out, &bits, sizeof(out));
+    return out;
+}
+
+// A pending cut thumbnail request that is due: copy the backbuffer (resolving
+// MSAA) to a staging texture once, box-filter it to 112 x 64 on the CPU and
+// keep it as an immutable texture. One-off work per clicked / added cut; no
+// GPU work at all while nothing is pending. Unsupported formats skip quietly.
+void capture_cut_thumbnail(IDXGISwapChain* chain) noexcept {
+    std::uint64_t key = 0;
+    if (!chain || !device || !immediate || !cut_thumbs::due(key))
+        return;
+    ID3D11Texture2D* buffer = nullptr;
+    if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&buffer))))
+        return;
+    D3D11_TEXTURE2D_DESC desc{};
+    buffer->GetDesc(&desc);
+    enum class Layout { Rgba8, Bgra8, Rgb10a2, Rgba16f, None };
+    Layout layout = Layout::None;
+    bool srgb = false;
+    switch (desc.Format) {
+    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        srgb = true;
+        [[fallthrough]];
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+        layout = Layout::Rgba8;
+        break;
+    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
+        srgb = true;
+        [[fallthrough]];
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8X8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+        layout = Layout::Bgra8;
+        break;
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+        layout = Layout::Rgb10a2;
+        break;
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+        layout = Layout::Rgba16f;
+        break;
+    default:
+        break;
+    }
+    if (layout == Layout::None || desc.Width < cut_thumbs::kWidth ||
+        desc.Height < cut_thumbs::kHeight) {
+        buffer->Release();
+        return;
+    }
+    ID3D11Texture2D* source = buffer;
+    ID3D11Texture2D* resolved = nullptr;
+    if (desc.SampleDesc.Count > 1) {
+        DXGI_FORMAT resolve_format = desc.Format;
+        switch (desc.Format) {
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+            resolve_format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            break;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+            resolve_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            break;
+        case DXGI_FORMAT_B8G8R8X8_TYPELESS:
+            resolve_format = DXGI_FORMAT_B8G8R8X8_UNORM;
+            break;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+            resolve_format = DXGI_FORMAT_R10G10B10A2_UNORM;
+            break;
+        default:
+            break;
+        }
+        D3D11_TEXTURE2D_DESC single = desc;
+        single.Format = resolve_format;
+        single.SampleDesc.Count = 1;
+        single.SampleDesc.Quality = 0;
+        single.Usage = D3D11_USAGE_DEFAULT;
+        single.BindFlags = 0;
+        single.CPUAccessFlags = 0;
+        single.MiscFlags = 0;
+        if (FAILED(device->CreateTexture2D(&single, nullptr, &resolved))) {
+            buffer->Release();
+            return;
+        }
+        immediate->ResolveSubresource(resolved, 0, buffer, 0, resolve_format);
+        source = resolved;
+        desc.Format = resolve_format;
+    }
+    D3D11_TEXTURE2D_DESC staging_desc = desc;
+    staging_desc.SampleDesc.Count = 1;
+    staging_desc.SampleDesc.Quality = 0;
+    staging_desc.MipLevels = staging_desc.ArraySize = 1;
+    staging_desc.Usage = D3D11_USAGE_STAGING;
+    staging_desc.BindFlags = 0;
+    staging_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    staging_desc.MiscFlags = 0;
+    ID3D11Texture2D* staging = nullptr;
+    // Present runs under the render mutex: one scratch image is enough.
+    static std::uint8_t pixels[cut_thumbs::kWidth * cut_thumbs::kHeight * 4];
+    bool ok = SUCCEEDED(device->CreateTexture2D(&staging_desc, nullptr, &staging));
+    if (ok) {
+        immediate->CopyResource(staging, source);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        ok = SUCCEEDED(immediate->Map(staging, 0, D3D11_MAP_READ, 0, &mapped));
+        if (ok) {
+            const auto* base = static_cast<const std::uint8_t*>(mapped.pData);
+            auto read = [&](unsigned x, unsigned y, float rgb[3]) {
+                const std::uint8_t* row = base + std::size_t(y) * mapped.RowPitch;
+                switch (layout) {
+                case Layout::Rgba8: {
+                    const std::uint8_t* p = row + std::size_t(x) * 4;
+                    rgb[0] = p[0], rgb[1] = p[1], rgb[2] = p[2];
+                    break;
+                }
+                case Layout::Bgra8: {
+                    const std::uint8_t* p = row + std::size_t(x) * 4;
+                    rgb[0] = p[2], rgb[1] = p[1], rgb[2] = p[0];
+                    break;
+                }
+                case Layout::Rgb10a2: {
+                    std::uint32_t v;
+                    std::memcpy(&v, row + std::size_t(x) * 4, 4);
+                    rgb[0] = float(v & 1023u) * (255.0f / 1023.0f);
+                    rgb[1] = float((v >> 10) & 1023u) * (255.0f / 1023.0f);
+                    rgb[2] = float((v >> 20) & 1023u) * (255.0f / 1023.0f);
+                    break;
+                }
+                default: {
+                    std::uint16_t h[4];
+                    std::memcpy(h, row + std::size_t(x) * 8, 8);
+                    for (int c = 0; c < 3; ++c) {
+                        // scRGB (linear) to display: clamp and a plain 2.2 gamma.
+                        const float linear = std::clamp(half_to_float(h[c]), 0.0f, 1.0f);
+                        rgb[c] = 255.0f * std::pow(linear, 1.0f / 2.2f);
+                    }
+                    break;
+                }
+                }
+            };
+            constexpr unsigned kTaps = 4;
+            for (unsigned ty = 0; ty < cut_thumbs::kHeight; ++ty)
+                for (unsigned tx = 0; tx < cut_thumbs::kWidth; ++tx) {
+                    float sum[3]{};
+                    for (unsigned sy = 0; sy < kTaps; ++sy)
+                        for (unsigned sx = 0; sx < kTaps; ++sx) {
+                            const unsigned x = unsigned(
+                                (double(tx) + (sx + .5) / kTaps) * desc.Width / cut_thumbs::kWidth);
+                            const unsigned y = unsigned(
+                                (double(ty) + (sy + .5) / kTaps) * desc.Height / cut_thumbs::kHeight);
+                            float rgb[3];
+                            read(std::min(x, desc.Width - 1), std::min(y, desc.Height - 1), rgb);
+                            for (int c = 0; c < 3; ++c)
+                                sum[c] += rgb[c];
+                        }
+                    std::uint8_t* out = pixels + (std::size_t(ty) * cut_thumbs::kWidth + tx) * 4;
+                    for (int c = 0; c < 3; ++c)
+                        out[c] = std::uint8_t(std::clamp(sum[c] / float(kTaps * kTaps), 0.0f, 255.0f));
+                    out[3] = 255;
+                }
+            immediate->Unmap(staging, 0);
+        }
+    }
+    release(staging);
+    release(resolved);
+    buffer->Release();
+    if (!ok)
+        return;
+    D3D11_TEXTURE2D_DESC image{};
+    image.Width = cut_thumbs::kWidth;
+    image.Height = cut_thumbs::kHeight;
+    image.MipLevels = image.ArraySize = 1;
+    image.Format = srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+    image.SampleDesc.Count = 1;
+    image.Usage = D3D11_USAGE_IMMUTABLE;
+    image.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA data{};
+    data.pSysMem = pixels;
+    data.SysMemPitch = cut_thumbs::kWidth * 4;
+    ID3D11Texture2D* texture = nullptr;
+    ID3D11ShaderResourceView* view = nullptr;
+    if (FAILED(device->CreateTexture2D(&image, &data, &texture)))
+        return;
+    const HRESULT made = device->CreateShaderResourceView(texture, nullptr, &view);
+    texture->Release();  // the view keeps the texture alive
+    if (FAILED(made) || !view)
+        return;
+    if (void* evicted = cut_thumbs::store(key, view))
+        static_cast<ID3D11ShaderResourceView*>(evicted)->Release();
 }
 
 void reset_picker_portrait() noexcept {
@@ -878,6 +1103,9 @@ void render_overlay(IDXGISwapChain* chain) {
             return;
     } else
         feed_pending_input();
+    // A due cut thumbnail copies the game frame before the overlay paints it.
+    if (panel)
+        capture_cut_thumbnail(chain);
     DeviceStateScope graphics_scope;
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -1041,6 +1269,7 @@ HRESULT STDMETHODCALLTYPE resize_hook(IDXGISwapChain* chain, UINT count, UINT wi
             reset_depth_lifecycle();
             video::reset_resources();
             reshade_release_device();
+            release_cut_thumbnails();
             release_target();
         }
     }

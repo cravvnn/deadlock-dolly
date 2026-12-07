@@ -84,7 +84,7 @@ constexpr std::uint64_t effective_mesh_mask(const MeshGroupMask& picked,
 // pak01_dir.vpk), the bone it rides on and its offset in that bone's frame.
 // Ids are the table index and travel on the wire (action 179): append only.
 struct HeroProp {
-    const char* hero;   // the hero's model folder ("models/heroes_staging/bebop/")
+    const char* hero;   // the hero's model folder ("models/heroes_staging/bebop/"), "" universal
     const char* label;  // drawer button, plain ASCII
     const char* model;  // stock "models/.../x.vmdl_c"
     AttachPoint point;
@@ -93,9 +93,13 @@ struct HeroProp {
     float scale;
 };
 const HeroProp* hero_props(std::size_t& count) noexcept;
-// The ids of the props offered for `model` (a character's model path, either
-// slash, any case, with or without "_c"), in table order.
+// The ids of the signature props offered for `model` (a character's model
+// path, either slash, any case, with or without "_c"), in table order.
+// Universal entries (hero "") are never anyone's signature prop.
 std::vector<std::size_t> hero_props_for(std::string_view model);
+// Whether a character `model` may be given entry `id`: any valid entry except
+// a copy of the model itself (cross-hero props are allowed).
+bool hero_prop_holdable(std::size_t id, std::string_view model) noexcept;
 // Whether `model` names the stock prop of table entry `id`.
 bool hero_prop_model(std::size_t id, std::string_view model) noexcept;
 

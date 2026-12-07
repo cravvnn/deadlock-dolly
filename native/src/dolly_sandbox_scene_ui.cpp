@@ -165,9 +165,14 @@ const char* sandbox_drop_kind(const SandboxUiState& sandbox) {
     }
 }
 
-// The world point under `screen` from the Ready depth snapshot (roofs,
-// stairs, props, streets), else the map ground under it. `source` is 0 for
-// the depth surface, 1 for the ground. False with no usable hit.
+// Ground hits farther than this from the camera fall back to the session
+// distance (a near-horizon ray would otherwise land the object off in the
+// distance).
+constexpr double kGroundReachMax = 8192.0;
+// The world point under `screen` from the Ready depth snapshot (of this very
+// view) or the map ground under it. `source` is 0 for the depth surface, 1 for
+// the ground, 2 for the session distance (the ground hit was out of reach).
+// False with no usable hit.
 bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point, int& source,
                       bool snap_grid, double place_distance = kPlaceDistanceDefault);
 
@@ -194,7 +199,10 @@ bool sandbox_place_at(SandboxUiState& sandbox, const VisualizationView& view, Im
 bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point, int& source,
                       bool snap_grid, double place_distance) {
     float sampled[3]{};
-    if (weather_runtime::sample_surface_snapshot(screen.x, screen.y, float(view.width),
+    // Only a snapshot of this very view: a Ready snapshot the camera has since
+    // left (an orbit, a fly step) would answer stale world points.
+    if (weather_runtime::surface_snapshot_matches(view.pose.data()) &&
+        weather_runtime::sample_surface_snapshot(screen.x, screen.y, float(view.width),
                                                  float(view.height), sampled)) {
         const Vec3 world{sampled[0], sampled[1], sampled[2]};
         VisualizationPoint projected{};
@@ -230,6 +238,15 @@ bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point,
     if (!object_place_view(view, screen.x, screen.y, PlaceMode::Ground, place_distance,
                            plane_z, point))
         return false;
+    // A ray aimed above the horizon / at the sky misses the ground plane and
+    // falls back to PlaceMode::Distance; report source = 2 (Distance) instead
+    // of misclassifying mid-air sky points as Ground.
+    if (std::abs(point[2] - plane_z) > 1e-3) {
+        source = 2;
+        if (snap_grid)
+            object_snap_point(point, 16.0);
+        return true;
+    }
     for (int step = 0; step < 3; ++step) {
         float hit_z = 0.0f;
         if (!weather_runtime::ground_height_at(float(point[0]), float(point[1]),
@@ -241,7 +258,25 @@ bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point,
         if (!object_place_view(view, screen.x, screen.y, PlaceMode::Ground, 600.0, double(hit_z),
                                refined))
             break;
+        // A ray that misses the refined floor (it lies above the camera or
+        // behind it) comes back at the 600 u Distance fallback instead, a
+        // point floating mid-air: keep the last real plane hit.
+        if (std::abs(refined[2] - double(hit_z)) > 1e-3)
+            break;
         point = refined;
+    }
+    // A ray grazing the horizon meets the plane absurdly far away: past the
+    // reach a placement still makes sense, hold the object at the session
+    // distance instead (source 2) so it never lands out of sight.
+    {
+        const double dx = point[0] - view.pose[0], dy = point[1] - view.pose[1],
+                     dz = point[2] - view.pose[2];
+        if (!(dx * dx + dy * dy + dz * dz <= kGroundReachMax * kGroundReachMax)) {
+            if (!object_place_view(view, screen.x, screen.y, PlaceMode::Distance, place_distance,
+                                   0.0, point))
+                return false;
+            source = 2;
+        }
     }
     if (snap_grid)
         object_snap_point(point, 16.0);
@@ -249,6 +284,9 @@ bool surface_point_at(const VisualizationView& view, ImVec2 screen, Vec3& point,
 }
 
 constexpr double kModalPi = 3.14159265358979323846;
+// Drop to ground probes the map floor from this far above the object, so an
+// object sunk slightly into the floor comes back up onto it.
+constexpr float kDropProbeLift = 64.0f;
 
 // ImGui key for a Windows virtual key a Scene Builder chord may use (letters,
 // digits, function keys, navigation and the OEM punctuation Controls offers).
@@ -938,6 +976,7 @@ void OverlayPanel::clear_sandbox_override() noexcept {
 }
 void OverlayPanel::cancel_sandbox_interaction() noexcept {
     cancel_anim_interaction();
+    stop_anim_audio_sync();
     curve_anim_drag_ = {};
     curve_bezier_drag_ = {};
     if (!rail_design_)
@@ -1089,6 +1128,9 @@ bool OverlayPanel::sandbox_gizmo_trackball() const noexcept {
 bool OverlayPanel::sandbox_gizmo_surface() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active &&
            rail_design_->sandbox.gizmo.surface_snap && rail_design_->sandbox.gizmo.surface_hit;
+}
+int OverlayPanel::sandbox_gizmo_surface_source() const noexcept {
+    return sandbox_gizmo_surface() ? rail_design_->sandbox.gizmo.surface_source : -1;
 }
 unsigned OverlayPanel::sandbox_gizmo_mods() const noexcept {
     return rail_design_ && rail_design_->sandbox.gizmo.active ? rail_design_->sandbox.gizmo.mods
@@ -1628,11 +1670,23 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     const bool studio_modal_open = studio_palette_open_ || studio_settings_open_;
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
-        ((studio_mode && !studio_modal_open) ||
+        !studio_modal_open &&
+        (studio_mode ||
          (scene_drawer_open && scene_page) ||
          (scene_count > 0 && !rail_other_drawer_open() &&
           (!scene_drawer_open || scene_page)));
+    auto cancel_drop = [&] {
+        sandbox.drop_to_surface_req = false;
+        sandbox.drop_wait_frames = 0;
+        if (sandbox.drop_hide_active) {
+            sandbox.drop_hide_active = false;
+            if (!sandbox.gizmo.active && !sandbox.gizmo.override_active)
+                scene_sandbox_runtime::clear_drag_override();
+            weather_runtime::clear_surface_snapshot();
+        }
+    };
     auto abandon = [&] {
+        cancel_drop();
         end_drag_preview(sandbox, false);
         sandbox.drag_active = false;
         sandbox.drag_distance_override = false;
@@ -1947,6 +2001,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (want != gizmo.surface_snap) {
                 gizmo.surface_snap = want;
                 gizmo.surface_hit = false;
+                gizmo.surface_source = -1;
                 gizmo.base_mouse = io.MousePos;
                 for (int axis = 0; axis < 7; ++axis)
                     gizmo.base[axis] = gizmo.live[axis];
@@ -1961,14 +2016,19 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             Vec3 hit{};
             int source = 1;
             double snapped[3]{};
+            // A distance fallback (source 2) is no surface: the plain move goes on.
             const bool have_surface =
                 in_scene && !weather_runtime::surface_snapshot_pending() &&
-                surface_point_at(view, io.MousePos, hit, source, false);
+                surface_point_at(view, io.MousePos, hit, source, false) && source != 2;
             const double adjusted_hit[3]{hit[0] - gizmo_walked[0], hit[1] - gizmo_walked[1],
                                          hit[2] - gizmo_walked[2]};
             gizmo.surface_hit =
                 have_surface &&
                 ss::surface_snap_position(gizmo.live, adjusted_hit, gizmo.axis, snapped);
+            gizmo.surface_source = gizmo.surface_hit ? source : -1;
+            if (gizmo.surface_hit)
+                for (int axis = 0; axis < 3; ++axis)
+                    gizmo.surface_point[axis] = hit[axis];
             if (!gizmo.surface_hit) {
                 apply_move(mods);
                 return;
@@ -4425,6 +4485,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             ImGui::SetKeyOwner(key, vp_keys_owner, ImGuiInputFlags_LockUntilRelease);
             return true;
         };
+        // An unmodified key the viewport claims (End: Drop to ground).
+        const auto plain_key = [&](ImGuiKey key) {
+            if (io.KeyCtrl || io.KeyAlt || io.KeyShift || anim_owns_keys)
+                return false;
+            if (!ImGui::IsKeyPressed(key, ImGuiInputFlags_None, vp_keys_owner))
+                return false;
+            ImGui::SetKeyOwner(key, vp_keys_owner, ImGuiInputFlags_LockUntilRelease);
+            return true;
+        };
         if (has_selected && plain_ctrl(ImGuiKey_D))
             d.send(EditorAction::SceneSandboxDuplicate, selected);
         else if (has_selected && plain_ctrl(ImGuiKey_C))
@@ -4459,10 +4528,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 d.send(EditorAction::SceneSandboxFocusCamera, selected);
             }
         } else if (has_selected &&
-                   (sandbox.drop_to_surface_req || scene_chord_pressed(SceneKey::Drop, false))) {
-            // Try baked map floor height first; on maps without a loaded weather
-            // grid (e.g. dl_hideout), take a one-shot live depth snapshot and scan
-            // straight down beneath each selected object to find the real surface.
+                   (sandbox.drop_to_surface_req || scene_chord_pressed(SceneKey::Drop, false) ||
+                    (timeline_mode() != 3 && plain_key(ImGuiKey_End)))) {
+            // Drop to ground (Shift+D, End when Anim dock is closed, or the
+            // Transform inspector's button): try the baked map floor height
+            // first, probed from a little above the object so one sunk into
+            // the floor comes back up; on maps without a loaded weather grid
+            // (e.g. dl_hideout), take a one-shot live depth snapshot and scan
+            // straight down beneath each selected object to find the real
+            // surface. No floor found: nothing moves (never a jump to z = 0).
+            // One SceneSandboxTransform per object.
             std::uint64_t mask = sandbox.multi_select_mask;
             if (selected < 64u)
                 mask |= (1ull << selected);
@@ -4478,14 +4553,34 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 world_of(item, pose);
                 float hit_z = float(pose[2]);
                 if (!weather_runtime::ground_height_at(float(pose[0]), float(pose[1]),
-                                                       float(pose[2]) + 48.0f, hit_z)) {
+                                                       float(pose[2]) + kDropProbeLift, hit_z)) {
                     need_snapshot = true;
                     break;
                 }
             }
+            // A lone object would occlude the floor right under it in its own
+            // depth snapshot (the scan would land it on its own top), so keep
+            // it out of view via a dedicated drop_hide_active override (without
+            // poisoning gizmo.override_pose) while the snapshot settles.
+            const bool lone = (mask & (mask - 1)) == 0;
             if (need_snapshot) {
-                weather_runtime::begin_surface_snapshot(view.pose.data());
-                if (weather_runtime::surface_snapshot_pending() && sandbox.drop_wait_frames < 12) {
+                if (lone && !sandbox.gizmo.active && !sandbox.gizmo.override_active) {
+                    double pose[7]{};
+                    world_of(scene.items[selected], pose);
+                    pose[2] -= 16384.0;
+                    double row[7]{};
+                    row_of(scene.items[selected].uid, pose, row);
+                    const float position[3] = {float(row[0]), float(row[1]), float(row[2])};
+                    const float angles[3] = {float(row[3]), float(row[4]), float(row[5])};
+                    scene_sandbox_runtime::set_drag_override(scene.items[selected].uid, position,
+                                                             angles, float(row[6]));
+                    sandbox.drop_hide_active = true;
+                }
+                if (sandbox.drop_wait_frames >= 2 || !sandbox.drop_hide_active)
+                    weather_runtime::begin_surface_snapshot(view.pose.data());
+                if ((sandbox.drop_wait_frames < 2 && sandbox.drop_hide_active) ||
+                    (weather_runtime::surface_snapshot_pending() &&
+                     sandbox.drop_wait_frames < 14)) {
                     sandbox.drop_to_surface_req = true;
                     ++sandbox.drop_wait_frames;
                 } else {
@@ -4495,6 +4590,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             if (!need_snapshot) {
                 sandbox.drop_to_surface_req = false;
                 sandbox.drop_wait_frames = 0;
+                if (sandbox.drop_hide_active) {
+                    sandbox.drop_hide_active = false;
+                    if (!sandbox.gizmo.active && !sandbox.gizmo.override_active)
+                        scene_sandbox_runtime::clear_drag_override();
+                }
                 bool dropped_any = false;
                 for (unsigned idx = 0; idx < scene_count && idx < 64u; ++idx) {
                     if (!(mask & (1ull << idx)))
@@ -4510,12 +4610,16 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     world_of(item, pose);
                     float hit_z = float(pose[2]);
                     bool found = weather_runtime::ground_height_at(
-                        float(pose[0]), float(pose[1]), float(pose[2]) + 48.0f, hit_z);
-                    if (!found) {
+                        float(pose[0]), float(pose[1]), float(pose[2]) + kDropProbeLift, hit_z);
+                    // Only a snapshot of this very view answers the scan.
+                    if (!found && weather_runtime::surface_snapshot_matches(view.pose.data())) {
                         // Project probes downward from the object into the live depth snapshot
                         // to find the closest floor/surface directly below (x, y).
+                        // For multi-select (where objects aren't individually hidden), start
+                        // slightly below the object's origin to avoid hitting its own mesh.
+                        const int first_step = lone ? 0 : 1;
                         double best_dist = 1e9;
-                        for (int step = 0; step <= 64; ++step) {
+                        for (int step = first_step; step <= 64; ++step) {
                             const double probe_z = pose[2] - double(step) * 16.0;
                             ImVec2 sp{};
                             if (!project_world(view, Vec3{pose[0], pose[1], probe_z}, sp))
@@ -4527,7 +4631,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                             if (!weather_runtime::sample_surface_snapshot(
                                     sp.x, sp.y, float(view.width), float(view.height), sampled))
                                 continue;
-                            if (double(sampled[2]) > pose[2] + 32.0)
+                            if (double(sampled[2]) > pose[2] + (lone ? 32.0 : -4.0))
                                 continue;
                             const double horiz = std::hypot(double(sampled[0]) - pose[0],
                                                             double(sampled[1]) - pose[1]);
@@ -4556,10 +4660,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 weather_runtime::clear_surface_snapshot();
             }
         }
+    } else if (sandbox.drop_to_surface_req || sandbox.drop_hide_active) {
+        cancel_drop();
     }
-    if (sandbox.selected >= scene_count) {
-        sandbox.drop_to_surface_req = false;
-        sandbox.drop_wait_frames = 0;
+    if (sandbox.selected >= scene_count &&
+        (sandbox.drop_to_surface_req || sandbox.drop_hide_active)) {
+        cancel_drop();
     }
 
     // Track 1D: Multi-select highlight rings & Centroid/Active pivot crosshair.
@@ -4643,6 +4749,45 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                           sandbox.drag_name[0] ? sandbox.drag_name : "Object",
                           sandbox_drop_kind(sandbox), turn);
         pill(dl, io.MousePos, label, io.DisplaySize, scale);
+    }
+
+    // Left Alt surface snap during a Move: a small accent ring and crosshair
+    // where the object lands, and a Surface (live depth: roofs, stairs, props)
+    // or Ground (the map floor) badge beside it, so the target reads at once.
+    if (sandbox.gizmo.active && sandbox.gizmo.mode == 0 && sandbox.gizmo.surface_snap &&
+        sandbox.gizmo.surface_hit && sandbox.gizmo.surface_source >= 0) {
+        const auto& gizmo = sandbox.gizmo;
+        const Vec3 at{gizmo.surface_point[0], gizmo.surface_point[1], gizmo.surface_point[2]};
+        ImVec2 point{};
+        if (project_world(view, at, point)) {
+            const bool depth = gizmo.surface_source == 0;
+            const ImU32 ink = t::U32(depth ? t::accent_default : t::text_muted);
+            dl->AddCircleFilled(point, 7 * scale, tint(depth ? t::accent_default : t::text_muted,
+                                                       0.18f), 20);
+            dl->AddCircle(point, 7 * scale, ink, 20, 1.4f * scale);
+            dl->AddLine(ImVec2(point.x - 11 * scale, point.y), ImVec2(point.x - 4 * scale, point.y),
+                        ink, scale);
+            dl->AddLine(ImVec2(point.x + 4 * scale, point.y), ImVec2(point.x + 11 * scale, point.y),
+                        ink, scale);
+            dl->AddLine(ImVec2(point.x, point.y - 11 * scale), ImVec2(point.x, point.y - 4 * scale),
+                        ink, scale);
+            dl->AddLine(ImVec2(point.x, point.y + 4 * scale), ImVec2(point.x, point.y + 11 * scale),
+                        ink, scale);
+            // The badge: a compact Kara chip right of the ring, kept on screen.
+            const char* text = depth ? "Surface" : "Ground";
+            const float width = (std::ceil(k::TextWidth(text, k::Role::Small)) + 16) * scale;
+            const float height = 20 * scale;
+            const ImVec2 display = io.DisplaySize;
+            ImVec2 min(point.x + 14 * scale, point.y - height * .5f);
+            min.x = std::clamp(min.x, 4 * scale, std::max(4 * scale, display.x - width - 4 * scale));
+            min.y = std::clamp(min.y, 4 * scale, std::max(4 * scale, display.y - height - 4 * scale));
+            const ImVec2 max(min.x + width, min.y + height);
+            dl->AddRectFilled(min, max, t::U32(t::bg_surface), 4 * scale);
+            dl->AddRect(min, max, depth ? ink : t::U32(t::border_default), 4 * scale, 0, scale);
+            k::PaintText(dl, k::Role::Small, text, ImVec2(min.x + 8 * scale, min.y + 2 * scale), 16,
+                         t::U32(depth ? t::text_primary : t::text_muted));
+            gizmo_surface_badge_frame_ = ImGui::GetFrameCount();
+        }
     }
 
     // Modal transform: a Blender-style full-viewport axis line through the

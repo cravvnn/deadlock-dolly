@@ -1060,6 +1060,11 @@ std::shared_ptr<const camera_cuts::Config> camera_cuts_stub;
 std::shared_ptr<const camera_cuts::Config> editor_camera_cuts_snapshot() noexcept {
     return camera_cuts_stub;
 }
+// DLYAUD01 Anim audio the dock reads back (empty unless a test sets it).
+std::shared_ptr<const EditorAnimAudioConfig> anim_audio_stub;
+std::shared_ptr<const EditorAnimAudioConfig> editor_anim_audio_snapshot() noexcept {
+    return anim_audio_stub;
+}
 bool anim_camera_solo_stub = false;
 void editor_set_anim_camera_solo(bool solo) noexcept {
     anim_camera_solo_stub = solo;
@@ -4911,6 +4916,12 @@ static void surface_snapshot_regressions() {
                 "Snapshot: the centre texel is not the wall 100 u ahead");
         require(!wr::sample_surface_snapshot(5, 5, 100, 100, world),
                 "Snapshot: a sky texel answered");
+        {
+            const double elsewhere[7]{0, 0, 0, 0, 12, 0, 90};
+            require(wr::surface_snapshot_matches(pose) && !wr::surface_snapshot_matches(elsewhere) &&
+                        !wr::surface_snapshot_matches(nullptr),
+                    "Snapshot: the pose guard does not tell this view from a moved camera");
+        }
         // The same view keeps the Ready snapshot; a new one re-captures.
         wr::begin_surface_snapshot(pose);
         require(!wr::surface_snapshot_pending() && wr::sample_surface_snapshot(50, 50, 100, 100, world),
@@ -4945,7 +4956,8 @@ static void surface_snapshot_regressions() {
         require(fresh == 4, "Snapshot: a fresh drag did not give up after exactly four Presents");
         wr::clear_surface_snapshot();
         require(!sd::surface_snapshot_resident() && !wr::surface_snapshot_pending() &&
-                    !wr::sample_surface_snapshot(50, 50, 100, 100, world),
+                    !wr::sample_surface_snapshot(50, 50, 100, 100, world) &&
+                    !wr::surface_snapshot_matches(moved),
                 "Snapshot: clearing kept the snapshot");
     }
     require(!dolly::overlay_anim_dock_open(),

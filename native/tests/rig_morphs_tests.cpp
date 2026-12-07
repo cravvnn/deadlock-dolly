@@ -223,6 +223,87 @@ void test_solve() {
     require(value(floor, out, "jawOpen") == 0.25f, "clamped to the controller's own min");
 }
 
+// FaceLR: a captured wink, half smirk, single brow and sided cheek drive the
+// left and right controllers apart; the lips split into raise / press and
+// depress / chin raise.
+void test_face_lr() {
+    Pose wink;
+    wink.set_detail(Detail::Blink, 50);
+    wink.set_detail(Detail::BlinkDelta, 50);
+    const FaceChannels w = face_channels(wink);
+    require(w.blink[0] == 1.0f && w.blink[1] == 0.0f, "blink 50 + delta 50: a crisp left wink");
+    Pose right;
+    right.set_detail(Detail::Blink, 50);
+    right.set_detail(Detail::BlinkDelta, -50);
+    const FaceChannels r = face_channels(right);
+    require(r.blink[0] == 0.0f && r.blink[1] == 1.0f, "a negative delta winks the right eye");
+    Pose clamp;
+    clamp.set_detail(Detail::Blink, 100);
+    clamp.set_detail(Detail::BlinkDelta, 100);
+    const FaceChannels k = face_channels(clamp);
+    require(k.blink[0] == 1.0f && k.blink[1] == 0.0f, "per-side blink stays in -1..1");
+
+    const MorphRig rig = build_morph_rig(rem());
+    Pose smirk;
+    smirk.set_detail(Detail::Smile, 40);
+    smirk.set_detail(Detail::SmileDelta, 40);
+    smirk.set_detail(Detail::BrowsDelta, 60);
+    smirk.set_detail(Detail::CheekR, 70);
+    std::vector<float> out;
+    solve_morph_weights(rig, smirk, out);
+    require(std::fabs(value(rig, out, "lipCornerPullerL") - 0.8f) < 1e-5f &&
+                value(rig, out, "lipCornerPullerR") == 0.0f,
+            "a half smirk pulls one corner");
+    require(value(rig, out, "outerBrowRaiserL") > 0.5f && value(rig, out, "outerBrowRaiserR") == 0.0f,
+            "a single brow raise");
+    require(value(rig, out, "cheekRaiserR") > value(rig, out, "cheekRaiserL"),
+            "the right cheek raises on its own");
+    Pose sym;
+    sym.set_detail(Detail::Blink, 100);
+    solve_morph_weights(rig, sym, out);
+    require(value(rig, out, "eyeClosedAndLidRaiserL") == value(rig, out, "eyeClosedAndLidRaiserR"),
+            "zero deltas stay symmetric");
+    Pose wink_m;
+    wink_m.set_detail(Detail::Blink, 50);
+    wink_m.set_detail(Detail::BlinkDelta, 50);
+    solve_morph_weights(rig, wink_m, out);
+    require(value(rig, out, "eyeClosedAndLidRaiserL") == -1.0f &&
+                value(rig, out, "eyeClosedAndLidRaiserR") == 0.0f,
+            "the wink reaches the eyelid controllers");
+
+    Pose lips;
+    lips.set_detail(Detail::UpperLip, 60);
+    lips.set_detail(Detail::LowerLip, -40);
+    FaceChannels c = face_channels(lips);
+    require(std::fabs(c.upper_lip - 0.6f) < 1e-5f && c.press == 0.0f &&
+                std::fabs(c.chin - 0.4f) < 1e-5f && c.lower_lip == 0.0f,
+            "upper lip raises, lower lip below 0 raises the chin");
+    lips.set_detail(Detail::UpperLip, -30);
+    lips.set_detail(Detail::LowerLip, 50);
+    c = face_channels(lips);
+    require(std::fabs(c.press - 0.3f) < 1e-5f && c.upper_lip == 0.0f &&
+                std::fabs(c.lower_lip - 0.5f) < 1e-5f && c.chin == 0.0f,
+            "upper lip below 0 presses, lower lip depresses");
+    const MorphRig v = build_morph_rig(victor());
+    solve_morph_weights(v, lips, out);
+    require(value(v, out, "upperLipTightenerL") > 0.0f && value(v, out, "lowerLipDepressorL") > 0.0f,
+            "press and depress reach Victor's controllers");
+
+    // The FaceLR row round-trips through DLYRIG01.
+    Pose all;
+    for (std::size_t d = std::size_t(Detail::BlinkDelta); d < kDetailCount; ++d)
+        all.set_detail(Detail(d), float(detail_info(Detail(d)).min));
+    float row[3]{};
+    require(encode_detail_row(all, DetailGroup::FaceLR, row), "encode a FaceLR row");
+    Pose back;
+    DetailGroup g{};
+    require(decode_detail_row(row, back, &g) && g == DetailGroup::FaceLR && back.details == all.details,
+            "decode a FaceLR row");
+    require(std::string(detail_info(Detail::LowerLip).id) == "lower_lip" && kDetailCount == 40 &&
+                kDetailGroups == 5,
+            "five groups of eight, ids stable");
+}
+
 // A head with two eyes and a jaw: the jaw bone opens with Jaw unless the
 // jawOpen morph does it; Jaw side still turns the bone.
 void test_hybrid_jaw() {
@@ -292,6 +373,7 @@ int main() {
         test_lists();
         test_solve();
         test_hybrid_jaw();
+        test_face_lr();
     } catch (const std::exception& e) {
         std::cerr << "rig_morphs_tests FAILED: " << e.what() << "\n";
         return 1;

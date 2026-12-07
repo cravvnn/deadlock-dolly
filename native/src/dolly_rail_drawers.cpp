@@ -2084,11 +2084,45 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
         k::InfoButton("##rig-face-info", note);
         sandbox.rig_rects[12] = last_item_rect();
     }
-    // Reset clears the eyes and the expression together as one undo step.
+    // Face Cap: the desktop Face Capture window (Live Link / webcam takes onto
+    // the Anim timeline), right before Reset. A quiet dot shows its state:
+    // red while recording, cobalt while a source is live.
     const bool face_edited = group_edited(value, rig::DetailGroup::Face);
     const bool expr_edited = group_edited(value, rig::DetailGroup::FaceExpr);
-    if (section_reset("Reset##rig-face-reset", face_edited || expr_edited) && !d.measuring) {
-        const int merge = face_edited && expr_edited ? 2 : 0;
+    const bool lr_edited = group_edited(value, rig::DetailGroup::FaceLR);
+    {
+        const auto audio = editor_anim_audio_snapshot();
+        const bool recording = audio && audio->face_cap_recording();
+        const bool active = audio && audio->face_cap_active();
+        const bool dot = recording || active;
+        const float reset_w = std::ceil(k::TextWidth("Reset")) + 26;
+        const float cap_w = std::ceil(k::TextWidth("Face Cap")) + 26 + (dot ? 12.0f : 0.0f);
+        k::Spring(cap_w + 8 + reset_w);
+        if (k::Button(dot ? "   Face Cap###rig-face-cap" : "Face Cap###rig-face-cap", cap_w,
+                      k::Btn::Secondary) &&
+            !d.measuring)
+            d.send(EditorAction::SceneOpenFaceCapture, 0.0);
+        const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+        sandbox.rig_rects[36] = ImVec4(lo.x, lo.y, hi.x, hi.y);
+        if (dot) {
+            const float s = k::Scale();
+            ImGui::GetWindowDrawList()->AddCircleFilled(
+                ImVec2(lo.x + 14 * s, (lo.y + hi.y) * .5f), 3.5f * s,
+                recording ? t::U32(t::Rgb(0xE5534B)) : t::U32(t::accent_default), 12);
+        }
+        k::ItemTooltip(recording ? "Face Capture is recording onto the Anim timeline. Click "
+                                   "to bring its desktop window forward."
+                       : active  ? "Face Capture is live. Click to bring its desktop window "
+                                   "forward."
+                                 : "Face Capture: record Live Link Face or webcam facial "
+                                   "mocap onto this hero's Anim timeline (opens on the "
+                                   "desktop).");
+    }
+    // Reset clears eyes, expression and L/R deltas together as one undo step.
+    if (k::Button("Reset##rig-face-reset",
+                  std::ceil(k::TextWidth("Reset")) + 26, k::Btn::Secondary,
+                  !(face_edited || expr_edited || lr_edited)) && !d.measuring) {
+        const int merge = (int(face_edited) + int(expr_edited) + int(lr_edited)) > 1 ? 2 : 0;
         if (face_edited) {
             for (std::size_t i = rig::kDetailGroupSize; i < 2 * rig::kDetailGroupSize; ++i)
                 value[i] = 0;
@@ -2098,6 +2132,11 @@ void face_section(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& i
             for (std::size_t i = 3 * rig::kDetailGroupSize; i < 4 * rig::kDetailGroupSize; ++i)
                 value[i] = 0;
             detail_commit(d, sandbox, selected_index, rig::DetailGroup::FaceExpr, merge);
+        }
+        if (lr_edited) {
+            for (std::size_t i = 4 * rig::kDetailGroupSize; i < 5 * rig::kDetailGroupSize; ++i)
+                value[i] = 0;
+            detail_commit(d, sandbox, selected_index, rig::DetailGroup::FaceLR, merge);
         }
     }
     k::ItemTooltip("Eyes, look and expression back to rest.");
@@ -2982,7 +3021,7 @@ void rig_page(RailDesignState& d, SandboxUiState& sandbox, const ss::Item& item,
                 : nullptr;
         bool expr_tuned = false;
         for (std::size_t i = std::size_t(rig::Detail::Squint);
-             i < 4 * rig::kDetailGroupSize; ++i)
+             i < 5 * rig::kDetailGroupSize; ++i)
             expr_tuned |= shown[i] != 0;
         char summary[48]{};
         if (preset_name)
@@ -3440,6 +3479,324 @@ bool item_is_riggable_character(const ss::Item& item) noexcept {
     if (status.world_ready && !status.loading_models && !scene_sandbox_runtime::rig_info(item.uid))
         return false;
     return true;
+}
+
+// ---- Props & weapons (Scene drawer character inspector) ----------------------
+// The scene row of hero prop `id` riding on `parent`, or -1.
+int held_hero_prop(const SceneSandboxConfig& scene, unsigned scene_count,
+                   const rig::PoseConfig* poses, std::uint32_t parent, std::size_t id) {
+    if (!poses || !parent)
+        return -1;
+    const unsigned count = std::min<unsigned>(scene_count, unsigned(ss::kMaxItems));
+    for (unsigned at = 0; at < count; ++at) {
+        const rig::Pose* pose = poses->find(scene.items[at].uid);
+        const char* model = scene.items[at].wire_model[0] ? scene.items[at].wire_model
+                                                          : scene.items[at].model;
+        if (pose && pose->attach.active() && pose->attach.parent == parent &&
+            rig::hero_prop_model(id, model))
+            return int(at);
+    }
+    return -1;
+}
+
+// The hero a table entry belongs to ("Paige" for models/heroes_wip/bookworm/),
+// "" for a universal weapon.
+std::string hero_prop_owner(const rig::HeroProp& prop) {
+    std::string folder = prop.hero ? prop.hero : "";
+    while (!folder.empty() && folder.back() == '/')
+        folder.pop_back();
+    const std::size_t slash = folder.rfind('/');
+    if (slash != std::string::npos)
+        folder.erase(0, slash + 1);
+    // "doorman_v2" -> "doorman".
+    const std::size_t version = folder.rfind("_v");
+    if (version != std::string::npos && version + 2 < folder.size() &&
+        folder.find_first_not_of("0123456789", version + 2) == std::string::npos)
+        folder.resize(version);
+    if (folder.empty())
+        return {};
+    if (const char* name = attach_hero_name(folder.c_str()))
+        return name;
+    if (const char* name = attach_hero_name((folder + "_wip").c_str()))
+        return name;
+    folder[0] = char(std::toupper(static_cast<unsigned char>(folder[0])));
+    return folder;
+}
+
+// The character's signature props, rebuilt only when the row or its model
+// changes (never per frame).
+SandboxUiState::HeroPropEdit& hero_prop_edit(SandboxUiState& sandbox, const ss::Item& item) {
+    auto& e = sandbox.hero_prop;
+    const char* model = item.wire_model[0] ? item.wire_model : item.model;
+    if (e.uid != item.uid || e.model != model) {
+        char search[sizeof(e.search)];
+        std::memcpy(search, e.search, sizeof(search));
+        e = {};
+        std::memcpy(e.search, search, sizeof(search));
+        e.uid = item.uid;
+        e.model = model;
+        e.signature = rig::hero_props_for(model);
+    }
+    return e;
+}
+
+// Whether the character holds prop `id`: a click still travelling, else the
+// published scene.
+bool hero_prop_shown(const SandboxUiState::HeroPropEdit& e, const SceneSandboxConfig& scene,
+                     unsigned scene_count, const rig::PoseConfig* poses, std::uint32_t parent,
+                     std::size_t id, double now) {
+    const bool held = held_hero_prop(scene, scene_count, poses, parent, id) >= 0;
+    if (e.prop == int(id) && now < e.until && held != e.held)
+        return e.held;
+    return held;
+}
+
+// Equip or put away prop `id` on the character: one action 179, one undo step.
+bool send_hero_prop(RailDesignState& d, SandboxUiState::HeroPropEdit& e, unsigned selected_index,
+                    std::size_t id, bool held, double now) {
+    CameraPose p{};
+    p[0] = double(id);
+    if (!d.send(EditorAction::SceneSandboxRigProp, selected_index, &p))
+        return false;
+    e.prop = int(id);
+    e.held = !held;
+    e.until = now + 1.0;
+    return true;
+}
+
+// A small vector check mark (no font glyph) centred on `centre`.
+void paint_check(ImDrawList* dl, ImVec2 centre, float size, ImU32 colour, float thickness) {
+    const ImVec2 points[3]{ImVec2(centre.x - size * 0.5f, centre.y),
+                           ImVec2(centre.x - size * 0.15f, centre.y + size * 0.35f),
+                           ImVec2(centre.x + size * 0.5f, centre.y - size * 0.4f)};
+    dl->AddPolyline(points, 3, colour, ImDrawFlags_None, thickness);
+}
+
+// Give Prop / Weapon: every curated prop and stock weapon, searchable, the
+// held ones checked. One click equips or puts away (one undo step); the popup
+// stays open so a loadout takes a few clicks.
+void give_prop_popup(RailDesignState& d, SandboxUiState::HeroPropEdit& e,
+                     const SceneSandboxConfig& scene, unsigned scene_count,
+                     const rig::PoseConfig* poses, const ss::Item& item, unsigned selected_index,
+                     const ImRect& anchor) {
+    const float scale = k::Scale();
+    constexpr float kWidth = 280;
+    const float inner = (kWidth - 20) * scale;
+    const float display_h = ImGui::GetIO().DisplaySize.y;
+    const float max_height = display_h > 0
+                                 ? std::min(440.0f * scale,
+                                            std::max(120.0f * scale, display_h - 8.0f * scale))
+                                 : 440.0f * scale;
+    place_kara_popup(anchor, kWidth * scale, max_height, scale);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(kWidth * scale, 0),
+                                        ImVec2(kWidth * scale, max_height));
+    push_kara_popup_style(scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0, .5f));
+    if (ImGui::BeginPopup("##sandbox-give-prop-popup")) {
+        ImGui::SetWindowFontScale(
+            k::ExactWindowFontScale(k::fonts::Get(k::Role::Body), 12.0f * scale));
+        clamp_kara_popup(scale);
+        ImGui::PushFont(k::fonts::Get(k::Role::BodyMedium));
+        ImGui::TextUnformatted("Give prop / weapon");
+        ImGui::PopFont();
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere();
+        ImGui::SetNextItemWidth(inner);
+        ImGui::InputTextWithHint("##sandbox-give-prop-search", "Search props and weapons...",
+                                 e.search, sizeof(e.search));
+        const std::string search = lowered(e.search);
+        const char* item_model = item.wire_model[0] ? item.wire_model : item.model;
+        const bool room = scene_count < unsigned(ss::kMaxItems);
+        std::size_t count = 0;
+        const rig::HeroProp* table = rig::hero_props(count);
+        const double now = ImGui::GetTime();
+        const float row_height = 24 * scale;
+        const float list_max = std::max(80.0f * scale, max_height - 76.0f * scale);
+        std::size_t shown = 0;
+        ImGui::Dummy(ImVec2(1, 2 * scale));
+        if (ImGui::BeginChild("##sandbox-give-prop-list", ImVec2(inner, list_max),
+                              ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground)) {
+            const float row_w = std::max(80.0f * scale, ImGui::GetContentRegionAvail().x);
+            auto* dl = ImGui::GetWindowDrawList();
+            // Weapons (universal) first, then every hero's props in table order.
+            for (int group = 0; group < 2; ++group) {
+                bool header = false;
+                for (std::size_t id = 0; id < count; ++id) {
+                    const bool universal = !table[id].hero || !table[id].hero[0];
+                    if (universal != (group == 0) || !rig::hero_prop_holdable(id, item_model))
+                        continue;
+                    const std::string owner = hero_prop_owner(table[id]);
+                    if (!search.empty() &&
+                        lowered(table[id].label).find(search) == std::string::npos &&
+                        lowered(owner).find(search) == std::string::npos)
+                        continue;
+                    if (!header) {
+                        header = true;
+                        ImGui::Dummy(ImVec2(1, 2 * scale));
+                        ImGui::PushFont(k::fonts::Get(k::Role::Chip));
+                        ImGui::PushStyleColor(ImGuiCol_Text, t::text_muted);
+                        ImGui::TextUnformatted(group == 0 ? "Weapons" : "Hero props");
+                        ImGui::PopStyleColor();
+                        ImGui::PopFont();
+                    }
+                    ++shown;
+                    const bool held =
+                        hero_prop_shown(e, scene, scene_count, poses, item.uid, id, now);
+                    const bool disabled = !held && !room;
+                    char row_id[40];
+                    std::snprintf(row_id, sizeof(row_id), "##sandbox-give-prop-%zu", id);
+                    const ImVec2 row_min = ImGui::GetCursorScreenPos();
+                    ImGuiSelectableFlags flags = ImGuiSelectableFlags_NoAutoClosePopups;
+                    if (disabled)
+                        flags |= ImGuiSelectableFlags_Disabled;
+                    if (ImGui::Selectable(row_id, held, flags, ImVec2(row_w, row_height)) &&
+                        !d.measuring && !disabled)
+                        send_hero_prop(d, e, selected_index, id, held, now);
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        k::ShowTooltip(disabled ? "Scene is at its object limit; remove an object first."
+                                       : held   ? "Put it away (one undo step)."
+                                                : "Equip it on this character's bone (one undo step).");
+                    const float mid = row_min.y + row_height * .5f;
+                    if (held)
+                        paint_check(dl, ImVec2(row_min.x + 10 * scale, mid), 9 * scale,
+                                    t::U32(t::accent_default), 1.6f * scale);
+                    const float tag =
+                        owner.empty() ? 0 : k::TextWidth(owner.c_str(), k::Role::Small) * scale;
+                    const float text_right =
+                        row_min.x + row_w - (tag > 0 ? tag + 14 * scale : 6 * scale);
+                    dl->PushClipRect(row_min, ImVec2(std::max(row_min.x, text_right),
+                                                     row_min.y + row_height), true);
+                    dl->AddText(ImVec2(row_min.x + 22 * scale, mid - ImGui::GetFontSize() * .5f),
+                                t::U32(disabled ? t::text_dim
+                                       : held   ? t::text_primary
+                                                : t::text_muted),
+                                table[id].label);
+                    dl->PopClipRect();
+                    if (tag > 0)
+                        k::PaintText(dl, k::Role::Small, owner.c_str(),
+                                     ImVec2(row_min.x + row_w - tag - 8 * scale, mid - 9 * scale),
+                                     18, t::U32(t::text_dim));
+                }
+            }
+            if (!shown) {
+                ImGui::Dummy(ImVec2(1, 2 * scale));
+                ImGui::PushStyleColor(ImGuiCol_Text, t::text_dim);
+                ImGui::TextUnformatted("No props match that search.");
+                ImGui::PopStyleColor();
+            }
+        }
+        ImGui::EndChild();
+        ImGui::EndPopup();
+    }
+    ImGui::PopStyleVar();
+    pop_kara_popup_style();
+}
+
+// The character inspector's Props & weapons row: its own signature props as
+// instant toggle pills, then Give prop / weapon... for anything else.
+void hero_props_row(RailDesignState& d, SandboxUiState& sandbox, const SceneSandboxConfig& scene,
+                    unsigned scene_count, const rig::PoseConfig* poses, const ss::Item& item,
+                    unsigned selected_index, bool measuring) {
+    auto& e = hero_prop_edit(sandbox, item);
+    std::size_t count = 0;
+    const rig::HeroProp* table = rig::hero_props(count);
+    const double now = ImGui::GetTime();
+    int held_total = 0;
+    for (std::size_t id = 0; id < count; ++id)
+        held_total += hero_prop_shown(e, scene, scene_count, poses, item.uid, id, now) ? 1 : 0;
+    const float give_width = std::ceil(k::TextWidth("Give prop / weapon...")) + 26;
+    const bool room = scene_count < unsigned(ss::kMaxItems);
+    k::BeginRow(30, 6);
+    const std::size_t pills = std::min<std::size_t>(e.signature.size(), 3);
+    if (pills) {
+        const float width = std::floor((k::Avail() - give_width - 6.0f * float(pills)) /
+                                       float(pills));
+        for (std::size_t i = 0; i < pills; ++i) {
+            const std::size_t id = e.signature[i];
+            if (id >= count)
+                continue;
+            const bool held = hero_prop_shown(e, scene, scene_count, poses, item.uid, id, now);
+            char label[64];
+            std::snprintf(label, sizeof(label), "%s##sandbox-hero-prop-%zu",
+                          sandbox_fit(table[id].label, width - 16, k::Role::Body).c_str(), id);
+            if (k::Tab(label, held, width, !held && !room) && !measuring)
+                send_hero_prop(d, e, selected_index, id, held, now);
+            k::ItemTooltip(held ? "Put it away (one undo step)."
+                                : "Put this signature prop on the hero's bone; it follows every "
+                                  "pose, IK and clip (one undo step).");
+        }
+    } else {
+        char caption[32];
+        if (held_total)
+            std::snprintf(caption, sizeof(caption), "Props \xC2\xB7 %d held", held_total);
+        else
+            std::snprintf(caption, sizeof(caption), "Props \xC2\xB7 None");
+        k::Text(caption, t::text_muted, k::Role::Body, 18, std::ceil(k::TextWidth(caption)));
+        k::Spring(give_width);
+    }
+    const bool give = k::Button("Give prop / weapon...##sandbox-give-prop", give_width,
+                                k::Btn::Secondary);
+    k::ItemTooltip("Give this character any hero's prop or a stock weapon: one click equips "
+                   "it on the right bone, a second click puts it away.");
+    const ImRect anchor(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+    if (give && !measuring)
+        ImGui::OpenPopup("##sandbox-give-prop-popup");
+    give_prop_popup(d, e, scene, scene_count, poses, item, selected_index, anchor);
+    k::EndRow();
+}
+
+// The free prop's quick "Give to <nearest character>" row: Hand R, Hand L or
+// Head attaches it and snaps it onto that socket (zero offset) in one editor
+// action, so one Undo step. Draws nothing without a placed character.
+void give_to_character_row(RailDesignState& d, const SceneSandboxConfig& scene,
+                           unsigned scene_count, const rig::PoseConfig* poses,
+                           const ss::Item& item, unsigned selected_index, bool measuring) {
+    unsigned nearest = ~0u;
+    double best = 0;
+    const unsigned count = std::min<unsigned>(scene_count, unsigned(ss::kMaxItems));
+    for (unsigned index = 0; index < count; ++index) {
+        const ss::Item& row = scene.items[index];
+        if (row.uid == item.uid || !item_is_riggable_character(row))
+            continue;
+        double distance = 0;
+        for (int a = 0; a < 3; ++a) {
+            const double delta = double(row.position[a]) - double(item.position[a]);
+            distance += delta * delta;
+        }
+        if (nearest == ~0u || distance < best) {
+            nearest = index;
+            best = distance;
+        }
+    }
+    if (nearest == ~0u)
+        return;
+    k::VGap(8);
+    const ss::Item& hero = scene.items[nearest];
+    constexpr rig::AttachPoint kQuick[]{rig::AttachPoint::HandR, rig::AttachPoint::HandL,
+                                        rig::AttachPoint::Head};
+    constexpr float kPill = 58;
+    const float pills = 3 * kPill + 2 * 4;
+    k::BeginRow(30, 4);
+    {
+        const float room = std::max(40.0f, k::Avail() - pills - 8);
+        const std::string name = sandbox_fit(hero.name[0] ? hero.name : "Character",
+                                             std::max(0.0f, room - k::TextWidth("Give to ")),
+                                             k::Role::Body);
+        const std::string caption = "Give to " + name;
+        k::Text(caption.c_str(), t::text_muted, k::Role::Body, 18, room);
+        k::Spring(pills);
+        for (const rig::AttachPoint point : kQuick) {
+            char id[48];
+            std::snprintf(id, sizeof(id), "%s##sandbox-give-to-%u",
+                          kAttachSocketLabels[std::size_t(point)], unsigned(point));
+            if (k::Button(id, kPill, k::Btn::Secondary) && !measuring)
+                send_attach(d, scene, scene_count, poses, item, selected_index, nearest,
+                            std::uint32_t(point), false);
+            k::ItemTooltip("Attach and snap onto the nearest character's socket in one step. "
+                           "Attachment below picks another character or any bone.");
+        }
+    }
+    k::EndRow();
 }
 
 // The Attachment body under its disclosure: Character dropdown, then (while
@@ -5570,6 +5927,28 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     opt.unclamped_entry = true;
                     transform(label, published, span.low, span.high, "%.1f", slot, opt);
                 };
+                // Drop to ground: the viewport lands the object on the map
+                // floor right below it (else the live depth surface there) in
+                // one SceneSandboxTransform; with neither nothing moves.
+                auto drop_to_ground_row = [&] {
+                    const float width = std::ceil(k::TextWidth("Drop to ground")) + 26;
+                    k::VGap(6);
+                    k::BeginRow(30, 6);
+                    k::Spring(width);
+                    if (k::Button("Drop to ground##sandbox-drop-ground", width,
+                                  k::Btn::Secondary) &&
+                        !measuring)
+                        sandbox.drop_to_surface_req = true;
+                    float floor_z = 0.0f;
+                    const bool baked = weather_runtime::ground_height_at(
+                        item->position[0], item->position[1], item->position[2] + 64.0f, floor_z);
+                    k::ItemTooltip(baked ? "Land it on the map floor right below it, in one undo "
+                                           "step (End or Shift+D in the viewport)."
+                                         : "Land it on the surface right below it using the live "
+                                           "scene depth, in one undo step (End or Shift+D). "
+                                           "Nothing moves when no floor is found.");
+                    k::EndRow();
+                };
                 auto param = [&](const char* label, double published, float low, float high,
                                  const char* fmt, EditorAction action,
                                  f::SliderOpts opt = f::SliderOpts{}) {
@@ -6230,6 +6609,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         position_slider("Position Y###sandbox-py", item->position[1], 1);
                         k::VGap(4);
                         position_slider("Position Z###sandbox-pz", item->position[2], 2);
+                        {
+                            const auto lp = editor_scene_rig_snapshot();
+                            const rig::Pose* lpose = lp ? lp->find(item->uid) : nullptr;
+                            if (!(lpose && lpose->attach.active()))
+                                drop_to_ground_row();
+                        }
                         k::VGap(10);
                         bool visible = item->visible();
                         bool shadows = item->cast_shadows();
@@ -6433,6 +6818,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         position_slider("Position Y###sandbox-py", item->position[1], 1);
                         k::VGap(4);
                         position_slider("Position Z###sandbox-pz", item->position[2], 2);
+                        {
+                            const auto pp = editor_scene_rig_snapshot();
+                            const rig::Pose* ppose = pp ? pp->find(item->uid) : nullptr;
+                            if (!(ppose && ppose->attach.active()))
+                                drop_to_ground_row();
+                        }
                         k::VGap(10);
                         bool visible = eff_visible;
                         k::BeginRow(30, 6);
@@ -6509,6 +6900,8 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                       "%.1f", 2, f::Snaps(16));
                         else
                             position_slider("Position Z###sandbox-pz", item->position[2], 2);
+                        if (!held)
+                            drop_to_ground_row();
                         k::VGap(10);
                         transform("Pitch###sandbox-pitch", item->angles[0], -90.f, 90.f,
                                   "%.0f\xC2\xB0", 3);
@@ -6562,6 +6955,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                         k::BeginRow(18, 6);
                         disclosure_row("Attachment", &sandbox.attach_open, attach_detail);
                         k::EndRow();
+                        if (!held) {
+                            // One click: attach and snap onto the nearest
+                            // character's hand or head (emits its own VGap when shown).
+                            give_to_character_row(d, scene, scene_count, held_poses.get(),
+                                                  *item, selected_index, measuring);
+                        }
                         if (sandbox.attach_open) {
                             k::VGap(10);
                             attachment_section(d, sandbox, scene, scene_count, held_poses.get(),
@@ -6615,6 +7014,11 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                                            : "Pose this character in the left Rig drawer: bones, "
                                              "rotate rings and quick pose.");
                         k::EndRow();
+                        // Props & weapons: signature pills and Give prop /
+                        // weapon... (any hero's prop or a stock weapon).
+                        k::VGap(10);
+                        hero_props_row(d, sandbox, scene, scene_count, held_poses.get(), *item,
+                                       selected_index, measuring);
                     }
                 }
             }

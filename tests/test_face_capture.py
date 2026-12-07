@@ -10,7 +10,7 @@ import tempfile
 import time
 import unittest
 
-from dolly import anim_timeline, face_capture as fc, vpk_thumbnails
+from dolly import anim_timeline, face_capture as fc, rig_pose, vpk_thumbnails
 
 
 def _build_osc_bundle(messages: list[bytes]) -> bytes:
@@ -210,6 +210,109 @@ class LiveLinkFaceOscTests(unittest.TestCase):
         self.assertTrue(all(isinstance(ip, str) and "." in ip for ip in ips))
 
 
+class AsymmetricFaceTests(unittest.TestCase):
+    def test_wink_and_half_smirk_reconstruct_per_side(self):
+        pose = fc.arkit_to_rig_pose(
+            {"eyeBlinkLeft": 1.0, "eyeBlinkRight": 0.0,
+             "mouthSmileLeft": 0.8, "mouthSmileRight": 0.0,
+             "browOuterUpRight": 0.6, "cheekSquintLeft": 0.5,
+             "mouthUpperUpLeft": 0.4, "mouthUpperUpRight": 0.4, "mouthShrugLower": 0.3},
+            {}, deadzone=0.0, drive_eyes=False)
+        face, lr = pose["face"], pose["face_lr"]
+        # Native: left = symmetric + delta, right = symmetric - delta.
+        self.assertEqual((face["blink"] + lr["blink_delta"], face["blink"] - lr["blink_delta"]),
+                         (100, 0))
+        self.assertEqual((face["smile"] + lr["smile_delta"], face["smile"] - lr["smile_delta"]),
+                         (80, 0))
+        self.assertEqual((face["brows"] + lr["brows_delta"], face["brows"] - lr["brows_delta"]),
+                         (0, 60))
+        self.assertEqual((lr["cheek_l"], lr["cheek_r"]), (50, 0))
+        self.assertEqual(lr["upper_lip"], 40)
+        self.assertEqual(lr["lower_lip"], -30)
+        self.assertEqual(set(lr), set(rig_pose.GROUP_DETAILS["face_lr"]))
+        validated = rig_pose.validate(pose)
+        self.assertEqual(validated["face_lr"]["blink_delta"], 50)
+        asym = fc.face_asymmetry(pose)
+        self.assertEqual(asym["Blink"], (100, 0))
+        self.assertEqual(asym["Smile"], (80, 0))
+        self.assertEqual(asym["Cheek"], (50, 0))
+        self.assertEqual(fc.face_asymmetry({"face": {"blink": 40}}), {})
+        # Morphs off: no face_lr block.
+        self.assertEqual(fc.arkit_to_rig_pose({"eyeBlinkLeft": 1.0}, drive_morphs=False)["face_lr"], {})
+
+    def test_rdp_keeps_a_wink_that_symmetric_channels_miss(self):
+        samples = []
+        for i in range(31):
+            wink = 50 if i == 15 else 0
+            samples.append((i * 0.05, {"face": {"blink": wink},
+                                       "face_lr": {"blink_delta": wink}}))
+        reduced = fc.decimate_face_frames(samples, epsilon=2.0, min_dt=0.04)
+        self.assertTrue(any(p["face_lr"]["blink_delta"] == 50 for _t, p in reduced))
+        # A pure L-R swap (symmetric blink steady) still survives decimation.
+        samples = [(i * 0.05, {"face": {"blink": 50},
+                               "face_lr": {"blink_delta": 50 if i == 10 else -50 if i == 20 else 0}})
+                   for i in range(31)]
+        reduced = fc.decimate_face_frames(samples, epsilon=2.0, min_dt=0.04)
+        deltas = {p["face_lr"]["blink_delta"] for _t, p in reduced}
+        self.assertTrue({50, -50} <= deltas)
+
+    def test_replace_range_keeps_body_keys_and_drops_stale_face_takes(self):
+        body = {"controls": {"arm_l_raise": 40.0, "head_yaw": 5.0}, "face": {"smile": 10}}
+        timeline = {}
+        timeline, _ = anim_timeline.capture_pose(timeline, 9, 0.0, body)
+        timeline, _ = anim_timeline.capture_pose(timeline, 9, 1.0, body)       # body key in span
+        timeline, _ = anim_timeline.capture_pose(timeline, 9, 4.0, body)       # body key after
+        timeline, _ = anim_timeline.capture_pose(timeline, 9, 0.6,
+                                                 {"face": {"jaw": 90}})          # stale face take
+        timeline, _ = anim_timeline.capture_pose(timeline, 3, 1.0,
+                                                 {"face": {"jaw": 70}})          # another hero
+        before = anim_timeline.validate(timeline)
+        samples = []
+        for i in range(41):
+            t = 100.0 + i * 0.05
+            jaw = int(80 * min(1.0, i / 20.0))
+            samples.append((t, {"controls": {"head_yaw": 12.0, "head_pitch": 0.0},
+                                "face": {"jaw": jaw, "smile": 0},
+                                "face_lr": {"blink_delta": 40 if i >= 10 else 0}}))
+        updated, written = fc.record_face_take_to_timeline(
+            timeline, 9, samples, base_pose={}, start_time_s=0.5, epsilon=2.0)
+        self.assertGreater(written, 1)
+        self.assertEqual(anim_timeline.validate(timeline), before)  # input untouched
+        mine = sorted((k for k in updated["poses"] if k["uid"] == 9), key=lambda k: k["time_s"])
+        times = [k["time_s"] for k in mine]
+        self.assertNotIn(0.6, times)                         # stale facial key dropped
+        self.assertIn(0.0, times)
+        self.assertIn(4.0, times)
+        self.assertIn(1.0, times)
+        kept = next(k for k in mine if k["time_s"] == 1.0)
+        # Body layers stay; only head turn and face come from the take (sampled at 1.0 s).
+        self.assertEqual(kept["pose"]["controls"]["arm_l_raise"], 40.0)
+        self.assertEqual(kept["pose"]["controls"]["head_yaw"], 12.0)
+        self.assertEqual(kept["pose"]["face"]["jaw"], 40)
+        self.assertEqual(kept["pose"]["face_lr"]["blink_delta"], 40)
+        self.assertNotIn("smile", kept["pose"]["face"])
+        # Keys outside the span are untouched.
+        self.assertEqual(next(k for k in mine if k["time_s"] == 4.0)["pose"],
+                         rig_pose.validate(body))
+        # Every new take key carries the evaluated body pose.
+        for key in mine:
+            if 0.5 <= key["time_s"] <= 2.5:
+                self.assertEqual(key["pose"]["controls"]["arm_l_raise"], 40.0, key["time_s"])
+        other = [k for k in updated["poses"] if k["uid"] == 3]
+        self.assertEqual(len(other), 1)
+        # Re-recording the same span replaces the take without stacking keys.
+        again, written2 = fc.record_face_take_to_timeline(
+            updated, 9, samples, base_pose={}, start_time_s=0.5, epsilon=2.0)
+        self.assertEqual(len(again["poses"]), len(updated["poses"]))
+        self.assertEqual(written2, written)
+
+    def test_replace_range_off_keeps_old_keys(self):
+        timeline, _ = anim_timeline.capture_pose({}, 9, 0.6, {"face": {"jaw": 90}})
+        samples = [(i * 0.05, {"face": {"jaw": i * 4}}) for i in range(21)]
+        updated, _written = fc.record_face_take_to_timeline(
+            timeline, 9, samples, start_time_s=0.0, epsilon=2.0, replace_range=False)
+        self.assertTrue(any(k["time_s"] == 0.6 for k in updated["poses"]))
+
 class RefreshCharacterPreviewsTests(unittest.TestCase):
     def test_refresh_clears_character_tiles_preserves_lights_and_portraits_and_writes_stamp(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -402,6 +505,164 @@ class FaceCaptureWindowTests(unittest.TestCase):
             except tk.TclError:
                 pass
             fc.shutdown_all_receivers()
+
+    def test_countdown_sync_and_timeline_audio_button(self):
+        import tkinter as tk
+        import wave
+        from dataclasses import dataclass, field
+        from types import SimpleNamespace
+        from dolly import face_capture_ui, gui_theme, object_model
+
+        @dataclass
+        class _Project:
+            objects: list = field(default_factory=list)
+            anim_timeline: dict | None = None
+            anim_audio: dict | None = None
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        errors: list[str] = []
+        root.report_callback_exception = lambda *exc: errors.append(repr(exc[1]))
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            gui_theme.initialize(root)
+            hero = object_model.PlacedObject(
+                uid=11, name="Abrams", model="models/heroes_staging/atlas/atlas.vmdl_c",
+            )
+            transport: list[bool] = []
+            fake_app = SimpleNamespace(
+                root=root,
+                project=_Project(objects=[hero]),
+                _anim_playhead=1.5,
+                _anim_set_playing=transport.append,
+            )
+            win = face_capture_ui.open_face_capture_window(fake_app)
+            root.update()
+            self.assertTrue(win._sync_anim_var.get())
+            self.assertTrue(win._countdown_var.get())
+            self.assertTrue(win._rec_opts.visible)
+
+            # 3-2-1 countdown: Cancel during it, then cancel leaves no timer.
+            win._port_var.set("0")
+            win._toggle_record()
+            self.assertIsNotNone(win._active_source)
+            self.assertIsNotNone(win._countdown_job)
+            self.assertEqual(str(win._rec_btn.cget("text")), "Cancel")
+            self.assertEqual(win._pill._state_key, ("wait", "Starting in 3…"))
+            win._poll()
+            self.assertEqual(win._pill._state_key, ("wait", "Starting in 3…"))
+            win._toggle_record()
+            self.assertIsNone(win._countdown_job)
+            self.assertFalse(win._recording)
+            self.assertEqual(str(win._rec_btn.cget("text")), "Record to Anim Timeline")
+            self.assertEqual(transport, [])
+
+            # Countdown runs to zero, then records synced with Anim playback.
+            win._toggle_record()
+            for expected in ("Starting in 2…", "Starting in 1…"):
+                win.win.after_cancel(win._countdown_job)
+                win._countdown_tick()
+                self.assertEqual(win._pill._state_key, ("wait", expected))
+            win.win.after_cancel(win._countdown_job)
+            win._countdown_tick()
+            self.assertIsNone(win._countdown_job)
+            self.assertTrue(win._recording)
+            self.assertEqual(transport, [True])
+            self.assertEqual(str(win._rec_btn.cget("text")), "Stop & Write Keys")
+            rx = win._active_source
+            for i in range(12):
+                pkt = fc.encode_livelink_binary_packet(
+                    {"jawOpen": 0.9 if 4 <= i <= 7 else 0.0,
+                     "eyeBlinkLeft": 1.0 if i >= 6 else 0.0},
+                    {}, subject="iPhone")
+                self.assertTrue(rx.process_datagram(pkt, "test", now=win._record_t0 + i * 0.05))
+            win._toggle_record()
+            self.assertFalse(win._recording)
+            self.assertEqual(transport, [True, False])
+            poses = fake_app.project.anim_timeline["poses"]
+            self.assertGreaterEqual(len(poses), 2)
+            self.assertAlmostEqual(min(p["time_s"] for p in poses), 1.5, places=3)
+            self.assertTrue(any(p["pose"].get("face_lr", {}).get("blink_delta", 0) > 0
+                                for p in poses))
+
+            # Countdown left running is cancelled cleanly on close.
+            win._toggle_record()
+            self.assertIsNotNone(win._countdown_job)
+            win.close()
+            self.assertIsNone(win._countdown_job)
+            self.assertIsNone(fake_app._face_capture_window)
+
+            # "Use timeline" stays disabled until the timeline has audio.
+            win = face_capture_ui.open_face_capture_window(fake_app)
+            win._set_source("audio")
+            root.update()
+            self.assertFalse(win._rec_opts.visible)
+            self.assertIn("disabled", str(win._audio_timeline_btn.cget("state")))
+            wav_path = Path(tmp.name) / "voice.wav"
+            with wave.open(str(wav_path), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes(b"".join(
+                    struct.pack("<h", int(12000 * ((i // 40) % 2 * 2 - 1))) for i in range(16000)))
+            fake_app.project.anim_audio = {"path": str(wav_path), "offset_s": 3.25}
+            win._sync_running_controls()
+            self.assertNotIn("disabled", str(win._audio_timeline_btn.cget("state")))
+            win._use_timeline_audio()
+            self.assertFalse(win._audio_at_playhead_var.get())
+            self.assertAlmostEqual(win._audio_start_time(), 3.25)
+            win._audio_thread.join(timeout=20)
+            deadline = time.monotonic() + 5.0
+            while win._audio_result is None and time.monotonic() < deadline:
+                win._poll()
+                root.update()
+                time.sleep(0.01)
+            self.assertIsNotNone(win._audio_result)
+            self.assertEqual(win._audio_file_var.get(), "voice.wav")
+            win.close()
+            root.update()
+            self.assertEqual(errors, [])
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            tmp.cleanup()
+            fc.shutdown_all_receivers()
+
+
+class FaceCaptureRegressionTests(unittest.TestCase):
+    def test_brow_midpoint_reconstructs_left_and_right(self):
+        pose = fc.arkit_to_rig_pose(
+            {"browInnerUp": 0.5, "browOuterUpLeft": 0.9, "browOuterUpRight": 0.2},
+            {},
+            deadzone=0.0,
+        )
+        mid = pose["face"]["brows"]
+        delta = pose["face_lr"]["brows_delta"]
+        self.assertAlmostEqual(mid + delta, 90.0, delta=1.5)
+        self.assertAlmostEqual(mid - delta, 50.0, delta=1.5)
+
+    def test_replace_range_does_not_leak_base_pose_onto_evaluated_neutral_keys(self):
+        from dolly import anim_timeline
+        # Existing timeline has neutral body keys (no hands/bones).
+        tl = anim_timeline.capture_pose({}, 7, 0.0, {})[0]
+        tl = anim_timeline.capture_pose(tl, 7, 2.0, {})[0]
+        stale_base = {"hands": {"l_grip": 80}}
+        samples = [
+            (0.0, {"face": {"jaw": 10}}),
+            (0.5, {"face": {"jaw": 70}}),
+            (1.0, {"face": {"jaw": 20}}),
+        ]
+        updated, written = fc.record_face_take_to_timeline(
+            tl, 7, samples, base_pose=stale_base, start_time_s=0.0, epsilon=1.0, replace_range=True,
+        )
+        self.assertGreaterEqual(written, 2)
+        for key in updated["poses"]:
+            self.assertNotIn("hands", key["pose"])
 
 
 if __name__ == "__main__":

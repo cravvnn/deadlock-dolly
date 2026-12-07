@@ -4,7 +4,8 @@ Each entry names a hero's model folder, the drawer label, the stock prop model
 (verified in the build-6891 ``pak01_dir.vpk``), the attach point it rides on
 (``rig_pose.ATTACH_POINTS``) and its offset in that bone's frame. The id is
 the tuple index and travels on the wire (action 179), so the table only ever
-grows at the end. It mirrors ``kHeroProps`` in
+grows at the end. Any placed character may hold any entry; ``props_for``
+names only a hero's own signature props. It mirrors ``kHeroProps`` in
 ``native/src/dolly_rig_appearance.cpp`` exactly (``tests/test_rig_appearance.py``
 compares them).
 
@@ -73,17 +74,37 @@ HERO_PROPS = (
              "models/heroes_wip/familiar/familiar_pillow.vmdl_c", "hand_L"),
     HeroProp("models/heroes_wip/baba/", "Pigeon",
              "models/heroes_wip/baba/baba_pigeon.vmdl_c", "hand_L"),
+    # Universal props (hero ""): never offered as anyone's signature prop, but
+    # any character can be given one from the drawer's Give Prop / Weapon list.
+    HeroProp("", "Haze Dagger", "models/abilities/haze_dagger_model.vmdl_c", "hand_L"),
+    HeroProp("", "Riot Shield", "models/weapons/shieldguy/shieldguy_shield.vmdl_c", "hand_L"),
+    HeroProp("", "Frag Grenade", "models/weapons/grenade/grenade.vmdl_c", "hand_R"),
+    HeroProp("", "Vindicta Drone", "models/weapons/hornet/hornet_drone.vmdl_c", "head",
+             (0.0, 0.0, 0.0)),
+    HeroProp("", "Abrams Tome",
+             "models/heroes_staging/atlas_detective_v2/book_fx_model.vmdl_c", "hand_L"),
 )
 assert all(prop.point in ATTACH_POINTS for prop in HERO_PROPS)
 
 
 def props_for(model) -> tuple[int, ...]:
-    """The ids of the props offered for a character ``model`` (either slash,
-    any case, with or without ``_c``), in table order."""
+    """The ids of the signature props offered for a character ``model`` (either
+    slash, any case, with or without ``_c``), in table order. Universal props
+    (empty ``hero``) are nobody's signature prop."""
     key = model_key(model)
     return tuple(index for index, prop in enumerate(HERO_PROPS)
-                 if key.startswith(prop.hero) and len(key) > len(prop.hero)
+                 if prop.hero and key.startswith(prop.hero) and len(key) > len(prop.hero)
                  and key != model_key(prop.model))
+
+
+def can_hold(model, identity) -> bool:
+    """Whether a character ``model`` may be given entry ``identity``: any
+    valid entry except a copy of the model itself (a prop placed alone that
+    happens to be in a hero folder never holds itself)."""
+    if isinstance(identity, bool) or not isinstance(identity, int) \
+            or not 0 <= identity < len(HERO_PROPS):
+        return False
+    return model_key(model) != model_key(HERO_PROPS[identity].model)
 
 
 def is_prop_model(identity: int, model) -> bool:
@@ -92,4 +113,4 @@ def is_prop_model(identity: int, model) -> bool:
         and model_key(model) == model_key(HERO_PROPS[identity].model)
 
 
-__all__ = ["HERO_PROPS", "HeroProp", "is_prop_model", "props_for"]
+__all__ = ["HERO_PROPS", "HeroProp", "can_hold", "is_prop_model", "props_for"]

@@ -796,6 +796,14 @@ const DetailInfo& detail_info(Detail detail) noexcept {
         {"brow_tilt", "Brow tilt", -100, 100, false},
         {"jaw_side", "Jaw side", -100, 100, false},
         {"tongue", "Tongue", 0, 100, false},
+        {"blink_delta", "Blink L/R", -100, 100, false},
+        {"smile_delta", "Smile L/R", -100, 100, false},
+        {"brows_delta", "Brows L/R", -100, 100, false},
+        {"squint_delta", "Squint L/R", -100, 100, false},
+        {"cheek_l", "Cheek L", 0, 100, false},
+        {"cheek_r", "Cheek R", 0, 100, false},
+        {"upper_lip", "Upper lip", -100, 100, false},
+        {"lower_lip", "Lower lip", -100, 100, false},
     };
     const std::size_t index = std::size_t(detail);
     return kInfo[index < kDetailCount ? index : 0];

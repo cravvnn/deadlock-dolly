@@ -1,20 +1,24 @@
-"""Kara-styled desktop Face Capture window for Live Link Face (iPhone binary/OSC)
-and the optional Webcam MediaPipe Face Landmarker add-on.
+"""Kara-styled desktop Face Capture window for Live Link Face (iPhone binary/OSC),
+the optional Webcam MediaPipe Face Landmarker add-on, and audio-driven lip-sync.
 
 Streams live facial expressions and head rotation directly onto the selected
 character in Deadlock (using coalesced undo merge keys so live preview never
 floods ShotHistory) and records RDP-decimated Pose keyframes onto the Anim
-timeline as a single atomic Undo step.
+timeline as a single atomic Undo step. The Audio File source analyzes a voice
+clip (:mod:`dolly.audio_lipsync`) into mouth shapes, previews them on the meters
+and the hero, and writes them as Pose keys at the playhead.
 """
 from __future__ import annotations
 
 from dataclasses import replace
+import math
+from pathlib import Path
 import threading
 import time
 import tkinter as tk
 from tkinter import ttk
 
-from . import face_capture as fc, object_picker as picks, rig_pose, ui_theme, webcam_face as wf
+from . import audio_lipsync as al, face_capture as fc, object_picker as picks, rig_pose, ui_theme, webcam_face as wf
 from .ui import art, fonts, question_dialog
 from .ui.chrome import frame_size, style_title_bar, work_area
 from .ui.kit_controls import KitSlider
@@ -208,8 +212,108 @@ class FaceActivityMeters(tk.Canvas):
             self.itemconfigure(value, text=text)
 
 
+class AudioWaveformPreview(tk.Canvas):
+    """Kara waveform strip: a rounded ``field`` plate, a ``track`` centreline and ``accent`` peak bars."""
+
+    HEIGHT = 42
+
+    def __init__(self, parent):
+        s = self.s = ui_scale(parent)
+        super().__init__(
+            parent,
+            background=T["panel"],
+            highlightthickness=0,
+            borderwidth=0,
+            takefocus=0,
+            height=px(s, self.HEIGHT),
+            width=1,
+        )
+        self._peaks: tuple[float, ...] = ()
+        self._cursor_frac: float | None = None
+        self._seen_size: tuple[int, int] | None = None
+        self._cursor_item: int | None = None
+        self._empty_text = "No audio loaded"
+        self.bind("<Configure>", self._configured, add="+")
+
+    @property
+    def peaks(self) -> tuple[float, ...]:
+        return self._peaks
+
+    def _configured(self, event) -> None:
+        size = (event.width, event.height)
+        if size != self._seen_size and event.width > 16:
+            self._seen_size = size
+            self._redraw()
+
+    def set_peaks(self, peaks: tuple[float, ...] | list[float], *, empty_text: str = "No audio loaded") -> None:
+        self._peaks = tuple(max(0.0, min(1.0, float(v))) for v in peaks)
+        self._empty_text = empty_text
+        self._cursor_frac = None
+        self._redraw()
+
+    def set_cursor(self, frac: float | None) -> None:
+        self._cursor_frac = None if frac is None else max(0.0, min(1.0, float(frac)))
+        self._place_cursor()
+
+    def _size(self) -> tuple[int, int]:
+        if self._seen_size is not None:
+            return self._seen_size
+        return max(1, self.winfo_width()), max(1, self.winfo_height())
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        self._cursor_item = None
+        s = self.s
+        width, height = self._size()
+        if width <= 16:
+            return
+        top = self.winfo_toplevel()
+        r = px(s, 4)
+        plate = T["field"]
+        self.create_rectangle(r, 0, width - r, height, width=0, fill=plate)
+        self.create_rectangle(0, r, width, height - r, width=0, fill=plate)
+        for which, x, y in (("nw", 0, 0), ("ne", width - r, 0), ("sw", 0, height - r), ("se", width - r, height - r)):
+            self.create_image(x, y, anchor="nw", image=art.corner_face(top, r, plate, which, surface=T["panel"]))
+        pad = px(s, 8)
+        mid = height // 2
+        x0, x1 = pad, width - pad
+        self.create_rectangle(x0, mid, x1, mid + hairline(s), width=0, fill=T["track"])
+        if not self._peaks or max(self._peaks) <= 0.0:
+            self.create_text(
+                width // 2, mid, text=self._empty_text, anchor="center",
+                font=fonts.font(self, "small"), fill=T["dim"],
+            )
+            return
+        count = len(self._peaks)
+        span = max(1.0, (x1 - x0) / count)
+        bar = max(1, int(span * 0.62))
+        half = max(1, mid - px(s, 6))
+        for i, peak in enumerate(self._peaks):
+            if peak <= 0.002:
+                continue
+            x = int(x0 + i * span)
+            h = max(1, int(round(peak * half)))
+            self.create_rectangle(x, mid - h, x + bar, mid + h + hairline(s), width=0, fill=T["accent"])
+        self._place_cursor()
+
+    def _place_cursor(self) -> None:
+        if self._cursor_frac is None or not self._peaks:
+            if self._cursor_item is not None:
+                self.itemconfigure(self._cursor_item, state="hidden")
+            return
+        s = self.s
+        width, height = self._size()
+        pad = px(s, 8)
+        x = int(pad + self._cursor_frac * max(1, width - 2 * pad))
+        if self._cursor_item is None:
+            self._cursor_item = self.create_rectangle(0, 0, 0, 0, width=0, fill=T["text"])
+        self.coords(self._cursor_item, x, px(s, 4), x + max(1, px(s, 2)), height - px(s, 4))
+        self.itemconfigure(self._cursor_item, state="normal")
+        self.tag_raise(self._cursor_item)
+
+
 class FaceCaptureWindow:
-    """Non-modal Kara tool window for live iPhone Live Link / Webcam facial capture."""
+    """Non-modal Kara tool window for iPhone Live Link / Webcam capture and audio lip-sync."""
 
     def __init__(self, app):
         self.app = app
@@ -217,6 +321,11 @@ class FaceCaptureWindow:
         self._active_source: fc.LiveLinkFaceReceiver | wf.WebcamFaceTracker | None = None
         self._recording = False
         self._record_start_playhead = 0.0
+        self._record_t0 = 0.0
+        self._anim_synced = False
+        self._countdown_job: str | None = None
+        self._countdown_left = 0
+        self._timeline_audio_checked = 0.0
         self._last_applied_packet = -1
         self._last_diag_update = 0.0
         self._poll_job: str | None = None
@@ -225,6 +334,18 @@ class FaceCaptureWindow:
         self._installing_addon = False
         self._source_mode = "iphone"
         self._lan_ips = fc.local_lan_ipv4_addresses()
+        # Audio File source.
+        self._audio_path: Path | None = None
+        self._audio_pcm: tuple[list[float], int] | None = None
+        self._audio_result: al.AudioLipSyncResult | None = None
+        self._audio_result_key: tuple | None = None
+        self._audio_thread: threading.Thread | None = None
+        self._audio_load_token = 0
+        self._audio_lock = threading.Lock()
+        self._audio_pending: tuple | None = None
+        self._audio_preview_job: str | None = None
+        self._audio_previewing = False
+        self._audio_preview_t0 = 0.0
 
         self.win = tk.Toplevel(app.root)
         self.win.withdraw()
@@ -264,6 +385,16 @@ class FaceCaptureWindow:
         self._addon_var = tk.StringVar(self.win, wf.addon_status().summary)
         self._head_var = tk.StringVar(self.win, "Yaw   +0.0°   Pitch   +0.0°")
         self._message_var = tk.StringVar(self.win, "")
+        self._audio_file_var = tk.StringVar(self.win, "No file chosen")
+        self._audio_info_var = tk.StringVar(
+            self.win, "WAV reads directly · MP3, OGG, FLAC, M4A and AAC decode through FFmpeg"
+        )
+        self._audio_at_playhead_var = tk.BooleanVar(self.win, True)
+        self._audio_start_var = tk.StringVar(self.win, f"{self._playhead():.2f}")
+        self._audio_blinks_var = tk.BooleanVar(self.win, True)
+        self._sync_anim_var = tk.BooleanVar(self.win, True)
+        self._countdown_var = tk.BooleanVar(self.win, True)
+        self._asym_var = tk.StringVar(self.win, "L/R symmetric")
 
         self._build_ui()
         self._refresh_heroes()
@@ -344,7 +475,7 @@ class FaceCaptureWindow:
                 style="Kit.Tab.Selected.TButton",
                 command=lambda: self._set_source("iphone"),
             ),
-            width=140,
+            width=132,
         )
         row.gap(6)
         self._tab_webcam = row.widget(
@@ -354,7 +485,17 @@ class FaceCaptureWindow:
                 style="Kit.Tab.TButton",
                 command=lambda: self._set_source("webcam"),
             ),
-            width=150,
+            width=144,
+        )
+        row.gap(6)
+        self._tab_audio = row.widget(
+            ttk.Button(
+                row.host,
+                text="Audio File",
+                style="Kit.Tab.TButton",
+                command=lambda: self._set_source("audio"),
+            ),
+            width=100,
         )
 
         # Source settings sections live ABOVE the action row.
@@ -409,6 +550,87 @@ class FaceCaptureWindow:
         self._install_btn = row.button("Install Webcam Add-On…", self._install_addon)
         wc.text(textvariable=self._addon_var, tone="dim", top=6)
         wc.set_visible(False)
+
+        au = self._audio = c1.section(top=12)
+        row = au.row()
+        row.label("Audio file", width=_LABEL_W)
+        row.widget(
+            tk.Label(
+                row.host,
+                textvariable=self._audio_file_var,
+                bg=panel,
+                fg=T["text"],
+                font=fonts.font(self.win, "body"),
+                anchor="w",
+                padx=0,
+                pady=0,
+                borderwidth=0,
+            ),
+            width="fill",
+        )
+        row.gap(10)
+        self._audio_timeline_btn = row.button(
+            "Use timeline", self._use_timeline_audio, kind="quiet", state="disabled"
+        )
+        row.info(
+            "Use timeline loads the voice clip on the Anim timeline at its offset. "
+            "Load audio in the Anim dock first to enable it."
+        )
+        row.gap(6)
+        self._audio_browse_btn = row.button("Browse…", self._browse_audio, kind="quiet")
+        self._waveform = AudioWaveformPreview(au.host)
+        au.block(self._waveform, top=8, height=AudioWaveformPreview.HEIGHT)
+        au.text(textvariable=self._audio_info_var, tone="dim", top=6)
+        row = au.row(height=20, top=8)
+        row.label("Start", width=_LABEL_W)
+        row.widget(
+            ttk.Checkbutton(
+                row.host,
+                text="At playhead",
+                variable=self._audio_at_playhead_var,
+                command=self._sync_audio_start,
+                style="Kit.TCheckbutton",
+            )
+        )
+        row.gap(10)
+        self._audio_start_entry = ttk.Entry(
+            row.host, textvariable=self._audio_start_var, style="Kit.TEntry"
+        )
+        row.widget(self._audio_start_entry, width=number_width(self._audio_start_entry, "9999.99", 64) / s)
+        row.gap(6)
+        row.label("s")
+        row.push()
+        row.widget(
+            ttk.Checkbutton(
+                row.host,
+                text="Natural blinks",
+                variable=self._audio_blinks_var,
+                style="Kit.TCheckbutton",
+            )
+        )
+        au.set_visible(False)
+        self._sync_audio_start()
+
+        ro = self._rec_opts = c1.section(top=10)
+        row = ro.row(height=20)
+        row.label("Record", width=_LABEL_W)
+        row.widget(
+            ttk.Checkbutton(
+                row.host,
+                text="Sync with Anim playback",
+                variable=self._sync_anim_var,
+                style="Kit.TCheckbutton",
+            )
+        )
+        row.gap(16)
+        row.widget(
+            ttk.Checkbutton(
+                row.host,
+                text="3-2-1 countdown",
+                variable=self._countdown_var,
+                style="Kit.TCheckbutton",
+            )
+        )
 
         row = c1.row(top=15)
         self._start_btn = row.button(
@@ -511,6 +733,7 @@ class FaceCaptureWindow:
         )
         self._meters = FaceActivityMeters(c3.host)
         c3.block(self._meters)
+        c3.text(textvariable=self._asym_var, tone="dim", top=6)
 
     def _fit(self, *, center: bool = False) -> None:
         page, dp = self._page, self._dp
@@ -540,18 +763,29 @@ class FaceCaptureWindow:
     def _set_source(self, mode: str) -> None:
         if self._active_source is not None or mode == self._source_mode:
             return
+        if mode not in ("iphone", "webcam", "audio"):
+            return
+        self._stop_audio_preview()
+        self._cancel_countdown()
         self._source_mode = mode
-        is_iphone = mode == "iphone"
-        self._iphone.set_visible(is_iphone)
-        self._webcam.set_visible(not is_iphone)
-        self._tab_iphone.configure(
-            style="Kit.Tab.Selected.TButton" if is_iphone else "Kit.Tab.TButton"
-        )
-        self._tab_webcam.configure(
-            style="Kit.Tab.Selected.TButton" if not is_iphone else "Kit.Tab.TButton"
-        )
-        if not is_iphone:
+        self._iphone.set_visible(mode == "iphone")
+        self._webcam.set_visible(mode == "webcam")
+        self._audio.set_visible(mode == "audio")
+        self._rec_opts.set_visible(mode != "audio")
+        for tab, key in ((self._tab_iphone, "iphone"), (self._tab_webcam, "webcam"), (self._tab_audio, "audio")):
+            tab.configure(style="Kit.Tab.Selected.TButton" if key == mode else "Kit.Tab.TButton")
+        if mode == "webcam":
             self._sync_addon_ui(wf.addon_status())
+        if mode == "audio":
+            self._sync_audio_start()
+            if self._audio_result is not None:
+                self._pill.set("idle", "Audio ready")
+            else:
+                self._pill.set("idle", "Idle")
+        else:
+            self._pill.set("idle", "Idle")
+        self._message_var.set("")
+        self._sync_running_controls()
         self._fit()
 
     def _sync_addon_ui(self, status: wf.AddonStatus) -> None:
@@ -566,12 +800,31 @@ class FaceCaptureWindow:
 
     def _sync_running_controls(self) -> None:
         running = self._active_source is not None
-        self._start_btn.configure(text="Stop" if running else "Start Listening")
-        self._cal_btn.configure(state="normal" if running else "disabled")
-        self._reset_btn.configure(state="normal" if running else "disabled")
+        audio = self._source_mode == "audio"
+        if audio:
+            self._sync_timeline_audio_btn()
+            previewing = self._audio_previewing
+            self._start_btn.configure(
+                text="Stop Preview" if previewing else "Preview Meters",
+                state="normal" if self._audio_result is not None else "disabled",
+            )
+            self._cal_btn.configure(state="disabled")
+            self._reset_btn.configure(state="disabled")
+            if not self._recording:
+                self._rec_btn.configure(
+                    text="Write Lip-Sync Keys",
+                    state="normal" if self._audio_result is not None else "disabled",
+                )
+        else:
+            self._start_btn.configure(text="Stop" if running else "Start Listening", state="normal")
+            self._cal_btn.configure(state="normal" if running else "disabled")
+            self._reset_btn.configure(state="normal" if running else "disabled")
+            if not self._recording and self._countdown_job is None:
+                self._rec_btn.configure(text="Record to Anim Timeline", state="normal")
         tab_state = "disabled" if running else "normal"
         self._tab_iphone.configure(state=tab_state)
         self._tab_webcam.configure(state=tab_state)
+        self._tab_audio.configure(state=tab_state)
         self._port_entry.configure(state=tab_state)
         self._cam_combo.configure(state="disabled" if running else "readonly")
 
@@ -633,6 +886,9 @@ class FaceCaptureWindow:
             src.config.drive_morphs = cfg.drive_morphs
 
     def _toggle_listen(self) -> None:
+        if self._source_mode == "audio":
+            self._toggle_audio_preview()
+            return
         if self._active_source is not None:
             self._stop_source()
             return
@@ -673,8 +929,10 @@ class FaceCaptureWindow:
             self._pill.set("wait", f"Starting webcam #{cam_idx}")
             self._message_var.set("")
         self._sync_running_controls()
+        self._publish_app_state()
 
     def _stop_source(self) -> None:
+        self._cancel_countdown()
         if self._recording:
             self._finish_record()
         src = self._active_source
@@ -688,6 +946,7 @@ class FaceCaptureWindow:
             self._pill.set("idle", "Idle")
             self._diag_var.set("Waiting to start · accepts Live Link binary & OSC")
             self._sync_running_controls()
+        self._publish_app_state()
 
     def _calibrate(self) -> None:
         if self._active_source is not None:
@@ -742,6 +1001,12 @@ class FaceCaptureWindow:
         self._fit()
 
     def _toggle_record(self) -> None:
+        if self._source_mode == "audio":
+            self._write_audio_keys()
+            return
+        if self._countdown_job is not None:
+            self._cancel_countdown(message="Recording cancelled.")
+            return
         if self._recording:
             self._finish_record()
             return
@@ -757,38 +1022,132 @@ class FaceCaptureWindow:
                 parent=self.win,
             )
             return
-        self._record_start_playhead = float(getattr(self.app, "_anim_playhead", 0.0) or 0.0)
-        self._active_source.start_recording()
+        if self._countdown_var.get():
+            self._countdown_left = 3
+            self._rec_btn.configure(text="Cancel")
+            self._countdown_tick()
+            return
+        self._begin_record()
+
+    def _countdown_tick(self) -> None:
+        self._countdown_job = None
+        if self._closed or self._active_source is None:
+            return
+        if self._countdown_left <= 0:
+            self._begin_record()
+            return
+        self._pill.set("wait", f"Starting in {self._countdown_left}…")
+        self._message_var.set("Get ready…")
+        self._countdown_left -= 1
+        try:
+            if self.win.winfo_exists():
+                self._countdown_job = self.win.after(1000, self._countdown_tick)
+        except tk.TclError:
+            pass
+
+    def _cancel_countdown(self, *, message: str | None = None) -> None:
+        job, self._countdown_job = self._countdown_job, None
+        self._countdown_left = 0
+        if job is None:
+            return
+        try:
+            self.win.after_cancel(job)
+        except tk.TclError:
+            pass
+        if self._closed:
+            return
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._rec_btn.configure(text="Record to Anim Timeline")
+        if self._active_source is None:
+            self._pill.set("idle", "Idle")
+        if message:
+            self._message_var.set(message)
+
+    def _anim_transport(self, play: bool) -> bool:
+        """Start or pause Anim playback through the app's hook when it has
+        one (``_anim_set_playing(bool)`` or ``_anim_play_toggle()``); False
+        when there is none (the take then keys from the playhead by wall clock)."""
+        app = self.app
+        try:
+            setter = getattr(app, "_anim_set_playing", None)
+            if callable(setter):
+                setter(bool(play))
+                return True
+            toggle = getattr(app, "_anim_play_toggle", None)
+            if callable(toggle):
+                if bool(getattr(app, "_anim_playing", not play)) != bool(play):
+                    toggle()
+                return True
+        except Exception:
+            return False
+        return False
+
+    def _begin_record(self) -> None:
+        src = self._active_source
+        hero = self._selected_hero()
+        if src is None or hero is None or self._closed:
+            self._sync_running_controls()
+            return
+        self._record_start_playhead = self._playhead()
+        self._record_t0 = time.monotonic()
+        src.start_recording()
         self._recording = True
+        self._anim_synced = bool(self._sync_anim_var.get()) and self._anim_transport(True)
         self._rec_btn.configure(text="Stop & Write Keys")
         self._pill.set("rec", "Recording")
+        synced = " in sync with Anim playback" if self._anim_synced else ""
         self._message_var.set(
-            f"Recording onto {hero[2]} from {self._record_start_playhead:.2f} s…"
+            f"Recording onto {hero[2]} from {self._record_start_playhead:.2f} s{synced}…"
         )
+        self._publish_app_state()
 
     def _finish_record(self) -> None:
         self._recording = False
+        if self._anim_synced:
+            self._anim_synced = False
+            self._anim_transport(False)
         if not self._closed and self.win.winfo_exists():
             self._rec_btn.configure(text="Record to Anim Timeline")
         src = self._active_source
         if src is None:
+            self._publish_app_state()
             return
         samples = src.stop_recording()
         hero = self._selected_hero()
         if not samples or hero is None:
             if not self._closed and self.win.winfo_exists():
                 self._message_var.set("Recording stopped (no frames received).")
+            self._publish_app_state()
             return
         idx, uid, label = hero
         objects = picks.objects(self.app.project)
-        base_pose = objects[idx].rig_pose if 0 <= idx < len(objects) else {}
+        if not 0 <= idx < len(objects) or int(getattr(objects[idx], "uid", 0)) != uid:
+            self._refresh_heroes()
+            if not self._closed and self.win.winfo_exists():
+                question_dialog.showinfo(
+                    "Face Capture",
+                    "That character is no longer in the scene. Pick a target hero and try again.",
+                    parent=self.win,
+                )
+            self._publish_app_state()
+            return
+        # Key the first frame at its wall-clock delay after the record start,
+        # so the take lines up with the timeline it played against.
+        lead = float(samples[0][0]) - self._record_t0
+        start = self._record_start_playhead + (lead if 0.0 <= lead <= 2.0 else 0.0)
+        base_pose = objects[idx].rig_pose
         updated_tl, written = fc.record_face_take_to_timeline(
             getattr(self.app.project, "anim_timeline", None),
             uid,
             samples,
             base_pose=base_pose,
-            start_time_s=self._record_start_playhead,
+            start_time_s=start,
             epsilon=float(self._tol_var.get()),
+            replace_range=True,
         )
         if written > 0:
             self.app.project = replace(self.app.project, anim_timeline=updated_tl)
@@ -801,6 +1160,361 @@ class FaceCaptureWindow:
                 )
         elif not self._closed and self.win.winfo_exists():
             self._message_var.set("Recording stopped (no keyframes written).")
+            self._publish_app_state()
+        else:
+            self._publish_app_state()
+
+    # ------------------------------------------------------------------ Audio File source
+
+    def _playhead(self) -> float:
+        try:
+            return max(0.0, float(getattr(self.app, "_anim_playhead", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _sync_audio_start(self) -> None:
+        at_playhead = bool(self._audio_at_playhead_var.get())
+        if at_playhead:
+            self._audio_start_var.set(f"{self._playhead():.2f}")
+        self._audio_start_entry.configure(state="disabled" if at_playhead else "normal")
+
+    def _audio_start_time(self) -> float:
+        if self._audio_at_playhead_var.get():
+            return self._playhead()
+        try:
+            value = float(self._audio_start_var.get().strip() or 0.0)
+            return value if math.isfinite(value) else self._playhead()
+        except ValueError:
+            return self._playhead()
+
+    def _configured_ffmpeg(self) -> str | None:
+        var = getattr(self.app, "ffmpeg_path", None)
+        try:
+            value = var.get() if hasattr(var, "get") else var
+        except tk.TclError:
+            return None
+        text = str(value).strip() if value else ""
+        return text or None
+
+    def _timeline_audio(self) -> tuple[Path, float] | None:
+        """The Anim timeline's audio ``(path, offset_s)`` when a readable file is loaded."""
+        audio = getattr(getattr(self.app, "project", None), "anim_audio", None)
+        if not audio:
+            return None
+        if isinstance(audio, dict):
+            path, offset = audio.get("path"), audio.get("offset_s", 0.0)
+        else:
+            path, offset = getattr(audio, "path", None), getattr(audio, "offset_s", 0.0)
+        if not path:
+            return None
+        try:
+            p = Path(str(path))
+            if not p.is_file():
+                return None
+            return p, float(offset or 0.0)
+        except (OSError, TypeError, ValueError):
+            return None
+
+    def _sync_timeline_audio_btn(self) -> None:
+        self._timeline_audio_checked = time.monotonic()
+        state = "normal" if self._timeline_audio() is not None else "disabled"
+        try:
+            self._audio_timeline_btn.configure(state=state)
+        except tk.TclError:
+            pass
+
+    def _use_timeline_audio(self) -> None:
+        found = self._timeline_audio()
+        if found is None:
+            self._sync_timeline_audio_btn()
+            self._message_var.set("Load audio on the Anim timeline first.")
+            return
+        path, offset = found
+        self._audio_at_playhead_var.set(False)
+        self._sync_audio_start()
+        self._audio_start_var.set(f"{offset:.2f}")
+        self._load_audio(path)
+        if offset < 0.0:
+            self._message_var.set(
+                f"Using timeline audio {path.name} (offset {offset:+.2f} s; lip-sync trims to 0.00 s)."
+            )
+        else:
+            self._message_var.set(f"Using timeline audio {path.name} at {offset:.2f} s.")
+
+    def _browse_audio(self) -> None:
+        from tkinter import filedialog
+
+        initial = str(self._audio_path.parent) if self._audio_path is not None else None
+        kwargs = {
+            "parent": self.win,
+            "title": "Choose a voice clip for lip-sync",
+            "filetypes": al.FILE_TYPES,
+        }
+        if initial:
+            kwargs["initialdir"] = initial
+        try:
+            grab = self.win.grab_current()
+            if grab is not None:
+                grab.grab_release()
+        except (tk.TclError, AttributeError, KeyError):
+            pass
+        try:
+            try:
+                from .gui import _run_file_dialog
+            except ImportError:
+                path = filedialog.askopenfilename(**kwargs)
+            else:
+                path = _run_file_dialog(self.app, filedialog.askopenfilename, **kwargs)
+        except tk.TclError:
+            path = ""
+        finally:
+            if not self._closed:
+                try:
+                    if self.win.winfo_exists():
+                        self.win.lift()
+                        self.win.focus_force()
+                except tk.TclError:
+                    pass
+        if path and not self._closed:
+            self._load_audio(path)
+
+    def _audio_settings_key(self) -> tuple:
+        smooth = round(float(self._smooth_var.get()), 1)
+        gain = round(float(self._gain_var.get()), 3)
+        return (smooth, gain, bool(self._audio_blinks_var.get()))
+
+    def _analyze_pcm(self, pcm: tuple[list[float], int], key: tuple) -> al.AudioLipSyncResult:
+        smooth, gain, blinks = key
+        samples, rate = pcm
+        return al.analyze_samples(
+            samples, rate,
+            fps=30.0,
+            gain=gain,
+            smoothing=smooth / 100.0,
+            add_blinks=blinks,
+            add_head_emphasis=True,
+        )
+
+    def _load_audio(self, path) -> None:
+        """Decode and analyze ``path`` on a worker thread; the UI updates when it lands."""
+        p = Path(path)
+        self._stop_audio_preview()
+        with self._audio_lock:
+            self._audio_load_token += 1
+            token = self._audio_load_token
+            self._audio_pending = None
+        # Clear any previous clip so preview/write cannot fire on stale audio while decoding.
+        self._audio_path = None
+        self._audio_pcm = None
+        self._audio_result = None
+        self._audio_result_key = None
+        key = self._audio_settings_key()
+        ffmpeg = self._configured_ffmpeg()
+        self._audio_file_var.set(p.name)
+        self._audio_info_var.set("Analyzing speech…")
+        self._waveform.set_peaks((), empty_text="Analyzing…")
+        if self._source_mode == "audio":
+            self._pill.set("wait", "Analyzing audio")
+        self._sync_running_controls()
+
+        def worker() -> None:
+            try:
+                pcm = al.load_audio_mono(p, ffmpeg=ffmpeg)
+                if not pcm[0]:
+                    raise al.AudioLipSyncError(f"“{p.name}” contains no audio samples.")
+                result = self._analyze_pcm(pcm, key)
+            except Exception as exc:
+                # Tk is only touched on the UI thread: _poll picks this up.
+                with self._audio_lock:
+                    if token == self._audio_load_token:
+                        self._audio_pending = (token, p, None, None, None, str(exc))
+                return
+            with self._audio_lock:
+                if token == self._audio_load_token:
+                    self._audio_pending = (token, p, pcm, result, key, None)
+
+        thread = self._audio_thread = threading.Thread(
+            target=worker, name="dolly-audio-lipsync", daemon=True
+        )
+        thread.start()
+
+    def _audio_loaded(self, token, path, pcm, result, key, error) -> None:
+        if self._closed or token != self._audio_load_token:
+            return
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if error or result is None:
+            self._audio_path = None
+            self._audio_pcm = None
+            self._audio_result = None
+            self._audio_result_key = None
+            self._audio_file_var.set("No file chosen")
+            self._audio_info_var.set("Could not read that file.")
+            self._waveform.set_peaks(())
+            if self._source_mode == "audio":
+                self._pill.set("error", "Audio error")
+            self._sync_running_controls()
+            if self._source_mode == "audio":
+                question_dialog.showwarning("Audio Lip-Sync", error or "Could not read audio.", parent=self.win)
+            return
+        self._audio_path = Path(path)
+        self._audio_pcm = pcm
+        self._audio_result = result
+        self._audio_result_key = key
+        self._waveform.set_peaks(result.waveform_peaks)
+        rate = result.sample_rate
+        rate_text = f"{rate / 1000:.1f} kHz" if rate % 1000 else f"{rate // 1000} kHz"
+        self._audio_info_var.set(
+            f"{result.duration_s:.2f} s · {rate_text} · {result.frame_count} frames analyzed"
+        )
+        if self._source_mode == "audio":
+            self._pill.set("idle", "Audio ready")
+            self._message_var.set(f"Loaded {self._audio_path.name}.")
+        self._sync_running_controls()
+
+    def _current_audio_result(self) -> al.AudioLipSyncResult | None:
+        """The analyzed take, re-analyzed when Gain, Smoothing or blinks changed."""
+        if self._audio_pcm is None:
+            return self._audio_result
+        key = self._audio_settings_key()
+        if key != self._audio_result_key:
+            self._audio_result = self._analyze_pcm(self._audio_pcm, key)
+            self._audio_result_key = key
+        return self._audio_result
+
+    def _routed_audio_patch(self, patch: dict) -> dict:
+        return al.route_patch(
+            patch,
+            drive_head=bool(self._drive_head_var.get()),
+            drive_morphs=bool(self._drive_morphs_var.get()),
+        )
+
+    def _toggle_audio_preview(self) -> None:
+        if self._audio_previewing:
+            self._stop_audio_preview()
+            return
+        result = self._current_audio_result()
+        if result is None or not result.samples:
+            return
+        self._audio_previewing = True
+        self._audio_preview_t0 = time.monotonic()
+        self._message_var.set("")
+        self._audio_preview_job = self.win.after(0, self._audio_preview_tick)
+        self._sync_running_controls()
+
+    def _audio_preview_tick(self) -> None:
+        self._audio_preview_job = None
+        if self._closed or not self._audio_previewing:
+            return
+        result = self._audio_result
+        if result is None:
+            self._stop_audio_preview()
+            return
+        t = time.monotonic() - self._audio_preview_t0
+        if t > result.duration_s:
+            self._stop_audio_preview(message="Preview finished.")
+            return
+        patch = self._routed_audio_patch(result.patch_at(t))
+        self._update_meters(patch)
+        self._waveform.set_cursor(t / max(1e-6, result.duration_s))
+        self._pill.set("live", f"Preview {t:4.1f} / {result.duration_s:.1f} s")
+        if self._stream_live_var.get():
+            self._apply_live_pose_to_hero(patch)
+        if not self._closed and self._audio_previewing:
+            try:
+                if self.win.winfo_exists():
+                    self._audio_preview_job = self.win.after(33, self._audio_preview_tick)
+            except tk.TclError:
+                pass
+
+    def _stop_audio_preview(self, *, message: str | None = None) -> None:
+        was_active = self._audio_previewing or self._audio_preview_job is not None
+        self._audio_previewing = False
+        job, self._audio_preview_job = self._audio_preview_job, None
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except tk.TclError:
+                pass
+        if self._closed:
+            return
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if was_active:
+            self._waveform.set_cursor(None)
+            self._update_meters({})
+            if self._source_mode == "audio":
+                self._pill.set("idle", "Audio ready" if self._audio_result is not None else "Idle")
+            if message:
+                self._message_var.set(message)
+            self._sync_running_controls()
+
+    def _write_audio_keys(self) -> None:
+        self._stop_audio_preview()
+        result = self._current_audio_result()
+        if result is None:
+            question_dialog.showinfo(
+                "Audio Lip-Sync", "Choose an audio file first.", parent=self.win
+            )
+            return
+        hero = self._selected_hero()
+        if hero is None:
+            question_dialog.showinfo(
+                "Audio Lip-Sync",
+                "Place a character in Scene first to write lip-sync keys.",
+                parent=self.win,
+            )
+            return
+        if not (self._drive_head_var.get() or self._drive_morphs_var.get()):
+            self._message_var.set("Turn on Head or Morphs under Drive to write lip-sync keys.")
+            return
+        idx, uid, label = hero
+        objects = picks.objects(self.app.project)
+        if not 0 <= idx < len(objects) or int(getattr(objects[idx], "uid", 0)) != uid:
+            self._refresh_heroes()
+            question_dialog.showinfo(
+                "Audio Lip-Sync",
+                "That character is no longer in the scene. Pick a target hero and try again.",
+                parent=self.win,
+            )
+            return
+        base_pose = objects[idx].rig_pose
+        start = self._audio_start_time()
+        updated_tl, written = al.write_audio_lipsync_to_timeline(
+            getattr(self.app.project, "anim_timeline", None),
+            uid,
+            result,
+            base_pose=base_pose,
+            start_time_s=start,
+            epsilon=float(self._tol_var.get()),
+            drive_head=bool(self._drive_head_var.get()),
+            drive_morphs=bool(self._drive_morphs_var.get()),
+        )
+        if written <= 0:
+            self._message_var.set("No lip-sync keys written.")
+            return
+        self.app.project = replace(self.app.project, anim_timeline=updated_tl)
+        name = self._audio_path.name if self._audio_path is not None else "audio"
+        self._commit_to_app(
+            f"Wrote {written} lip-sync keys from {name} onto {label} at {start:.2f} s."
+        )
+        if not self._closed and self.win.winfo_exists():
+            self._message_var.set(f"Wrote {written} lip-sync keys onto {label}.")
+
+    def _publish_app_state(self) -> None:
+        app = self.app
+        pub = getattr(app, "_publish_editor_state", None)
+        if callable(pub):
+            try:
+                pub()
+            except Exception:
+                pass
 
     def _commit_to_app(self, message: str | None = None, merge_key=None) -> None:
         app = self.app
@@ -831,7 +1545,7 @@ class FaceCaptureWindow:
             self._refresh_heroes()
             return
         merged = dict(objects[idx].rig_pose or {})
-        for group in ("controls", "face", "face_expr"):
+        for group in ("controls", "face", "face_expr", "face_lr"):
             if pose_patch.get(group):
                 existing = dict(merged.get(group) or {})
                 if group == "face_expr":
@@ -855,15 +1569,42 @@ class FaceCaptureWindow:
             for _title, grp, key, _lo, _hi in _METER_CHANNELS
         ]
         self._meters.show(vals)
+        asym = fc.face_asymmetry(pose_patch)
+        if asym:
+            parts = [f"{name} {left} / {right}" for name, (left, right) in list(asym.items())[:3]]
+            self._asym_var.set("Asymmetric L/R · " + " · ".join(parts))
+        else:
+            self._asym_var.set("L/R symmetric")
 
     def _schedule_poll(self) -> None:
+        job, self._poll_job = self._poll_job, None
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except tk.TclError:
+                pass
         if not self._closed:
-            self._poll_job = self.win.after(33, self._poll)
+            try:
+                if self.win.winfo_exists():
+                    self._poll_job = self.win.after(33, self._poll)
+            except tk.TclError:
+                pass
 
     def _poll(self) -> None:
-        self._poll_job = None
+        job, self._poll_job = self._poll_job, None
+        if job is not None:
+            try:
+                self.win.after_cancel(job)
+            except tk.TclError:
+                pass
         if self._closed or not self.win.winfo_exists():
             return
+        with self._audio_lock:
+            pending, self._audio_pending = self._audio_pending, None
+        if pending is not None:
+            self._audio_loaded(*pending)
+            if self._closed or not self.win.winfo_exists():
+                return
         src = self._active_source
         if src is not None:
             if isinstance(src, wf.WebcamFaceTracker) and src.last_error:
@@ -875,7 +1616,9 @@ class FaceCaptureWindow:
                 pose, _facs, stats = src.snapshot()
                 now = time.monotonic()
                 fresh = stats.packets_received > 0 and (now - stats.last_packet_time) <= 1.0
-                if self._recording:
+                if self._countdown_job is not None:
+                    pass  # the countdown owns the pill
+                elif self._recording:
                     self._pill.set("rec", "Recording")
                 elif fresh:
                     cal = " · calibrated" if stats.calibrated else ""
@@ -914,10 +1657,20 @@ class FaceCaptureWindow:
                     self._update_meters(pose)
                     if self._stream_live_var.get():
                         self._apply_live_pose_to_hero(pose)
+        elif self._source_mode == "audio" and time.monotonic() - self._timeline_audio_checked >= 1.0:
+            self._sync_timeline_audio_btn()
         self._schedule_poll()
 
     def _shutdown_cleanup(self) -> None:
         self._closed = True
+        self._audio_load_token += 1
+        self._cancel_countdown()
+        if self._audio_preview_job is not None:
+            try:
+                self.win.after_cancel(self._audio_preview_job)
+            except tk.TclError:
+                pass
+            self._audio_preview_job = None
         if self._poll_job is not None:
             try:
                 self.win.after_cancel(self._poll_job)
@@ -953,4 +1706,7 @@ def open_face_capture_window(app) -> FaceCaptureWindow:
     return window
 
 
-__all__ = ["FaceActivityMeters", "FaceCaptureWindow", "StatusPill", "open_face_capture_window"]
+__all__ = [
+    "AudioWaveformPreview", "FaceActivityMeters", "FaceCaptureWindow", "StatusPill",
+    "open_face_capture_window",
+]

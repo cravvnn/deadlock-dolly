@@ -538,6 +538,30 @@ void test_prop_table() {
     require(hero_props_for("models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c").size() == 1,
             "a hero prop placed alone offers only its sibling");
     require(!hero_prop_model(count, props[0].model), "out-of-range id");
+    // Ids 0..21 never shift; the universal stock weapons ride at the end and
+    // are nobody's signature prop.
+    require(count >= 27 && std::string(props[21].label) == "Pigeon", "signature ids stay put");
+    const char* const universal[]{"Haze Dagger", "Riot Shield", "Frag Grenade", "Vindicta Drone",
+                                  "Abrams Tome"};
+    for (std::size_t i = 0; i < std::size(universal); ++i) {
+        const HeroProp& p = props[22 + i];
+        require(std::string(p.label) == universal[i] && p.hero[0] == 0, "universal entry");
+        for (const char* model : {"models/heroes_staging/bebop/bebop.vmdl_c",
+                                  "models/heroes_wip/punkgoat/punkgoat.vmdl_c",
+                                  "models/heroes_staging/haze/haze.vmdl_c"}) {
+            const auto offered = hero_props_for(model);
+            require(std::find(offered.begin(), offered.end(), 22 + i) == offered.end(),
+                    "a universal prop is never a signature prop");
+        }
+    }
+    // Any character may hold any entry (cross-hero), never a copy of itself.
+    for (std::size_t id = 0; id < count; ++id)
+        require(hero_prop_holdable(id, "models/heroes_staging/bebop/bebop.vmdl_c"),
+                "Bebop can hold every entry");
+    require(!hero_prop_holdable(count, "models/heroes_staging/bebop/bebop.vmdl_c"),
+            "out-of-range id is not holdable");
+    require(!hero_prop_holdable(0, ""), "no model holds nothing");
+    require(!hero_prop_holdable(0, props[0].model), "a prop never holds itself");
 }
 
 // ----- composition --------------------------------------------------------------------

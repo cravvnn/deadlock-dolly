@@ -1203,7 +1203,7 @@ def _scene_rig_prop(app, event, publish):
     identity, *rest = _scene_pose_values(event, 7)
     if identity != int(identity) or not 0 <= identity < len(hero_props.HERO_PROPS) \
             or any(rest):
-        raise ValueError("Choose one of this hero's props")
+        raise ValueError("Choose a valid hero prop or weapon")
     identity = int(identity)
     current = picks.objects(app.project)
     if not 0 <= index < len(current):
@@ -2389,6 +2389,300 @@ def _scene_anim_fx_favorite(app, event, publish):
     publish()
 
 
+# -- Anim timeline audio (editor_wire.ANIM_AUDIO_ACTIONS) ----------------------
+
+ANIM_AUDIO_IMPORT, ANIM_AUDIO_ADD_MARKER, ANIM_AUDIO_REMOVE_MARKER = 0, 1, 2
+ANIM_AUDIO_TOGGLE_SNAP, ANIM_AUDIO_DETECT_BEATS, ANIM_AUDIO_SET_GAIN = 3, 4, 5
+ANIM_AUDIO_TOGGLE_MUTE, ANIM_AUDIO_TOGGLE_EXPORT, ANIM_AUDIO_CLEAR = 6, 7, 8
+ANIM_AUDIO_PLAYBACK = 9
+
+
+def anim_audio_ffmpeg(app):
+    """The desktop's configured FFmpeg (None lets audio_lipsync find one)."""
+    var = getattr(app, "ffmpeg_path", None)
+    try:
+        value = var.get() if hasattr(var, "get") else var
+    except Exception:  # noqa: BLE001 - a destroyed Tk variable
+        return None
+    text = str(value).strip() if value else ""
+    return text or None
+
+
+def anim_audio_player(app, *, create=True):
+    """The app's live Anim audio player, created on first use."""
+    player = getattr(app, "_anim_audio_player", None)
+    if player is None and create:
+        from . import anim_audio
+        player = app._anim_audio_player = anim_audio.AnimAudioPlayer()
+    return player
+
+
+def anim_audio_load_samples(app, path: str, samples, sample_rate: int) -> bool:
+    """Populate the app's audio player from already-decoded mono samples."""
+    if not path:
+        return False
+    player = anim_audio_player(app)
+    try:
+        player.load_samples(samples, int(sample_rate), path=str(path))
+    except Exception as exc:  # noqa: BLE001 - decode failures stay in the status line
+        LOG.warning("Anim audio could not be buffered: %s", exc)
+        return False
+    app._anim_audio_load_failed = None
+    return True
+
+
+def anim_audio_load_player(app, track=None) -> bool:
+    """Load the shot's audio file into the player when it is not loaded yet.
+
+    Returns whether the player holds the track's file. A missing or
+    unreadable file is reported once in the status line, never raised.
+    """
+    from . import anim_audio
+    if track is None:
+        track = anim_audio.validate(getattr(app.project, "anim_audio", None))
+    path = (track or {}).get("path", "")
+    if not path:
+        return False
+    player = anim_audio_player(app)
+    if player.loaded and player.path == path:
+        return True
+    try:
+        player.load(path, ffmpeg=anim_audio_ffmpeg(app))
+    except Exception as exc:  # noqa: BLE001 - decode failures stay in the status line
+        if getattr(app, "_anim_audio_load_failed", None) != path:
+            app._anim_audio_load_failed = path
+            LOG.warning("Anim audio could not be loaded: %s", exc)
+            app.status_text.set(f"Anim audio could not be played: {exc}")
+        return False
+    app._anim_audio_load_failed = None
+    return True
+
+
+def anim_audio_stop(app):
+    app._anim_audio_play_gen = int(getattr(app, "_anim_audio_play_gen", 0) or 0) + 1
+    player = anim_audio_player(app, create=False)
+    if player is not None:
+        player.stop()
+
+
+def _anim_audio_commit(app, publish, track, message, *, merge_key=None):
+    """One Undo step: the shot's audio track becomes ``track``."""
+    from . import anim_audio
+    track = anim_audio.validate(track)
+    if track == anim_audio.validate(getattr(app.project, "anim_audio", None)):
+        publish()
+        return False
+    app.project = replace(app.project, anim_audio=track)
+    _scene_changed(app, publish, message, merge_key=merge_key)
+    return True
+
+
+def _anim_audio_playback(app, values):
+    """Op 9: play / seek / stop the player with the dock's transport."""
+    import threading
+    from . import anim_audio
+    playing, playhead, loop_start, loop_end = values[1] >= 0.5, values[2], values[3], values[4]
+    app._anim_playing = bool(playing)
+    track = anim_audio.validate(getattr(app.project, "anim_audio", None))
+    if not playing or not track or not track.get("path"):
+        anim_audio_stop(app)
+        return
+    path = track["path"]
+    player = anim_audio_player(app)
+    looping = loop_end - loop_start > 0.05
+
+    def start_loaded():
+        current = anim_audio.validate(getattr(app.project, "anim_audio", None))
+        if not current or current.get("path") != path or not getattr(app, "_anim_playing", False):
+            return
+        player.play(
+            max(0.0, playhead), offset_s=current["offset_s"], gain_db=current["gain_db"],
+            muted=current["muted"], loop_start=loop_start if looping else None,
+            loop_end=loop_end if looping else None)
+
+    if player.loaded and player.path == path:
+        start_loaded()
+        return
+
+    root = getattr(app, "root", None)
+    after = getattr(root, "after", None) if root is not None else None
+    if not callable(after):
+        if anim_audio_load_player(app, track):
+            start_loaded()
+        return
+
+    gen = int(getattr(app, "_anim_audio_play_gen", 0) or 0) + 1
+    app._anim_audio_play_gen = gen
+    ffmpeg = anim_audio_ffmpeg(app)
+
+    def decode_bg():
+        try:
+            from . import audio_lipsync
+            samples, rate = audio_lipsync.load_audio_mono(path, ffmpeg=ffmpeg)
+        except Exception as exc:  # noqa: BLE001 - report decode failures on UI thread
+            err = str(exc)
+            def report_err():
+                if getattr(app, "_anim_audio_play_gen", 0) != gen or getattr(app, "closed", False):
+                    return
+                if getattr(app, "_anim_audio_load_failed", None) != path:
+                    app._anim_audio_load_failed = path
+                    LOG.warning("Anim audio could not be loaded: %s", err)
+                    app.status_text.set(f"Anim audio could not be played: {err}")
+            try:
+                after(0, report_err)
+            except Exception:
+                pass
+            return
+
+        def finish_load():
+            if getattr(app, "_anim_audio_play_gen", 0) != gen or getattr(app, "closed", False):
+                return
+            if anim_audio_load_samples(app, path, samples, rate):
+                start_loaded()
+        try:
+            after(0, finish_load)
+        except Exception:
+            pass
+
+    threading.Thread(target=decode_bg, name="dolly-anim-audio-load", daemon=True).start()
+
+
+def _anim_audio_detect_beats(app, publish, track):
+    """Op 4: re-analyze the loaded file's beats (off the Tk thread when possible)."""
+    from . import anim_audio
+    path = track.get("path", "") if track else ""
+    if not path:
+        app.status_text.set("Import audio on the Anim timeline first.")
+        publish()
+        return
+    ffmpeg = anim_audio_ffmpeg(app)
+
+    def work():
+        return anim_audio.analyze_anim_audio(path, ffmpeg=ffmpeg)
+
+    def done(analyzed):
+        current = anim_audio.validate(getattr(app.project, "anim_audio", None))
+        if not current or current.get("path") != path or not analyzed:
+            publish()
+            return
+        beats = len(analyzed.get("beats", ()))
+        bpm = analyzed.get("bpm", 0.0)
+        _anim_audio_commit(app, publish, {**current, "bpm": bpm, "beats": analyzed.get("beats", [])},
+                           f"Detected {beats} beat{'s' if beats != 1 else ''}"
+                           + (f" at {bpm:.0f} BPM." if bpm else "."))
+
+    submit = getattr(app, "_submit", None)
+    if callable(submit):
+        submit("Detecting beats", work, done)
+    else:
+        done(work())
+
+
+def _scene_anim_audio(app, event, publish):
+    """The Anim dock's audio track: import, markers, snap, gain, mute, export,
+    clear and live playback sync (scene_anim_audio, 213)."""
+    from . import anim_audio
+    raw = event.get("value", 0)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != 0:
+        raise ValueError("The audio request is invalid")
+    values = _scene_pose_values(event, 7)
+    op = values[0]
+    if op != int(op) or not ANIM_AUDIO_IMPORT <= op <= ANIM_AUDIO_PLAYBACK:
+        raise ValueError("The audio request is invalid")
+    op = int(op)
+    if op == ANIM_AUDIO_PLAYBACK:
+        _anim_audio_playback(app, values)
+        return
+    track = anim_audio.validate(getattr(app.project, "anim_audio", None))
+    if op == ANIM_AUDIO_IMPORT:
+        browse = getattr(app, "_browse_anim_audio", None)
+        root = getattr(app, "root", None)
+        after = getattr(root, "after", None)
+        if callable(browse) and callable(after):
+            if (not getattr(app, "_anim_audio_dialog_pending", False)
+                    and not getattr(app, "_anim_audio_dialog_open", False)):
+                app._anim_audio_dialog_pending = True
+                after(0, browse)
+            app.status_text.set("Choose an audio file for the Anim timeline.")
+        else:
+            app.status_text.set("Import Anim audio from the desktop File menu.")
+        publish()
+        return
+    if op == ANIM_AUDIO_ADD_MARKER:
+        time_s = values[1]
+        if not 0.0 <= time_s <= anim_audio.TIME_LIMIT:
+            raise ValueError("The marker time is out of range")
+        updated = anim_audio.add_marker(track, time_s)
+        added = [m for m in updated["markers"] if abs(m["time_s"] - round(time_s, 4)) < 1e-6]
+        label = added[0]["label"] if added else "Marker"
+        _anim_audio_commit(app, publish, updated, f"Marker {label} at {time_s:.2f} s.")
+    elif op == ANIM_AUDIO_REMOVE_MARKER:
+        index = values[1]
+        markers = (track or {}).get("markers", [])
+        if index != int(index) or not 0 <= index < len(markers):
+            raise ValueError("That marker is no longer on the timeline")
+        label = markers[int(index)]["label"]
+        _anim_audio_commit(app, publish, anim_audio.remove_marker(track, int(index)),
+                           f"Removed marker {label}.")
+    elif op == ANIM_AUDIO_TOGGLE_SNAP:
+        updated = anim_audio.toggle_snap_beats(track)
+        _anim_audio_commit(app, publish, updated,
+                           "Snap to beats on." if updated and updated["snap_beats"]
+                           else "Snap to beats off.")
+    elif op == ANIM_AUDIO_DETECT_BEATS:
+        _anim_audio_detect_beats(app, publish, track)
+    elif op == ANIM_AUDIO_SET_GAIN:
+        if not track or not track.get("path"):
+            raise ValueError("Import audio on the Anim timeline first")
+        updated = anim_audio.set_gain_db(track, values[1])
+        if _anim_audio_commit(app, publish, updated, f"Audio gain {updated['gain_db']:+.1f} dB.",
+                              merge_key="anim_audio:gain"):
+            player = anim_audio_player(app, create=False)
+            if player is not None:
+                player.set_gain_db(updated["gain_db"])
+    elif op == ANIM_AUDIO_TOGGLE_MUTE:
+        if not track or not track.get("path"):
+            raise ValueError("Import audio on the Anim timeline first")
+        updated = anim_audio.toggle_mute(track)
+        if _anim_audio_commit(app, publish, updated,
+                              "Audio muted." if updated["muted"] else "Audio unmuted."):
+            player = anim_audio_player(app, create=False)
+            if player is not None:
+                player.set_muted(updated["muted"])
+    elif op == ANIM_AUDIO_TOGGLE_EXPORT:
+        if not track or not track.get("path"):
+            raise ValueError("Import audio on the Anim timeline first")
+        updated = anim_audio.toggle_export(track)
+        _anim_audio_commit(app, publish, updated,
+                           "Anim audio will be added to MP4 exports." if updated["include_in_export"]
+                           else "Anim audio stays out of MP4 exports.")
+    else:  # ANIM_AUDIO_CLEAR
+        if not track:
+            publish()
+            return
+        anim_audio_stop(app)
+        _anim_audio_commit(app, publish, anim_audio.clear_audio(track),
+                           "Cleared the Anim audio and its markers.")
+
+
+def _scene_open_face_capture(app, event, publish):
+    """The Rig drawer's Face Cap button: open or lift the desktop Face
+    Capture window (scene_open_face_capture, 214)."""
+    raw = event.get("value", 0)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != 0 \
+            or any(event.get("pose") or ()):
+        raise ValueError("The Face Capture request is invalid")
+    opener = getattr(app, "_open_face_capture", None)
+    root = getattr(app, "root", None)
+    after = getattr(root, "after", None)
+    if callable(opener) and callable(after):
+        after(0, opener)
+        app.status_text.set("Opening Face Capture on the desktop.")
+    else:
+        app.status_text.set("Open Face Capture from the desktop File menu.")
+    publish()
+
+
 def _stage_fx_target(app, uid):
     """The placed object ``uid`` names (None for 0, the world)."""
     if not uid:
@@ -2715,6 +3009,12 @@ def _dispatch(app, event, bridge, *, publish):
             curve_preview.clear_native(app, event)
         else:
             curve_preview.offer_native(app, event, bridge, tangent=action == "preview_camera_position_tangents")
+        return True
+    if (action == "scene_anim_audio" and len(event.get("pose") or ()) > 0
+            and event["pose"][0] == ANIM_AUDIO_PLAYBACK):
+        # Live playback sync follows the dock even while desktop work runs;
+        # it never touches the shot.
+        _scene_anim_audio(app, event, publish)
         return True
     if app.busy:
         return False
@@ -3112,6 +3412,10 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_cut(app, event, publish)
     elif action == "scene_anim_clipboard":
         _scene_anim_clipboard(app, event, publish)
+    elif action == "scene_anim_audio":
+        _scene_anim_audio(app, event, publish)
+    elif action == "scene_open_face_capture":
+        _scene_open_face_capture(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide

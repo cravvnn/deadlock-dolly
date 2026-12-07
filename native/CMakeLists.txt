@@ -227,6 +227,7 @@ if(WIN32)
         src/dolly_sandbox_scene_ui.cpp
         src/dolly_clip_popup.cpp
         src/dolly_anim_panel.cpp
+        src/dolly_cut_thumbs.cpp
         src/dolly_renderer_diagnostics_win.cpp
         src/dolly_video_win.cpp
         src/dolly_reshade_win.cpp

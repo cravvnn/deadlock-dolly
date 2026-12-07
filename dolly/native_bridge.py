@@ -292,6 +292,7 @@ class NativeBridge(MediaTransport):
         self._editor_scene_anim_sequence = 0
         self._editor_stage_fx_sequence = 0
         self._editor_camera_cuts_sequence = 0
+        self._editor_anim_audio_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -1202,6 +1203,17 @@ class NativeBridge(MediaTransport):
             self._check_open()
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
+
+    def configure_anim_audio(self, values):
+        """Optional Anim audio block (DLYAUD01) in the Scene sandbox page's
+        tail: the dock's waveform, beats, markers, Face bar and the Face
+        Capture status / remote Play request (``editor_wire.pack_anim_audio``)."""
+        from . import editor_wire as wire
+        values = dict(values or {})
+        with self._lock:
+            self._check_open()
+            return self._publish_block(wire.ANIM_AUDIO_OFFSET, "_editor_anim_audio_sequence",
+                                       lambda odd: wire.pack_anim_audio(odd, values))
 
     def scene_sandbox_status(self):
         """Read the native Scene sandbox runtime diagnostics block (or None if unpublished)."""
