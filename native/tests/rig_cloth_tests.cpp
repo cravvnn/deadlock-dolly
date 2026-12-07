@@ -1615,6 +1615,117 @@ void test_installed() {
             "most characters author FE shapes and rods");
 }
 
+void test_audit_regressions() {
+    // 1. Non-sheet FE driver (e.g. Rem's tail_0 / Wraith's coat_0) must remain
+    //    a valid hard ClothDrive parent for $cloth sheet nodes, and soft-only
+    //    sheet drives must promote their first term to hard (no bind-pose pin).
+    {
+        Skeleton skel;
+        auto push_bone = [&](const char* name, std::int16_t parent, float x, float y, float z) {
+            skel.names.emplace_back(name);
+            skel.parents.push_back(parent);
+            BoneTransform tr{};
+            tr.position[0] = x;
+            tr.position[1] = y;
+            tr.position[2] = z;
+            skel.bind_local.push_back(tr);
+            return int(skel.names.size() - 1);
+        };
+        const int pelvis = push_bone("pelvis", -1, 0, 0, 20);
+        push_bone("spine_0", std::int16_t(pelvis), 0, 0, 8);
+        const int tail0 = push_bone("tail_0", std::int16_t(pelvis), -4, 0, 0);
+        push_bone("tail_1", std::int16_t(tail0), -4, 0, -2);
+        const int cloth_hard = push_bone("$cloth_m0p20", -1, -6, 0, 20);
+        const int cloth_soft = push_bone("$cloth_m0p21", -1, -6, 2, 20);
+        const int cloth_static = push_bone("$cloth_m0p22", -1, -6, -2, 16);
+        const int cloth_m1 = push_bone("$cloth_m1p0", -1, -6, 0, 17);
+
+        ClothFeModel fe;
+        fe.controls = {"pelvis", "spine_0", "tail_0", "$cloth_m0p22",
+                       "$cloth_m0p20", "$cloth_m0p21", "$cloth_m1p0"};
+        fe.static_nodes = 4;  // pelvis, spine_0, tail_0, $cloth_m0p22 are FE-static
+        fe.masks.assign(fe.controls.size(), 0xFFFFu);
+        fe.radii.assign(fe.controls.size(), 1.0f);
+        // Hard drive from tail_0 (2) -> $cloth_m0p20 (4), plus soft from spine_0 (1).
+        fe.offsets.push_back({2, 4, -1.0f});
+        fe.offsets.push_back({1, 4, 0.5f});
+        // Soft-only drive from spine_0 (1) -> $cloth_m0p21 (5) (simulating missing hard parent).
+        fe.offsets.push_back({1, 5, 0.7f});
+        // Hard drive from pelvis (0) -> static seam $cloth_m0p22 (3).
+        fe.offsets.push_back({0, 3, -1.0f});
+
+        const auto classes = classify(skel);
+        const ClothRig rig = build_cloth_rig(skel, classes, nullptr, &fe);
+        const int n_hard = rig.node_of[std::size_t(cloth_hard)];
+        const int n_soft = rig.node_of[std::size_t(cloth_soft)];
+        const int n_static = rig.node_of[std::size_t(cloth_static)];
+        const int n_m1 = rig.node_of[std::size_t(cloth_m1)];
+        require(n_hard >= 0 && n_soft >= 0 && n_static >= 0 && n_m1 >= 0,
+                "audit: all sheet nodes detected");
+        // tail_0 hard drive survived and is first term.
+        const ClothNode& nh = rig.nodes[std::size_t(n_hard)];
+        require(nh.drive_count == 2 && rig.drives[nh.drive_first].bone == tail0 &&
+                    rig.drives[nh.drive_first].alpha < 0.0f,
+                "audit: non-sheet tail_0 hard FE drive preserved");
+        // Soft-only sheet node promoted its first term to hard (-1.0f) so goals move 100%.
+        const ClothNode& ns = rig.nodes[std::size_t(n_soft)];
+        require(ns.drive_count == 1 && rig.drives[ns.drive_first].alpha < 0.0f,
+                "audit: soft-only sheet node promotes first drive to hard");
+        // Static FE $cloth seam stays Pinned with mask 0 and radius 0.
+        const ClothNode& nst = rig.nodes[std::size_t(n_static)];
+        require(nst.mode == ClothMode::Pinned && nst.mask == 0 && nst.radius == 0.0f,
+                "audit: static FE sheet seam stays Pinned and non-colliding");
+        // Multi-mesh isolation: $cloth_m1p0 sits directly below $cloth_m0p20 yet must not parent to m0.
+        require(rig.nodes[std::size_t(n_m1)].parent < 0,
+                "audit: $cloth_m1 never virtually parents across meshes to $cloth_m0");
+        // Verify goals follow a large pelvis+tail translation with zero standing bind-pose lag.
+        std::vector<BoneTransform> moved;
+        require(solve_model(skel, {}, moved), "audit: bind model");
+        for (std::size_t b = 0; b < moved.size(); ++b) {
+            if (rig.node_of[b] < 0 || !rig.nodes[std::size_t(rig.node_of[b])].sheet)
+                moved[b].position[2] -= 10.0f;
+        }
+        std::vector<float> goals;
+        require(cloth_goals(rig, moved, goals), "audit: cloth_goals");
+        require(std::abs(goals[std::size_t(n_hard) * 3 + 2] - 10.0f) < 1e-3f,
+                "audit: hard-driven back cloth moves 100% with tail_0 (no stuck pin)");
+        require(std::abs(goals[std::size_t(n_soft) * 3 + 2] - 10.0f) < 1e-3f,
+                "audit: promoted soft-only sheet moves 100% with spine (no bind-pose lag)");
+    }
+
+    // 2. Roster chain keywords & un-indexed root promotion (front_tassel_L -> front_tassel_end_L).
+    {
+        Skeleton skel;
+        auto push_bone = [&](const char* name, std::int16_t parent, float z) {
+            skel.names.emplace_back(name);
+            skel.parents.push_back(parent);
+            BoneTransform tr{};
+            tr.position[2] = z;
+            skel.bind_local.push_back(tr);
+            return int(skel.names.size() - 1);
+        };
+        const int pelvis = push_bone("pelvis", -1, 40);
+        const int t_root = push_bone("front_tassel_L", std::int16_t(pelvis), -2);
+        const int t_end = push_bone("front_tassel_end_L", std::int16_t(t_root), -4);
+        const int flap0 = push_bone("shoulderFlapA_0_L", std::int16_t(pelvis), 4);
+        const int flap1 = push_bone("shoulderFlapA_1_L", std::int16_t(flap0), -3);
+        const int cloth0 = push_bone("waist_cloth_0", std::int16_t(pelvis), -3);
+        const int cloth1 = push_bone("waist_cloth_1", std::int16_t(cloth0), -3);
+        const int sash0 = push_bone("sash_a_0", std::int16_t(pelvis), -3);
+        const int sash1 = push_bone("sash_a_1", std::int16_t(sash0), -3);
+        const auto classes = classify(skel);
+        const ClothRig rig = build_cloth_rig(skel, classes);
+        require(rig.node_of[std::size_t(t_root)] >= 0 && rig.node_of[std::size_t(t_end)] >= 0,
+                "audit: un-indexed front_tassel_L promoted as chain root");
+        require(rig.node_of[std::size_t(flap0)] >= 0 && rig.node_of[std::size_t(flap1)] >= 0,
+                "audit: camelCase shoulderFlapA chain detected");
+        require(rig.node_of[std::size_t(cloth0)] >= 0 && rig.node_of[std::size_t(cloth1)] >= 0,
+                "audit: waist_cloth chain detected");
+        require(rig.node_of[std::size_t(sash0)] >= 0 && rig.node_of[std::size_t(sash1)] >= 0,
+                "audit: sash chain detected");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1629,6 +1740,7 @@ int main() {
         test_shot_determinism();
         test_overrides_and_bad_input();
         test_wire();
+        test_audit_regressions();
         test_installed();
     } catch (const std::exception& e) {
         std::cerr << "rig_cloth_tests FAILED: " << e.what() << "\n";

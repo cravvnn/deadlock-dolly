@@ -565,9 +565,15 @@ class KitPage(ttk.Frame):
         cards ``CARD_GAP`` apart and a row is as tall as its taller side. The shorter side
         grows to match: ``grow`` maps a card to the :class:`KitBlock` that takes the extra
         (a table: more of it shows), else the side's last card takes it above its bottom
-        inset. Rows follow each other ``CARD_GAP`` apart. One column (a narrow window)
+        inset. Rows follow each other ``CARD_GAP`` apart. Pass ``rows=None`` for natural
+        two-column stacking with no extra card padding. One column (a narrow window)
         stacks the cards as usual, at their own heights.
         """
+        if rows is None:
+            self._natural_heights()
+            self._bento = None
+            self.layout()
+            return
         self._bento = (tuple((tuple(main), tuple(side)) for main, side in rows), dict(grow or {}))
         self.layout()
 
@@ -1037,7 +1043,8 @@ class KitPage(ttk.Frame):
             return False
 
     def _owns(self, widget) -> bool:
-        """True when the page's wheel may scroll for ``widget`` (it is on this page or adopted by it)."""
+        """True when the page's wheel may scroll for ``widget`` (it is on this page,
+        adopted by it, or is a content-stage margin ancestor around this mapped page)."""
         target = widget
         while target is not None and target is not self:
             if self._owns_wheel(target):
@@ -1046,7 +1053,21 @@ class KitPage(ttk.Frame):
             if host is not None:
                 return host.page is self
             target = getattr(target, "master", None)
-        return target is self
+        if target is self:
+            return True
+        # Scroll when hovering in the content stage's left/top/right margins around the active page.
+        try:
+            if not self.winfo_ismapped():
+                return False
+            top = self.winfo_toplevel()
+        except tk.TclError:
+            return False
+        anc = getattr(self, "master", None)
+        while anc is not None and anc is not top:
+            if widget is anc:
+                return True
+            anc = getattr(anc, "master", None)
+        return False
 
     def _wheel(self, event):
         if isinstance(event.widget, str) or not self._owns(event.widget):
@@ -1307,7 +1328,7 @@ class KitPage(ttk.Frame):
             except (AttributeError, tk.TclError):
                 return None
         t = ui_theme.TOKENS
-        pad_x, pad_y = px(s, 10), px(s, 6)
+        pad_x, pad_y = px(s, 12), px(s, 8)
         tip = tk.Canvas(canvas, background=t["panel"], highlightthickness=0, borderwidth=0, takefocus=0)
         label = tip.create_text(pad_x, pad_y, text=text, anchor="nw", fill=t["text"],
                                 font=fonts.font(self, "body"), width=px(s, BUBBLE_WIDTH))
@@ -1317,9 +1338,13 @@ class KitPage(ttk.Frame):
         r = min(px(s, BUBBLE_RADIUS), w // 2, h // 2)
         tip.create_rectangle(r, 0, w - r, h, fill=t["field"], width=0)
         tip.create_rectangle(0, r, w, h - r, fill=t["field"], width=0)
+        tip.create_rectangle(r, 0, w - r, 1, fill=t["edge"], width=0)
+        tip.create_rectangle(r, h - 1, w - r, h, fill=t["edge"], width=0)
+        tip.create_rectangle(0, r, 1, h - r, fill=t["edge"], width=0)
+        tip.create_rectangle(w - 1, r, w, h - r, fill=t["edge"], width=0)
         root = canvas.winfo_toplevel()
         for which, cx, cy in (("nw", 0, 0), ("ne", w - r, 0), ("sw", 0, h - r), ("se", w - r, h - r)):
-            tip.create_image(cx, cy, anchor="nw", image=art.corner_rgba(root, r, t["field"], t["field"], which))
+            tip.create_image(cx, cy, anchor="nw", image=art.corner_rgba(root, r, t["field"], t["edge"], which))
         tip.tag_raise(label)
         left, top = canvas.canvasx(0), canvas.canvasy(0)
         viewport_w, viewport_h = canvas.winfo_width(), canvas.winfo_height()

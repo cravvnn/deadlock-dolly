@@ -1246,13 +1246,21 @@ const PresetEntry* find_idle_preset(std::string_view model) noexcept {
         model.remove_suffix(2);
     if (model.empty() || model.size() >= sizeof(path))
         return nullptr;
-    for (std::size_t i = 0; i < model.size(); ++i) {
+    std::size_t len = model.size();
+    for (std::size_t i = 0; i < len; ++i) {
         const char c = model[i];
         if (c == '\0')
             return nullptr;
         path[i] = c == '\\' ? '/' : lower(c);
     }
-    const std::string_view key(path, model.size());
+    static constexpr std::string_view kShadow = "models/dolly_stock/";
+    if (len > kShadow.size() && std::string_view(path, kShadow.size()) == kShadow) {
+        // "models/dolly_stock/..." -> "models/..." so stock shadow copies
+        // inherit the canonical hero's idle pose preset.
+        std::memmove(path + 7, path + kShadow.size(), len - kShadow.size());
+        len -= (kShadow.size() - 7);
+    }
+    const std::string_view key(path, len);
     const PresetEntry* begin = generated::kIdlePresets;
     const PresetEntry* end = begin + generated::kIdlePresetCount;
     const PresetEntry* found = std::lower_bound(

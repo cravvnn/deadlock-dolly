@@ -42,6 +42,7 @@ GENERATED_FILES = frozenset({
         "dolly_owner_captures.txt")),
     "cvar_unlocker/pak01_dir.vpk",
     "cvar_unlocker/pak02_dir.vpk",
+    "cvar_unlocker/pak03_dir.vpk",
 })
 GENERATED_DIRS = frozenset({"cvar_unlocker", "cvar_unlocker/bin", "cvar_unlocker/bin/win64", "session-files"})
 # The game writes its own assertion/crash reports into the addon root it was

@@ -352,13 +352,13 @@ class Animator:
         self._settled()
 
     def _settled(self) -> None:
-        """Nothing moves: serve the pre-warm queue (one idle slice at a time)."""
+        """Nothing moves: serve the pre-warm queue with a brief yield so real input wins."""
         if not self._warm or self._warm_job is not None or self._steps or self._dead:
             return
         try:
             if self._warm_command is None:
                 self._warm_command = self.root.register(self._warm_slice)
-            self._warm_job = self.root.tk.call("after", "idle", self._warm_command)
+            self._warm_job = self.root.tk.call("after", 4, self._warm_command)
         except tk.TclError:
             self._warm_job = None
 

@@ -202,12 +202,12 @@ def compile_effects(project):
 
 
 def compile_cinema(project):
-    """The shot's DLYCINE1 cinematography block, or ``b""`` at the defaults."""
+    """The shot's DLYCINE1 (+ optional DLYSHK1) cinematography block, or ``b""`` at defaults."""
     from . import cinema
     settings = getattr(project, "cinema", cinema.CINEMA_DEFAULT)
     if settings == cinema.CINEMA_DEFAULT:
         return b""
-    return cinema.pack(0, settings)
+    return cinema.pack_shot_cinema(settings)
 
 
 def compile_shot(project):

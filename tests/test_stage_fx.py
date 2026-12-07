@@ -253,11 +253,11 @@ class WireTests(unittest.TestCase):
     def test_action_ids_are_appended_after_the_cinematography_pack(self):
         self.assertEqual(editor_wire.STAGE_FX_ACTIONS, ("scene_anim_fx_add", "scene_anim_fx_edit"))
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-20:-18], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-21:-19], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 211", header)
+        self.assertIn("kEditorActionLast) == 212", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
@@ -486,10 +486,10 @@ class FavoriteTests(unittest.TestCase):
     def test_action_is_appended_after_the_surface_extras(self):
         names = editor_wire.EXTRA_ACTIONS
         self.assertEqual(editor_wire.STAGE_FX_FAVORITE_ACTIONS, ("scene_anim_fx_favorite",))
-        self.assertEqual(names[-1], "scene_anim_fx_favorite")
+        self.assertEqual(names[-2], "scene_anim_fx_favorite")
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimFxFavorite) == 211", header)
-        self.assertIn("kEditorActionLast = EditorAction::SceneAnimFxFavorite", header)
+        self.assertIn("kEditorActionLast = EditorAction::SceneSandboxRename", header)
         panel = (ROOT / "native" / "src" / "dolly_anim_panel.cpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxFavorite", panel)
 

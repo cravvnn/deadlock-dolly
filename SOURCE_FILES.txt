@@ -1502,6 +1502,7 @@ docs/RELEASE_NOTES_0.8.0-beta.md
 docs/RELEASE_NOTES_0.8.2-beta.md
 docs/RELEASE_NOTES_0.8.3-beta.md
 docs/RELEASE_NOTES_0.8.4-beta.md
+docs/RELEASE_NOTES_0.8.5-beta.md
 dolly/debug_view.py
 native/profiles/deadlock-2026-11-26-6871-complete.json
 tests/test_debug_view.py
@@ -1646,3 +1647,5 @@ native/profiles/deadlock-2026-12-06-6899-complete.json
 native/profiles/scenesystem-2026-12-06-6899.json
 native/profiles/soundsystem-2026-12-06-6899.json
 third_party/cvar_unlocker/unlocker-build-6899.patch
+native/src/dolly_studio_panel.cpp
+native/tests/studio_ui_regressions.hpp

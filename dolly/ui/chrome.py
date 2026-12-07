@@ -46,7 +46,7 @@ STATUS_MIN_WRAP = 120
 STATUS_STICKER_GAP = 30
 BUBBLE_DELAY_MS = 150
 BUBBLE_WIDTH = 300
-BUBBLE_PAD = (10, 6)
+BUBBLE_PAD = (12, 8)
 BUBBLE_OFFSET = 6
 
 # Sticker faces and resting poses (Figma [design reference] "Frame 25", chrome.md 4.3): positive tilt is
@@ -464,8 +464,8 @@ class Stage(tk.Canvas):
         s = self.ui_scale
         tokens = ui_theme.TOKENS
         if self._bubble is None:
-            self._bubble = tk.Canvas(self, background=tokens["field"], highlightthickness=0, borderwidth=0,
-                                     takefocus=0)
+            self._bubble = tk.Canvas(self, background=tokens["field"], highlightthickness=1,
+                                     highlightbackground=tokens["edge"], borderwidth=0, takefocus=0)
             self._bubble_text = self._bubble.create_text(px(s, BUBBLE_PAD[0]), px(s, BUBBLE_PAD[1]), anchor="nw",
                                                          font=self._body_font, fill=tokens["text"],
                                                          width=px(s, BUBBLE_WIDTH))

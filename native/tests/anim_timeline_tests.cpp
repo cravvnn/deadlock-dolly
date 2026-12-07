@@ -1493,6 +1493,31 @@ void test_strip_mask_and_light_channels() {
             "Outer cone curve");
 }
 
+void test_cuts_end_and_loop_range() {
+    anim::Timeline tl{};
+    tl.duration = 10.0f;
+    tl.cuts_end = 6.5f;
+    require(tl.active(), "camera cuts keep timeline active");
+    require(near(anim::content_end(tl), 6.5, 1e-4) && near(anim::playback_end(tl), 6.5, 1e-4),
+            "camera cuts extend content_end and playback_end");
+    tl.cuts_end = 15.0f;
+    require(near(anim::content_end(tl), 10.0, 1e-4), "cuts_end clamps to duration");
+
+    bool ended = false;
+    // Loop inside [1.5, 4.0]: advancing past 4.0 wraps back to 1.5 + remainder.
+    require(near(anim::advance_playback_range(3.8, 0.5, 1.5, 4.0, 10.0, true, ended), 1.8, 1e-6) &&
+                !ended,
+            "advance_playback_range wraps into [loop_start, loop_end)");
+    // Starting before loop_start wraps cleanly into the range.
+    require(near(anim::advance_playback_range(0.5, 0.2, 1.5, 4.0, 10.0, true, ended), 3.2, 1e-6) &&
+                !ended,
+            "advance_playback_range wraps pre-range clock into [loop_start, loop_end)");
+    // Loop off ignores loop_start and stops at loop_end.
+    require(near(anim::advance_playback_range(3.8, 0.5, 1.5, 4.0, 10.0, false, ended), 4.0, 1e-6) &&
+                ended,
+            "advance_playback_range with loop off stops at loop_end");
+}
+
 }  // namespace
 
 int main() {
@@ -1516,6 +1541,7 @@ int main() {
         test_bezier_easing();
         test_installed_crossfade();
         test_strip_mask_and_light_channels();
+        test_cuts_end_and_loop_range();
     } catch (const std::exception& e) {
         std::cerr << "anim_timeline_tests FAILED: " << e.what() << "\n";
         return 1;

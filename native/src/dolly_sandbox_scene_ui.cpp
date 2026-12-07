@@ -54,32 +54,69 @@ constexpr double kProbeScreenRadius = 64.0;
 // root while that is not published yet), so G / R / S and the gizmo move it
 // naturally in the character's hand.
 
-bool sandbox_held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
-                        const rig::PoseConfig* poses, std::uint32_t uid,
-                        rig::BoneTransform& frame) {
-    const rig::Pose* pose = poses ? poses->find(uid) : nullptr;
-    if (!pose || !pose->attach.active())
+namespace {
+bool sandbox_held_frame_impl(const SceneSandboxConfig& scene, unsigned scene_count,
+                             const rig::PoseConfig* poses, std::uint32_t uid,
+                             rig::BoneTransform& frame, unsigned depth);
+
+bool sandbox_object_world_frame_impl(const SceneSandboxConfig& scene, unsigned scene_count,
+                                     const rig::PoseConfig* poses, std::uint32_t uid,
+                                     rig::BoneTransform& frame, unsigned depth) {
+    if (!uid || depth > 8u)
         return false;
-    // A socket or any bone of the parent's live skeleton; a bone this
-    // skeleton lacks falls back to the parent's root below, never to NaN.
+    const ss::Item* found = nullptr;
+    for (unsigned index = 0; index < scene_count; ++index) {
+        if (scene.items[index].uid == uid) {
+            found = &scene.items[index];
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    rig::BoneTransform parent_frame{};
+    if (sandbox_held_frame_impl(scene, scene_count, poses, uid, parent_frame, depth + 1u))
+        return rig::attached_world(parent_frame, found->position, found->angles, found->scale,
+                                   frame);
+    ss::Transform transform{};
+    if (!ss::build_transform(*found, transform))
+        return false;
+    for (int axis = 0; axis < 3; ++axis)
+        frame.position[axis] = transform.position[axis];
+    frame.scale = transform.scale;
+    frame.rotation = {transform.quat[0], transform.quat[1], transform.quat[2], transform.quat[3]};
+    return true;
+}
+
+bool sandbox_held_frame_impl(const SceneSandboxConfig& scene, unsigned scene_count,
+                             const rig::PoseConfig* poses, std::uint32_t uid,
+                             rig::BoneTransform& frame, unsigned depth) {
+    if (!uid || depth > 8u)
+        return false;
+    const rig::Pose* pose = poses ? poses->find(uid) : nullptr;
+    if (!pose || !pose->attach.active() || pose->attach.parent == uid)
+        return false;
+    // A socket or any bone of the parent's live skeleton (already world space);
+    // otherwise resolve the parent object's true world transform recursively so
+    // triple/multi-level parenting never uses a child's local offset as world.
     if (const auto info = scene_sandbox_runtime::rig_info(pose->attach.parent))
         if (rig::resolve_attach_frame(pose->attach, info->names, info->bone_frames,
                                       info->attach_frames, info->attach_valid, frame))
             return true;
-    for (unsigned index = 0; index < scene_count; ++index) {
-        if (scene.items[index].uid != pose->attach.parent)
-            continue;
-        ss::Transform transform{};
-        if (!ss::build_transform(scene.items[index], transform))
-            return false;
-        for (int axis = 0; axis < 3; ++axis)
-            frame.position[axis] = transform.position[axis];
-        frame.scale = transform.scale;
-        frame.rotation = {transform.quat[0], transform.quat[1], transform.quat[2],
-                          transform.quat[3]};
-        return true;
-    }
-    return false;
+    return sandbox_object_world_frame_impl(scene, scene_count, poses, pose->attach.parent, frame,
+                                           depth + 1u);
+}
+} // namespace
+
+bool sandbox_held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                        const rig::PoseConfig* poses, std::uint32_t uid,
+                        rig::BoneTransform& frame) {
+    return sandbox_held_frame_impl(scene, scene_count, poses, uid, frame, 0u);
+}
+
+bool sandbox_object_world_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                                const rig::PoseConfig* poses, std::uint32_t uid,
+                                rig::BoneTransform& frame) {
+    return sandbox_object_world_frame_impl(scene, scene_count, poses, uid, frame, 0u);
 }
 
 namespace {
@@ -405,6 +442,59 @@ double gizmo_axis_world_length(const VisualizationView& view, const double origi
     return std::clamp(length, kAxisWorldMin, kAxisWorldMax);
 }
 namespace {
+
+double gizmo_axis_world_length_scaled(const VisualizationView& view, const double origin[3],
+                                      float scale, float gizmo_scale, bool constant_screen) {
+    const double mult = double(std::clamp(gizmo_scale, 0.5f, 2.0f));
+    if (!constant_screen)
+        return 32.0 * mult;
+    const double dx = origin[0] - view.pose[0], dy = origin[1] - view.pose[1],
+                 dz = origin[2] - view.pose[2];
+    const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    const double half_fov = std::clamp(view.horizontal_fov, 1.0, 170.0) * 0.5 * 3.14159265358979 /
+                            180.0;
+    const double width = view.width > 1.0 ? view.width : 1920.0;
+    double length = double(kAxisScreenLength) * mult * double(std::max(scale, 0.01f)) * distance *
+                    std::tan(half_fov) / (width * 0.5);
+    if (!std::isfinite(length))
+        length = 64.0 * mult;
+    return std::clamp(length, kAxisWorldMin * mult, kAxisWorldMax * mult);
+}
+
+// Screen radius (px) for the 3D bone rotation rings at `centre`: steady screen
+// pixels when constant screen-space is ON, or a true 10u-radius world sphere
+// projected through the camera FOV when OFF.
+float bone_ring_radius_px(const VisualizationView& view, const double centre[3], float scale,
+                          const SandboxUiState& sandbox) {
+    const float mult = std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f);
+    if (sandbox.gizmo_constant_screen)
+        return rig::kRingRadiusPx * scale * mult;
+    const double dx = centre[0] - view.pose[0], dy = centre[1] - view.pose[1],
+                 dz = centre[2] - view.pose[2];
+    const double dist = std::max(8.0, std::sqrt(dx * dx + dy * dy + dz * dz));
+    const double half_fov =
+        std::clamp(view.horizontal_fov, 1.0, 170.0) * 0.5 * kModalPi / 180.0;
+    const double width = view.width > 1.0 ? view.width : 1920.0;
+    const double px_per_unit = (width * 0.5) / (dist * std::tan(half_fov));
+    const float px = float(10.0 * double(mult) * px_per_unit);
+    return std::clamp(std::isfinite(px) ? px : rig::kRingRadiusPx * scale * mult,
+                      8.0f * scale, 220.0f * scale);
+}
+
+// Pixel scale for skeleton bone dots and Limb IK diamonds at `world_pos`:
+// steady screen pixels when constant screen-space is ON, or perspective-scaled
+// with a readable floor (0.45x) when OFF.
+float bone_dot_scale_at(const VisualizationView& view, const double world_pos[3], float scale,
+                        const SandboxUiState& sandbox) {
+    const float mult = std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f);
+    if (sandbox.gizmo_constant_screen)
+        return scale * mult;
+    const double dx = world_pos[0] - view.pose[0], dy = world_pos[1] - view.pose[1],
+                 dz = world_pos[2] - view.pose[2];
+    const double dist = std::max(16.0, std::sqrt(dx * dx + dy * dy + dz * dz));
+    const float factor = std::clamp(float(180.0 / dist), 0.45f, 1.75f);
+    return scale * mult * factor;
+}
 
 ImU32 tint(const ImVec4& colour, float alpha) {
     return ImGui::GetColorU32(ImVec4(colour.x, colour.y, colour.z, alpha));
@@ -1535,9 +1625,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // any view, empty scene included.
     update_viewport_fly(state, !in_scene, cancel_requested);
     update_viewport_orbit(state, !in_scene);
+    const bool studio_modal_open = studio_palette_open_ || studio_settings_open_;
     const bool allowed =
         state.ready && !state.playing && state.horizontal_fov > 1 && !rail_picker_mode_ &&
-        ((studio_mode && !rail_other_drawer_open()) ||
+        ((studio_mode && !studio_modal_open) ||
          (scene_drawer_open && scene_page) ||
          (scene_count > 0 && !rail_other_drawer_open() &&
           (!scene_drawer_open || scene_page)));
@@ -1602,7 +1693,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     panel_scale = scale;
     k::Scope scope(d.kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
-                rail_font_dpi_);
+                rail_font_dpi_, rail_label_);
     k::SetScale(scale);
     ImGui::PushFont(rail_font_);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
@@ -2563,6 +2654,18 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     // viewport picks objects exactly as before.
     std::shared_ptr<const scene_sandbox_runtime::RigInfo> rig_live;
     std::vector<rig::ScreenDot> bone_dots;
+    struct RigShapeSegment {
+        ImVec2 a{}, b{};
+    };
+    struct RigShapeControl {
+        int bone = -1;
+        int priority = 0; // tie-breaker within 1 px only
+        bool compact = false; // closed compact loop eligible for fallback interior pick
+        std::vector<RigShapeSegment> segs;
+        std::vector<ImVec2> poly; // full closed screen loop when every vertex projected
+        float poly_area = 0.0f;
+    };
+    std::vector<RigShapeControl> rig_shapes;
     int rig_picked = -1;
     if (sandbox.rig_show_bone && sandbox.selected < scene_count &&
         scene.items[sandbox.selected].rig())
@@ -2602,23 +2705,410 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             dot.y = at.y;
             bone_dots.push_back(dot);
         }
+        // Blender Rigify-style 3D Shape Rigs: color-coded world-space wireframe
+        // control shapes oriented by each bone's posed body_frame, sized from the
+        // hero's own skeleton proportions, and clipped per-segment.
+        std::vector<std::uint8_t> has_shape(rig_bones, 0);
+        if (sandbox.rig_shape_controls) {
+            auto qrot = [](const rig::Quat& q, const Vec3& v) -> Vec3 {
+                const double tx = 2.0 * (q.y * v[2] - q.z * v[1]);
+                const double ty = 2.0 * (q.z * v[0] - q.x * v[2]);
+                const double tz = 2.0 * (q.x * v[1] - q.y * v[0]);
+                return {v[0] + q.w * tx + (q.y * tz - q.z * ty),
+                        v[1] + q.w * ty + (q.z * tx - q.x * tz),
+                        v[2] + q.w * tz + (q.x * ty - q.y * tx)};
+            };
+            auto vnorm = [](const Vec3& v) -> Vec3 {
+                const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                if (len < 1e-6)
+                    return {0.0, 0.0, 1.0};
+                return {v[0] / len, v[1] / len, v[2] / len};
+            };
+            auto vcross = [](const Vec3& a, const Vec3& b) -> Vec3 {
+                return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                        a[0] * b[1] - a[1] * b[0]};
+            };
+            auto vdot = [](const Vec3& a, const Vec3& b) -> double {
+                return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            };
+            auto vadd = [](const Vec3& a, const Vec3& b, double s_b = 1.0) -> Vec3 {
+                return {a[0] + b[0] * s_b, a[1] + b[1] * s_b, a[2] + b[2] * s_b};
+            };
+            auto vdist = [](const Vec3& a, const Vec3& b) -> double {
+                const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+                return std::sqrt(dx * dx + dy * dy + dz * dz);
+            };
+            const bool have_body_frames = rig_live->body_frames.size() >= rig_bones;
+            auto bone_basis = [&](int bone, Vec3& fwd, Vec3& left, Vec3& up) {
+                const rig::Quat q =
+                    have_body_frames && bone >= 0 && std::size_t(bone) < rig_live->body_frames.size()
+                        ? rig_live->body_frames[std::size_t(bone)]
+                        : rig_live->root_rotation;
+                fwd = vnorm(qrot(q, {1.0, 0.0, 0.0}));
+                left = vnorm(qrot(q, {0.0, 1.0, 0.0}));
+                up = vnorm(qrot(q, {0.0, 0.0, 1.0}));
+            };
+            // Measure skeleton proportions once from world bone positions (already
+            // include object root_scale, so no extra root_scale multiply).
+            int idx_pelvis = -1, idx_head = -1;
+            int idx_hip_l = -1, idx_hip_r = -1;
+            int idx_sh_l = -1, idx_sh_r = -1;
+            double min_z = 1e30, max_z = -1e30;
+            for (std::size_t b = 0; b < rig_bones; ++b) {
+                const Vec3 p = rig_origin(b);
+                min_z = std::min(min_z, p[2]);
+                max_z = std::max(max_z, p[2]);
+                const auto& c = classes[b];
+                if (c.role == rig::Role::Pelvis && idx_pelvis < 0)
+                    idx_pelvis = int(b);
+                else if (c.role == rig::Role::Head && idx_head < 0)
+                    idx_head = int(b);
+                else if (c.role == rig::Role::LegUpper && c.side == rig::Side::Left && idx_hip_l < 0)
+                    idx_hip_l = int(b);
+                else if (c.role == rig::Role::LegUpper && c.side == rig::Side::Right && idx_hip_r < 0)
+                    idx_hip_r = int(b);
+                else if (c.role == rig::Role::ArmUpper && c.side == rig::Side::Left && idx_sh_l < 0)
+                    idx_sh_l = int(b);
+                else if (c.role == rig::Role::ArmUpper && c.side == rig::Side::Right && idx_sh_r < 0)
+                    idx_sh_r = int(b);
+            }
+            const double rs = std::max(0.1, double(rig_live->root_scale));
+            double H = (idx_pelvis >= 0 && idx_head >= 0)
+                           ? vdist(rig_origin(std::size_t(idx_head)),
+                                   rig_origin(std::size_t(idx_pelvis)))
+                           : 0.0;
+            if (H < 5.0 * rs)
+                H = max_z > min_z ? std::clamp(0.55 * (max_z - min_z), 12.0 * rs, 140.0 * rs)
+                                  : 45.0 * rs;
+            double hipW = (idx_hip_l >= 0 && idx_hip_r >= 0)
+                              ? vdist(rig_origin(std::size_t(idx_hip_l)),
+                                      rig_origin(std::size_t(idx_hip_r)))
+                              : 0.0;
+            if (hipW < 1.0 * rs)
+                hipW = 0.26 * H;
+            double shW = (idx_sh_l >= 0 && idx_sh_r >= 0)
+                             ? vdist(rig_origin(std::size_t(idx_sh_l)),
+                                     rig_origin(std::size_t(idx_sh_r)))
+                             : 0.0;
+            if (shW < 1.0 * rs)
+                shW = 0.42 * H;
+            // Uniform character-center scaling when constant screen-space is on,
+            // so head/torso/feet keep coherent proportions at any zoom.
+            double user_scale = double(std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f));
+            if (sandbox.gizmo_constant_screen) {
+                const Vec3 ref =
+                    idx_pelvis >= 0
+                        ? rig_origin(std::size_t(idx_pelvis))
+                        : Vec3{rig_live->root_position[0], rig_live->root_position[1],
+                               rig_live->root_position[2]};
+                const double cam_d = vdist(ref, Vec3{view.pose[0], view.pose[1], view.pose[2]});
+                user_scale *= std::clamp(cam_d / 160.0, 0.65, 2.8);
+            }
+            const double min_sz = 0.02 * H, max_sz = 0.35 * H;
+            auto sz = [&](double raw) -> double {
+                return std::clamp(raw, min_sz, max_sz) * user_scale;
+            };
+            auto role_child = [&](int bone) -> int {
+                for (std::size_t child = 0; child < rig_bones; ++child)
+                    if (child < parents.size() && parents[child] == bone &&
+                        classes[child].role != rig::Role::None)
+                        return int(child);
+                return -1;
+            };
+            auto bone_len = [&](int bone) -> double {
+                const Vec3 o = rig_origin(std::size_t(bone));
+                const int child = role_child(bone);
+                if (child >= 0) {
+                    const double d = vdist(rig_origin(std::size_t(child)), o);
+                    if (d > 0.25 * rs)
+                        return d;
+                }
+                if (std::size_t(bone) < parents.size() && parents[std::size_t(bone)] >= 0) {
+                    const double d =
+                        vdist(o, rig_origin(std::size_t(parents[std::size_t(bone)])));
+                    if (d > 0.25 * rs)
+                        return d;
+                }
+                return 0.22 * H;
+            };
+            auto limb_axis = [&](int bone, const Vec3& fallback_up) -> Vec3 {
+                const Vec3 o = rig_origin(std::size_t(bone));
+                const int child = role_child(bone);
+                if (child >= 0) {
+                    const Vec3 d = vadd(rig_origin(std::size_t(child)), o, -1.0);
+                    if (vdot(d, d) > 0.25)
+                        return vnorm(d);
+                }
+                if (std::size_t(bone) < parents.size() && parents[std::size_t(bone)] >= 0) {
+                    const Vec3 d =
+                        vadd(o, rig_origin(std::size_t(parents[std::size_t(bone)])), -1.0);
+                    if (vdot(d, d) > 0.25)
+                        return vnorm(d);
+                }
+                return fallback_up;
+            };
+            auto perp_basis = [&](const Vec3& axis, const Vec3& fwd, const Vec3& left, Vec3& u,
+                                  Vec3& v) {
+                const Vec3 ref = std::abs(vdot(axis, fwd)) < 0.85 ? fwd : left;
+                u = vnorm(vcross(axis, ref));
+                v = vnorm(vcross(axis, u));
+            };
+            auto project_loop = [&](const std::vector<Vec3>& world_pts, int bone, int prio,
+                                    bool closed, bool compact, ImU32 col) {
+                if (world_pts.size() < 2)
+                    return;
+                RigShapeControl ctrl;
+                ctrl.bone = bone;
+                ctrl.priority = prio;
+                ctrl.compact = closed && compact;
+                const std::size_t n = world_pts.size();
+                const std::size_t seg_count = closed ? n : n - 1;
+                ctrl.segs.reserve(seg_count);
+                for (std::size_t i = 0; i < seg_count; ++i) {
+                    VisualizationPoint sa{}, sb{};
+                    if (project_visualization_line(view, world_pts[i], world_pts[(i + 1) % n], sa,
+                                                   sb))
+                        ctrl.segs.push_back({ImVec2(sa.x, sa.y), ImVec2(sb.x, sb.y)});
+                }
+                if (ctrl.segs.empty())
+                    return;
+                // Record the full projected polygon when all vertices are on-screen
+                // for compact closed shapes so fallback interior picks can check area.
+                if (ctrl.compact && n >= 3) {
+                    bool all_ok = true;
+                    ctrl.poly.reserve(n);
+                    for (const Vec3& wp : world_pts) {
+                        ImVec2 sp{};
+                        if (!project_world(view, wp, sp)) {
+                            all_ok = false;
+                            break;
+                        }
+                        ctrl.poly.push_back(sp);
+                    }
+                    if (all_ok) {
+                        double area2 = 0.0;
+                        for (std::size_t i = 0; i < n; ++i) {
+                            const ImVec2& p0 = ctrl.poly[i];
+                            const ImVec2& p1 = ctrl.poly[(i + 1) % n];
+                            area2 += double(p0.x) * double(p1.y) - double(p1.x) * double(p0.y);
+                        }
+                        ctrl.poly_area = float(std::abs(area2) * 0.5);
+                    } else {
+                        ctrl.poly.clear();
+                        ctrl.poly_area = 0.0f;
+                    }
+                }
+                const bool sel = bone == picked;
+                const bool hov = bone == sandbox.rig_hover_bone;
+                // Keep the selected bone's shape quiet while its rotate rings own the joint.
+                const float lw = (sel ? 1.15f : hov ? 2.1f : 1.45f) * scale;
+                const ImU32 draw_col =
+                    sel ? IM_COL32((col >> IM_COL32_R_SHIFT) & 0xFF,
+                                   (col >> IM_COL32_G_SHIFT) & 0xFF,
+                                   (col >> IM_COL32_B_SHIFT) & 0xFF, 90)
+                        : col;
+                const ImU32 shadow_col = sel ? IM_COL32(6, 8, 12, 60) : IM_COL32(6, 8, 12, 165);
+                for (const auto& seg : ctrl.segs) {
+                    dl->AddLine(seg.a, seg.b, shadow_col, lw + 1.6f * scale);
+                    dl->AddLine(seg.a, seg.b, draw_col, lw);
+                }
+                rig_shapes.push_back(std::move(ctrl));
+                has_shape[std::size_t(bone)] = 1;
+            };
+            auto shape_color = [&](const rig::BoneClass& bc, bool sel, bool hov) -> ImU32 {
+                if (sel)
+                    return tint(t::accent_default, 1.0f);
+                if (bc.side == rig::Side::Left)
+                    return hov ? IM_COL32(155, 226, 255, 250) : IM_COL32(79, 195, 247, 215);
+                if (bc.side == rig::Side::Right)
+                    return hov ? IM_COL32(255, 158, 148, 250) : IM_COL32(242, 100, 87, 215);
+                return hov ? IM_COL32(255, 228, 130, 250) : IM_COL32(242, 201, 76, 215);
+            };
+            for (const auto& dot : bone_dots) {
+                if (!dot.visible || dot.bone < 0 || std::size_t(dot.bone) >= rig_bones)
+                    continue;
+                const rig::BoneClass& bc = classes[std::size_t(dot.bone)];
+                if (bc.role == rig::Role::None)
+                    continue;
+                const bool sel = dot.bone == picked;
+                const bool hov = dot.bone == sandbox.rig_hover_bone;
+                const ImU32 col = shape_color(bc, sel, hov);
+                const Vec3 o = rig_origin(std::size_t(dot.bone));
+                Vec3 bfwd{}, bleft{}, bup{};
+                bone_basis(dot.bone, bfwd, bleft, bup);
+                auto add_ring = [&](const Vec3& center, const Vec3& u, const Vec3& v, double rx,
+                                    double ry, int segs, int prio, bool compact) {
+                    std::vector<Vec3> pts;
+                    pts.reserve(std::size_t(segs));
+                    constexpr double kTwoPi = 6.283185307179586;
+                    for (int i = 0; i < segs; ++i) {
+                        const double a = kTwoPi * double(i) / double(segs);
+                        pts.push_back(vadd(vadd(center, u, std::cos(a) * rx), v, std::sin(a) * ry));
+                    }
+                    project_loop(pts, dot.bone, prio, true, compact, col);
+                };
+                switch (bc.role) {
+                case rig::Role::Pelvis: {
+                    const double hw = sz(0.75 * hipW);
+                    const double hd = sz(0.45 * hipW);
+                    const double notch = sz(0.18 * hipW);
+                    std::vector<Vec3> box{
+                        vadd(vadd(o, bfwd, hd), bleft, hw),
+                        vadd(vadd(o, bfwd, hd + notch), bleft, 0.0),
+                        vadd(vadd(o, bfwd, hd), bleft, -hw),
+                        vadd(vadd(o, bfwd, -hd), bleft, -hw),
+                        vadd(vadd(o, bfwd, -hd), bleft, hw),
+                    };
+                    project_loop(box, dot.bone, 1, true, false, col);
+                    break;
+                }
+                case rig::Role::Spine: {
+                    const double rx = sz(0.50 * shW);
+                    const double ry = sz(0.35 * shW);
+                    add_ring(o, bleft, bfwd, rx, ry, 16, 1, false);
+                    break;
+                }
+                case rig::Role::Neck: {
+                    const double r = sz(0.08 * H);
+                    add_ring(o, bleft, bfwd, r, r, 12, 2, true);
+                    break;
+                }
+                case rig::Role::Head: {
+                    const double head_len = bone_len(dot.bone);
+                    const Vec3 crown = vadd(o, bup, 0.50 * head_len);
+                    const double r = sz(0.55 * head_len);
+                    const double boost_gaze = r * 0.28;
+                    std::vector<Vec3> pts;
+                    pts.reserve(16);
+                    constexpr double kTwoPi = 6.283185307179586;
+                    for (int i = 0; i < 16; ++i) {
+                        const double a = kTwoPi * double(i) / 16.0;
+                        const double boost = (i == 0) ? boost_gaze : 0.0;
+                        pts.push_back(vadd(vadd(crown, bfwd, std::cos(a) * (r + boost)), bleft,
+                                           std::sin(a) * r));
+                    }
+                    project_loop(pts, dot.bone, 3, true, true, col);
+                    break;
+                }
+                case rig::Role::Clavicle: {
+                    const double clen = bone_len(dot.bone);
+                    const Vec3 axis = limb_axis(dot.bone, bleft);
+                    const Vec3 mid = vadd(o, axis, 0.5 * clen);
+                    const double lift = sz(0.06 * H);
+                    const double spread = sz(0.07 * H);
+                    std::vector<Vec3> arc{
+                        vadd(vadd(o, bup, lift), bfwd, spread),
+                        vadd(vadd(mid, bup, lift * 1.35), bfwd, 0.0),
+                        vadd(vadd(o, bup, lift), bfwd, -spread),
+                    };
+                    project_loop(arc, dot.bone, 2, false, false, col);
+                    break;
+                }
+                case rig::Role::ArmUpper:
+                case rig::Role::ArmLower:
+                case rig::Role::LegUpper:
+                case rig::Role::LegLower: {
+                    const double len = bone_len(dot.bone);
+                    const Vec3 axis = limb_axis(dot.bone, bup);
+                    Vec3 u{}, v{};
+                    perp_basis(axis, bfwd, bleft, u, v);
+                    const int child = role_child(dot.bone);
+                    Vec3 center = o;
+                    if (child >= 0) {
+                        const Vec3 co = rig_origin(std::size_t(child));
+                        const double d = vdist(co, o);
+                        if (d > 0.5 * rs && d < 1.2 * H)
+                            center = vadd(o, vadd(co, o, -1.0), 0.5);
+                    }
+                    const double r = sz(std::clamp(0.20 * len, 0.035 * H, 0.10 * H));
+                    add_ring(center, u, v, r, r, 14, 2, false);
+                    break;
+                }
+                case rig::Role::Hand: {
+                    const double forearm = bone_len(dot.bone);
+                    const Vec3 axis = limb_axis(dot.bone, bfwd);
+                    Vec3 u{}, v{};
+                    perp_basis(axis, bfwd, bleft, u, v);
+                    const Vec3 c = vadd(o, axis, 0.14 * forearm);
+                    const double r = sz(0.45 * forearm);
+                    add_ring(c, u, v, r, r * 0.82, 8, 4, true);
+                    std::vector<Vec3> tip{
+                        vadd(c, u, r * 0.7),
+                        vadd(c, axis, r * 0.85),
+                        vadd(c, u, -r * 0.7),
+                    };
+                    project_loop(tip, dot.bone, 4, false, false, col);
+                    break;
+                }
+                case rig::Role::Ankle: {
+                    // One directional foot arrow per foot on the Ankle, aligned to
+                    // ankle -> ball projected onto the plane perpendicular to up.
+                    int ball = -1;
+                    for (std::size_t child = 0; child < rig_bones; ++child)
+                        if (child < parents.size() && parents[child] == dot.bone &&
+                            classes[child].role == rig::Role::Ball) {
+                            ball = int(child);
+                            break;
+                        }
+                    Vec3 foot_fwd = bfwd;
+                    double foot_len = 0.14 * H;
+                    if (ball >= 0) {
+                        const Vec3 raw = vadd(rig_origin(std::size_t(ball)), o, -1.0);
+                        const double raw_len = std::sqrt(vdot(raw, raw));
+                        if (raw_len > 0.5 * rs) {
+                            foot_len = raw_len;
+                            const Vec3 flat = vadd(raw, bup, -vdot(raw, bup));
+                            if (vdot(flat, flat) > 0.25)
+                                foot_fwd = vnorm(flat);
+                        }
+                    }
+                    const Vec3 foot_left = vnorm(vcross(bup, foot_fwd));
+                    const double L = sz(1.4 * foot_len);
+                    const double w = L * 0.22, hw = L * 0.38;
+                    const double back = -L * 0.25, neck = L * 0.52, tip = L * 0.92;
+                    std::vector<Vec3> arrow{
+                        vadd(vadd(o, foot_fwd, back), foot_left, w),
+                        vadd(vadd(o, foot_fwd, neck), foot_left, w),
+                        vadd(vadd(o, foot_fwd, neck), foot_left, hw),
+                        vadd(o, foot_fwd, tip),
+                        vadd(vadd(o, foot_fwd, neck), foot_left, -hw),
+                        vadd(vadd(o, foot_fwd, neck), foot_left, -w),
+                        vadd(vadd(o, foot_fwd, back), foot_left, -w),
+                    };
+                    project_loop(arrow, dot.bone, 4, true, true, col);
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+        }
         // Faint sticks from each dot to its nearest shown ancestor read the
-        // skeleton without competing with the scene.
+        // skeleton without competing with the scene; fade sticks only on bones
+        // that actually projected a 3D control shape.
         for (const auto& dot : bone_dots) {
             if (!dot.visible)
                 continue;
             int parent = std::size_t(dot.bone) < rig_live->parents.size()
                              ? rig_live->parents[std::size_t(dot.bone)]
                              : -1;
+            const bool shaped_child = dot.bone >= 0 && std::size_t(dot.bone) < has_shape.size() &&
+                                      has_shape[std::size_t(dot.bone)] != 0;
             for (int guard = 0; parent >= 0 && guard < 1024; ++guard) {
                 const auto shown = std::find_if(bone_dots.begin(), bone_dots.end(),
                                                 [&](const rig::ScreenDot& other) {
                                                     return other.bone == parent;
                                                 });
                 if (shown != bone_dots.end()) {
-                    if (shown->visible)
+                    if (shown->visible) {
+                        const bool shaped_parent =
+                            shown->bone >= 0 && std::size_t(shown->bone) < has_shape.size() &&
+                            has_shape[std::size_t(shown->bone)] != 0;
                         dl->AddLine(ImVec2(shown->x, shown->y), ImVec2(dot.x, dot.y),
-                                    tint(t::text_muted, 0.28f), 1.0f * scale);
+                                    tint(t::text_muted,
+                                         (shaped_child && shaped_parent) ? 0.14f : 0.28f),
+                                    1.0f * scale);
+                    }
                     break;
                 }
                 parent = std::size_t(parent) < rig_live->parents.size()
@@ -2629,19 +3119,28 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         for (const auto& dot : bone_dots) {
             if (!dot.visible || dot.bone == picked)
                 continue;
+            const bool shaped =
+                sandbox.rig_shape_controls && dot.bone >= 0 &&
+                std::size_t(dot.bone) < has_shape.size() && has_shape[std::size_t(dot.bone)];
+            if (shaped)
+                continue; // clean 3D shape replaces the small dot
             const bool hovered = dot.bone == sandbox.rig_hover_bone;
             const ImVec2 at(dot.x, dot.y);
-            dl->AddCircleFilled(at, (hovered ? 4.0f : 3.0f) * scale, IM_COL32(8, 10, 12, 150), 12);
-            dl->AddCircleFilled(at, (hovered ? 3.0f : 2.2f) * scale,
+            const Vec3 pos = rig_origin(std::size_t(dot.bone));
+            const float dscale = bone_dot_scale_at(view, pos.data(), scale, sandbox);
+            dl->AddCircleFilled(at, (hovered ? 4.0f : 3.0f) * dscale, IM_COL32(8, 10, 12, 150), 12);
+            dl->AddCircleFilled(at, (hovered ? 3.0f : 2.2f) * dscale,
                                 hovered ? t::U32(t::text_primary) : tint(t::text_muted, 0.85f),
                                 12);
             if (hovered)
-                dl->AddCircle(at, 7 * scale, t::U32(t::text_primary), 20, 1.4f * scale);
+                dl->AddCircle(at, 7 * dscale, t::U32(t::text_primary), 20, 1.4f * scale);
         }
         if (picked >= 0) {
             const ImU32 accent = tint(t::accent_default, 1.0f);
+            const Vec3 pos = rig_origin(std::size_t(picked));
+            const float dscale = bone_dot_scale_at(view, pos.data(), scale, sandbox);
             ImVec2 at{};
-            if (project_world(view, rig_origin(std::size_t(picked)), at)) {
+            if (project_world(view, pos, at)) {
                 const int parent = std::size_t(picked) < rig_live->parents.size()
                                        ? rig_live->parents[std::size_t(picked)]
                                        : -1;
@@ -2649,8 +3148,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 if (parent >= 0 && std::size_t(parent) < rig_bones &&
                     project_world(view, rig_origin(std::size_t(parent)), from))
                     dl->AddLine(from, at, tint(t::accent_default, 0.7f), 2 * scale);
-                dl->AddCircle(at, 7 * scale, accent, 20, 2 * scale);
-                dl->AddCircleFilled(at, 2.5f * scale, accent);
+                dl->AddCircle(at, 7 * dscale, accent, 20, 2 * scale);
+                dl->AddCircleFilled(at, 2.5f * dscale, accent);
             }
         }
     }
@@ -2697,7 +3196,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         const double centre[3]{info.world_origins[std::size_t(bone) * 3],
                                info.world_origins[std::size_t(bone) * 3 + 1],
                                info.world_origins[std::size_t(bone) * 3 + 2]};
-        return rig::build_rings(camera, centre, frame, angles, rig::kRingRadiusPx * scale, out);
+        const float ring_px = bone_ring_radius_px(view, centre, scale, sandbox);
+        return rig::build_rings(camera, centre, frame, angles, ring_px, out);
     };
     auto& bm = sandbox.bone_modal;
     // A pelvis commit holds its live height until DLYRIG01 shows it.
@@ -3013,8 +3513,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     angles = *found;
         }
         const Vec3 centre = rig_origin(std::size_t(rig_picked));
-        rings_ok = rig::build_rings(camera, centre.data(), frame, angles,
-                                    rig::kRingRadiusPx * scale, ring_shape);
+        const float ring_px = bone_ring_radius_px(view, centre.data(), scale, sandbox);
+        rings_ok = rig::build_rings(camera, centre.data(), frame, angles, ring_px, ring_shape);
     }
 
     // Markers, the selected object's clickable axis gizmo and its centre
@@ -3062,7 +3562,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                        preview.position[1] + walked[index][1],
                                        preview.position[2] + walked[index][2]};
             const Vec3 origin{origin_pos[0], origin_pos[1], origin_pos[2]};
-            const double length = gizmo_axis_world_length(view, origin_pos, scale);
+            const float gizmo_mult = std::clamp(sandbox.gizmo_scale, 0.5f, 2.0f);
+            const float gscale = scale * gizmo_mult;
+            const double length = gizmo_axis_world_length_scaled(
+                view, origin_pos, scale, gizmo_mult, sandbox.gizmo_constant_screen);
             const std::array<Vec3, 3> axes{Vec3{length, 0, 0}, Vec3{0, length, 0},
                                            Vec3{0, 0, length}};
             const std::array<ImVec4, 3> colours{t::curve_x, t::curve_y,
@@ -3074,7 +3577,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             const float centre_dx = io.MousePos.x - marker.screen.x;
             const float centre_dy = io.MousePos.y - marker.screen.y;
             const float centre_distance = std::sqrt(centre_dx * centre_dx + centre_dy * centre_dy);
-            float best_axis_sq = (kGizmoAxisBand * scale) * (kGizmoAxisBand * scale);
+            float best_axis_sq = (kGizmoAxisBand * gscale) * (kGizmoAxisBand * gscale);
             for (int axis = 0; axis < 3; ++axis) {
                 const Vec3 tip{origin[0] + axes[axis][0], origin[1] + axes[axis][1],
                                origin[2] + axes[axis][2]};
@@ -3083,11 +3586,10 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                     continue;
                 axis_tips[std::size_t(axis)] = projected;
                 axis_visible[std::size_t(axis)] = true;
-                // The centre handle owns its 13 px core; every axis starts at
-                // the same screen point, so testing the segments inside it
-                // would always pick X.
+                // The centre handle owns its core; every axis starts at the
+                // same screen point, so testing segments inside it would always pick X.
                 if (!sandbox.gizmo.active && in_scene && !sandbox.drag_active &&
-                    centre_distance > kGizmoCentreRadius * scale &&
+                    centre_distance > kGizmoCentreRadius * gscale &&
                     (active_axis == -2 || active_axis == axis)) {
                     const float dist_sq = segment_distance_sq(io.MousePos, marker.screen, projected);
                     if (dist_sq <= best_axis_sq) {
@@ -3106,20 +3608,20 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         : axis == hover_axis;
                 const ImU32 colour =
                     highlighted ? IM_COL32_WHITE : t::U32(colours[std::size_t(axis)]);
-                const float thickness = (highlighted ? 2.4f : 1.4f) * scale;
+                const float thickness = (highlighted ? 2.4f : 1.4f) * std::max(scale, gscale * 0.85f);
                 dl->AddLine(marker.screen, projected, colour, thickness);
-                diamond(dl, projected, (highlighted ? 4.0f : 3.0f) * scale, colour);
+                diamond(dl, projected, (highlighted ? 4.0f : 3.0f) * gscale, colour);
             }
             if (!sandbox.gizmo.active && in_scene && !sandbox.drag_active &&
-                centre_distance <= kGizmoCentreRadius * scale && hover_axis < 0)
+                centre_distance <= kGizmoCentreRadius * gscale && hover_axis < 0)
                 hover_center = true;
             const ImU32 centre_ink =
                 (hover_center || (sandbox.gizmo.active && sandbox.gizmo.axis < 0))
                     ? t::U32(t::text_primary)
                     : t::U32(t::text_muted);
-            dl->AddCircleFilled(marker.screen, (hover_center ? 5.0f : 3.5f) * scale, centre_ink,
+            dl->AddCircleFilled(marker.screen, (hover_center ? 5.0f : 3.5f) * gscale, centre_ink,
                                 16);
-            dl->AddCircle(marker.screen, 11 * scale, centre_ink, 24,
+            dl->AddCircle(marker.screen, 11 * gscale, centre_ink, 24,
                           (hover_center ? 1.4f : 1.0f) * scale);
         } else {
             // Crisp Kara object marker: a subtle outer circle plus the inner
@@ -3202,10 +3704,11 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
             if (in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center &&
                 !marker_handle) {
-                // The selected diamond's arms first (outside its 9 px core),
-                // then the nearest diamond within 10 px.
-                const float core = 9 * scale;
-                float best_sq = (8 * scale) * (8 * scale);
+                // The selected diamond's arms first (outside its core),
+                // then the nearest diamond within its scaled hit radius.
+                const float dscale = scale * std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f);
+                const float core = 9 * dscale;
+                float best_sq = (8 * dscale) * (8 * dscale);
                 if (sandbox.ik_limb >= 0 && sandbox.ik_limb < int(rig::kLimbCount)) {
                     const IkHandle& handle = ik_handles[std::size_t(sandbox.ik_limb)];
                     const float cx = io.MousePos.x - handle.at.x, cy = io.MousePos.y - handle.at.y;
@@ -3223,7 +3726,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                         }
                 }
                 if (ik_hover < 0) {
-                    best_sq = (10 * scale) * (10 * scale);
+                    best_sq = (10 * dscale) * (10 * dscale);
                     for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
                         const IkHandle& handle = ik_handles[limb];
                         if (!handle.visible)
@@ -3279,14 +3782,82 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
         }
     }
     sandbox.ring_hover = hover_ring;
-    // Bone dot under the pointer: gizmo handles and rings keep their hover,
-    // and a live gesture or drop never highlights a bone.
-    const float bone_radius = 9 * scale;
+    // Unified distance-first picker for both hover and click: dots score by
+    // distance to center, shape outlines by distance to nearest segment, and
+    // compact closed interiors only as a fallback when nothing else is in range.
+    const float bone_radius = 9 * scale * std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f);
+    auto pick_rig_control = [&](float mx, float my) -> int {
+        if (!rig_live)
+            return -1;
+        const float edge_band = 8.0f * scale;
+        auto seg_dist = [](float px, float py, ImVec2 a, ImVec2 b) -> float {
+            const float vx = b.x - a.x, vy = b.y - a.y;
+            const float len2 = vx * vx + vy * vy;
+            const float t = len2 > 1e-5f
+                                ? std::clamp(((px - a.x) * vx + (py - a.y) * vy) / len2, 0.0f, 1.0f)
+                                : 0.0f;
+            const float cx = a.x + vx * t, cy = a.y + vy * t;
+            return std::hypot(px - cx, py - cy);
+        };
+        auto point_in_poly = [](float px, float py, const std::vector<ImVec2>& poly) -> bool {
+            bool inside = false;
+            const std::size_t n = poly.size();
+            for (std::size_t i = 0, j = n - 1; i < n; j = i++) {
+                const bool cross = (poly[i].y > py) != (poly[j].y > py);
+                if (cross && px < (poly[j].x - poly[i].x) * (py - poly[i].y) /
+                                          ((poly[j].y - poly[i].y) + 1e-6f) +
+                                      poly[i].x)
+                    inside = !inside;
+            }
+            return inside;
+        };
+        int best_bone = -1;
+        float best_dist = 1e9f;
+        int best_prio = -1;
+        auto consider = [&](int bone, float dist, int prio) {
+            if (best_bone < 0 || dist < best_dist - 1.0f ||
+                (std::abs(dist - best_dist) <= 1.0f &&
+                 (prio > best_prio || (prio == best_prio && dist < best_dist)))) {
+                best_bone = bone;
+                best_dist = dist;
+                best_prio = prio;
+            }
+        };
+        for (const auto& dot : bone_dots) {
+            if (!dot.visible)
+                continue;
+            const float d = std::hypot(mx - dot.x, my - dot.y);
+            if (d <= bone_radius)
+                consider(dot.bone, d, 0);
+        }
+        int interior_bone = -1;
+        int interior_prio = -1;
+        if (sandbox.rig_shape_controls && !rig_shapes.empty()) {
+            const float min_area = 16.0f * scale * scale;
+            for (const auto& shape : rig_shapes) {
+                // Exclude the selected bone's shape while its rotate rings own the joint.
+                if (rings_ok && shape.bone == rig_picked)
+                    continue;
+                float min_d = 1e9f;
+                for (const auto& seg : shape.segs)
+                    min_d = std::min(min_d, seg_dist(mx, my, seg.a, seg.b));
+                if (min_d <= edge_band)
+                    consider(shape.bone, min_d, shape.priority);
+                else if (shape.compact && shape.poly.size() >= 3 && shape.poly_area >= min_area &&
+                         point_in_poly(mx, my, shape.poly) && shape.priority > interior_prio) {
+                    interior_bone = shape.bone;
+                    interior_prio = shape.priority;
+                }
+            }
+        }
+        if (best_bone < 0 && interior_bone >= 0)
+            return interior_bone;
+        return best_bone;
+    };
     int hover_bone = -1;
     if (rig_live && in_scene && !sandbox.busy() && hover_axis < 0 && !hover_center &&
         !marker_handle && hover_ring < 0 && ik_hover < 0)
-        hover_bone = rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
-                                   io.MousePos.y, bone_radius);
+        hover_bone = pick_rig_control(io.MousePos.x, io.MousePos.y);
     sandbox.rig_hover_bone = hover_bone;
     // Draw the Limb IK diamonds over the rings and dots.
     for (std::size_t limb = 0; limb < rig::kLimbCount; ++limb) {
@@ -3313,14 +3884,15 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 diamond(dl, handle.tips[axis], (hot ? 3.6f : 2.8f) * scale, colour);
             }
         }
-        const float radius = (hovered || dragged ? 7.0f : 6.0f) * scale;
-        diamond(dl, handle.at, radius + 1.6f * scale, IM_COL32(8, 10, 12, 170));
+        const float dscale = scale * std::clamp(sandbox.bone_dot_scale, 0.5f, 2.0f);
+        const float radius = (hovered || dragged ? 7.0f : 6.0f) * dscale;
+        diamond(dl, handle.at, radius + 1.6f * dscale, IM_COL32(8, 10, 12, 170));
         const ImU32 fill = selected || dragged ? t::U32(t::accent_default)
                            : hovered          ? t::U32(t::text_primary)
                                               : tint(t::text_muted, 0.9f);
         diamond(dl, handle.at, radius, fill);
         if (selected || dragged)
-            diamond(dl, handle.at, 2.0f * scale, IM_COL32(8, 10, 12, 220));
+            diamond(dl, handle.at, 2.0f * dscale, IM_COL32(8, 10, 12, 220));
     }
     // Subtle axis label only while the handle is hovered or dragged; it never
     // adds floating text to an idle viewport.
@@ -3382,6 +3954,14 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                                            240);
         name_pill(dl, markers[unsigned(hover_object)].screen, name.c_str(), io.DisplaySize, scale);
     }
+
+    // Clear grab/hand cursor feedback over 3D viewport interactions.
+    if (sandbox.drag_active || sandbox.gizmo.active || ring.active || ik_drag.active)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    else if (in_scene && !sandbox.busy() &&
+             (hover_ring >= 0 || ik_hover >= 0 || hover_axis >= 0 || hover_center ||
+              hover_bone >= 0 || hover_object >= 0))
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
     // Mouse picking: the selected object's axis/centre handle wins over its
     // marker; another marker click selects it. Empty space is left alone so a
@@ -3462,10 +4042,7 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
             centre_hit = axis_hit < 0 && origin_distance_sq <= centre_sq;
         }
-        const int bone_hit =
-            rig_live ? rig::pick_dot(bone_dots.data(), bone_dots.size(), io.MousePos.x,
-                                     io.MousePos.y, bone_radius)
-                     : -1;
+        const int bone_hit = pick_rig_control(io.MousePos.x, io.MousePos.y);
         const int ring_hit =
             rings_ok ? rig::pick_ring(ring_shape, io.MousePos.x, io.MousePos.y,
                                       rig::kRingHitPx * scale)
@@ -3883,43 +4460,107 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
             }
         } else if (has_selected &&
                    (sandbox.drop_to_surface_req || scene_chord_pressed(SceneKey::Drop, false))) {
-            sandbox.drop_to_surface_req = false;
+            // Try baked map floor height first; on maps without a loaded weather
+            // grid (e.g. dl_hideout), take a one-shot live depth snapshot and scan
+            // straight down beneath each selected object to find the real surface.
             std::uint64_t mask = sandbox.multi_select_mask;
             if (selected < 64u)
                 mask |= (1ull << selected);
-            bool dropped_any = false;
+            bool need_snapshot = false;
             for (unsigned idx = 0; idx < scene_count && idx < 64u; ++idx) {
                 if (!(mask & (1ull << idx)))
                     continue;
                 const auto& item = scene.items[idx];
-                // Bone-attached children use local offsets relative to their parent;
-                // never teleport them with raw world coordinates.
                 rig::BoneTransform held_frame{};
                 if (sandbox_held_frame(scene, scene_count, rig_poses.get(), item.uid, held_frame))
                     continue;
                 double pose[7]{};
                 world_of(item, pose);
                 float hit_z = float(pose[2]);
-                if (weather_runtime::ground_height_at(float(pose[0]), float(pose[1]),
-                                                      float(pose[2]) + 48.0f, hit_z)) {
-                    CameraPose p{};
-                    p[0] = pose[0];
-                    p[1] = pose[1];
-                    p[2] = double(hit_z);
-                    p[3] = pose[3];
-                    p[4] = pose[4];
-                    p[5] = pose[5];
-                    p[6] = pose[6];
-                    if (d.send(EditorAction::SceneSandboxTransform, idx, &p))
-                        dropped_any = true;
+                if (!weather_runtime::ground_height_at(float(pose[0]), float(pose[1]),
+                                                       float(pose[2]) + 48.0f, hit_z)) {
+                    need_snapshot = true;
+                    break;
                 }
             }
-            if (dropped_any)
-                clear_sandbox_override();
+            if (need_snapshot) {
+                weather_runtime::begin_surface_snapshot(view.pose.data());
+                if (weather_runtime::surface_snapshot_pending() && sandbox.drop_wait_frames < 12) {
+                    sandbox.drop_to_surface_req = true;
+                    ++sandbox.drop_wait_frames;
+                } else {
+                    need_snapshot = false;
+                }
+            }
+            if (!need_snapshot) {
+                sandbox.drop_to_surface_req = false;
+                sandbox.drop_wait_frames = 0;
+                bool dropped_any = false;
+                for (unsigned idx = 0; idx < scene_count && idx < 64u; ++idx) {
+                    if (!(mask & (1ull << idx)))
+                        continue;
+                    const auto& item = scene.items[idx];
+                    // Bone-attached children use local offsets relative to their parent;
+                    // never teleport them with raw world coordinates.
+                    rig::BoneTransform held_frame{};
+                    if (sandbox_held_frame(scene, scene_count, rig_poses.get(), item.uid,
+                                           held_frame))
+                        continue;
+                    double pose[7]{};
+                    world_of(item, pose);
+                    float hit_z = float(pose[2]);
+                    bool found = weather_runtime::ground_height_at(
+                        float(pose[0]), float(pose[1]), float(pose[2]) + 48.0f, hit_z);
+                    if (!found) {
+                        // Project probes downward from the object into the live depth snapshot
+                        // to find the closest floor/surface directly below (x, y).
+                        double best_dist = 1e9;
+                        for (int step = 0; step <= 64; ++step) {
+                            const double probe_z = pose[2] - double(step) * 16.0;
+                            ImVec2 sp{};
+                            if (!project_world(view, Vec3{pose[0], pose[1], probe_z}, sp))
+                                continue;
+                            if (sp.x < 0.0f || sp.y < 0.0f || sp.x >= float(view.width) ||
+                                sp.y >= float(view.height))
+                                continue;
+                            float sampled[3]{};
+                            if (!weather_runtime::sample_surface_snapshot(
+                                    sp.x, sp.y, float(view.width), float(view.height), sampled))
+                                continue;
+                            if (double(sampled[2]) > pose[2] + 32.0)
+                                continue;
+                            const double horiz = std::hypot(double(sampled[0]) - pose[0],
+                                                            double(sampled[1]) - pose[1]);
+                            if (horiz < 96.0 && horiz < best_dist) {
+                                best_dist = horiz;
+                                hit_z = sampled[2];
+                                found = true;
+                            }
+                        }
+                    }
+                    if (found) {
+                        CameraPose p{};
+                        p[0] = pose[0];
+                        p[1] = pose[1];
+                        p[2] = double(hit_z);
+                        p[3] = pose[3];
+                        p[4] = pose[4];
+                        p[5] = pose[5];
+                        p[6] = pose[6];
+                        if (d.send(EditorAction::SceneSandboxTransform, idx, &p))
+                            dropped_any = true;
+                    }
+                }
+                if (dropped_any)
+                    clear_sandbox_override();
+                weather_runtime::clear_surface_snapshot();
+            }
         }
     }
-    if (sandbox.selected >= scene_count)
+    if (sandbox.selected >= scene_count) {
         sandbox.drop_to_surface_req = false;
+        sandbox.drop_wait_frames = 0;
+    }
 
     // Track 1D: Multi-select highlight rings & Centroid/Active pivot crosshair.
     if (scene_count > 0) {

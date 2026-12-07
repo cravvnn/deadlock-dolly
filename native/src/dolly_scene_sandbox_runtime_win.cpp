@@ -384,6 +384,9 @@ struct RigState {
     std::vector<rig::BoneClass> classes;
     rig::RigMap map;
     std::vector<rig::Matrix3x4> matrices;
+    // Bind-pose model-space rotation of every bone (cached once at load) so
+    // update_rig can publish each bone's posed body orientation in world space.
+    std::vector<rig::Quat> bind_model_rot;
     // Animation clips. `shape` is what the clip worker binds clips to (built
     // once at spawn); `clip_pose` carries the skeleton's names and parents and
     // receives each sampled frame in its bind_local, so a frame allocates
@@ -735,6 +738,9 @@ bool gAnimPlaying = false;     // the dock's Play (guarded)
 // Play just started (guarded): the game thread rewinds a timeline that does
 // not loop and rests at its end before its next step.
 bool gAnimRestart = false;
+bool gAnimLoopRangeActive = false; // custom [in, out] loop range on ruler (guarded)
+double gAnimLoopStart = 0.0;       // guarded
+double gAnimLoopEnd = 0.0;         // guarded
 bool gAnimScrubbing = false;   // a live playhead drag (guarded)
 double gAnimScrubTime = 0.0;   // guarded
 AnimClock gAnimClockOut{};     // guarded
@@ -2018,6 +2024,12 @@ std::shared_ptr<RigState> load_rig(const void* model, const char* model_path = n
         state->expressions.morph_jaw = state->morph_rig.has_jaw();
         state->ik = rig::build_ik_rig(skeleton, state->map);
         state->matrices.resize(count);
+        std::vector<rig::BoneTransform> bind_model;
+        if (rig::solve_model(skeleton, {}, {}, bind_model) && bind_model.size() == count) {
+            state->bind_model_rot.resize(count);
+            for (std::size_t bone = 0; bone < count; ++bone)
+                state->bind_model_rot[bone] = rig::quat_normalize(bind_model[bone].rotation);
+        }
         return state;
     } catch (...) {
         return {};
@@ -3151,6 +3163,16 @@ std::shared_ptr<RigInfo> solve_rig(RigState& state, const Item& item, const Clip
         info->muzzle_valid = state.muzzle_valid;
         info->muzzle_authored = state.muzzle_authored;
         info->bone_frames = state.world_frames;
+        if (state.bind_model_rot.size() == constrained.model.size()) {
+            info->body_frames.resize(constrained.model.size());
+            for (std::size_t bone = 0; bone < constrained.model.size(); ++bone) {
+                const rig::Quat delta = rig::quat_multiply(
+                    rig::quat_normalize(constrained.model[bone].rotation),
+                    rig::quat_conjugate(state.bind_model_rot[bone]));
+                info->body_frames[bone] =
+                    rig::quat_normalize(rig::quat_multiply(world_root.rotation, delta));
+            }
+        }
         info->mesh_supported = gMeshMaskReady;
         if (state.mesh) {
             info->mesh_loaded = true;
@@ -3336,14 +3358,17 @@ void advance_anim_clock(const StageStep& step) noexcept {
         gAnim = gAnimDesired;
         gAppliedAnimRevision = revision;
     }
-    bool playing = false, scrubbing = false, restart = false;
-    double scrub = 0.0;
+    bool playing = false, scrubbing = false, restart = false, loop_range = false;
+    double scrub = 0.0, loop_in = 0.0, loop_out = 0.0;
     {
         std::lock_guard<std::mutex> lock(gAnimMutex);
         playing = gAnimPlaying;
         scrubbing = gAnimScrubbing;
         scrub = gAnimScrubTime;
         restart = gAnimRestart;
+        loop_range = gAnimLoopRangeActive;
+        loop_in = gAnimLoopStart;
+        loop_out = gAnimLoopEnd;
         if (!playing)
             gAnimRestart = false;
     }
@@ -3380,27 +3405,38 @@ void advance_anim_clock(const StageStep& step) noexcept {
     // animation, not the duration's empty tail; a camera shot and a scrub keep
     // the whole duration.
     const double play_end = anim::playback_end(*gAnim);
+    double eff_start = 0.0;
+    double eff_end = play_end;
+    if (gAnim->loop && loop_range && std::isfinite(loop_in) && std::isfinite(loop_out) &&
+        loop_out > loop_in + anim::kPlaybackEndMin) {
+        eff_start = std::clamp(loop_in, 0.0, duration);
+        eff_end = std::clamp(loop_out, eff_start + anim::kPlaybackEndMin, duration);
+    }
     if (shot_live) {
         gAnimTime = anim::seek_time(shot, duration, gAnim->loop);
     } else if (scrubbing) {
         gAnimTime = anim::seek_time(scrub, duration, gAnim->loop);
     } else if (step.moving) {
         bool ended = false;
-        gAnimTime = anim::advance_playback(gAnimTime, step.replay, play_end, duration,
-                                           gAnim->loop, ended);
+        gAnimTime = anim::advance_playback_range(gAnimTime, step.replay, eff_start, eff_end,
+                                                 duration, gAnim->loop, ended);
     } else if (playing) {
         if (restart) {
             {
                 std::lock_guard<std::mutex> lock(gAnimMutex);
                 gAnimRestart = false;
             }
-            // Play at (or past) the animation end starts cleanly from 0.00 s.
-            if (gAnimTime >= play_end - 1e-3)
+            // Play at (or outside) the active loop span starts cleanly from eff_start.
+            if (gAnim->loop && eff_start > 0.0) {
+                if (gAnimTime < eff_start - 1e-3 || gAnimTime >= eff_end - 1e-3)
+                    gAnimTime = eff_start;
+            } else if (gAnimTime >= eff_end - 1e-3) {
                 gAnimTime = 0.0;
+            }
         }
         bool ended = false;
-        gAnimTime = anim::advance_playback(gAnimTime, step.wall, play_end, duration, gAnim->loop,
-                                           ended);
+        gAnimTime = anim::advance_playback_range(gAnimTime, step.wall, eff_start, eff_end, duration,
+                                                 gAnim->loop, ended);
         if (ended) {
             std::lock_guard<std::mutex> lock(gAnimMutex);
             gAnimPlaying = playing = false;
@@ -4026,6 +4062,8 @@ void create_prop(const Item& item, void* model, const scene_sandbox::Transform& 
             shape->model = item.wire_model;
             for (char& c : shape->model)
                 c = c == '\\' ? '/' : char(std::tolower(static_cast<unsigned char>(c)));
+            if (shape->model.rfind("models/dolly_stock/", 0) == 0)
+                shape->model.erase(7, 12);
             if (shape->model.size() > 2 &&
                 shape->model.compare(shape->model.size() - 2, 2, "_c") == 0)
                 shape->model.resize(shape->model.size() - 2);
@@ -5067,6 +5105,19 @@ void set_anim_playing(bool playing) noexcept {
     // clock, so it never races advance_anim_clock().
     gAnimRestart = gAnimPlaying && !was ? true : gAnimPlaying && gAnimRestart;
     gAnimClockOut.playing = gAnimPlaying;
+}
+
+void set_anim_loop_range(bool active, double start, double end) noexcept {
+    std::lock_guard<std::mutex> lock(gAnimMutex);
+    gAnimLoopRangeActive = active && std::isfinite(start) && std::isfinite(end) &&
+                           end > start + anim::kPlaybackEndMin;
+    if (gAnimLoopRangeActive) {
+        gAnimLoopStart = std::max(0.0, start);
+        gAnimLoopEnd = std::max(gAnimLoopStart + anim::kPlaybackEndMin, end);
+    } else {
+        gAnimLoopStart = 0.0;
+        gAnimLoopEnd = 0.0;
+    }
 }
 
 void set_anim_scrub(double time) noexcept {

@@ -79,16 +79,16 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(editor_wire.SANDBOX_ANIM_ACTIONS,
                          ("scene_anim_timeline", "scene_anim_clip", "scene_anim_pose_key",
                           "scene_anim_move_key"))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-32:-28], editor_wire.SANDBOX_ANIM_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-33:-29], editor_wire.SANDBOX_ANIM_ACTIONS)
         # Light softness (184) follows the Anim actions, then the filmmaker pack.
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-28:-27], editor_wire.SANDBOX_LIGHT_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-27:-24], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-29:-28], editor_wire.SANDBOX_LIGHT_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-28:-25], editor_wire.SANDBOX_FILMMAKER_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         for name, number in (("SceneAnimTimeline", 180), ("SceneAnimClip", 181),
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 211", header)
+        self.assertIn("kEditorActionLast) == 212", header)
 
     def test_every_native_timeline_send_puts_the_time_in_the_pose(self):
         # scene_anim_timeline carries value 0 and the op's value in pose[1]
@@ -121,7 +121,7 @@ class ValidationTests(unittest.TestCase):
 
     def test_normalizes_and_defaults(self):
         value = anim.validate({"clips": [strip()], "moves": [move_key()]})
-        self.assertEqual(value["duration_s"], 10.0)
+        self.assertEqual(value["duration_s"], 15.0)
         self.assertTrue(value["loop"])
         clip = value["clips"][0]
         self.assertEqual((clip["trim_in_s"], clip["speed"], clip["loop"], clip["in_place"]),
@@ -745,7 +745,7 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(len(clips), 4)
         self.assertAlmostEqual(clips[2]["start_s"], 0.45 + 0.67 - 0.15)
         self.assertAlmostEqual(clips[3]["start_s"], anim.strip_end(clips[2]) - 0.08)
-        self.assertEqual(app.project.anim_timeline["duration_s"], 10.0)
+        self.assertEqual(app.project.anim_timeline["duration_s"], 15.0)
         self.assertEqual(len(app.history_keys), steps + 3)
         # One Undo removes exactly one link; the first one brings the clip back.
         state = app.shot_history.move()
@@ -813,8 +813,8 @@ class DispatchTests(unittest.TestCase):
         clips = app.project.anim_timeline["clips"]
         self.assertEqual(len(clips), 2)
         self.assertAlmostEqual(clips[1]["start_s"], 0.6 - 0.15)
-        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1005, 12.0, 0.15, 1.0, 3, 0])
-        self.assertEqual(app.project.anim_timeline["duration_s"], 13.0)
+        self.dispatch(app, "scene_anim_clip", hero, [3, 0x1005, 16.0, 0.15, 1.0, 3, 0])
+        self.assertEqual(app.project.anim_timeline["duration_s"], 17.0)
         # Chaining when strips already exist still clears a leftover single clip.
         self.dispatch(app, "scene_sandbox_rig_clip", hero, [0x1006, 0.0, 1.0, 3, 0])
         self.assertTrue(rig_pose.clip_of(app.project.objects[hero].rig_pose))
@@ -1080,11 +1080,11 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 211", doc)
+        self.assertIn("kEditorActionLast) == 212", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)
-        self.assertTrue(math.isclose(anim.DURATION_DEFAULT, 10.0))
+        self.assertTrue(math.isclose(anim.DURATION_DEFAULT, 15.0))
 
 
 if __name__ == "__main__":

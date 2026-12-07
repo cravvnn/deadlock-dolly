@@ -158,6 +158,8 @@ def poll(app):
         if dropped > seen or (seen_bridge is not bridge and 0 < dropped < seen):
             app.status_text.set("The editor was busy; an in-game action was ignored. Retry the action.")
         events = status.get("events", ())
+        if events:
+            app._editor_active_until = time.monotonic() + 0.6
         _anim_batch_actions = {"scene_anim_clip", "scene_anim_pose_key",
                                "scene_anim_move_key", "scene_anim_fx_add",
                                "scene_anim_fx_edit", "scene_anim_cut"}

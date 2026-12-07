@@ -1087,7 +1087,14 @@ AnimClock anim_clock_stub{};
 std::uint32_t anim_scrub_sets = 0, anim_scrub_clears = 0, anim_override_clears = 0;
 void submit_timeline(std::shared_ptr<const anim::Timeline>) noexcept {}
 void set_shot_clock(double) noexcept {}
+bool anim_loop_range_active_stub = false;
+double anim_loop_in_stub = 0.0, anim_loop_out_stub = 0.0;
 void set_anim_playing(bool playing) noexcept { anim_clock_stub.playing = playing; }
+void set_anim_loop_range(bool active, double start, double end) noexcept {
+    anim_loop_range_active_stub = active;
+    anim_loop_in_stub = start;
+    anim_loop_out_stub = end;
+}
 void set_anim_scrub(double time) noexcept {
     ++anim_scrub_sets;
     anim_clock_stub.scrubbing = true;

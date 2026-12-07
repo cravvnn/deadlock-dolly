@@ -1009,6 +1009,8 @@ def model_key(model) -> str:
     if not isinstance(model, str):
         return ""
     key = model.replace("\\", "/").casefold()
+    if key.startswith("models/dolly_stock/"):
+        key = "models/" + key[len("models/dolly_stock/"):]
     return key[:-2] if key.endswith(".vmdl_c") else key
 
 

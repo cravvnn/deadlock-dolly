@@ -80,7 +80,9 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         const bool selected = snapshot.catalog && snapshot.selected >= 0 &&
                               std::size_t(snapshot.selected) < snapshot.catalog->bones.size();
         const float list_height = std::max(64.f, 27.f * std::min(20u, visible_count) + 6);
-        const float max_height = io.DisplaySize.y - 20 * scale;
+        // Stop cleanly above the 190 px bottom transport dock (+ 16 px margin +
+        // 18 px clearance) so Bone Picker never covers the Replay tab or Paused pill.
+        const float max_height = std::max(360.f * scale, io.DisplaySize.y - 224.f * scale);
         ImGui::SetNextWindowPos(ImVec2(left, 0));
         ImGui::SetNextWindowSize(ImVec2(width, std::min((452 + list_height) * scale, max_height)));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(22 * scale, 22 * scale));
@@ -237,14 +239,25 @@ void OverlayPanel::draw_bone_picker_controls(const EditorSnapshot& state,
         ImGui::PopStyleVar(2);
         if (!snapshot.preview) {
             auto* guide = ImGui::GetBackgroundDrawList();
-            const ImVec2 a((io.DisplaySize.x - 280 * scale) * .5f, 0),
-                b(a.x + 280 * scale, 59 * scale);
-            guide->AddRectFilled(a, b, t::U32(t::bg_surface), 12 * scale,
+            const char* kTitle = "Live hero / Bone Picker";
+            const char* kHint = "Select a joint / Middle mouse to orbit";
+            const float title_w = k::TextWidth(kTitle, k::Role::Small);
+            const float hint_w = k::TextWidth(kHint, k::Role::Body);
+            const float pill_w =
+                std::max({280.f, std::ceil(title_w) + 44.f, std::ceil(hint_w) + 44.f}) * scale;
+            const float pill_h = 56.f * scale;
+            const ImVec2 a(std::round((io.DisplaySize.x - pill_w) * .5f), 0.f),
+                b(a.x + pill_w, pill_h);
+            guide->AddRectFilled(a, b, t::U32(t::border_soft), 12 * scale,
                                  ImDrawFlags_RoundCornersBottom);
-            k::PaintText(guide, k::Role::Small, "Live hero / Bone Picker",
-                         ImVec2(a.x + 45 * scale, 13 * scale), 15, t::U32(t::text_muted));
-            k::PaintText(guide, k::Role::Body, "Select a joint / Middle mouse to orbit",
-                         ImVec2(a.x + 27 * scale, 33 * scale), 15, t::U32(t::text_primary));
+            guide->AddRectFilled(ImVec2(a.x + scale, a.y), ImVec2(b.x - scale, b.y - scale),
+                                 t::U32(t::bg_surface), 11 * scale, ImDrawFlags_RoundCornersBottom);
+            k::PaintText(guide, k::Role::Small, kTitle,
+                         ImVec2(std::round(a.x + (pill_w - title_w * scale) * .5f), 11 * scale),
+                         15, t::U32(t::text_muted));
+            k::PaintText(guide, k::Role::Body, kHint,
+                         ImVec2(std::round(a.x + (pill_w - hint_w * scale) * .5f), 30 * scale),
+                         15, t::U32(t::text_primary));
         }
     } else {
         ImGui::SetNextWindowPos(ImVec2(left, margin), ImGuiCond_Always);

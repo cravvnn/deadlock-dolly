@@ -89,18 +89,18 @@ class SceneSandboxUiTests(unittest.TestCase):
 
     def test_category_chips_set_the_filter(self):
         self.view.set_mode("objects")
-        self.view.category_buttons["Foliage"].invoke()
+        self.view._filter_var.set("Foliage")
+        self.view._filter_combo_selected()
         self.assertEqual(self.state.category.get(), "Foliage")
         self.assertIn("catalog", self.calls)
-        self.assertEqual(str(self.view.category_buttons["Foliage"].cget("style")),
-                         "Kit.Tab.Selected.TButton")
+        self.assertEqual(self.view.catalog_source(), "props")
 
     def test_catalog_rows_and_placed_selection_do_not_refire(self):
         self.view.set_mode("objects")
         self.view.refresh_catalog([row()], 1234)
-        self.assertEqual(len(self.view.catalog_tree.get_children()), 1)
+        self.assertEqual(len(self.view._tile_rows), 1)
         self.assertIn(("thumbs", 1), self.calls)
-        self.assertIn("1,234 stock models", self.view._catalog_status.get())
+        self.assertIn("1,234 models", self.view._catalog_status.get())
 
         placed = PlacedObject(library_id="stock_prop",
                               model="models/props_street/citi_crate_01.vmdl_c",
@@ -111,6 +111,7 @@ class SceneSandboxUiTests(unittest.TestCase):
         self.assertNotIn(("select", 0), self.calls)
         self.assertEqual(self.state.object_vars["name"].get(), "Crate")
         self.assertEqual(self.state.object_vars["pos_x"].get(), "0")
+        self.assertFalse(self.view.light_card.visible)
 
     def test_add_prop_and_add_light_buttons_call_through(self):
         self.view.set_mode("objects")
@@ -118,10 +119,9 @@ class SceneSandboxUiTests(unittest.TestCase):
         self.root.update()
         self.view.add_prop_button.invoke()
         self.assertIn(("add_prop",), self.calls)
-        buttons = [widget for widget in self.view.catalog_card.host.winfo_children()
-                   if isinstance(widget, ttk.Button)]
-        omni = next(button for button in buttons if str(button.cget("text")) == "Omni")
-        omni.invoke()
+        self.view.source_buttons["lights"].invoke()
+        self.view._selected_light_label = "Omni"
+        self.view.add_prop_button.invoke()
         self.assertIn(("add_light", "Omni"), self.calls)
 
     def test_favorite_button_tracks_the_selected_catalog_row(self):
@@ -185,10 +185,14 @@ class SceneSandboxUiTests(unittest.TestCase):
     def test_category_chips_match_the_stock_catalog(self):
         self.assertEqual(SceneState.__dataclass_fields__["category_labels"].default,
                          vpk_models.CATEGORY_FILTERS)
-        self.assertEqual(tuple(self.view.category_buttons), vpk_models.CATEGORY_FILTERS)
         self.view.set_mode("objects")
-        self.view.category_buttons["Characters"].invoke()
-        self.assertEqual(self.state.category.get(), "Characters")
+        self.assertEqual(tuple(self.view.category_combo.cget("values")),
+                         vpk_models.PROP_CATEGORY_FILTERS)
+        self.view.source_buttons["characters"].invoke()
+        self.assertEqual(self.view.catalog_source(), "characters")
+        self.assertEqual(self.view.character_subcategory(), "Heroes")
+        self.assertEqual(tuple(self.view.category_combo.cget("values")),
+                         vpk_models.CHARACTER_SUBCATEGORIES)
 
     def _light_states(self):
         view = self.view

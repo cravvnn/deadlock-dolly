@@ -510,6 +510,8 @@ double content_end(const Timeline& timeline) noexcept {
     }
     if (std::isfinite(timeline.fx_end))
         end = std::max(end, double(timeline.fx_end));
+    if (std::isfinite(timeline.cuts_end))
+        end = std::max(end, double(timeline.cuts_end));
     const double duration = std::isfinite(timeline.duration) ? double(timeline.duration) : 0.0;
     return std::clamp(end, 0.0, std::max(0.0, duration));
 }
@@ -543,6 +545,27 @@ double advance_playback(double time, double step, double play_end, double durati
         return duration;
     }
     return std::max(0.0, next);
+}
+
+double advance_playback_range(double time, double step, double loop_start, double loop_end,
+                              double duration, bool loop, bool& ended) noexcept {
+    if (!loop || !std::isfinite(loop_start) || loop_start <= 0.0)
+        return advance_playback(time, step, loop_end, duration, loop, ended);
+    ended = false;
+    if (!std::isfinite(duration) || duration <= 0.0)
+        return 0.0;
+    const double lo = std::clamp(loop_start, 0.0, duration);
+    const double hi = std::isfinite(loop_end) ? std::clamp(loop_end, 0.0, duration) : duration;
+    const double span = hi - lo;
+    if (span <= kPlaybackEndMin)
+        return advance_playback(time, step, hi > kPlaybackEndMin ? hi : duration, duration, true,
+                                ended);
+    if (!std::isfinite(time))
+        time = lo;
+    const double next = time + (std::isfinite(step) ? std::max(0.0, step) : 0.0);
+    if (next < lo || next >= hi)
+        return lo + wrap_time(next - lo, span, true);
+    return next;
 }
 
 std::vector<double> snap_landmarks(const Timeline& timeline) {

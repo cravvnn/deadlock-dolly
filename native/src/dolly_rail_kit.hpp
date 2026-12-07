@@ -34,7 +34,7 @@ public:
     ~Scope();
 };
 void SetFonts(ImFont* body, ImFont* medium, ImFont* small, ImFont* chip, ImFont* title,
-              float atlas_scale = 1);
+              float atlas_scale = 1, ImFont* label = nullptr);
 
 constexpr float HUG = -1.0e9f;
 
@@ -123,7 +123,10 @@ bool Checkbox(const char* label, bool* v, bool disabled = false); // 18 tall
 // Disclosure row (18 tall): 8 px chevron + 6 px gap + label. Closed: ">" and muted label; open: "v" and white label.
 bool Disclosure(const char* label, bool* open);
 // The same chevron row at section weight (Title text, 18 tall): a collapsible section header.
-bool SectionDisclosure(const char* label, bool* open);
+// When `hit_width != HUG` or vertical padding is supplied, the clickable band spans that width
+// and extends vertically into the surrounding divider gaps without shifting layout.
+bool SectionDisclosure(const char* label, bool* open, float hit_width = HUG, float pad_top = 0.0f,
+                       float pad_bottom = 0.0f);
 bool Tab(const char* label, bool selected, float w = HUG,
          bool disabled = false); // Dolly / Tab 30 tall (disabled: dim label, no press)
 void ShortcutChip(const char* keys, float w = HUG);        // Overlay / Shortcut 20 tall

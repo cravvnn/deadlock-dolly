@@ -23,6 +23,11 @@ namespace dolly {
 bool sandbox_held_frame(const SceneSandboxConfig& scene, unsigned scene_count,
                         const rig::PoseConfig* poses, std::uint32_t uid,
                         rig::BoneTransform& frame);
+// The world transform of any placed object, walking its parent chain up to
+// depth 8 (handles multi-level / triple parenting without collapsing to local).
+bool sandbox_object_world_frame(const SceneSandboxConfig& scene, unsigned scene_count,
+                                const rig::PoseConfig* poses, std::uint32_t uid,
+                                rig::BoneTransform& frame);
 // Scene drawer: the three pages of the left-edge slide-out and everything the
 // asset browser, viewport gizmos and inspector keep between frames.
 struct SandboxGizmoDrag {
@@ -88,8 +93,9 @@ struct SandboxUiState {
     bool mode_request_pending = false;
     double mode_request_until = 0;
     int mode_request = 0;
-    int source = 0; // 0 Props, 1 Lights
+    int source = 0; // 0 Props, 1 Lights, 2 Characters
     sandbox_catalog::Filter filter = sandbox_catalog::Filter::All;
+    sandbox_catalog::CharFilter char_filter = sandbox_catalog::CharFilter::Heroes;
     char search[64]{};
     int tool = 0;
     // Placement is presentation-local until an object is placed.
@@ -129,6 +135,8 @@ struct SandboxUiState {
     double pose[7] = {0, 0, 0, 0, 0, 0, 1};
     bool pose_editing = false;
     double pose_pending_until = -1;
+    double pose_sent_at = 0;
+    double cone_sent_at = 0;
     double color[3] = {1, .85, .65};
     bool color_editing = false;
     double color_pending_until = -1;
@@ -145,6 +153,7 @@ struct SandboxUiState {
     std::uint64_t multi_select_mask = 0;
     int group_pivot_mode = 0;
     bool drop_to_surface_req = false;
+    int drop_wait_frames = 0;
     // Last hovered Move axis (-1 none, 0/1/2 world X/Y/Z). Recomputed each
     // frame from the pointer so the highlight tracks the arrows exactly.
     int hover_axis = -1;
@@ -392,6 +401,7 @@ struct SandboxUiState {
     // new bone with a zero offset).
     bool attach_open = false;
     bool attach_keep_world = true;
+    bool attach_bone_browse = false;
     char attach_bone_search[48]{};
     // Rig drawer of a placed character: region filter (rig::Region;
     // Region::Count is "All", the main control bones), the picked bone key and
@@ -409,6 +419,7 @@ struct SandboxUiState {
     int rig_preset_pending = -1;
     std::uint32_t rig_preset_uid = 0;
     double rig_preset_until = -1;
+    double rig_bone_sent_at = 0;
     // Throttle for the live HSV popup edits, which otherwise commit per frame.
     // `color_dirty` keeps the final colour of a drag pending so its release is
     // never dropped by the throttle.
@@ -556,8 +567,11 @@ struct SandboxUiState {
         std::uint32_t preview_uid = 0, preview_id = 0;
         float preview_time = -1;
         int preview_in_place = -1;
-        // The ImGui frame the popup last drew; one not drawn closes it.
+        // The ImGui frame the popup last drew; one not drawn closes it (Classic).
         int frame = -1;
+        // True while embedded inside Unified Studio's Right Rig card so transient
+        // flight/playback/Alt-Tab cancels only pause live preview instead of closing.
+        bool embedded = false;
         // When the popup's own Escape closed it: the editor's Escape that
         // follows must not also close the drawers.
         double escape_at = -1;
@@ -608,6 +622,45 @@ struct SandboxUiState {
     // + Chain's default crossfade (the Anim dock's Blend field, 0..1 s;
     // anim::kChainBlendDefault). Browse clips and the Clips page chain with it.
     float chain_blend = 0.15f;
+    // In-Game Settings modal (Ctrl+,): 3D gizmo/ring size multiplier (0.5..2.0),
+    // skeleton bone dot / IK diamond size multiplier (0.5..2.0), constant
+    // screen-space sizing toggle (default OFF so gizmos scale naturally in 3D),
+    // and Blender Rigify-style 3D Shape Rig bone controls (default OFF).
+    float gizmo_scale = 1.0f;
+    float bone_dot_scale = 1.0f;
+    bool gizmo_constant_screen = false;
+    bool rig_shape_controls = false;
+    std::string viewport_settings_dir;
+    bool pose_section_scroll_reset = false;
+
+    // Optimistic flags state for Visible / Cast shadows / Include in Players /
+    // Volumetric fog toggles so clicks never flicker back for a few frames
+    // while waiting for the Python desktop snapshot to round-trip.
+    static constexpr std::uint32_t kEditableFlagMask =
+        scene_sandbox::kRowVisible | scene_sandbox::kRowShadows |
+        scene_sandbox::kRowPlayers | scene_sandbox::kRowVolumetricFog;
+    std::uint32_t flags_pending_uid = 0;
+    std::uint32_t flags_pending_word = 0;
+    double flags_pending_until = 0.0;
+
+    std::uint32_t effective_flags(const scene_sandbox::Item& item, double now) noexcept {
+        if (flags_pending_uid == item.uid) {
+            if (now >= flags_pending_until ||
+                ((item.flags & kEditableFlagMask) == (flags_pending_word & kEditableFlagMask))) {
+                flags_pending_uid = 0;
+                flags_pending_until = 0.0;
+            } else {
+                return (item.flags & ~kEditableFlagMask) |
+                       (flags_pending_word & kEditableFlagMask);
+            }
+        }
+        return item.flags;
+    }
+    void set_pending_flags(std::uint32_t uid, std::uint32_t word, double now) noexcept {
+        flags_pending_uid = uid;
+        flags_pending_word = word;
+        flags_pending_until = now + 0.8;
+    }
 
     bool busy() const noexcept {
         return drag_active || gizmo.active || ring.active || ik_drag.active || fly.active ||
@@ -692,7 +745,10 @@ struct RailDesignState {
     struct Number {
         double value = 0, published = 0;
         bool active = false;
+        bool scene_owned = false;
+        bool streaming = false;
         double pending_until = 0;
+        double sent_at = 0;
     };
     std::map<ImGuiID, Number> numbers;
     bool rotation = false, visibility = false, overrides = false, encoder = false;
@@ -780,20 +836,37 @@ struct RailDesignState {
             sandbox.rig_reset_until = -1;
             sandbox.rig_reset_had_poses = false;
             break;
+        case EditorAction::UndoShot:
+        case EditorAction::RedoShot:
+            for (auto& entry : numbers) {
+                if (!entry.second.active) {
+                    entry.second.pending_until = 0;
+                    entry.second.streaming = false;
+                }
+            }
+            break;
         default:
             break;
         }
         return true;
     }
-    Number& number(const char* id, double published) {
+    Number& number(const char* id, double published, bool scene_owned = false) {
         auto& n = numbers[ImGui::GetID(id)];
-        if (!n.active && (n.pending_until <= ImGui::GetTime() || n.value == published ||
-                          n.published != published)) {
+        if (scene_owned)
+            n.scene_owned = true;
+        const double now = ImGui::GetTime();
+        const bool landed = std::abs(n.value - published) <= 1e-3;
+        const bool external_change = !n.streaming && n.published != published;
+        if (!n.active && (n.pending_until <= now || landed || external_change)) {
             n.value = published;
             n.pending_until = 0;
+            n.streaming = false;
         }
         n.published = published;
         return n;
+    }
+    Number& scene_number(const char* id, double published) {
+        return number(id, published, true);
     }
     void finish(Number& n, const rail_fields::Edit& e, EditorAction action) {
         n.active = e.active;
@@ -808,4 +881,10 @@ void clip_browser_frame(RailDesignState& d, bool cancel = false) noexcept;
 // Close the Browse clips popup and end its live preview. Never calls ImGui, so
 // it is safe from a cancel with no ImGui context (dolly_clip_popup.cpp).
 void clip_popup_close(RailDesignState& d) noexcept;
+// Pause the Browse clips live 3D preview & scrub without closing an embedded
+// Studio Clip Browser across transient Alt-Tab, flight, or playback transitions.
+void clip_popup_pause_preview(RailDesignState& d) noexcept;
+// Persist In-Game Settings (Viewport gizmos & Shape Rig toggle) in the scene cache dir.
+void viewport_settings_load(SandboxUiState& sandbox, const std::string& dir);
+void viewport_settings_save(const SandboxUiState& sandbox);
 }

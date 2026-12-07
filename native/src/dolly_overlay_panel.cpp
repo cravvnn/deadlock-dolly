@@ -151,7 +151,8 @@ void OverlayPanel::load_panel_fonts(float scale) {
     rail_small_ = load_rail_font(11.0f * scale);
     rail_chip_ = load_rail_medium(11.0f * scale);
     rail_heading_ = load_rail_title(18.0f * scale);
-    rail_loading_title_ = load_rail_font(21.0f * scale,true);
+    rail_label_ = load_rail_title(12.0f * scale);
+    rail_loading_title_ = load_rail_title(21.0f * scale);
     ImGui::GetIO().FontDefault = panel_font;
 }
 

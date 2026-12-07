@@ -175,8 +175,14 @@ void test_rejections() {
     expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/a.vmdl_c\tthumbs/xyz.png\n",
                     "malformed thumb accepted");
     expect_rejected(header(1) + "0\tProps\t0\tName\tmodels/a.vmdl_c\t" + thumb_for(0) +
-                        "\tmore\n",
-                    "seven-column row accepted");
+                        "\tpack\textra\n",
+                    "eight-column row accepted");
+    Catalog modded = parse_or_throw(header(1) + "0\tCharacters\t0\tFamiliar Wip\t"
+                                    "models/heroes_wip/familiar/familiar_wip.vmdl_c\t" +
+                                    thumb_for(0) + "\trem_chrome_hearts\n");
+    require(modded.rows[0].mod_pack == "rem_chrome_hearts", "optional mod_pack column parsed");
+    require(char_filter_matches(CharFilter::Modded, modded.rows[0]),
+            "Modded character filter matches modded row");
     expect_rejected(header(2) + row(0, "Props", false, "A", "models/a.vmdl_c"),
                     "row count mismatch accepted");
     expect_rejected(header(1) + "\n" + row(0, "Props", false, "A", "models/a.vmdl_c"),

@@ -84,9 +84,29 @@ CHARACTER_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_sta
                       "models/npc/", "models/npc_units/")
 
 
+def is_hero_prop_model(model) -> bool:
+    """Whether ``model`` is one of the curated held hero weapon/accessory props."""
+    if not isinstance(model, str) or not model:
+        return False
+    from . import hero_props
+    low = model.casefold()
+    return any(prop.model.casefold() == low for prop in hero_props.HERO_PROPS)
+
+
 def is_character_model(model) -> bool:
     """Whether a stock model path is a (possibly) riggable character."""
-    return isinstance(model, str) and model.casefold().startswith(CHARACTER_PREFIXES)
+    if not isinstance(model, str):
+        return False
+    low = model.replace("\\", "/").casefold()
+    if low.startswith("models/dolly_stock/"):
+        low = "models/" + low[len("models/dolly_stock/"):]
+    if not low.startswith(CHARACTER_PREFIXES):
+        return False
+    # Exclude boneless static UI/helper meshes living inside hero folders
+    # (e.g. models/heroes_wip/familiar/helper/familiar_helper_hero_select.vmdl_c).
+    if "/helper/" in low or "_hero_select" in low:
+        return False
+    return not is_hero_prop_model(low)
 
 
 @dataclass
@@ -151,9 +171,9 @@ class PlacedObject:
 
     @property
     def is_character(self) -> bool:
-        # A held prop can live in a hero's model folder; it never poses.
-        return (not self.is_light and not self.is_plume and not self.attach_uid
-                and is_character_model(self.model))
+        # Characters stay riggable even when parented onto another object (e.g. a
+        # hero riding a car); curated held hero props are excluded by is_character_model.
+        return not self.is_light and not self.is_plume and is_character_model(self.model)
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -202,8 +222,6 @@ class PlacedObject:
             _number(self.outer_cone, PLUME_CONE_MIN, PLUME_CONE_MAX, label + " cone")
             if self.model:
                 raise ValueError(f"{label} plume cannot name a model")
-            if self.attach_uid or self.attach_bone:
-                raise ValueError(f"{label} plume cannot ride on a character")
         for name in ("cast_shadows", "include_in_players", "visible"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{label} {name.replace('_', ' ')} must be true or false")
@@ -229,8 +247,6 @@ class PlacedObject:
                 raise ValueError(f"{label} attach bone must be one of "
                                  + ", ".join(rig_pose.ATTACH_POINTS)
                                  + " or a bone key")
-            if self.is_light or not self.model:
-                raise ValueError(f"{label} only a model prop can ride on a character")
             if self.attach_uid == self.uid:
                 raise ValueError(f"{label} cannot ride on itself")
         elif self.attach_bone:
@@ -364,11 +380,20 @@ def validate_objects(objects, label: str = "Objects") -> None:
             seen.add(obj.uid)
     if sum(1 for obj in objects if obj.is_plume) > MAX_PLUMES:
         raise ValueError(f"{label} can hold at most {MAX_PLUMES} volumetric plumes")
-    characters = {obj.uid for obj in objects if obj.uid and obj.is_character}
-    for index, obj in enumerate(objects):
-        if obj.attach_uid and obj.attach_uid not in characters:
-            raise ValueError(f"{label} entry {index} rides on a character that is not placed")
     uids = {obj.uid for obj in objects if obj.uid}
+    by_uid = {obj.uid: obj for obj in objects if obj.uid}
+    for index, obj in enumerate(objects):
+        if obj.attach_uid:
+            if obj.attach_uid not in uids:
+                raise ValueError(f"{label} entry {index} is parented to an object that is not placed")
+            walk = obj.attach_uid
+            steps = 0
+            while walk and steps <= len(objects):
+                if walk == obj.uid:
+                    raise ValueError(f"{label} entry {index} has a parenting cycle")
+                parent = by_uid.get(walk)
+                walk = parent.attach_uid if parent is not None else 0
+                steps += 1
     for index, obj in enumerate(objects):
         target = rig_pose.look_target_uid(obj.rig_pose)
         if target and (target == obj.uid or target not in uids):

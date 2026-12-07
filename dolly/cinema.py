@@ -40,7 +40,24 @@ SHAKE_LABELS = {"off": "Off", "handheld": "Handheld", "breath": "Breath", "walk"
                 "impact": "Impact"}
 
 UID_MAX = 0xFFFFFFFF
+REPLAY_HERO_UID_BIT = 0x80000000
 WEIGHT_MIN, WEIGHT_MAX = 0.0, 1.0
+
+
+def is_replay_hero_uid(uid: int) -> bool:
+    """True when ``uid`` targets a live Replay hero by entity index."""
+    return (isinstance(uid, int) and not isinstance(uid, bool)
+            and (uid & REPLAY_HERO_UID_BIT) != 0 and (uid & ~REPLAY_HERO_UID_BIT) != 0)
+
+
+def replay_hero_uid(entity_index: int) -> int:
+    if not entity_index or entity_index < 0:
+        return 0
+    return REPLAY_HERO_UID_BIT | (int(entity_index) & ~REPLAY_HERO_UID_BIT)
+
+
+def replay_hero_entity_index(uid: int) -> int:
+    return (uid & ~REPLAY_HERO_UID_BIT) if is_replay_hero_uid(uid) else 0
 OFFSET_LIMIT = 1000.0
 FOCUS_OFFSET_MIN, FOCUS_OFFSET_MAX = -500.0, 500.0
 SMOOTHING_MIN, SMOOTHING_MAX = 0.0, 2.0
@@ -48,6 +65,25 @@ INTENSITY_MIN, INTENSITY_MAX = 0.0, 3.0
 SPEED_MIN, SPEED_MAX = 0.25, 4.0
 SEED_MIN, SEED_MAX = 1, 9999
 FOCUS_MIN, FOCUS_MAX = 1.0, 10000.0
+MAX_SHAKE_KEYS = 16
+SHAKE_KEY_TIME_MAX = 3600.0
+SHAKE_KEY_OP_ADD = 10
+SHAKE_KEY_OP_DELETE = 11
+SHAKE_KEY_OP_CLEAR = 12
+
+
+@dataclass(frozen=True)
+class ShakeKey:
+    """One camera shake keyframe at shot time ``time`` (seconds)."""
+    time: float
+    intensity: float
+    speed: float = 1.0
+
+    def validate(self) -> "ShakeKey":
+        _number(self.time, "Shake key time", 0.0, SHAKE_KEY_TIME_MAX)
+        _number(self.intensity, "Shake key intensity", INTENSITY_MIN, INTENSITY_MAX)
+        _number(self.speed, "Shake key speed", SPEED_MIN, SPEED_MAX)
+        return self
 
 
 def _number(value, name, low, high) -> float:
@@ -82,6 +118,7 @@ class CinemaSettings:
     shake_intensity: float = 1.0
     shake_speed: float = 1.0
     shake_seed: int = 1
+    shake_keys: tuple[ShakeKey, ...] = ()
 
     def validate(self) -> "CinemaSettings":
         _integer(self.look_at_uid, "Look-At target", 0, UID_MAX)
@@ -102,6 +139,16 @@ class CinemaSettings:
         _number(self.shake_intensity, "Shake intensity", INTENSITY_MIN, INTENSITY_MAX)
         _number(self.shake_speed, "Shake speed", SPEED_MIN, SPEED_MAX)
         _integer(self.shake_seed, "Shake seed", SEED_MIN, SEED_MAX)
+        if not isinstance(self.shake_keys, tuple) or len(self.shake_keys) > MAX_SHAKE_KEYS:
+            raise ValueError(f"Shake keys must be a tuple of at most {MAX_SHAKE_KEYS} entries")
+        prev_t = -1.0
+        for key in self.shake_keys:
+            if not isinstance(key, ShakeKey):
+                raise ValueError("Each shake key must be a ShakeKey")
+            key.validate()
+            if prev_t >= 0.0 and key.time <= prev_t:
+                raise ValueError("Shake keys must have strictly increasing times")
+            prev_t = key.time
         return self
 
     @property
@@ -114,17 +161,26 @@ class CinemaSettings:
 
     @property
     def shake_enabled(self) -> bool:
-        return self.shake_preset != "off" and self.shake_intensity > 0.0
+        if self.shake_preset == "off":
+            return False
+        if not self.shake_keys:
+            return self.shake_intensity > 0.0
+        return any(k.intensity > 0.0 for k in self.shake_keys)
 
     def to_dict(self) -> dict[str, Any]:
         self.validate()
-        return {"look_at_uid": self.look_at_uid, "look_at_anchor": self.look_at_anchor,
-                "look_at_weight": self.look_at_weight,
-                "look_at_offset": [float(v) for v in self.look_at_offset],
-                "focus_uid": self.focus_uid, "focus_anchor": self.focus_anchor,
-                "focus_offset": self.focus_offset, "focus_smoothing": self.focus_smoothing,
-                "shake_preset": self.shake_preset, "shake_intensity": self.shake_intensity,
-                "shake_speed": self.shake_speed, "shake_seed": self.shake_seed}
+        out = {"look_at_uid": self.look_at_uid, "look_at_anchor": self.look_at_anchor,
+               "look_at_weight": self.look_at_weight,
+               "look_at_offset": [float(v) for v in self.look_at_offset],
+               "focus_uid": self.focus_uid, "focus_anchor": self.focus_anchor,
+               "focus_offset": self.focus_offset, "focus_smoothing": self.focus_smoothing,
+               "shake_preset": self.shake_preset, "shake_intensity": self.shake_intensity,
+               "shake_speed": self.shake_speed, "shake_seed": self.shake_seed}
+        if self.shake_keys:
+            out["shake_keys"] = [
+                [float(k.time), float(k.intensity), float(k.speed)] for k in self.shake_keys
+            ]
+        return out
 
     @classmethod
     def from_dict(cls, value) -> "CinemaSettings":
@@ -147,6 +203,22 @@ class CinemaSettings:
         if "look_at_offset" in data:
             data["look_at_offset"] = tuple(float(v) if type(v) is int else v
                                            for v in data["look_at_offset"])
+        if "shake_keys" in data:
+            raw_keys = data["shake_keys"]
+            if not isinstance(raw_keys, (list, tuple)) or len(raw_keys) > MAX_SHAKE_KEYS:
+                raise ValueError(f"Shake keys must be a list of at most {MAX_SHAKE_KEYS} entries")
+            parsed_keys = []
+            for item in raw_keys:
+                if isinstance(item, ShakeKey):
+                    parsed_keys.append(item)
+                elif isinstance(item, (list, tuple)) and len(item) in (2, 3):
+                    t = float(item[0]) if type(item[0]) is int else item[0]
+                    inten = float(item[1]) if type(item[1]) is int else item[1]
+                    spd = (float(item[2]) if type(item[2]) is int else item[2]) if len(item) == 3 else 1.0
+                    parsed_keys.append(ShakeKey(t, inten, spd))
+                else:
+                    raise ValueError("Each shake key must be [time, intensity, speed]")
+            data["shake_keys"] = tuple(parsed_keys)
         return cls(**data).validate()
 
 
@@ -158,9 +230,11 @@ def prune(settings: CinemaSettings, objects) -> CinemaSettings:
     """Clear a Look-At or focus target whose placed object is gone."""
     uids = {getattr(obj, "uid", 0) for obj in objects or ()}
     changes = {}
-    if settings.look_at_uid and settings.look_at_uid not in uids:
+    if settings.look_at_uid and not is_replay_hero_uid(settings.look_at_uid) \
+            and settings.look_at_uid not in uids:
         changes["look_at_uid"] = 0
-    if settings.focus_uid and settings.focus_uid not in uids:
+    if settings.focus_uid and not is_replay_hero_uid(settings.focus_uid) \
+            and settings.focus_uid not in uids:
         changes["focus_uid"] = 0
     return replace(settings, **changes) if changes else settings
 
@@ -366,6 +440,34 @@ def focus_target(project, settings: CinemaSettings, phase: float):
     return anchor_position(project, settings.focus_uid, settings.focus_anchor, phase)
 
 
+def sample_shake_params(settings: CinemaSettings, t: float) -> tuple[float, float]:
+    """Smoothstep-interpolated ``(intensity, speed)`` at shot time ``t``."""
+    keys = settings.shake_keys
+    if not keys or not math.isfinite(t):
+        return float(settings.shake_intensity), float(settings.shake_speed)
+    if len(keys) == 1 or t <= keys[0].time:
+        return float(keys[0].intensity), float(keys[0].speed)
+    if t >= keys[-1].time:
+        return float(keys[-1].intensity), float(keys[-1].speed)
+    for i in range(len(keys) - 1):
+        a, b = keys[i], keys[i + 1]
+        if t <= b.time:
+            span = b.time - a.time
+            u = max(0.0, min(1.0, (t - a.time) / span)) if span > 1e-9 else 0.0
+            smooth = u * u * (3.0 - 2.0 * u)
+            return (a.intensity + (b.intensity - a.intensity) * smooth,
+                    a.speed + (b.speed - a.speed) * smooth)
+    return float(keys[-1].intensity), float(keys[-1].speed)
+
+
+def evaluate_settings_shake(settings: CinemaSettings, t: float) -> tuple[float, ...]:
+    """Evaluate procedural camera shake for ``settings`` at shot time ``t``."""
+    if settings.shake_preset == "off":
+        return (0.0,) * SHAKE_CHANNELS
+    intensity, speed = sample_shake_params(settings, t)
+    return evaluate_shake(settings.shake_preset, intensity, speed, settings.shake_seed, t)
+
+
 def apply_camera(project, settings: CinemaSettings, phase: float, position, angles):
     """Look-At then shake for one frame; returns ``(xyz, angles)``."""
     angles = tuple(angles)
@@ -375,8 +477,7 @@ def apply_camera(project, settings: CinemaSettings, phase: float, position, angl
         if target is not None:
             angles = apply_look_at(position, angles, target, settings.look_at_weight)
     if settings.shake_enabled:
-        offsets = evaluate_shake(settings.shake_preset, settings.shake_intensity,
-                                 settings.shake_speed, settings.shake_seed, phase)
+        offsets = evaluate_settings_shake(settings, phase)
         position, angles = apply_shake(position, angles, offsets)
     return position, angles
 
@@ -391,6 +492,46 @@ CINEMA_BYTES = CINEMA_WIRE.size  # 76
 # Unused mapping tail after the Scene Builder keys block (2 MiB + 60104).
 CINEMA_OFFSET = 2 * 1024 * 1024 + 60128
 
+# Optional keyframeable shake block immediately after DLYCINE1 (60204..60412).
+SHAKE_KEYS_MAGIC = b"DLYSHK1\0"
+SHAKE_KEYS_ABI = 1
+SHAKE_KEYS_HEADER = struct.Struct("<8sIHH")
+SHAKE_KEY_ENTRY = struct.Struct("<3f")
+SHAKE_KEYS_BYTES = SHAKE_KEYS_HEADER.size + MAX_SHAKE_KEYS * SHAKE_KEY_ENTRY.size  # 208
+SHAKE_KEYS_OFFSET = 2 * 1024 * 1024 + 60204
+
+
+def pack_shake_keys(sequence: int, settings: CinemaSettings, *, fixed_size: bool = True) -> bytes:
+    """Pack ``DLYSHK1`` shake keyframes (fixed 208 B for mapping or compact for DLYSHOT4)."""
+    settings.validate()
+    if isinstance(sequence, bool) or not isinstance(sequence, int) or not 0 <= sequence <= _M32:
+        raise ValueError("Shake keys sequence must be an unsigned 32-bit number")
+    keys = settings.shake_keys
+    buf = bytearray(SHAKE_KEYS_HEADER.pack(SHAKE_KEYS_MAGIC, sequence, SHAKE_KEYS_ABI, len(keys)))
+    for key in keys:
+        buf.extend(SHAKE_KEY_ENTRY.pack(float(key.time), float(key.intensity), float(key.speed)))
+    if fixed_size:
+        for _ in range(MAX_SHAKE_KEYS - len(keys)):
+            buf.extend(SHAKE_KEY_ENTRY.pack(0.0, 0.0, 0.0))
+    return bytes(buf)
+
+
+def unpack_shake_keys(data: bytes) -> tuple[ShakeKey, ...]:
+    if len(data) < SHAKE_KEYS_HEADER.size:
+        raise ValueError("Shake keys block is too small")
+    magic, _seq, abi, count = SHAKE_KEYS_HEADER.unpack_from(data, 0)
+    if magic != SHAKE_KEYS_MAGIC or abi != SHAKE_KEYS_ABI or count > MAX_SHAKE_KEYS:
+        raise ValueError("Shake keys block does not match this build")
+    need = SHAKE_KEYS_HEADER.size + count * SHAKE_KEY_ENTRY.size
+    if len(data) not in (need, SHAKE_KEYS_BYTES):
+        raise ValueError("Shake keys block has the wrong size")
+    keys = []
+    for i in range(count):
+        t, inten, spd = SHAKE_KEY_ENTRY.unpack_from(
+            data, SHAKE_KEYS_HEADER.size + i * SHAKE_KEY_ENTRY.size)
+        keys.append(ShakeKey(float(t), float(inten), float(spd)).validate())
+    return tuple(keys)
+
 
 def pack(sequence: int, settings: CinemaSettings) -> bytes:
     settings.validate()
@@ -404,17 +545,28 @@ def pack(sequence: int, settings: CinemaSettings) -> bytes:
         settings.shake_intensity, settings.shake_speed, settings.shake_seed)
 
 
+def pack_shot_cinema(settings: CinemaSettings) -> bytes:
+    """Pack DLYCINE1 plus optional compact DLYSHK1 tail for DLYSHOT4 playback."""
+    base = pack(0, settings)
+    if not settings.shake_keys:
+        return base
+    return base + pack_shake_keys(0, settings, fixed_size=False)
+
+
 def unpack(data: bytes) -> CinemaSettings:
-    if len(data) != CINEMA_BYTES:
+    if len(data) < CINEMA_BYTES:
         raise ValueError("Cinema block has the wrong size")
     (magic, _sequence, abi, flags, look_uid, look_anchor, weight, ox, oy, oz, focus_uid,
-     focus_anchor, focus_offset, smoothing, preset, intensity, speed, seed) = CINEMA_WIRE.unpack(data)
+     focus_anchor, focus_offset, smoothing, preset, intensity, speed, seed) = CINEMA_WIRE.unpack_from(data, 0)
     if magic != CINEMA_MAGIC or abi != CINEMA_ABI or flags or look_anchor >= len(ANCHORS) \
             or focus_anchor >= len(ANCHORS) or preset >= len(SHAKE_PRESETS):
         raise ValueError("Cinema block does not match this build")
+    shake_keys: tuple[ShakeKey, ...] = ()
+    if len(data) > CINEMA_BYTES:
+        shake_keys = unpack_shake_keys(data[CINEMA_BYTES:])
     return CinemaSettings(look_uid, ANCHORS[look_anchor], weight, (ox, oy, oz), focus_uid,
                           ANCHORS[focus_anchor], focus_offset, smoothing, SHAKE_PRESETS[preset],
-                          intensity, speed, seed).validate()
+                          intensity, speed, seed, shake_keys).validate()
 
 
 # -- Viewport guides (DLYGRID1 flags) ----------------------------------------------

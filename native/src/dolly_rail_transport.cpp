@@ -1,3 +1,4 @@
+#include "dolly_cinema.hpp"
 #include "dolly_overlay_panel.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_lite.hpp"
@@ -231,45 +232,51 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                     !state.attach_preview)
                     d.send(EditorAction::FocusReplayPlayer, replay_player_filter_);
             };
+            const char* nav_hint = "Wheel: zoom  |  Right-drag: pan";
+            const float nav_hint_w = std::ceil(k::TextWidth(nav_hint, k::Role::Body));
             if (!stage) {
-            k::At(503.5f, 17);
-            if (k::ChevronButton("##previous-player", k::Dir::Left,
-                                 players.empty() || state.playing || state.attach_preview)) {
-                player = (player + int(players.size()) - 1) % int(players.size());
-                replay_player_filter_ = players[player];
-                focus();
-            }
-            const char* name =
-                player >= 0 ? replay_player_name(events, replay_player_filter_) : "Players";
-            const float name_width = std::min(300.f, std::ceil(k::TextWidth(name) + 26));
-            k::At(538.5f, 17);
-            if (k::Button(name, name_width, k::Btn::Field, players.empty(), k::Align::Left))
-                focus();
-            if (ImGui::IsItemHovered()) {
-                char tooltip[512];
-                unsigned kills = 0, deaths = 0;
-                for (unsigned i = 0; i < events.count; ++i) {
-                    auto kind = replay_event_kind(events.kills[i], replay_player_filter_);
-                    kills += kind == ReplayEventKind::Kill;
-                    deaths += kind == ReplayEventKind::Death;
+                constexpr float kPlayerX = 434.f;
+                constexpr float kNameX = kPlayerX + 35.f;
+                k::At(kPlayerX, 17);
+                if (k::ChevronButton("##previous-player", k::Dir::Left,
+                                     players.empty() || state.playing || state.attach_preview)) {
+                    player = (player + int(players.size()) - 1) % int(players.size());
+                    replay_player_filter_ = players[player];
+                    focus();
                 }
-                std::snprintf(
-                    tooltip, sizeof(tooltip),
-                    "%s\n%u kills | %u deaths\nClick the name or arrows to follow this player.",
-                    name, kills, deaths);
-                k::ShowTooltip(tooltip);
+                const char* name =
+                    player >= 0 ? replay_player_name(events, replay_player_filter_) : "Players";
+                const float max_name_w =
+                    std::max(96.f, 1103.f - nav_hint_w - 20.f - (kNameX + 5.f + 30.f));
+                const float name_width =
+                    std::min({260.f, max_name_w, std::ceil(k::TextWidth(name) + 26.f)});
+                k::At(kNameX, 17);
+                if (k::Button(name, name_width, k::Btn::Field, players.empty(), k::Align::Left))
+                    focus();
+                if (ImGui::IsItemHovered()) {
+                    char tooltip[512];
+                    unsigned kills = 0, deaths = 0;
+                    for (unsigned i = 0; i < events.count; ++i) {
+                        auto kind = replay_event_kind(events.kills[i], replay_player_filter_);
+                        kills += kind == ReplayEventKind::Kill;
+                        deaths += kind == ReplayEventKind::Death;
+                    }
+                    std::snprintf(
+                        tooltip, sizeof(tooltip),
+                        "%s\n%u kills | %u deaths\nClick the name or arrows to follow this player.",
+                        name, kills, deaths);
+                    k::ShowTooltip(tooltip);
+                }
+                k::At(kNameX + name_width + 5.f, 17);
+                if (k::ChevronButton("##next-player", k::Dir::Right,
+                                     players.empty() || state.playing || state.attach_preview)) {
+                    player = (player + 1) % int(players.size());
+                    replay_player_filter_ = players[player];
+                    focus();
+                }
             }
-            k::At(538.5f + name_width + 5, 17);
-            if (k::ChevronButton("##next-player", k::Dir::Right,
-                                 players.empty() || state.playing || state.attach_preview)) {
-                player = (player + 1) % int(players.size());
-                replay_player_filter_ = players[player];
-                focus();
-            }
-            }
-            k::At(743, 24);
-            k::Text(stage ? "Wheel: zoom  |  Right-drag: pan" : "Kills  |  Wheel: zoom  |  Right-drag: pan",
-                    t::text_dim, k::Role::Body, 16, 360, k::Align::Right);
+            k::At(1103.f - nav_hint_w, 24);
+            k::Text(nav_hint, t::text_dim, k::Role::Body, 16, nav_hint_w, k::Align::Right);
             const bool shot = lite_campath_timeline_;
             constexpr float kTrackX = 71.f;
             constexpr float kRulerY = 54.f, kRulerH = 20.f;
@@ -619,87 +626,62 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
             }
             dl->PopClipRect();
 
-            // ----- Kill / death markers inside the framed track lane -------------
-            int hovered = -1;
-            float nearest = 8 * s;
-            const float lane_top = o.y + kLaneY * s;
-            const float lane_bot = o.y + (kLaneY + kLaneH) * s;
-            const float marker_top = shot ? (o.y + (kLaneY + 3.f) * s) : (o.y + (kLaneY + 4.f) * s);
-            const float marker_bot =
-                shot ? (o.y + (kLaneY + kLaneH - 3.f) * s) : (o.y + (kLaneY + kLaneH - 4.f) * s);
-            if (!stage && kills_ready && span > 0 && (!shot || (have_info && (info.flags & 1)))) {
-                dl->PushClipRect(screen(kTrackX, kLaneY), screen(track_end, kLaneY + kLaneH), true);
-                for (unsigned i = 0; i < events.count; ++i) {
-                    const auto& event = events.kills[i];
-                    const auto kind = replay_event_kind(event, replay_player_filter_);
-                    if (kind == ReplayEventKind::Hidden)
-                        continue;
-                    const double time =
-                        shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
-                    if (time < timeline_view_start_ || time > timeline_view_end_)
-                        continue;
-                    const float x = o.x + x_of(time) * s;
-                    const bool is_kill = kind == ReplayEventKind::Kill;
-                    const ImVec4 base = is_kill ? ImVec4(101 / 255.f, 181 / 255.f, 1.f, 1.f)
-                                                : ImVec4(1.f, 114 / 255.f, 122 / 255.f, 1.f);
-                    const ImU32 color = ImGui::GetColorU32(base);
-                    dl->AddLine(ImVec2(x, marker_top), ImVec2(x, marker_bot), color, 2.f * s);
-                    if (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-                        io.MousePos.y >= lane_top && io.MousePos.y <= lane_bot &&
-                        std::abs(io.MousePos.x - x) <= nearest) {
-                        nearest = std::abs(io.MousePos.x - x);
-                        hovered = int(i);
-                    }
-                }
-                if (hovered >= 0) {
-                    const auto& event = events.kills[hovered];
-                    const double time =
-                        shot ? double(event.tick - info.start_tick) / info.tick_rate : event.tick;
-                    const float x = o.x + x_of(time) * s;
-                    dl->AddLine(ImVec2(x, marker_top - 1.f * s), ImVec2(x, marker_bot + 1.f * s),
-                                t::U32(t::text_primary), 3.f * s);
-                }
-                dl->PopClipRect();
-            }
-            if (hovered >= 0) {
-                const bool can_seek = !state.playing && !state.attach_preview;
-                const auto& event = events.kills[hovered];
-                const char* hint = can_seek
-                                       ? "Click to jump here, scroll to zoom."
-                                       : (state.attach_preview
-                                              ? "Detach to jump here, scroll to zoom."
-                                              : "Scroll to zoom.");
-                char tip[512];
-                if (have_rate) {
-                    char mmss[20];
-                    format_replay_mmss(double(event.tick) / info.tick_rate, mmss, sizeof(mmss));
-                    std::snprintf(
-                        tip, sizeof(tip),
-                        "%s (tick %d) - %s killed %s\nBlue = kill, Red = death. %s",
-                        mmss, event.tick, replay_player_name(events, event.killer),
-                        replay_player_name(events, event.victim), hint);
-                } else {
-                    std::snprintf(
-                        tip, sizeof(tip),
-                        "Tick %d - %s killed %s\nBlue = kill, Red = death. %s",
-                        event.tick, replay_player_name(events, event.killer),
-                        replay_player_name(events, event.victim), hint);
-                }
-                if (!k::LastTooltip(nullptr))
-                    k::ShowTooltip(tip);
-                if (can_seek && ImGui::IsMouseClicked(0)) {
-                    GImGui->ActiveIdHasBeenEditedBefore = GImGui->ActiveIdHasBeenEditedThisFrame =
-                        false;
-                    ImGui::ClearActiveID();
-                    lite_replay_dragging_ = false;
-                    timeline_ruler_scrubbing_ = false;
-                    track.committed = false;
-                    d.send(EditorAction::SeekReplayTick, event.tick);
-                }
-            }
             if (!stage && !shot && track.committed &&
                 valid_lite_seek_tick(double(lite_replay_cursor_), info.total_ticks))
                 d.send(EditorAction::SeekReplayTick, double(lite_replay_cursor_));
+
+            // ----- Keyframeable Camera Shake envelope + markers on Shot timeline -
+            if (shot) {
+                cinema::Settings cine{};
+                if (editor_cinema_config(cine) && cine.shake != cinema::Shake::Off &&
+                    cine.shake_key_count > 0) {
+                    dl->PushClipRect(screen(kTrackX, kLaneY), screen(track_end, kLaneY + kLaneH),
+                                     true);
+                    const float bot_y = kLaneY + kLaneH - 2.5f;
+                    const float max_h = std::max(6.0f, kLaneH - 6.0f);
+                    constexpr int kWaveSteps = 48;
+                    ImVec2 prev_pt{};
+                    bool has_prev = false;
+                    const ImU32 wave_col = IM_COL32(245, 166, 76, 135);
+                    for (int step = 0; step <= kWaveSteps; ++step) {
+                        const double ts = double(timeline_view_start_) +
+                                          double(span) * (double(step) / double(kWaveSteps));
+                        double inten = 0.0, spd = 1.0;
+                        cinema::sample_shake_params(cine, ts, inten, spd);
+                        const float frac =
+                            float(std::clamp(inten / cinema::kIntensityMax, 0.0, 1.0));
+                        const ImVec2 pt = screen(x_of(ts), bot_y - frac * max_h);
+                        if (has_prev)
+                            dl->AddLine(prev_pt, pt, wave_col, 1.3f * s);
+                        prev_pt = pt;
+                        has_prev = true;
+                    }
+                    const ImU32 shake_fill = IM_COL32(245, 158, 66, 245);
+                    for (std::uint32_t i = 0;
+                         i < cine.shake_key_count && i < cinema::kMaxShakeKeys; ++i) {
+                        const auto& sk = cine.shake_keys[i];
+                        const float sx = x_of(sk.time);
+                        if (sx < kTrackX - 6.f || sx > track_end + 6.f)
+                            continue;
+                        const float frac =
+                            float(std::clamp(sk.intensity / cinema::kIntensityMax, 0.0, 1.0));
+                        const ImVec2 c = screen(sx, bot_y - frac * max_h);
+                        const float r = 4.0f * s;
+                        const ImVec2 pts[4]{ImVec2(c.x, c.y - r), ImVec2(c.x + r, c.y),
+                                            ImVec2(c.x, c.y + r), ImVec2(c.x - r, c.y)};
+                        dl->AddConvexPolyFilled(pts, 4, shake_fill);
+                        dl->AddPolyline(pts, 4, t::U32(t::bg_window), ImDrawFlags_Closed, s);
+                        if (std::hypot(io.MousePos.x - c.x, io.MousePos.y - c.y) <= 7.0f * s) {
+                            char tip[96];
+                            std::snprintf(tip, sizeof(tip),
+                                          "Camera shake key \xC2\xB7 %.2f s \xC2\xB7 %.0f%% (%.2fx)",
+                                          sk.time, sk.intensity * 100.0, sk.speed);
+                            k::ShowTooltip(tip);
+                        }
+                    }
+                    dl->PopClipRect();
+                }
+            }
 
             // ----- Playhead needle + top drag cap (matching Anim) ----------------
             {
@@ -724,24 +706,8 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 const ImVec2 trough_max = screen(track_end, kBarY + kBarH);
                 dl->AddRectFilled(trough_min, trough_max, t::U32(t::bg_window), radius);
                 dl->AddRect(trough_min, trough_max, t::U32(t::border_default), radius, 0, s);
-                // Mini-map event pips (kills in Replay, camera keys in Campaths).
-                if (!shot && !stage && kills_ready) {
-                    for (unsigned i = 0; i < events.count; ++i) {
-                        const auto& event = events.kills[i];
-                        const auto kind = replay_event_kind(event, replay_player_filter_);
-                        if (kind == ReplayEventKind::Hidden)
-                            continue;
-                        const float frac = std::clamp(
-                            (float(event.tick) - range_min) / full_range, 0.f, 1.f);
-                        const float ex = kTrackX + frac * track_w;
-                        const ImU32 ec =
-                            kind == ReplayEventKind::Kill
-                                ? ImGui::GetColorU32(ImVec4(101 / 255.f, 181 / 255.f, 1.f, .55f))
-                                : ImGui::GetColorU32(ImVec4(1.f, 114 / 255.f, 122 / 255.f, .55f));
-                        dl->AddLine(screen(ex, kBarY + 3.f), screen(ex, kBarY + kBarH - 3.f), ec,
-                                    s);
-                    }
-                } else if (shot && guides) {
+                // Mini-map event pips (camera keys in Campaths).
+                if (shot && guides) {
                     for (const auto& cam : guides->cameras()) {
                         const float frac =
                             std::clamp((float(cam.time) - range_min) / full_range, 0.f, 1.f);

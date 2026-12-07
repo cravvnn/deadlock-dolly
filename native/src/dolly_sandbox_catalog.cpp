@@ -35,9 +35,9 @@ bool parse_u32(std::string_view text, std::uint32_t& out) noexcept {
     return true;
 }
 
-// Split once, no allocation: the index has exactly six fields per line.
+// Split once, no allocation: index lines carry 6 fields (plus optional 7th mod_pack).
 struct Fields {
-    std::string_view field[6];
+    std::string_view field[7];
     std::size_t count = 0;
     bool overflow = false;
 };
@@ -47,7 +47,7 @@ Fields split_fields(std::string_view line) noexcept {
     std::size_t start = 0;
     for (std::size_t index = 0; index <= line.size(); ++index) {
         if (index == line.size() || line[index] == '\t') {
-            if (fields.count == 6) {
+            if (fields.count == 7) {
                 fields.overflow = true;
                 return fields;
             }
@@ -125,7 +125,7 @@ bool parse_header(std::string_view line, Catalog& out) noexcept {
 
 bool parse_row(std::string_view line, std::uint32_t index, Row& out) noexcept {
     const Fields fields = split_fields(line);
-    if (fields.overflow || fields.count != 6)
+    if (fields.overflow || (fields.count != 6 && fields.count != 7))
         return false;
     std::uint32_t id = 0;
     if (!parse_u32(fields.field[0], id) || id != index)
@@ -145,13 +145,25 @@ bool parse_row(std::string_view line, std::uint32_t index, Row& out) noexcept {
     const std::string_view thumb = fields.field[5];
     if (!valid_thumb_path(thumb))
         return false;
+    std::string_view mod_pack;
+    if (fields.count == 7) {
+        mod_pack = fields.field[6];
+        if (mod_pack.size() > 128 || !printable(mod_pack))
+            return false;
+    }
     out.id = id;
     out.category = category;
     out.favorite = favorite == "1";
     out.name.assign(name);
     out.model.assign(model);
     out.thumb.assign(thumb);
+    out.mod_pack.assign(mod_pack);
     out.haystack = lower_ascii(name) + " " + lower_ascii(model);
+    if (!mod_pack.empty()) {
+        out.haystack.push_back(' ');
+        out.haystack += lower_ascii(mod_pack);
+        out.haystack += " mod";
+    }
     return true;
 }
 
@@ -201,23 +213,174 @@ bool filter_matches(Filter filter, const Row& row) noexcept {
 }
 
 bool character_model(std::string_view model) noexcept {
+    std::string norm = lower_ascii(model);
+    for (char& ch : norm)
+        if (ch == '\\')
+            ch = '/';
+    if (norm.rfind("models/dolly_stock/", 0) == 0)
+        norm.erase(7, 12); // "models/dolly_stock/..." -> "models/..."
     static constexpr std::string_view kPrefixes[]{"models/heroes/", "models/heroes_wip/",
                                                   "models/heroes_staging/", "models/npc/",
                                                   "models/npc_units/"};
+    bool under_prefix = false;
     for (const std::string_view prefix : kPrefixes) {
-        if (model.size() < prefix.size())
-            continue;
-        bool match = true;
-        for (std::size_t index = 0; index < prefix.size() && match; ++index) {
-            char c = char(std::tolower(static_cast<unsigned char>(model[index])));
-            if (c == '\\')
-                c = '/';
-            match = c == prefix[index];
+        if (norm.size() >= prefix.size() && norm.compare(0, prefix.size(), prefix) == 0) {
+            under_prefix = true;
+            break;
         }
-        if (match)
-            return true;
     }
-    return false;
+    if (!under_prefix)
+        return false;
+    // Exclude static boneless UI/helper meshes under hero folders (e.g.
+    // familiar/helper/familiar_helper_hero_select.vmdl_c).
+    if (norm.find("/helper/") != std::string::npos ||
+        norm.find("_hero_select") != std::string::npos)
+        return false;
+    return true;
+}
+
+CharFilter classify_character(std::string_view model) noexcept {
+    std::string lo = lower_ascii(model);
+    for (char& ch : lo)
+        if (ch == '\\')
+            ch = '/';
+    if (lo.rfind("models/dolly_stock/", 0) == 0)
+        lo.erase(7, 12);
+    if (lo.rfind("models/npc/", 0) == 0 || lo.rfind("models/npc_units/", 0) == 0)
+        return CharFilter::Npcs;
+    // Strip .vmdl_c / .vmdl to inspect stem and hero folder.
+    std::string_view view(lo);
+    if (view.size() > 7 && view.substr(view.size() - 7) == ".vmdl_c")
+        view.remove_suffix(7);
+    else if (view.size() > 5 && view.substr(view.size() - 5) == ".vmdl")
+        view.remove_suffix(5);
+    const std::size_t slash = view.rfind('/');
+    const std::string_view stem = slash == std::string_view::npos ? view : view.substr(slash + 1);
+
+    // Current playable Deadlock hero main body paths (matched cleanly against
+    // models/heroes_wip and models/heroes_staging so legacy duplicates don't mix).
+    static constexpr std::string_view kCurrentHeroPaths[]{
+        "models/heroes_wip/abrams/abrams",
+        "models/heroes_staging/archer/archer",
+        "models/heroes_staging/astro/astro",
+        "models/heroes_staging/bebop/bebop",
+        "models/heroes_wip/bookworm/bookworm",
+        "models/heroes_staging/chrono/chrono",
+        "models/heroes_staging/digger/digger",
+        "models/heroes_wip/doorman_v2/doorman",
+        "models/heroes_wip/drifter/drifter",
+        "models/heroes_wip/dynamo/dynamo",
+        "models/heroes_wip/familiar/familiar",
+        "models/heroes_wip/familiar/familiar_wip",
+        "models/heroes_wip/fencer/fencer",
+        "models/heroes_wip/frank/frank",
+        "models/heroes_wip/geist/geist",
+        "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner",
+        "models/heroes_staging/haze/haze",
+        "models/heroes_staging/hornet_v3/hornet",
+        "models/heroes_wip/inferno/inferno",
+        "models/heroes_wip/ivy/ivy",
+        "models/heroes_staging/kelvin_v2/kelvin",
+        "models/heroes_wip/lash/lash",
+        "models/heroes_staging/magician_v2/magician",
+        "models/heroes_wip/mcginnis/mcginnis",
+        "models/heroes_staging/mirage_v2/mirage",
+        "models/heroes_staging/nano/nano_v2/nano",
+        "models/heroes_wip/necro/necro",
+        "models/heroes_wip/pocket/pocket",
+        "models/heroes_wip/priest/priest",
+        "models/heroes_wip/punkgoat/punkgoat",
+        "models/heroes_staging/shiv/shiv",
+        "models/heroes_wip/unicorn/unicorn",
+        "models/heroes_wip/vampirebat/vampirebat",
+        "models/heroes_staging/viper/viper",
+        "models/heroes_staging/viscous/viscous",
+        "models/heroes_staging/warden/warden",
+        "models/heroes_wip/werewolf/werewolf",
+        "models/heroes_wip/werewolf/transform/werewolf_transform",
+        "models/heroes_wip/wraith/wraith",
+        "models/heroes_staging/yamato_v2/yamato",
+    };
+    for (std::string_view p : kCurrentHeroPaths)
+        if (view == p)
+            return CharFilter::Heroes;
+
+    // Legacy / unreleased / alternate hero body models.
+    static constexpr std::string_view kLegacyHeroPaths[]{
+        "models/heroes_staging/archer_v2/archer_v2",
+        "models/heroes_wip/artist/artist",
+        "models/heroes_staging/atlas_detective_v2/atlas_detective",
+        "models/heroes_wip/baba/baba",
+        "models/heroes_wip/chessmaster/chessmaster",
+        "models/heroes_wip/deadpack/deadpack",
+        "models/heroes_staging/engineer/engineer",
+        "models/heroes_wip/frank/artsource/basebody/frank_basebody",
+        "models/heroes_staging/gen_man/gen_man",
+        "models/heroes_wip/gen_man/gen_man",
+        "models/heroes_staging/ghost/ghost",
+        "models/heroes_staging/inferno_v4/inferno",
+        "models/heroes_staging/magician/magician",
+        "models/heroes_wip/nurse/nurse",
+        "models/heroes_staging/operative/operative",
+        "models/heroes_staging/prof_dynamo/prof_dynamo",
+        "models/heroes_wip/ratking/ratking",
+        "models/heroes_staging/shiv_ult/shiv_ult",
+        "models/heroes_staging/synth/synth",
+        "models/heroes_staging/tengu/tengu_v2/tengu",
+        "models/heroes_staging/viscous/viscous_inflated",
+        "models/heroes_staging/wraith/wraith",
+        "models/heroes_staging/wraith_gen_man/wraith_gen_man",
+        "models/heroes_staging/wraith_magician/wraith_magician",
+        "models/heroes_staging/wrecker/wrecker",
+    };
+    for (std::string_view p : kLegacyHeroPaths)
+        if (view == p)
+            return CharFilter::Legacy;
+
+    // Hero weapons, pets, ability items, hats, projectiles & pickscreen props.
+    static constexpr std::string_view kWeaponTokens[]{
+        "gun", "weapon", "sword", "bow", "arrow", "hat", "bomb", "projectile", "turret",
+        "pet", "owl", "pigeon", "feather", "effect", "pickscreen", "picker", "pillow",
+        "helper", "stage", "bubble", "hourglass", "crane", "hand", "mortar", "crossbow",
+        "statue", "prefab", "boulder", "swoosh", "ability", "dagger", "spray", "bat",
+        "chain", "nail", "bell", "door", "trolley", "key", "dragon", "horse", "shield",
+        "canister", "gravestone", "grave", "ampoule", "piece", "grenade", "armor", "knights",
+        "boot", "scraps", "crow", "leaf", "bg", "wall", "roller", "nashala", "profanity",
+    };
+    for (std::string_view tok : kWeaponTokens)
+        if (lo.find(tok) != std::string::npos)
+            return CharFilter::Weapons;
+
+    // Any other future/modded hero main body (e.g. models/heroes_wip/new_hero/new_hero.vmdl_c).
+    if (slash != std::string_view::npos && slash > 0) {
+        const std::size_t prev_slash = view.rfind('/', slash - 1);
+        const std::string_view folder =
+            prev_slash == std::string_view::npos ? view.substr(0, slash)
+                                                 : view.substr(prev_slash + 1, slash - prev_slash - 1);
+        if (stem == folder)
+            return CharFilter::Heroes;
+    }
+    return CharFilter::Weapons;
+}
+
+bool char_filter_matches(CharFilter filter, const Row& row) noexcept {
+    if (row.category != Category::Characters)
+        return false;
+    switch (filter) {
+    case CharFilter::All:
+        return true;
+    case CharFilter::Favorites:
+        return row.favorite;
+    case CharFilter::Modded:
+        return !row.mod_pack.empty();
+    case CharFilter::Heroes:
+    case CharFilter::Legacy:
+    case CharFilter::Weapons:
+    case CharFilter::Npcs:
+        return classify_character(row.model) == filter;
+    default:
+        return true;
+    }
 }
 
 const char* light_label(std::uint32_t type) noexcept {
@@ -309,7 +472,26 @@ void search(const Catalog& catalog, const Query& query, std::vector<std::uint32_
     out.reserve(limit ? std::min(limit, catalog.rows.size()) : catalog.rows.size());
     for (std::size_t index = 0; index < catalog.rows.size(); ++index) {
         const Row& row = catalog.rows[index];
+        if (query.exclude_characters && row.category == Category::Characters)
+            continue;
         if (!filter_matches(query.filter, row))
+            continue;
+        if (!lowered.empty() && !matches(row, lowered))
+            continue;
+        out.push_back(static_cast<std::uint32_t>(index));
+        if (limit && out.size() >= limit)
+            break;
+    }
+}
+
+void search_characters(const Catalog& catalog, std::string_view text, CharFilter filter,
+                       std::vector<std::uint32_t>& out, std::size_t limit) {
+    out.clear();
+    const std::string lowered = lower_ascii(text);
+    out.reserve(limit ? std::min(limit, catalog.rows.size()) : 128u);
+    for (std::size_t index = 0; index < catalog.rows.size(); ++index) {
+        const Row& row = catalog.rows[index];
+        if (!char_filter_matches(filter, row))
             continue;
         if (!lowered.empty() && !matches(row, lowered))
             continue;

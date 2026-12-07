@@ -7,6 +7,7 @@
 #include "dolly_retry_backoff.hpp"
 #include "imgui.h"
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 struct ImGuiSettingsHandler;
@@ -52,7 +53,7 @@ public:
     // edit caches deliberately survive device recreation, as they did before.
     void reset_fonts() noexcept {
         panel_font = heading_font = title_font = rail_font_ = rail_heading_ = nullptr;
-        rail_medium_ = rail_small_ = rail_chip_ = nullptr;
+        rail_medium_ = rail_small_ = rail_chip_ = rail_label_ = nullptr;
         rail_loading_title_ = nullptr;
         panel_scale = 1.0f;
     }
@@ -80,7 +81,8 @@ public:
     bool rail_enabled() const noexcept { return rail_enabled_; }
     bool rail_drawers_open() const noexcept {
         return rail_selected_ >= 0 || rail_paths_open_ || clip_popup_open() ||
-               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_swap_open();
+               studio_drawer_tab_ >= 0 || studio_palette_open_ || studio_settings_open_ ||
+               studio_swap_open();
     }
     bool studio_swap_open() const noexcept;
     bool curve_gesture_active() const noexcept {
@@ -173,6 +175,8 @@ public:
     void set_anim_focus_selected(bool focus) noexcept { anim_focus_selected_ = focus; }
     bool studio_palette_open() const noexcept { return studio_palette_open_; }
     void set_studio_palette_open(bool open) noexcept { studio_palette_open_ = open; }
+    bool studio_settings_open() const noexcept { return studio_settings_open_; }
+    void set_studio_settings_open(bool open) noexcept { studio_settings_open_ = open; }
     bool studio_rig_mode() const noexcept { return studio_right_tab_ == 1; }
     int studio_drawer_tab() const noexcept { return studio_drawer_tab_; }
     void set_studio_drawer_tab(int tab) noexcept { studio_drawer_tab_ = tab; }
@@ -499,6 +503,10 @@ public:
     // The ruler's loop-end marker (screen px; 0 while not drawn), whether the
     // live scrub is Shift-snapped and whether the playhead drew its snap mark.
     float anim_loop_end_x() const noexcept { return anim_.loop_end_x; }
+    float anim_loop_in_x() const noexcept { return anim_.loop_in_x; }
+    bool anim_loop_range_custom() const noexcept { return anim_.loop_range_custom; }
+    double anim_loop_in() const noexcept { return anim_.loop_in; }
+    double anim_loop_out() const noexcept { return anim_.loop_out; }
     bool anim_scrub_snapped() const noexcept { return anim_.scrub_snapped; }
     bool anim_snap_shown() const noexcept { return anim_.snap_shown; }
     double anim_scrub_time() const noexcept { return anim_.scrub_time; }
@@ -605,6 +613,7 @@ private:
     ImFont* rail_medium_ = nullptr;
     ImFont* rail_small_ = nullptr;
     ImFont* rail_chip_ = nullptr;
+    ImFont* rail_label_ = nullptr;
     ImFont* rail_loading_title_ = nullptr;
     float rail_font_dpi_=1;
     std::shared_ptr<RailDesignState> rail_design_;
@@ -615,6 +624,9 @@ private:
     void draw_rig_drawer(const EditorSnapshot& state, bool measuring, bool header = false);
     // The Browse clips popup, drawn after the drawers so it floats on top.
     void draw_clip_popup(const EditorSnapshot& state);
+    // Unified Studio in-place clip browser, embedded inside the Right Rig card.
+    void draw_studio_clip_browser(const EditorSnapshot& state, ImVec2 origin, float width,
+                                  float height);
     // Browse FX, drawn right after the Browse clips popup.
     void draw_fx_browser(const EditorSnapshot& state);
     ImVec4 clip_popup_rect_{};
@@ -832,6 +844,11 @@ private:
         double scrub_time = 0;
         bool scrub_snapped = false, snap_shown = false;
         float loop_end_x = 0;
+        float loop_in_x = 0;
+        bool loop_range_custom = false;
+        double loop_in = 0.0, loop_out = 0.0;
+        double loop_origin_in = 0.0, loop_origin_out = 0.0;
+        std::set<std::uint32_t> collapsed_uids;
         float origin_time = 0, draft_time = 0;
         // A released key drag held where it was dropped until the publication
         // agrees: 2 pose key, 3 move key (timeline sequence), 4 camera key
@@ -947,6 +964,12 @@ private:
         // 3D blocking overlays: motion trails and onion-skin ghosts start off.
         bool motion_trails = false;
         bool onion_ghosts = false;
+        // Right-click object/character header Rename popup in the Anim gutter.
+        std::uint32_t obj_menu_uid = 0;
+        std::uint32_t obj_rename_uid = 0;
+        bool obj_rename_request = false;
+        bool obj_rename_focus = false;
+        char obj_rename[camera_cuts::kNameBytes]{};
     } anim_;
     // The viewport's blocking overlays (motion trail and onion-skin ghosts)
     // as drawn last frame.
@@ -959,7 +982,9 @@ private:
     std::shared_ptr<BlockingCache> blocking_cache_;
     unsigned layout_card_index_ = 0;
     int replay_player_filter_ = -1;
+public:
     static void roster_label(const EditorRosterEntry& entry, char* out, std::size_t capacity);
+private:
     struct SliderRow {
         bool committed = false, active = false;
     };
@@ -1111,10 +1136,19 @@ private:
     int studio_drawer_tab_ = -1;       // -1 closed, else 0..6 (6 = Weather)
     bool studio_palette_open_ = false;
     bool studio_palette_focus_ = false;
+    bool studio_settings_open_ = false;
+    bool studio_settings_focus_ = false;
+    int escape_handled_frame_ = -1;
     char studio_palette_query_[96]{};
     int studio_palette_cursor_ = 0;
     char studio_outliner_filter_[64]{};
     int studio_drag_row_ = -1;
+    std::uint32_t studio_menu_uid_ = 0;
+    bool studio_menu_request_ = false;
+    std::uint32_t studio_rename_uid_ = 0;
+    bool studio_rename_request_ = false;
+    bool studio_rename_focus_ = false;
+    char studio_rename_[camera_cuts::kNameBytes]{};
     bool anim_focus_selected_ = false;
     bool anim_whisper_ = false;
     // Embedding switches for Kara's Scene drawer inside a Studio card: no
@@ -1143,6 +1177,7 @@ private:
     void draw_studio_overlay(const EditorSnapshot& state);
     void draw_studio_whisper(const EditorSnapshot& state);
     void draw_studio_palette(const EditorSnapshot& state);
+    void draw_studio_settings(const EditorSnapshot& state);
     void handle_studio_hotkeys(const EditorSnapshot& state);
 };
 

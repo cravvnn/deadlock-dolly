@@ -434,5 +434,59 @@ class DefaultCacheTests(unittest.TestCase):
                              / "cache" / "scene_sandbox")
 
 
+class StockShadowCoexistenceTests(unittest.TestCase):
+    def test_shadow_path_helpers_and_pack_round_trip(self):
+        orig = "models/heroes_wip/familiar/familiar_wip.vmdl_c"
+        shadow = vpk_models.dolly_stock_shadow_path(orig)
+        self.assertEqual(shadow, "models/dolly_stock/heroes_wip/familiar/familiar_wip.vmdl_c")
+        self.assertTrue(vpk_models.is_dolly_stock_shadow_path(shadow))
+        self.assertFalse(vpk_models.is_dolly_stock_shadow_path(orig))
+        self.assertEqual(vpk_models.canonical_model_path(shadow), orig)
+        self.assertTrue(vpk_models.is_placeable(shadow))
+        self.assertEqual(vpk_models.category_for(shadow), "Characters")
+        self.assertEqual(vpk_models.classify_character(shadow), "Heroes")
+        from dolly import object_model, rig_pose
+        self.assertTrue(object_model.is_character_model(shadow))
+        self.assertEqual(rig_pose.model_key(shadow), rig_pose.model_key(orig))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            citadel = root / "citadel"
+            stock_payload = b"STOCK-FAMILIAR-BYTES-1234567890"
+            mod_payload = b"MODDED-CHROME-HEARTS-9876543210"
+            citadel.mkdir(parents=True, exist_ok=True)
+            vpk = citadel / "pak01_dir.vpk"
+            vpk.write_bytes(vpk_models._pack_vpk_v2({orig: stock_payload}))
+            mod_dir = citadel / "addons_rem_chrome_hearts"
+            mod_dir.mkdir(parents=True, exist_ok=True)
+            (mod_dir / "pak01_dir.vpk").write_bytes(vpk_models._pack_vpk_v2({orig: mod_payload}))
+            (citadel / "gameinfo.gi").write_text(
+                'GameInfo {\n FileSystem {\n  SearchPaths {\n'
+                '   Game citadel/addons_rem_chrome_hearts\n'
+                '   Game citadel\n'
+                '  }\n }\n}\n',
+                encoding="utf-8",
+            )
+            vpk_models.clear_entry_cache()
+            try:
+                self.assertEqual(vpk_models.read_vpk_entry(vpk, orig), mod_payload)
+                self.assertEqual(vpk_models.read_vpk_entry(vpk, shadow), stock_payload)
+                cat = vpk_models.scan(vpk)
+                models = {row.model: row for row in cat.rows}
+                self.assertIn(orig, models)
+                self.assertIn(shadow, models)
+                self.assertEqual(models[orig].mod_pack, "rem_chrome_hearts")
+                self.assertEqual(models[shadow].mod_pack, "")
+                self.assertTrue(models[shadow].name.endswith("(Stock)"))
+                pak03 = root / "pak03_dir.vpk"
+                count = vpk_models.build_stock_shadow_vpk(vpk, pak03)
+                self.assertEqual(count, 1)
+                self.assertTrue(pak03.is_file())
+                from dolly import panorama_assets
+                packed = list(panorama_assets.list_vpk_entries(pak03, suffixes=(".vmdl_c",)))
+                self.assertEqual(packed, [shadow])
+            finally:
+                vpk_models.clear_entry_cache()
+
+
 if __name__ == "__main__":
     unittest.main()

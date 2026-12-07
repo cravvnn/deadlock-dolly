@@ -991,6 +991,26 @@ static bool pose_valid(const CameraPose& p) noexcept {
 // loads) and `rig_info` (short non-nested mutex, no IPC).
 static bool cinema_anchor(std::uint32_t uid, cinema::Anchor anchor, double phase,
                           double out[3]) noexcept {
+    if (cinema::is_replay_hero_uid(uid)) {
+        const std::uint32_t entity_index = cinema::replay_hero_entity_index(uid);
+        if (const auto nodes = std::atomic_load(&gHeroNodes)) {
+            for (std::uint32_t i = 0; i < nodes->count; ++i) {
+                const auto& hero = nodes->heroes[i];
+                if (hero.entity_index != entity_index)
+                    continue;
+                std::uintptr_t owner = 0;
+                float origin[3]{};
+                if (!read_value(hero.node + nodes->owner, owner) || owner != hero.pawn ||
+                    !read_memory(hero.node + nodes->origin, origin, sizeof(origin)))
+                    return false;
+                out[0] = double(origin[0]);
+                out[1] = double(origin[1]);
+                out[2] = double(origin[2]) + cinema::anchor_offset_z(anchor);
+                return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+            }
+        }
+        return false;
+    }
     const auto scene = editor_scene_sandbox_snapshot();
     const auto* item = scene && uid ? scene->find(uid) : nullptr;
     if (!item)
@@ -1697,8 +1717,14 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         cinema::Settings manual_cine{};
         const bool have_manual_cine = editor_cinema_config(manual_cine);
         scene_sandbox_runtime::set_cinema_targets(
-            have_manual_cine && manual_cine.look_at_enabled() ? manual_cine.look_at_uid : 0u,
-            have_manual_cine && manual_cine.focus_enabled() ? manual_cine.focus_uid : 0u);
+            have_manual_cine && manual_cine.look_at_enabled() &&
+                    !cinema::is_replay_hero_uid(manual_cine.look_at_uid)
+                ? manual_cine.look_at_uid
+                : 0u,
+            have_manual_cine && manual_cine.focus_enabled() &&
+                    !cinema::is_replay_hero_uid(manual_cine.focus_uid)
+                ? manual_cine.focus_uid
+                : 0u);
         // Anim dock Camera Lock: the live paused manual pose follows the
         // compiled camera path at the Anim clock while scrubbing or playing
         // the dock (including Look-At, shake and rack focus). Only this
@@ -1734,11 +1760,8 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                         cinema::apply_look_at(xyz_d, pyr, target, manual_cine.look_at_weight);
                     }
                     if (manual_cine.shake_enabled())
-                        cinema::apply_shake(
-                            xyz_d, pyr,
-                            cinema::evaluate_shake(manual_cine.shake, manual_cine.shake_intensity,
-                                                   manual_cine.shake_speed, manual_cine.shake_seed,
-                                                   time));
+                        cinema::apply_shake(xyz_d, pyr,
+                                            cinema::evaluate_shake_at(manual_cine, time));
                     CameraPose shaped = evaluated;
                     for (int i = 0; i < 3; ++i) {
                         shaped[std::size_t(i)] = xyz_d[i];
@@ -2004,8 +2027,12 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                              ? (cine = command->shot->cinema, true)
                              : editor_cinema_config(cine);
     scene_sandbox_runtime::set_cinema_targets(
-        cine_on && cine.look_at_enabled() ? cine.look_at_uid : 0u,
-        cine_on && cine.focus_enabled() ? cine.focus_uid : 0u);
+        cine_on && cine.look_at_enabled() && !cinema::is_replay_hero_uid(cine.look_at_uid)
+            ? cine.look_at_uid
+            : 0u,
+        cine_on && cine.focus_enabled() && !cinema::is_replay_hero_uid(cine.focus_uid)
+            ? cine.focus_uid
+            : 0u);
     static cinema::RackFocusFilter rack_focus;
     static std::uint32_t rack_command = 0;
     static double rack_phase = 0;
@@ -2032,9 +2059,7 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             cinema::apply_look_at(xyz_d, pyr, target, cine.look_at_weight);
         }
         if (cine.shake_enabled())
-            cinema::apply_shake(xyz_d, pyr,
-                                cinema::evaluate_shake(cine.shake, cine.shake_intensity,
-                                                       cine.shake_speed, cine.shake_seed, phase));
+            cinema::apply_shake(xyz_d, pyr, cinema::evaluate_shake_at(cine, phase));
         CameraPose shaped = applied;
         for (int i = 0; i < 3; ++i) {
             shaped[std::size_t(i)] = xyz_d[i];

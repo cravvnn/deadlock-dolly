@@ -158,6 +158,10 @@ struct RigInfo {
     // what a prop attached to any bone rides on, and the frame the viewport
     // gizmo converts that prop's drags through (rig::resolve_attach_frame).
     std::vector<rig::BoneTransform> bone_frames;
+    // Posed world body orientation of every bone (one per `names` entry):
+    // rotating +X/+Y/+Z by body_frames[b] gives the bone's posed forward, left
+    // and up directions in world space (follows clips, idle, IK, constraints, cloth).
+    std::vector<rig::Quat> body_frames;
     // Where the clip's root motion (and the travel of chained strips before
     // it) carried the mesh away from the object's own position, in world
     // units on the last solve. Set only past 0.5 u: the viewport marker and
@@ -386,6 +390,7 @@ void set_shot_clock(double shot_time) noexcept;
 // Play at the end of a timeline that does not loop starts again from 0: the
 // game thread rewinds before its next step, so no tick shows the end twice.
 void set_anim_playing(bool playing) noexcept;
+void set_anim_loop_range(bool active, double start, double end) noexcept;
 void set_anim_scrub(double time) noexcept;
 void clear_anim_scrub() noexcept;
 // Escape, a session change or a teardown: stop the dock's Play and drop a

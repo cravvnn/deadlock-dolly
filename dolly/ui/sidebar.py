@@ -565,17 +565,25 @@ class Sidebar(tk.Canvas):
         if height == self._fill_height:
             return
         self._fill_height = height
-        tokens = ui_theme.TOKENS
-        s = self.ui_scale
-        fill = tk.PhotoImage(master=self._top, width=self._width, height=height)
-        self._gradient(fill, 0, self._width, tokens["sidebar_top"], tokens["bg"], px(s, FILL_RAMP))
-        # Tk's "copy" composites alpha over what is there (its default rule), so the faint
-        # art lands in the opaque gradient. The edge line goes on top, as Figma draws a
-        # frame's stroke over its children.
-        if self._art_image is not None:
-            self._lay_art(fill, height)
-        self._gradient(fill, self._width - hairline(s), hairline(s), tokens["sidebar_edge_top"],
-                       tokens["sidebar_edge_bottom"], px(s, EDGE_RAMP))
+        cache = getattr(self, "_fill_cache", None)
+        if cache is None:
+            cache = self._fill_cache = {}
+        fill = cache.get(height)
+        if fill is None:
+            tokens = ui_theme.TOKENS
+            s = self.ui_scale
+            fill = tk.PhotoImage(master=self._top, width=self._width, height=height)
+            self._gradient(fill, 0, self._width, tokens["sidebar_top"], tokens["bg"], px(s, FILL_RAMP))
+            # Tk's "copy" composites alpha over what is there (its default rule), so the faint
+            # art lands in the opaque gradient. The edge line goes on top, as Figma draws a
+            # frame's stroke over its children.
+            if self._art_image is not None:
+                self._lay_art(fill, height)
+            self._gradient(fill, self._width - hairline(s), hairline(s), tokens["sidebar_edge_top"],
+                           tokens["sidebar_edge_bottom"], px(s, EDGE_RAMP))
+            if len(cache) >= 6:
+                cache.pop(next(iter(cache)))
+            cache[height] = fill
         self._fill_image = fill
         self.itemconfigure(self._fill, image=fill)
         self._rows = {}

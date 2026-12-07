@@ -290,16 +290,16 @@ class DispatchTests(unittest.TestCase):
 
     def test_actions_are_appended_after_the_filmmaker_pack(self):
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-24:-20], editor_wire.CINEMA_ACTIONS)
+        self.assertEqual(names[-25:-21], editor_wire.CINEMA_ACTIONS)
         # Stage FX (192, 193) follows the cinematography pack, then the prop
         # attachment action (194), the camera cut switcher (195, 196), the Stage
         # map events setting (197) and the reference SFX export (198).
-        self.assertEqual(names[-20:-18], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-21:-19], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
-        self.assertIn("kEditorActionLast) == 211", header)
+        self.assertIn("kEditorActionLast) == 212", header)
         self.assertIn("EditorAction::SetFramingGuide) == 188", header)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
-        for text in ("kEditorActionLast) == 211", "DLYCINE1", "kFramingExtended",
+        for text in ("kEditorActionLast) == 212", "DLYCINE1", "kFramingExtended",
                      "`set_camera_shake`"):
             self.assertIn(text, doc)
 
@@ -392,3 +392,45 @@ class DispatchTests(unittest.TestCase):
                           cinema=cinema.CinemaSettings(look_at_uid=11, focus_uid=11))
         swapped = picks.set_model(project, 0, "models/heroes_staging/abrams/abrams.vmdl_c")
         self.assertEqual((swapped.cinema.look_at_uid, swapped.cinema.focus_uid), (0, 0))
+
+    def test_keyframeable_shake_interpolation_wire_and_dispatch(self):
+        k0 = cinema.ShakeKey(1.0, 0.0, 1.0)
+        k1 = cinema.ShakeKey(2.0, 2.0, 2.0)
+        k2 = cinema.ShakeKey(3.0, 0.0, 1.0)
+        s = cinema.CinemaSettings(shake_preset="impact", shake_intensity=0.0,
+                                  shake_speed=1.0, shake_seed=42, shake_keys=(k0, k1, k2))
+        self.assertTrue(s.shake_enabled)
+        # Smoothstep midpoint at t = 1.5 is exact 0.5 -> intensity 1.0, speed 1.5; clamped outside.
+        self.assertEqual(cinema.sample_shake_params(s, 0.2), (0.0, 1.0))
+        self.assertEqual(cinema.sample_shake_params(s, 1.5), (1.0, 1.5))
+        self.assertEqual(cinema.sample_shake_params(s, 2.0), (2.0, 2.0))
+        self.assertEqual(cinema.sample_shake_params(s, 4.0), (0.0, 1.0))
+        self.assertEqual(cinema.evaluate_settings_shake(s, 0.5), (0.0,) * 6)
+        self.assertEqual(
+            cinema.evaluate_settings_shake(s, 2.0),
+            cinema.evaluate_shake("impact", 2.0, 2.0, 42, 2.0),
+        )
+        # JSON + wire round-trip (both fixed 208B mapping block and compact DLYSHOT4 tail).
+        self.assertEqual(cinema.CinemaSettings.from_dict(s.to_dict()), s)
+        fixed_wire = cinema.pack_shake_keys(4, s, fixed_size=True)
+        self.assertEqual(len(fixed_wire), cinema.SHAKE_KEYS_BYTES)
+        self.assertEqual(cinema.unpack_shake_keys(fixed_wire), (k0, k1, k2))
+        shot_blob = cinema.pack_shot_cinema(s)
+        self.assertEqual(len(shot_blob), cinema.CINEMA_BYTES + 16 + 3 * 12)
+        self.assertEqual(cinema.unpack(shot_blob), s)
+        # Dispatch ops 10 (add/update), 11 (delete), 12 (clear) with Undo/Redo.
+        app = self.make_app()
+        self.dispatch(app, "set_camera_shake", 4, [1.5, 1.25, 9, 0, 0, 0, 0])
+        self.dispatch(app, "set_camera_shake", cinema.SHAKE_KEY_OP_ADD, [1.0, 0.0, 1.0, 0, 0, 0, 0])
+        self.dispatch(app, "set_camera_shake", cinema.SHAKE_KEY_OP_ADD, [2.0, 2.0, 1.5, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.cinema.shake_keys), 2)
+        # Updating within 0.05s replaces in place rather than duplicating.
+        self.dispatch(app, "set_camera_shake", cinema.SHAKE_KEY_OP_ADD, [2.02, 1.8, 1.4, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.cinema.shake_keys), 2)
+        self.assertAlmostEqual(app.project.cinema.shake_keys[1].intensity, 1.8, delta=1e-4)
+        self.dispatch(app, "set_camera_shake", cinema.SHAKE_KEY_OP_DELETE, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(len(app.project.cinema.shake_keys), 1)
+        self.dispatch(app, "set_camera_shake", cinema.SHAKE_KEY_OP_CLEAR, [0, 0, 0, 0, 0, 0, 0])
+        self.assertEqual(app.project.cinema.shake_keys, ())
+        # Undo restores the deleted key list cleanly.
+        self.assertEqual(len(app.shot_history.move().project.cinema.shake_keys), 1)

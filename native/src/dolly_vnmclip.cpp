@@ -1323,9 +1323,9 @@ std::shared_ptr<ClipLibrary> ClipLibrary::open(const std::filesystem::path& vpk,
     const auto started = std::chrono::steady_clock::now();
     std::shared_ptr<ClipLibrary> library(new ClipLibrary());
     try {
-        // Particles too: the Stage FX size specs read effect definitions.
+        // Particles and physics too: Stage FX size specs and external .vphys_c FE cloth.
         library->impl_->vpk = std::make_unique<s2::VpkReader>(
-            vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c", "vpcf_c"});
+            vpk, std::vector<std::string>{"vnmclip_c", "vnmskel_c", "vmdl_c", "vpcf_c", "vphys_c"});
     } catch (const std::exception& e) {
         set_error(error, e.what());
         return nullptr;
@@ -1527,6 +1527,8 @@ std::vector<std::string> hero_clip_dirs(const ClipLibrary& library, std::string_
     for (char& c : vmdl)
         if (c == '\\')
             c = '/';
+    if (starts_with(vmdl, "models/dolly_stock/"))
+        vmdl.erase(7, 12);
     if (ends_with(vmdl, "_c"))
         vmdl.resize(vmdl.size() - 2);
     const std::size_t slash = vmdl.rfind('/');

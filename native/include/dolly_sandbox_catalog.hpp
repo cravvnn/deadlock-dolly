@@ -76,10 +76,29 @@ enum class Filter : std::uint32_t {
     Count
 };
 inline constexpr std::uint32_t kFilterCount = 9;
+inline constexpr std::uint32_t kPropFilterCount = 8; // Props tab excludes Characters
 constexpr const char* kFilterLabels[kFilterCount] = {
     "All",      "Favorites", "Props", "Street",    "Architecture",
     "Vehicles", "Foliage",   "Misc",  "Characters"};
 bool filter_matches(Filter filter, const struct Row& row) noexcept;
+
+// Sub-categories inside the Library's dedicated Characters tab.
+enum class CharFilter : std::uint32_t {
+    All = 0,
+    Favorites,
+    Heroes,
+    Modded,
+    Legacy,
+    Weapons,
+    Npcs,
+    Count
+};
+inline constexpr std::uint32_t kCharFilterCount = 7;
+constexpr const char* kCharFilterLabels[kCharFilterCount] = {
+    "All", "Favorites", "Heroes", "Modded", "WIP / Legacy", "Weapons & Gear", "NPCs & Bosses"};
+// Classify one Characters model into Heroes, Legacy, Weapons or Npcs.
+CharFilter classify_character(std::string_view model) noexcept;
+bool char_filter_matches(CharFilter filter, const struct Row& row) noexcept;
 // A stock model under a hero or NPC folder (dolly/object_model.py
 // CHARACTER_PREFIXES, any case, either slash): a posable character the
 // Scene drawer previews standing in its idle pose.
@@ -106,6 +125,7 @@ struct Row {
     std::string name;
     std::string model;
     std::string thumb;
+    std::string mod_pack;
     std::string haystack;
 };
 
@@ -135,9 +155,12 @@ bool matches(const Row& row, std::string_view lowered) noexcept;
 struct Query {
     std::string text;
     Filter filter = Filter::All;
+    bool exclude_characters = false;
 };
 void search(const Catalog& catalog, const Query& query, std::vector<std::uint32_t>& out,
             std::size_t limit = 0);
+void search_characters(const Catalog& catalog, std::string_view text, CharFilter filter,
+                       std::vector<std::uint32_t>& out, std::size_t limit = 0);
 
 // Lowercase ASCII in place (names and model paths from the stock archive).
 std::string lower_ascii(std::string_view text);

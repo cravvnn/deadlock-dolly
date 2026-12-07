@@ -281,6 +281,7 @@ class NativeBridge(MediaTransport):
         self._replay_events_sequence = 0
         self._editor_framing_grid_sequence = 0
         self._editor_cinema_sequence = 0
+        self._editor_shake_keys_sequence = 0
         self._editor_level_view_sequence = 0
         self._editor_debug_view_sequence = 0
         self._editor_scene_keys_sequence = 0
@@ -1064,13 +1065,14 @@ class NativeBridge(MediaTransport):
 
     def configure_cinema(self, settings):
         """Optional cinematography block: the shot's Look-At, rack-focus and
-        shake settings for the native drawers (playback reads the shot's own
-        compiled copy)."""
+        shake settings (plus optional shake keyframes) for the native drawers."""
         from . import cinema
         with self._lock:
             self._check_open()
             self._publish_block(cinema.CINEMA_OFFSET, "_editor_cinema_sequence",
                                 lambda odd: cinema.pack(odd, settings))
+            self._publish_block(cinema.SHAKE_KEYS_OFFSET, "_editor_shake_keys_sequence",
+                                lambda odd: cinema.pack_shake_keys(odd, settings, fixed_size=True))
 
     def configure_level_view(self, *, binding=None, standard_aspect=None):
         """Optional level-view block: the key binding and the normal framing.

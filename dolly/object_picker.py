@@ -237,9 +237,19 @@ def remove(project, index):
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
     gone = current[index].uid
+    gone_uids = {gone} if gone else set()
+    if gone_uids:
+        # Cascade removal through multi-level attached descendants so no orphan remains.
+        changed = True
+        while changed:
+            changed = False
+            for obj in current:
+                if obj.uid and obj.attach_uid in gone_uids and obj.uid not in gone_uids:
+                    gone_uids.add(obj.uid)
+                    changed = True
     candidate = deepcopy(project)
     candidate.objects = [obj for i, obj in enumerate(candidate.objects)
-                         if i != index and not (gone and obj.attach_uid == gone)]
+                         if i != index and not (obj.attach_uid and obj.attach_uid in gone_uids)]
     _prune_look_targets(candidate)
     _prune_cinema(candidate)
     _prune_anim_timeline(candidate)
@@ -596,6 +606,22 @@ def set_properties(project, index, **changes):
         else:
             raise ValueError(f"Unsupported object property: {name}")
     candidate.validate()
+    return candidate
+
+
+def rename(project, index, name):
+    """Rename the placed object at ``index`` (persisted across save/load)."""
+    current = objects(project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    if not isinstance(name, str):
+        raise ValueError("Enter an object name")
+    cleaned = name.strip()
+    if not cleaned:
+        raise ValueError("Enter an object name")
+    cleaned = cleaned[:63]
+    candidate = deepcopy(project)
+    candidate.objects[index].name = cleaned
     return candidate
 
 

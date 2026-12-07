@@ -10,7 +10,7 @@ from .scale import scaler
 GAP = 14
 
 
-WHEEL_PIXELS_PER_NOTCH = 60
+WHEEL_PIXELS_PER_NOTCH = 96
 WHEEL_UNIT_PIXELS = 1
 
 

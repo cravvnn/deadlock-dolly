@@ -73,40 +73,49 @@ ImFont* load_rail_medium(float size) {
 ImFont* load_rail_title(float size) {
     // Oracle is supplied by the user's game, cached and verified by the desktop.
     // Never embed or redistribute Valve's private fonts in Dolly's DLL.
-    constexpr char expected[] = "93ab96ee6775596bb196797fbe4bd2f86c7cf0264c11230be63d51cd9e223c34";
-    wchar_t local[MAX_PATH]{};
-    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-    if (!length || length >= MAX_PATH)
-        return load_rail_font(size, true);
-    std::wstring path = std::wstring(local) + L"\\DeadlockDolly\\ui-fonts-v1\\";
-    for (char c : std::string(expected))
-        path += wchar_t(c);
-    path += L".ttf";
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    if (!file || file.tellg() != 155484)
-        return load_rail_font(size, true);
-    std::vector<unsigned char> bytes(155484);
-    file.seekg(0);
-    file.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
-    BCRYPT_ALG_HANDLE alg = nullptr;
-    unsigned char digest[32]{};
-    bool valid = false;
-    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
-        valid = BCryptHash(alg, nullptr, 0, bytes.data(), ULONG(bytes.size()), digest, 32) >= 0;
-        BCryptCloseAlgorithmProvider(alg, 0);
+    static std::vector<unsigned char> cached;
+    static bool checked = false;
+    if (!checked) {
+        checked = true;
+        constexpr char expected[] =
+            "93ab96ee6775596bb196797fbe4bd2f86c7cf0264c11230be63d51cd9e223c34";
+        wchar_t local[MAX_PATH]{};
+        const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+        if (length && length < MAX_PATH) {
+            std::wstring path = std::wstring(local) + L"\\DeadlockDolly\\ui-fonts-v1\\";
+            for (char c : std::string(expected))
+                path += wchar_t(c);
+            path += L".ttf";
+            std::ifstream file(path, std::ios::binary | std::ios::ate);
+            if (file && file.tellg() == 155484) {
+                std::vector<unsigned char> bytes(155484);
+                file.seekg(0);
+                file.read(reinterpret_cast<char*>(bytes.data()), bytes.size());
+                BCRYPT_ALG_HANDLE alg = nullptr;
+                unsigned char digest[32]{};
+                bool valid = false;
+                if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
+                    valid = BCryptHash(alg, nullptr, 0, bytes.data(), ULONG(bytes.size()), digest,
+                                       32) >= 0;
+                    BCryptCloseAlgorithmProvider(alg, 0);
+                }
+                constexpr char hex[] = "0123456789abcdef";
+                for (unsigned i = 0; valid && i < 32; ++i)
+                    valid = hex[digest[i] >> 4] == expected[i * 2] &&
+                            hex[digest[i] & 15] == expected[i * 2 + 1];
+                if (valid)
+                    cached = std::move(bytes);
+            }
+        }
     }
-    constexpr char hex[] = "0123456789abcdef";
-    for (unsigned i = 0; valid && i < 32; ++i)
-        valid =
-            hex[digest[i] >> 4] == expected[i * 2] && hex[digest[i] & 15] == expected[i * 2 + 1];
-    if (!valid)
+    if (cached.empty())
         return load_rail_font(size, true);
-    void* owned = IM_ALLOC(bytes.size());
-    memcpy(owned, bytes.data(), bytes.size());
+    void* owned = IM_ALLOC(cached.size());
+    memcpy(owned, cached.data(), cached.size());
     ImFontConfig config;
     config.OversampleH = config.OversampleV = 2;
     return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(
-        owned, int(bytes.size()), size * em_height(bytes.data(), bytes.size()), &config);
+        owned, int(cached.size()), size * em_height(cached.data(), cached.size()), &config);
 }
 ID3D11ShaderResourceView* load_rail_background(ID3D11Device* device) noexcept {
     DWORD length = 0;

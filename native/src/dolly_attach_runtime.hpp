@@ -617,7 +617,7 @@ inline bool locate_bone_array(const Offsets& offsets, std::uintptr_t node,
     std::uintptr_t preferred = 0;
     if (read_value(model_state + 0x80, preferred) && preferred >= 0x10000 &&
         preferred <= 0x7fffffffffff && !(preferred & 7) &&
-        pose_root_valid(preferred, origin, 100.0)) {
+        pose_root_valid(preferred, origin, 512.0)) {
         out = preferred;
         return true;
     }
@@ -794,8 +794,12 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
     }
     std::uintptr_t bone_array = 0;
     std::uint32_t pose_count = 0;
-    // The game can replace the pose buffer between these reads. That passes
-    // within a frame or two, so look again before refusing the bone.
+    // The game can replace the pose buffer between reads or allocate a
+    // LOD-trimmed buffer with fewer bones than the full LOD0 skeleton
+    // (skeleton_instance_lod_optimization). Accept any valid pose buffer that
+    // contains the root (and the requested attach bone when not Eyes/picker).
+    const bool need_target_bone =
+        segment.point == dolly::AttachPoint::bone || segment.point == dolly::AttachPoint::weapon;
     for (unsigned attempt = 0;; ++attempt) {
         if (!locate_bone_array(offsets, node, model_state, bone_array)) {
             error = "The attach weapon point could not locate the target pose transforms.";
@@ -803,14 +807,14 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
         }
         std::uintptr_t current_array = 0;
         if (read_value(model_state + 0x80, current_array) && current_array == bone_array &&
-            read_value(model_state + 0x90, pose_count) && pose_count >= hit.entries &&
-            pose_count <= 4096)
+            read_value(model_state + 0x90, pose_count) && pose_count >= 16 && pose_count <= 4096 &&
+            cache.root_index < pose_count && (!need_target_bone || index < pose_count))
             break;
-        if (attempt == 4) {
+        if (attempt == 7) {
             error = "The model skeleton does not match its current pose buffer. Choose Eyes.";
             return false;
         }
-        Sleep(4);
+        Sleep(5);
     }
     cache.bone_count = pose_count;
     cache.bone_array = bone_array;
@@ -818,8 +822,9 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
     cache.bone_ready = true;
     if (collect_picker) {
         try {
+            const std::uint32_t readable_entries = std::min(hit.entries, pose_count);
             auto catalog = std::make_shared<dolly::PickerCatalog>();
-            catalog->total = hit.entries;
+            catalog->total = readable_entries;
             catalog->handle = cache.handle;
             catalog->entity = cache.entity_index;
             catalog->model = cache.model;
@@ -832,8 +837,8 @@ inline bool resolve_bone(const Offsets& offsets, std::uintptr_t node,
                     exe.parent_path().parent_path().parent_path() / "citadel/pak01_dir.vpk",
                     model_path);
             }
-            catalog->bones.reserve(hit.entries);
-            for (std::uint32_t entry = 0; entry < hit.entries; ++entry) {
+            catalog->bones.reserve(readable_entries);
+            for (std::uint32_t entry = 0; entry < readable_entries; ++entry) {
                 std::uintptr_t text = 0;
                 dolly::PickerBone bone{};
                 bone.source_index = entry;

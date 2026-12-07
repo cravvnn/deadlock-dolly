@@ -58,18 +58,21 @@ inline constexpr std::uint32_t kFeatureEyes = 1u << 2;   // Look at camera, eye 
 inline constexpr std::uint32_t kFeatureBlink = 1u << 3;
 inline constexpr std::uint32_t kFeatureSmile = 1u << 4;
 inline constexpr std::uint32_t kFeatureBrows = 1u << 5;
-inline constexpr std::uint32_t kFeatureJaw = 1u << 6;
+inline constexpr std::uint32_t kFeatureJaw = 1u << 6;      // jaw open (deforming bone or jawOpen morph)
+inline constexpr std::uint32_t kFeatureJawOpen = kFeatureJaw;
 inline constexpr std::uint32_t kFeatureKrill = 1u << 7;
 inline constexpr std::uint32_t kFeatureWings = 1u << 8;
 inline constexpr std::uint32_t kFeatureTail = 1u << 9;
-inline constexpr std::uint32_t kFeatureLips = 1u << 10;    // upper / lower lip bones
-inline constexpr std::uint32_t kFeatureNose = 1u << 11;    // nose, nostrils, nasolabial
-inline constexpr std::uint32_t kFeatureTongue = 1u << 12;  // a tongue chain
-inline constexpr std::uint32_t kFeatureSquint = 1u << 13;  // squint bones or eyelids
+inline constexpr std::uint32_t kFeatureLips = 1u << 10;     // upper / lower lip bones
+inline constexpr std::uint32_t kFeatureNose = 1u << 11;     // nose, nostrils, nasolabial
+inline constexpr std::uint32_t kFeatureTongue = 1u << 12;   // a tongue chain
+inline constexpr std::uint32_t kFeatureSquint = 1u << 13;   // squint bones or eyelids
+inline constexpr std::uint32_t kFeatureJawSide = 1u << 14;  // jaw side-swing (deforming bone only)
 inline constexpr std::uint32_t kFeatureHands = kFeatureHandL | kFeatureHandR;
 inline constexpr std::uint32_t kFeatureFace = kFeatureEyes | kFeatureBlink | kFeatureSmile |
-                                              kFeatureBrows | kFeatureJaw | kFeatureLips |
-                                              kFeatureNose | kFeatureTongue | kFeatureSquint;
+                                              kFeatureBrows | kFeatureJaw | kFeatureJawSide |
+                                              kFeatureLips | kFeatureNose | kFeatureTongue |
+                                              kFeatureSquint;
 inline constexpr std::uint32_t kFeatureExtras = kFeatureKrill | kFeatureWings | kFeatureTail;
 
 enum class Finger : std::uint8_t { Thumb = 0, Index, Middle, Ring, Pinky, Count };
@@ -133,14 +136,28 @@ struct FaceCalibration {
     float lid_track_up = 0.15f;
     float lid_track_down = 0.30f;
     float jaw_max_deg = 25.0f;
+    // Whether this hero's skeleton actually weights vertices to its jaw / eye /
+    // tongue bones (audited against pak01_dir.vpk m_remappingTable & MDAT
+    // bone spheres). False prevents exposing dead sliders on anim-only bones.
+    bool bone_jaw = true;
+    bool bone_eyes = true;
+    bool bone_tongue = true;
+};
+struct MouthProp {
+    int bone = -1;
+    // Share of the jaw opening this mouth prop follows (0 = upper lip, 1 = lower lip).
+    float share = 0.5f;
 };
 struct FaceRig {
     int head = -1;
     int eyes[2]{-1, -1};  // [0] left, [1] right
     int jaw = -1;
     std::vector<FaceBone> bones;
-    // tongue_0 .. tongue_N in parent order (tongue_end excluded).
+    // tongue_0 .. tongue_N in parent order (tongue_end excluded; recorded separately).
     std::vector<int> tongue;
+    int tongue_end = -1;
+    // Head-parented mouth props (cig, cig_0, toothpick_0) that ride partway with the jaw.
+    std::vector<MouthProp> mouth_props;
     FaceCalibration calibration;
 };
 
@@ -205,9 +222,11 @@ FaceCalibration face_calibration(std::string_view model_path) noexcept;
 // Map `bind` (the model's bind skeleton) once at spawn. Only bones under the
 // rig map's own hand / head count, so a rider's hands, a pet's eyes or a
 // "jar_lid" never do. An invalid skeleton or a size mismatch maps nothing.
-// `model_path` picks the hero's FaceCalibration.
+// `model_path` picks the hero's FaceCalibration; when `bone_deforms` is given
+// (size == bind.size()), non-deforming jaw/eye/tongue bones are skipped.
 ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
-                                   const RigMap& map, std::string_view model_path = {});
+                                   const RigMap& map, std::string_view model_path = {},
+                                   const std::vector<std::uint8_t>* bone_deforms = nullptr);
 // One bit per rig::Detail the features drive.
 std::uint32_t detail_mask(std::uint32_t features) noexcept;
 // Whether the skeleton can show any expression preset: a facial feature

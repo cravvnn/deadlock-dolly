@@ -591,16 +591,25 @@ def info_icon_rgba(root, scale, color, *, surface=None, binary=False) -> tk.Phot
     key = ("info_icon", size, round(s, 3), _key_colour(color), _key_colour(surface), binary)
     if key in _cache(root):
         return _cache(root)[key]
-    centre, ring, ring_half = 6.5 * s, 6.0 * s, .5 * s
-    stem, stem_half = ((6.5 * s, 5.6 * s), (6.5 * s, 9.2 * s)), .55 * s
-    dot, dot_r = (6.5 * s, 4.0 * s), .7 * s
+    centre = size / 2.0
+    t = max(1.0, float(round(s)))
+    ring_half = t / 2.0
+    ring = centre - ring_half
+    stem_w = max(1.0, float(round(1.1 * s)))
+    if (int(stem_w) ^ size) & 1:
+        stem_w += 1.0
+    stem_half = stem_w / 2.0
+    stem_y0 = centre - 0.9 * s
+    stem_y1 = centre + 2.8 * s
+    dot_y = centre - 2.6 * s
+    dot_r = max(0.65 * s, stem_half + 0.12 * s)
 
     def inside(x, y):
         if abs(math.hypot(x - centre, y - centre) - ring) <= ring_half:
             return True
-        if _segment_distance(x, y, *stem, butt=True) <= stem_half:
+        if abs(x - centre) <= stem_half and stem_y0 <= y <= stem_y1:
             return True
-        return math.hypot(x - dot[0], y - dot[1]) <= dot_r
+        return math.hypot(x - centre, y - dot_y) <= dot_r
     return _face(root, key, size, size, _covered(size, size, inside), color, surface, binary)
 
 

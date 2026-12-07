@@ -50,7 +50,7 @@ class _QuestionDialog(simpledialog.Dialog):
             area.grid(row=1, column=1, sticky="ew")
             view = tk.Text(area, width=1, height=12, wrap="word", bg=bg, fg=ui_theme.TOKENS["text"],
                            relief="flat", borderwidth=0, highlightthickness=0,
-                           font=(ui_theme.FONT_FAMILY, -dp(13)))
+                           font=fonts.font(self, "body"))
             scroll = ttk.Scrollbar(area, orient="vertical", command=view.yview)
             view.configure(yscrollcommand=scroll.set)
             scroll.pack(side="right", fill="y")
@@ -60,14 +60,14 @@ class _QuestionDialog(simpledialog.Dialog):
         elif self.kind == "warning" and self.title() == "Dolly preferences" and "\n\n" in self.message:
             explanation, detail = self.message.split("\n\n", 1)
             tk.Label(content, text=explanation, bg=bg, fg=ui_theme.TOKENS["text"],
-                     font=(ui_theme.FONT_FAMILY, -dp(13)), anchor="w", justify="left", wraplength=dp(text_width)).grid(
+                     font=fonts.font(self, "body"), anchor="w", justify="left", wraplength=dp(text_width)).grid(
                          row=1, column=1, sticky="ew")
             tk.Label(content, text=detail, bg=ui_theme.TOKENS["field"], fg=ui_theme.TOKENS["muted"],
-                     font=(ui_theme.FONT_FAMILY, -dp(12)), anchor="w", justify="left", wraplength=dp(text_width - 24),
+                     font=fonts.font(self, "small"), anchor="w", justify="left", wraplength=dp(text_width - 24),
                      padx=dp(12), pady=dp(10)).grid(row=2, column=1, sticky="ew", pady=dp((10, 0)))
         else:
             tk.Label(content, text=self.message, bg=bg, fg=ui_theme.TOKENS["text"],
-                     font=(ui_theme.FONT_FAMILY, -dp(13)), anchor="w", justify="left", wraplength=dp(text_width)).grid(
+                     font=fonts.font(self, "body"), anchor="w", justify="left", wraplength=dp(text_width)).grid(
                          row=1, column=1, sticky="ew")
         return self
 

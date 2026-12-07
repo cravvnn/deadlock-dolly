@@ -448,11 +448,22 @@ void draw_stage(ImDrawList* dl, const ImRect& canvas, Popup& popup, bool fresh) 
 
 }  // namespace
 
+void clip_popup_pause_preview(RailDesignState& d) noexcept {
+    try {
+        auto& popup = d.sandbox.clip_popup;
+        show_preview(popup, 0, 0, -1, -1);
+        popup.scrubbing = false;
+        popup.hover_id = 0;
+    } catch (...) {
+    }
+}
+
 void clip_popup_close(RailDesignState& d) noexcept {
     try {
         auto& popup = d.sandbox.clip_popup;
         show_preview(popup, 0, 0, -1, -1);
         popup.open = false;
+        popup.embedded = false;
         popup.from_dock = false;
         popup.gesture = 0;
         popup.scrubbing = false;
@@ -517,6 +528,19 @@ void OverlayPanel::escape_rail_drawers() noexcept {
     }
     // Escape also stops the Anim dock's own playback and any scrub.
     stop_anim_transport();
+    // Studio overlays dismiss in priority order before Clip Browser & Classic drawers:
+    // Settings -> Quick Search -> Clip Browser -> Swap model pick -> upward drawer -> Classic.
+    const int esc_frame = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1;
+    if (studio_settings_open_) {
+        studio_settings_open_ = false;
+        escape_handled_frame_ = esc_frame;
+        return;
+    }
+    if (studio_palette_open_) {
+        studio_palette_open_ = false;
+        escape_handled_frame_ = esc_frame;
+        return;
+    }
     if (rail_design_) {
         auto& fx = rail_design_->sandbox.fx_browser;
         if (fx.open) {
@@ -524,33 +548,32 @@ void OverlayPanel::escape_rail_drawers() noexcept {
             fx.rect = ImVec4();
             anim_.fx_add_override = false;
             anim_.fx_add_time = -1.0;
+            escape_handled_frame_ = esc_frame;
             return;
         }
         auto& popup = rail_design_->sandbox.clip_popup;
         // The popup closes first; its own Escape a moment ago already did.
         if (popup.open) {
             clip_popup_close(*rail_design_);
+            escape_handled_frame_ = esc_frame;
             return;
         }
         if (popup.escape_at >= 0 && ImGui::GetCurrentContext() &&
             ImGui::GetTime() - popup.escape_at < 0.35) {
             popup.escape_at = -1;
+            escape_handled_frame_ = esc_frame;
             return;
         }
-    }
-    // Studio overlays dismiss in priority order before Classic drawers:
-    // Quick Search -> Swap model pick -> upward drawer -> Classic drawers.
-    if (studio_palette_open_) {
-        studio_palette_open_ = false;
-        return;
     }
     if (rail_design_ && rail_design_->sandbox.swap_uid != 0) {
         rail_design_->sandbox.swap_index = ~0u;
         rail_design_->sandbox.swap_uid = 0;
+        escape_handled_frame_ = esc_frame;
         return;
     }
     if (studio_drawer_tab_ >= 0) {
         studio_drawer_tab_ = -1;
+        escape_handled_frame_ = esc_frame;
         return;
     }
     close_rail_drawers();
@@ -559,6 +582,10 @@ void OverlayPanel::escape_rail_drawers() noexcept {
 void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     clip_popup_rect_ = ImVec4();
     if (!rail_design_)
+        return;
+    // In Unified Studio, Browse clips embeds cleanly in-place inside the Right
+    // Rig card (draw_studio_clip_browser) rather than opening a floating window.
+    if (studio_layout_active(s))
         return;
     auto& d = *rail_design_;
     auto& sandbox = d.sandbox;
@@ -1508,6 +1535,746 @@ void OverlayPanel::draw_clip_popup(const EditorSnapshot& s) {
     if (freeze && popup.focus && !freezing) {
         // Hold the frame on screen (the runtime solves the shown pose), then
         // stream it like the drawer's Freeze to pose.
+        popup.playing = false;
+        show_preview(popup, uid, popup.focus, float(popup.clock), popup.in_place ? 1 : 0);
+        clips.freeze = SandboxUiState::Clips::Freeze{};
+        clips.freeze.uid = uid;
+        clips.freeze.index = index;
+        clips.freeze.waiting = true;
+        clips.freeze.deadline = now + 3.0;
+        sr::request_clip_freeze(uid);
+        popup.freeze_sent = true;
+    }
+    if (close_now)
+        clip_popup_close(d);
+}
+
+void OverlayPanel::draw_studio_clip_browser(const EditorSnapshot& s, ImVec2 origin, float width,
+                                            float height) {
+    if (!rail_design_)
+        return;
+    auto& d = *rail_design_;
+    auto& sandbox = d.sandbox;
+    auto& popup = sandbox.clip_popup;
+    auto& clips = sandbox.clips;
+    if (!popup.open)
+        return;
+    popup.embedded = true;
+    const auto scene_ptr = editor_scene_sandbox_snapshot();
+    unsigned index = ~0u;
+    if (scene_ptr) {
+        const unsigned count =
+            std::min<unsigned>(scene_ptr->count, unsigned(ss::kMaxItems));
+        for (unsigned at = 0; at < count; ++at)
+            if (scene_ptr->items[at].uid == popup.uid && scene_ptr->items[at].rig())
+                index = at;
+    }
+    // Keep the embedded Studio Clip Browser open across transient `!s.ready`
+    // dips while commands round-trip; only close if the picker opened, the hero
+    // disappeared, or selection moved to another object.
+    if (rail_picker_mode_ || (scene_ptr && (index == ~0u || sandbox.selected != index))) {
+        clip_popup_close(d);
+        return;
+    }
+    if (!scene_ptr || index == ~0u)
+        return;
+    if (!anim_view_)
+        popup.from_dock = false;
+    const ss::Item& item = scene_ptr->items[index];
+    const bool timeline_first = anim_view_;
+    const std::uint32_t uid = popup.uid;
+    auto& io = ImGui::GetIO();
+    const float sc = k::Scale();
+    const double now = ImGui::GetTime();
+    popup.frame = ImGui::GetFrameCount();
+    popup.rect = ImVec4(origin.x, origin.y, origin.x + width * sc, origin.y + height * sc);
+    auto* dl = ImGui::GetWindowDrawList();
+    const bool window_hovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows |
+                                                       ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    const bool window_focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
+
+    // Sync catalog, favorites and filtered rows.
+    {
+        const std::string dir = scene_ptr ? std::string(scene_ptr->cache_dir.data()) : std::string();
+        clip_ui::favorites_sync(clips, dir);
+        const std::string& vpk = sandbox.catalog_cache.catalog().vpk_path;
+        auto catalog = sr::clip_catalog(item.model, popup.shared, vpk.c_str());
+        if (catalog && (catalog->ready || catalog->failed || !popup.catalog ||
+                        popup.catalog->model != catalog->model))
+            popup.catalog = catalog;
+        if (popup.catalog && popup.catalog->ready && popup.catalog->shared) {
+            popup.all_model = popup.catalog->model;
+            popup.all_count = popup.catalog->rows.size();
+        }
+        if (clips.catalog && clips.catalog->ready && clips.catalog->shared &&
+            clips.catalog->model == item.model) {
+            popup.all_model = clips.catalog->model;
+            popup.all_count = clips.catalog->rows.size();
+        }
+    }
+    rebuild(popup, clips);
+    const bool ready = popup.catalog && popup.catalog->ready;
+    const bool building = !popup.catalog || (!popup.catalog->ready && !popup.catalog->failed) ||
+                          popup.catalog->shared != popup.shared;
+    const auto rig_poses = editor_scene_rig_snapshot();
+    const rig::Pose* pose = rig_poses ? rig_poses->find(uid) : nullptr;
+    std::uint32_t applied = pose ? pose->clip.id : 0u;
+    if (clips.pending_uid == uid && clips.pending_id != ~0u && now < clips.pending_until)
+        applied = clips.pending_id;
+    const bool freezing = clips.freeze.waiting || clips.freeze.streaming;
+
+    bool close_now = false;
+    bool search_active = false;
+    bool list_hovered = false;
+    std::uint32_t hovered_id = 0;
+    int clicked_index = -1;
+    bool apply_index = false;
+
+    const float preview_h = popup.preview_open ? 142.0f : 0.0f;
+    const float deck_inner = width - 2.0f * kDeckPad;
+    const float deck_h = 2.0f * kDeckPad + 18 + 4 + 18 + 8 + 18 + 8 + 30 + 6 + 18 + 10 + 30 + 6 + 30;
+    const float body_bottom = std::round(origin.y + height * sc);
+
+    k::BeginRegion(origin, width);
+    // Row 1: Hero | All | Star Favorites | 3D
+    k::BeginRow(30, 4);
+    if (k::Tab("Hero##studio-clip-hero", !popup.shared, 54))
+        popup.shared = false;
+    if (k::Tab("All##studio-clip-all", popup.shared, 44))
+        popup.shared = true;
+    k::ItemTooltip("Every hero's clips and shared animations, retargeted by bone name.");
+    {
+        char fav_count[24];
+        std::snprintf(fav_count, sizeof(fav_count), "%d", popup.filtered.favorites);
+        const float count_w = k::TextWidth(fav_count, k::Role::BodyMedium);
+        const float fav_w = std::max(54.0f, std::ceil(12.0f + 12.0f + 6.0f + count_w + 12.0f));
+        const ImRect fav_box = snap(k::Place(fav_w, 30));
+        popup.favorites_rect = rect4(fav_box);
+        ImGui::SetCursorScreenPos(fav_box.Min);
+        const bool pressed = ImGui::InvisibleButton("##studio-clip-fav", fav_box.GetSize());
+        const bool hot = ImGui::IsItemHovered();
+        if (hot)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const ImVec4 fill = popup.favorites ? t::button_default
+                            : hot           ? t::button_hover
+                                            : ImVec4(0, 0, 0, 0);
+        if (fill.w > 0.0f)
+            dl->AddRectFilled(fav_box.Min, fav_box.Max, t::U32(fill), 4 * sc);
+        if (popup.favorites)
+            dl->AddRect(ImVec2(fav_box.Min.x + .5f, fav_box.Min.y + .5f),
+                        ImVec2(fav_box.Max.x - .5f, fav_box.Max.y - .5f),
+                        t::U32(t::border_default), 4 * sc, 0, sc);
+        const float star_r = 5.0f * sc;
+        const float group_w = (10.0f + 6.0f + count_w) * sc;
+        const float start_x = std::round(fav_box.Min.x + (fav_box.GetWidth() - group_w) * .5f);
+        const ImVec2 star_c(start_x + 5.0f * sc, (fav_box.Min.y + fav_box.Max.y) * .5f);
+        const ImVec4 star_col = popup.favorites || popup.filtered.favorites > 0
+                                    ? t::camera_marker_selected
+                                : hot ? t::text_primary
+                                      : t::text_muted;
+        clip_ui::star(dl, star_c, star_r, t::U32(star_col),
+                      popup.favorites || popup.filtered.favorites > 0, 1.0f * sc);
+        const ImVec4 ink = popup.favorites || hot ? t::text_primary : t::text_muted;
+        k::PaintText(dl, k::Role::BodyMedium, fav_count,
+                     ImVec2(std::round(start_x + 16.0f * sc), fav_box.Min.y + 6 * sc), 18,
+                     t::U32(ink));
+        if (hot)
+            k::ShowTooltip("Filter to favorite clips.");
+        if (pressed)
+            popup.favorites = !popup.favorites;
+    }
+    k::Spring(44);
+    {
+        const ImRect toggle = snap(k::Place(44, 30));
+        popup.preview_rect = rect4(toggle);
+        ImGui::SetCursorScreenPos(toggle.Min);
+        const bool pressed = ImGui::InvisibleButton("##studio-clip-preview", toggle.GetSize());
+        const bool hot = ImGui::IsItemHovered();
+        ImVec4 fill = hot ? t::button_hover : t::bg_field;
+        ImVec4 edge = t::border_default;
+        ImVec4 ink = hot ? t::text_primary : t::text_muted;
+        if (popup.preview_open) {
+            fill = t::Mix(t::bg_field, t::accent_default, hot ? .34f : .24f);
+            edge = t::accent_default;
+            ink = t::text_primary;
+        }
+        dl->AddRectFilled(toggle.Min, toggle.Max, t::U32(fill), 4 * sc);
+        dl->AddRect(ImVec2(toggle.Min.x + .5f, toggle.Min.y + .5f),
+                    ImVec2(toggle.Max.x - .5f, toggle.Max.y - .5f), t::U32(edge), 4 * sc, 0, sc);
+        const float tw = k::TextWidth("3D", k::Role::BodyMedium);
+        k::PaintText(dl, k::Role::BodyMedium, "3D",
+                     ImVec2(std::round(toggle.Min.x + (toggle.GetWidth() - tw * sc) * .5f),
+                            toggle.Min.y + 6 * sc),
+                     18, t::U32(ink));
+        if (hot)
+            k::ShowTooltip(popup.preview_open
+                               ? "Hide the inline 3D stick-figure preview."
+                               : "Show an inline 3D stick-figure preview above the deck.");
+        if (pressed)
+            popup.preview_open = !popup.preview_open;
+    }
+    k::EndRow();
+    k::VGap(8);
+
+    // Row 2: Search + live count
+    k::BeginRow(30, 8);
+    constexpr float count_width = 68.0f;
+    const auto clear_box = [sc](const ImVec4& f) {
+        return ImRect(ImVec2(f.z - 28 * sc, f.y + 5 * sc), ImVec2(f.z - 8 * sc, f.w - 5 * sc));
+    };
+    if (popup.search[0] && popup.search_rect.z > popup.search_rect.x && window_hovered &&
+        ImGui::IsMouseClicked(0) && clear_box(popup.search_rect).Contains(io.MousePos)) {
+        popup.search[0] = 0;
+        if (ImGui::GetActiveID())
+            ImGui::ClearActiveID();
+    }
+    k::InputField("##studio-clip-search", popup.search, int(sizeof(popup.search)),
+                  k::Avail() - count_width - 8);
+    search_active = ImGui::IsItemActive();
+    const ImRect field = snap(ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()));
+    popup.search_rect = rect4(field);
+    if (!popup.search[0] && !search_active) {
+        char hint[64];
+        if (ready)
+            std::snprintf(hint, sizeof(hint), "Search %s clips",
+                          grouped(popup.catalog->rows.size()).c_str());
+        else
+            std::snprintf(hint, sizeof(hint), "Search clips");
+        k::PaintText(dl, k::Role::BodyMedium, hint,
+                     ImVec2(field.Min.x + 13 * sc, field.Min.y + 6 * sc), 18, t::U32(t::text_dim));
+    }
+    if (popup.search[0]) {
+        const ImRect clear = clear_box(popup.search_rect);
+        const bool hot = window_hovered && clear.Contains(io.MousePos);
+        if (hot)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        const ImVec2 c((clear.Min.x + clear.Max.x) * .5f, (clear.Min.y + clear.Max.y) * .5f);
+        if (hot)
+            dl->AddCircleFilled(c, 9 * sc, t::U32(t::button_hover), 16);
+        const float arm = 3.5f * sc;
+        const ImU32 ink = t::U32(hot ? t::text_primary : t::text_muted);
+        dl->AddLine(ImVec2(c.x - arm, c.y - arm), ImVec2(c.x + arm, c.y + arm), ink, 1.4f * sc);
+        dl->AddLine(ImVec2(c.x - arm, c.y + arm), ImVec2(c.x + arm, c.y - arm), ink, 1.4f * sc);
+    }
+    {
+        char text[48];
+        if (ready || popup.catalog)
+            std::snprintf(text, sizeof(text), "%s",
+                          grouped(popup.filtered.visible.size()).c_str());
+        else
+            std::snprintf(text, sizeof(text), "-");
+        k::Text(text, t::text_muted, k::Role::Small, 18, count_width, k::Align::Right);
+    }
+    k::EndRow();
+    k::VGap(6);
+
+    // Row 3: Compact Category + Status dropdowns
+    {
+        std::array<std::string, cb::kCategoryFacets> cat_storage;
+        std::array<const char*, cb::kCategoryFacets> cat_labels{};
+        int cat_sel = 0;
+        for (int at = 0; at < cb::kCategoryFacets; ++at) {
+            const int facet = kCategoryOrder[at];
+            const char* name =
+                facet == 0 ? "All categories" : sr::kClipCategoryLabels[std::size_t(facet - 1)];
+            if (ready) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%s (%d)", name,
+                              popup.filtered.category_counts[facet]);
+                cat_storage[std::size_t(at)] = buf;
+            } else {
+                cat_storage[std::size_t(at)] = name;
+            }
+            cat_labels[std::size_t(at)] = cat_storage[std::size_t(at)].c_str();
+            if (popup.category == facet)
+                cat_sel = at;
+        }
+        std::array<std::string, cb::kBadgeFacets> badge_storage;
+        std::array<const char*, cb::kBadgeFacets> badge_labels{};
+        for (int facet = 0; facet < cb::kBadgeFacets; ++facet) {
+            const char* name =
+                facet == 0 ? "All status" : cb::badge_label(cb::Badge(facet - 1));
+            if (ready) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%s (%d)", name,
+                              popup.filtered.badge_counts[facet]);
+                badge_storage[std::size_t(facet)] = buf;
+            } else {
+                badge_storage[std::size_t(facet)] = name;
+            }
+            badge_labels[std::size_t(facet)] = badge_storage[std::size_t(facet)].c_str();
+        }
+        k::BeginRow(30, 6);
+        const float cat_w = std::floor((width - 6.0f) * 0.58f);
+        const float status_w = width - 6.0f - cat_w;
+        const int picked_cat = f::Combo("##studio-clip-cat", cat_sel, cat_labels.data(),
+                                        cb::kCategoryFacets, cat_labels[std::size_t(cat_sel)],
+                                        cat_w);
+        if (picked_cat >= 0 && picked_cat < cb::kCategoryFacets)
+            popup.category = kCategoryOrder[picked_cat];
+        const int picked_badge = f::Combo("##studio-clip-status", popup.badge, badge_labels.data(),
+                                          cb::kBadgeFacets,
+                                          badge_labels[std::size_t(std::clamp(popup.badge, 0,
+                                                                              cb::kBadgeFacets - 1))],
+                                          status_w);
+        if (picked_badge >= 0 && picked_badge < cb::kBadgeFacets)
+            popup.badge = picked_badge;
+        k::EndRow();
+    }
+    k::VGap(8);
+
+    const float top_used = k::CursorY();
+    const bool show_inline_preview =
+        popup.preview_open && (height - top_used >= preview_h + 8.0f + kDeckGap + deck_h + 56.0f);
+    const float reserve_bottom =
+        (show_inline_preview ? preview_h + 8.0f : 0.0f) + kDeckGap + deck_h;
+    const float list_h = std::max(36.0f, height - top_used - reserve_bottom);
+    const ImRect box = snap(k::Place(0, list_h));
+    k::EndRegion();
+
+    popup.list_rect = rect4(box);
+    dl->AddRectFilled(box.Min, box.Max, t::U32(t::bg_field), 6 * sc);
+    list_hovered = ImGui::IsMouseHoveringRect(box.Min, box.Max) && window_hovered;
+    const int count = int(popup.filtered.visible.size());
+    popup.first_row_rect = popup.first_star_rect = ImVec4();
+    if (!count) {
+        const char* text = !popup.catalog || (!popup.catalog->ready && !popup.catalog->failed)
+                               ? "Reading this character's clips..."
+                           : popup.catalog->failed ? "Clips are unavailable for this model."
+                           : popup.favorites       ? "No favorite clips here yet. Click a star."
+                                                   : "No clips match these filters.";
+        const float w = k::TextWidth(text, k::Role::Small);
+        k::PaintText(dl, k::Role::Small, text,
+                     ImVec2(std::round(box.Min.x + (box.GetWidth() / sc - w) * .5f * sc),
+                            box.Min.y + 18 * sc),
+                     18, t::U32(t::text_dim));
+    } else {
+        ImGui::SetCursorScreenPos(ImVec2(box.Min.x + 4 * sc, box.Min.y + 4 * sc));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8 * sc);
+        ImGui::BeginChild("##studio-clip-list",
+                          ImVec2(box.GetWidth() - 6 * sc, box.GetHeight() - 8 * sc),
+                          ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+        const float row_h = std::round(kRowHeight * sc);
+        if (popup.scroll_to_cursor && popup.cursor >= 0) {
+            const float top = popup.cursor * row_h;
+            const float scroll = ImGui::GetScrollY();
+            const float view = ImGui::GetWindowHeight();
+            if (top < scroll)
+                ImGui::SetScrollY(top);
+            else if (top + row_h > scroll + view)
+                ImGui::SetScrollY(top + row_h - view);
+            popup.scroll_to_cursor = false;
+        }
+        const float usable = ImGui::GetContentRegionAvail().x - 4 * sc;
+        ImGuiListClipper clipper;
+        clipper.Begin(count, row_h);
+        bool first_row = true;
+        while (clipper.Step()) {
+            for (int at = clipper.DisplayStart; at < clipper.DisplayEnd; ++at) {
+                const auto& row = popup.catalog->rows[popup.filtered.visible[std::size_t(at)]];
+                const ImVec2 min = ImGui::GetCursorScreenPos();
+                const ImRect rect(ImVec2(std::round(min.x), std::round(min.y)),
+                                  ImVec2(std::round(min.x + usable), std::round(min.y + row_h)));
+                bool hovered = false;
+                ImVec4 star{};
+                const int click = list_row(rect, row, at == popup.cursor, row.id == applied,
+                                           clips.favorites.count(row.id) != 0, popup.shared,
+                                           hovered, &star);
+                ImGui::SetCursorScreenPos(ImVec2(min.x, min.y + row_h));
+                if (first_row) {
+                    popup.first_row_rect = rect4(rect);
+                    popup.first_star_rect = star;
+                    first_row = false;
+                }
+                if (hovered && list_hovered)
+                    hovered_id = row.id;
+                if (click == 2)
+                    clip_ui::toggle_favorite(clips, row.id);
+                else if (click == 1)
+                    clicked_index = at;
+                else if (click == 3)
+                    clicked_index = at, apply_index = true;
+            }
+        }
+        clipper.End();
+        ImGui::EndChild();
+        ImGui::PopStyleVar(2);
+    }
+
+    // Keyboard navigation and selection.
+    const bool keys = window_focused || window_hovered;
+    if (keys && popup.catalog && !popup.filtered.visible.empty()) {
+        int step = 0;
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
+            step = 1;
+        else if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
+            step = -1;
+        if (step) {
+            int start = popup.cursor;
+            if (start < 0 && hovered_id)
+                for (int at = 0; at < count; ++at)
+                    if (popup.catalog->rows[popup.filtered.visible[std::size_t(at)]].id ==
+                        hovered_id)
+                        start = at;
+            popup.cursor = start < 0 ? (step > 0 ? 0 : count - 1)
+                                     : std::clamp(start + step, 0, count - 1);
+            popup.selected =
+                popup.catalog->rows[popup.filtered.visible[std::size_t(popup.cursor)]].id;
+            popup.scroll_to_cursor = true;
+            popup.hover_id = 0;
+            hovered_id = 0;
+        }
+        if (popup.cursor >= 0 && !search_active &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
+             ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))) {
+            clicked_index = popup.cursor;
+            apply_index = true;
+        }
+    }
+    if (clicked_index >= 0 && clicked_index < count) {
+        popup.cursor = clicked_index;
+        popup.selected = popup.catalog->rows[popup.filtered.visible[std::size_t(clicked_index)]].id;
+        popup.hover_since = now - kHoverDelay;
+    }
+
+    // Focus: hovered row, else selection, else committed clip.
+    if (popup.freeze_sent && !freezing) {
+        popup.freeze_sent = false;
+        popup.selected = 0;
+        popup.cursor = -1;
+    }
+    {
+        if (hovered_id != popup.hover_id) {
+            popup.hover_id = hovered_id;
+            popup.hover_since = now;
+        }
+        std::uint32_t want = popup.focus;
+        int source = popup.focus_source;
+        if (hovered_id) {
+            if (now - popup.hover_since >= kHoverDelay || popup.selected == hovered_id) {
+                want = hovered_id;
+                source = 1;
+            }
+        } else if (popup.selected && popup.selected != applied) {
+            want = popup.selected;
+            source = 2;
+        } else if (applied) {
+            want = applied;
+            source = 3;
+        } else {
+            want = 0;
+            source = 0;
+        }
+        if (want != popup.focus) {
+            popup.focus = want;
+            popup.clock = 0;
+            popup.scrubbing = false;
+            if (source != 1 && want) {
+                const auto timeline = editor_scene_anim_snapshot();
+                anim::ClipLayer layers[2];
+                const std::size_t lcount =
+                    timeline ? anim::clip_layers(*timeline, uid, anim_panel_time(), layers) : 0u;
+                if (lcount) {
+                    const std::size_t dom = lcount == 2 && layers[1].weight >= 0.5f ? 1 : 0;
+                    if (!layers[dom].hold && layers[dom].strip &&
+                        layers[dom].strip->clip_id == want) {
+                        popup.loop = layers[dom].strip->loop;
+                        popup.in_place = layers[dom].strip->in_place;
+                    }
+                }
+            }
+        }
+        popup.focus_source = source;
+    }
+    const sr::ClipRow* focus_row = find_row(popup, popup.focus);
+    float duration = focus_row ? focus_row->duration : 0.0f;
+    if (popup.pose_id == popup.focus && popup.pose_state == int(sr::ClipPoseState::Ready) &&
+        popup.pose.duration > 0)
+        duration = popup.pose.duration;
+
+    // Clock and live previews.
+    {
+        sr::ClipStatus status{};
+        if (popup.focus_source == 3 && sr::clip_status(uid, status) && status.clip_id == applied &&
+            !status.preview)
+            popup.clock = status.time;
+        else if (popup.playing && !popup.scrubbing && !freezing && popup.focus)
+            popup.clock += double(std::clamp(io.DeltaTime, 0.0f, 0.1f)) * double(popup.speed);
+        if (duration > 0) {
+            if (!popup.loop)
+                popup.clock = std::clamp(popup.clock, 0.0, double(duration));
+            else if (popup.in_place && popup.clock >= double(duration))
+                popup.clock = std::fmod(popup.clock, double(duration));
+            else if (popup.clock > double(rig::kClipMaxTime) * .5)
+                popup.clock = std::fmod(popup.clock, double(duration));
+        }
+        popup.clock = std::clamp(popup.clock, 0.0, double(rig::kClipMaxTime));
+        if (popup.focus && popup.focus_source != 3)
+            show_preview(popup, uid, popup.focus, float(popup.clock), popup.in_place ? 1 : 0);
+        else if (!freezing)
+            show_preview(popup, 0, 0, -1, -1);
+
+        const auto info = sr::rig_info(uid);
+        if (info && (popup.stick_uid != uid || popup.stick.skeleton_size != info->parents.size())) {
+            popup.stick = cb::build_stick_rig(info->parents, info->classes);
+            popup.stick_uid = uid;
+            const auto bounds = cb::stick_bounds(popup.stick, info->world_origins);
+            popup.radius = bounds.valid ? std::max(bounds.radius(), 12.0f) : 0.0f;
+            popup.height = bounds.valid ? bounds.max[2] - bounds.min[2] : 0.0f;
+        }
+        if (popup.focus && info) {
+            const auto started = std::chrono::steady_clock::now();
+            const auto st = sr::sample_clip_pose(uid, popup.focus, popup.clock, popup.loop,
+                                                 popup.in_place, popup.pose);
+            popup.sample_ms = std::chrono::duration<double, std::milli>(
+                                  std::chrono::steady_clock::now() - started)
+                                  .count();
+            if (st == sr::ClipPoseState::Ready) {
+                popup.pose_id = popup.focus;
+                popup.pose_state = int(st);
+                if (!(popup.radius > 0)) {
+                    const auto bounds = cb::stick_bounds(popup.stick, popup.pose.positions);
+                    popup.radius = bounds.valid ? std::max(bounds.radius(), 12.0f) : 0.0f;
+                    popup.height = bounds.valid ? bounds.max[2] : 0.0f;
+                }
+            } else if (popup.pose_id != popup.focus || st == sr::ClipPoseState::Failed) {
+                popup.pose_state = int(st);
+            }
+        } else if (!popup.focus) {
+            popup.pose_state = -1;
+            popup.pose_id = 0;
+            popup.pose.positions.clear();
+            popup.projected = cb::Projected{};
+        }
+    }
+
+    // Inline 3D stick-figure preview above the deck when toggled on and room allows.
+    const bool fresh =
+        popup.pose_id == popup.focus && popup.pose_state == int(sr::ClipPoseState::Ready);
+    popup.canvas_rect = ImVec4();
+    const float deck_top = std::max(
+        box.Max.y + (show_inline_preview ? (preview_h + 8.0f) * sc : 0.0f) + kDeckGap * sc,
+        body_bottom - deck_h * sc);
+    if (show_inline_preview) {
+        const ImRect canvas = snap(ImRect(ImVec2(origin.x, deck_top - (preview_h + 8.0f) * sc),
+                                          ImVec2(origin.x + width * sc, deck_top - 8.0f * sc)));
+        popup.canvas_rect = rect4(canvas);
+        draw_stage(dl, canvas, popup, fresh || popup.pose_state == int(sr::ClipPoseState::Loading));
+        dl->AddRect(ImVec2(canvas.Min.x + .5f, canvas.Min.y + .5f),
+                    ImVec2(canvas.Max.x - .5f, canvas.Max.y - .5f), t::U32(t::border_default),
+                    6.0f * sc, 0, 1.0f);
+        ImGui::SetCursorScreenPos(canvas.Min);
+        ImGui::InvisibleButton("##studio-clip-canvas", canvas.GetSize());
+        const bool canvas_hover = ImGui::IsItemHovered();
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(0, 0.0f)) {
+            popup.gesture = 3;
+            cb::orbit_drag(popup.orbit, io.MouseDelta.x, io.MouseDelta.y, sc);
+        } else if (popup.gesture == 3 && !ImGui::IsItemActive()) {
+            popup.gesture = 0;
+        }
+        if (canvas_hover && ImGui::IsMouseDoubleClicked(0))
+            cb::orbit_reset(popup.orbit);
+        if (canvas_hover && io.MouseWheel != 0.0f) {
+            cb::orbit_wheel(popup.orbit, io.MouseWheel);
+            io.MouseWheel = 0.0f;
+        }
+    }
+
+    // Compact bottom deck: clip info, Time, playback, Speed, actions.
+    bool apply = apply_index && !timeline_first;
+    bool chain = apply_index && timeline_first;
+    bool freeze = false;
+    {
+        const ImRect deck = snap(ImRect(ImVec2(origin.x, deck_top),
+                                        ImVec2(origin.x + width * sc, deck_top + deck_h * sc)));
+        popup.deck_rect = rect4(deck);
+        dl->AddRectFilled(deck.Min, deck.Max, t::U32(t::bg_window), 6 * sc);
+        dl->AddRect(ImVec2(deck.Min.x + .5f, deck.Min.y + .5f),
+                    ImVec2(deck.Max.x - .5f, deck.Max.y - .5f), t::U32(t::border_soft), 6 * sc, 0,
+                    1.0f);
+        k::BeginRegion(ImVec2(std::round(deck.Min.x + kDeckPad * sc),
+                              std::round(deck.Min.y + kDeckPad * sc)),
+                       deck_inner);
+        {
+            const cb::Badge badge = focus_row ? cb::classify(*focus_row) : cb::Badge::Ok;
+            const float bw = focus_row ? badge_width(badge) : 0.0f;
+            k::BeginRow(18, 8);
+            const char* name = focus_row ? focus_row->name.c_str() : "No clip";
+            const std::string fitted =
+                clip_ui::fit(name, k::Avail() - (bw ? bw + 8 : 0), k::Role::BodyMedium);
+            k::Text(fitted.c_str(), focus_row ? t::text_primary : t::text_dim,
+                    k::Role::BodyMedium, 18, k::HUG);
+            if (focus_row) {
+                k::ItemTooltip(focus_row->path.c_str());
+                k::Spring(bw);
+                const ImRect r = k::Place(bw, 16);
+                paint_badge(dl, r.Min, badge);
+            }
+            k::EndRow();
+        }
+        k::VGap(4);
+        {
+            char line[192];
+            if (focus_row) {
+                const std::uint32_t frames =
+                    fresh && popup.pose.frames ? popup.pose.frames : focus_row->frames;
+                char bones[64];
+                if (fresh && popup.pose.bones)
+                    std::snprintf(bones, sizeof(bones), "%u / %u bones%s", popup.pose.matched,
+                                  popup.pose.bones, popup.pose.retargeted ? " (retargeted)" : "");
+                else
+                    std::snprintf(bones, sizeof(bones), "Bones -");
+                std::snprintf(line, sizeof(line),
+                              "%s  \xC2\xB7  %u frame%s  \xC2\xB7  %.2f s  \xC2\xB7  %s",
+                              focus_row->owner.empty() ? (item.name[0] ? item.name : "Own")
+                                                       : focus_row->owner.c_str(),
+                              frames, frames == 1 ? "" : "s", double(duration), bones);
+            } else {
+                std::snprintf(line, sizeof(line), "%s",
+                              building ? "Indexing this character's clips..."
+                                       : "Hover or select a clip to preview it.");
+            }
+            k::BeginRow(18, 8);
+            const std::string fitted_line = clip_ui::fit(line, k::Avail(), k::Role::Small);
+            k::Text(fitted_line.c_str(), t::text_muted, k::Role::Small, 18, k::HUG);
+            if (focus_row)
+                k::ItemTooltip(focus_row->path.c_str());
+            k::EndRow();
+        }
+        k::VGap(8);
+        const bool active = popup.focus != 0;
+        {
+            const float shown_max = std::max(duration, 0.01f);
+            float shown = duration > 0 ? float(std::fmod(popup.clock, double(shown_max))) : 0.0f;
+            if (!popup.loop)
+                shown = std::min(float(popup.clock), shown_max);
+            f::SliderOpts opts;
+            const std::uint32_t frames = focus_row ? focus_row->frames : 0u;
+            opts.snapStep = frames > 1 && duration > 0 ? duration / float(frames - 1) : 0.0f;
+            opts.disabled = !active || duration <= 0 || popup.focus_source == 3;
+            const f::Edit e = f::SliderLine("Time##studio-clip-time", &shown, 0.0f, shown_max,
+                                            "%.2f s", 40, 0, opts);
+            if ((e.active || e.changed) && !opts.disabled) {
+                popup.scrubbing = e.active;
+                popup.clock = double(std::clamp(shown, 0.0f, duration));
+            } else if (popup.scrubbing && !e.active) {
+                popup.scrubbing = false;
+            }
+        }
+        k::VGap(8);
+        {
+            k::BeginRow(30, 8);
+            const bool play = !popup.playing;
+            if (k::Button(play ? "Play##studio-clip-play" : "Pause##studio-clip-play", 60,
+                          k::Btn::Secondary, !active || popup.focus_source == 3))
+                popup.playing = !popup.playing;
+            const bool loop_changed = k::Checkbox("Loop##studio-clip-loop", &popup.loop, !active);
+            k::HGap(2);
+            const bool in_place_changed =
+                k::Checkbox("In place##studio-clip-in-place", &popup.in_place, !active);
+            k::EndRow();
+            if ((loop_changed || in_place_changed) && active && !d.measuring &&
+                popup.focus_source != 1) {
+                const auto timeline = editor_scene_anim_snapshot();
+                anim::ClipLayer layers[2];
+                const std::size_t lcount =
+                    timeline ? anim::clip_layers(*timeline, uid, anim_panel_time(), layers) : 0u;
+                int at = -1;
+                if (lcount) {
+                    const std::size_t dom = lcount == 2 && layers[1].weight >= 0.5f ? 1 : 0;
+                    if (!layers[dom].hold && layers[dom].index < timeline->strips.size() &&
+                        timeline->strips[layers[dom].index].clip_id == popup.focus)
+                        at = int(layers[dom].index);
+                }
+                if (at >= 0) {
+                    const anim::Strip& strip = timeline->strips[std::size_t(at)];
+                    clip_ui::edit_strip(d, strip, at, loop_changed ? popup.loop : strip.loop,
+                                        in_place_changed ? popup.in_place : strip.in_place,
+                                        strip.speed);
+                } else if (popup.focus_source == 3 && applied && applied == popup.focus) {
+                    const bool paused = pose && pose->clip.id == applied && pose->clip.paused;
+                    clip_ui::send(d, index, applied, float(popup.clock), popup.speed, popup.loop,
+                                  popup.in_place, paused, false);
+                }
+            }
+        }
+        k::VGap(6);
+        {
+            f::SliderOpts opts = f::Resets(1.0f, f::Map::Log);
+            opts.disabled = !active;
+            f::SliderLine("Speed##studio-clip-speed", &popup.speed, rig::kClipSpeedMin,
+                          rig::kClipSpeedMax, "%.2fx", 40, 0, opts);
+            popup.speed = std::clamp(popup.speed, rig::kClipSpeedMin, rig::kClipSpeedMax);
+        }
+        k::VGap(10);
+        {
+            const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
+            const float half = (k::Avail() - 6.0f) * 0.5f;
+            k::BeginRow(30, 6);
+            if (timeline_first) {
+                if (k::Button("+ Add to timeline###studio-clip-chain", half, k::Btn::Primary,
+                              !target))
+                    chain = true;
+                popup.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                          ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+                k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
+                if (k::Button("Apply##studio-clip-apply", half, k::Btn::Secondary, !target))
+                    apply = true;
+            } else {
+                if (k::Button("Apply##studio-clip-apply", half, k::Btn::Primary, !target))
+                    apply = true;
+                if (k::Button("+ Chain###studio-clip-chain", half, k::Btn::Secondary, !target))
+                    chain = true;
+                popup.chain_rect = ImVec4(ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y,
+                                          ImGui::GetItemRectMax().x, ImGui::GetItemRectMax().y);
+                k::ItemTooltip(clip_ui::chain_tooltip(d, uid).c_str());
+            }
+            k::EndRow();
+            k::VGap(6);
+            k::BeginRow(30, 6);
+            const float back_w = 64.0f;
+            if (k::Button(freezing ? "Freezing...##studio-clip-freezing"
+                                   : "Freeze to pose###studio-clip-freeze",
+                          k::Avail() - back_w - 6.0f, k::Btn::Secondary,
+                          !popup.focus || freezing))
+                freeze = true;
+            if (k::Button("Back##studio-clip-close-button", back_w, k::Btn::Secondary))
+                close_now = true;
+            k::EndRow();
+        }
+        k::EndRegion();
+    }
+
+    if ((window_focused || window_hovered) && !search_active &&
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        close_now = true;
+        popup.escape_at = now;
+    }
+
+    // Commits.
+    const std::uint32_t target = popup.selected ? popup.selected : popup.focus;
+    if (apply && target) {
+        const std::uint32_t id =
+            apply_index && popup.cursor >= 0
+                ? popup.catalog->rows[popup.filtered.visible[std::size_t(popup.cursor)]].id
+                : target;
+        if (clip_ui::send(d, index, id, 0.0f, popup.speed, popup.loop, popup.in_place, false,
+                          false)) {
+            clip_ui::note_applied(clips, uid, id, now);
+            popup.selected = id;
+            popup.playing = true;
+        }
+    }
+    if (chain && target) {
+        const std::uint32_t id =
+            popup.cursor >= 0 && popup.cursor < int(popup.filtered.visible.size())
+                ? popup.catalog->rows[popup.filtered.visible[std::size_t(popup.cursor)]].id
+                : target;
+        if (clip_ui::chain(d, index, uid, id, popup.speed, popup.loop, popup.in_place))
+            popup.selected = id;
+    }
+    if (freeze && popup.focus && !freezing) {
         popup.playing = false;
         show_preview(popup, uid, popup.focus, float(popup.clock), popup.in_place ? 1 : 0);
         clips.freeze = SandboxUiState::Clips::Freeze{};

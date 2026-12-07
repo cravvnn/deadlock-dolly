@@ -45,6 +45,8 @@ std::string lowered(std::string_view text) {
 
 std::string model_key(std::string_view model) {
     std::string key = lowered(model);
+    if (key.rfind("models/dolly_stock/", 0) == 0)
+        key.erase(7, 12);
     if (key.size() > 2 && key.compare(key.size() - 2, 2, "_c") == 0)
         key.resize(key.size() - 2);
     return key;
@@ -604,10 +606,11 @@ private:
                           std::shared_ptr<const rig::ClothFeModel>& cloth) {
         if (!shape || !shape->bind || shape->model.empty())
             return false;
+        const std::string canonical = model_key(shape->model);
         ModelRules rules;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            const auto it = constraint_lists_.find(shape->model);
+            const auto it = constraint_lists_.find(canonical);
             if (it != constraint_lists_.end())
                 rules = it->second;
         }
@@ -616,7 +619,7 @@ private:
             if (!lib)
                 return false;
             std::vector<std::uint8_t> bytes;
-            if (!lib->read(shape->model + "_c", bytes))
+            if (!lib->read(canonical + "_c", bytes))
                 return false;
             rig::ModelResource model;
             if (!rig::load_model_resource(bytes.data(), bytes.size(), model))
@@ -637,7 +640,7 @@ private:
             std::lock_guard<std::mutex> lock(mutex_);
             if (constraint_lists_.size() >= kMaxConstraintModels)
                 constraint_lists_.clear();
-            constraint_lists_.emplace(shape->model, rules);
+            constraint_lists_.emplace(canonical, rules);
         }
         cloth = rules.cloth;
         out = bind_model_constraints(*rules.list, *shape->bind);
@@ -650,8 +653,9 @@ private:
         const auto lib = library(std::string(), nullptr);
         if (!lib)
             return {};
+        const std::string canonical = model_key(model);
         std::vector<std::uint8_t> bytes;
-        if (!lib->read(model + "_c", bytes))
+        if (!lib->read(canonical + "_c", bytes))
             return {};
         auto groups = std::make_shared<rig::MeshGroups>();
         if (!rig::load_mesh_groups(bytes.data(), bytes.size(), *groups))

@@ -599,7 +599,7 @@ Evaluation (every game tick, `anim::` mirrored by `anim_timeline.py`):
 ## Editor actions
 
 Appended after `set_weather_quality` (148). C++ appends the same names to
-`EditorAction` and sets `kEditorActionLast) == 211` (210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
+`EditorAction` and sets `kEditorActionLast) == 212` (211 before the placed object rename action, 210 before the Browse FX favorite action, 208 before the weather surface extras actions, 206 before the camera ease and Anim clipboard actions, 198 before the sky and fog actions, 197 before the reference SFX export action, 196 before the Stage settings action, 194 before the camera cut actions, 193 before the prop attachment action, 191 before the Stage FX actions, 187 before the cinematography pack actions, 184 before the filmmaker pack actions, 183 before the light softness action, 179 before the Anim timeline actions, 177 before the appearance actions, 176 before the limb IK action, 175 before the hands / face / extras action, 174 before the cloth action, 172 before the clip actions, 171 before the idle
 preset action, 168 before the stage 3 rig actions).
 
 | id | action | value | pose |
@@ -667,6 +667,7 @@ preset action, 168 before the stage 3 rig actions).
 | 209 | `set_lens_motion_reaction` | lens Motion reaction `0..1` (`0` = the legacy lens) | no pose; published in the `DLYLENS1` ABI 2 extras |
 | 210 | `set_wet_ground` | Wet ground `0..1` (`0` = off) | no pose; published in the `DLYLENS1` ABI 2 extras |
 | 211 | `scene_anim_fx_favorite` | `vpk_particles.idx` row id | no pose; toggles the effect's Browse FX star (`user_fx_favorites.json` plus a rewritten index the popup reloads); a user setting, never an Undo step |
+| 212 | `scene_sandbox_rename` | placed index (`0..63`) | `pose[0..5]` six little-endian uint32 words from `camera_cuts::encode_name` (up to 23 UTF-8 bytes), `pose[6] = 0`; one Undo step persisted in `Project.objects` |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 

@@ -29,6 +29,8 @@ std::string model_key(std::string_view model) {
     std::string key(model);
     for (char& c : key)
         c = c == '\\' ? '/' : char(std::tolower(static_cast<unsigned char>(c)));
+    if (key.rfind("models/dolly_stock/", 0) == 0)
+        key.erase(7, 12);
     if (key.size() > 2 && key.compare(key.size() - 2, 2, "_c") == 0)
         key.resize(key.size() - 2);
     return key;

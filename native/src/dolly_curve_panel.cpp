@@ -2957,14 +2957,14 @@ void OverlayPanel::draw_curve_source_header(const EditorSnapshot& state) {
     static constexpr k::HelpRow kCurveHelpEdit[]{
         {"Drag key dot", "Edit value (and time on Move / Face)"},
         {"Drag gold handles", "Shape 2D Bezier ease (-0.5 to 1.5, all axes)"},
-        {"F9", "Easy Ease selected key"},
-        {"Esc / Right-click", "Cancel active drag"}};
+        {"[F9]", "Easy Ease selected key"},
+        {"[Esc] / Right-click", "Cancel active drag"}};
     static constexpr k::HelpRow kCurveHelpView[]{
-        {"Space", "Play / stop cinematic or timeline"},
+        {"[Space]", "Play / stop cinematic or timeline"},
         {"Drag ruler / playhead", "Scrub time live across the curve"},
-        {"Shift+`", "Expand / restore Curves fullscreen"},
-        {"Wheel", "Zoom time around pointer"},
-        {"Right-drag", "Pan time"},
+        {"[Shift]+[`]", "Expand / restore Curves fullscreen"},
+        {"[Wheel]", "Zoom time around pointer"},
+        {"[RMB] drag", "Pan time"},
         {"Fit / double-click ruler", "Fit curves and handles to view"},
         {"Normalize", "Overlay channels on 0-100% scale"}};
     static constexpr k::HelpSection kCurveHelp[]{

@@ -368,14 +368,24 @@ class Backdrop:
     def _resize(self, size) -> None:
         self._size = size
         self._cover = cover_scale(*size)
-        self._build_base(size)
-        self.display = None
-        if self._bands:
-            try:
-                self.display = self._render_picture(size)
-            except (OSError, ValueError, KeyError, IndexError, tk.TclError):
-                LOG.warning("Could not prepare the backdrop picture; showing the plain gradient", exc_info=True)
-                self._bands = []
+        cache = getattr(self, "_size_cache", None)
+        if cache is None:
+            cache = self._size_cache = {}
+        cached = cache.get(size)
+        if cached is not None and (not self._bands or cached[1] is not None):
+            self.base_runs, self.display = cached
+        else:
+            self._build_base(size)
+            self.display = None
+            if self._bands:
+                try:
+                    self.display = self._render_picture(size)
+                except (OSError, ValueError, KeyError, IndexError, tk.TclError):
+                    LOG.warning("Could not prepare the backdrop picture; showing the plain gradient", exc_info=True)
+                    self._bands = []
+            if len(cache) >= 6:
+                cache.pop(next(iter(cache)))
+            cache[size] = (self.base_runs, self.display)
         for surface in self.surfaces:
             surface.dirty = True
 

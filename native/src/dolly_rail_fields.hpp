@@ -105,7 +105,7 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
 // applies when released.
 // 30 tall.
 Edit DragField(const char* id, double* v, double speed, double reset, float w = 0.0f,
-               bool disabled = false, double snapStep = 0.0);
+               bool disabled = false, double snapStep = 0.0, bool centered = false);
 
 // The real overlay's chrome-less DragFloat cells (Campaths Arrive / Bank) over the screen rect `r`: drag sideways
 // with the scrub keys, double-click to type in a field over the cell, clamped to

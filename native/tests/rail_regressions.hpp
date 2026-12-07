@@ -113,8 +113,8 @@ static void rail_motion_regressions() {
             });
             ImGui::Render();
             require(lines >= 4 && one == 1 && box.y > single.y &&
-                        std::abs(box.y - std::round((16.0f * float(lines) + 12.0f) * ks)) <= 1.0f &&
-                        box.y >= std::round(76.0f * ks) - 1.0f && box.x <= 320.0f * ks + 1.0f,
+                        std::abs(box.y - std::round((16.0f * float(lines) + 16.0f) * ks)) <= 1.0f &&
+                        box.y >= std::round(80.0f * ks) - 1.0f && box.x <= 324.0f * ks + 1.0f,
                     "Tooltip: a four-line tooltip is not measured for all of its lines");
             require(wrapped >= 3 && blank == 3,
                     "Tooltip: explicit paragraphs, wraps and blank lines are miscounted");
@@ -2468,9 +2468,11 @@ static void scene_gizmo_regressions(const char* output) {
         snapshot.pose = {double(hero.position[0]) - 800.0, double(hero.position[1]),
                          double(hero.position[2]) + 100.0, 7, 0, 0, 1.0};
         settle(10);
-        require(arrow_px(1) >= 54.0f * s && arrow_px(1) <= 76.0f * s &&
-                    arrow_px(2) >= 50.0f * s,
-                "Scene gizmo: the arrows shrank at 800 units");
+        // Default constant-screen-space is OFF, so at 800 units arrows scale
+        // naturally in 3D perspective while staying legible and draggable.
+        require(arrow_px(1) >= 24.0f * s && arrow_px(1) <= 76.0f * s &&
+                    arrow_px(2) >= 24.0f * s,
+                "Scene gizmo: the arrows disappeared at 800 units");
         hover_tip(1);
         capture("stage39_gizmo_character_far_warp");
         const double z0 = hero.position[2];
@@ -4222,9 +4224,17 @@ static void rig_tab_regressions(const char* output) {
                                           transform.quat[3]};
         const double centre[3]{info->world_origins[11 * 3], info->world_origins[11 * 3 + 1],
                                info->world_origins[11 * 3 + 2]};
+        const double dx = centre[0] - camera.pose[0], dy = centre[1] - camera.pose[1],
+                     dz = centre[2] - camera.pose[2];
+        const double dist = std::max(8.0, std::sqrt(dx * dx + dy * dy + dz * dz));
+        const double half_fov =
+            std::clamp(camera.horizontal_fov, 1.0, 170.0) * 0.5 * 3.14159265358979323846 / 180.0;
+        const double px_per_unit = (double(camera.width) * 0.5) / (dist * std::tan(half_fov));
+        const float ring_px =
+            std::clamp(float(10.0 * px_per_unit), 8.0f * s, 220.0f * s);
         dolly::rig::RingShape shape{};
-        require(dolly::rig::build_rings(camera, centre, frame_quat, {0.0f, yaw, 0.0f},
-                                        dolly::rig::kRingRadiusPx * s, shape),
+        require(dolly::rig::build_rings(camera, centre, frame_quat, {0.0f, yaw, 0.0f}, ring_px,
+                                        shape),
                 "Rig tab: the hand rings are off screen");
         return shape;
     };
@@ -5960,7 +5970,7 @@ static void rig_tab_regressions(const char* output) {
             return !empty(r) && r.x >= header.x - .5f && r.z <= header.z + .5f;
         };
         require(inside(panel.sandbox_rig_rect(22)) && inside(panel.sandbox_rig_rect(23)) &&
-                    inside(panel.sandbox_rig_rect(24)) && inside(panel.sandbox_rig_rect(25)),
+                    inside(panel.sandbox_rig_rect(25)) && empty(panel.sandbox_rig_rect(24)),
                 "Appearance: a control is missing or spills out of 378 px");
         require(std::abs((panel.sandbox_rig_rect(25).z - panel.sandbox_rig_rect(25).x) -
                          16.0f * s) <= 1.0f,
@@ -6010,50 +6020,10 @@ static void rig_tab_regressions(const char* output) {
         // The editor publishes the Hook pick; the shown mask follows it.
         publish([&](rig::PoseConfig& poses) { poses.entries[0].pose.mesh = {true, 0x2D}; });
         settle(70);
-        // Hook Hand: one action 179 for this hero.
-        observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Hook Hand##rig-prop-0");
-        frame();
-        settle(3);
-        require(observed_actions.size() == 1 &&
-                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigProp &&
-                    observed_actions[0].value == 1.0 && observed_actions[0].pose[0] == 0.0 &&
-                    observed_actions[0].pose[1] == 0.0,
-                "Appearance: Hook Hand did not send one action 179");
-        // The editor spawns it on hand_R: the pill stays lit, the summary counts it.
-        auto& held = sb.items[2];
-        held = crate;
-        held.uid = 30;
-        std::snprintf(held.name, sizeof(held.name), "Bebop Hook Hand");
-        std::snprintf(held.model, sizeof(held.model),
-                      "models/heroes_staging/bebop/bebop_hand_projectile.vmdl");
-        std::snprintf(held.wire_model, sizeof(held.wire_model),
-                      "models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c");
-        held.position[0] = 2.0f;
-        held.position[1] = held.position[2] = 0.0f;
-        sb.count = 3;
-        sb.sequence += 1;
-        publish([&](rig::PoseConfig& poses) {
-            rig::PoseEntry entry;
-            entry.uid = held.uid;
-            entry.pose.attach = {hero.uid, rig::AttachPoint::HandR};
-            poses.entries.push_back(entry);
-        });
-        // The hand frame the runtime publishes carries the prop's marker.
-        info->attach_valid = 1u << std::size_t(rig::AttachPoint::HandR);
-        info->attach_frames[0].position[0] = hero.position[0] - 3.0f;
-        info->attach_frames[0].position[1] = hero.position[1] + 16.0f;
-        info->attach_frames[0].position[2] = hero.position[2] + 38.0f;
-        info->attach_frames[0].rotation = rig::Quat{0.0f, 0.0f, 1.0f, 0.0f};
-        settle(4);
+        // Hero props UI is intentionally removed from Appearance; only bodygroups appear.
+        require(empty(panel.sandbox_rig_rect(24)),
+                "Appearance: Hero props section should not render in Appearance");
         capture("appearance_ui_warp");
-        observed_actions.clear();
-        ctx->NavNextActivateId = drawer()->GetID("Hook Hand##rig-prop-0");
-        frame();
-        settle(3);
-        require(observed_actions.size() == 1 &&
-                    observed_actions[0].action == dolly::EditorAction::SceneSandboxRigProp,
-                "Appearance: a held prop's pill did not send its removal");
         // Without the reviewed mask layout the toggles are greyed and silent.
         info->mesh_supported = false;
         settle(3);
@@ -6185,11 +6155,25 @@ static void rig_tab_regressions(const char* output) {
         settle(3);
         require(sent(rig::kAttachOpAttach, 1, std::uint32_t(rig::AttachPoint::Head)),
                 "Attachment: the Head pill did not retarget");
-        // Any bone: the list holds the skeleton; a pick sends its bone key and
-        // the crate still lands on its world pose through that bone.
+        // Any bone: opening the live bone list and picking a row sends its bone
+        // key and the crate still lands on its world pose through that bone.
         constexpr int kBone = 9;
         observed_actions.clear();
-        pick_combo_row(ctx, drawer(), "##sandbox-attach-bone", kBone, frame);
+        ctx->NavNextActivateId = drawer()->GetID("Browse##sandbox-attach-bone-browse");
+        frame();
+        settle(15);
+        ImGuiWindow* bone_list = nullptr;
+        for (auto* w : ctx->Windows)
+            if (w->Active && std::strstr(w->Name, "##sandbox-attach-bone-list"))
+                bone_list = w;
+        require(bone_list != nullptr, "Attachment: Browse did not open the live bone list");
+        drawer()->Scroll.y = 9999.0f;
+        bone_list->Scroll.y = 9999.0f;
+        frame();
+        frame();
+        const ImGuiID row_id = ImHashData(&kBone, sizeof(kBone), bone_list->IDStack.back());
+        ctx->NavNextActivateId = ImHashStr("##b", 0, row_id);
+        frame();
         settle(3);
         require(sent(rig::kAttachOpAttach, 1, rig::bone_key(info->names[kBone])),
                 "Attachment: the Any bone list did not send the bone key");

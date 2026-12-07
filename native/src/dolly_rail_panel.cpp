@@ -36,7 +36,7 @@ void OverlayPanel::draw_rail_picker(const EditorSnapshot& state, float bar_offse
         rail_design_ = std::make_shared<RailDesignState>();
     rail_kit::Scope scope(rail_design_->kit);
     rail_kit::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_,
-                       rail_font_dpi_);
+                       rail_font_dpi_, rail_label_);
     const float old_scale = panel_scale;
     panel_scale = rail_layout_scale(ImGui::GetIO().DisplaySize);
     rail_kit::SetScale(panel_scale);
@@ -76,7 +76,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
         rail_design_ = std::make_shared<RailDesignState>();
     auto& d = *rail_design_;
     k::Scope scope(d.kit);
-    k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_);
+    k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
+                rail_label_);
     auto& io = ImGui::GetIO();
     const float old_scale = panel_scale;
     const auto old_font = panel_font, old_heading = heading_font;
@@ -551,6 +552,8 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     draw_kara_transport(state);
     if (!studio_mode && studio_palette_open_)
         draw_studio_palette(state);
+    if (!studio_mode && studio_settings_open_)
+        draw_studio_settings(state);
     // The floating Browse clips popup (Rig drawer) sits above every drawer.
     if (!rail_picker_mode_)
         draw_clip_popup(state);

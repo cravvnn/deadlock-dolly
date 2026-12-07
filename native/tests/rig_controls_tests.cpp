@@ -318,9 +318,11 @@ void test_mapping() {
     const std::uint32_t mask = detail_mask(rig.features);
     require(mask == ~std::uint32_t(0), "every detail offered");
     require(detail_mask(kFeatureHandR) == 0xF0u, "right hand: four details");
-    require(detail_mask(kFeatureJaw) ==
+    require(detail_mask(kFeatureJaw) == (1u << std::uint32_t(Detail::Jaw)),
+            "jaw open only: Jaw without Jaw side");
+    require(detail_mask(kFeatureJaw | kFeatureJawSide) ==
                 (1u << std::uint32_t(Detail::Jaw) | 1u << std::uint32_t(Detail::JawSide)),
-            "jaw only: Jaw and Jaw side");
+            "jaw bone: Jaw and Jaw side");
     require(detail_mask(kFeatureEyes | kFeatureJaw) &
                     (1u << std::uint32_t(Detail::FacePreset)) ? false : true,
             "eyes and a jaw offer no expression presets");
@@ -911,7 +913,8 @@ void test_face_archetypes() {
         h.add("tongue_end", t, at(0.6f, 0, 0));
         h.add("head_end", h.head, at(0, 0, 4));
         const ExpressionRig rig = h.rig("models/heroes_staging/viper/viper.vmdl_c");
-        require(rig.features == (kFeatureJaw | kFeatureTongue), "Vyper: jaw and tongue only");
+        require(rig.features == (kFeatureJaw | kFeatureJawSide | kFeatureTongue),
+                "Vyper: jaw, jaw side and tongue only");
         require(!has_face_presets(rig.features), "Vyper: no expression presets");
         const std::uint32_t mask = detail_mask(rig.features);
         require((mask & (1u << std::uint32_t(Detail::Tongue))) &&
@@ -978,22 +981,87 @@ void test_face_archetypes() {
         require(along_turned > 0.85f && across_turned < 0.05f,
                 "Idle-turned tongue slides forward along the turned head with full jaw-span scale");
     }
-    // Eyes + jaw (Lash, Mina, Paige, Billy, Victor): no expression presets.
+    // Eyes + jaw calibration & skinning gates (Billy, Lash, Mina, Rem).
     {
         HeadSkeleton h;
         add_eyes(h, false);
         h.add("jaw_0", h.head, at(1.0f, 0, -1.0f));
+        const ExpressionRig billy = h.rig("models/heroes_wip/punkgoat/punkgoat.vmdl_c");
+        require(billy.features == (kFeatureEyes | kFeatureJaw | kFeatureJawSide),
+                "Billy: skinned eyes and jaw bone");
+        require(!has_face_presets(billy.features), "Billy: no dead preset pills");
+        // Lash's stock jaw_0 and eyes have zero mesh skin weights -> hidden.
         const ExpressionRig lash = h.rig("models/heroes_wip/lash/lash.vmdl_c");
-        require(lash.features == (kFeatureEyes | kFeatureJaw), "Lash: eyes and a jaw");
-        require(!has_face_presets(lash.features), "Lash: no dead preset pills");
+        require(lash.features == 0, "Lash: unweighted jaw and eyes stay hidden");
         require(lash.face.calibration.max_pitch_up == 10.0f && lash.face.calibration.max_yaw_in == 15.0f &&
                     lash.face.calibration.jaw_max_deg == 20.0f,
                 "Lash: u10 d10 i15 o15, jaw 20");
+        // Mina's eyes skin, jaw_0 does not.
         const ExpressionRig mina = h.rig("MODELS\\HEROES_WIP\\VAMPIREBAT\\vampirebat.vmdl");
+        require(mina.features == kFeatureEyes, "Mina: eyes only (unweighted jaw_0 hidden)");
         require(mina.face.calibration.max_pitch_up == 10.0f &&
                     mina.face.calibration.max_pitch_down == 14.0f &&
                     mina.face.calibration.max_yaw_out == 18.0f,
                 "Mina: u10 d14 i18 o18 (any case, backslashes, no _c)");
+        // Rem's jaw_0 is unweighted: without morphs (e.g. Chrome Hearts) no dead
+        // Jaw or Jaw side sliders are offered.
+        const ExpressionRig rem = h.rig("models/heroes_wip/familiar/familiar_wip.vmdl_c");
+        require(rem.features == 0, "Rem: unweighted jaw_0 hidden (morph supplies Jaw only)");
+    }
+    // Abrams bind geometry: tongue clears lower lip (never pokes through chin)
+    // and head-parented cig_0 carries partway with the jaw.
+    {
+        HeadSkeleton h({1.0f, 0.0f, 0.0f});
+        // Head sits at (0, 0, 56) in HeadSkeleton; place Abrams's facial bones
+        // with exact relative offsets from his pak01_dir.vpk skeleton.
+        const int jaw = h.add("jaw", h.head, at(-2.81f, 0.0f, 0.01f));
+        const int t0 = h.add("tongue_0", jaw, at(1.92f, 0.0f, -2.57f));
+        const int t1 = h.add("tongue_1", t0, at(0.84f, 0.0f, 0.29f));
+        const int t2 = h.add("tongue_2", t1, at(0.84f, 0.0f, 0.29f));
+        const int tend = h.add("tongue_end", t2, at(0.84f, 0.0f, 0.28f));
+        const int lip_lo = h.add("lip_lower_mid", jaw, at(5.72f, 0.0f, -1.57f));
+        h.add("lip_upper_mid", h.head, at(2.74f, 0.0f, -1.10f));
+        const int cig = h.add("cig_0", h.head, at(2.31f, 0.0f, -1.34f));
+        const ExpressionRig abrams = h.rig("models/heroes_wip/abrams/abrams.vmdl_c");
+        require(abrams.face.mouth_props.size() == 1 && abrams.face.mouth_props[0].bone == cig,
+                "Abrams: cig_0 detected as mouth prop");
+        require(abrams.face.mouth_props[0].share > 0.45f && abrams.face.mouth_props[0].share < 0.60f,
+                "Abrams: cig_0 lip share near 0.52");
+        std::vector<BoneTransform> rest;
+        require(solve_model(h.s, {}, rest), "Abrams rest solve");
+        // Jaw shut + Tongue 100%: tongue stays behind the closed lower lip.
+        for (float jaw_val : {0.0f, 50.0f, 100.0f}) {
+            Pose p;
+            p.set_detail(Detail::Jaw, jaw_val);
+            p.set_detail(Detail::Tongue, 100.0f);
+            Skeleton shaped = h.s;
+            const bool did_shape = shape_skeleton(h.s, h.s, abrams, p, shaped);
+            const Skeleton& active = did_shape ? shaped : h.s;
+            std::vector<BoneTransform> posed;
+            require(solve_model(active, character_deltas(active, RigMap{}, &abrams, p, nullptr),
+                                posed),
+                    "Abrams tongue solve");
+            const float tip_x = posed[std::size_t(tend)].position[0];
+            const float tip_z = posed[std::size_t(tend)].position[2];
+            const float lip_x = posed[std::size_t(lip_lo)].position[0];
+            const float lip_z = posed[std::size_t(lip_lo)].position[2];
+            if (jaw_val == 0.0f)
+                require(tip_x < lip_x - 0.5f, "Abrams jaw shut: tongue stays behind closed lips");
+            else
+                require(tip_z >= lip_z - 0.05f,
+                        "Abrams jaw open: tongue clears lower lip instead of poking through chin");
+        }
+        // Jaw 100% alone: cig_0 moves downward along the jaw arc (not stuck to upper lip).
+        Pose open;
+        open.set_detail(Detail::Jaw, 100.0f);
+        Skeleton shaped;
+        require(shape_skeleton(h.s, h.s, abrams, open, shaped), "Abrams jaw shifts cig_0");
+        std::vector<BoneTransform> posed;
+        require(solve_model(shaped, character_deltas(shaped, RigMap{}, &abrams, open, nullptr),
+                            posed),
+                "Abrams jaw open solve");
+        require(posed[std::size_t(cig)].position[2] < rest[std::size_t(cig)].position[2] - 0.5f,
+                "Abrams cig_0 drops with the opening jaw");
     }
     // Eyes only (Lady Geist, Silver, Nurse Harrow).
     {
@@ -2201,7 +2269,8 @@ void test_installed() {
     std::printf("installed: %zu characters, %zu with hands, %zu with a face (%zu with eyes), %zu "
                 "with a tail\n",
                 preset_count, hands, faces, eyes, tails);
-    require(hands >= 45 && eyes >= 20 && tails >= 8, "most heroes map hands, eyes and tails");
+    // Lash and Wraith's unweighted eyes are gated off, leaving 18 skinned eye rigs.
+    require(hands >= 45 && eyes >= 18 && tails >= 8, "most heroes map hands, eyes and tails");
 }
 
 }  // namespace

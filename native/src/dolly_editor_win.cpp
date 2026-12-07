@@ -53,6 +53,7 @@ std::shared_ptr<const EditorFollowConfig> gFollowConfig;
 std::shared_ptr<const EditorFramingGridConfig> gFramingGridConfig;
 std::shared_ptr<const EditorLevelViewConfig> gLevelViewConfig;
 std::shared_ptr<const EditorCinemaConfig> gCinemaConfig;
+std::shared_ptr<const cinema::ShakeKeysWire> gShakeKeysConfig;
 // One-shot live reset armed by the level-view key; consumed on the next
 // rendered manual frame, so no project action, event or Undo step is created.
 std::atomic<bool> gLevelViewRequest{false};
@@ -993,7 +994,7 @@ EditorBinding editor_scene_key(SceneKey key) noexcept {
         return EditorBinding{keys->keys[index][0], keys->keys[index][1]};
     constexpr std::uint16_t kDefaults[kSceneKeyCount][2]{
         {'G', 0}, {'R', 0}, {'S', 0}, {'X', 0}, {'Y', 0}, {'Z', 0},
-        {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0},
+        {'O', 0}, {'T', 0}, {'K', 0}, {'D', 4}, {'U', 0}, {0xBC, 1},
     };
     return EditorBinding{kDefaults[index][0], kDefaults[index][1]};
 }
@@ -1094,7 +1095,11 @@ std::uint32_t editor_framing_grid_flags() noexcept {
 }
 bool editor_cinema_config(cinema::Settings& out) noexcept {
     auto config = std::atomic_load(&gCinemaConfig);
-    return config && gConnected.load() && cinema::decode(*config, out);
+    if (!config || !gConnected.load() || !cinema::decode(*config, out))
+        return false;
+    if (auto keys = std::atomic_load(&gShakeKeysConfig))
+        cinema::decode_shake_keys(*keys, out);
+    return true;
 }
 bool editor_object_config(EditorObjectConfig& out) noexcept {
     auto objects = std::atomic_load(&gObjectConfig);
@@ -1466,6 +1471,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxSetCone ||
         action == EditorAction::SceneSandboxSetFlags ||
         action == EditorAction::SceneSandboxSetModel ||
+        action == EditorAction::SceneSandboxRename ||
         action == EditorAction::SceneSandboxAimFromCamera ||
         action == EditorAction::SceneSandboxRigControl ||
         action == EditorAction::SceneSandboxRigBone ||
@@ -1601,10 +1607,24 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 p[2] > cinema::kSmoothingMax)
                 return false;
         } else {
-            if (value >= cinema::kShakeCount || p[0] < 0 || p[0] > cinema::kIntensityMax ||
-                p[1] < cinema::kSpeedMin || p[1] > cinema::kSpeedMax ||
-                p[2] != std::floor(p[2]) || p[2] < cinema::kSeedMin || p[2] > cinema::kSeedMax)
+            if (value == cinema::kShakeKeyOpAdd) {
+                if (p[0] < 0.0 || p[0] > cinema::kShakeKeyTimeMax || p[1] < 0.0 ||
+                    p[1] > cinema::kIntensityMax || p[2] < cinema::kSpeedMin ||
+                    p[2] > cinema::kSpeedMax)
+                    return false;
+            } else if (value == cinema::kShakeKeyOpDelete) {
+                used = 1;
+                if (p[0] < 0.0 || p[0] >= double(cinema::kMaxShakeKeys) ||
+                    p[0] != std::floor(p[0]))
+                    return false;
+            } else if (value == cinema::kShakeKeyOpClear) {
+                used = 0;
+            } else if (value >= cinema::kShakeCount || p[0] < 0 || p[0] > cinema::kIntensityMax ||
+                       p[1] < cinema::kSpeedMin || p[1] > cinema::kSpeedMax ||
+                       p[2] != std::floor(p[2]) || p[2] < cinema::kSeedMin ||
+                       p[2] > cinema::kSeedMax) {
                 return false;
+            }
         }
         for (unsigned i = used; i < 7; ++i)
             if (p[i] != 0.0)
@@ -1999,6 +2019,15 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         (pose_override || value != std::floor(value) || value < 0 ||
          value >= double(sandbox_catalog::particles::kMaxRows)))
         return false;
+    // Placed object rename (212): value = object index, pose[0..5] = encoded name words.
+    if (action == EditorAction::SceneSandboxRename) {
+        if (!pose_override || value != std::floor(value) || value < 0 ||
+            value >= double(scene_sandbox::kMaxItems) || (*pose_override)[6] != 0.0)
+            return false;
+        char decoded[camera_cuts::kNameBytes]{};
+        if (!camera_cuts::decode_name(pose_override->data(), decoded))
+            return false;
+    }
     if (action == EditorAction::SetAttachBone) {
         EditorBones bones{};
         if (!pose_override || !editor_bones_snapshot(bones) || value != std::floor(value) ||
@@ -2079,7 +2108,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
     if (action == EditorAction::Capture || action == EditorAction::Replace)
         event.value = state.horizontal_fov;
     for (unsigned i = 0; i < 7; ++i)
-        event.pose[i] = pose_override ? (*pose_override)[i] : state.pose[i];
+        event.pose[i] = pose_override
+                            ? (*pose_override)[i]
+                            : (action == EditorAction::SceneSandboxFocusCamera ? 0.0 : state.pose[i]);
     event.tick = state.tick;
     event.paused = state.paused;
     if (action == EditorAction::PrepareCinematic) {
@@ -2487,6 +2518,11 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                              cinema::Settings settings;
                              return cinema::decode(config, settings);
                          });
+        accept_seqlocked(memory + cinema::kEditorShakeKeysOffset, gShakeKeysConfig,
+                         [](const cinema::ShakeKeysWire& keys) {
+                             cinema::Settings dummy;
+                             return cinema::decode_shake_keys(keys, dummy);
+                         });
         accept_seqlocked(memory + kEditorLevelViewOffset, gLevelViewConfig,
                          [](const EditorLevelViewConfig& level) {
                              const auto binding = packed_binding(level.reserved);
@@ -2710,9 +2746,11 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                         if (cut_first == InterlockedCompareExchange(cut_sequence, 0, 0)) {
                             gCameraCutsSequence = std::uint32_t(cut_first);
                             auto cuts = std::make_shared<camera_cuts::Config>();
-                            if (camera_cuts::decode(*cut_block, *cuts))
+                            if (camera_cuts::decode(*cut_block, *cuts)) {
                                 std::atomic_store(&gCameraCutsConfig,
                                                   std::shared_ptr<const camera_cuts::Config>(cuts));
+                                anim_changed = true;
+                            }
                         }
                     } catch (...) {
                     }
@@ -2724,6 +2762,8 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                         gSceneAnimDecoded ? *gSceneAnimDecoded : anim::Timeline{};
                     const auto fx = std::atomic_load(&gStageFxConfig);
                     timeline.fx_end = fx ? float(stage_fx::content_end(*fx)) : 0.0f;
+                    const auto cuts = std::atomic_load(&gCameraCutsConfig);
+                    timeline.cuts_end = cuts ? float(camera_cuts::content_end(*cuts)) : 0.0f;
                     auto shared = std::make_shared<const anim::Timeline>(std::move(timeline));
                     std::atomic_store(&gSceneAnimConfig, shared);
                     scene_sandbox_runtime::submit_timeline(shared);
@@ -2891,6 +2931,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
         std::atomic_store(&gFramingGridConfig, std::shared_ptr<const EditorFramingGridConfig>{});
         std::atomic_store(&gLevelViewConfig, std::shared_ptr<const EditorLevelViewConfig>{});
         std::atomic_store(&gCinemaConfig, std::shared_ptr<const EditorCinemaConfig>{});
+        std::atomic_store(&gShakeKeysConfig, std::shared_ptr<const cinema::ShakeKeysWire>{});
         gLevelViewRequest.store(false, std::memory_order_release);
         {
             std::lock_guard<std::mutex> lock(gOrbitMutex);

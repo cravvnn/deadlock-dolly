@@ -102,9 +102,11 @@ bool contains(const std::string& word, std::string_view part) noexcept {
 // "beltTieA"); the words that also appear compounded ("necktie",
 // "ponytail", "brush_chain") match anywhere in a word.
 constexpr std::string_view kPrefix[] = {
-    "hair",   "ponytail", "braid",  "bang",   "tress",  "scarf",  "shawl",   "cape",
-    "cloak",  "coat",     "skirt",  "apron",  "ribbon", "tassel", "tassle",  "belt",
-    "strap",  "earring",  "earing", "sleeve", "feather", "flap",  "dishcloth", "rope"};
+    "hair",   "ponytail", "braid",    "bang",     "tress",        "scarf",  "shawl",    "cape",
+    "cloak",  "coat",     "skirt",    "apron",    "ribbon",       "tassel", "tassle",   "belt",
+    "strap",  "earring",  "earing",   "sleeve",   "feather",      "flap",   "cloth",    "dishcloth",
+    "rope",   "sash",     "dangle",   "dangly",   "necklace",     "bookmark", "wrap",   "fur",
+    "collar", "shoulderflap"};
 constexpr std::string_view kAnywhere[] = {"chain", "tie", "tail"};
 
 // Words that mark a bone the solver must never move.
@@ -223,12 +225,10 @@ bool cloth_excluded_name(std::string_view name) noexcept {
     return false;
 }
 
-bool cloth_chain_name(std::string_view name) noexcept {
+bool cloth_chain_keyword(std::string_view name) noexcept {
     if (cloth_sheet_name(name) || cloth_excluded_name(name))
         return false;
     const Tokens t = tokens(name);
-    if (!t.indexed)
-        return false;  // "coat_main", "flask": a rigid piece, not a chain link
     for (std::size_t i = 0; i < t.count; ++i) {
         const std::string& w = t.words[i];
         for (std::string_view key : kPrefix)
@@ -239,6 +239,24 @@ bool cloth_chain_name(std::string_view name) noexcept {
                 return true;
     }
     return false;
+}
+
+bool cloth_chain_name(std::string_view name) noexcept {
+    if (!cloth_chain_keyword(name))
+        return false;
+    return tokens(name).indexed;
+}
+
+// Extract the mesh group prefix of a "$cloth_m<id>p..." bone (e.g. "m0", "m1"),
+// or empty if the name doesn't carry one. Prevents virtual parenting and fitted
+// links from coupling separate cloth meshes (e.g. Celeste / unicorn m0/m1/m2).
+std::string_view sheet_mesh_prefix(std::string_view name) noexcept {
+    if (name.size() < 9 || name.compare(0, 7, "$cloth_") != 0)
+        return {};
+    std::size_t end = 7;
+    while (end < name.size() && name[end] != 'p' && name[end] != 'P')
+        ++end;
+    return end > 7 && end < name.size() ? name.substr(7, end - 7) : std::string_view{};
 }
 
 void tapered_nearest(const float p[3], const float a[3], float ra, const float b[3], float rb,
@@ -358,8 +376,9 @@ void fit_colliders(const Skeleton& bind, const std::vector<BoneClass>& classes,
 }
 
 // Links between bind neighbours of a sheet without authored rods: each node
-// to up to six others within 1.6 node spacings.
-void fit_links(const std::vector<BoneTransform>& model, float spacing, ClothRig& rig) {
+// to up to six others within 1.6 node spacings (same $cloth_m<id> mesh only).
+void fit_links(const Skeleton& bind, const std::vector<BoneTransform>& model, float spacing,
+               ClothRig& rig) {
     std::vector<std::uint16_t> sheet;
     for (std::size_t n = 0; n < rig.nodes.size(); ++n)
         if (rig.nodes[n].sheet)
@@ -369,9 +388,14 @@ void fit_links(const std::vector<BoneTransform>& model, float spacing, ClothRig&
     for (std::uint16_t a : sheet) {
         std::array<std::pair<float, std::uint16_t>, 6> best{};
         std::size_t found = 0;
+        const std::string_view mesh_a = sheet_mesh_prefix(bind.names[std::size_t(rig.nodes[a].bone)]);
         const float* pa = model[std::size_t(rig.nodes[a].bone)].position;
         for (std::uint16_t b : sheet) {
             if (b == a)
+                continue;
+            const std::string_view mesh_b =
+                sheet_mesh_prefix(bind.names[std::size_t(rig.nodes[b].bone)]);
+            if (!mesh_a.empty() && !mesh_b.empty() && mesh_a != mesh_b)
                 continue;
             float d[3];
             sub3(model[std::size_t(rig.nodes[b].bone)].position, pa, d);
@@ -443,14 +467,22 @@ void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
             rig.colliders.push_back(c);
             selections.push_back(shape.nodes);
         }
-        // Node masks and radii: a simulated FE node keeps its own; a node FE
-        // holds static (the engine animates it) and any node FE does not know
-        // collide with every shape.
+        // Node masks and radii: a simulated FE node keeps its own; a static
+        // FE sheet seam bone stays pinned to its FE goal without colliding;
+        // any non-sheet bone FE does not simulate keeps default clearance.
         for (ClothNode& node : rig.nodes) {
             const int k = bone_control[std::size_t(node.bone)];
             node.described = k >= 0;
-            if (k < 0 || std::uint32_t(k) < fe->static_nodes)
+            if (k < 0)
                 continue;
+            if (std::uint32_t(k) < fe->static_nodes) {
+                if (node.sheet) {
+                    node.mode = ClothMode::Pinned;
+                    node.mask = 0;
+                    node.radius = 0.0f;
+                }
+                continue;
+            }
             node.mask = fe->masks[std::size_t(k)];
             const float radius = fe->radii[std::size_t(k)];
             node.radius = std::isfinite(radius) ? std::clamp(radius, 0.0f, 64.0f) : 0.0f;
@@ -480,7 +512,12 @@ void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
             for (std::uint32_t r : rows[std::size_t(k)]) {
                 const FeOffset& row = fe->offsets[r];
                 const int parent = control_bone[row.parent];
-                if (parent < 0 || parent == node.bone || rig.node_of[std::size_t(parent)] >= 0 ||
+                const int parent_node = parent >= 0 ? rig.node_of[std::size_t(parent)] : -1;
+                // Only reject other sheet nodes as drive parents: non-sheet
+                // bones (tail_0, coattail_*, coat_*, sleeve_*) are read from
+                // the pre-cloth animated FK pose and are valid FE drivers.
+                if (parent < 0 || parent == node.bone ||
+                    (parent_node >= 0 && rig.nodes[std::size_t(parent_node)].sheet) ||
                     rig.drives.size() - first >= kMaxNodeDrives ||
                     rig.drives.size() >= kMaxClothDrives)
                     continue;
@@ -493,6 +530,11 @@ void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
             }
             node.drive_first = std::uint16_t(first);
             node.drive_count = std::uint16_t(rig.drives.size() - first);
+            // Defense-in-depth: if every surviving term is soft, promote the
+            // first term to hard so drive_goal() never blends with un-animated
+            // standing bind pose.
+            if (node.drive_count > 0 && rig.drives[first].alpha >= 0.0f)
+                rig.drives[first].alpha = -1.0f;
             rig.driven_nodes += node.drive_count ? 1u : 0u;
         }
     }
@@ -597,7 +639,7 @@ void bind_body(const Skeleton& bind, const std::vector<BoneClass>& classes,
     }
     rig.authored_links = !rig.links.empty();
     if (!rig.authored_links && rig.sheet_nodes)
-        fit_links(model, spacing, rig);
+        fit_links(bind, model, spacing, rig);
 
 }
 
@@ -633,6 +675,25 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
         if (cloth_chain_name(bind.names[i]) ||
             (parent >= 0 && dynamic[std::size_t(parent)] && !sheet[std::size_t(parent)]))
             dynamic[i] = 1;
+    }
+    // Promote an un-indexed chain root (e.g. Kelvin's front_tassel_L ->
+    // front_tassel_end_L) when its direct child is dynamic; when FE data is
+    // present, require the child to be FE-dynamic so rigid static straps
+    // (like Dynamo's shoulder straps) stay on FK.
+    std::unordered_set<std::string_view> fe_dynamic;
+    if (fe && !fe->empty() && fe->static_nodes < fe->controls.size()) {
+        for (std::size_t k = fe->static_nodes; k < fe->controls.size(); ++k)
+            fe_dynamic.insert(fe->controls[k]);
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!dynamic[i] || sheet[i])
+            continue;
+        if (fe && !fe->empty() && fe_dynamic.find(bind.names[i]) == fe_dynamic.end())
+            continue;
+        const int parent = bind.parents[i];
+        if (parent >= 0 && !dynamic[std::size_t(parent)] && !blocked(std::size_t(parent)) &&
+            cloth_chain_keyword(bind.names[std::size_t(parent)]))
+            dynamic[std::size_t(parent)] = 1;
     }
 
     // 2. Sheet nodes: an anchor body bone (nearest role segment in the bind
@@ -697,10 +758,15 @@ ClothRig build_cloth_rig(const Skeleton& bind, const std::vector<BoneClass>& cla
                     anchor[std::size_t(n)] = s.bone;
                 }
             }
-            // The nearest node clearly above (at least about 37 degrees up).
+            // The nearest node clearly above (at least about 37 degrees up)
+            // within the same $cloth_m<id> mesh.
+            const std::string_view mesh_n = sheet_mesh_prefix(bind.names[std::size_t(n)]);
             float best_link = link;
             for (int m : sheets) {
                 if (m == n)
+                    continue;
+                const std::string_view mesh_m = sheet_mesh_prefix(bind.names[std::size_t(m)]);
+                if (!mesh_n.empty() && !mesh_m.empty() && mesh_n != mesh_m)
                     continue;
                 float d[3];
                 sub3(model[std::size_t(m)].position, p, d);

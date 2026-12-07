@@ -32,6 +32,33 @@ constexpr double kIntensityMax = 3.0;
 constexpr double kSpeedMin = 0.25, kSpeedMax = 4.0;
 constexpr std::uint32_t kSeedMin = 1, kSeedMax = 9999;
 constexpr double kFocusMin = 1.0, kFocusMax = 10000.0;
+constexpr std::size_t kMaxShakeKeys = 16;
+constexpr double kShakeKeyTimeMax = 3600.0;
+// Encoded as `value` on EditorAction::SetCameraShake (ID 191), disjoint from
+// presets 0..4 so kEditorActionLast stays unchanged.
+constexpr std::uint32_t kShakeKeyOpAdd = 10;
+constexpr std::uint32_t kShakeKeyOpDelete = 11;
+constexpr std::uint32_t kShakeKeyOpClear = 12;
+
+struct ShakeKey {
+    double time = 0.0;
+    double intensity = 1.0;
+    double speed = 1.0;
+};
+
+// Replay hero Look-At / Focus target UIDs set the top bit and carry the live
+// replay hero's entity_index (1..16383), keeping placed Scene object UIDs
+// (small positive integers) completely disjoint.
+constexpr std::uint32_t kReplayHeroUidBit = 0x80000000u;
+constexpr bool is_replay_hero_uid(std::uint32_t uid) noexcept {
+    return (uid & kReplayHeroUidBit) != 0u && (uid & ~kReplayHeroUidBit) != 0u;
+}
+constexpr std::uint32_t replay_hero_uid(std::uint32_t entity_index) noexcept {
+    return entity_index ? (kReplayHeroUidBit | (entity_index & ~kReplayHeroUidBit)) : 0u;
+}
+constexpr std::uint32_t replay_hero_entity_index(std::uint32_t uid) noexcept {
+    return is_replay_hero_uid(uid) ? (uid & ~kReplayHeroUidBit) : 0u;
+}
 
 struct Settings {
     std::uint32_t look_at_uid = 0;
@@ -46,9 +73,20 @@ struct Settings {
     double shake_intensity = 1.0;
     double shake_speed = 1.0;
     std::uint32_t shake_seed = 1;
+    std::uint32_t shake_key_count = 0;
+    std::array<ShakeKey, kMaxShakeKeys> shake_keys{};
     bool look_at_enabled() const noexcept { return look_at_uid != 0 && look_at_weight > 0.0; }
     bool focus_enabled() const noexcept { return focus_uid != 0; }
-    bool shake_enabled() const noexcept { return shake != Shake::Off && shake_intensity > 0.0; }
+    bool shake_enabled() const noexcept {
+        if (shake == Shake::Off)
+            return false;
+        if (shake_key_count == 0)
+            return shake_intensity > 0.0;
+        for (std::uint32_t i = 0; i < shake_key_count && i < kMaxShakeKeys; ++i)
+            if (shake_keys[i].intensity > 0.0)
+                return true;
+        return false;
+    }
     bool valid() const noexcept;
 };
 
@@ -77,6 +115,35 @@ bool decode(const Wire& wire, Settings& out) noexcept;
 bool decode(const void* data, std::size_t size, Settings& out) noexcept;
 Wire encode(const Settings& settings, std::uint32_t sequence = 0) noexcept;
 
+// Optional keyframeable camera-shake block right after DLYCINE1 (ends 60204)
+// and before DLYATMO1 (starts 60416): 16-byte header + 16 x 12-byte keys = 208 B.
+constexpr std::size_t kEditorShakeKeysOffset = 2 * 1024 * 1024 + 60204;
+constexpr std::uint16_t kShakeKeysAbi = 1;
+#pragma pack(push, 1)
+struct ShakeKeyWire {
+    float time;
+    float intensity;
+    float speed;
+};
+struct ShakeKeysWire {
+    char magic[8]; // "DLYSHK1\0"
+    std::uint32_t sequence;
+    std::uint16_t abi;
+    std::uint16_t count;
+    ShakeKeyWire keys[kMaxShakeKeys];
+};
+#pragma pack(pop)
+static_assert(sizeof(ShakeKeyWire) == 12, "ShakeKeyWire size");
+static_assert(sizeof(ShakeKeysWire) == 208, "Python shake keys wire layout must match");
+static_assert(offsetof(ShakeKeysWire, sequence) == 8, "Seqlocked shake keys layout");
+static_assert(kEditorShakeKeysOffset >= kEditorCinemaOffset + sizeof(Wire),
+              "Shake keys follow cinema wire");
+static_assert(kEditorShakeKeysOffset + sizeof(ShakeKeysWire) <= 2 * 1024 * 1024 + 60416,
+              "Shake keys fit before atmosphere block");
+bool decode_shake_keys(const ShakeKeysWire& wire, Settings& out) noexcept;
+bool decode_shake_keys(const void* data, std::size_t size, Settings& out) noexcept;
+ShakeKeysWire encode_shake_keys(const Settings& settings, std::uint32_t sequence = 0) noexcept;
+
 // -- Deterministic shake -----------------------------------------------------
 std::uint32_t splitmix32(std::uint32_t value) noexcept;
 std::uint32_t channel_salt(std::uint32_t channel, std::uint32_t octave) noexcept;
@@ -84,8 +151,13 @@ double value_noise(double x, std::uint32_t salt, std::uint32_t seed_hash) noexce
 double fbm(double t, std::uint32_t channel, std::uint32_t seed, double base) noexcept;
 // (local right, local forward, local up, dpitch, dyaw, droll) at shot time t.
 using ShakeSample = std::array<double, 6>;
+// Smoothstep-interpolated (intensity, speed) at shot time t (falls back to
+// constant settings.shake_intensity / shake_speed when no keys are authored).
+void sample_shake_params(const Settings& settings, double t, double& out_intensity,
+                         double& out_speed) noexcept;
 ShakeSample evaluate_shake(Shake preset, double intensity, double speed, std::uint32_t seed,
                            double t) noexcept;
+ShakeSample evaluate_shake_at(const Settings& settings, double t) noexcept;
 // Source forward / right / up of (pitch, yaw, roll) in degrees.
 void angle_vectors(double pitch, double yaw, double roll, double forward[3], double right[3],
                    double up[3]) noexcept;

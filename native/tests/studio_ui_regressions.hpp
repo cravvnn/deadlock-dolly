@@ -259,7 +259,8 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
                 "Studio: the tool strip is not docked on the dock's top edge");
         require(strip.x >= dock->Pos.x && strip.z <= dock->Pos.x + dock->Size.x,
                 "Studio: the tool strip is wider than the dock");
-        require(find("##studio-insp-scroll") == nullptr,
+        ImGuiWindow* insp_child = find("##studio-insp-scroll");
+        require(insp_child == nullptr || !insp_child->ScrollbarY,
                 "Studio: a fitting inspector still scrolls");
     }
     layout_clean("prop");
@@ -275,7 +276,8 @@ static void studio_ui_regressions(const char* output, ImVec2 size = ImVec2(1920,
         require(lib.z - lib.x >= (378 + 28) * s - 1,
                 "Studio: the Library is narrower than Kara's asset browser");
         require(lib.w <= out.y + .5f, "Studio: the Library overlaps the Outliner");
-        require(find("##studio-lib-scroll") == nullptr,
+        ImGuiWindow* lib_child = find("##studio-lib-scroll");
+        require(lib_child == nullptr || !lib_child->ScrollbarY,
                 "Studio: a fitting Library still scrolls");
         auto* grid = find("##sandbox-grid");
         if (grid)

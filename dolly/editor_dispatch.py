@@ -724,9 +724,26 @@ def _scene_focus_camera(app, event, publish):
     if status.get("playing") or recording in ACTIVE_STATES:
         raise ValueError("Pause the replay and finish recording before focusing the camera.")
     target = objects[index]
-    if target.attach_uid:
-        # A held prop's transform is its offset on the bone: frame the hero.
-        target = next((obj for obj in objects if obj.uid == target.attach_uid), target)
+    by_uid = {obj.uid: obj for obj in objects if obj.uid}
+    # A parented child's transform is local to its parent: walk to the root ancestor.
+    steps = 0
+    while target.attach_uid and steps < len(objects):
+        parent = by_uid.get(target.attach_uid)
+        if parent is None:
+            break
+        target = parent
+        steps += 1
+    # If the Anim timeline has Move keys for this object, frame where it sits at
+    # the live playhead rather than its static rest transform.
+    anim = _anim_of(app)
+    if target.uid and anim.get("moves"):
+        from . import anim_timeline
+        playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
+        moved = anim_timeline.evaluate_move(anim, target.uid, playhead)
+        if moved is not None:
+            from dataclasses import replace
+            target = replace(target, position=list(moved["position"]),
+                             angles=list(moved["angles"]), scale=float(moved["scale"]))
     raw_pose = event.get("pose")
     if isinstance(raw_pose, (list, tuple)) and len(raw_pose) >= 3:
         try:
@@ -1338,10 +1355,12 @@ def _cinema_uid(event, label):
 
 
 def _cinema_target(app, event, label):
-    """``value`` as a placed object's uid (0 turns the target off)."""
+    """``value`` as a placed object's uid or a live Replay hero uid (0 turns off)."""
+    from . import cinema
     from . import object_picker as picks
     uid = _cinema_uid(event, label)
-    if uid and not any(obj.uid == uid for obj in picks.objects(app.project)):
+    if uid and not cinema.is_replay_hero_uid(uid) \
+            and not any(obj.uid == uid for obj in picks.objects(app.project)):
         raise ValueError(f"The {label} target is not in the scene")
     return uid
 
@@ -1361,7 +1380,8 @@ def _cinema_commit(app, publish, updated, message, gesture):
         publish()
         return
     app.project = replace(app.project, cinema=updated)
-    _scene_changed(app, publish, message, merge_key=f"cinema:{gesture}")
+    _scene_changed(app, publish, message,
+                   merge_key=(f"cinema:{gesture}" if gesture is not None else None))
 
 
 def _set_framing_guide(app, event, publish):
@@ -1423,10 +1443,20 @@ def _set_camera_focus_target(app, event, publish):
 def _set_camera_shake(app, event, publish):
     from . import cinema
     value = event.get("value")
-    intensity, speed, seed, *rest = _scene_pose_values(event, 7)
-    if isinstance(value, bool) or not isinstance(value, (int, float))             or not math.isfinite(value) or value != int(value)             or not 0 <= value < len(cinema.SHAKE_PRESETS) or any(rest)             or not cinema.INTENSITY_MIN <= intensity <= cinema.INTENSITY_MAX             or not cinema.SPEED_MIN <= speed <= cinema.SPEED_MAX             or seed != int(seed) or not cinema.SEED_MIN <= seed <= cinema.SEED_MAX:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or value != int(value):
         raise ValueError("The camera shake request is invalid")
-    preset = cinema.SHAKE_PRESETS[int(value)]
+    ival = int(value)
+    if ival in (cinema.SHAKE_KEY_OP_ADD, cinema.SHAKE_KEY_OP_DELETE, cinema.SHAKE_KEY_OP_CLEAR):
+        _set_camera_shake_key(app, ival - cinema.SHAKE_KEY_OP_ADD, event, publish)
+        return
+    intensity, speed, seed, *rest = _scene_pose_values(event, 7)
+    if not 0 <= ival < len(cinema.SHAKE_PRESETS) or any(rest) \
+            or not cinema.INTENSITY_MIN <= intensity <= cinema.INTENSITY_MAX \
+            or not cinema.SPEED_MIN <= speed <= cinema.SPEED_MAX \
+            or seed != int(seed) or not cinema.SEED_MIN <= seed <= cinema.SEED_MAX:
+        raise ValueError("The camera shake request is invalid")
+    preset = cinema.SHAKE_PRESETS[ival]
     current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
     updated = replace(current, shake_preset=preset, shake_intensity=round(intensity, 4) + 0.0,
                       shake_speed=round(speed, 4) + 0.0, shake_seed=int(seed))
@@ -1435,10 +1465,91 @@ def _set_camera_shake(app, event, publish):
     _cinema_commit(app, publish, updated, message, "shake")
 
 
+def _set_camera_shake_key(app, op, event, publish):
+    from . import cinema
+    p = _scene_pose_values(event, 7)
+    current = getattr(app.project, "cinema", cinema.CINEMA_DEFAULT)
+    keys = list(current.shake_keys)
+    if op == 0:
+        t, intensity, speed, *rest = p
+        if any(rest) or not 0.0 <= t <= cinema.SHAKE_KEY_TIME_MAX \
+                or not cinema.INTENSITY_MIN <= intensity <= cinema.INTENSITY_MAX \
+                or not cinema.SPEED_MIN <= speed <= cinema.SPEED_MAX:
+            raise ValueError("The camera shake keyframe values are out of range")
+        t = round(float(t), 2) + 0.0
+        new_key = cinema.ShakeKey(t, round(float(intensity), 4) + 0.0,
+                                  round(float(speed), 4) + 0.0).validate()
+        replaced = False
+        for i, existing in enumerate(keys):
+            if abs(existing.time - t) <= 0.05:
+                keys[i] = new_key
+                replaced = True
+                break
+        if not replaced:
+            if len(keys) >= cinema.MAX_SHAKE_KEYS:
+                raise ValueError(f"At most {cinema.MAX_SHAKE_KEYS} camera shake keyframes are supported")
+            keys.append(new_key)
+        keys.sort(key=lambda k: k.time)
+        # Ensure strictly increasing timestamps after snapping.
+        deduped = []
+        for k in keys:
+            if deduped and abs(k.time - deduped[-1].time) < 1e-4:
+                deduped[-1] = k
+            else:
+                deduped.append(k)
+        updated = replace(current, shake_keys=tuple(deduped))
+        message = f"Shake key at {t:.2f} s ({round(intensity * 100):.0f}%)."
+    elif op == 1:
+        idx, *rest = p
+        if any(rest) or idx != int(idx) or not 0 <= int(idx) < len(keys):
+            raise ValueError("The camera shake keyframe index is invalid")
+        removed = keys.pop(int(idx))
+        updated = replace(current, shake_keys=tuple(keys))
+        message = f"Deleted shake key at {removed.time:.2f} s."
+    else:
+        if any(p):
+            raise ValueError("The camera shake clear request is invalid")
+        updated = replace(current, shake_keys=())
+        message = "Cleared camera shake keyframes."
+    _cinema_commit(app, publish, updated, message, None)
+
+
 def _cinema_name(app, uid):
+    from . import cinema
     from . import object_picker as picks
+    if cinema.is_replay_hero_uid(uid):
+        entity_index = cinema.replay_hero_entity_index(uid)
+        roster = getattr(app, "attach_roster", None)
+        players = roster.get("players", ()) if isinstance(roster, dict) else ()
+        for entry in players:
+            if isinstance(entry, dict) and entry.get("entity_index") == entity_index:
+                label = str(entry.get("label") or entry.get("hero") or entry.get("name") or "")
+                if not label:
+                    model_path = str(entry.get("model_path") or "")
+                    if model_path:
+                        stem = model_path.replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0]
+                        label = stem.replace("_", " ").strip().title()
+                if label:
+                    return f"{label} ({entity_index})"
+        return f"hero ({entity_index})"
     obj = next((obj for obj in picks.objects(app.project) if obj.uid == uid), None)
     return (obj.name if obj is not None and obj.name else "the object")
+
+
+def _scene_rename(app, event, publish):
+    from . import camera_cuts
+    from . import object_picker as picks
+    index = _scene_index(event)
+    values = _scene_pose_values(event, 7)
+    if values[6] != 0.0:
+        raise ValueError("The rename request is invalid")
+    name = camera_cuts.decode_name(values[:6])
+    current = picks.objects(app.project)
+    if not 0 <= index < len(current):
+        raise ValueError("Choose a placed object first")
+    updated = picks.rename(app.project, index, name)
+    app.project = updated
+    _scene_changed(app, publish, f"Renamed to {name}.")
 
 
 # -- Animation timeline (editor_wire.SANDBOX_ANIM_ACTIONS) ---------------------
@@ -2920,6 +3031,8 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_fx_favorite(app, event, publish)
     elif action == "scene_sandbox_attach":
         _scene_attach(app, event, publish)
+    elif action == "scene_sandbox_rename":
+        _scene_rename(app, event, publish)
     elif action == "scene_anim_camera":
         _scene_anim_camera(app, event, publish)
     elif action == "scene_anim_cut":

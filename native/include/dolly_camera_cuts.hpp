@@ -130,6 +130,17 @@ struct Config {
     }
 };
 
+// The latest camera cut strip end (0 without cuts): the Anim timeline's cuts_end.
+inline double content_end(const Config& config) noexcept {
+    double end = 0.0;
+    for (const Cut& cut : config.cuts) {
+        const double value = cut.end();
+        if (std::isfinite(value))
+            end = std::max(end, value);
+    }
+    return end;
+}
+
 inline bool decode(const WireBlock& block, Config& out) noexcept {
     if (std::memcmp(block.magic, kWireMagic, sizeof(kWireMagic)) != 0 ||
         block.abi != kWireAbi || block.flags != 0 || (block.sequence & 1u) ||

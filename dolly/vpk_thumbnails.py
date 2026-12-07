@@ -74,7 +74,7 @@ _NUMBER = re.compile(rb"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 
 # Bump when the model renderer changes; ensure_model_thumbnail_version clears
 # the old model tiles (never thumbs/lights/*.png) before the first new render.
-THUMB_VERSION = "v3-textured-1"
+THUMB_VERSION = "v4-characters-3d-1"
 THUMB_VERSION_NAME = ".thumb_version"
 _VERSION_GUARD = threading.Lock()
 _MAX_NATIVE_PAYLOAD_BYTES = 96 * 1024 * 1024
@@ -281,7 +281,8 @@ def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
 
 def _hero_portrait_candidates(model: str) -> tuple[str, ...]:
     """Stock Panorama portrait `.vtex_c` candidates for a playable hero model."""
-    lower = model.replace("\\", "/").casefold()
+    from . import vpk_models
+    lower = vpk_models.canonical_model_path(model).replace("\\", "/").casefold()
     if not (lower.startswith("models/heroes_wip/") or lower.startswith("models/heroes_staging/")):
         return ()
     stem = PurePosixPath(lower).name
@@ -328,17 +329,18 @@ def _render_hero_card(model: str, vpk_path) -> bytes | None:
     return None
 
 
-def _resolve_vmat_color(vpk_path, vpk_key: str, mat_path: str):
+def _resolve_vmat_color(vpk_path, vpk_key: str, mat_path: str, *, stock_only: bool = False):
     """Cached ``(vtex_path, (r, g, b))`` for one compiled material, or ``None``."""
     fn_vmat = _NATIVE_FUNCS.get("vmat")
     if fn_vmat is None or not mat_path:
         return None
-    cache_key = (vpk_key, mat_path.replace("\\", "/").casefold())
+    cache_key = (vpk_key + ("|stock" if stock_only else ""), mat_path.replace("\\", "/").casefold())
     hit, cached = _lru_get(_VMAT_COLOR_CACHE, cache_key)
     if hit:
         return cached
     from . import vpk_models
-    raw = vpk_models.read_vpk_asset_prefix(vpk_path, mat_path, max_bytes=_VMAT_PREFIX_BYTES)
+    raw = vpk_models.read_vpk_asset_prefix(
+        vpk_path, mat_path, max_bytes=_VMAT_PREFIX_BYTES, stock_only=stock_only)
     result = None
     if raw and len(raw) >= 16:
         try:
@@ -356,18 +358,18 @@ def _resolve_vmat_color(vpk_path, vpk_key: str, mat_path: str):
     return result
 
 
-def _decode_vtex_low_mip(vpk_path, vpk_key: str, vtex_path: str):
+def _decode_vtex_low_mip(vpk_path, vpk_key: str, vtex_path: str, *, stock_only: bool = False):
     """Cached ``(width, height, rgba_bytes)`` decoded from one low mip, or ``None``."""
     fn_vtex = _NATIVE_FUNCS.get("vtex")
     if fn_vtex is None or not vtex_path:
         return None
-    cache_key = (vpk_key, vtex_path.replace("\\", "/").casefold())
+    cache_key = (vpk_key + ("|stock" if stock_only else ""), vtex_path.replace("\\", "/").casefold())
     hit, cached = _lru_get(_VTEX_MIP_CACHE, cache_key)
     if hit:
         return cached
     from . import vpk_models
     raw = vpk_models.read_vpk_asset_prefix(
-        vpk_path, vtex_path, max_bytes=_VTEX_MIP_PREFIX_BYTES)
+        vpk_path, vtex_path, max_bytes=_VTEX_MIP_PREFIX_BYTES, stock_only=stock_only)
     result = None
     if raw and len(raw) >= 64:
         try:
@@ -387,7 +389,7 @@ def _decode_vtex_low_mip(vpk_path, vpk_key: str, vtex_path: str):
     return result
 
 
-def _render_native(payload: bytes, *, vpk_path=None) -> bytes | None:
+def _render_native(payload: bytes, *, vpk_path=None, stock_only: bool = False) -> bytes | None:
     """RGBA pixels from the native textured (or clay) mesh renderer, or ``None``."""
     function = _native_renderer()
     if function is None or not payload or len(payload) > _MAX_NATIVE_PAYLOAD_BYTES:
@@ -406,11 +408,12 @@ def _render_native(payload: bytes, *, vpk_path=None) -> bytes | None:
                 c_entries = []
                 keep_alive = []
                 for mat in materials[:16]:
-                    resolved = _resolve_vmat_color(vpk_path, vpk_key, mat)
+                    resolved = _resolve_vmat_color(vpk_path, vpk_key, mat, stock_only=stock_only)
                     if resolved is None:
                         continue
                     vtex_path, tint_rgb = resolved
-                    mip = _decode_vtex_low_mip(vpk_path, vpk_key, vtex_path) if vtex_path else None
+                    mip = (_decode_vtex_low_mip(vpk_path, vpk_key, vtex_path, stock_only=stock_only)
+                           if vtex_path else None)
                     entry = _MaterialTextureC()
                     mat_bytes = mat.encode("ascii", "ignore")
                     keep_alive.append(mat_bytes)
@@ -484,6 +487,35 @@ def thumbnail_path(model: str, cache_dir=None) -> Path:
     """``<cache_dir>/thumbs/<sha1_16>.png`` for a stock model path."""
     root = Path(cache_dir) if cache_dir is not None else _default_cache_dir()
     return root / THUMBS_DIR / f"{thumb_name(model)}.png"
+
+
+def portrait_thumbnail_path(model: str, cache_dir=None) -> Path:
+    """``<cache_dir>/thumbs/portraits/<sha1_16>.png`` for a hero's 2D timeline portrait."""
+    root = Path(cache_dir) if cache_dir is not None else _default_cache_dir()
+    return root / THUMBS_DIR / "portraits" / f"{thumb_name(model)}.png"
+
+
+def ensure_hero_portrait(model: str, *, cache_dir=None, vpk_path=None) -> Path | None:
+    """Write the cached 2D Panorama hero portrait PNG for timeline rows when available."""
+    if vpk_path is None or not _hero_portrait_candidates(model):
+        return None
+    path = portrait_thumbnail_path(model, cache_dir)
+    try:
+        if path.stat().st_size > 8:
+            return path
+    except OSError:
+        pass
+    with _path_lock(path):
+        try:
+            if path.stat().st_size > 8:
+                return path
+        except OSError:
+            pass
+        pixels = _render_hero_card(model, vpk_path)
+        if pixels is None:
+            return None
+        _atomic_write(path, _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(pixels)))
+    return path
 
 
 def light_thumbnail_path(light_type: str, cache_dir=None) -> Path:
@@ -819,16 +851,15 @@ def _finish(raster: _Raster) -> bytes:
 def render_model_thumbnail(model: str, category: str = "Misc", *,
                            payload: bytes | None = None,
                            vpk_path=None) -> bytes:
-    """PNG bytes for a model; hero portrait cards and textured 3D win over fallback."""
+    """PNG bytes for a model; textured 3D standing renders win over fallback."""
     if not isinstance(model, str) or not model:
         raise ValueError("A thumbnail needs a model path")
+    from . import vpk_models
+    stock_only = vpk_models.is_dolly_stock_shadow_path(model)
     if payload is None and vpk_path is not None:
-        card_pixels = _render_hero_card(model, vpk_path)
-        if card_pixels is not None:
-            return _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(card_pixels))
         payload = _read_payload(vpk_path, model)
     if payload:
-        pixels = _render_native(payload, vpk_path=vpk_path)
+        pixels = _render_native(payload, vpk_path=vpk_path, stock_only=stock_only)
         if pixels is not None:
             return _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(pixels))
     extent = model_bounds(payload) if payload else None
@@ -910,35 +941,78 @@ def _read_payload(vpk_path, model: str) -> bytes | None:
         return None
 
 
+_MOD_STAMPS_NAME = ".mod_thumbs.json"
+
+
+def _sync_mod_thumb_stamp(cache_dir, model: str, stamp: str, path: Path) -> bool:
+    """Return True if a stale cached PNG was invalidated because the model's mod stamp changed."""
+    import json
+    root = Path(cache_dir) if cache_dir is not None else path.parent.parent
+    stamp_file = root / _MOD_STAMPS_NAME
+    key = model.casefold()
+    with _VERSION_GUARD:
+        try:
+            stamps = json.loads(stamp_file.read_text(encoding="utf-8"))
+            if not isinstance(stamps, dict):
+                stamps = {}
+        except (OSError, ValueError):
+            stamps = {}
+        previous = str(stamps.get(key, ""))
+        if previous == stamp:
+            return False
+        if stamp:
+            stamps[key] = stamp
+        else:
+            stamps.pop(key, None)
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+        try:
+            _atomic_write(stamp_file, json.dumps(stamps, separators=(",", ":")).encode("utf-8"))
+        except OSError:
+            pass
+        return True
+
+
 def ensure_thumbnail(model: str, category: str = "Misc", *, cache_dir=None,
                      vpk_path=None, payload: bytes | None = None) -> Path:
     """The cached thumbnail for ``model``, rendering it first when missing.
 
     Safe under concurrent calls: the PNG is written to a temporary file and
-    replaced atomically, and an existing non-empty file is never rewritten.
+    replaced atomically, and an existing non-empty file is never rewritten
+    unless an active custom VPK mod changed the model.
     """
     ensure_model_thumbnail_version(cache_dir)
     path = thumbnail_path(model, cache_dir)
+    mod_stamp = ""
+    if payload is None and vpk_path is not None:
+        from . import vpk_models
+        mod_stamp = vpk_models.mod_model_stamp(vpk_path, model)
+        _sync_mod_thumb_stamp(cache_dir, model, mod_stamp, path)
     try:
         if path.stat().st_size > 8:
+            if vpk_path is not None:
+                ensure_hero_portrait(model, cache_dir=cache_dir, vpk_path=vpk_path)
             return path
     except OSError:
         pass
     with _path_lock(path):
         try:
             if path.stat().st_size > 8:
+                if vpk_path is not None:
+                    ensure_hero_portrait(model, cache_dir=cache_dir, vpk_path=vpk_path)
                 return path
         except OSError:
             pass
-        if payload is None and vpk_path is not None:
-            card_pixels = _render_hero_card(model, vpk_path)
-            if card_pixels is not None:
-                _atomic_write(path, _png_bytes(THUMB_SIZE, THUMB_SIZE, bytearray(card_pixels)))
-                _prune_thumbs(path.parent.parent)
-                return path
+        # Render ALL characters (both stock and modded) as textured 3D standing
+        # models so modded skins show up cleanly and tiles share one cohesive look.
         data = payload if payload is not None else _read_payload(vpk_path, model)
         _atomic_write(path, render_model_thumbnail(
             model, category, payload=data, vpk_path=vpk_path))
+        if vpk_path is not None:
+            ensure_hero_portrait(model, cache_dir=cache_dir, vpk_path=vpk_path)
         _prune_thumbs(path.parent.parent)
     return path
 
@@ -990,8 +1064,11 @@ class ThumbnailQueue:
             return False
         ensure_model_thumbnail_version(self.cache_dir)
         path = thumbnail_path(model, self.cache_dir)
+        needs_portrait = (self.vpk_path is not None and bool(_hero_portrait_candidates(model))
+                          and not (portrait_thumbnail_path(model, self.cache_dir).is_file()
+                                   and portrait_thumbnail_path(model, self.cache_dir).stat().st_size > 8))
         try:
-            if path.stat().st_size > 8:
+            if path.stat().st_size > 8 and not needs_portrait:
                 return False
         except OSError:
             pass

@@ -31,7 +31,7 @@ void OverlayPanel::draw_shader_notice() {
     if(rail_enabled_ && rail_font_) {
         namespace k=rail_kit;namespace t=rail_theme;
         if(!rail_design_)rail_design_=std::make_shared<RailDesignState>();
-        k::Scope scope(rail_design_->kit);k::SetFonts(rail_font_,rail_medium_,rail_small_,rail_chip_,rail_heading_,rail_font_dpi_);
+        k::Scope scope(rail_design_->kit);k::SetFonts(rail_font_,rail_medium_,rail_small_,rail_chip_,rail_heading_,rail_font_dpi_,rail_label_);
         const auto display=ImGui::GetIO().DisplaySize;const float scale=std::min(display.x/1920.f,display.y/1080.f);k::SetScale(scale);
         const ImVec2 a((display.x-420*scale)*.5f,display.y*.75f-110*scale),b(a.x+420*scale,a.y+110*scale);
         ImGui::SetNextWindowPos(a);ImGui::SetNextWindowSize(ImVec2(420*scale,110*scale));

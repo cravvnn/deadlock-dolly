@@ -688,7 +688,7 @@ Edit SliderLine(const char* label, float* v, float vmin, float vmax, const char*
 }
 
 Edit DragField(const char* idStr, double* v, double speed, double reset, float w, bool disabled,
-               double snapStep) {
+               double snapStep, bool centered) {
     Edit e;
     const ImRect r = kit::Place(w, 30.0f);
     const ImGuiID id = ImGui::GetID(idStr);
@@ -715,7 +715,8 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
         const double before = *v;
         if (open)
             SavePreType(id, before);
-        TypeIn(r, id, idStr, ImGuiDataType_Double, v, "%.2f", nullptr, nullptr, 13.0f, open);
+        TypeIn(r, id, idStr, ImGuiDataType_Double, v, "%.2f", nullptr, nullptr,
+               centered ? 5.0f : 13.0f, open);
         FinishTypeIn(id, v, before, e);
         return e;
     }
@@ -725,8 +726,12 @@ Edit DragField(const char* idStr, double* v, double speed, double reset, float w
     char text[32];
     snprintf(text, sizeof(text), "%.2f", *v);
     dl->PushClipRect(r.Min, r.Max, true);
-    kit::PaintText(dl, kit::Role::BodyMedium, text,
-                   ImVec2(r.Min.x + 13.0f * S(), r.Min.y + 6.0f * S()), 18.0f,
+    const float tx = centered
+                         ? std::round(r.Min.x + (r.GetWidth() -
+                                                 kit::TextWidth(text, kit::Role::BodyMedium) * S()) *
+                                                    0.5f)
+                         : r.Min.x + 13.0f * S();
+    kit::PaintText(dl, kit::Role::BodyMedium, text, ImVec2(tx, r.Min.y + 6.0f * S()), 18.0f,
                    C(theme::text_muted));
     dl->PopClipRect();
     return e;

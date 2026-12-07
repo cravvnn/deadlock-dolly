@@ -40,7 +40,8 @@ inline constexpr std::size_t kMaxRowsPerKey = rig::kWireMaxRows;
 
 inline constexpr float kDurationMin = 1.0f;
 inline constexpr float kDurationMax = 300.0f;
-inline constexpr float kDurationDefault = 10.0f;
+inline constexpr float kDurationDefault = 15.0f;
+inline constexpr double kDefaultLoopEnd = 10.0;
 inline constexpr float kStripMinLength = 0.05f;
 inline constexpr float kTrimMax = rig::kClipMaxTime;
 
@@ -261,13 +262,16 @@ struct Timeline {
     std::vector<Strip> strips;
     std::vector<PoseKey> poses;
     std::vector<MoveKey> moves;
-    // The latest Stage FX cue end (dolly_stage_fx.hpp, DLYFX001), set by the
-    // editor worker beside each decode: cues alone keep the clock, Play and
-    // the playback end alive. 0 without cues; never on the DLYANM01 wire.
+    // The latest Stage FX cue end (dolly_stage_fx.hpp, DLYFX001) and camera cut
+    // end (dolly_camera_cuts.hpp, DLYCUT01), set by the editor worker beside
+    // each decode: cues or cuts alone keep the clock, Play and the playback end
+    // alive. 0 without them; never on the DLYANM01 wire.
     float fx_end = 0.0f;
+    float cuts_end = 0.0f;
 
     bool active() const noexcept {
-        return !strips.empty() || !poses.empty() || !moves.empty() || fx_end > 0.0f;
+        return !strips.empty() || !poses.empty() || !moves.empty() || fx_end > 0.0f ||
+               cuts_end > 0.0f;
     }
     bool has_strips(std::uint32_t uid) const noexcept;
     bool has_poses(std::uint32_t uid) const noexcept;
@@ -333,6 +337,10 @@ double playback_end(const Timeline& timeline) noexcept;
 // play_end holds there.
 double advance_playback(double time, double step, double play_end, double duration, bool loop,
                         bool& ended) noexcept;
+// One Play step over an explicit [loop_start, loop_end] range when Loop is on;
+// falls back to advance_playback when Loop is off or the range is empty.
+double advance_playback_range(double time, double step, double loop_start, double loop_end,
+                              double duration, bool loop, bool& ended) noexcept;
 
 // Shift + drag playhead: the times the playhead snaps to (0, the playback
 // end, the duration, every strip's start and end and every pose and move

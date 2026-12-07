@@ -47,6 +47,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import struct
 import tempfile
 import threading
 
@@ -67,6 +68,126 @@ STOCK_VPK_NAME = "pak01_dir.vpk"
 
 CATEGORIES = ("Props", "Street", "Architecture", "Vehicles", "Foliage", "Misc", "Characters")
 CATEGORY_FILTERS = ("All", "Favorites") + CATEGORIES
+PROP_CATEGORY_FILTERS = ("All", "Favorites", "Props", "Street", "Architecture",
+                         "Vehicles", "Foliage", "Misc")
+CHARACTER_SUBCATEGORIES = ("All", "Favorites", "Heroes", "Modded", "WIP / Legacy",
+                           "Weapons & Gear", "NPCs & Bosses")
+
+_CURRENT_HERO_PATHS = frozenset((
+    "models/heroes_wip/abrams/abrams",
+    "models/heroes_staging/archer/archer",
+    "models/heroes_staging/astro/astro",
+    "models/heroes_staging/bebop/bebop",
+    "models/heroes_wip/bookworm/bookworm",
+    "models/heroes_staging/chrono/chrono",
+    "models/heroes_staging/digger/digger",
+    "models/heroes_wip/doorman_v2/doorman",
+    "models/heroes_wip/drifter/drifter",
+    "models/heroes_wip/dynamo/dynamo",
+    "models/heroes_wip/familiar/familiar",
+    "models/heroes_wip/familiar/familiar_wip",
+    "models/heroes_wip/fencer/fencer",
+    "models/heroes_wip/frank/frank",
+    "models/heroes_wip/geist/geist",
+    "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner",
+    "models/heroes_staging/haze/haze",
+    "models/heroes_staging/hornet_v3/hornet",
+    "models/heroes_wip/inferno/inferno",
+    "models/heroes_wip/ivy/ivy",
+    "models/heroes_staging/kelvin_v2/kelvin",
+    "models/heroes_wip/lash/lash",
+    "models/heroes_staging/magician_v2/magician",
+    "models/heroes_wip/mcginnis/mcginnis",
+    "models/heroes_staging/mirage_v2/mirage",
+    "models/heroes_staging/nano/nano_v2/nano",
+    "models/heroes_wip/necro/necro",
+    "models/heroes_wip/pocket/pocket",
+    "models/heroes_wip/priest/priest",
+    "models/heroes_wip/punkgoat/punkgoat",
+    "models/heroes_staging/shiv/shiv",
+    "models/heroes_wip/unicorn/unicorn",
+    "models/heroes_wip/vampirebat/vampirebat",
+    "models/heroes_staging/viper/viper",
+    "models/heroes_staging/viscous/viscous",
+    "models/heroes_staging/warden/warden",
+    "models/heroes_wip/werewolf/werewolf",
+    "models/heroes_wip/werewolf/transform/werewolf_transform",
+    "models/heroes_wip/wraith/wraith",
+    "models/heroes_staging/yamato_v2/yamato",
+))
+_LEGACY_HERO_PATHS = frozenset((
+    "models/heroes_staging/archer_v2/archer_v2",
+    "models/heroes_wip/artist/artist",
+    "models/heroes_staging/atlas_detective_v2/atlas_detective",
+    "models/heroes_wip/baba/baba",
+    "models/heroes_wip/chessmaster/chessmaster",
+    "models/heroes_wip/deadpack/deadpack",
+    "models/heroes_staging/engineer/engineer",
+    "models/heroes_wip/frank/artsource/basebody/frank_basebody",
+    "models/heroes_staging/gen_man/gen_man",
+    "models/heroes_wip/gen_man/gen_man",
+    "models/heroes_staging/ghost/ghost",
+    "models/heroes_staging/inferno_v4/inferno",
+    "models/heroes_staging/magician/magician",
+    "models/heroes_wip/nurse/nurse",
+    "models/heroes_staging/operative/operative",
+    "models/heroes_staging/prof_dynamo/prof_dynamo",
+    "models/heroes_wip/ratking/ratking",
+    "models/heroes_staging/shiv_ult/shiv_ult",
+    "models/heroes_staging/synth/synth",
+    "models/heroes_staging/tengu/tengu_v2/tengu",
+    "models/heroes_staging/viscous/viscous_inflated",
+    "models/heroes_staging/wraith/wraith",
+    "models/heroes_staging/wraith_gen_man/wraith_gen_man",
+    "models/heroes_staging/wraith_magician/wraith_magician",
+    "models/heroes_staging/wrecker/wrecker",
+))
+_WEAPON_TOKENS = (
+    "gun", "weapon", "sword", "bow", "arrow", "hat", "bomb", "projectile", "turret",
+    "pet", "owl", "pigeon", "feather", "effect", "pickscreen", "picker", "pillow",
+    "helper", "stage", "bubble", "hourglass", "crane", "hand", "mortar", "crossbow",
+    "statue", "prefab", "boulder", "swoosh", "ability", "dagger", "spray", "bat",
+    "chain", "nail", "bell", "door", "trolley", "key", "dragon", "horse", "shield",
+    "canister", "gravestone", "grave", "ampoule", "piece", "grenade", "armor", "knights",
+    "boot", "scraps", "crow", "leaf", "bg", "wall", "roller", "nashala", "profanity",
+)
+_VPK_CHUNK_RE = re.compile(r"_\d{3}\.vpk$", re.IGNORECASE)
+_GAMEINFO_PATH_RE = re.compile(r'^\s*(?:Game|Mod)\s+"?([^"\s/][^"\r\n]*?)"?\s*(?://.*)?$', re.IGNORECASE)
+MODS_SIG_NAME = ".mods_sig"
+# Virtual prefix inside Dolly's session-only pak03_dir.vpk holding untouched
+# stock .vmdl_c copies of character models overridden by active custom mods,
+# so both the modded skin and the stock character can coexist in one scene.
+DOLLY_STOCK_PREFIX = "models/dolly_stock/"
+STOCK_SHADOW_VPK_NAME = "pak03_dir.vpk"
+_VPK_SIGNATURE = 0x55AA1234
+_VPK_VERSION = 2
+_VPK_INLINE_ARCHIVE = 0x7FFF
+_VPK_ENTRY_TERMINATOR = 0xFFFF
+
+
+def is_dolly_stock_shadow_path(model: str) -> bool:
+    """True for a session shadow path aliasing an untouched stock character model."""
+    return isinstance(model, str) and model.replace("\\", "/").casefold().startswith(DOLLY_STOCK_PREFIX)
+
+
+def canonical_model_path(model: str) -> str:
+    """Strip ``models/dolly_stock/`` back to ``models/`` for hero/clip/preset lookup."""
+    if not isinstance(model, str):
+        return ""
+    norm = model.replace("\\", "/")
+    if norm.casefold().startswith(DOLLY_STOCK_PREFIX):
+        return "models/" + norm[len(DOLLY_STOCK_PREFIX):]
+    return norm
+
+
+def dolly_stock_shadow_path(model: str) -> str:
+    """Map a stock ``models/...`` path to its ``models/dolly_stock/...`` shadow path."""
+    norm = str(model).replace("\\", "/")
+    if norm.casefold().startswith(DOLLY_STOCK_PREFIX):
+        return norm
+    if norm.casefold().startswith("models/"):
+        return DOLLY_STOCK_PREFIX + norm[len("models/"):]
+    return DOLLY_STOCK_PREFIX + norm
 
 # Curated starter list of reviewed stock props. Every path was checked against
 # the stock pak01_dir.vpk; a path that disappears from a game build is simply
@@ -149,10 +270,14 @@ class ModelRow:
     name: str
     model: str
     thumb: str
+    mod_pack: str = ""
 
     def to_dict(self) -> dict:
-        return {"id": self.id, "category": self.category, "favorite": self.favorite,
+        data = {"id": self.id, "category": self.category, "favorite": self.favorite,
                 "name": self.name, "model": self.model, "thumb": self.thumb}
+        if self.mod_pack:
+            data["mod_pack"] = self.mod_pack
+        return data
 
 
 @dataclass(frozen=True)
@@ -219,18 +344,125 @@ _MAX_TREE_BYTES = 64 * 1024 * 1024
 MAX_MODEL_BYTES = 64 * 1024 * 1024
 
 
+def discover_mod_vpks(vpk_path) -> tuple[Path, ...]:
+    """Installed custom mod VPKs in ascending priority (lowest first, highest last).
+
+    Reads ``citadel/gameinfo.gi`` ``SearchPaths`` (matching Deadlock Mod Manager,
+    Grimoire Mod Manager and manual ``gameinfo.gi`` addon paths) and also scans
+    ``citadel/addons/``. Unreadable or missing folders are silently skipped.
+    """
+    stock = Path(vpk_path)
+    citadel_dir = stock.parent
+    game_dir = citadel_dir.parent
+    # Highest-priority search paths come first in gameinfo.gi.
+    search_dirs: list[Path] = []
+    seen_dirs: set[str] = set()
+
+    def _add_dir(candidate: Path) -> None:
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            return
+        key = str(resolved).casefold()
+        if key in seen_dirs or resolved == citadel_dir.resolve():
+            return
+        if resolved.is_dir():
+            seen_dirs.add(key)
+            search_dirs.append(resolved)
+
+    gi = citadel_dir / "gameinfo.gi"
+    if gi.is_file():
+        try:
+            text = gi.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        in_search = False
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not in_search:
+                if stripped.lower().startswith("searchpaths"):
+                    in_search = True
+                continue
+            if stripped.startswith("}"):
+                break
+            if stripped.startswith("//"):
+                continue
+            match = _GAMEINFO_PATH_RE.match(line)
+            if not match:
+                continue
+            raw_rel = match.group(1).strip().replace("\\", "/")
+            if "*" in raw_rel or raw_rel.lower() in ("citadel", "citadel_lv", "core", "|gameinfo_path|."):
+                continue
+            if raw_rel.lower().startswith("|gameinfo_path|"):
+                sub = raw_rel[len("|gameinfo_path|"):].lstrip("/")
+                if sub and sub != ".":
+                    _add_dir(citadel_dir / sub)
+                continue
+            _add_dir(game_dir / raw_rel)
+
+    # Only fall back to citadel/addons when gameinfo.gi is absent; when
+    # gameinfo.gi exists, trust its SearchPaths so unmounted addon folders
+    # are not falsely shown as active mods.
+    if not gi.is_file():
+        _add_dir(citadel_dir / "addons")
+
+    # Convert highest-first search_dirs into ascending overlay order (lowest first,
+    # highest last so later overlays win). Inside one folder, pak01 < pak02 < pak99.
+    ordered: list[Path] = []
+    seen_vpks: set[str] = set()
+    for folder in reversed(search_dirs):
+        try:
+            vpks = sorted(
+                (p for p in folder.glob("*.vpk")
+                 if p.is_file() and (p.name.casefold().endswith("_dir.vpk")
+                                     or not _VPK_CHUNK_RE.search(p.name))),
+                key=lambda p: p.name.casefold(),
+            )
+        except OSError:
+            continue
+        for vpk in vpks:
+            key = str(vpk).casefold()
+            if key not in seen_vpks:
+                seen_vpks.add(key)
+                ordered.append(vpk)
+    return tuple(ordered)
+
+
+def mod_fingerprint(vpk_path) -> str:
+    """Deterministic fingerprint of active custom mod VPKs (``""`` when none)."""
+    mods = discover_mod_vpks(vpk_path)
+    if not mods:
+        return ""
+    hasher = hashlib.sha1()
+    for vpk in mods:
+        try:
+            st = vpk.stat()
+        except OSError:
+            continue
+        hasher.update(f"{vpk.resolve()}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8"))
+    return hasher.hexdigest()[:16] + "|shadow1"
+
+
 class _StockIndex:
-    """A parsed stock model/material/texture entry map, cached by VPK fingerprint."""
+    """A parsed stock + custom-mod overlay model/material/texture entry map."""
 
-    __slots__ = ("fingerprint", "header_size", "tree_size", "entries", "casefold", "assets")
+    __slots__ = ("fingerprint", "mod_sig", "entries", "casefold", "assets",
+                 "stock_entries", "stock_casefold", "stock_assets",
+                 "modded_models", "modded_assets")
 
-    def __init__(self, fingerprint, header_size, tree_size, entries, assets=None):
+    def __init__(self, fingerprint, mod_sig, entries, assets,
+                 stock_entries=None, stock_assets=None,
+                 modded_models=frozenset(), modded_assets=frozenset()):
         self.fingerprint = fingerprint
-        self.header_size = header_size
-        self.tree_size = tree_size
+        self.mod_sig = mod_sig
         self.entries = entries
         self.casefold = {name.casefold(): name for name in entries}
-        self.assets = assets if assets is not None else {}
+        self.assets = assets
+        self.stock_entries = stock_entries if stock_entries is not None else entries
+        self.stock_casefold = {name.casefold(): name for name in self.stock_entries}
+        self.stock_assets = stock_assets if stock_assets is not None else assets
+        self.modded_models = modded_models
+        self.modded_assets = modded_assets
 
 
 _ENTRY_CACHE: dict[str, _StockIndex] = {}
@@ -243,26 +475,87 @@ def _stock_index(vpk_path) -> _StockIndex:
         raise ValueError("The model browser reads only the stock pak01_dir.vpk")
     stat = index.stat()
     fingerprint = (int(stat.st_size), int(stat.st_mtime_ns))
+    mod_sig = mod_fingerprint(index)
     key = str(index.resolve()).casefold()
     with _ENTRY_CACHE_GUARD:
         cached = _ENTRY_CACHE.get(key)
-        if cached is not None and cached.fingerprint == fingerprint:
+        if cached is not None and cached.fingerprint == fingerprint and cached.mod_sig == mod_sig:
             return cached
     header_size, tree_size, tree = panorama_assets._read_vpk_tree(
         index, _MAX_TREE_BYTES)
     entries = {}
+    casefold_map = {}
     assets = {}
     for name, crc, preload, archive, offset, length in \
             panorama_assets._iter_vpk_tree(tree):
         lowered = name.casefold()
         if lowered.endswith(".vmdl_c"):
-            entries[name] = (archive, offset, length, preload, crc)
+            entries[name] = (index, header_size, tree_size, archive, offset, length, preload, crc)
+            casefold_map[lowered] = name
         elif lowered.endswith(".vmat_c") or lowered.endswith(".vtex_c"):
-            assets[lowered] = (archive, offset, length, preload)
-    parsed = _StockIndex(fingerprint, header_size, tree_size, entries, assets)
+            assets[lowered] = (index, header_size, tree_size, archive, offset, length, preload)
+
+    # Snapshot untouched stock tables before overlaying custom mod VPKs so
+    # shadow stock coexistence entries and thumbnails can always read stock bytes.
+    stock_entries = dict(entries)
+    stock_assets = dict(assets)
+
+    # Overlay custom mod VPKs in ascending priority (highest-priority mod wins).
+    modded_models: set[str] = set()
+    modded_assets: set[str] = set()
+    for mod_vpk in discover_mod_vpks(index):
+        try:
+            m_hdr, m_tree_sz, m_tree = panorama_assets._read_vpk_tree(
+                mod_vpk, _MAX_TREE_BYTES)
+            for name, crc, preload, archive, offset, length in \
+                    panorama_assets._iter_vpk_tree(m_tree):
+                lowered = name.casefold()
+                if lowered.endswith(".vmdl_c"):
+                    canonical = casefold_map.get(lowered, name)
+                    entries[canonical] = (mod_vpk, m_hdr, m_tree_sz, archive, offset, length, preload, crc)
+                    casefold_map[lowered] = canonical
+                    modded_models.add(lowered)
+                elif lowered.endswith(".vmat_c") or lowered.endswith(".vtex_c"):
+                    assets[lowered] = (mod_vpk, m_hdr, m_tree_sz, archive, offset, length, preload)
+                    modded_assets.add(lowered)
+        except Exception:
+            continue
+
+    parsed = _StockIndex(fingerprint, mod_sig, entries, assets,
+                         stock_entries, stock_assets,
+                         frozenset(modded_models), frozenset(modded_assets))
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE[key] = parsed
     return parsed
+
+
+def is_modded_model(vpk_path, model: str) -> bool:
+    """True when ``model`` is supplied or overridden by an active custom mod VPK."""
+    if not vpk_path or not isinstance(model, str) or not model:
+        return False
+    try:
+        stock = _stock_index(vpk_path)
+    except (OSError, ValueError):
+        return False
+    return model.casefold() in stock.modded_models
+
+
+def mod_model_stamp(vpk_path, model: str) -> str:
+    """Change stamp when ``model`` comes from a custom mod VPK (``""`` for stock)."""
+    if not vpk_path or not isinstance(model, str) or not model:
+        return ""
+    try:
+        stock = _stock_index(vpk_path)
+    except (OSError, ValueError):
+        return ""
+    lowered = model.casefold()
+    if lowered not in stock.modded_models:
+        return ""
+    canonical = stock.casefold.get(lowered)
+    if canonical is None:
+        return ""
+    src_vpk, _hdr, _tsz, _arch, _off, _len, _pre, crc = stock.entries[canonical]
+    return f"{stock.mod_sig}:{crc:08x}:{src_vpk.name}"
 
 
 def clear_entry_cache() -> None:
@@ -320,14 +613,13 @@ def clip_paths(vpk_path) -> dict[int, str]:
 
 
 def read_vpk_entry(vpk_path, model: str, *,
-                   max_payload_bytes: int = MAX_MODEL_BYTES) -> bytes:
-    """Read one compiled stock model's full payload from ``pak01_dir.vpk``.
+                   max_payload_bytes: int = MAX_MODEL_BYTES,
+                   stock_only: bool = False) -> bytes:
+    """Read one compiled model's full payload from ``pak01_dir.vpk`` (or active mod overlay).
 
-    The directory tree is parsed once per VPK fingerprint, so reading a hundred
-    ``.vmdl_c`` files after the first is a seek and a read per model. Only the
-    stock index and its paired archives are opened; custom mod VPKs are never
-    inspected. The CRC from the directory tree is checked before the bytes are
-    returned.
+    When ``stock_only=True`` or ``model`` uses the ``models/dolly_stock/`` shadow
+    prefix, reads the untouched stock bytes from ``pak01_dir.vpk`` regardless of
+    any active custom mod overriding the canonical path.
     """
     if not isinstance(model, str) or not model:
         raise ValueError("Choose a stock model to read")
@@ -336,23 +628,27 @@ def read_vpk_entry(vpk_path, model: str, *,
             or str(pure) != model \
             or not model.casefold().endswith(".vmdl_c"):
         raise ValueError("Invalid VPK model path")
+    if is_dolly_stock_shadow_path(model):
+        stock_only = True
+        model = canonical_model_path(model)
     stock = _stock_index(vpk_path)
-    entry = stock.entries.get(model)
+    table = stock.stock_entries if stock_only else stock.entries
+    cf_table = stock.stock_casefold if stock_only else stock.casefold
+    entry = table.get(model)
     if entry is None:
-        canonical = stock.casefold.get(model.casefold())
+        canonical = cf_table.get(model.casefold())
         if canonical is not None:
             model = canonical
-            entry = stock.entries[canonical]
+            entry = table[canonical]
     if entry is None:
         raise ValueError("Named VPK resource missing: " + model)
-    archive, offset, length, preload, crc = entry
+    src_vpk, hdr_size, tree_size, archive, offset, length, preload, crc = entry
     total = len(preload) + length
     if total > max_payload_bytes:
         raise ValueError("Named VPK model is larger than this build supports")
-    index = Path(vpk_path)
-    source = (index if archive == 0x7FFF
-              else index.with_name(index.name[:-8] + "_" + f"{archive:03d}.vpk"))
-    start = (offset + stock.header_size + stock.tree_size
+    source = (src_vpk if archive == 0x7FFF
+              else src_vpk.with_name(src_vpk.name[:-8] + "_" + f"{archive:03d}.vpk"))
+    start = (offset + hdr_size + tree_size
              if archive == 0x7FFF else offset)
     with source.open("rb") as stream:
         stream.seek(start)
@@ -365,7 +661,8 @@ def read_vpk_entry(vpk_path, model: str, *,
 
 
 def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
-                          max_bytes: int = 65536) -> bytes | None:
+                          max_bytes: int = 65536,
+                          stock_only: bool = False) -> bytes | None:
     """Read up to ``max_bytes`` of a compiled ``.vmat_c`` or ``.vtex_c`` from ``pak01_dir.vpk``.
 
     Source 2 stores texture mips smallest-to-largest, so reading only a 32-48 KB
@@ -389,19 +686,19 @@ def read_vpk_asset_prefix(vpk_path, resource_path: str, *,
         stock = _stock_index(vpk_path)
     except (OSError, ValueError):
         return None
-    entry = stock.assets.get(lowered)
+    assets = stock.stock_assets if stock_only else stock.assets
+    entry = assets.get(lowered)
     if entry is None:
         return None
-    archive, offset, length, preload = entry
+    src_vpk, hdr_size, tree_size, archive, offset, length, preload = entry
     if len(preload) >= max_bytes:
         return preload[:max_bytes]
     want_tail = min(length, max_bytes - len(preload))
     if want_tail <= 0:
         return preload
-    index = Path(vpk_path)
-    source = (index if archive == 0x7FFF
-              else index.with_name(index.name[:-8] + "_" + f"{archive:03d}.vpk"))
-    start = (offset + stock.header_size + stock.tree_size
+    source = (src_vpk if archive == 0x7FFF
+              else src_vpk.with_name(src_vpk.name[:-8] + "_" + f"{archive:03d}.vpk"))
+    start = (offset + hdr_size + tree_size
              if archive == 0x7FFF else offset)
     try:
         with source.open("rb") as stream:
@@ -437,7 +734,7 @@ def is_placeable(model: str) -> bool:
     if not model.casefold().endswith(".vmdl_c") or pure.is_absolute() \
             or ".." in pure.parts or "\\" in model or str(pure) != model:
         return False
-    lower = model.casefold()
+    lower = canonical_model_path(model).casefold()
     if lower in ("models/error.vmdl_c", "error.vmdl_c"):
         return False
     if not lower.startswith("models/"):
@@ -459,7 +756,7 @@ def _parent_stem(parent: str) -> str:
 def category_for(model: str) -> str:
     """One of :data:`CATEGORIES` for a stock model path."""
     from .object_model import is_character_model
-    lower = model.casefold()
+    lower = canonical_model_path(model).casefold()
     if is_character_model(lower):
         return "Characters"
     if lower.startswith(_VEHICLE_PREFIXES) or "/vehicle" in lower:
@@ -545,10 +842,33 @@ def _favorite_state(model: str, added, removed) -> bool:
     return model in added or (model in _FAVORITE_SET and model not in removed)
 
 
+def _clamp_utf8_bytes(text: str, limit: int = 64) -> str:
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text
+    return encoded[:limit].decode("utf-8", errors="ignore").rstrip()
+
+
+def _mod_pack_label(mod_vpk: Path) -> str:
+    """Short readable mod pack label derived from the VPK's parent folder."""
+    folder = mod_vpk.parent.name.strip()
+    if folder.casefold().startswith("addons_") and len(folder) > 7:
+        folder = folder[7:]
+    elif folder.casefold().startswith("addons-") and len(folder) > 7:
+        folder = folder[7:]
+    if not folder or folder.casefold() == "addons":
+        stem = mod_vpk.stem
+        if stem.casefold().endswith("_dir"):
+            stem = stem[:-4]
+        raw = stem if stem and stem.casefold() != "pak01" else "addons"
+        return _clamp_utf8_bytes(raw, 64)
+    return _clamp_utf8_bytes(folder, 64)
+
+
 def _apply_favorite_sets(catalog: Catalog, added, removed) -> Catalog:
     rows = tuple(ModelRow(row.id, row.category,
                           _favorite_state(row.model, added, removed),
-                          row.name, row.model, row.thumb)
+                          row.name, row.model, row.thumb, row.mod_pack)
                  for row in catalog.rows)
     if rows == catalog.rows:
         return catalog
@@ -603,19 +923,195 @@ def toggle_favorite(model_path, cache_dir=None) -> bool:
         return favorite
 
 
+def classify_character(model: str) -> str:
+    """Sub-category inside the Characters Library tab (mirrors native classify_character)."""
+    lo = canonical_model_path(str(model or "")).casefold()
+    if lo.startswith("models/npc/") or lo.startswith("models/npc_units/"):
+        return "NPCs & Bosses"
+    view = lo[:-7] if lo.endswith(".vmdl_c") else (lo[:-5] if lo.endswith(".vmdl") else lo)
+    if view in _CURRENT_HERO_PATHS:
+        return "Heroes"
+    if view in _LEGACY_HERO_PATHS:
+        return "WIP / Legacy"
+    if any(tok in lo for tok in _WEAPON_TOKENS):
+        return "Weapons & Gear"
+    parts = view.split("/")
+    if len(parts) >= 2:
+        folder, stem = parts[-2], parts[-1]
+        if stem == folder:
+            return "Heroes"
+    return "Weapons & Gear"
+
+
+def search_characters(catalog: Catalog, query: str = "", subcategory: str = "Heroes",
+                      *, limit: int | None = None) -> list[ModelRow]:
+    """Filter ``catalog`` to Characters matching ``subcategory`` and multi-token ``query``."""
+    if not isinstance(catalog, Catalog):
+        raise ValueError("Expected a stock model catalog")
+    if subcategory not in CHARACTER_SUBCATEGORIES:
+        raise ValueError("Unknown character subcategory")
+    tokens = str(query or "").casefold().split()
+    rows = []
+    for row in catalog.rows:
+        if row.category != "Characters":
+            continue
+        if subcategory == "Favorites" and not row.favorite:
+            continue
+        if subcategory == "Modded" and not row.mod_pack:
+            continue
+        if subcategory not in ("All", "Favorites", "Modded") and classify_character(row.model) != subcategory:
+            continue
+        if tokens:
+            haystack = row.name.casefold() + " " + row.model.casefold()
+            if row.mod_pack:
+                haystack += " " + row.mod_pack.casefold() + " mod"
+            if not all(token in haystack for token in tokens):
+                continue
+        rows.append(row)
+        if limit is not None and len(rows) >= limit:
+            break
+    return rows
+
+
+def _pack_vpk_v2(entries: dict[str, bytes]) -> bytes:
+    """Build a self-contained inline Source 2 VPK v2 archive in memory."""
+    grouped: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
+    for virtual_path, payload in entries.items():
+        pure = PurePosixPath(virtual_path.replace("\\", "/"))
+        if "." not in pure.name:
+            continue
+        name, extension = pure.name.rsplit(".", 1)
+        directory = pure.parent.as_posix()
+        if directory == ".":
+            directory = " "
+        grouped.setdefault((extension, directory), []).append((name, payload))
+    tree = bytearray()
+    data = bytearray()
+    for extension in sorted({key[0] for key in grouped}):
+        tree += extension.encode("utf-8") + b"\0"
+        for (ext, directory), members in sorted(grouped.items()):
+            if ext != extension:
+                continue
+            tree += directory.encode("utf-8") + b"\0"
+            for name, payload in sorted(members):
+                tree += name.encode("utf-8") + b"\0"
+                tree += struct.pack(
+                    "<IHHIIH",
+                    binascii.crc32(payload) & 0xFFFFFFFF,
+                    0,
+                    _VPK_INLINE_ARCHIVE,
+                    len(data),
+                    len(payload),
+                    _VPK_ENTRY_TERMINATOR,
+                )
+                data += payload
+            tree += b"\0"
+        tree += b"\0"
+    tree += b"\0"
+    header = struct.pack(
+        "<IIIIIII",
+        _VPK_SIGNATURE,
+        _VPK_VERSION,
+        len(tree),
+        len(data),
+        0,
+        0,
+        0,
+    )
+    return bytes(header) + bytes(tree) + bytes(data)
+
+
+def stock_shadow_candidates(vpk_path) -> tuple[str, ...]:
+    """Canonical stock character ``.vmdl_c`` paths currently overridden by active mods."""
+    stock = _stock_index(vpk_path)
+    if not stock.modded_models:
+        return ()
+    candidates: list[str] = []
+    for lowered in sorted(stock.modded_models):
+        canonical = stock.stock_casefold.get(lowered)
+        if canonical is None:
+            continue
+        if not is_placeable(canonical) or category_for(canonical) != "Characters":
+            continue
+        shadow = dolly_stock_shadow_path(canonical)
+        if len(shadow) <= 255:
+            candidates.append(canonical)
+    return tuple(candidates)
+
+
+def build_stock_shadow_vpk(vpk_path, destination) -> int:
+    """Pack untouched stock character ``.vmdl_c`` bytes into a session ``pak03_dir.vpk``.
+
+    Every stock character model overridden by an active custom mod VPK is copied
+    verbatim under ``models/dolly_stock/<rest>`` so both the modded skin and the
+    stock character can be placed side by side in the same Scene session.
+    Returns the number of models packed (writes nothing when 0).
+    """
+    vpk = resolve_vpk(vpk_path)
+    if vpk is None:
+        return 0
+    candidates = stock_shadow_candidates(vpk)
+    if not candidates:
+        return 0
+    packed: dict[str, bytes] = {}
+    for canonical in candidates:
+        try:
+            payload = read_vpk_entry(vpk, canonical, stock_only=True)
+        except (OSError, ValueError):
+            continue
+        packed[dolly_stock_shadow_path(canonical)] = payload
+    if not packed:
+        return 0
+    _atomic_write(Path(destination), _pack_vpk_v2(packed))
+    return len(packed)
+
+
 def scan(vpk_path, *, cache_dir=None) -> Catalog:
-    """Walk the stock VPK directory tree and build the catalog. No payload reads.
+    """Walk the stock VPK (plus any active custom mod VPKs) and build the catalog.
 
     Curated favorites come first (in :data:`FAVORITES` order), then every other
     row alphabetically. When ``cache_dir`` is given, the user's added/removed
-    favorites are applied to the favorite bit (never to the order).
+    favorites are applied to the favorite bit (never to the order). When an
+    active custom mod overrides a stock character model, a companion untouched
+    stock shadow entry (``models/dolly_stock/...``) is included so both stock
+    and modded skins can coexist in one scene.
     """
     vpk = Path(vpk_path)
     if vpk.name.casefold() != STOCK_VPK_NAME:
         raise ValueError("The model catalog reads only the stock pak01_dir.vpk")
     size, mtime_ns = vpk_fingerprint(vpk)
-    entries = panorama_assets.list_vpk_entries(
-        vpk, suffixes=(".vmdl_c",), max_entries=_MAX_MODELS)
+    stock_list = list(panorama_assets.list_vpk_entries(
+        vpk, suffixes=(".vmdl_c",), max_entries=_MAX_MODELS))
+    stock_by_lower = {m.casefold(): m for m in stock_list}
+    entries = list(stock_list)
+    seen_lower = set(stock_by_lower)
+    mod_pack_by_model: dict[str, str] = {}
+    for mod_vpk in discover_mod_vpks(vpk):
+        pack_label = _mod_pack_label(mod_vpk)
+        try:
+            for m in panorama_assets.list_vpk_entries(
+                    mod_vpk, suffixes=(".vmdl_c",), max_entries=_MAX_MODELS):
+                lo = m.casefold()
+                mod_pack_by_model[lo] = pack_label
+                if lo not in seen_lower:
+                    seen_lower.add(lo)
+                    entries.append(m)
+        except Exception:
+            continue
+    # For every stock character model overridden by a mod, also expose its
+    # untouched stock copy via the session shadow path (models/dolly_stock/...).
+    shadow_models: set[str] = set()
+    for lo in sorted(mod_pack_by_model):
+        stock_orig = stock_by_lower.get(lo)
+        if stock_orig is None:
+            continue
+        if not is_placeable(stock_orig) or category_for(stock_orig) != "Characters":
+            continue
+        shadow = dolly_stock_shadow_path(stock_orig)
+        if is_placeable(shadow) and shadow.casefold() not in seen_lower:
+            seen_lower.add(shadow.casefold())
+            entries.append(shadow)
+            shadow_models.add(shadow)
     models = sorted((model for model in entries if is_placeable(model)),
                     key=lambda value: (value not in _FAVORITE_SET,
                                        _FAVORITE_ORDER.get(value, 0),
@@ -626,17 +1122,27 @@ def scan(vpk_path, *, cache_dir=None) -> Catalog:
     # rows with their parent folder so two tiles never read identically.
     stems = [display_name(model) for model in models]
     counts = {}
-    for stem in stems:
-        counts[stem] = counts.get(stem, 0) + 1
+    for model, stem in zip(models, stems):
+        if model not in shadow_models:
+            counts[stem] = counts.get(stem, 0) + 1
     rows = []
     for index, (model, stem) in enumerate(zip(models, stems)):
-        name = stem
-        if counts[stem] > 1:
-            parent = PurePosixPath(model).parent.name
-            if parent and parent not in ("models", "."):
-                name = f"{stem} · {display_name(_parent_stem(parent))}"
+        if model in shadow_models:
+            base = stem
+            if counts.get(stem, 0) > 1:
+                parent = PurePosixPath(canonical_model_path(model)).parent.name
+                if parent and parent not in ("models", "."):
+                    base = f"{stem} · {display_name(_parent_stem(parent))}"
+            name = f"{base} (Stock)"
+        else:
+            name = stem
+            if counts.get(stem, 0) > 1:
+                parent = PurePosixPath(model).parent.name
+                if parent and parent not in ("models", "."):
+                    name = f"{stem} · {display_name(_parent_stem(parent))}"
         rows.append(ModelRow(index, category_for(model), model in _FAVORITE_SET,
-                             name, model, thumb_relpath(model)))
+                             name, model, thumb_relpath(model),
+                             "" if model in shadow_models else mod_pack_by_model.get(model.casefold(), "")))
     catalog = Catalog(str(vpk), size, mtime_ns, tuple(rows))
     return apply_user_favorites(catalog, cache_dir) if cache_dir is not None else catalog
 
@@ -687,9 +1193,11 @@ def _index_document(catalog: Catalog) -> bytes:
               str(catalog.mtime_ns), str(len(catalog.rows)), catalog.vpk)
     lines = ["\t".join(header)]
     for row in catalog.rows:
-        lines.append("\t".join((
-            str(row.id), row.category, "1" if row.favorite else "0",
-            _field(row.name), _field(row.model), _field(row.thumb))))
+        cols = [str(row.id), row.category, "1" if row.favorite else "0",
+                _field(row.name), _field(row.model), _field(row.thumb)]
+        if row.mod_pack:
+            cols.append(_field(row.mod_pack))
+        lines.append("\t".join(cols))
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -745,8 +1253,15 @@ def _catalog_from_document(document, expected) -> Catalog | None:
         return None
     rows = []
     for index, raw in enumerate(models):
-        if not isinstance(raw, dict) or set(raw) != {"id", "category", "favorite", "name",
-                                                     "model", "thumb"}:
+        if not isinstance(raw, dict):
+            return None
+        keys = set(raw)
+        if not {"id", "category", "favorite", "name", "model", "thumb"}.issubset(keys) \
+                or not keys.issubset({"id", "category", "favorite", "name", "model", "thumb",
+                                      "mod_pack"}):
+            return None
+        mod_pack = raw.get("mod_pack", "")
+        if not isinstance(mod_pack, str):
             return None
         if raw["id"] != index or raw["category"] not in CATEGORIES \
                 or type(raw["favorite"]) is not bool \
@@ -755,7 +1270,7 @@ def _catalog_from_document(document, expected) -> Catalog | None:
                 or raw["thumb"] != thumb_relpath(raw["model"]):
             return None
         rows.append(ModelRow(index, raw["category"], raw["favorite"], raw["name"],
-                             raw["model"], raw["thumb"]))
+                             raw["model"], raw["thumb"], mod_pack))
     return Catalog(path, size, mtime_ns, tuple(rows))
 
 
@@ -787,11 +1302,11 @@ def read_index(cache_dir=None) -> tuple[tuple[str, ...], list[ModelRow]] | None:
     rows = []
     for line in lines[1:]:
         fields = line.split("\t")
-        if len(fields) != 6:
+        if len(fields) not in (6, 7):
             return None
         try:
             row = ModelRow(int(fields[0]), fields[1], fields[2] == "1", fields[3],
-                           fields[4], fields[5])
+                           fields[4], fields[5], fields[6] if len(fields) == 7 else "")
         except ValueError:
             return None
         if row.id != len(rows) or row.category not in CATEGORIES \
@@ -814,13 +1329,20 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False) -> Catal
     ``vpk_path`` may be any path :func:`resolve_vpk` understands. A missing
     stock VPK raises ``ValueError`` so the caller can show a plain message.
     Persisted user favorites are applied to the favorite bit; they never change
-    the row order.
+    the row order. Active custom mod VPKs are overlaid and tracked via ``.mods_sig``.
     """
     vpk = resolve_vpk(vpk_path)
     if vpk is None:
         raise ValueError("Choose the Deadlock installation to browse its stock models")
     expected = vpk_fingerprint(vpk)
-    if not force:
+    root = Path(cache_dir) if cache_dir is not None else default_cache_dir()
+    current_mods = mod_fingerprint(vpk)
+    try:
+        cached_mods = (root / MODS_SIG_NAME).read_text(encoding="utf-8").strip()
+    except OSError:
+        cached_mods = ""
+    mods_changed = current_mods != cached_mods
+    if not force and not mods_changed:
         cached = read_cache(cache_dir, expected)
         if cached is not None:
             cached = apply_user_favorites(cached, cache_dir)
@@ -841,6 +1363,16 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False) -> Catal
         # The VPK changed while the tree was read; the next call retries.
         raise ValueError("Deadlock's stock archive is changing; try the model browser again")
     write_cache(catalog, cache_dir)
+    if current_mods:
+        try:
+            _atomic_write(root / MODS_SIG_NAME, current_mods.encode("utf-8"))
+        except OSError:
+            pass
+    elif cached_mods:
+        try:
+            (root / MODS_SIG_NAME).unlink(missing_ok=True)
+        except OSError:
+            pass
     return catalog
 
 
@@ -850,13 +1382,19 @@ def catalog_signature(catalog: Catalog) -> tuple:
 
 
 __all__ = [
-    "CACHE_FORMAT", "CATEGORIES", "CATEGORY_FILTERS", "Catalog", "FAVORITES",
+    "CACHE_FORMAT", "CATEGORIES", "CATEGORY_FILTERS", "CHARACTER_SUBCATEGORIES",
+    "DOLLY_STOCK_PREFIX", "PROP_CATEGORY_FILTERS", "STOCK_SHADOW_VPK_NAME",
+    "Catalog", "FAVORITES",
     "INDEX_HEADER_COLUMNS", "INDEX_HEADER_MAGIC", "JSON_NAME", "INDEX_NAME",
-    "MAX_MODEL_BYTES", "MAX_USER_FAVORITES", "ModelRow", "THUMBS_DIR",
+    "MAX_MODEL_BYTES", "MAX_USER_FAVORITES", "MODS_SIG_NAME", "ModelRow", "THUMBS_DIR",
     "USER_FAVORITES_FORMAT", "USER_FAVORITES_NAME", "apply_user_favorites",
-    "catalog_signature", "category_for", "clear_entry_cache", "default_cache_dir",
-    "display_name", "is_placeable", "load_catalog", "read_cache", "read_index",
-    "read_user_favorites", "read_vpk_entry", "resolve_vpk", "scan", "search",
+    "build_stock_shadow_vpk", "canonical_model_path",
+    "catalog_signature", "category_for", "classify_character", "clear_entry_cache",
+    "default_cache_dir", "discover_mod_vpks", "display_name",
+    "dolly_stock_shadow_path", "is_dolly_stock_shadow_path", "is_modded_model",
+    "is_placeable", "load_catalog", "mod_fingerprint", "mod_model_stamp",
+    "read_cache", "read_index", "read_user_favorites", "read_vpk_entry",
+    "resolve_vpk", "scan", "search", "search_characters", "stock_shadow_candidates",
     "thumb_name", "thumb_relpath", "toggle_favorite", "vpk_fingerprint",
     "write_cache", "write_user_favorites",
 ]

@@ -50,16 +50,28 @@ double anchor_offset_z(Anchor anchor) noexcept {
 }
 
 bool Settings::valid() const noexcept {
-    return std::uint32_t(look_at_anchor) < kAnchorCount && within(look_at_weight, 0.0, kWeightMax) &&
-           within(look_at_offset[0], -kOffsetLimit, kOffsetLimit) &&
-           within(look_at_offset[1], -kOffsetLimit, kOffsetLimit) &&
-           within(look_at_offset[2], -kOffsetLimit, kOffsetLimit) &&
-           std::uint32_t(focus_anchor) < kAnchorCount &&
-           within(focus_offset, -kFocusOffsetLimit, kFocusOffsetLimit) &&
-           within(focus_smoothing, 0.0, kSmoothingMax) && std::uint32_t(shake) < kShakeCount &&
-           within(shake_intensity, 0.0, kIntensityMax) &&
-           within(shake_speed, kSpeedMin, kSpeedMax) && shake_seed >= kSeedMin &&
-           shake_seed <= kSeedMax;
+    if (!(std::uint32_t(look_at_anchor) < kAnchorCount && within(look_at_weight, 0.0, kWeightMax) &&
+          within(look_at_offset[0], -kOffsetLimit, kOffsetLimit) &&
+          within(look_at_offset[1], -kOffsetLimit, kOffsetLimit) &&
+          within(look_at_offset[2], -kOffsetLimit, kOffsetLimit) &&
+          std::uint32_t(focus_anchor) < kAnchorCount &&
+          within(focus_offset, -kFocusOffsetLimit, kFocusOffsetLimit) &&
+          within(focus_smoothing, 0.0, kSmoothingMax) && std::uint32_t(shake) < kShakeCount &&
+          within(shake_intensity, 0.0, kIntensityMax) &&
+          within(shake_speed, kSpeedMin, kSpeedMax) && shake_seed >= kSeedMin &&
+          shake_seed <= kSeedMax && shake_key_count <= kMaxShakeKeys))
+        return false;
+    double prev_t = -1.0;
+    for (std::uint32_t i = 0; i < shake_key_count; ++i) {
+        const auto& k = shake_keys[i];
+        if (!within(k.time, 0.0, kShakeKeyTimeMax) || !within(k.intensity, 0.0, kIntensityMax) ||
+            !within(k.speed, kSpeedMin, kSpeedMax))
+            return false;
+        if (i > 0 && k.time <= prev_t)
+            return false;
+        prev_t = k.time;
+    }
+    return true;
 }
 
 bool decode(const Wire& wire, Settings& out) noexcept {
@@ -88,11 +100,73 @@ bool decode(const Wire& wire, Settings& out) noexcept {
 }
 
 bool decode(const void* data, std::size_t size, Settings& out) noexcept {
-    if (!data || size != sizeof(Wire))
+    if (!data || size < sizeof(Wire))
         return false;
     Wire wire{};
     std::memcpy(&wire, data, sizeof(Wire));
-    return decode(wire, out);
+    Settings parsed{};
+    if (!decode(wire, parsed))
+        return false;
+    if (size > sizeof(Wire)) {
+        const auto* tail = static_cast<const std::uint8_t*>(data) + sizeof(Wire);
+        if (!decode_shake_keys(tail, size - sizeof(Wire), parsed))
+            return false;
+    }
+    out = parsed;
+    return true;
+}
+
+bool decode_shake_keys(const void* data, std::size_t size, Settings& out) noexcept {
+    constexpr std::size_t kHeaderBytes = 16;
+    if (!data || size < kHeaderBytes)
+        return false;
+    const auto* bytes = static_cast<const std::uint8_t*>(data);
+    if (std::memcmp(bytes, "DLYSHK1\0", 8) != 0)
+        return false;
+    std::uint16_t abi = 0, count = 0;
+    std::memcpy(&abi, bytes + 12, 2);
+    std::memcpy(&count, bytes + 14, 2);
+    if (abi != kShakeKeysAbi || count > kMaxShakeKeys)
+        return false;
+    const std::size_t need = kHeaderBytes + std::size_t(count) * sizeof(ShakeKeyWire);
+    if (size != need && size != sizeof(ShakeKeysWire))
+        return false;
+    std::array<ShakeKey, kMaxShakeKeys> keys{};
+    double prev_t = -1.0;
+    for (std::uint16_t i = 0; i < count; ++i) {
+        ShakeKeyWire kw{};
+        std::memcpy(&kw, bytes + kHeaderBytes + std::size_t(i) * sizeof(ShakeKeyWire),
+                    sizeof(ShakeKeyWire));
+        if (!within(kw.time, 0.0, kShakeKeyTimeMax) || !within(kw.intensity, 0.0, kIntensityMax) ||
+            !within(kw.speed, kSpeedMin, kSpeedMax))
+            return false;
+        if (i > 0 && double(kw.time) <= prev_t)
+            return false;
+        prev_t = double(kw.time);
+        keys[i] = ShakeKey{double(kw.time), double(kw.intensity), double(kw.speed)};
+    }
+    out.shake_key_count = count;
+    out.shake_keys = keys;
+    return true;
+}
+
+bool decode_shake_keys(const ShakeKeysWire& wire, Settings& out) noexcept {
+    return decode_shake_keys(&wire, sizeof(wire), out);
+}
+
+ShakeKeysWire encode_shake_keys(const Settings& s, std::uint32_t sequence) noexcept {
+    ShakeKeysWire wire{};
+    std::memcpy(wire.magic, "DLYSHK1\0", 8);
+    wire.sequence = sequence;
+    wire.abi = kShakeKeysAbi;
+    const std::uint32_t n = std::min<std::uint32_t>(s.shake_key_count, std::uint32_t(kMaxShakeKeys));
+    wire.count = std::uint16_t(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        wire.keys[i].time = float(s.shake_keys[i].time);
+        wire.keys[i].intensity = float(s.shake_keys[i].intensity);
+        wire.keys[i].speed = float(s.shake_keys[i].speed);
+    }
+    return wire;
 }
 
 Wire encode(const Settings& s, std::uint32_t sequence) noexcept {
@@ -147,6 +221,48 @@ double fbm(double t, std::uint32_t channel, std::uint32_t seed, double base) noe
         total += kOctaveWeights[octave] * value_noise(t * base * kOctaveFreqs[octave],
                                                       channel_salt(channel, octave), seed_hash);
     return total / kOctaveNorm;
+}
+
+void sample_shake_params(const Settings& s, double t, double& out_intensity,
+                         double& out_speed) noexcept {
+    if (s.shake_key_count == 0 || !std::isfinite(t)) {
+        out_intensity = s.shake_intensity;
+        out_speed = s.shake_speed;
+        return;
+    }
+    const std::uint32_t n = std::min<std::uint32_t>(s.shake_key_count, std::uint32_t(kMaxShakeKeys));
+    if (n == 1 || t <= s.shake_keys[0].time) {
+        out_intensity = s.shake_keys[0].intensity;
+        out_speed = s.shake_keys[0].speed;
+        return;
+    }
+    if (t >= s.shake_keys[n - 1].time) {
+        out_intensity = s.shake_keys[n - 1].intensity;
+        out_speed = s.shake_keys[n - 1].speed;
+        return;
+    }
+    for (std::uint32_t i = 0; i + 1 < n; ++i) {
+        const auto& a = s.shake_keys[i];
+        const auto& b = s.shake_keys[i + 1];
+        if (t <= b.time) {
+            const double span = b.time - a.time;
+            const double u = span > 1e-9 ? std::clamp((t - a.time) / span, 0.0, 1.0) : 0.0;
+            const double smooth = u * u * (3.0 - 2.0 * u);
+            out_intensity = a.intensity + (b.intensity - a.intensity) * smooth;
+            out_speed = a.speed + (b.speed - a.speed) * smooth;
+            return;
+        }
+    }
+    out_intensity = s.shake_keys[n - 1].intensity;
+    out_speed = s.shake_keys[n - 1].speed;
+}
+
+ShakeSample evaluate_shake_at(const Settings& s, double t) noexcept {
+    if (s.shake == Shake::Off)
+        return {};
+    double intensity = 0.0, speed = 1.0;
+    sample_shake_params(s, t, intensity, speed);
+    return evaluate_shake(s.shake, intensity, speed, s.shake_seed, t);
 }
 
 ShakeSample evaluate_shake(Shake preset, double intensity, double speed, std::uint32_t seed,

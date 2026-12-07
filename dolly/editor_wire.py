@@ -377,6 +377,14 @@ EXTRA_ACTIONS += SURFACE_ACTIONS
 # Exact id: 211 scene_anim_fx_favorite.
 STAGE_FX_FAVORITE_ACTIONS = ("scene_anim_fx_favorite",)
 EXTRA_ACTIONS += STAGE_FX_FAVORITE_ACTIONS
+# Placed object rename, appended strictly after 211 (dolly_editor.hpp
+# SceneSandboxRename):
+#   scene_sandbox_rename: value = placed object index (0..63), pose[0..5] = six
+#                         little-endian uint32 words from camera_cuts.encode_name
+#                         (up to 23 UTF-8 bytes), pose[6] = 0. One Undo step.
+# Exact id: 212 scene_sandbox_rename.
+SANDBOX_RENAME_ACTIONS = ("scene_sandbox_rename",)
+EXTRA_ACTIONS += SANDBOX_RENAME_ACTIONS
 
 # Optional completion signal in the unused mapping tail; existing offsets stay fixed.
 CINEMATIC_OFFSET = 2 * 1024 * 1024 + 60000
@@ -390,13 +398,13 @@ DEBUG_VIEW_MAGIC = b"DLYDBGV1"
 DEBUG_VIEW_CONFIG = struct.Struct("<8s4I")
 
 # Optional Scene Builder viewport & studio keys after the debug view block:
-# the 6 Move / Rotate / Scale / X / Y / Z chords + 5 Scene Studio chords
-# (Outliner / Whisper / Search / Drop / Layout) as (vk, modifiers) pairs.
-# Unpublished, native falls back to G / R / S / X / Y / Z / O / T / K / Shift+D / U.
+# the 6 Move / Rotate / Scale / X / Y / Z chords + 6 Scene Studio chords
+# (Outliner / Whisper / Search / Drop / Layout / Settings) as (vk, modifiers) pairs.
+# Unpublished, native falls back to G / R / S / X / Y / Z / O / T / K / Shift+D / U / Ctrl+Comma.
 SCENE_KEYS_OFFSET = 2 * 1024 * 1024 + 60064
 SCENE_KEYS_ABI = 1
 SCENE_KEYS_MAGIC = b"DLYSCNK1"
-SCENE_KEYS = struct.Struct("<8s2I22H")
+SCENE_KEYS = struct.Struct("<8s2I24H")
 
 CAMERA_LIST_OFFSET = 2 * 1024 * 1024 + 23360
 CAMERA_LIST_COUNT = 32

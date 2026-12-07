@@ -238,8 +238,7 @@ def scene_row_flags(obj) -> int:
             flags |= SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG
     elif kind == "plume" or is_plume_id(library_id):
         flags |= SCENE_SANDBOX_ROW_FLAG_PLUME
-    elif is_character_model(_attr(obj, "model", "") or "") \
-            and not _attr(obj, "attach_uid", 0):
+    elif is_character_model(_attr(obj, "model", "") or ""):
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     return flags
 

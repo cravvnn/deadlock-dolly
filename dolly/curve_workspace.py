@@ -373,6 +373,9 @@ class CurveWorkspaceState:
         self.gesture = None
         self.scales = {}
         self._had_cameras = False
+        self._camera_count = 0
+        self._active_camera_id = None
+        self._ease_signature = None
         self._angle_state = None
         self._sample_cache = {}
         self._captured_cache = None
@@ -393,7 +396,22 @@ class CurveWorkspaceState:
             # the first captured camera. Do not carry the old shot's scale back
             # through deleting all cameras either.
             self.scales.clear()
+        # Adding/removing cameras, switching active camera, or changing ease/tangents
+        # can push evaluated curve samples outside the old Y-axis range: refit so
+        # curves never clip off the top or bottom edge, while keeping existing-key
+        # value drags anchored in place.
+        key_count = len(project.keyframes)
+        active_cam = getattr(project, "active_camera_id", 0)
+        ease_sig = tuple((k.ease, k.ease_bezier, tuple(sorted((k.tangents or {}).items())))
+                         for k in project.keyframes)
+        if key_count != self._camera_count or active_cam != self._active_camera_id:
+            self.scales.clear()
+        elif self._ease_signature is not None and ease_sig != self._ease_signature:
+            self._expand_scales_for(project)
         self._had_cameras = bool(project.keyframes)
+        self._camera_count = key_count
+        self._active_camera_id = active_cam
+        self._ease_signature = ease_sig
         self.project, self.context = project, context
         if self.view.end > self.view.start and self.view.start >= (project.duration or 1.0):
             self.view.reset()
@@ -505,6 +523,24 @@ class CurveWorkspaceState:
     def refit(self, channel):
         """Fit ``channel``'s value range again on its next draw (a channel change)."""
         self.scales.pop(channel, None)
+
+    def _expand_scales_for(self, project):
+        """Expand cached Y bounds when an ease/tangent edit introduces curve overshoot."""
+        if not project.keyframes or not self.scales:
+            return
+        start, end = self.view.window(project.duration or 1.0)
+        for channel, (low, high) in list(self.scales.items()):
+            values = [value for _, value in self.samples(project, channel, start, end)]
+            values += display_values(project, channel)
+            if not values:
+                continue
+            vlow, vhigh = min(values), max(values)
+            if vlow < low or vhigh > high:
+                nlow = min(low, vlow)
+                nhigh = max(high, vhigh)
+                pad = max((nhigh - nlow) * 0.12, 1e-6)
+                self.scales[channel] = (nlow - (pad if vlow < low else 0.0),
+                                        nhigh + (pad if vhigh > high else 0.0))
 
     def captured_project(self):
         signature=(id(self.project),self.context,self.project.interpolation,self.project.rotation_mode,

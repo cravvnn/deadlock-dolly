@@ -353,7 +353,12 @@ enum class EditorAction : std::uint32_t {
     // STAGE_FX_FAVORITE_ACTIONS): value the vpk_particles.idx row id, no pose.
     // The desktop toggles the effect's star in user_fx_favorites.json and
     // rewrites the index (a user setting, not an Undo step).
-    SceneAnimFxFavorite
+    SceneAnimFxFavorite,
+    // Placed object rename, appended strictly after 211 (editor_wire.
+    // SANDBOX_RENAME_ACTIONS): value = placed object index (0..63),
+    // pose[0..5] = six uint32 words from camera_cuts::encode_name (up to 23
+    // UTF-8 bytes), pose[6] = 0. One Undo step; persisted in Project.objects.
+    SceneSandboxRename
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -477,8 +482,10 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetLensMotionReaction) ==
               "Stable weather surface extras action IDs");
 static_assert(static_cast<std::uint32_t>(EditorAction::SceneAnimFxFavorite) == 211,
               "Stable Browse FX favorite action ID");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneAnimFxFavorite;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 211, "Last editor action ID");
+static_assert(static_cast<std::uint32_t>(EditorAction::SceneSandboxRename) == 212,
+              "Stable Scene sandbox rename action ID");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRename;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 212, "Last editor action ID");
 // Actions whose request may carry a pose payload. editor_enqueue() rejects a
 // pose on any other action before its per-action checks run, so a new
 // pose-carrying action must be listed here or every send of it is dropped.
@@ -508,6 +515,7 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SceneSandboxSetCone:
     case A::SceneSandboxSetFlags:
     case A::SceneSandboxSetModel:
+    case A::SceneSandboxRename:
     case A::SceneSandboxAimFromCamera:
     case A::SceneSandboxRigControl:
     case A::SceneSandboxRigBone:
@@ -805,6 +813,7 @@ enum class SceneKey : unsigned {
     Search,
     Drop,
     StudioLayout,
+    Settings,
     Count
 };
 constexpr unsigned kSceneKeyCount = unsigned(SceneKey::Count);
@@ -813,7 +822,7 @@ struct EditorSceneKeysConfig {
     std::uint32_t sequence, abi;
     std::uint16_t keys[kSceneKeyCount][2];
 };
-static_assert(sizeof(EditorSceneKeysConfig) == 60, "Python scene keys layout");
+static_assert(sizeof(EditorSceneKeysConfig) == 64, "Python scene keys layout");
 static_assert(offsetof(EditorSceneKeysConfig, sequence) == 8, "Seqlocked block layout");
 static_assert(kEditorSceneKeysOffset >= kEditorDebugViewOffset + sizeof(EditorDebugViewConfig),
               "Scene keys follow the debug view config");

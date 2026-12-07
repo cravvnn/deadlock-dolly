@@ -221,9 +221,7 @@ class ReplayWarmupMixin:
                     shake_radius = 0.0
                     droll = 0.0
                     if settings.shake_enabled:
-                        offsets = cinema.evaluate_shake(
-                            settings.shake_preset, settings.shake_intensity,
-                            settings.shake_speed, settings.shake_seed, start)
+                        offsets = cinema.evaluate_settings_shake(settings, start)
                         shake_radius = math.sqrt(sum(c * c for c in offsets[:3]))
                         droll = offsets[5]
                     pos_delta = math.sqrt(sum((pose[i] - xyz[i]) ** 2 for i in range(3)))

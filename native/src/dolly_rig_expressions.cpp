@@ -249,6 +249,8 @@ std::string normalized_model(std::string_view path) {
     const std::size_t at = text.rfind("models/");
     if (at != std::string::npos)
         text.erase(0, at);
+    if (text.rfind("models/dolly_stock/", 0) == 0)
+        text.erase(7, 12);
     if (text.size() > 2 && text.compare(text.size() - 2, 2, "_c") == 0)
         text.resize(text.size() - 2);
     return text;
@@ -328,39 +330,46 @@ FaceCalibration face_calibration(std::string_view model_path) noexcept {
     } catch (...) {
         return c;
     }
-    // Eye limits from DeadlockRigs' per-hero face files (up / down / in /
-    // out), the jaw from each hero's mouth range.
+    // Eye limits, jaw range, and verified skin-weight flags per hero model
+    // (audited against pak01_dir.vpk m_remappingTable + MDAT bone spheres).
     struct Entry {
         const char* model;
         float up, down, in, out, jaw;
+        bool bone_jaw = true;
+        bool bone_eyes = true;
+        bool bone_tongue = true;
     };
     static constexpr float kKeep = -1.0f;
     static constexpr Entry kHeroes[] = {
-        {"models/heroes_wip/lash/lash.vmdl", 10, 10, 15, 15, 20},
-        {"models/heroes_wip/vampirebat/vampirebat.vmdl", 10, 14, 18, 18, 22},
-        {"models/heroes_wip/necro/necro.vmdl", 10, 14, 18, 18, 22},
-        {"models/heroes_wip/bookworm/bookworm.vmdl", 10, 14, 18, 18, 22},
+        {"models/heroes_wip/lash/lash.vmdl", 10, 10, 15, 15, 20, false, false, true},
+        {"models/heroes_wip/vampirebat/vampirebat.vmdl", 10, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/necro/necro.vmdl", 10, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/bookworm/bookworm.vmdl", 10, 14, 18, 18, 22, false, true, true},
         {"models/heroes_wip/nurse/nurse.vmdl", 10, 14, 18, 18, 22},
         {"models/heroes_wip/geist/geist.vmdl", 12, 14, 18, 18, kKeep},
-        {"models/heroes_wip/fencer/fencer.vmdl", 14, 14, 18, 18, 22},
-        {"models/heroes_wip/unicorn/unicorn.vmdl", 14, 14, 18, 18, 22},
-        {"models/heroes_wip/drifter/drifter.vmdl", 14, 14, 18, 18, 22},
+        {"models/heroes_wip/fencer/fencer.vmdl", 14, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/unicorn/unicorn.vmdl", 14, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/drifter/drifter.vmdl", 14, 14, 18, 18, 22, false, true, true},
         {"models/heroes_wip/werewolf/werewolf.vmdl", 14, 14, 18, 18, 22},
         {"models/heroes_wip/werewolf/transform/werewolf_transform.vmdl", 12, 12, 16, 16, 28},
         {"models/heroes_wip/abrams/abrams.vmdl", 15, 15, 22, 22, 22},
         {"models/heroes_wip/mcginnis/mcginnis.vmdl", 15, 15, 22, 22, 22},
         {"models/heroes_wip/punkgoat/punkgoat.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/frank/frank.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/doorman_v2/doorman.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/priest/priest.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/artist/artist.vmdl", 12, 14, 18, 18, 22},
-        {"models/heroes_wip/wraith/wraith.vmdl", 12, 14, 18, 18, 22},
+        {"models/heroes_wip/frank/frank.vmdl", 12, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/doorman_v2/doorman.vmdl", 12, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/priest/priest.vmdl", 12, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/artist/artist.vmdl", 12, 14, 18, 18, 22, false, true, true},
+        {"models/heroes_wip/wraith/wraith.vmdl", 12, 14, 18, 18, 22, true, false, true},
+        {"models/heroes_wip/wraith/wraith_gen_man.vmdl", 12, 14, 18, 18, 22, true, false, true},
         {"models/heroes_wip/deadpack/deadpack.vmdl", 12, 14, 18, 18, 22},
         {"models/heroes_wip/ivy/ivy.vmdl", kKeep, kKeep, kKeep, kKeep, 28},
         {"models/heroes_staging/tengu/tengu_v2/tengu.vmdl", kKeep, kKeep, kKeep, kKeep, 28},
         {"models/heroes_staging/viper/viper.vmdl", kKeep, kKeep, kKeep, kKeep, 24},
         {"models/heroes_wip/ratking/ratking.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
-        {"models/heroes_wip/familiar/familiar_wip.vmdl", kKeep, kKeep, kKeep, kKeep, 20},
+        {"models/heroes_wip/familiar/familiar_wip.vmdl", kKeep, kKeep, kKeep, kKeep, 20, false,
+         false, true},
+        {"models/heroes_wip/familiar/familiar.vmdl", kKeep, kKeep, kKeep, kKeep, 20, false, false,
+         true},
     };
     for (const Entry& e : kHeroes) {
         if (path != e.model)
@@ -374,6 +383,9 @@ FaceCalibration face_calibration(std::string_view model_path) noexcept {
         set(c.max_yaw_in, e.in);
         set(c.max_yaw_out, e.out);
         set(c.jaw_max_deg, e.jaw);
+        c.bone_jaw = e.bone_jaw;
+        c.bone_eyes = e.bone_eyes;
+        c.bone_tongue = e.bone_tongue;
         break;
     }
     return c;
@@ -431,7 +443,8 @@ bool HandRig::usable() const noexcept {
 }
 
 ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneClass>& classes,
-                                   const RigMap& map, std::string_view model_path) {
+                                   const RigMap& map, std::string_view model_path,
+                                   const std::vector<std::uint8_t>* bone_deforms) {
     ExpressionRig rig;
     rig.face.calibration = face_calibration(model_path);
     if (!valid_skeleton(bind) || classes.size() != bind.size())
@@ -485,16 +498,33 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
         // Face: everything under the mapped head.
         FaceRig& face = rig.face;
         face.head = map.head;
+        const bool have_deforms = bone_deforms && bone_deforms->size() == count;
+        const auto bone_skins = [&](int bone) -> bool {
+            return !have_deforms || (bone >= 0 && std::size_t(bone) < count &&
+                                     (*bone_deforms)[std::size_t(bone)] != 0);
+        };
+        const auto is_mouth_prop_tokens = [](const Tokens& t) -> bool {
+            if (t.count == 0 || t.has("end"))
+                return false;
+            const std::string_view first = t.items[0];
+            if (first != "cig" && first != "cigar" && first != "cigarette" &&
+                first != "toothpick" && first != "pipe")
+                return false;
+            int n = 0;
+            return t.count == 1 || (t.count == 2 && number(t.items[1], n));
+        };
         if (face.head >= 0) {
             std::vector<int> eyes[2];
             std::vector<std::pair<int, int>> tongue;
+            std::vector<int> mouth_prop_bones;
             for (std::size_t i = 0; i < count; ++i) {
                 const int bone = int(i);
                 if (!below(bind, bone, face.head))
                     continue;
                 Side side{};
                 if (eye_name(bind.names[i], side)) {
-                    eyes[side == Side::Left ? 0 : 1].push_back(bone);
+                    if (face.calibration.bone_eyes && bone_skins(bone))
+                        eyes[side == Side::Left ? 0 : 1].push_back(bone);
                     continue;
                 }
                 Tokens t;
@@ -503,13 +533,18 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                 int n = 0;
                 if ((t.count == 1 && (t.items[0] == "jaw" || t.items[0] == "jawbone")) ||
                     (t.count == 2 && t.items[0] == "jaw" && number(t.items[1], n))) {
-                    if (face.jaw < 0)
+                    if (face.jaw < 0 && face.calibration.bone_jaw && bone_skins(bone))
                         face.jaw = bone;
                     continue;
                 }
                 // The tongue: "tongue_<n>" (its "tongue_end" tip excluded).
                 if (t.count == 2 && t.items[0] == "tongue" && number(t.items[1], n)) {
-                    tongue.emplace_back(n, bone);
+                    if (face.calibration.bone_tongue && bone_skins(bone))
+                        tongue.emplace_back(n, bone);
+                    continue;
+                }
+                if (is_mouth_prop_tokens(t) && bone_skins(bone)) {
+                    mouth_prop_bones.push_back(bone);
                     continue;
                 }
                 FaceBone fb;
@@ -527,6 +562,8 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                     break;
                 face.tongue.push_back(tongue[j].second);
             }
+            if (!face.tongue.empty())
+                face.tongue_end = first_child(bind, face.tongue.back());
             // The eyeball: the candidate without eyelids under it (Abrams'
             // "eye_0_L" carries his lids; "eye_L" is the ball).
             for (int s = 0; s < 2; ++s) {
@@ -562,6 +599,54 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
                 kept.push_back(lid);
             }
             face.bones.swap(kept);
+            // Mouth props (cig, cig_0, toothpick_0) parented under head (not jaw):
+            // compute each prop's vertical share between upper and lower lip so it
+            // moves naturally with the jaw instead of freezing on the upper lip.
+            if (!mouth_prop_bones.empty()) {
+                std::vector<BoneTransform> bind_pose;
+                const bool solved = solve_model(bind, {}, bind_pose);
+                float upper_z = 0.0f, lower_z = 0.0f;
+                int upper_n = 0, lower_n = 0;
+                if (solved) {
+                    for (const FaceBone& fb : face.bones) {
+                        if (fb.part == FacePart::LipUpper && fb.zone == 0) {
+                            upper_z += bind_pose[std::size_t(fb.bone)].position[2];
+                            ++upper_n;
+                        } else if (fb.part == FacePart::LipLower && fb.zone == 0) {
+                            lower_z += bind_pose[std::size_t(fb.bone)].position[2];
+                            ++lower_n;
+                        }
+                    }
+                    if (!upper_n || !lower_n) {
+                        upper_z = lower_z = 0.0f;
+                        upper_n = lower_n = 0;
+                        for (const FaceBone& fb : face.bones) {
+                            if (fb.part == FacePart::LipUpper) {
+                                upper_z += bind_pose[std::size_t(fb.bone)].position[2];
+                                ++upper_n;
+                            } else if (fb.part == FacePart::LipLower) {
+                                lower_z += bind_pose[std::size_t(fb.bone)].position[2];
+                                ++lower_n;
+                            }
+                        }
+                    }
+                }
+                for (int bone : mouth_prop_bones) {
+                    if (face.jaw >= 0 && below(bind, bone, face.jaw))
+                        continue;
+                    float share = 0.5f;
+                    if (solved && upper_n > 0 && lower_n > 0) {
+                        const float zu = upper_z / float(upper_n);
+                        const float zl = lower_z / float(lower_n);
+                        const float gap = zu - zl;
+                        if (gap > 1e-3f) {
+                            const float zp = bind_pose[std::size_t(bone)].position[2];
+                            share = std::clamp((zu - zp) / gap, 0.0f, 1.0f);
+                        }
+                    }
+                    face.mouth_props.push_back(MouthProp{bone, share});
+                }
+            }
             bool lid = false, corners[2]{}, brow = false, lips = false, nose = false,
                  squint = false;
             for (const FaceBone& fb : face.bones) {
@@ -592,7 +677,7 @@ ExpressionRig build_expression_rig(const Skeleton& bind, const std::vector<BoneC
             if (brow)
                 rig.features |= kFeatureBrows;
             if (face.jaw >= 0)
-                rig.features |= kFeatureJaw;
+                rig.features |= kFeatureJaw | kFeatureJawSide;
             if (lips)
                 rig.features |= kFeatureLips;
             if (nose)
@@ -775,7 +860,7 @@ std::uint32_t detail_mask(std::uint32_t features) noexcept {
         set(Detail::MouthPucker);
     if (features & kFeatureBrows)
         set(Detail::BrowTilt);
-    if (features & kFeatureJaw)
+    if (features & kFeatureJawSide)
         set(Detail::JawSide);
     if (features & kFeatureTongue)
         set(Detail::Tongue);
@@ -999,7 +1084,8 @@ FaceLive face_live(const Pose& pose, const ExpressionRig& rig) noexcept {
     p[std::size_t(FacePart::Nose)] = c.sneer != 0.0f;
     p[std::size_t(FacePart::Cheekbone)] = cheek;
     p[std::size_t(FacePart::Chin)] = c.chin != 0.0f || c.pucker > 0.0f;
-    live.jaw = (f & kFeatureJaw) && ((c.jaw != 0.0f && !rig.morph_jaw) || c.jaw_side != 0.0f);
+    live.jaw = ((f & kFeatureJaw) && c.jaw != 0.0f && !rig.morph_jaw) ||
+               ((f & kFeatureJawSide) && c.jaw_side != 0.0f);
     live.tongue = (f & kFeatureTongue) && c.tongue != 0.0f;
     return live;
 }
@@ -1369,6 +1455,64 @@ constexpr float kJawSideDeg = 12.0f;
 constexpr float kLidWideUpperDeg = 12.0f;
 constexpr float kLidWideLowerDeg = 6.0f;
 constexpr float kTongueDeg[kMaxTongueJoints] = {10.0f, 8.0f, 7.0f, 6.0f, 5.0f, 4.0f};
+// On lip-rigged heroes (Abrams, McGinnis), the base joint lifts slightly over
+// the lower teeth/lip and only distal joints past the lip curl softly down.
+constexpr float kTongueDistalDeg[kMaxTongueJoints] = {0.0f, 5.0f, 7.0f, 6.0f, 5.0f, 4.0f};
+
+struct TonguePath {
+    bool lip_guarded = false;
+    float ext = 0.0f;
+    float length = 0.0f;
+    float clearance = 0.0f;
+    float base_lift_deg = 0.0f;
+};
+
+TonguePath compute_tongue_path(const std::vector<BoneTransform>& rest, const ExpressionRig& rig,
+                               const FaceFrame& frame, const FaceChannels& c) noexcept {
+    TonguePath out;
+    const FaceRig& face = rig.face;
+    if (face.tongue.empty() || !(c.tongue > 0.0f))
+        return out;
+    const V3 root = position(rest, face.tongue.front());
+    const int tip_bone =
+        face.tongue_end >= 0 && std::size_t(face.tongue_end) < rest.size()
+            ? face.tongue_end
+            : face.tongue.back();
+    out.length = std::max(length(position(rest, tip_bone) - root), 0.25f * frame.scale);
+    // Find the centre lower lip (fallback: mean of all lower-lip bones).
+    V3 lip_sum{};
+    int lip_n = 0;
+    for (const FaceBone& fb : face.bones) {
+        if (fb.part == FacePart::LipLower && fb.zone == 0) {
+            lip_sum = lip_sum + position(rest, fb.bone);
+            ++lip_n;
+        }
+    }
+    if (!lip_n) {
+        for (const FaceBone& fb : face.bones) {
+            if (fb.part == FacePart::LipLower) {
+                lip_sum = lip_sum + position(rest, fb.bone);
+                ++lip_n;
+            }
+        }
+    }
+    if (lip_n > 0) {
+        out.lip_guarded = true;
+        // Keep the tongue behind closed teeth/lips when the jaw is shut.
+        const float jaw_gate =
+            (rig.features & kFeatureJaw) ? std::clamp(c.jaw / 0.35f, 0.0f, 1.0f) : 1.0f;
+        out.ext = c.tongue * jaw_gate;
+        const V3 lip_pos = lip_sum * (1.0f / float(lip_n));
+        const float gap = dot(lip_pos - root, frame.up);
+        out.clearance = std::clamp(gap + 0.16f * out.length, 0.0f, 0.70f * out.length);
+        const float sin_lift = std::clamp(out.clearance / std::max(out.length, 0.5f), 0.0f, 0.9f);
+        out.base_lift_deg = std::clamp(std::asin(sin_lift) * kRadToDeg * 0.35f, 0.0f, 14.0f);
+    } else {
+        // Non-lip rigs (Vyper's snake tongue) flick freely along the jaw span.
+        out.ext = c.tongue;
+    }
+    return out;
+}
 
 // 0 for a bone on the character's left of the head, 1 on its right.
 int face_side(const std::vector<BoneTransform>& rest, const FaceRig& face, V3 left,
@@ -1405,15 +1549,33 @@ void apply_face(const Skeleton& base, const std::vector<BoneTransform>& rest,
     const FaceFrame frame = face_frame(rest, base, face, head_carry);
     if (!frame.valid)
         return;
-    if (rig.features & kFeatureJaw) {
-        const float jaw_deg = std::clamp(face.calibration.jaw_max_deg, 0.0f, 45.0f);
-        if (!rig.morph_jaw)
-            turn_axis(deltas, face.jaw, frame.left, c.jaw * jaw_deg);
+    const float jaw_deg = std::clamp(face.calibration.jaw_max_deg, 0.0f, 45.0f);
+    const bool bone_jaw_open = face.jaw >= 0 && (rig.features & kFeatureJaw) && !rig.morph_jaw;
+    const bool bone_jaw_side = face.jaw >= 0 && (rig.features & kFeatureJawSide);
+    if (bone_jaw_open && c.jaw != 0.0f)
+        turn_axis(deltas, face.jaw, frame.left, c.jaw * jaw_deg);
+    if (bone_jaw_side && c.jaw_side != 0.0f)
         turn_axis(deltas, face.jaw, frame.up, c.jaw_side * kJawSideDeg);
+    // Mouth props (cig_0, toothpick_0) parented to head follow their lip share of the jaw.
+    if (!face.mouth_props.empty() && (bone_jaw_open || bone_jaw_side)) {
+        for (const MouthProp& mp : face.mouth_props) {
+            if (bone_jaw_open && c.jaw != 0.0f)
+                turn_axis(deltas, mp.bone, frame.left, mp.share * c.jaw * jaw_deg);
+            if (bone_jaw_side && c.jaw_side != 0.0f)
+                turn_axis(deltas, mp.bone, frame.up, mp.share * c.jaw_side * kJawSideDeg);
+        }
     }
-    if ((rig.features & kFeatureTongue) && c.tongue != 0.0f)
-        for (std::size_t j = 0; j < face.tongue.size() && j < kMaxTongueJoints; ++j)
-            turn_axis(deltas, face.tongue[j], frame.left, c.tongue * kTongueDeg[j]);
+    if ((rig.features & kFeatureTongue) && c.tongue != 0.0f) {
+        const TonguePath tp = compute_tongue_path(rest, rig, frame, c);
+        if (tp.ext > 0.0f) {
+            for (std::size_t j = 0; j < face.tongue.size() && j < kMaxTongueJoints; ++j) {
+                const float deg = tp.lip_guarded
+                                      ? (j == 0 ? -tp.base_lift_deg : kTongueDistalDeg[j])
+                                      : kTongueDeg[j];
+                turn_axis(deltas, face.tongue[j], frame.left, tp.ext * deg);
+            }
+        }
+    }
     // Per side: how far each lid closes (1 meets the other lid, below 0
     // opens wide). Squint lifts the lower lid most; a wide squint opens both.
     float upper_amount[2], lower_amount[2];
@@ -1782,7 +1944,12 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
                 has_shift_bone = true;
                 break;
             }
-    const bool face = rig.face.head >= 0 && has_shift_bone && c.any_translation();
+    const bool mouth_prop_shift =
+        rig.face.jaw >= 0 && !rig.morph_jaw && !rig.face.mouth_props.empty() &&
+        (((rig.features & kFeatureJaw) && c.jaw != 0.0f) ||
+         ((rig.features & kFeatureJawSide) && c.jaw_side != 0.0f));
+    const bool face =
+        rig.face.head >= 0 && ((has_shift_bone && c.any_translation()) || mouth_prop_shift);
     if (!hands && !face)
         return false;
     try {
@@ -1944,9 +2111,34 @@ bool shape_skeleton(const Skeleton& base, const Skeleton& bind, const Expression
                     }
                     shift(fb.bone, offset);
                 }
-                // The tongue slides out of the mouth (its joints droop in apply_face).
-                if (c.tongue != 0.0f && !rig.face.tongue.empty())
-                    shift(rig.face.tongue.front(), (f * 0.50f - u * 0.04f) * (k * c.tongue));
+                // Mouth props (cig_0, toothpick_0) ride partway along the jaw's arc.
+                if (mouth_prop_shift) {
+                    const float jaw_deg =
+                        std::clamp(rig.face.calibration.jaw_max_deg, 0.0f, 45.0f);
+                    Quat q_jaw{0, 0, 0, 1};
+                    if ((rig.features & kFeatureJaw) && c.jaw != 0.0f)
+                        q_jaw = axis_quat(l, c.jaw * jaw_deg);
+                    if ((rig.features & kFeatureJawSide) && c.jaw_side != 0.0f)
+                        q_jaw = quat_multiply(axis_quat(u, c.jaw_side * kJawSideDeg), q_jaw);
+                    const V3 jaw_pos = position(rest, rig.face.jaw);
+                    for (const MouthProp& mp : rig.face.mouth_props) {
+                        const V3 p = position(rest, mp.bone);
+                        const V3 p_jaw = jaw_pos + rotate(q_jaw, p - jaw_pos);
+                        shift(mp.bone, (p_jaw - p) * mp.share);
+                    }
+                }
+                // The tongue slides out of the mouth (lifted over the lower lip on
+                // lip-rigged heroes so it never pokes through the chin).
+                if (c.tongue != 0.0f && !rig.face.tongue.empty()) {
+                    const TonguePath tp = compute_tongue_path(rest, rig, frame, c);
+                    if (tp.ext > 0.0f) {
+                        const V3 slide =
+                            tp.lip_guarded
+                                ? (f * (0.48f * tp.length) + u * tp.clearance) * tp.ext
+                                : (f * 0.50f - u * 0.04f) * (k * tp.ext);
+                        shift(rig.face.tongue.front(), slide);
+                    }
+                }
             }
         }
         if (!changed || !valid_skeleton(shaped))

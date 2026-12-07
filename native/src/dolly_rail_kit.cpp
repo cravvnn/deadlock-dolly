@@ -43,7 +43,7 @@ struct ContextState {
     std::vector<ItemsOverride> overrides;
     ListLook list;
     TooltipLook tooltip;
-    ImFont* fonts[5]{};
+    ImFont* fonts[6]{};
     float atlas_scale = 1;
 };
 namespace {
@@ -187,16 +187,17 @@ Scope::~Scope() {
     active = previous_;
 }
 void SetFonts(ImFont* body, ImFont* medium, ImFont* small, ImFont* chip, ImFont* title,
-              float atlas_scale) {
+              float atlas_scale, ImFont* label) {
     g.atlas_scale = atlas_scale;
     g.fonts[0] = body;
     g.fonts[1] = medium;
     g.fonts[2] = small;
     g.fonts[3] = chip;
     g.fonts[4] = title;
+    g.fonts[5] = label ? label : medium;
 }
 ImFont* ActiveFont(unsigned role) {
-    return role < 5 && g.fonts[role] ? g.fonts[role] : ImGui::GetFont();
+    return role < 6 && g.fonts[role] ? g.fonts[role] : ImGui::GetFont();
 }
 float AtlasScale() {
     return g.atlas_scale;
@@ -399,15 +400,51 @@ void FooterRow(const char* status) {
     EndRow();
 }
 
-void StaticInfoIcon(ImDrawList* dl, ImVec2 o, ImU32 col) {
+namespace {
+// Pixel-snapped, parity-matched vector "(i)" glyph shared by InfoIcon (13 px),
+// StaticInfoIcon (13 px) and PaintInfoButton (16 px). Using a filled rect for
+// the stem (instead of AddLine, which offsets endpoints by +0.5 px) keeps the
+// dot and stem strictly coaxial at every DPI.
+void PaintInfoGlyph(ImDrawList* dl, ImVec2 origin, float boxDesign, bool filledButton,
+                    bool hovered, ImU32 customCol = 0) {
     const float s = S();
-    const ImVec2 c(o.x + 6.5f * s, o.y + 6.5f * s);
-    dl->AddCircle(c, 6.0f * s + 0.5f, col, 32, 1.0f * s); // AddCircle insets the radius by 0.5
-    const ImVec2 a(c.x, o.y + 5.6f * s), b(c.x, o.y + 9.2f * s);
-    dl->AddLine(a, b, col, 1.1f * s);
-    dl->AddCircleFilled(a, 0.55f * s, col, 12);
-    dl->AddCircleFilled(b, 0.55f * s, col, 12);
-    dl->AddCircleFilled(ImVec2(c.x, o.y + 4.0f * s), 0.7f * s, col, 12);
+    const float D = std::max(8.0f, std::round(boxDesign * s));
+    const float ox = std::round(origin.x);
+    const float oy = std::round(origin.y);
+    const ImVec2 c(ox + D * 0.5f, oy + D * 0.5f);
+    const float t = std::max(1.0f, std::round(1.0f * s));
+
+    ImU32 ink = customCol;
+    if (filledButton) {
+        dl->AddCircleFilled(c, D * 0.5f, C(hovered ? theme::button_hover : theme::button_default),
+                            32);
+        // AddCircle subtracts 0.5 px from its radius internally, so add +0.5 px back.
+        dl->AddCircle(c, (D - t) * 0.5f + 0.5f,
+                      C(hovered ? theme::text_muted : theme::border_default), 32, t);
+        if (ink == 0)
+            ink = C(hovered ? theme::text_primary : theme::text_muted);
+    } else {
+        if (ink == 0)
+            ink = C(hovered ? theme::accent_default : theme::text_dim);
+        dl->AddCircle(c, (D - t) * 0.5f + 0.5f, ink, 32, t);
+    }
+
+    int wInt = std::max(1, int(std::round((filledButton ? 1.4f : 1.1f) * s)));
+    if ((wInt ^ int(D)) & 1)
+        ++wInt;
+    const float halfW = float(wInt) * 0.5f;
+    const float stemTop = std::round(c.y - (filledButton ? 1.1f : 0.9f) * s);
+    const float stemBot = std::round(c.y + (filledButton ? 3.8f : 2.9f) * s);
+    dl->AddRectFilled(ImVec2(c.x - halfW, stemTop), ImVec2(c.x + halfW, stemBot), ink,
+                      std::min(halfW, 0.5f * s));
+    const float dotY = std::round(c.y - (filledButton ? 3.4f : 2.6f) * s);
+    const float dotR = std::max(halfW + 0.15f * s, (filledButton ? 0.95f : 0.72f) * s);
+    dl->AddCircleFilled(ImVec2(c.x, dotY), dotR, ink, 16);
+}
+} // namespace
+
+void StaticInfoIcon(ImDrawList* dl, ImVec2 o, ImU32 col) {
+    PaintInfoGlyph(dl, o, 13.0f, false, false, col);
 }
 
 void Notice(const char* text, const ImVec4& textCol, float w) {
@@ -439,7 +476,8 @@ void Notice(const char* text, const ImVec4& textCol, float w) {
     ImGui::ItemAdd(r, 0);
     ImDrawList* dl = DL();
     dl->AddRectFilled(r.Min, r.Max, C(theme::bg_field), 4.0f * s);
-    StaticInfoIcon(dl, ImVec2(r.Min.x + 10.0f * s, r.Min.y + 9.5f * s), C(theme::text_dim));
+    InsideStroke(dl, r, 4.0f, C(theme::border_default));
+    StaticInfoIcon(dl, ImVec2(r.Min.x + 10.0f * s, r.Min.y + 9.5f * s), C(theme::text_muted));
     for (size_t i = 0; i < lines.size(); ++i)
         DrawRange(dl, Role::Body, lines[i].b, lines[i].e,
                   ImVec2(r.Min.x + 31.0f * s, r.Min.y + (8.0f + 16.0f * i) * s), 16.0f, C(textCol));
@@ -466,9 +504,12 @@ bool Button(const char* label, float w, Btn type, bool disabled, Align align) {
         pressed = SafeButtonBehavior(r, id, &hov, &held);
     else
         hov = ClaimHover(r, id); // the colours below test `disabled` first
-    if (hov)
+    if (hov) {
+        if (!disabled)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
+    }
     ImVec4 fill(0, 0, 0, 0), text = theme::text_primary;
     switch (type) {
     case Btn::Secondary:
@@ -515,6 +556,8 @@ bool ChevronButton(const char* idStr, Dir dir, bool disabled, bool fieldFill) {
         pressed = SafeButtonBehavior(r, id, &hov, &held);
     else
         ClaimHover(r, id);
+    if (hov && !disabled)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImVec4 fill = disabled    ? theme::bg_field
                   : hov       ? theme::button_hover
                   : fieldFill ? theme::bg_field
@@ -540,6 +583,8 @@ bool ArrowButton(const char* idStr, Dir dir, bool quiet, bool disabled) {
         pressed = SafeButtonBehavior(r, id, &hov, &held);
     else
         ClaimHover(r, id);
+    if (hov && !disabled)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     ImDrawList* dl = DL();
     if (!quiet)
         dl->AddRectFilled(r.Min, r.Max, C(disabled ? theme::bg_field : theme::button_default),
@@ -571,6 +616,8 @@ bool Dropdown(const char* idStr, int* current, const char* const* items, int cou
         ImGui::OpenPopup(popupId); // like ImGui::BeginCombo: clicking the open dropdown closes it
     if (disabled)
         hov = ClaimHover(r, id);
+    if (hov && !disabled)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     if (hov && !ImGui::IsPopupOpen(popupId))
         if (const char* tip = TipFor(idStr))
             ShowTooltip(tip);
@@ -784,9 +831,12 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
     } else {
         hov = ClaimHover(r, id);
     }
-    if (hov)
+    if (hov) {
+        if (!disabled)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
+    }
     AlphaScope dim(disabled);
     const float s = S();
     ImDrawList* dl = DL();
@@ -807,24 +857,41 @@ bool Checkbox(const char* label, bool* v, bool disabled) {
 }
 
 namespace {
-bool DisclosureRow(const char* label, bool* open, Role role) {
+bool DisclosureRow(const char* label, bool* open, Role role, float hit_width = HUG,
+                   float pad_top = 0.0f, float pad_bottom = 0.0f) {
     const char* end = ImGui::FindRenderedTextEnd(label);
     float tw = WidthRange(label, end, role);
-    ImRect r = Place(std::ceil(14.0f + tw), 18.0f);
+    const bool banded = hit_width != HUG || pad_top > 0.0f || pad_bottom > 0.0f;
+    ImRect r = Place(hit_width == HUG ? std::ceil(14.0f + tw) : hit_width, 18.0f);
+    const float s = S();
+    ImRect hit_r = r;
+    if (banded) {
+        hit_r.Min.y -= pad_top * s;
+        hit_r.Max.y += pad_bottom * s;
+    }
     ImGuiID id = ImGui::GetID(label);
-    if (!ImGui::ItemAdd(r, id))
+    if (!ImGui::ItemAdd(hit_r, id))
         return false;
     bool hov = false, held = false, toggled = false;
-    if (SafeButtonBehavior(r, id, &hov, &held)) {
+    if (SafeButtonBehavior(hit_r, id, &hov, &held)) {
         *open = !*open;
         toggled = true;
     }
-    if (hov)
+    if (hov) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
-    const float s = S();
+    }
     ImDrawList* dl = DL();
-    ImU32 chev = C(theme::text_muted);
+    if (banded && hov)
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const ImVec4 active_ink = *open ? theme::text_primary
+                              : hov ? theme::Mix(theme::text_muted, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.35f)
+                                    : theme::text_muted;
+    const ImVec4 hover_boost = (*open && hov)
+                                   ? theme::Mix(theme::text_primary, ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.25f)
+                                   : active_ink;
+    ImU32 chev = C(hover_boost);
     ImVec2 box(r.Min.x, r.Min.y + 5.0f * s); // 8x8 chevron frame centred in the 18 px row
     if (*open)
         Stroke(dl, ImVec2(box.x + 1.5f * s, box.y + 3.0f * s),
@@ -832,16 +899,16 @@ bool DisclosureRow(const char* label, bool* open, Role role) {
     else
         Stroke(dl, ImVec2(box.x + 3.0f * s, box.y + 1.5f * s),
                {ImVec2(0, 0), ImVec2(2.5f, 2.5f), ImVec2(0, 5)}, 1.4f, chev);
-    DrawRange(dl, role, label, end, ImVec2(r.Min.x + 14.0f * s, r.Min.y), 18.0f,
-              C(*open ? theme::text_primary : theme::text_muted));
+    DrawRange(dl, role, label, end, ImVec2(r.Min.x + 14.0f * s, r.Min.y), 18.0f, C(hover_boost));
     return toggled;
 }
 } // namespace
 
 bool Disclosure(const char* label, bool* open) { return DisclosureRow(label, open, Role::Body); }
 
-bool SectionDisclosure(const char* label, bool* open) {
-    return DisclosureRow(label, open, Role::Title);
+bool SectionDisclosure(const char* label, bool* open, float hit_width, float pad_top,
+                       float pad_bottom) {
+    return DisclosureRow(label, open, Role::Title, hit_width, pad_top, pad_bottom);
 }
 
 bool Tab(const char* label, bool selected, float w, bool disabled) {
@@ -858,9 +925,12 @@ bool Tab(const char* label, bool selected, float w, bool disabled) {
         pressed = SafeButtonBehavior(r, id, &hov, &held);
     else
         hov = ClaimHover(r, id);
-    if (hov)
+    if (hov) {
+        if (!disabled)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         if (const char* tip = TipFor(label, end))
             ShowTooltip(tip);
+    }
     ImDrawList* dl = DL();
     if (selected && !disabled)
         dl->AddRectFilled(r.Min, r.Max, C(theme::button_default), 4.0f * S());
@@ -911,16 +981,7 @@ void InfoIcon(const char* tooltip) {
     if (!ImGui::ItemAdd(r, id))
         return;
     bool hov = ClaimHover(r, id); // pressing the icon never drags the drawer
-    const float s = S();
-    ImU32 col = C(hov ? theme::accent_default : theme::text_dim);
-    ImDrawList* dl = DL();
-    // Figma Dolly / Info icon: 12 px ring (centre stroke 1), 3.6 px stem (stroke 1.1, round), 1.4 px dot.
-    // Drawn at the unrounded position: centred in an 18 px row the icon sits on a half pixel, as in Figma.
-    // AddCircle insets the radius by 0.5, so add it back.
-    const ImVec2 o = g.exact;
-    dl->AddCircle(ImVec2(o.x + 6.5f * s, o.y + 6.5f * s), 6.0f * s + 0.5f, col, 32, 1.0f * s);
-    Stroke(dl, o, {ImVec2(6.5f, 5.6f), ImVec2(6.5f, 9.2f)}, 1.1f, col);
-    dl->AddCircleFilled(ImVec2(o.x + 6.5f * s, o.y + 4.0f * s), 0.7f * s, col, 12);
+    PaintInfoGlyph(DL(), r.Min, 13.0f, false, hov);
     if (hov && tooltip)
         ShowTooltip(tooltip);
 }
@@ -942,15 +1003,7 @@ void PaintInfinity(ImDrawList* dl, ImVec2 centre, float width, ImU32 col, float 
 }
 
 void PaintInfoButton(ImDrawList* dl, ImVec2 o, bool hovered) {
-    const float s = S();
-    const float r = kInfoButtonSize * 0.5f * s;
-    const ImVec2 c(o.x + r, o.y + r);
-    dl->AddCircleFilled(c, r, C(hovered ? theme::button_hover : theme::button_default), 32);
-    dl->AddCircle(c, r - 0.5f, C(hovered ? theme::text_muted : theme::border_default), 32, 1.0f);
-    const ImU32 ink = C(hovered ? theme::text_primary : theme::text_muted);
-    // The "i": a round dot over a 5 px stem, centred (vector, so no font can turn it into "?").
-    dl->AddCircleFilled(ImVec2(c.x, c.y - 3.6f * s), 1.05f * s, ink, 12);
-    dl->AddLine(ImVec2(c.x, c.y - 1.2f * s), ImVec2(c.x, c.y + 4.0f * s), ink, 1.5f * s);
+    PaintInfoGlyph(dl, o, kInfoButtonSize, true, hovered);
 }
 
 bool InfoButton(const char* id, const char* tooltip) {
@@ -989,16 +1042,92 @@ bool LastHelpCard(ImRect* out) {
     return true;
 }
 
+namespace {
+// Shared measure + paint helper for HelpRow::keys with opt-in `[Key]` chips.
+// Starting the closing `]` search at `p + 2` lets literal `[[]` and `[]]` render
+// `[` and `]` keycaps with zero escape syntax.
+float HelpKeysLayout(ImDrawList* dl, const char* keys, ImVec2 originScreen, float rowH) {
+    if (!keys || !*keys)
+        return 0.0f;
+    const float s = S();
+    const bool hasChip = strchr(keys, '[') != nullptr;
+    if (!hasChip) {
+        const float w = WidthRange(keys, keys + strlen(keys), Role::BodyMedium);
+        if (dl)
+            PaintText(dl, Role::BodyMedium, keys, originScreen, rowH, C(theme::text_primary));
+        return w;
+    }
+    constexpr float kChipH = 16.0f, kChipPad = 5.0f, kChipMinW = 18.0f, kChipGap = 3.0f;
+    const float t = ImMax(1.0f, std::round(s));
+    const float chipY = std::round(originScreen.y + (rowH - kChipH) * 0.5f * s);
+    const float chipHpx = std::round(kChipH * s);
+    float x = 0.0f;
+    bool prevWasChip = false;
+    const char* p = keys;
+    while (*p) {
+        if (*p == '[' && p[1] != '\0') {
+            const char* close = strchr(p + 2, ']');
+            if (close) {
+                if (prevWasChip)
+                    x += kChipGap;
+                const char* tb = p + 1;
+                const char* te = close;
+                const float tw = WidthRange(tb, te, Role::Chip);
+                const float cw = ImMax(kChipMinW, std::ceil(tw + 2.0f * kChipPad));
+                if (dl) {
+                    const float x0 = std::round(originScreen.x + x * s);
+                    const float x1 = std::round(x0 + cw * s);
+                    const ImVec2 a(x0 + t * 0.5f, chipY + t * 0.5f);
+                    const ImVec2 b(x1 - t * 0.5f, chipY + chipHpx - t * 0.5f);
+                    const float r = ImMax(0.0f, 3.5f * s - t * 0.5f);
+                    dl->AddRectFilled(a, b, C(theme::bg_surface), r);
+                    dl->AddRect(a, b, C(theme::border_default), r, 0, t);
+                    const float tx = std::floor(x0 + (x1 - x0 - tw * s) * 0.5f);
+                    DrawRange(dl, Role::Chip, tb, te, ImVec2(tx, chipY), kChipH,
+                              C(theme::text_primary));
+                }
+                x += cw;
+                prevWasChip = true;
+                p = close + 1;
+                continue;
+            }
+        }
+        const char* start = p;
+        ++p;
+        while (*p && *p != '[')
+            ++p;
+        const float tw = WidthRange(start, p, Role::BodyMedium);
+        if (dl) {
+            // Short punctuation connectors (" / ", " + ", ", ") read calmer in muted ink;
+            // prose gestures ("Drag ", "hold") stay crisp primary ink.
+            bool punctOnly = true;
+            for (const char* q = start; q < p; ++q) {
+                if (*q != ' ' && *q != '/' && *q != '+' && *q != ',' && *q != '-') {
+                    punctOnly = false;
+                    break;
+                }
+            }
+            DrawRange(dl, Role::BodyMedium, start, p, ImVec2(originScreen.x + x * s, originScreen.y),
+                      rowH, C(punctOnly ? theme::text_muted : theme::text_primary));
+        }
+        x += tw;
+        prevWasChip = false;
+    }
+    return x;
+}
+} // namespace
+
 void ShowHelpCard(const char* title, const HelpSection* sections, int count,
                   const ImRect& anchor) {
     if (!sections || count <= 0)
         return;
-    // Design px: 14 padding, a 18 px title line, 10 px under it, sections of a 14 px header + 4 px and 18 px rows,
-    // 12 px between sections, 16 px between the gesture and action columns, 28 px between the two card columns.
+    // Design px: 12 padding, 20 px Oracle Title line + 8 px divider gap, sections of
+    // a 14 px Chip header + 3 px and 19 px rows, 10 px between sections, 14 px
+    // between gesture and action columns, 24 px between the two card columns.
     const float s = S();
-    constexpr float kPad = 14.0f, kTitle = 18.0f, kTitleGap = 10.0f, kHeader = 14.0f,
-                    kHeaderGap = 4.0f, kRow = 18.0f, kSectionGap = 12.0f, kKeyGap = 16.0f,
-                    kColumnGap = 28.0f;
+    constexpr float kPad = 12.0f, kTitle = 20.0f, kTitleGap = 8.0f, kHeader = 14.0f,
+                    kHeaderGap = 3.0f, kRow = 19.0f, kSectionGap = 10.0f, kKeyGap = 14.0f,
+                    kColumnGap = 24.0f;
     float keysW[2]{}, actionW[2]{}, height[2]{};
     bool used[2]{};
     for (int i = 0; i < count; ++i) {
@@ -1010,10 +1139,10 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
         used[c] = true;
         height[c] += kHeader + kHeaderGap + kRow * float(rows);
         if (section.title)
-            keysW[c] = ImMax(keysW[c], TextWidth(section.title, Role::Small));
+            keysW[c] = ImMax(keysW[c], TextWidth(section.title, Role::Chip));
         for (int r = 0; r < rows; ++r) {
             if (section.rows[r].keys)
-                keysW[c] = ImMax(keysW[c], TextWidth(section.rows[r].keys, Role::BodyMedium));
+                keysW[c] = ImMax(keysW[c], HelpKeysLayout(nullptr, section.rows[r].keys, ImVec2(), kRow));
             if (section.rows[r].action)
                 actionW[c] = ImMax(actionW[c], TextWidth(section.rows[r].action, Role::Body));
         }
@@ -1022,7 +1151,7 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
                         used[1] ? std::ceil(keysW[1] + kKeyGap + actionW[1]) : 0.0f};
     const float innerW =
         ImMax(colW[0] + (used[0] && used[1] ? kColumnGap : 0.0f) + colW[1],
-              title ? TextWidth(title, Role::BodyMedium) : 0.0f);
+              title ? TextWidth(title, Role::Title) : 0.0f);
     const float innerH = (title ? kTitle + kTitleGap : 0.0f) + ImMax(height[0], height[1]);
     const ImVec2 size(std::round((innerW + 2.0f * kPad) * s), std::round((innerH + 2.0f * kPad) * s));
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
@@ -1049,19 +1178,20 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
             DropShadow(dl, box, 7.0f, look.shadow, look.shadowBlur, look.shadowY);
         else
             DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.45f), 18.0f, 4.0f);
-        dl->AddRectFilled(box.Min, box.Max, C(theme::bg_field), 7.0f * s);
         const float t = ImMax(1.0f, std::round(s));
-        dl->AddRect(ImVec2(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f),
-                    ImVec2(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f), C(theme::border_default),
-                    7.0f * s - t * 0.5f, 0, t);
+        const ImVec2 ia(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f);
+        const ImVec2 ib(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f);
+        const float rr = ImMax(0.0f, 7.0f * s - t * 0.5f);
+        dl->AddRectFilled(ia, ib, C(theme::bg_field), rr);
+        dl->AddRect(ia, ib, C(theme::border_default), rr, 0, t);
         float top = kPad;
         if (title) {
-            PaintText(dl, Role::BodyMedium, title, ImVec2(p.x + kPad * s, p.y + top * s), kTitle,
+            PaintText(dl, Role::Title, title, ImVec2(p.x + kPad * s, p.y + top * s), kTitle,
                       C(theme::text_primary));
             top += kTitle + kTitleGap * 0.5f;
-            dl->AddLine(ImVec2(p.x + kPad * s, std::round(p.y + top * s) + 0.5f),
-                        ImVec2(p.x + size.x - kPad * s, std::round(p.y + top * s) + 0.5f),
-                        C(theme::border_default), t);
+            dl->AddRectFilled(ImVec2(p.x + kPad * s, std::round(p.y + top * s)),
+                              ImVec2(p.x + size.x - kPad * s, std::round(p.y + top * s) + t),
+                              C(theme::border_default));
             top += kTitleGap * 0.5f;
         }
         float y[2]{top, top};
@@ -1075,13 +1205,13 @@ void ShowHelpCard(const char* title, const HelpSection* sections, int count,
                 y[c] += kSectionGap;
             started[c] = true;
             if (section.title)
-                PaintText(dl, Role::Small, section.title, ImVec2(p.x + x * s, p.y + y[c] * s),
-                          kHeader, C(theme::text_muted));
+                PaintText(dl, Role::Chip, section.title, ImVec2(p.x + x * s, p.y + y[c] * s),
+                          kHeader, C(theme::text_primary));
             y[c] += kHeader + kHeaderGap;
             for (int r = 0; r < rows; ++r) {
                 if (section.rows[r].keys)
-                    PaintText(dl, Role::BodyMedium, section.rows[r].keys,
-                              ImVec2(p.x + x * s, p.y + y[c] * s), kRow, C(theme::text_primary));
+                    HelpKeysLayout(dl, section.rows[r].keys, ImVec2(p.x + x * s, p.y + y[c] * s),
+                                   kRow);
                 if (section.rows[r].action)
                     PaintText(dl, Role::Body, section.rows[r].action,
                               ImVec2(p.x + (x + keysW[c] + kKeyGap) * s, p.y + y[c] * s), kRow,
@@ -1112,12 +1242,17 @@ namespace {
 struct TooltipLine {
     const char* b;
     const char* e;
+    float height = 16.0f;
+    float indent = 0.0f;
+    bool bullet = false;
+    bool secondary = false;
 };
 // Kara's Info bubble lines for `text` at the current scale: explicit '\n'
 // paragraphs first (ImFont's word wrap only measures across them, so they
 // would draw more lines than were counted), each wrapped at 300 design px (or
 // the display, if narrower) with the one Body size used for both the wrap and
-// the measured width. Returns the widest line (screen px).
+// the measured width. Blank lines become a 6 px paragraph gap (and mark later
+// paragraphs muted), and `- ` lines get a crisp bullet + hanging indent.
 float LayoutTooltip(const char* text, std::vector<TooltipLine>& lines) {
     lines.clear();
     const float s = S();
@@ -1126,9 +1261,10 @@ float LayoutTooltip(const char* text, std::vector<TooltipLine>& lines) {
     const float scale = size / f->FontSize;
     const ImVec2 disp = ImGui::GetIO().DisplaySize;
     float wrap = 300.0f * s;
-    if (disp.x > 0.0f) // the bubble's 20 px padding and a margin each side stay on screen
-        wrap = ImMax(40.0f * s, ImMin(wrap, disp.x - 36.0f * s));
+    if (disp.x > 0.0f) // the bubble's 24 px padding and a margin each side stay on screen
+        wrap = ImMax(40.0f * s, ImMin(wrap, disp.x - 40.0f * s));
     float maxW = 0.0f;
+    bool afterBlank = false;
     const char* end = text ? text + strlen(text) : text;
     for (const char* para = text; para && para <= end;) {
         const char* stop = static_cast<const char*>(memchr(para, '\n', size_t(end - para)));
@@ -1138,10 +1274,17 @@ float LayoutTooltip(const char* text, std::vector<TooltipLine>& lines) {
         const char* pend = stop;
         if (pend > para && pend[-1] == '\r')
             --pend;
-        if (pend == para && next) // a blank line between paragraphs keeps its height
-            lines.push_back({para, para});
-        for (const char* p = para; p < pend;) {
-            const char* e = f->CalcWordWrapPositionA(scale, p, pend, wrap);
+        if (pend == para && next) { // blank line: compact 6 px paragraph gap
+            lines.push_back({para, para, 6.0f, 0.0f, false, afterBlank});
+            afterBlank = true;
+        }
+        bool isBullet = (pend - para >= 2 && para[0] == '-' && para[1] == ' ');
+        const char* p = isBullet ? para + 2 : para;
+        const float indent = isBullet ? 12.0f : 0.0f;
+        const float lineWrap = ImMax(40.0f * s, wrap - indent * s);
+        bool firstInPara = true;
+        while (p < pend) {
+            const char* e = f->CalcWordWrapPositionA(scale, p, pend, lineWrap);
             if (e <= p) { // a single glyph wider than the wrap: take one whole UTF-8 character
                 unsigned int c = 0;
                 e = p + ImMax(1, ImTextCharFromUtf8(&c, p, pend));
@@ -1149,8 +1292,9 @@ float LayoutTooltip(const char* text, std::vector<TooltipLine>& lines) {
             const char* le = e;
             while (le > p && le[-1] == ' ')
                 --le;
-            lines.push_back({p, le});
-            maxW = ImMax(maxW, f->CalcTextSizeA(size, FLT_MAX, 0.0f, p, le).x);
+            lines.push_back({p, le, 16.0f, indent, isBullet && firstInPara, afterBlank});
+            maxW = ImMax(maxW, indent * s + f->CalcTextSizeA(size, FLT_MAX, 0.0f, p, le).x);
+            firstInPara = false;
             p = e;
             while (p < pend && *p == ' ')
                 ++p;
@@ -1165,9 +1309,12 @@ float LayoutTooltip(const char* text, std::vector<TooltipLine>& lines) {
         maxW = ImMax(maxW, wrap);
     return maxW;
 }
-ImVec2 TooltipBox(float maxW, std::size_t lineCount) {
+ImVec2 TooltipBox(float maxW, const std::vector<TooltipLine>& lines) {
     const float s = S();
-    return ImVec2(std::ceil(maxW + 20.0f * s), std::round((16.0f * float(lineCount) + 12.0f) * s));
+    float h = 0.0f;
+    for (const TooltipLine& l : lines)
+        h += l.height;
+    return ImVec2(std::ceil(maxW + 24.0f * s), std::round((h + 16.0f) * s));
 }
 ImRect& TooltipRect() {
     static ImRect rect(0, 0, 0, 0);
@@ -1184,7 +1331,7 @@ ImVec2 MeasureTooltip(const char* text, int* lineCount) {
     const float maxW = LayoutTooltip(text, lines);
     if (lineCount)
         *lineCount = int(lines.size());
-    return TooltipBox(maxW, lines.size());
+    return TooltipBox(maxW, lines);
 }
 
 ImVec2 PlaceTooltip(ImVec2 mouse, ImVec2 size, ImVec2 disp) {
@@ -1211,7 +1358,8 @@ bool LastTooltip(ImRect* out) {
 }
 
 void ShowTooltip(const char* text) {
-    // Figma Dolly / Info bubble: bg/field, radius 7, padding 6/10, Inter 12 / 16 line height, wraps at 300.
+    // Kara Info bubble: bg/field, 1 px border/default inside stroke, soft shadow,
+    // radius 7, padding 8/12, Inter 12 / 16 line height, wraps at 300.
     if (!text)
         return;
     const float s = S();
@@ -1219,7 +1367,7 @@ void ShowTooltip(const char* text) {
     const float maxW = LayoutTooltip(text, lines);
     if (lines.empty())
         return;
-    const ImVec2 size = TooltipBox(maxW, lines.size());
+    const ImVec2 size = TooltipBox(maxW, lines);
     const TooltipLook& look = Tooltips();
     if (look.atOffset) // group D: Kara's spot next to the software cursor, kept on screen (above the pointer near the bottom)
         ImGui::SetNextWindowPos(
@@ -1231,16 +1379,32 @@ void ShowTooltip(const char* text) {
     if (ImGui::BeginTooltip()) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImRect box(p, ImVec2(p.x + size.x, p.y + size.y));
         if (look.shadow.w > 0.0f)
-            DropShadow(dl, ImRect(p, ImVec2(p.x + size.x, p.y + size.y)), 7.0f, look.shadow,
-                       look.shadowBlur, look.shadowY);
-        dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), C(theme::bg_field), 7.0f * s);
-        TooltipRect() = ImRect(p, ImVec2(p.x + size.x, p.y + size.y));
+            DropShadow(dl, box, 7.0f, look.shadow, look.shadowBlur, look.shadowY);
+        else
+            DropShadow(dl, box, 7.0f, ImVec4(0, 0, 0, 0.45f), 18.0f, 4.0f);
+        const float t = ImMax(1.0f, std::round(s));
+        const ImVec2 ia(box.Min.x + t * 0.5f, box.Min.y + t * 0.5f);
+        const ImVec2 ib(box.Max.x - t * 0.5f, box.Max.y - t * 0.5f);
+        const float rr = ImMax(0.0f, 7.0f * s - t * 0.5f);
+        dl->AddRectFilled(ia, ib, C(theme::bg_field), rr);
+        dl->AddRect(ia, ib, C(theme::border_default), rr, 0, t);
+        TooltipRect() = box;
         TooltipFrame() = ImGui::GetFrameCount();
-        for (size_t i = 0; i < lines.size(); ++i)
-            DrawRange(dl, Role::Body, lines[i].b, lines[i].e,
-                      ImVec2(p.x + 10.0f * s, p.y + (6.0f + 16.0f * i) * s), 16.0f,
-                      C(theme::text_primary));
+        float y = 8.0f;
+        for (const TooltipLine& line : lines) {
+            if (line.b < line.e) {
+                if (line.bullet)
+                    dl->AddCircleFilled(
+                        ImVec2(std::round(p.x + 15.5f * s), std::round(p.y + (y + 8.0f) * s)),
+                        ImMax(1.5f, 1.8f * s), C(theme::text_muted), 12);
+                DrawRange(dl, Role::Body, line.b, line.e,
+                          ImVec2(p.x + (12.0f + line.indent) * s, p.y + y * s), 16.0f,
+                          C(line.secondary ? theme::text_muted : theme::text_primary));
+            }
+            y += line.height;
+        }
         ImGui::Dummy(size);
         ImGui::EndTooltip();
     }
@@ -1350,11 +1514,11 @@ float BaselineOffset(Role role, float line) {
     const float size = role == Role::Title                         ? 18.f
                        : role == Role::Small || role == Role::Chip ? 11.f
                                                                    : 12.f;
-    // Inter's design metrics; Oracle title uses its own ascent/descent ratios.
+    // Inter's design metrics; Oracle Title/Label use their own ascent/descent ratios.
     const auto* font = Get(role);
-    const float asc = role == Role::Title ? font->Ascent / rail_kit::AtlasScale() / size : .96875f;
-    const float desc =
-        role == Role::Title ? -font->Descent / rail_kit::AtlasScale() / size : .2412f;
+    const bool oracle = role == Role::Title || role == Role::Label;
+    const float asc = oracle ? font->Ascent / rail_kit::AtlasScale() / size : .96875f;
+    const float desc = oracle ? -font->Descent / rail_kit::AtlasScale() / size : .2412f;
     return (line - (asc + desc) * size) * .5f + asc * size;
 }
 }

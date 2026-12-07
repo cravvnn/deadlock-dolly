@@ -1041,6 +1041,18 @@ def _launch_locked(config_lock: contextlib.ExitStack, paths: GamePaths, demo: Pa
             # The verified pack also presents the Panorama shader-loading card
             # and hides the development client-status/debug capture overlays.
             shutil.copyfile(ui_override_pack, target.parents[1] / "pak02_dir.vpk")
+            # When content mods override stock character models, pack untouched
+            # stock .vmdl_c copies into a session-only pak03_dir.vpk at
+            # models/dolly_stock/... so both stock and modded skins coexist.
+            if not skip_game_mods and carried_content > 0:
+                try:
+                    from . import vpk_models
+                    vpk_models.build_stock_shadow_vpk(
+                        paths.citadel_dir / "pak01_dir.vpk",
+                        target.parents[1] / vpk_models.STOCK_SHADOW_VPK_NAME,
+                    )
+                except Exception:
+                    pass
             (target / "dolly_native.cfg").write_text(
                 f"DOLLY_NATIVE_1\n{bridge.token}\n{bridge.editor_pid}\n",
                 encoding="ascii", newline="\n")

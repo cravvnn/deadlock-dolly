@@ -18,6 +18,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -1134,6 +1135,31 @@ class DollyApp:
             os.startfile(str(path))
         self._guard("Open output folder", open_folder)
 
+    def _set_window_redraw(self, enabled: bool) -> None:
+        """Freeze / thaw native Win32 painting on the root window during tab switches
+        so reparenting Shot Playback, resizing, and syncing the backdrop present in
+        one clean frame with zero flicker."""
+        if sys.platform != "win32":
+            return
+        root = getattr(self, "root", None)
+        if root is None:
+            return
+        try:
+            if not root.winfo_ismapped():
+                return
+            import ctypes
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+            if not hwnd:
+                return
+            WM_SETREDRAW = 0x000B
+            user32.SendMessageW(hwnd, WM_SETREDRAW, 1 if enabled else 0, 0)
+            if enabled:
+                # RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN | RDW_UPDATENOW
+                user32.RedrawWindow(hwnd, None, None, 0x0585)
+        except Exception:
+            pass
+
     def _select_page(self, tab):
         """Switch to ``tab`` with Shot Playback already in that page's host card.
 
@@ -1143,11 +1169,36 @@ class DollyApp:
         ``<<NotebookTabChanged>>`` (still the fallback) would lay it out twice. The page
         already shown keeps the window as it is.
         """
-        self._host_timeline(tab)
         if str(tab) == self.notebook.select():
+            self._host_timeline(tab)
             return
-        self._fit_window_to_page(tab)
-        self.notebook.select(tab)
+        self._switching_tab = True
+        self._set_window_redraw(False)
+        try:
+            self._host_timeline(tab)
+            self._fit_window_to_page(tab)
+            self.notebook.select(tab)
+            self._last_synced_tab = None
+            self._tab_changed()
+            page = self._tall_page(tab)
+            if page is not None:
+                try:
+                    page.layout_now()
+                except tk.TclError:
+                    pass
+            try:
+                self.root.update_idletasks()
+            except tk.TclError:
+                pass
+            bd = getattr(self.root, "_dolly_backdrop", None)
+            if bd is not None:
+                try:
+                    bd._catch_up()
+                except Exception:
+                    pass
+        finally:
+            self._switching_tab = False
+            self._set_window_redraw(True)
 
     def _tall_page(self, tab):
         """The kit page of ``tab`` when it is Camera, Look or Scene (shown in a taller window), else None."""
@@ -1326,6 +1377,9 @@ class DollyApp:
         if not hasattr(self, "timeline_frame"):
             return
         selected = self.notebook.select()
+        if _event is not None and selected == getattr(self, "_last_synced_tab", None):
+            return
+        self._last_synced_tab = selected
         sidebar = getattr(self, "sidebar", None)
         if sidebar is not None:
             sidebar.select(selected)
@@ -4295,8 +4349,18 @@ class DollyApp:
             self._vpk_catalog_error = str(exc)
             view.refresh_catalog([], 0, str(exc))
             return
-        rows = vpk_models.search(catalog, self.scene_object_search.get(),
-                                 self.scene_object_category.get(), limit=200)
+        source = view.catalog_source() if hasattr(view, "catalog_source") else "props"
+        query = self.scene_object_search.get()
+        if source == "characters":
+            sub = view.character_subcategory() if hasattr(view, "character_subcategory") else "Heroes"
+            rows = vpk_models.search_characters(catalog, query, sub, limit=200)
+        else:
+            category = self.scene_object_category.get()
+            if category == "Characters":
+                category = "All"
+                self.scene_object_category.set("All")
+            rows = [r for r in vpk_models.search(catalog, query, category, limit=None)
+                    if r.category != "Characters"][:200]
         view.refresh_catalog(rows, len(catalog.rows))
         if select is not None:
             view.select_catalog(select)
@@ -4894,12 +4958,16 @@ class DollyApp:
                     root.attributes("-topmost", topmost)
                 except (tk.TclError, AttributeError):
                     pass
+                wc = getattr(self, "window_chrome", None)
+                if wc is not None:
+                    wc.restyle()
 
     def _sky_browse(self):
         def operation():
             self._sky_dialog_open = True
             try:
-                path = filedialog.askopenfilename(
+                path = self._run_file_dialog(
+                    filedialog.askopenfilename,
                     parent=self.root, title="Custom sky image",
                     filetypes=(("Sky images", "*.png *.jpg *.jpeg *.hdr"), ("All files", "*.*")))
             finally:
@@ -5036,7 +5104,9 @@ class DollyApp:
                 self.root.after(self._poll_delay(), self._poll)
 
     def _poll_delay(self):
-        """Poll fast only while a session or work is active."""
+        """Poll fast while live editing or a session is active."""
+        if time.monotonic() < getattr(self, "_editor_active_until", 0.0):
+            return 20
         if (getattr(self, "playing", False) or getattr(self, "busy", False)
                 or getattr(self, "startup_cancel", None) is not None
                 or getattr(self, "_poll_connected", False)):
@@ -7114,10 +7184,80 @@ class DollyApp:
             return
         DollyApp._reset_project_fresh(self)
 
+    def _run_file_dialog(self, opener, *args, **kwargs):
+        """Run a native Tk file dialog safely over Dolly's frameless WindowChrome.
+
+        Releases any active Tk menu grab first so Win32's modal dialog never
+        interleaves with a Tk grab, and on exit guarantees the owner HWND is
+        re-enabled, restyled, and brought back to the foreground so Cancel
+        never leaves Dolly unclickable or buried behind other windows.
+        """
+        root = getattr(self, "root", None)
+        hwnd = None
+        user32 = None
+        was_visible = False
+        if root is not None:
+            try:
+                grab = root.grab_current()
+                if grab is not None:
+                    grab.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                was_visible = str(root.wm_state()) != "withdrawn"
+            except tk.TclError:
+                was_visible = False
+            if sys.platform == "win32" and was_visible:
+                try:
+                    import ctypes
+                    from ctypes import wintypes
+                    user32 = ctypes.windll.user32
+                    wc = getattr(self, "window_chrome", None)
+                    raw_hwnd = wc.hwnd if (wc is not None and wc.active) else int(root.wm_frame(), 16)
+                    if raw_hwnd:
+                        hwnd = wintypes.HWND(raw_hwnd)
+                        if user32.IsIconic(hwnd) and wc is not None:
+                            wc.restore()
+                        user32.EnableWindow(hwnd, True)
+                except Exception:
+                    hwnd = None
+                    user32 = None
+        try:
+            return opener(*args, **kwargs)
+        finally:
+            if root is not None:
+                try:
+                    grab = root.grab_current()
+                    if grab is not None:
+                        grab.grab_release()
+                except tk.TclError:
+                    pass
+                wc = getattr(self, "window_chrome", None)
+                if wc is not None and wc.active:
+                    wc.restyle()
+                if user32 is not None and hwnd is not None and was_visible:
+                    try:
+                        user32.EnableWindow(hwnd, True)
+                        # HWND_TOP = 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+                        user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
+                        user32.BringWindowToTop(hwnd)
+                        user32.SetForegroundWindow(hwnd)
+                    except Exception:
+                        pass
+                if was_visible:
+                    try:
+                        if str(root.wm_state()) not in ("withdrawn", "iconic"):
+                            root.lift()
+                            root.focus_force()
+                    except tk.TclError:
+                        pass
+
     def open(self):
         if not self._allow_discard():
             return
-        path = filedialog.askopenfilename(parent=self.root, title="Open camera shot", filetypes=(("Dolly shot", "*.json"), ("All files", "*.*")))
+        path = self._run_file_dialog(
+            filedialog.askopenfilename, parent=self.root, title="Open camera shot",
+            filetypes=(("Dolly shot", "*.json"), ("All files", "*.*")))
         if not path:
             return
         def operation():
@@ -7163,8 +7303,10 @@ class DollyApp:
             if save_as or path is None:
                 filename = safe_stem(project.name)
                 LOG.info("Opening Save camera shot dialog.")
-                chosen = filedialog.asksaveasfilename(parent=self.root, title="Save camera shot", defaultextension=".json",
-                                                       initialfile=filename + ".json", filetypes=(("Dolly shot", "*.json"),))
+                chosen = self._run_file_dialog(
+                    filedialog.asksaveasfilename, parent=self.root, title="Save camera shot",
+                    defaultextension=".json", initialfile=filename + ".json",
+                    filetypes=(("Dolly shot", "*.json"),))
                 if not chosen:
                     LOG.info("Save shot cancelled.")
                     return False
@@ -7201,8 +7343,10 @@ class DollyApp:
             self._mark_dirty()
 
     def _diagnostics(self):
-        path = filedialog.asksaveasfilename(parent=self.root, title="Export diagnostics", defaultextension=".zip",
-                                           initialfile="dolly-diagnostics.zip", filetypes=(("Diagnostic archive", "*.zip"),))
+        path = self._run_file_dialog(
+            filedialog.asksaveasfilename, parent=self.root, title="Export diagnostics",
+            defaultextension=".zip", initialfile="dolly-diagnostics.zip",
+            filetypes=(("Diagnostic archive", "*.zip"),))
         if path:
             # The saved game location finds crash dumps when nothing was launched since Dolly opened.
             game_path = self.game_path.get().strip()

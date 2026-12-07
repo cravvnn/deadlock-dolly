@@ -227,6 +227,49 @@ void test_framing_flags() {
     CHECK(full.x0 == 0 && full.y0 == 0 && full.x1 == 1920 && full.y1 == 1080);
 }
 
+void test_keyframeable_shake_round_trip() {
+    Settings s;
+    s.shake = Shake::Impact;
+    s.shake_intensity = 0.0;
+    s.shake_speed = 1.0;
+    s.shake_seed = 42;
+    s.shake_key_count = 3;
+    s.shake_keys[0] = {1.0, 0.0, 1.0};
+    s.shake_keys[1] = {2.0, 2.0, 2.0};
+    s.shake_keys[2] = {3.0, 0.0, 1.0};
+    CHECK(s.valid() && s.shake_enabled());
+    double inten = -1.0, spd = -1.0;
+    sample_shake_params(s, 0.25, inten, spd);
+    CHECK(near(inten, 0.0) && near(spd, 1.0));
+    sample_shake_params(s, 1.5, inten, spd);
+    CHECK(near(inten, 1.0) && near(spd, 1.5));
+    sample_shake_params(s, 2.0, inten, spd);
+    CHECK(near(inten, 2.0) && near(spd, 2.0));
+    sample_shake_params(s, 5.0, inten, spd);
+    CHECK(near(inten, 0.0) && near(spd, 1.0));
+    const auto at_peak = evaluate_shake_at(s, 2.0);
+    const auto direct = evaluate_shake(Shake::Impact, 2.0, 2.0, 42, 2.0);
+    for (int i = 0; i < 6; ++i)
+        CHECK(near(at_peak[std::size_t(i)], direct[std::size_t(i)]));
+    // Standalone fixed-size DLYSHK1 round-trip.
+    const ShakeKeysWire kw = encode_shake_keys(s, 12);
+    CHECK(kw.sequence == 12 && kw.abi == kShakeKeysAbi && kw.count == 3);
+    Settings decoded;
+    CHECK(decode_shake_keys(kw, decoded));
+    CHECK(decoded.shake_key_count == 3 && near(decoded.shake_keys[1].intensity, 2.0, 1e-5) &&
+          near(decoded.shake_keys[1].speed, 2.0, 1e-5));
+    // Combined DLYCINE1 + compact DLYSHK1 shot-block decode.
+    const Wire base = encode(s, 0);
+    std::uint8_t combined[sizeof(Wire) + 16 + 3 * sizeof(ShakeKeyWire)]{};
+    std::memcpy(combined, &base, sizeof(Wire));
+    std::memcpy(combined + sizeof(Wire), &kw, 16 + 3 * sizeof(ShakeKeyWire));
+    Settings shot_back;
+    CHECK(decode(combined, sizeof(combined), shot_back));
+    CHECK(shot_back.shake == Shake::Impact && shot_back.shake_key_count == 3 &&
+          near(shot_back.shake_keys[1].time, 2.0, 1e-5) &&
+          near(shot_back.shake_keys[1].intensity, 2.0, 1e-5));
+}
+
 } // namespace
 
 int main() {
@@ -237,6 +280,7 @@ int main() {
     test_rack_focus();
     test_wire_round_trip_and_rejects();
     test_framing_flags();
+    test_keyframeable_shake_round_trip();
     std::puts("cinema tests passed");
     return 0;
 }
