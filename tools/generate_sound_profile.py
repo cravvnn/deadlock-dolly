@@ -13,11 +13,11 @@ import re
 from generate_profile import Image, ProfileError, ROOT, build_signature, resolve_game_dir
 
 LEGACY_PROFILE = ROOT / "native/profiles/soundsystem-2026-09-09.json"
-PROFILE = ROOT / "native/profiles/soundsystem-2026-12-04-6897.json"
+PROFILE = ROOT / "native/profiles/soundsystem-2026-12-06-6899.json"
 RECENT_PROFILE = ROOT / "native/profiles/soundsystem-2026-11-05-6853.json"
 PREVIOUS_PROFILE = ROOT / "native/profiles/soundsystem-2026-10-20-6801.json"
 HEADER = ROOT / "native/src/dolly_sound_compat_generated.hpp"
-REVIEWED_HASH = "2746385b85f7d709e0b68462494d1e9d7bd84a3dd1985f8d9ad7801250a5d569"
+REVIEWED_HASH = "0344590e897a1904364d2fa09504f71e5981bb048e4dbe6fdcb2bc07ff79b5e3"
 REVIEWED_VOICE_TABLE = 0x658fa0
 # Reviewed prefixes span complete instructions. Stop has split unwind records;
 # its first .pdata entry covers only the prologue, not the function body.

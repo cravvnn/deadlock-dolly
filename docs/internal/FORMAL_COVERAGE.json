@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "0669fa8a8cbde1a84c1bed84962a2369305f9e62e84df4ae06e57a7d884b3f11",
+      "sha256": "9409dd6ae91d34f2fe909db172c1992672260bb32edd01242d85b29d920e65fc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -195,7 +195,7 @@
     },
     {
       "path": "dolly/_runtime_generated.py",
-      "sha256": "6a537ca6c5f627bfb365aa0152f6511ef91fcc401ecdb80c548b12c8286832da",
+      "sha256": "0990a67d6171ab9825fe7c80e4e4461588510936a4c7552ab2e161c77077cf9a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -2705,7 +2705,7 @@
     },
     {
       "path": "dolly/follow_target.py",
-      "sha256": "32f8117ba2cf5a3e5ee146f4bb18987bdd2e82349ed3889c211be6a213ac3da8",
+      "sha256": "7bed4e72378357788272bbba05b4b7748aadd36ca6fa729937b8a8f1b1e43ac6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -9470,7 +9470,7 @@
     },
     {
       "path": "native/include/dolly_player_scene_generated.hpp",
-      "sha256": "43135b26523c537322690830d654c3e934316e936ae318169c640dea62c019f6",
+      "sha256": "85fc3bb3df45ab9c9d3277296d123c732d5caaa5e99a1ef28c9d72fea2939ac6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -9977,7 +9977,7 @@
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
-      "sha256": "981ced9dd585ee9f49b9dfa0923e2361934c2f8260301cc28018049bd7eb53b4",
+      "sha256": "f40da660517a372cd2b4667edabbebfc87b77db112a5ee577a940de41444170e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -10602,7 +10602,7 @@
     },
     {
       "path": "native/src/bridge_win.cpp",
-      "sha256": "05c505c4cc085293479fce6bda4293ad0c29c141473134207eb34dbeb886f5ff",
+      "sha256": "1f2a7bc838249e81c79c1aa01b85ce4fba9d1312bf6967b160bb50298cc24efa",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -11103,7 +11103,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "1f48451861b363943eddfdc57f2c29864e2e033a84f9b123222a738095d32f4f",
+      "sha256": "1827c41741d77f79c61eacd4a5346f48da70fd1f91101e84bdacd066ea593df9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -11505,7 +11505,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "9d525c82b8d00eac298413fd7aec9e2d57580a4939732a6bdc10214d000236b6",
+      "sha256": "82f42002ddcbd57643df2d45ca2d45da782a43d518f16b327b419091c32f917a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -13119,7 +13119,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "61fdbf30c398980ca716cc30bd88563c612c18f978623e34a36334f8e0da2a69",
+      "sha256": "c76933a0447004813f9969f5ad50fddbd413df59e79773e03469df81ba5b3857",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -13242,7 +13242,7 @@
     },
     {
       "path": "native/src/dolly_sound_compat_generated.hpp",
-      "sha256": "a3a1b6e17d43b02f5645c39cf7e8a3cc662e000bd21eade3815ee91c551785ae",
+      "sha256": "9b8da54affce068b682083b292d42de36fb62a263a79d2a70e07590545cf73ad",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -13950,7 +13950,7 @@
     },
     {
       "path": "native/src/native_gameplay_effects_win.hpp",
-      "sha256": "db3c8b46532c9d194688acf33c99cb04e7f61627dac79a0617f87634a6cbb6be",
+      "sha256": "a4fec4ff5f766204504f8d7ceefcd0711873d3ce71c073b880c11e3bd04283d9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -14834,7 +14834,7 @@
     },
     {
       "path": "tools/generate_sound_profile.py",
-      "sha256": "3cbe4568497f15c4e20b9b3db85b71266b1ea3fe5ac5f11ded9fcf5c3c411956",
+      "sha256": "d0dacbd38f78602eede3bddb0fa0ad8d8dabfae00d6f1514812c4d377dbabf25",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -16255,7 +16255,7 @@
         "native/src/BridgeCommandAdmission.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "05c505c4cc085293479fce6bda4293ad0c29c141473134207eb34dbeb886f5ff"
+      "owner_utf8_lf_sha256": "1f2a7bc838249e81c79c1aa01b85ce4fba9d1312bf6967b160bb50298cc24efa"
     },
     "native/src/CameraOnlyCapture.tla": {
       "path": "native/src/dolly_video_win.cpp",
@@ -16303,7 +16303,7 @@
       "configs": [
         "native/src/NativeSnapshotClose.cfg"
       ],
-      "owner_utf8_lf_sha256": "05c505c4cc085293479fce6bda4293ad0c29c141473134207eb34dbeb886f5ff"
+      "owner_utf8_lf_sha256": "1f2a7bc838249e81c79c1aa01b85ce4fba9d1312bf6967b160bb50298cc24efa"
     },
     "native/src/PickerGizmoSession.tla": {
       "path": "native/src/dolly_object_picker_ui.cpp",
@@ -17743,6 +17743,16 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "docs/RELEASE_NOTES_0.7.8-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.7.9-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "docs/RELEASE_NOTES_0.8.0-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -17758,12 +17768,7 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "docs/RELEASE_NOTES_0.7.8-beta.md",
-      "category": "metadata/configuration/documentation input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "docs/RELEASE_NOTES_0.7.9-beta.md",
+      "path": "docs/RELEASE_NOTES_0.8.4-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -20189,6 +20194,12 @@
       "sha256": "92a3bce2284ee81645bbd628d1417504c63b978ca8525d883393a4a12b6cc89b"
     },
     {
+      "path": "dolly/source2_assets.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "671bfdb1d38a0f257015a023ad219e3f0568268957aa4897872644bf2e7699b5"
+    },
+    {
       "path": "dolly/source2viewer.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -20205,6 +20216,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "2364d8398501a3dc931a2e0b3eadb7010c3ed3d373982a009833d9573dffa4d2"
+    },
+    {
+      "path": "dolly/stage_sfx.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "1a6ca17e16f5a78c87a5ed978fa32361a9f94962f2c20e1b70c41266c0f15f81"
     },
     {
       "path": "dolly/stock_provenance.py",
@@ -20651,6 +20668,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "4800282193018fb180ae61f60dc40131dd10a4de8f754c04b963ea0fa39deff6"
+    },
+    {
+      "path": "dolly/vpk_clip_events.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "a73cf17d0cbdd88816c219aad3ed0697c6d50f5805422875caac120906dacfd0"
     },
     {
       "path": "dolly/vpk_models.py",
@@ -21680,6 +21703,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/profiles/deadlock-2026-12-06-6899-complete.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/profiles/deadlock-client-2026-09-07-engine-2026-08-13.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -21778,6 +21806,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "native/profiles/scenesystem-2026-12-06-6899.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/profiles/soundsystem-2026-09-09.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -21852,6 +21885,11 @@
     },
     {
       "path": "native/profiles/soundsystem-2026-12-04-6897.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/profiles/soundsystem-2026-12-06-6899.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23332,7 +23370,17 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/stage_asset_fixtures.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_admission_cleanup.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_anim_clipboard.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23348,6 +23396,11 @@
     },
     {
       "path": "tests/test_assert_watcher.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_atmosphere.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23391,6 +23444,11 @@
     },
     {
       "path": "tests/test_camera_cuts.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_camera_ease.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23573,12 +23631,12 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "tests/test_reshade_setup.py",
+      "path": "tests/test_replay_warmup_cleanup.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
-      "path": "tests/test_replay_warmup_cleanup.py",
+      "path": "tests/test_reshade_setup.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23653,6 +23711,11 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "tests/test_source2_assets.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "tests/test_source2viewer.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
@@ -23664,6 +23727,11 @@
     },
     {
       "path": "tests/test_stage_mode.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_stage_sfx.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -23689,6 +23757,11 @@
     },
     {
       "path": "tests/test_update_handoff_process.py",
+      "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_vpk_clip_events.py",
       "category": "test/support input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24095,6 +24168,11 @@
     },
     {
       "path": "third_party/cvar_unlocker/unlocker-build-6897.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/unlocker-build-6899.patch",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24900,59 +24978,6 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "6128cfc6c9f07629890515459a1bb3839c8012ae20c2f9fc8075e0dae1d7228f"
-    },
-    {
-      "path": "dolly/source2_assets.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "671bfdb1d38a0f257015a023ad219e3f0568268957aa4897872644bf2e7699b5"
-    },
-    {
-      "path": "dolly/vpk_clip_events.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a73cf17d0cbdd88816c219aad3ed0697c6d50f5805422875caac120906dacfd0"
-    },
-    {
-      "path": "dolly/stage_sfx.py",
-      "category": "implementation/tool",
-      "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1a6ca17e16f5a78c87a5ed978fa32361a9f94962f2c20e1b70c41266c0f15f81"
-    },
-    {
-      "path": "tests/stage_asset_fixtures.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_atmosphere.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_source2_assets.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_vpk_clip_events.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_stage_sfx.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_camera_ease.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
-    },
-    {
-      "path": "tests/test_anim_clipboard.py",
-      "category": "test/support input",
-      "coverage": "explicit source role, not proof or execution coverage"
     }
   ],
   "export_categories": {

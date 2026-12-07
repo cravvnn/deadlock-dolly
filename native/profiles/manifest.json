@@ -1,14 +1,14 @@
 {
   "manifest_format": 1,
   "native_abi": 4,
-  "generated_utc": "2026-12-04",
+  "generated_utc": "2026-12-06",
   "generator": "tools/generate_profile.py",
-  "reviewed_client_utc": "2026-12-04",
+  "reviewed_client_utc": "2026-12-06",
   "modules": {
     "citadel/bin/win64/client.dll": {
       "role": "client",
-      "reviewed_utc": "2026-12-04",
-      "latest_timestamp": 1796418536,
+      "reviewed_utc": "2026-12-06",
+      "latest_timestamp": 1796595774,
       "accepted": [
         "c7d068857c617c9c41d2c501865a94d93c52f3081864623ae23146e495f3021b",
         "769bf1e74afd67ab0aa02fa94c0c7eb3c133991d32c43e099289210511551a2b",
@@ -90,19 +90,20 @@
         "ada7a97b3c50f7566147742d592d9e46ca6196c39ef12736650c7f3c29d4e975",
         "7a5490594ed1a3a28e91606fef95a1ff4f382a52f89c33abaea154284f483d48",
         "c30a8dba84cf507a2f36c481a65c922d3212eab176d9d144708d33435236f80a",
-        "961cb643082a9e3d7dc27df93644ed5a7d1f1eb840c6c43e53f0a569bda1c59d"
+        "961cb643082a9e3d7dc27df93644ed5a7d1f1eb840c6c43e53f0a569bda1c59d",
+        "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87"
       ],
       "feature_pins": {
         "automatic preload": [
-          "961cb643082a9e3d7dc27df93644ed5a7d1f1eb840c6c43e53f0a569bda1c59d"
+          "79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87"
         ]
       },
       "review_basis": " Build6861: complete/scoped camera consumers, named observer/schema and indexed global/minimap references; changed stock call slots reviewed separately."
     },
     "bin/win64/engine2.dll": {
       "role": "engine",
-      "reviewed_utc": "2026-12-04",
-      "latest_timestamp": 1796418539,
+      "reviewed_utc": "2026-12-06",
+      "latest_timestamp": 1796438684,
       "accepted": [
         "887201acec33837fdb18d73c04f8e0894971d26eebafe992a28a12fada118afb",
         "301d042c7443090241d7b83244747bf8a32916f61df60aea5d8a1799f432ef8d",
@@ -121,13 +122,14 @@
         "cd066b699ac8cc2d74371f45d2854e562f52c9b66d8ccf1ed1b50cf49f8bd010",
         "179c1b91bf6555d22b0b991b5f8d3fbdc4536b6b8d8def0310fb9d26ee5e8cd2",
         "761acbbdeb00fbd16fb4749c9b8e7848db14477432c04bc966d1b43b2d65387f",
-        "bba0ad33349fe9fc67034e45e4966e97648f73bed51935f3916d07e81ab586a7"
+        "bba0ad33349fe9fc67034e45e4966e97648f73bed51935f3916d07e81ab586a7",
+        "b229deb4240fe5cf5ea5a21fc00e462b9a848bf0c7052e078c9a2bf9f4ce6b9b"
       ],
       "review_basis": " Build6861: named getters, objects and movie-recorder layouts reviewed independently."
     },
     "bin/win64/tier0.dll": {
       "role": "tier0",
-      "reviewed_utc": "2026-12-04",
+      "reviewed_utc": "2026-12-06",
       "latest_timestamp": 1796417921,
       "accepted": [
         "b4300eb0abfe73e1e877516ab6b8bdd1a1bdb4ffc47c7515a349d0623b852f69",
@@ -148,8 +150,8 @@
     },
     "bin/win64/scenesystem.dll": {
       "role": "scenesystem",
-      "reviewed_utc": "2026-12-04",
-      "latest_timestamp": 1796418560,
+      "reviewed_utc": "2026-12-06",
+      "latest_timestamp": 1796438460,
       "accepted": [
         "e480a7f28ae073dd4a83833bfee8db44bfff22f097147f2f697a109b2ea2de4b",
         "3ece2e69f0f779e9bb05f1bd52b524df7adc5da262ddf9766ea71d1b01ce248d",
@@ -166,13 +168,14 @@
         "1ddcd13dd51652bd6d3e183172be9d46df98bc6a266a0e804d09369ba6096d9a",
         "5d5ee5480d635fd3511623a084fd2bef623041303449bd403f5f6f9718bafd12",
         "162245a59552e78371d02a4e0fc6b2eaa2c79eeac38b83df1baf6d2897d9e274",
-        "eaf0a1108bffb3a3e446312a8066009ea0479ce148f1e5f6caf0605ac056f1b6"
+        "eaf0a1108bffb3a3e446312a8066009ea0479ce148f1e5f6caf0605ac056f1b6",
+        "82e83cb0ee3706fa2f97b1bb9b176d457611741f8436766187d796072fe16637"
       ]
     },
     "bin/win64/soundsystem.dll": {
       "role": "soundsystem",
-      "reviewed_utc": "2026-12-04",
-      "latest_timestamp": 1796418552,
+      "reviewed_utc": "2026-12-06",
+      "latest_timestamp": 1796438589,
       "accepted": [
         "5f01b91485f67c980235054c8e1e517b04e34fb53491f26100c8e1c743dd0ba0",
         "42123ba07ab346b781c27038eff41f8ae39714b0d3936904d108956c71d8e281",
@@ -189,13 +192,14 @@
         "1c8c499b7e1ad14bafddb657a956a7f6223ae0fbe046ba3f087102f4ed280acf",
         "f4dd8b65101495c89ba5e97a87b698bd051c80387d392eda1b50c163c7cebe2e",
         "dd412055c28ac69bd4b28e3269ffd2906c5d97389aecd5a947b0069fdc3390ee",
-        "2746385b85f7d709e0b68462494d1e9d7bd84a3dd1985f8d9ad7801250a5d569"
+        "2746385b85f7d709e0b68462494d1e9d7bd84a3dd1985f8d9ad7801250a5d569",
+        "0344590e897a1904364d2fa09504f71e5981bb048e4dbe6fdcb2bc07ff79b5e3"
       ]
     },
     "bin/win64/resourcesystem.dll": {
       "role": "resourcesystem",
-      "reviewed_utc": "2026-12-04",
-      "latest_timestamp": 1796418108,
+      "reviewed_utc": "2026-12-06",
+      "latest_timestamp": 1796438391,
       "accepted": [
         "1eb0193b3098f0941377abe1fce5579c4d61bcc29c4ab099da894a3edab80095",
         "86d09bc988ab3609d43473c3fdc07246bd8958e7f8fc50af4bbba4ffe05a3da0",
@@ -208,14 +212,15 @@
         "cc92b567ad749f5e289d48749586398a4a526c75c9a1d655938d78d419577fc4",
         "1a3f77f8fc7d63374620e402d95696bfae7c9520c9e545956da33c935c31b7e2",
         "de95e08178c08768e2c3a808a136db257fbc98af8c6a0d42e21147d0804147e2",
-        "b53103c3587029e0e37bee84c0dedfe271313dd4c49ae0db42ca08b684d31017"
+        "b53103c3587029e0e37bee84c0dedfe271313dd4c49ae0db42ca08b684d31017",
+        "e9ba18021de47e3ffba3f9a7b050a82d00d19409861ca1a5e74746c292ea75dd"
       ],
       "review_basis": "6801: exact reviewed executable/data/unwind sections and named resource-system table/query/completion consumer retained; saved runtime contract verifies current consumers."
     },
     "bin/win64/rendersystemdx11.dll": {
       "role": "rendersystemdx11",
-      "reviewed_utc": "2026-12-04",
-      "latest_timestamp": 1796418111,
+      "reviewed_utc": "2026-12-06",
+      "latest_timestamp": 1796438420,
       "accepted": [
         "386bdc4adfc8b8a0db67520b98b391f872a214e07077cc17a02f10bf94e3b2d8",
         "00ee98d8f2b87b4a8b81ce185549b863f1c9b61e40000f81f6fcfc46a8c18c37",
@@ -230,7 +235,8 @@
         "5cbcdb190d28ae074e321b64305253972cf1f14339733acab7a34224b0523f87",
         "fa560a1de423fa5fbd1000b0740fef2aeeed459e8bd5b6b1f44bd2f68fd63ce0",
         "a7f39b63c02bf471f762bba33b85303318f763be4d1405f3a47106b7bdcff076",
-        "ac5a7cc45b9885838a7cc998184791813c786c6dc95611a4b3be4431e485d462"
+        "ac5a7cc45b9885838a7cc998184791813c786c6dc95611a4b3be4431e485d462",
+        "a65b2faa86bdc9bb5bab19dc69175f892d5dadbfafbcdccd59abe02bd6def645"
       ],
       "review_basis": "6801: exact reviewed executable/data/unwind sections and full CreateBuffer wrapper+0x70 ownership retained; paired Players scene profile independently reviewed. Unrelated private renderer-queue diagnostics remain gated. Build6861: full CreateBuffer ownership and named preload hardware-query consumers reviewed; private queue diagnostics stay gated."
     }
@@ -350,6 +356,9 @@
     "deadlock-2026-12-02-6895-complete.json",
     "deadlock-2026-12-04-6897-complete.json",
     "scenesystem-2026-12-04-6897.json",
-    "soundsystem-2026-12-04-6897.json"
+    "soundsystem-2026-12-04-6897.json",
+    "deadlock-2026-12-06-6899-complete.json",
+    "scenesystem-2026-12-06-6899.json",
+    "soundsystem-2026-12-06-6899.json"
   ]
 }

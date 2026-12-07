@@ -26,7 +26,7 @@ inline constexpr TableReference kTableReferences[] = {
     {3, 28, 3, 7},
     {3, 158, 3, 7},
 };
-inline constexpr char kHash[] = "2746385b85f7d709e0b68462494d1e9d7bd84a3dd1985f8d9ad7801250a5d569";
+inline constexpr char kHash[] = "0344590e897a1904364d2fa09504f71e5981bb048e4dbe6fdcb2bc07ff79b5e3";
 inline constexpr unsigned kImageSize = 7077888;
 inline constexpr unsigned kVoiceTable = 6655904;
 inline constexpr unsigned kVoiceMapOffset = 256;

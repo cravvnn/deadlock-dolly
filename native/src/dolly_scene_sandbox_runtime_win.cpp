@@ -132,6 +132,8 @@ constexpr unsigned char kMeshMaskSetterBytes[] = {
 // composite morph atlas. Every body is pinned and meshsystem is hashed, so a
 // moved layout turns the morphs off and leaves bones, bodygroups and props be.
 constexpr const char* kMeshSystemSha256s[] = {
+    // Build 6899 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
+    "9f6f2e301ba15faf2e59503395dcd8d3324b7a21a7cf5d2eddea354a14314065",
     // Build 6897 (byte-identical flex alloc/count bodies at 0x266E5 / 0x39F60).
     "50b3729f152eb92847919ab1a426ea2301945dd1e6be61862f848132f0414a8d",
     // Build 6895.
@@ -207,6 +209,12 @@ struct ClientNormalizer {
     std::uintptr_t drop_destroy;
 };
 constexpr ClientNormalizer kClientNormalizers[] = {
+    // Build 6899: CLightObjectDesc::Normalize (-0x60 from 6897, verified at
+    // CreateLightObject caller 0xA93451) and drop-shadow pair
+    // (unchanged RVAs from 6897, exact 23/24-byte prologues and
+    // +0xF0/+0xFC/+0x108/+0x12C/+0x130 offsets).
+    {"79958cfe648bf4d5babdc6edcbc43a222e44b70a0c62824b0f5e4635d06daa87", 0x04434000, 0x22D43D0,
+     0x651460, 0x6513B0},
     // Build 6897: CLightObjectDesc::Normalize (-0xD80 from 6895, verified at
     // CreateLightObject caller 0xA93451 with identical length 0x273) and
     // drop-shadow pair (-0x1140 from 6895, exact 23/24-byte prologues and

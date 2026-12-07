@@ -5,6 +5,60 @@ build-specific sections preserve historical evidence and pending checks at
 the time of each review. For setup and checking your installed build, use the
 [user guide](../USER_GUIDE.md) and [current documentation](../README.md).
 
+## December 6 build 6899 review
+
+Build 6899 (VersionDate Dec 06 2026) changes `client.dll`, `server.dll`,
+`engine2.dll`, `scenesystem.dll`, `soundsystem.dll`, `resourcesystem.dll`,
+`rendersystemdx11.dll`, `filesystem_stdio.dll`, `meshsystem.dll` and the
+Steam depot manifests; `tier0.dll` is byte-identical to build 6897, and the
+stock cfg, video and UI payloads Dolly checks are unchanged. The retained 6897
+`client.dll` was reviewed directly against build 6899 (`SizeOfImage`
+`0x4434000`): all 126 reviewed owner regions, all 10 Follow anchor spans and
+all client contract spans relocated by exact masked comparison, named vtables
+by RTTI, data globals by agreeing relocated RIP consumers, and pdata-less
+predicate leaves by their owning vtable slots. The `CHudMinimap` initializer
+kept its RVA (`0x1e906f0`, delta `+0x0`, 1341 instructions, 34 jump-table
+entries unchanged) and `AttachRuntime.ENTITY_GLOBAL` / `Preload.RESOURCE_GLOBAL`
+relocated (`0x400cff0 -> 0x400d000` and `0x40906e0 -> 0x4090700`); all
+Dolly-consumed schema offsets (`m_pObserverServices` `+0xe98`, `m_eGameState`
+`+0x74`, attach fields) and the confetti/particle `kBuilds` row are unchanged.
+All seven supporting DLLs were reviewed directly against the retained 6897
+binaries with zero unresolved proofs: `tier0.dll` is byte-identical,
+`scenesystem.dll`, `soundsystem.dll`, `resourcesystem.dll`,
+`rendersystemdx11.dll` and `filesystem_stdio.dll` kept byte-identical `.text`,
+`.data` and `.pdata` sections (only PE header timestamps and 7-byte `.rdata`
+debug metadata changed), and `engine2.dll` kept every reviewed vtable,
+function RVA, global and movie-audio layout identical to build 6897. The
+exact-server unlocker was rebuilt against the new 6899 `server.dll` paired
+with the unchanged 6897/6899 `tier0.dll` (`0x2bc5d78`, re-resolved from the
+retained 6897 image by unique whole-unwind-family matches of all three
+Config001 methods and a unique 24-entry `.rdata` table; slots
+`0x9bed34`/`0x9bed40`/`0x9c2f70`, adjustor spacing `0xc`; Tier0 CCvar table
+`0x313208` and all 14 adapter slots unchanged), passing 3 compiled suites and
+1380 actual-function pair/table checks; the 6897 predecessor refuses the new
+pair.
+
+One bounded local check passed on build 6899 (`workflow_passed: true`, elapsed
+272.5 s) for startup (`editing_ready`), Scene Sandbox runtime readiness
+(`available: true`, `world_ready: true`, `last_error: 0`), Follow capabilities,
+four exact seeks (`581`, `5000`, `581`, `64964`) with seek-relief restore,
+camera poses and moving path playback (`z_span=24.00`), a 60-frame Color and
+paired Depth/EXR take with full decode, a 60-frame Players POV export with full
+encode/decode, and Visibility grid activation and restore to Normal, with
+normal exit (`exit_code: 0`), deployment and native runtime removed, zero
+configuration changes after cleanup, and no new crash. Recorded game audio was
+not exercised live. This does not certify every replay, recording mode or
+driver.
+
+Scene sandbox build 6899 pins (`dolly_scene_sandbox_runtime_win.cpp`):
+`CLightObjectDesc::Normalize` (`0x22d43d0`, `-0x60` from 6897, verified at
+`CreateLightObject` caller `0xa93451`), the street drop-shadow pair
+(`0x651460` / `0x6513b0`, unchanged RVAs from 6897, exact 23/24-byte prologues
+and `+0xf0`/`+0xfc`/`+0x108`/`+0x12c`/`+0x130` offsets), and the
+`meshsystem.dll` MRPH face-morph SHA-256 (`9f6f2e30...`, byte-identical
+`0x266e5` / `0x39f60` flex bodies and `scenesystem.dll` flex/mask bodies)
+were verified against the installed build 6899 binaries.
+
 ## December 4 build 6897 review
 
 Build 6897 (VersionDate Dec 04 2026) changes `client.dll`, `server.dll`,
