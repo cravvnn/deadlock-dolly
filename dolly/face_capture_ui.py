@@ -1,7 +1,7 @@
-"""Kara-styled desktop Face Capture window for Live Link Face (iPhone OSC)
+"""Kara-styled desktop Face Capture window for Live Link Face (iPhone binary/OSC)
 and the optional Webcam MediaPipe Face Landmarker add-on.
 
-Streams live facial expressions + head rotation directly onto the selected
+Streams live facial expressions and head rotation directly onto the selected
 character in Deadlock (using coalesced undo merge keys so live preview never
 floods ShotHistory) and records RDP-decimated Pose keyframes onto the Anim
 timeline as a single atomic Undo step.
@@ -9,19 +9,21 @@ timeline as a single atomic Undo step.
 from __future__ import annotations
 
 from dataclasses import replace
-import socket
 import threading
+import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from . import face_capture as fc, object_picker as picks, rig_pose, ui_theme, webcam_face as wf
+from .ui import art, fonts, question_dialog
+from .ui.chrome import frame_size, style_title_bar, work_area
+from .ui.kit_controls import KitSlider
+from .ui.kit_fields import number_width
+from .ui.kit_page import KitPage
+from .ui.scale import hairline, px, ui_scale
 
-_BG = ui_theme.TOKENS.get("bg", "#101116")
-_SURFACE = ui_theme.TOKENS.get("panel", "#16181f")
-_BORDER = ui_theme.TOKENS.get("edge", "#262934")
-_TEXT = ui_theme.TOKENS.get("strong", "#e8eaf2")
-_MUTED = ui_theme.TOKENS.get("muted", "#9aa0b4")
-_ACCENT = ui_theme.TOKENS.get("accent", "#4e78ff")
+T = ui_theme.TOKENS
+_LABEL_W = 108
 
 _METER_CHANNELS: tuple[tuple[str, str, str, int, int], ...] = (
     ("Jaw", "face", "jaw", 0, 100),
@@ -37,237 +39,550 @@ _METER_CHANNELS: tuple[tuple[str, str, str, int, int], ...] = (
 )
 
 
-def _local_lan_ip() -> str:
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.connect(("8.8.8.8", 80))
-            return str(sock.getsockname()[0])
-        finally:
-            sock.close()
-    except OSError:
-        return "127.0.0.1"
+class StatusPill(tk.Canvas):
+    """Compact Kara status pill with an antialiased rounded plate and coloured dot."""
+
+    TONES: dict[str, tuple[str, str]] = {
+        "idle": ("status_ready", "muted"),
+        "wait": ("warn", "text"),
+        "live": ("status_busy", "text"),
+        "rec": ("status_error", "text"),
+        "error": ("status_error", "status_error"),
+    }
+
+    def __init__(self, parent, *, surface: str):
+        s = self.s = ui_scale(parent)
+        self._surface = surface
+        self._fill = T["field"] if surface != T["field"] else T["panel"]
+        super().__init__(
+            parent,
+            background=surface,
+            highlightthickness=0,
+            borderwidth=0,
+            takefocus=0,
+            height=px(s, 22),
+            width=1,
+        )
+        self._font = fonts.font(self, "small")
+        r = self._r = px(s, 4)
+        top = self.winfo_toplevel()
+        self._plate = (
+            self.create_rectangle(0, 0, 0, 0, width=0, fill=self._fill),
+            self.create_rectangle(0, 0, 0, 0, width=0, fill=self._fill),
+        )
+        self._corners = [
+            self.create_image(
+                0, 0, anchor="nw",
+                image=art.corner_face(top, r, self._fill, which, surface=surface),
+            )
+            for which in ("nw", "ne", "sw", "se")
+        ]
+        self._dot = self.create_image(0, 0, anchor="center")
+        self._text = self.create_text(0, 0, anchor="w", font=self._font, fill=T["muted"])
+        self._state_key: tuple[str, str] | None = None
+        self.set("idle", "Idle")
+
+    def set(self, tone: str, text: str) -> None:
+        key = (tone, text)
+        if key == self._state_key:
+            return
+        self._state_key = key
+        s, r = self.s, self._r
+        h = px(s, 22)
+        dot, ink = self.TONES.get(tone, self.TONES["idle"])
+        self.itemconfigure(self._dot, image=art.dot_rgba(self.winfo_toplevel(), px(s, 6), T[dot]))
+        self.itemconfigure(self._text, text=text, fill=T[ink])
+        w = px(s, 9) + px(s, 6) + px(s, 6) + self._font.measure(text) + px(s, 10)
+        tk.Canvas.configure(self, width=w)
+        self.coords(self._plate[0], r, 0, w - r, h)
+        self.coords(self._plate[1], 0, r, w, h - r)
+        for item, (x, y) in zip(self._corners, ((0, 0), (w - r, 0), (0, h - r), (w - r, h - r))):
+            self.coords(item, x, y)
+        self.coords(self._dot, px(s, 9) + px(s, 3), h // 2)
+        self.coords(self._text, px(s, 9) + px(s, 12), h // 2)
+
+
+class FaceActivityMeters(tk.Canvas):
+    """Two-column Kara channel meter canvas with rounded tracks and bipolar centre ticks."""
+
+    ROW = 22
+
+    def __init__(self, parent, channels: tuple[tuple[str, str, str, int, int], ...] = _METER_CHANNELS):
+        s = self.s = ui_scale(parent)
+        self._channels = channels
+        rows = (len(channels) + 1) // 2
+        super().__init__(
+            parent,
+            background=T["panel"],
+            highlightthickness=0,
+            borderwidth=0,
+            takefocus=0,
+            height=px(s, self.ROW * rows - 6),
+            width=1,
+        )
+        self._bars: list[tuple[int, tuple[int, ...], int, bool, int, int, int, int, int]] = []
+        self._seen_w: int | None = None
+        self._last_values: tuple[float, ...] = tuple(0.0 for _ in channels)
+        self.bind("<Configure>", self._configured, add="+")
+
+    def _configured(self, event) -> None:
+        if event.width != self._seen_w and event.width > 16:
+            self._seen_w = event.width
+            self._build(event.width)
+            self.show(self._last_values)
+
+    def _build(self, width: int) -> None:
+        self.delete("all")
+        self._bars = []
+        s = self.s
+        top = self.winfo_toplevel()
+        r = max(1, px(s, 3))
+        gap, label_w, value_w = px(s, 24), px(s, 64), px(s, 34)
+        col_w = max(label_w + value_w + r * 4, (width - gap) // 2)
+        small = fonts.font(self, "small")
+        value_font = (ui_theme.FONT_VALUE, -px(s, 11))
+        for i, (title, _grp, _key, lo, _hi) in enumerate(self._channels):
+            bipolar = lo < 0
+            x0 = (i % 2) * (col_w + gap)
+            mid = (i // 2) * px(s, self.ROW) + px(s, 8)
+            self.create_text(x0, mid, text=title, anchor="w", font=small, fill=T["muted"])
+            t0, t1 = x0 + label_w, x0 + col_w - value_w
+            y0, y1 = mid - r, mid + r
+            self.create_rectangle(t0 + r, y0, t1 - r, y1, width=0, fill=T["track"])
+            for which, cx, cy in (
+                ("nw", t0, y0), ("ne", t1 - r, y0),
+                ("sw", t0, y1 - r), ("se", t1 - r, y1 - r),
+            ):
+                self.create_image(
+                    cx, cy, anchor="nw",
+                    image=art.corner_face(top, r, T["track"], which, surface=T["panel"]),
+                )
+            fill = self.create_rectangle(0, 0, 0, 0, width=0, fill=T["accent"])
+            caps: tuple[int, ...] = ()
+            if bipolar:
+                tick = (t0 + t1) // 2
+                self.create_rectangle(
+                    tick, y0 - px(s, 2), tick + hairline(s), y1 + px(s, 2),
+                    width=0, fill=T["dim"],
+                )
+            else:
+                caps = tuple(
+                    self.create_image(
+                        cx, cy, anchor="nw", state="hidden",
+                        image=art.corner_face(top, r, T["accent"], which, surface=T["panel"]),
+                    )
+                    for which, cx, cy in (("nw", t0, y0), ("sw", t0, y1 - r))
+                )
+            value = self.create_text(
+                x0 + col_w, mid, text="0", anchor="e", font=value_font, fill=T["muted"]
+            )
+            self._bars.append((fill, caps, value, bipolar, t0, t1, y0, y1, r))
+
+    def show(self, values: tuple[float, ...] | list[float]) -> None:
+        self._last_values = tuple(float(v) for v in values)
+        for (fill, caps, value, bipolar, t0, t1, y0, y1, r), v in zip(self._bars, self._last_values):
+            if bipolar:
+                if abs(v) < 0.5:
+                    self.itemconfigure(fill, state="hidden")
+                    text = "0"
+                else:
+                    mid = (t0 + t1) / 2.0
+                    half = max(0.0, (t1 - t0) / 2.0 - r)
+                    x = mid + max(-1.0, min(1.0, v / 100.0)) * half
+                    self.coords(fill, min(mid, x), y0, max(mid, x), y1)
+                    self.itemconfigure(fill, state="normal")
+                    text = f"{v:+.0f}"
+            else:
+                f = max(0.0, min(1.0, v / 100.0))
+                if f <= 0.0:
+                    self.itemconfigure(fill, state="hidden")
+                    for cap in caps:
+                        self.itemconfigure(cap, state="hidden")
+                else:
+                    x = t0 + r + f * max(0.0, (t1 - t0 - 2 * r))
+                    self.coords(fill, t0 + r, y0, x, y1)
+                    self.itemconfigure(fill, state="normal")
+                    for cap in caps:
+                        self.itemconfigure(cap, state="normal")
+                text = f"{v:.0f}"
+            self.itemconfigure(value, text=text)
 
 
 class FaceCaptureWindow:
-    """Non-modal tool window for live iPhone OSC / Webcam facial capture."""
+    """Non-modal Kara tool window for live iPhone Live Link / Webcam facial capture."""
 
     def __init__(self, app):
         self.app = app
-        self._source_var = tk.StringVar(value="iphone")
-        self._port_var = tk.StringVar(value=str(fc.DEFAULT_OSC_PORT))
-        self._cam_var = tk.StringVar(value="0")
-        self._hero_var = tk.StringVar(value="")
-        self._stream_live_var = tk.BooleanVar(value=True)
-        self._drive_head_var = tk.BooleanVar(value=True)
-        self._drive_eyes_var = tk.BooleanVar(value=True)
-        self._drive_morphs_var = tk.BooleanVar(value=True)
-        self._smooth_var = tk.DoubleVar(value=45.0)
-        self._gain_var = tk.DoubleVar(value=1.0)
-        self._tol_var = tk.DoubleVar(value=3.0)
-        self._status_var = tk.StringVar(
-            value=f"Idle · PC LAN IP: {_local_lan_ip()} · UDP {fc.DEFAULT_OSC_PORT}"
-        )
-        self._addon_var = tk.StringVar(value=wf.addon_status().summary)
-        self._head_var = tk.StringVar(value="Head: +0.0° yaw · +0.0° pitch")
-
+        self._closed = False
         self._active_source: fc.LiveLinkFaceReceiver | wf.WebcamFaceTracker | None = None
         self._recording = False
         self._record_start_playhead = 0.0
         self._last_applied_packet = -1
+        self._last_diag_update = 0.0
         self._poll_job: str | None = None
         self._hero_choices: list[tuple[int, int, str]] = []  # (index, uid, label)
-        self._meter_bars: dict[str, tuple[tk.Canvas, int, int, int, int]] = {}
+        self._readouts: list[tk.StringVar] = []
         self._installing_addon = False
+        self._source_mode = "iphone"
+        self._lan_ips = fc.local_lan_ipv4_addresses()
 
         self.win = tk.Toplevel(app.root)
-        self.win.title("Deadlock Dolly — Face Capture")
-        self.win.configure(bg=_BG)
+        self.win.withdraw()
+        self.win.title("Face Capture · Deadlock Dolly")
+        self.win.configure(bg=T["bg"])
         self.win.resizable(False, False)
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
         try:
             self.win.transient(app.root)
         except tk.TclError:
             pass
+        style_title_bar(self.win)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.win.bind("<Escape>", lambda _e: self.close())
+        self.win.bind("<Destroy>", self._on_destroy, add="+")
+
+        self._scale = ui_scale(self.win)
+        self._dp = lambda v: px(self._scale, v)  # noqa: E731
+
+        primary_ip = self._lan_ips[0]
+        extra = f" (+{len(self._lan_ips) - 1})" if len(self._lan_ips) > 1 else ""
+
+        # Keep every Tk variable anchored on self.
+        self._port_var = tk.StringVar(self.win, str(fc.DEFAULT_OSC_PORT))
+        self._ip_var = tk.StringVar(self.win, primary_ip + extra)
+        self._diag_var = tk.StringVar(
+            self.win, "Waiting to start · accepts Live Link binary & OSC"
+        )
+        self._cam_var = tk.StringVar(self.win, "0")
+        self._hero_var = tk.StringVar(self.win, "")
+        self._stream_live_var = tk.BooleanVar(self.win, True)
+        self._drive_head_var = tk.BooleanVar(self.win, True)
+        self._drive_eyes_var = tk.BooleanVar(self.win, True)
+        self._drive_morphs_var = tk.BooleanVar(self.win, True)
+        self._smooth_var = tk.DoubleVar(self.win, 45.0)
+        self._gain_var = tk.DoubleVar(self.win, 1.0)
+        self._tol_var = tk.DoubleVar(self.win, 3.0)
+        self._addon_var = tk.StringVar(self.win, wf.addon_status().summary)
+        self._head_var = tk.StringVar(self.win, "Yaw   +0.0°   Pitch   +0.0°")
+        self._message_var = tk.StringVar(self.win, "")
 
         self._build_ui()
         self._refresh_heroes()
-        self._sync_source_visibility()
+        self._sync_addon_ui(wf.addon_status())
+        self._sync_running_controls()
+        self._fit(center=True)
+        self.win.deiconify()
         self._schedule_poll()
 
     def _build_ui(self) -> None:
-        pad = dict(padx=14, pady=8)
-        root_f = tk.Frame(self.win, bg=_BG)
-        root_f.pack(fill="both", expand=True, padx=14, pady=12)
+        dp = self._dp
+        s = self._scale
+        panel = T["panel"]
 
-        # Header
-        tk.Label(
-            root_f,
-            text="Face Capture Studio",
-            bg=_BG,
-            fg=_TEXT,
-            font=("Segoe UI Semibold", 13),
-        ).pack(anchor="w")
-        tk.Label(
-            root_f,
-            textvariable=self._status_var,
-            bg=_BG,
-            fg=_MUTED,
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(2, 10))
-
-        # Target Hero + Source card
-        card1 = tk.Frame(root_f, bg=_SURFACE, highlightthickness=1,
-                         highlightbackground=_BORDER)
-        card1.pack(fill="x", pady=(0, 10))
-        inner1 = tk.Frame(card1, bg=_SURFACE)
-        inner1.pack(fill="x", **pad)
-
-        row_h = tk.Frame(inner1, bg=_SURFACE)
-        row_h.pack(fill="x", pady=(0, 6))
-        tk.Label(row_h, text="Target Hero", bg=_SURFACE, fg=_MUTED,
-                 width=12, anchor="w").pack(side="left")
-        self._hero_combo = ttk.Combobox(row_h, textvariable=self._hero_var, state="readonly", width=28)
-        self._hero_combo.pack(side="left", fill="x", expand=True)
-        ttk.Button(row_h, text="Refresh", width=8, command=self._refresh_heroes).pack(side="left", padx=(6, 0))
-
-        row_s = tk.Frame(inner1, bg=_SURFACE)
-        row_s.pack(fill="x", pady=(0, 6))
-        tk.Label(row_s, text="Source", bg=_SURFACE, fg=_MUTED,
-                 width=12, anchor="w").pack(side="left")
-        ttk.Radiobutton(
-            row_s, text="iPhone Live Link OSC", value="iphone",
-            variable=self._source_var, command=self._sync_source_visibility,
-        ).pack(side="left", padx=(0, 12))
-        ttk.Radiobutton(
-            row_s, text="Webcam (MediaPipe Add-On)", value="webcam",
-            variable=self._source_var, command=self._sync_source_visibility,
-        ).pack(side="left")
-
-        # iPhone OSC options
-        self._iphone_frame = tk.Frame(inner1, bg=_SURFACE)
-        tk.Label(self._iphone_frame, text="UDP Port", bg=_SURFACE, fg=_MUTED,
-                 width=12, anchor="w").pack(side="left")
-        ttk.Entry(self._iphone_frame, textvariable=self._port_var, width=8).pack(side="left")
-        tk.Label(
-            self._iphone_frame,
-            text=f"  Set Live Link Face OSC IP → {_local_lan_ip()}",
-            bg=_SURFACE, fg=_MUTED, font=("Segoe UI", 8),
-        ).pack(side="left")
-
-        # Webcam MediaPipe options
-        self._webcam_frame = tk.Frame(inner1, bg=_SURFACE)
-        w_top = tk.Frame(self._webcam_frame, bg=_SURFACE)
-        w_top.pack(fill="x")
-        tk.Label(w_top, text="Camera #", bg=_SURFACE, fg=_MUTED,
-                 width=12, anchor="w").pack(side="left")
-        ttk.Entry(w_top, textvariable=self._cam_var, width=6).pack(side="left")
-        self._install_btn = ttk.Button(
-            w_top, text="Install Webcam Add-On…", command=self._install_addon
+        # Footer first so it can never be clipped when scrolling kicks in.
+        self._actions = ttk.Frame(self.win, padding=dp((24, 0, 24, 20)))
+        self._actions.pack(side="bottom", fill="x")
+        self._rec_btn = ttk.Button(
+            self._actions,
+            text="Record to Anim Timeline",
+            style="Primary.TButton",
+            command=self._toggle_record,
         )
-        self._install_btn.pack(side="right")
+        self._rec_btn.pack(side="right")
+        ttk.Button(
+            self._actions, text="Close", style="Quiet.TButton", command=self.close
+        ).pack(side="right", padx=dp((0, 10)))
+        ttk.Label(
+            self._actions, textvariable=self._message_var, style="Muted.TLabel"
+        ).pack(side="left")
+
+        body = ttk.Frame(self.win, padding=dp((24, 22, 6, 0)))
+        body.pack(side="top", fill="both", expand=True)
+
+        self._header = tk.Frame(body, bg=T["bg"])
+        self._header.pack(fill="x", pady=dp((0, 15)), padx=dp((0, 18)))
         tk.Label(
-            self._webcam_frame, textvariable=self._addon_var,
-            bg=_SURFACE, fg=_MUTED, font=("Segoe UI", 8),
-            wraplength=420, justify="left",
-        ).pack(anchor="w", pady=(4, 0))
+            self._header,
+            text="Face Capture",
+            bg=T["bg"],
+            fg=T["text"],
+            font=fonts.font(self.win, "page_title"),
+            anchor="w",
+        ).pack(side="left")
+        self._pill = StatusPill(self._header, surface=T["bg"])
+        self._pill.pack(side="right")
 
-        # Action row: Start/Stop + Calibrate + Stream Live
-        row_act = tk.Frame(inner1, bg=_SURFACE)
-        row_act.pack(fill="x", pady=(8, 0))
-        self._start_btn = ttk.Button(row_act, text="Start Listening", command=self._toggle_listen)
-        self._start_btn.pack(side="left")
-        ttk.Button(row_act, text="Calibrate Neutral", command=self._calibrate).pack(side="left", padx=(6, 0))
-        ttk.Button(row_act, text="Clear Cal", command=self._clear_calibration).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(row_act, text="Stream live to hero", variable=self._stream_live_var).pack(side="right")
+        page = self._page = KitPage(body, fade=False)
+        page.pack(fill="both", expand=True)
+        page.pack_propagate(False)
 
-        # Routing + Sliders card
-        card2 = tk.Frame(root_f, bg=_SURFACE, highlightthickness=1,
-                         highlightbackground=_BORDER)
-        card2.pack(fill="x", pady=(0, 10))
-        inner2 = tk.Frame(card2, bg=_SURFACE)
-        inner2.pack(fill="x", **pad)
+        # Card 1 — Target and Source
+        info_c1 = "Pick the hero to drive, then where the face data comes from."
+        if len(self._lan_ips) > 1:
+            info_c1 += "\n\nDetected PC LAN IPs: " + ", ".join(self._lan_ips)
+        c1 = page.add_card("Target and Source", info=info_c1)
 
-        row_rt = tk.Frame(inner2, bg=_SURFACE)
-        row_rt.pack(fill="x", pady=(0, 6))
-        tk.Label(row_rt, text="Routing", bg=_SURFACE, fg=_MUTED,
-                 width=12, anchor="w").pack(side="left")
-        ttk.Checkbutton(row_rt, text="Head", variable=self._drive_head_var,
-                        command=self._apply_live_config).pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(row_rt, text="Eyes", variable=self._drive_eyes_var,
-                        command=self._apply_live_config).pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(row_rt, text="Morphs", variable=self._drive_morphs_var,
-                        command=self._apply_live_config).pack(side="left")
+        row = c1.row()
+        row.label("Target hero", width=_LABEL_W)
+        self._hero_combo = row.widget(
+            ttk.Combobox(
+                row.host,
+                textvariable=self._hero_var,
+                state="readonly",
+                style="Kit.TCombobox",
+            ),
+            width="fill",
+        )
+        row.gap(10)
+        row.button("Refresh", self._refresh_heroes, kind="quiet")
 
-        for label, var, lo, hi, fmt in (
-            ("Smoothing", self._smooth_var, 0.0, 100.0, "{:.0f}%"),
-            ("Gain", self._gain_var, 0.5, 2.0, "{:.2f}x"),
-            ("Key Tolerance", self._tol_var, 1.0, 12.0, "{:.1f}"),
-        ):
-            r = tk.Frame(inner2, bg=_SURFACE)
-            r.pack(fill="x", pady=2)
-            tk.Label(r, text=label, bg=_SURFACE, fg=_MUTED,
-                     width=12, anchor="w").pack(side="left")
-            val_lbl = tk.Label(r, text=fmt.format(var.get()), bg=_SURFACE,
-                               fg=_TEXT, width=6, anchor="e")
-            val_lbl.pack(side="right")
+        row = c1.row(top=6)
+        row.label("Source", width=_LABEL_W)
+        self._tab_iphone = row.widget(
+            ttk.Button(
+                row.host,
+                text="iPhone Live Link",
+                style="Kit.Tab.Selected.TButton",
+                command=lambda: self._set_source("iphone"),
+            ),
+            width=140,
+        )
+        row.gap(6)
+        self._tab_webcam = row.widget(
+            ttk.Button(
+                row.host,
+                text="Webcam MediaPipe",
+                style="Kit.Tab.TButton",
+                command=lambda: self._set_source("webcam"),
+            ),
+            width=150,
+        )
 
-            def _on_slide(_v, v=var, l=val_lbl, f=fmt):
-                l.configure(text=f.format(v.get()))
-                self._apply_live_config()
+        # Source settings sections live ABOVE the action row.
+        ip = self._iphone = c1.section(top=12)
+        row = ip.row()
+        row.label("UDP port", width=_LABEL_W)
+        self._port_entry = ttk.Entry(row.host, textvariable=self._port_var, style="Kit.TEntry")
+        row.widget(self._port_entry, width=number_width(self._port_entry, "65535", 64) / s)
+        row.gap(16)
+        row.label("This PC")
+        row.gap(8)
+        row.label(textvariable=self._ip_var, tone="text")
+        row.gap(10)
+        row.button("Copy IP", self._copy_ip, kind="quiet")
+        ip.text(
+            "In Live Link Face, add this PC as a Live Link target (UDP 11111). OSC works too.",
+            tone="dim",
+            top=6,
+        )
+        diag_row = ip.row(height=18, top=4)
+        diag_row.widget(
+            tk.Label(
+                diag_row.host,
+                textvariable=self._diag_var,
+                bg=panel,
+                fg=T["dim"],
+                font=fonts.font(self.win, "small"),
+                anchor="w",
+                padx=0,
+                pady=0,
+                borderwidth=0,
+            ),
+            width="fill",
+        )
 
-            ttk.Scale(r, from_=lo, to=hi, variable=var, command=_on_slide).pack(
-                side="left", fill="x", expand=True, padx=(0, 8)
+        wc = self._webcam = c1.section(top=12)
+        row = wc.row()
+        row.label("Camera", width=_LABEL_W)
+        self._cam_combo = row.widget(
+            ttk.Combobox(
+                row.host,
+                textvariable=self._cam_var,
+                values=("0", "1", "2", "3"),
+                state="readonly",
+                style="Kit.TCombobox",
+            ),
+            width=64,
+        )
+        row.gap(16)
+        self._addon_pill = row.widget(StatusPill(row.host, surface=panel))
+        row.push()
+        self._install_btn = row.button("Install Webcam Add-On…", self._install_addon)
+        wc.text(textvariable=self._addon_var, tone="dim", top=6)
+        wc.set_visible(False)
+
+        row = c1.row(top=15)
+        self._start_btn = row.button(
+            "Start Listening", self._toggle_listen, kind="primary", width=124
+        )
+        row.gap(10)
+        self._cal_btn = row.button("Calibrate Neutral", self._calibrate)
+        row.gap(10)
+        self._reset_btn = row.button("Reset", self._clear_calibration, kind="quiet")
+        row.push()
+        row.widget(
+            ttk.Checkbutton(
+                row.host,
+                text="Stream live to hero",
+                variable=self._stream_live_var,
+                style="Kit.TCheckbutton",
+            )
+        )
+
+        # Card 2 — Tuning and Routing
+        c2 = page.add_card("Tuning and Routing")
+        row = c2.row(height=20)
+        row.label("Drive", width=_LABEL_W)
+        for i, (name, var) in enumerate((
+            ("Head", self._drive_head_var),
+            ("Eyes", self._drive_eyes_var),
+            ("Morphs", self._drive_morphs_var),
+        )):
+            if i:
+                row.gap(16)
+            row.widget(
+                ttk.Checkbutton(
+                    row.host,
+                    text=name,
+                    variable=var,
+                    command=self._apply_live_config,
+                    style="Kit.TCheckbutton",
+                )
             )
 
-        # Live Activity Meters card
-        card3 = tk.Frame(root_f, bg=_SURFACE, highlightthickness=1,
-                         highlightbackground=_BORDER)
-        card3.pack(fill="x", pady=(0, 10))
-        inner3 = tk.Frame(card3, bg=_SURFACE)
-        inner3.pack(fill="x", **pad)
-        head_row = tk.Frame(inner3, bg=_SURFACE)
-        head_row.pack(fill="x", pady=(0, 6))
-        tk.Label(head_row, text="Live Channels", bg=_SURFACE, fg=_TEXT,
-                 font=("Segoe UI Semibold", 9)).pack(side="left")
-        tk.Label(head_row, textvariable=self._head_var, bg=_SURFACE, fg=_MUTED,
-                 font=("Consolas", 8)).pack(side="right")
-
-        grid = tk.Frame(inner3, bg=_SURFACE)
-        grid.pack(fill="x")
-        for idx, (title, _grp, key, lo, hi) in enumerate(_METER_CHANNELS):
-            col = idx % 2
-            row = idx // 2
-            cell = tk.Frame(grid, bg=_SURFACE)
-            cell.grid(row=row, column=col, sticky="ew", padx=(0 if col == 0 else 10, 0), pady=2)
-            grid.columnconfigure(col, weight=1)
-            tk.Label(cell, text=title, bg=_SURFACE, fg=_MUTED,
-                     width=9, anchor="w", font=("Segoe UI", 8)).pack(side="left")
-            cv = tk.Canvas(cell, width=128, height=10, bg="#101218", highlightthickness=1,
-                           highlightbackground=_BORDER)
-            cv.pack(side="left", fill="x", expand=True)
-            bar_id = cv.create_rectangle(0, 0, 0, 10, fill=_ACCENT, width=0)
-            self._meter_bars[key] = (cv, bar_id, lo, hi, 128)
-
-        # Record to Anim Timeline footer
-        row_rec = tk.Frame(root_f, bg=_BG)
-        row_rec.pack(fill="x", pady=(2, 0))
-        self._rec_btn = ttk.Button(
-            row_rec, text="● Record to Anim Timeline", command=self._toggle_record
+        value_face = (ui_theme.FONT_VALUE, ui_theme.FONT_SIZES["body"])
+        sliders = (
+            ("Smoothing", self._smooth_var, 0.0, 100.0, "{:.0f}%",
+             "Higher steadies jitter but adds lag."),
+            ("Gain", self._gain_var, 0.5, 2.0, "{:.2f}x",
+             "Scales every expression."),
+            ("Key tolerance", self._tol_var, 1.0, 12.0, "{:.1f}",
+             "Higher writes fewer keys when a take is recorded."),
         )
-        self._rec_btn.pack(side="left", fill="x", expand=True)
-        ttk.Button(row_rec, text="Close", width=10, command=self.close).pack(side="right", padx=(8, 0))
+        for i, (label, var, lo, hi, fmt, info) in enumerate(sliders):
+            row = c2.row(top=12 if i == 0 else 6)
+            row.label(label, width=_LABEL_W, info=info)
+            readout = tk.StringVar(self.win, fmt.format(var.get()))
+            self._readouts.append(readout)
+            row.widget(
+                KitSlider(
+                    row.host,
+                    from_=lo,
+                    to=hi,
+                    variable=var,
+                    command=lambda _v, v=var, t=readout, f=fmt: (
+                        t.set(f.format(v.get())),
+                        self._apply_live_config(),
+                    ),
+                ),
+                width="fill",
+                height=12,
+            )
+            row.gap(10)
+            row.widget(
+                tk.Label(
+                    row.host,
+                    textvariable=readout,
+                    bg=panel,
+                    fg=T["muted"],
+                    font=value_face,
+                    anchor="e",
+                    padx=0,
+                    pady=0,
+                    borderwidth=0,
+                ),
+                width=44,
+            )
 
-    def _sync_source_visibility(self) -> None:
-        self._iphone_frame.pack_forget()
-        self._webcam_frame.pack_forget()
-        if self._source_var.get() == "iphone":
-            self._iphone_frame.pack(fill="x", pady=(2, 0))
+        # Card 3 — Live Activity
+        c3 = page.add_card("Live Activity")
+        c3.trailing.widget(
+            tk.Label(
+                c3.host,
+                textvariable=self._head_var,
+                bg=panel,
+                fg=T["muted"],
+                anchor="e",
+                padx=0,
+                pady=0,
+                borderwidth=0,
+                font=(ui_theme.FONT_MONO, -dp(11)),
+            ),
+            width=200,
+        )
+        self._meters = FaceActivityMeters(c3.host)
+        c3.block(self._meters)
+
+    def _fit(self, *, center: bool = False) -> None:
+        page, dp = self._page, self._dp
+        page.layout_now()
+        self.win.update_idletasks()
+        left, top, right, bottom = work_area(self.app.root)
+        chrome_w, chrome_h_frame = frame_size()
+        chrome_h = (
+            chrome_h_frame
+            + self._header.winfo_reqheight()
+            + dp(22 + 15)
+            + self._actions.winfo_reqheight()
+        )
+        room = max(dp(page.MIN_VIEWPORT), bottom - top - chrome_h)
+        page.configure(
+            width=dp(613) + dp(page.GUTTER),
+            height=max(dp(page.MIN_VIEWPORT), min(page.content_height + page.end_gap(), room)),
+        )
+        if center:
+            self.win.update_idletasks()
+            req_w = self.win.winfo_reqwidth() + chrome_w
+            req_h = self.win.winfo_reqheight() + chrome_h_frame
+            x = max(left, left + (right - left - req_w) // 2)
+            y = max(top, top + (bottom - top - req_h) // 2)
+            self.win.geometry(f"+{x}+{y}")
+
+    def _set_source(self, mode: str) -> None:
+        if self._active_source is not None or mode == self._source_mode:
+            return
+        self._source_mode = mode
+        is_iphone = mode == "iphone"
+        self._iphone.set_visible(is_iphone)
+        self._webcam.set_visible(not is_iphone)
+        self._tab_iphone.configure(
+            style="Kit.Tab.Selected.TButton" if is_iphone else "Kit.Tab.TButton"
+        )
+        self._tab_webcam.configure(
+            style="Kit.Tab.Selected.TButton" if not is_iphone else "Kit.Tab.TButton"
+        )
+        if not is_iphone:
+            self._sync_addon_ui(wf.addon_status())
+        self._fit()
+
+    def _sync_addon_ui(self, status: wf.AddonStatus) -> None:
+        self._addon_var.set(status.summary)
+        if status.ready:
+            self._addon_pill.set("live", "Add-on ready")
         else:
-            st = wf.addon_status()
-            self._addon_var.set(st.summary)
-            self._install_btn.configure(state="disabled" if st.ready else "normal")
-            self._webcam_frame.pack(fill="x", pady=(2, 0))
+            self._addon_pill.set("wait", "Add-on missing")
+        self._install_btn.set_visible(not status.ready)
+        if not status.ready and not self._installing_addon:
+            self._install_btn.configure(state="normal")
+
+    def _sync_running_controls(self) -> None:
+        running = self._active_source is not None
+        self._start_btn.configure(text="Stop" if running else "Start Listening")
+        self._cal_btn.configure(state="normal" if running else "disabled")
+        self._reset_btn.configure(state="normal" if running else "disabled")
+        tab_state = "disabled" if running else "normal"
+        self._tab_iphone.configure(state=tab_state)
+        self._tab_webcam.configure(state=tab_state)
+        self._port_entry.configure(state=tab_state)
+        self._cam_combo.configure(state="disabled" if running else "readonly")
+
+    def _copy_ip(self) -> None:
+        ip = self._lan_ips[0] if self._lan_ips else "127.0.0.1"
+        try:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(ip)
+            self._message_var.set(f"Copied {ip}")
+        except tk.TclError:
+            pass
 
     def _refresh_heroes(self) -> None:
         self._hero_choices.clear()
@@ -295,7 +610,6 @@ class FaceCaptureWindow:
             port = max(1, min(65535, int(self._port_var.get().strip() or fc.DEFAULT_OSC_PORT)))
         except ValueError:
             port = fc.DEFAULT_OSC_PORT
-        # Smoothing 0..100 maps smoothly to One-Euro min_cutoff 4.0 (snappy) .. 0.45 (heavy smooth)
         smooth_frac = max(0.0, min(1.0, float(self._smooth_var.get()) / 100.0))
         min_cutoff = 4.0 - smooth_frac * 3.55
         return fc.FaceCaptureConfig(
@@ -323,16 +637,26 @@ class FaceCaptureWindow:
             self._stop_source()
             return
         cfg = self._make_config()
-        if self._source_var.get() == "iphone":
+        self._last_applied_packet = -1
+        self._last_diag_update = 0.0
+        if self._source_mode == "iphone":
             src = fc.LiveLinkFaceReceiver(cfg)
             try:
                 bound = src.start()
             except OSError as exc:
-                messagebox.showerror("Face Capture", f"Could not bind UDP port {cfg.port}:\n{exc}", parent=self.win)
+                question_dialog.showwarning(
+                    "Face Capture",
+                    f"Could not bind UDP port {cfg.port}:\n{exc}",
+                    parent=self.win,
+                )
+                self._pill.set("error", "Port busy")
                 return
             self._active_source = src
-            self._start_btn.configure(text="Stop Listening")
-            self._status_var.set(f"Listening on UDP {_local_lan_ip()}:{bound} — waiting for iPhone...")
+            self._pill.set("wait", f"Listening · UDP {bound}")
+            self._diag_var.set(
+                f"Listening on UDP {bound} · 0 packets yet (check Firewall & same Wi-Fi)"
+            )
+            self._message_var.set("")
         else:
             try:
                 cam_idx = max(0, int(self._cam_var.get().strip() or "0"))
@@ -342,11 +666,13 @@ class FaceCaptureWindow:
             try:
                 src.start()
             except Exception as exc:
-                messagebox.showerror("Webcam Face Capture", str(exc), parent=self.win)
+                question_dialog.showwarning("Webcam Face Capture", str(exc), parent=self.win)
+                self._pill.set("error", "Add-on missing")
                 return
             self._active_source = src
-            self._start_btn.configure(text="Stop Webcam")
-            self._status_var.set(f"Starting Webcam #{cam_idx} (MediaPipe Face Landmarker)...")
+            self._pill.set("wait", f"Starting webcam #{cam_idx}")
+            self._message_var.set("")
+        self._sync_running_controls()
 
     def _stop_source(self) -> None:
         if self._recording:
@@ -354,47 +680,66 @@ class FaceCaptureWindow:
         src = self._active_source
         self._active_source = None
         if src is not None:
-            src.stop()
-        self._start_btn.configure(text="Start Listening")
-        self._status_var.set(f"Stopped · PC LAN IP: {_local_lan_ip()} · UDP {self._port_var.get()}")
+            try:
+                src.stop()
+            except Exception:
+                pass
+        if not self._closed and self.win.winfo_exists():
+            self._pill.set("idle", "Idle")
+            self._diag_var.set("Waiting to start · accepts Live Link binary & OSC")
+            self._sync_running_controls()
 
     def _calibrate(self) -> None:
         if self._active_source is not None:
             self._active_source.calibrate_neutral()
-            self._status_var.set("Calibrated neutral expression and resting head angle.")
+            self._message_var.set("Calibrated neutral expression and resting head angle.")
 
     def _clear_calibration(self) -> None:
         if self._active_source is not None:
             self._active_source.clear_calibration()
-            self._status_var.set("Cleared neutral calibration.")
+            self._message_var.set("Cleared neutral calibration.")
 
     def _install_addon(self) -> None:
         if self._installing_addon:
             return
         self._installing_addon = True
         self._install_btn.configure(state="disabled")
-        self._addon_var.set("Installing optional Webcam MediaPipe add-on (this may take a minute)...")
+        self._addon_pill.set("wait", "Installing…")
+        self._addon_var.set("Installing optional Webcam MediaPipe add-on (this may take a minute)…")
 
-        def worker():
+        def worker() -> None:
             try:
                 st = wf.install_webcam_addon(
-                    on_progress=lambda m: self.win.after(0, lambda msg=m: self._addon_var.set(msg))
+                    on_progress=lambda m: self._post_ui(lambda msg=m: self._addon_var.set(msg))
                 )
-                self.win.after(0, lambda: self._addon_installed(st, None))
+                self._post_ui(lambda: self._addon_installed(st, None))
             except Exception as exc:
-                self.win.after(0, lambda err=str(exc): self._addon_installed(None, err))
+                self._post_ui(lambda err=str(exc): self._addon_installed(None, err))
 
         threading.Thread(target=worker, name="dolly-webcam-addon-install", daemon=True).start()
 
-    def _addon_installed(self, status, error: str | None) -> None:
-        self._installing_addon = False
-        if error:
-            self._addon_var.set(f"Install failed: {error}")
-            self._install_btn.configure(state="normal")
-            messagebox.showerror("Webcam Add-On", error, parent=self.win)
+    def _post_ui(self, fn) -> None:
+        if self._closed:
             return
-        self._addon_var.set(status.summary)
-        self._install_btn.configure(state="disabled" if status.ready else "normal")
+        try:
+            if self.win.winfo_exists():
+                self.win.after(0, fn)
+        except tk.TclError:
+            pass
+
+    def _addon_installed(self, status: wf.AddonStatus | None, error: str | None) -> None:
+        self._installing_addon = False
+        if self._closed or not self.win.winfo_exists():
+            return
+        if error or status is None:
+            self._addon_var.set(f"Install failed: {error}")
+            self._addon_pill.set("error", "Install failed")
+            self._install_btn.configure(state="normal")
+            question_dialog.showwarning("Webcam Add-On", error or "Install failed.", parent=self.win)
+            return
+        self._sync_addon_ui(status)
+        self._message_var.set("Webcam add-on installed.")
+        self._fit()
 
     def _toggle_record(self) -> None:
         if self._recording:
@@ -406,24 +751,33 @@ class FaceCaptureWindow:
                 return
         hero = self._selected_hero()
         if hero is None:
-            messagebox.showinfo("Face Capture", "Place a character in Scene first to record facial keys.", parent=self.win)
+            question_dialog.showinfo(
+                "Face Capture",
+                "Place a character in Scene first to record facial keys.",
+                parent=self.win,
+            )
             return
         self._record_start_playhead = float(getattr(self.app, "_anim_playhead", 0.0) or 0.0)
         self._active_source.start_recording()
         self._recording = True
-        self._rec_btn.configure(text="■ Stop & Write Anim Keys")
-        self._status_var.set(f"RECORDING onto {hero[2]} starting at {self._record_start_playhead:.2f} s...")
+        self._rec_btn.configure(text="Stop & Write Keys")
+        self._pill.set("rec", "Recording")
+        self._message_var.set(
+            f"Recording onto {hero[2]} from {self._record_start_playhead:.2f} s…"
+        )
 
     def _finish_record(self) -> None:
         self._recording = False
-        self._rec_btn.configure(text="● Record to Anim Timeline")
+        if not self._closed and self.win.winfo_exists():
+            self._rec_btn.configure(text="Record to Anim Timeline")
         src = self._active_source
         if src is None:
             return
         samples = src.stop_recording()
         hero = self._selected_hero()
         if not samples or hero is None:
-            self._status_var.set("Recording stopped (no frames received).")
+            if not self._closed and self.win.winfo_exists():
+                self._message_var.set("Recording stopped (no frames received).")
             return
         idx, uid, label = hero
         objects = picks.objects(self.app.project)
@@ -438,10 +792,15 @@ class FaceCaptureWindow:
         )
         if written > 0:
             self.app.project = replace(self.app.project, anim_timeline=updated_tl)
-            self._commit_to_app(f"Recorded {written} facial keys (from {len(samples)} frames) onto {label}.")
-            self._status_var.set(f"Wrote {written} Anim Pose keys (from {len(samples)} frames) onto {label}.")
-        else:
-            self._status_var.set("Recording stopped (no keyframes written).")
+            self._commit_to_app(
+                f"Recorded {written} facial keys (from {len(samples)} frames) onto {label}."
+            )
+            if not self._closed and self.win.winfo_exists():
+                self._message_var.set(
+                    f"Wrote {written} Anim Pose keys (from {len(samples)} frames) onto {label}."
+                )
+        elif not self._closed and self.win.winfo_exists():
+            self._message_var.set("Recording stopped (no keyframes written).")
 
     def _commit_to_app(self, message: str | None = None, merge_key=None) -> None:
         app = self.app
@@ -488,51 +847,77 @@ class FaceCaptureWindow:
 
     def _update_meters(self, pose_patch: dict) -> None:
         ctrl = pose_patch.get("controls") or {}
-        self._head_var.set(
-            f"Head: {float(ctrl.get('head_yaw', 0.0)):+5.1f}° yaw · "
-            f"{float(ctrl.get('head_pitch', 0.0)):+5.1f}° pitch"
-        )
-        for _title, grp, key, lo, hi in _METER_CHANNELS:
-            cv, bar_id, _lo, _hi, width = self._meter_bars[key]
-            val = float((pose_patch.get(grp) or {}).get(key, 0.0))
-            if lo < 0:
-                mid = width * 0.5
-                frac = max(-1.0, min(1.0, val / float(hi)))
-                x0 = mid if frac >= 0 else mid + frac * mid
-                x1 = mid + frac * mid if frac >= 0 else mid
-                cv.coords(bar_id, x0, 0, x1, 10)
-            else:
-                frac = max(0.0, min(1.0, val / float(hi)))
-                cv.coords(bar_id, 0, 0, frac * width, 10)
+        yaw = float(ctrl.get("head_yaw", 0.0))
+        pitch = float(ctrl.get("head_pitch", 0.0))
+        self._head_var.set(f"Yaw {yaw:+6.1f}°   Pitch {pitch:+6.1f}°")
+        vals = [
+            float((pose_patch.get(grp) or {}).get(key, 0.0))
+            for _title, grp, key, _lo, _hi in _METER_CHANNELS
+        ]
+        self._meters.show(vals)
 
     def _schedule_poll(self) -> None:
-        self._poll_job = self.win.after(33, self._poll)
+        if not self._closed:
+            self._poll_job = self.win.after(33, self._poll)
 
     def _poll(self) -> None:
         self._poll_job = None
-        if not self.win.winfo_exists():
+        if self._closed or not self.win.winfo_exists():
             return
         src = self._active_source
         if src is not None:
             if isinstance(src, wf.WebcamFaceTracker) and src.last_error:
                 err = src.last_error
                 self._stop_source()
-                self._status_var.set(f"Webcam error: {err}")
+                self._pill.set("error", "Webcam error")
+                self._message_var.set(err)
             else:
                 pose, _facs, stats = src.snapshot()
+                now = time.monotonic()
+                fresh = stats.packets_received > 0 and (now - stats.last_packet_time) <= 1.0
+                if self._recording:
+                    self._pill.set("rec", "Recording")
+                elif fresh:
+                    cal = " · calibrated" if stats.calibrated else ""
+                    if isinstance(src, fc.LiveLinkFaceReceiver):
+                        proto = stats.last_protocol or "LiveLink"
+                    else:
+                        proto = f"Webcam #{src.camera_index}"
+                    self._pill.set("live", f"LIVE {stats.fps:.0f} Hz · {proto}{cal}")
+                else:
+                    if isinstance(src, fc.LiveLinkFaceReceiver):
+                        self._pill.set("wait", f"Listening · UDP {src.bound_port}")
+                    else:
+                        self._pill.set("wait", f"Webcam #{src.camera_index} · waiting")
+
+                # Update diagnostic line at most twice a second.
+                if isinstance(src, fc.LiveLinkFaceReceiver) and (now - self._last_diag_update) >= 0.5:
+                    self._last_diag_update = now
+                    if stats.packets_received > 0:
+                        self._diag_var.set(
+                            f"Received {stats.packets_received:,} packets · "
+                            f"dropped {stats.packets_dropped} · {stats.last_sender}"
+                        )
+                    elif stats.packets_dropped > 0:
+                        self._diag_var.set(
+                            f"Dropped {stats.packets_dropped} unrecognized packets "
+                            f"(hex: {stats.last_drop_preview})"
+                        )
+                    else:
+                        self._diag_var.set(
+                            f"Listening on UDP {src.bound_port} · 0 packets yet "
+                            "(check Firewall & same Wi-Fi)"
+                        )
+
                 if stats.packets_received != self._last_applied_packet and pose:
                     self._last_applied_packet = stats.packets_received
                     self._update_meters(pose)
-                    if not self._recording:
-                        cal = " · calibrated" if stats.calibrated else ""
-                        self._status_var.set(
-                            f"LIVE {stats.fps:.1f} Hz · {stats.last_sender}{cal}"
-                        )
                     if self._stream_live_var.get():
                         self._apply_live_pose_to_hero(pose)
         self._schedule_poll()
 
-    def close(self) -> None:
+    def _shutdown_cleanup(self) -> None:
+        self._closed = True
         if self._poll_job is not None:
             try:
                 self.win.after_cancel(self._poll_job)
@@ -540,10 +925,20 @@ class FaceCaptureWindow:
                 pass
             self._poll_job = None
         self._stop_source()
-        if self.win.winfo_exists():
-            self.win.destroy()
         if getattr(self.app, "_face_capture_window", None) is self:
             self.app._face_capture_window = None
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self.win:
+            self._shutdown_cleanup()
+
+    def close(self) -> None:
+        self._shutdown_cleanup()
+        try:
+            if self.win.winfo_exists():
+                self.win.destroy()
+        except tk.TclError:
+            pass
 
 
 def open_face_capture_window(app) -> FaceCaptureWindow:
@@ -558,4 +953,4 @@ def open_face_capture_window(app) -> FaceCaptureWindow:
     return window
 
 
-__all__ = ["FaceCaptureWindow", "open_face_capture_window"]
+__all__ = ["FaceActivityMeters", "FaceCaptureWindow", "StatusPill", "open_face_capture_window"]

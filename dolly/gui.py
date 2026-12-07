@@ -7430,6 +7430,24 @@ class DollyApp:
         self._destroy()
 
     def _destroy(self):
+        fc_win = getattr(self, "_face_capture_window", None)
+        if fc_win is not None:
+            try:
+                fc_win.close()
+            except Exception:
+                LOG.debug("Face capture window cleanup failed during shutdown", exc_info=True)
+        for mod_name, fn_name in (
+            ("dolly.face_capture", "shutdown_all_receivers"),
+            ("dolly.webcam_face", "shutdown_all_trackers"),
+        ):
+            mod = sys.modules.get(mod_name)
+            if mod is not None:
+                fn = getattr(mod, fn_name, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        LOG.debug("Face capture backend shutdown failed", exc_info=True)
         presence = getattr(self, "_discord_presence", None)
         if presence is not None:
             try:

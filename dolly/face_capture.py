@@ -1,13 +1,20 @@
-"""Pure-UDP Live Link Face (Apple ARKit 52 OSC) receiver and FACS mapper.
+"""Pure-UDP Live Link Face (Apple ARKit 52 Binary v2/v6 + OSC 1.0) receiver and FACS mapper.
 
 Zero third-party dependencies: uses Python's standard library ``socket`` and
-``struct`` to receive Unreal Live Link Face OSC packets (default UDP port
-11111), map Apple's 52 ARKit blendshapes + head/eye rotation onto Deadlock
-Dolly's live ``rig_pose`` channels (and Deadlock's 24 native FACS morph
-controllers), smooth them with a One-Euro adaptive filter, and optionally
-decimate a recorded take into editable Anim timeline keyframes.
+``struct`` to receive BOTH:
+  * **Unreal Live Link Face native binary UDP packets** (default Live Link
+    target on UDP port 11111 — packet version 6 or 2, 36-byte UUID, subject
+    name, timecode, and 61 big-endian float32 ARKit blendshapes + head/eye
+    angles), AND
+  * **OSC 1.0 / ``#bundle`` packets** (Live Link Face OSC mode, FaceCap ``/W``
+    + ``/HRT``, or packed ``/LiveLink`` / ``/blendshape/*`` streams).
 
-Quick CLI test with an iPhone running Unreal Live Link Face (OSC mode):
+Maps Apple's 52 ARKit blendshapes + head/eye rotation onto Deadlock Dolly's live
+``rig_pose`` channels (and Deadlock's 24 native FACS morph controllers), smooths
+them with a One-Euro adaptive filter, and optionally decimates a recorded take
+into editable Anim timeline keyframes.
+
+Quick CLI test with an iPhone running Unreal Live Link Face (Live Link target or OSC):
     py -3.12 -m dolly.face_capture --port 11111
 
 Self-test without an iPhone (loopback synthetic packet stream):
@@ -16,6 +23,7 @@ Self-test without an iPhone (loopback synthetic packet stream):
 from __future__ import annotations
 
 import argparse
+import atexit
 from collections import deque
 from dataclasses import dataclass, field
 import logging
@@ -25,6 +33,7 @@ import struct
 import threading
 import time
 from typing import Callable
+import weakref
 
 from . import anim_timeline, rig_pose
 
@@ -35,6 +44,43 @@ DEFAULT_OSC_HOST = "0.0.0.0"
 MAX_DATAGRAM_BYTES = 16384
 MAX_RECORDED_SAMPLES = 36000
 _MAX_BUNDLE_DEPTH = 4
+_ACTIVE_RECEIVERS: "weakref.WeakSet[LiveLinkFaceReceiver]" = weakref.WeakSet()
+
+
+def shutdown_all_receivers() -> None:
+    for rx in list(_ACTIVE_RECEIVERS):
+        try:
+            rx.stop()
+        except Exception:
+            pass
+
+
+_shutdown_all_receivers = shutdown_all_receivers
+atexit.register(shutdown_all_receivers)
+
+
+def local_lan_ipv4_addresses() -> list[str]:
+    """Return local non-loopback IPv4 addresses, preferring the active default route."""
+    found: list[str] = []
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            primary = str(sock.getsockname()[0])
+            if primary and not primary.startswith("127."):
+                found.append(primary)
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0])
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254.") and ip not in found:
+                found.append(ip)
+    except OSError:
+        pass
+    return found or ["127.0.0.1"]
 
 # Canonical Apple ARKit 52 blendshape names (exact Live Link Face order).
 ARKIT_52: tuple[str, ...] = (
@@ -262,6 +308,133 @@ def encode_osc_message(address: str, *args: object) -> bytes:
         else:
             raise TypeError(f"Unsupported OSC argument type: {type(arg).__name__}")
     return _osc_str(address) + _osc_str("".join(tags)) + bytes(payload)
+
+
+def encode_livelink_binary_packet(
+    blendshapes: dict[str, float] | list[float],
+    head_eyes_rad: dict[str, float] | list[float] | None = None,
+    *,
+    subject: str = "iPhone",
+    device_id: str = "00000000-0000-0000-0000-000000000000",
+    version: int = 6,
+    length_prefixed_device_id: bool = True,
+) -> bytes:
+    """Encode an Unreal Live Link Face binary v6 UDP datagram (61 big-endian floats)."""
+    if isinstance(blendshapes, dict):
+        bs_vals = [_clamp01(float(blendshapes.get(name, 0.0))) for name in ARKIT_52]
+    else:
+        bs_vals = [_clamp01(float(v)) for v in list(blendshapes)[:len(ARKIT_52)]]
+        bs_vals.extend([0.0] * (len(ARKIT_52) - len(bs_vals)))
+    if head_eyes_rad is None:
+        he_vals = [0.0] * len(ARKIT_HEAD_AND_EYES)
+    elif isinstance(head_eyes_rad, dict):
+        he_vals = [float(head_eyes_rad.get(name, 0.0)) for name in ARKIT_HEAD_AND_EYES]
+    else:
+        he_vals = [float(v) for v in list(head_eyes_rad)[:len(ARKIT_HEAD_AND_EYES)]]
+        he_vals.extend([0.0] * (len(ARKIT_HEAD_AND_EYES) - len(he_vals)))
+
+    subj_bytes = subject.encode("utf-8")
+    buf = bytearray()
+    buf.append(version & 0xFF)
+    if length_prefixed_device_id:
+        dev_bytes = device_id.encode("utf-8")
+        buf.extend(struct.pack(">i", len(dev_bytes)))
+        buf.extend(dev_bytes)
+    else:
+        uuid_bytes = device_id.encode("ascii", errors="replace")[:37].ljust(37, b"0")
+        buf.extend(uuid_bytes)
+    buf.extend(struct.pack(">i", len(subj_bytes)))
+    buf.extend(subj_bytes)
+    # Timecode: frame_number (int32), sub_frame (float32), fps_num (int32), fps_den (int32)
+    buf.extend(struct.pack(">ifii", 0, 0.0, 60, 1))
+    all_floats = bs_vals + he_vals
+    buf.append(len(all_floats) & 0xFF)
+    buf.extend(struct.pack(f">{len(all_floats)}f", *all_floats))
+    return bytes(buf)
+
+
+def _try_decode_livelink_from_subject(data: bytes, pos: int) -> tuple[dict[str, float], dict[str, float], str] | None:
+    if pos + 4 > len(data):
+        return None
+    (name_len,) = struct.unpack_from(">i", data, pos)
+    pos += 4
+    if name_len < 0 or name_len > 256 or pos + name_len + 17 > len(data):
+        return None
+    subject = data[pos:pos + name_len].decode("utf-8", errors="replace")
+    pos += name_len
+    pos += 16  # timecode (frame, subframe, fps_num, fps_den)
+    count = data[pos]
+    pos += 1
+    if count < len(ARKIT_52) or count > 80:
+        return None
+    end = pos + count * 4
+    if end != len(data):
+        return None
+    floats = struct.unpack_from(f">{count}f", data, pos)
+    if not all(math.isfinite(v) and -0.25 <= v <= 1.5 for v in floats[:len(ARKIT_52)]):
+        return None
+    blendshapes = {
+        name: _clamp01(float(val))
+        for name, val in zip(ARKIT_52, floats[:len(ARKIT_52)])
+    }
+    head_eyes: dict[str, float] = {}
+    if count >= len(ARKIT_52) + len(ARKIT_HEAD_AND_EYES):
+        tail = floats[len(ARKIT_52):len(ARKIT_52) + len(ARKIT_HEAD_AND_EYES)]
+        if not all(math.isfinite(v) and -3.5 <= v <= 3.5 for v in tail):
+            return None
+        for name, val in zip(ARKIT_HEAD_AND_EYES, tail):
+            head_eyes[name] = math.degrees(float(val))
+    return blendshapes, head_eyes, subject
+
+
+def decode_livelink_binary_packet(data: bytes) -> tuple[dict[str, float], dict[str, float], str]:
+    """Decode an Unreal Live Link Face binary UDP packet (v2-v6).
+
+    Handles both real-world Unreal Live Link Face wire variants on UDP 11111:
+      1. Standard UE ``FNboSerializeToBuffer`` (iOS Live Link Face app):
+         ``version(1B) + >i dev_len + dev_id + >i subj_len + subject + 16B timecode + count(1B) + count*>f``
+      2. PyLiveLinkFace / fixed-UUID variant:
+         ``version(1B) + 37B ($UUID) or 36B UUID + >i subj_len + subject + 16B timecode + count(1B) + count*>f``
+
+    Returns ``(blendshapes, head_eyes_degrees, subject_name)`` or raises ``ValueError``.
+    """
+    if len(data) < 1 + 4 + 4 + 16 + 1 + len(ARKIT_52) * 4:
+        raise ValueError("Packet too short for Live Link Face binary format")
+    version = data[0]
+    if version not in (2, 3, 4, 5, 6):
+        raise ValueError(f"Unsupported Live Link Face binary version: {version}")
+
+    # Variant 1: 4-byte big-endian length-prefixed device_id (official iOS Live Link Face)
+    (dev_len,) = struct.unpack_from(">i", data, 1)
+    if 0 <= dev_len <= 256:
+        parsed = _try_decode_livelink_from_subject(data, 1 + 4 + dev_len)
+        if parsed is not None:
+            return parsed
+
+    # Variant 2: fixed 37-byte ($UUID) or 36-byte UUID (PyLiveLinkFace / third-party)
+    uuid_lengths = (37, 36) if data[1:2] == b"$" else (36, 37)
+    for uuid_len in uuid_lengths:
+        parsed = _try_decode_livelink_from_subject(data, 1 + uuid_len)
+        if parsed is not None:
+            return parsed
+
+    raise ValueError("Packet does not match Unreal Live Link Face binary layout")
+
+
+def decode_face_datagram(data: bytes) -> tuple[dict[str, float], dict[str, float], str]:
+    """Auto-detect and decode either Unreal Live Link Face binary or OSC 1.0 UDP packet.
+
+    Returns ``(blendshapes, head_eyes_degrees, protocol_tag)``.
+    """
+    if not data or len(data) > MAX_DATAGRAM_BYTES:
+        raise ValueError("Datagram size out of bounds")
+    if data.startswith(b"/") or data.startswith(b"#bundle\x00"):
+        messages = decode_osc_packet(data)
+        bs, he = parse_livelink_osc_messages(messages)
+        return bs, he, "OSC"
+    bs, he, subject = decode_livelink_binary_packet(data)
+    tag = f"LiveLink ({subject})" if subject else "LiveLink"
+    return bs, he, tag
 
 
 def parse_livelink_osc_messages(
@@ -664,6 +837,8 @@ class FaceCaptureStats:
     packets_received: int = 0
     packets_dropped: int = 0
     last_sender: str = ""
+    last_protocol: str = ""
+    last_drop_preview: str = ""
     last_packet_time: float = 0.0
     fps: float = 0.0
     calibrated: bool = False
@@ -720,10 +895,12 @@ class LiveLinkFaceReceiver:
         self._sock = sock
         self._thread = threading.Thread(target=self._run, name="dolly-livelink-osc", daemon=True)
         self._thread.start()
+        _ACTIVE_RECEIVERS.add(self)
         return self.bound_port
 
     def stop(self) -> None:
         self._stop.set()
+        _ACTIVE_RECEIVERS.discard(self)
         sock = self._sock
         self._sock = None
         if sock is not None:
@@ -776,14 +953,15 @@ class LiveLinkFaceReceiver:
             )
 
     def process_datagram(self, data: bytes, sender: str = "", now: float | None = None) -> bool:
-        """Decode and process one UDP OSC datagram (also callable directly in tests)."""
+        """Decode and process one UDP datagram (Unreal Live Link binary or OSC 1.0)."""
         ts = time.monotonic() if now is None else float(now)
         try:
-            messages = decode_osc_packet(data)
-            raw_bs, raw_he = parse_livelink_osc_messages(messages)
+            raw_bs, raw_he, proto = decode_face_datagram(data)
         except ValueError:
             with self._lock:
                 self._stats.packets_dropped += 1
+                self._stats.last_sender = sender or self._stats.last_sender
+                self._stats.last_drop_preview = data[:12].hex(" ")
             return False
         if not raw_bs and not raw_he:
             return False
@@ -825,6 +1003,7 @@ class LiveLinkFaceReceiver:
             self._latest_facs24 = facs24
             self._stats.packets_received += 1
             self._stats.last_sender = sender
+            self._stats.last_protocol = proto
             self._stats.last_packet_time = ts
             self._fps_times.append(ts)
             cutoff = ts - 1.0
@@ -925,8 +1104,11 @@ __all__ = [
     "ARKIT_52", "ARKIT_HEAD_AND_EYES", "DEFAULT_OSC_HOST", "DEFAULT_OSC_PORT",
     "FACS_24", "FaceCaptureConfig", "FaceCaptureStats", "LiveLinkFaceReceiver",
     "OneEuroFilter", "arkit_to_facs24", "arkit_to_rig_pose",
-    "decimate_face_frames", "decode_osc_packet", "encode_osc_message",
-    "parse_livelink_osc_messages", "record_face_take_to_timeline",
+    "decimate_face_frames", "decode_face_datagram",
+    "decode_livelink_binary_packet", "decode_osc_packet",
+    "encode_livelink_binary_packet", "encode_osc_message",
+    "local_lan_ipv4_addresses", "parse_livelink_osc_messages",
+    "record_face_take_to_timeline", "shutdown_all_receivers",
 ]
 
 if __name__ == "__main__":

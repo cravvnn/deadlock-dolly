@@ -11,6 +11,7 @@ Anim timeline keyframe recorder.
 """
 from __future__ import annotations
 
+import atexit
 from collections import deque
 from dataclasses import dataclass
 import logging
@@ -24,10 +25,23 @@ import threading
 import time
 from typing import Callable
 import urllib.request
+import weakref
 
 from . import face_capture as fc
 
 LOG = logging.getLogger("dolly.webcam_face")
+_ACTIVE_TRACKERS: "weakref.WeakSet[WebcamFaceTracker]" = weakref.WeakSet()
+
+
+def shutdown_all_trackers() -> None:
+    for tracker in list(_ACTIVE_TRACKERS):
+        try:
+            tracker.stop()
+        except Exception:
+            pass
+
+
+atexit.register(shutdown_all_trackers)
 
 MODEL_FILENAME = "face_landmarker.task"
 MODEL_URL = (
@@ -285,9 +299,11 @@ class WebcamFaceTracker:
             self._error = ""
         self._thread = threading.Thread(target=self._run, name="dolly-webcam-face", daemon=True)
         self._thread.start()
+        _ACTIVE_TRACKERS.add(self)
 
     def stop(self) -> None:
         self._stop.set()
+        _ACTIVE_TRACKERS.discard(self)
         thread = self._thread
         self._thread = None
         if thread is not None and thread.is_alive():
@@ -444,6 +460,7 @@ class WebcamFaceTracker:
                     landmarker.close()
                 except Exception:
                     pass
+            _ACTIVE_TRACKERS.discard(self)
 
 
 __all__ = [
@@ -456,4 +473,5 @@ __all__ = [
     "extract_mediapipe_blendshapes",
     "install_webcam_addon",
     "matrix_to_head_degrees",
+    "shutdown_all_trackers",
 ]

@@ -140,6 +140,75 @@ class LiveLinkFaceOscTests(unittest.TestCase):
         self.assertLess(len(reduced), 10)
         self.assertTrue(any(p["face"]["blink"] == 100 for _t, p in reduced))
 
+    def test_livelink_binary_v6_length_prefixed_and_fixed_uuid_variants(self):
+        # Variant 1: Official iOS Live Link Face (4-byte length-prefixed device_id)
+        pkt_ios = fc.encode_livelink_binary_packet(
+            {"jawOpen": 0.85, "mouthSmileLeft": 0.7, "mouthSmileRight": 0.5, "eyeBlinkLeft": 1.0},
+            {"headYaw": 0.35, "headPitch": -0.2},
+            subject="AndrewPhone",
+            device_id="12345678-1234-1234-1234-1234567890AB",
+            version=6,
+            length_prefixed_device_id=True,
+        )
+        bs, he, proto = fc.decode_face_datagram(pkt_ios)
+        self.assertEqual(proto, "LiveLink (AndrewPhone)")
+        self.assertAlmostEqual(bs["jawOpen"], 0.85, places=3)
+        self.assertAlmostEqual(bs["eyeBlinkLeft"], 1.0, places=3)
+        self.assertAlmostEqual(he["headYaw"], 20.05, places=1)
+        self.assertAlmostEqual(he["headPitch"], -11.46, places=1)
+
+        # Variant 2: PyLiveLinkFace fixed 37-byte $UUID
+        pkt_py = fc.encode_livelink_binary_packet(
+            {"jawOpen": 0.45, "tongueOut": 0.9},
+            {"headYaw": -0.15},
+            subject="iPhone",
+            device_id="$00000000-0000-0000-0000-000000000000",
+            version=6,
+            length_prefixed_device_id=False,
+        )
+        bs2, he2, proto2 = fc.decode_face_datagram(pkt_py)
+        self.assertEqual(proto2, "LiveLink (iPhone)")
+        self.assertAlmostEqual(bs2["jawOpen"], 0.45, places=3)
+        self.assertAlmostEqual(bs2["tongueOut"], 0.9, places=3)
+        self.assertAlmostEqual(he2["headYaw"], -8.59, places=1)
+
+    def test_udp_loopback_livelink_binary_and_shutdown_all_receivers(self):
+        rx = fc.LiveLinkFaceReceiver(fc.FaceCaptureConfig(host="127.0.0.1", port=0, deadzone=0.0))
+        port = rx.start()
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                # Send an unrecognized packet first to verify drop diagnostics.
+                sock.sendto(b"\xde\xad\xbe\xefhello", ("127.0.0.1", port))
+                # Send official Live Link binary packets.
+                pkt = fc.encode_livelink_binary_packet(
+                    {"jawOpen": 0.75, "mouthSmileLeft": 0.8, "mouthSmileRight": 0.8},
+                    {"headYaw": 0.25},
+                    subject="iPhone",
+                )
+                for _ in range(5):
+                    sock.sendto(pkt, ("127.0.0.1", port))
+                    time.sleep(0.015)
+                time.sleep(0.06)
+                pose, _facs, stats = rx.snapshot()
+            finally:
+                sock.close()
+        finally:
+            fc.shutdown_all_receivers()
+
+        self.assertIsNone(rx._sock)
+        self.assertEqual(stats.packets_dropped, 1)
+        self.assertTrue(stats.last_drop_preview.startswith("de ad be ef"))
+        self.assertGreaterEqual(stats.packets_received, 3)
+        self.assertEqual(stats.last_protocol, "LiveLink (iPhone)")
+        self.assertGreaterEqual(pose["face"]["jaw"], 60)
+        self.assertGreater(pose["controls"]["head_yaw"], 10.0)
+
+    def test_local_lan_ipv4_addresses_returns_valid_list(self):
+        ips = fc.local_lan_ipv4_addresses()
+        self.assertTrue(ips)
+        self.assertTrue(all(isinstance(ip, str) and "." in ip for ip in ips))
+
 
 class RefreshCharacterPreviewsTests(unittest.TestCase):
     def test_refresh_clears_character_tiles_preserves_lights_and_portraits_and_writes_stamp(self):
@@ -251,6 +320,88 @@ class WebcamFaceAddonTests(unittest.TestCase):
         tl, written = fc.record_face_take_to_timeline({}, uid=4, samples=samples, epsilon=3.0)
         self.assertGreaterEqual(written, 2)
         self.assertEqual(len(tl["poses"]), written)
+
+
+class FaceCaptureWindowTests(unittest.TestCase):
+    def test_window_opens_receives_livelink_binary_and_stops_on_close_or_root_destroy(self):
+        import tkinter as tk
+        from types import SimpleNamespace
+        from dolly import face_capture_ui, gui_theme, object_model, path as path_mod
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        try:
+            gui_theme.initialize(root)
+            hero = object_model.PlacedObject(
+                uid=11,
+                name="Abrams",
+                model="models/heroes_staging/atlas/atlas.vmdl_c",
+            )
+            fake_app = SimpleNamespace(
+                root=root,
+                project=path_mod.Project(objects=[hero]),
+                _anim_playhead=0.0,
+            )
+            win = face_capture_ui.open_face_capture_window(fake_app)
+            root.update()
+            self.assertIs(fake_app._face_capture_window, win)
+
+            # Switch tabs cleanly while idle.
+            win._set_source("webcam")
+            root.update()
+            win._set_source("iphone")
+            root.update()
+
+            # Start listening on an ephemeral loopback port and send a real Live Link v6 binary packet.
+            win._port_var.set("0")
+            win._toggle_listen()
+            rx = win._active_source
+            self.assertIsInstance(rx, fc.LiveLinkFaceReceiver)
+            bound_port = rx.bound_port
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                pkt = fc.encode_livelink_binary_packet(
+                    {"jawOpen": 0.8, "mouthSmileLeft": 0.7, "mouthSmileRight": 0.7},
+                    {"headYaw": 0.3, "headPitch": -0.15},
+                    subject="iPhone",
+                )
+                for _ in range(3):
+                    sock.sendto(pkt, ("127.0.0.1", bound_port))
+                    time.sleep(0.015)
+                time.sleep(0.05)
+                win._poll()
+                root.update()
+            finally:
+                sock.close()
+
+            self.assertGreaterEqual(fake_app.project.objects[0].rig_pose["face"]["jaw"], 50)
+            self.assertIn("LiveLink (iPhone)", win._pill._state_key[1])
+
+            # Closing the Face Capture window must immediately stop the receiver socket.
+            win.close()
+            self.assertIsNone(win._active_source)
+            self.assertIsNone(rx._sock)
+            self.assertIsNone(fake_app._face_capture_window)
+
+            # Re-open, start listening again, and destroy parent root directly — <Destroy> must stop it!
+            win2 = face_capture_ui.open_face_capture_window(fake_app)
+            win2._port_var.set("0")
+            win2._toggle_listen()
+            rx2 = win2._active_source
+            self.assertIsNotNone(rx2)
+            root.destroy()
+            self.assertIsNone(win2._active_source)
+            self.assertIsNone(rx2._sock)
+            self.assertEqual(len(fc._ACTIVE_RECEIVERS), 0)
+        finally:
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            fc.shutdown_all_receivers()
 
 
 if __name__ == "__main__":

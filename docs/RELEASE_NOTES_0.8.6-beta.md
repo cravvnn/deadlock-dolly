@@ -1,0 +1,11 @@
+### Deadlock Dolly v0.8.6-beta
+
+**0.8.6-beta**
+
+- **Reliable Stage Character Model Streaming (Fixes Missing / Invisible Heroes).** *Before:* placing characters in unmodded Stage mode could stall on a frame-rate-dependent timeout and leave heroes spawning as empty space even though props loaded normally. *After:* character resource streaming uses a wall-clock 15 s deadline with a post-manifest grace window, automatic non-blocking retries, and clear slot diagnostics so heroes load reliably.
+
+- **Live Face Capture Studio (iPhone Live Link Face & Optional Webcam MediaPipe).** *Before:* facial animation had to be keyed manually slider-by-slider with no live performance capture. *After:* open `File -> Face Capture…` for a Kara-styled Face Capture window that auto-detects both Unreal Live Link Face binary UDP (default port `11111`) and OSC streams from an iPhone — or an optional one-click MediaPipe webcam add-on — with One-Euro smoothing, neutral calibration, live channel meters, direct hero streaming, RDP-decimated Anim Pose keyframe recording, and guaranteed socket/camera teardown on close.
+
+- **Anim Timeline Loop Bar Polish & Batch Keyframe / Curve Editor Upgrades.** *Before:* the Anim loop bar sat as a thick solid blue bar above the ruler, multi-key easing and timing edits had to be changed one key at a time, and pasted keys could not target another object. *After:* the loop range renders as clean `[` `]` brackets at rest (revealing a subtle drag handle on hover), multi-select menus add single-undo batch easing (`Smooth` / `Linear` / `Step`), `Timing` tools (`Reverse`, `Space evenly`, `Scale 0.5x–2.0x`), and `Delete N keys`, `Ctrl+Shift+V` pastes onto the selected object, `F9` / `Shift+F9` / `Ctrl+Shift+F9` work in both Anim and Curves, and `,` / `.` step between stops.
+
+- **One-Click 3D Character Preview Refresh & Automated DPI Layout Guards.** *Before:* refreshing 3D standing character previews after changing or removing skin mods required clearing the thumbnail cache folder manually. *After:* `File -> Refresh 3D character previews` clears only character tiles (preserving props, lights, and 2D portraits) and queues a clean live re-render, backed by automated DPI/layout regression checks across 720p–2160p.
