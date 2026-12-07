@@ -673,6 +673,7 @@ dolly/encoder_select.py
 dolly/export_audit.py
 dolly/export_timing.py
 dolly/face_capture.py
+dolly/face_capture_ui.py
 dolly/ffmpeg_color.py
 dolly/ffmpeg_run.py
 dolly/file_ops.py
@@ -835,6 +836,7 @@ dolly/vpk_models.py
 dolly/vpk_particles.py
 dolly/vpk_thumbnails.py
 dolly/weather.py
+dolly/webcam_face.py
 examples/demo_shot.dolly.json
 native/CMakeLists.txt
 native/assets/confetti/pak01_dir.vpk

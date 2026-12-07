@@ -367,6 +367,11 @@ struct LoadSlot {
     std::atomic<std::uint32_t> last_used_tick{0};
     void* manifest = nullptr;
     std::uint32_t start_tick = 0;
+    std::uint64_t start_ms = 0;
+    std::uint64_t manifest_done_ms = 0;
+    std::uint64_t failed_ms = 0;
+    std::uint8_t retries = 0;
+    bool error_fallback = false;
     char path[scene_sandbox::kModelBytes]{};
 };
 // A live CSceneAnimatableObject: its copied skeleton, the classifier output
@@ -1364,6 +1369,12 @@ LoadSlot* evict_lru_slot() noexcept {
     victim->hash.store(0, std::memory_order_release);
     victim->length.store(0, std::memory_order_release);
     victim->last_used_tick.store(0, std::memory_order_relaxed);
+    victim->start_tick = 0;
+    victim->start_ms = 0;
+    victim->manifest_done_ms = 0;
+    victim->failed_ms = 0;
+    victim->retries = 0;
+    victim->error_fallback = false;
     std::memset(victim->path, 0, sizeof(victim->path));
     return victim;
 }
@@ -1457,21 +1468,69 @@ bool manifest_done(void* manifest) noexcept {
     }
 }
 
-void request_model(const char* path) noexcept {
-    if (!path || !path[0] || find_slot(path))
-        return;
-    LoadSlot* target = nullptr;
-    for (auto& candidate : gSlots) {
-        if (!candidate.hash.load(std::memory_order_relaxed)) {
-            target = &candidate;
-            break;
-        }
+constexpr std::uint64_t kModelLoadTimeoutMs = 15000;
+constexpr std::uint64_t kManifestGraceMs = 2500;
+constexpr std::uint64_t kFailedRetryCooldownMs = 3000;
+constexpr std::uint8_t kMaxModelRetries = 2;
+
+void* enqueue_model_manifest(const char* path, bool immediate) noexcept {
+    if (!gRequestGroup || !gResource || !path || !path[0])
+        return nullptr;
+    const char* name_ptr = path;
+    ResourceManifestLoadDesc desc{};
+    desc.count = 1;
+    desc.names = &name_ptr;
+    desc.blocking = 0;
+    desc.immediate = immediate ? 1 : 0;
+    desc.context = "dolly_sandbox";
+    desc.priority = 0xFFu;
+    void* manifest = nullptr;
+    __try {
+        manifest = gRequestGroup(gResource, &desc);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        manifest = nullptr;
     }
-    if (!target)
-        target = evict_lru_slot();
-    if (!target) {
-        set_error(Error::ModelFailed, "The Scene sandbox model cache is full.");
+    return manifest;
+}
+
+std::int32_t query_resource_status(const unsigned char* name) noexcept {
+    if (!gStatusName || !gResource)
+        return -1;
+    __try {
+        return gStatusName(gResource, name);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+void request_model(const char* path) noexcept {
+    if (!path || !path[0])
         return;
+    const std::uint64_t now_ms = GetTickCount64();
+    LoadSlot* target = find_slot(path);
+    if (target) {
+        const auto existing_state = LoadState(target->state.load(std::memory_order_acquire));
+        // Retry a previously failed non-fallback model after a short cooldown
+        // so transient Stage streaming stalls never permanently leave empty space.
+        if (existing_state != LoadState::Failed || target->error_fallback ||
+            now_ms - target->failed_ms < kFailedRetryCooldownMs) {
+            return;
+        }
+        release_manifest(target->manifest);
+        target->state.store(std::uint32_t(LoadState::Empty), std::memory_order_release);
+    } else {
+        for (auto& candidate : gSlots) {
+            if (!candidate.hash.load(std::memory_order_relaxed)) {
+                target = &candidate;
+                break;
+            }
+        }
+        if (!target)
+            target = evict_lru_slot();
+        if (!target) {
+            set_error(Error::ModelFailed, "The Scene sandbox model cache is full.");
+            return;
+        }
     }
     LoadSlot& slot = *target;
     std::memset(slot.path, 0, sizeof(slot.path));
@@ -1481,9 +1540,16 @@ void request_model(const char* path) noexcept {
     slot.manifest = nullptr;
     const std::uint32_t now_tick = gTicks.load(std::memory_order_relaxed);
     slot.start_tick = now_tick;
+    slot.start_ms = now_ms;
+    slot.manifest_done_ms = 0;
+    slot.failed_ms = 0;
+    slot.retries = 0;
+    slot.error_fallback = false;
     slot.last_used_tick.store(now_tick, std::memory_order_relaxed);
     alignas(16) unsigned char name[kResourceNameBytes]{};
     if (!init_resource_name(name, slot.path)) {
+        slot.failed_ms = now_ms;
+        slot.error_fallback = true;
         slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
         slot.hash.store(hash_path(slot.path), std::memory_order_release);
         ++gLoadRevision;
@@ -1499,6 +1565,8 @@ void request_model(const char* path) noexcept {
         return;
     }
     if (fallback) {
+        slot.failed_ms = now_ms;
+        slot.error_fallback = true;
         slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
         slot.hash.store(hash_path(slot.path), std::memory_order_release);
         ++gLoadRevision;
@@ -1508,23 +1576,9 @@ void request_model(const char* path) noexcept {
     // Enqueue a non-blocking async manifest into CResourceSystem's own
     // streaming queue (slot 22, blocking = 0) so engine worker + render
     // threads stream the VMDL without blocking the frame.
-    void* manifest = nullptr;
-    if (gRequestGroup && gResource) {
-        const char* name_ptr = slot.path;
-        ResourceManifestLoadDesc desc{};
-        desc.count = 1;
-        desc.names = &name_ptr;
-        desc.blocking = 0;
-        desc.immediate = 0;
-        desc.context = "dolly_sandbox";
-        desc.priority = 0xFFu;
-        __try {
-            manifest = gRequestGroup(gResource, &desc);
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            manifest = nullptr;
-        }
-    }
+    void* manifest = enqueue_model_manifest(slot.path, false);
     if (!manifest) {
+        slot.failed_ms = now_ms;
         slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
         slot.hash.store(hash_path(slot.path), std::memory_order_release);
         ++gLoadRevision;
@@ -1538,12 +1592,15 @@ void request_model(const char* path) noexcept {
 
 void poll_pending_models() noexcept {
     const std::uint32_t now_tick = gTicks.load(std::memory_order_relaxed);
+    const std::uint64_t now_ms = GetTickCount64();
     for (auto& slot : gSlots) {
         if (slot.state.load(std::memory_order_acquire) != std::uint32_t(LoadState::Pending))
             continue;
         alignas(16) unsigned char name[kResourceNameBytes]{};
         if (!init_resource_name(name, slot.path)) {
             release_manifest(slot.manifest);
+            slot.failed_ms = now_ms;
+            slot.error_fallback = true;
             slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
             ++gLoadRevision;
             continue;
@@ -1558,17 +1615,45 @@ void poll_pending_models() noexcept {
         }
         if (fallback) {
             release_manifest(slot.manifest);
+            slot.failed_ms = now_ms;
+            slot.error_fallback = true;
             slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
             ++gLoadRevision;
             set_error(Error::ModelFailed, "A stock model resolved to the engine error fallback; the row is skipped.");
             continue;
         }
-        const std::uint32_t elapsed = now_tick - slot.start_tick;
-        if ((elapsed >= 3 && manifest_done(slot.manifest)) || elapsed >= 900) {
+        const std::uint32_t elapsed_ticks = now_tick - slot.start_tick;
+        const std::uint64_t elapsed_ms = now_ms - slot.start_ms;
+        const bool done = elapsed_ticks >= 3 && manifest_done(slot.manifest);
+        if (done && slot.manifest_done_ms == 0)
+            slot.manifest_done_ms = now_ms;
+        const bool grace_expired =
+            slot.manifest_done_ms != 0 && (now_ms - slot.manifest_done_ms) >= kManifestGraceMs;
+        if (grace_expired || elapsed_ms >= kModelLoadTimeoutMs) {
             release_manifest(slot.manifest);
+            if (slot.retries < kMaxModelRetries) {
+                ++slot.retries;
+                // Nudge Source 2's streaming queue on retry with immediate=1
+                // while staying non-blocking (blocking=0) to avoid render-thread stalls.
+                void* retry_manifest = enqueue_model_manifest(slot.path, true);
+                if (retry_manifest) {
+                    slot.manifest = retry_manifest;
+                    slot.start_tick = now_tick;
+                    slot.start_ms = now_ms;
+                    slot.manifest_done_ms = 0;
+                    continue;
+                }
+            }
+            slot.failed_ms = now_ms;
             slot.state.store(std::uint32_t(LoadState::Failed), std::memory_order_release);
             ++gLoadRevision;
-            set_error(Error::ModelFailed, "A stock model could not be loaded; the row is skipped.");
+            char detail[200];
+            std::snprintf(detail, sizeof(detail),
+                          "Model could not become resident (status=%d, elapsed=%llums, done=%d, retries=%u).",
+                          int(query_resource_status(name)),
+                          static_cast<unsigned long long>(elapsed_ms), done ? 1 : 0,
+                          unsigned(slot.retries));
+            set_error(Error::ModelFailed, detail);
         }
     }
 }
@@ -1584,6 +1669,11 @@ void release_models() noexcept {
         slot.hash.store(0, std::memory_order_release);
         slot.length.store(0, std::memory_order_relaxed);
         slot.start_tick = 0;
+        slot.start_ms = 0;
+        slot.manifest_done_ms = 0;
+        slot.failed_ms = 0;
+        slot.retries = 0;
+        slot.error_fallback = false;
         std::memset(slot.path, 0, sizeof(slot.path));
     }
 }
@@ -4286,6 +4376,11 @@ void create_item(const Item& item, void* world) noexcept {
         if (state == LoadState::Pending)
             return;
         if (state == LoadState::Failed) {
+            if (slot && !slot->error_fallback &&
+                GetTickCount64() - slot->failed_ms >= kFailedRetryCooldownMs) {
+                request_model(item.model);
+                return;
+            }
             add_owned(nullptr, item, LiveState::Failed);
             return;
         }

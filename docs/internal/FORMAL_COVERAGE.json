@@ -2537,6 +2537,20 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/face_capture_ui.py",
+      "sha256": "13fad6f17e0addf1dc5602793dbb8a838d613230998de07adcc014e6481af46f",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Desktop Face Capture tool window for Live Link Face OSC and Webcam MediaPipe add-on.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_face_capture.py"
+      ],
+      "test_reference_limits": "Unit tests covering add-on status, matrix conversion, blendshape extraction and UI smoke test.",
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/ffmpeg_color.py",
       "sha256": "744f1043be33cba07d0be7fb19abae8c18386a71f6e524a5541bd55c65498a63",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -3075,7 +3089,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "ced982ed0078ed3223cd0ca8aa0b6e2cbe2450f19a65707e3a7b151b366d0c51",
+      "sha256": "09ecf628f85780f620da50c3292cb79522e527e841a1f09cd4fdd7c0cd99573f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -8464,6 +8478,20 @@
       "reconciliation_20261204atmosphere": "2026-12-04 sky and fog: an RGBA fog layer (fog_color, fog_alpha, fog_start, fog_end; alpha 0 is a no-op) and a sky swap (off, five procedural skies, thirteen stock Deadlock BC6H sky cubes cached as .dlysky under %LOCALAPPDATA%\\DeadlockDolly\\cache\\skybox, custom .png / .jpg / .hdr panoramas; yaw and exposure) on WeatherSettings, published in the separate DLYATMO1 block at 2 MiB + 60416 (DLYWTHR1 keeps ABI 1), drawn by native dolly_atmosphere_dx11 as a far-depth sky pass before the weather and a fog pass after it (also with the weather Off), the fog colour tinting the env haze; editor actions 199..206 with one Undo step per change. Covered by native/tests/atmosphere_tests.cpp, native/tests/atmosphere_warp_tests.cpp and tests/test_atmosphere.py; no new TLA model."
     },
     {
+      "path": "dolly/webcam_face.py",
+      "sha256": "5b279a6706294fcec93e1c88b304e40fe79b94bacd8f169ac99ae48a84b5e171",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "value",
+      "disposition": "no independent lifecycle",
+      "reason": "Optional Webcam MediaPipe Face Landmarker add-on installer and threaded tracker; covered by tests/test_face_capture.py.",
+      "bounded_models": [],
+      "test_reference_leads": [
+        "tests/test_face_capture.py"
+      ],
+      "test_reference_limits": "Unit tests covering add-on status, matrix conversion, blendshape extraction and UI smoke test.",
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/include/dolly_anim_timeline.hpp",
       "sha256": "1a85a0c83fe9b4180bd232eadeaca26b55a132e185e8c7975bb7402b6305064f",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -13292,7 +13320,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "b722fcce5f4efffb845bb7ba61b5ecbe3ab02039745e59333e56b3e480d872e9",
+      "sha256": "6af7c8aed800f9f85e99a7c8617014d14bba63efb48d8b5b1b7612d5c6127d0f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15570,7 +15598,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "ced982ed0078ed3223cd0ca8aa0b6e2cbe2450f19a65707e3a7b151b366d0c51"
+      "owner_utf8_lf_sha256": "09ecf628f85780f620da50c3292cb79522e527e841a1f09cd4fdd7c0cd99573f"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",
@@ -15632,7 +15660,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "ced982ed0078ed3223cd0ca8aa0b6e2cbe2450f19a65707e3a7b151b366d0c51"
+      "owner_utf8_lf_sha256": "09ecf628f85780f620da50c3292cb79522e527e841a1f09cd4fdd7c0cd99573f"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -15972,7 +16000,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "ced982ed0078ed3223cd0ca8aa0b6e2cbe2450f19a65707e3a7b151b366d0c51"
+      "owner_utf8_lf_sha256": "09ecf628f85780f620da50c3292cb79522e527e841a1f09cd4fdd7c0cd99573f"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -19837,6 +19865,12 @@
       "sha256": "89bcbe355ba815334f8f8b1e97b558bbd75c84ab3eb913e823751234b603a64e"
     },
     {
+      "path": "dolly/face_capture_ui.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "13fad6f17e0addf1dc5602793dbb8a838d613230998de07adcc014e6481af46f"
+    },
+    {
       "path": "dolly/ffmpeg_color.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -19924,7 +19958,7 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ced982ed0078ed3223cd0ca8aa0b6e2cbe2450f19a65707e3a7b151b366d0c51"
+      "sha256": "09ecf628f85780f620da50c3292cb79522e527e841a1f09cd4fdd7c0cd99573f"
     },
     {
       "path": "dolly/gui_layout.py",
@@ -20779,6 +20813,12 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "73c7f2139ecc4556de74e9952497486f46f11d517f9981e3dc46b3b82fe1afad"
+    },
+    {
+      "path": "dolly/webcam_face.py",
+      "category": "implementation/tool",
+      "coverage": "explicit source role, not proof or execution coverage",
+      "sha256": "5b279a6706294fcec93e1c88b304e40fe79b94bacd8f169ac99ae48a84b5e171"
     },
     {
       "path": "examples/demo_shot.dolly.json",
@@ -22621,7 +22661,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b722fcce5f4efffb845bb7ba61b5ecbe3ab02039745e59333e56b3e480d872e9"
+      "sha256": "6af7c8aed800f9f85e99a7c8617014d14bba63efb48d8b5b1b7612d5c6127d0f"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",

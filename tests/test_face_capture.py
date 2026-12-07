@@ -205,5 +205,53 @@ class RefreshCharacterPreviewsTests(unittest.TestCase):
             self.assertTrue(prop_tile.exists())
 
 
+class WebcamFaceAddonTests(unittest.TestCase):
+    def test_addon_status_reports_missing_model_in_empty_dir(self):
+        from dolly import webcam_face as wf
+        with tempfile.TemporaryDirectory() as tmp:
+            status = wf.addon_status(Path(tmp))
+            self.assertFalse(status.has_model)
+            self.assertFalse(status.ready)
+            self.assertIn("face_landmarker.task", status.summary)
+
+    def test_matrix_and_mediapipe_categories_ingest_into_timeline(self):
+        import math
+        from types import SimpleNamespace
+        from dolly import webcam_face as wf
+
+        # 20 deg yaw rotation around Y axis
+        rad = math.radians(20.0)
+        c, s = math.cos(rad), math.sin(rad)
+        mat = [
+            [c, 0.0, s, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-s, 0.0, c, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]
+        he = wf.matrix_to_head_degrees(mat)
+        self.assertAlmostEqual(he["headYaw"], 20.0, places=2)
+        self.assertAlmostEqual(he["headPitch"], 0.0, places=2)
+
+        cats = [
+            SimpleNamespace(category_name="jawOpen", score=0.75),
+            SimpleNamespace(category_name="mouthSmileLeft", score=0.8),
+            SimpleNamespace(category_name="mouthSmileRight", score=0.8),
+            SimpleNamespace(category_name="_neutral", score=0.1),
+        ]
+        bs = wf.extract_mediapipe_blendshapes(cats)
+        self.assertAlmostEqual(bs["jawOpen"], 0.75)
+        self.assertNotIn("_neutral", bs)
+
+        tracker = wf.WebcamFaceTracker(fc.FaceCaptureConfig(deadzone=0.0))
+        tracker.start_recording()
+        for i in range(10):
+            tracker._ingest_frame({"jawOpen": 0.9 if i == 5 else 0.0}, he, i * 0.05)
+        samples = tracker.stop_recording()
+        self.assertEqual(len(samples), 10)
+        tl, written = fc.record_face_take_to_timeline({}, uid=4, samples=samples, epsilon=3.0)
+        self.assertGreaterEqual(written, 2)
+        self.assertEqual(len(tl["poses"]), written)
+
+
 if __name__ == "__main__":
     unittest.main()

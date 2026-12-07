@@ -954,6 +954,7 @@ class DollyApp:
         file_menu.add_command(label="Rename…", command=self.rename)
         file_menu.add_separator()
         file_menu.add_command(label="Controls…", command=self._show_keybinds)
+        file_menu.add_command(label="Face Capture…", command=self._open_face_capture)
         file_menu.add_command(label="Export diagnostics…", command=self._diagnostics)
         file_menu.add_command(label="Check Native DOF support", command=self._check_dof)
         file_menu.add_command(label="Refresh 3D character previews",
@@ -7323,6 +7324,10 @@ class DollyApp:
 
         self._submit("Refreshing 3D character previews", work, done)
 
+    def _open_face_capture(self):
+        from . import face_capture_ui
+        face_capture_ui.open_face_capture_window(self)
+
     def _toggle_log(self):
         if self.show_log.get():
             self.log_dialog.deiconify()
@@ -7335,6 +7340,12 @@ class DollyApp:
         self.log_dialog.withdraw()
 
     def _on_close(self, discard_confirmed=False):
+        fc_win = getattr(self, "_face_capture_window", None)
+        if fc_win is not None:
+            try:
+                fc_win.close()
+            except Exception:
+                pass
         self._cancel_renderlock_export()
         if self.busy:
             messagebox.showinfo("Operation in progress", "Wait for the current operation to finish before closing Dolly.", parent=self.root)
