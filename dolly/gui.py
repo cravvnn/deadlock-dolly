@@ -956,6 +956,8 @@ class DollyApp:
         file_menu.add_command(label="Controls…", command=self._show_keybinds)
         file_menu.add_command(label="Export diagnostics…", command=self._diagnostics)
         file_menu.add_command(label="Check Native DOF support", command=self._check_dof)
+        file_menu.add_command(label="Refresh 3D character previews",
+                              command=self._refresh_character_previews)
         file_menu.add_command(label="Recover game configuration…", command=self._recover_game_config)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self._on_close)
@@ -7297,6 +7299,29 @@ class DollyApp:
             return
         self._background_dialog(messagebox.showinfo, "Native DOF support", dof_preflight.format_report(report))
         self.status_text.set(dof_preflight.summary(report))
+
+    def _refresh_character_previews(self):
+        from . import vpk_thumbnails
+        game_path = self.game_path.get().strip() if hasattr(self, "game_path") else ""
+
+        def work():
+            return vpk_thumbnails.refresh_character_thumbnails(game_path=game_path or None)
+
+        def done(result):
+            if not result:
+                return
+            removed, queued = result
+            if queued:
+                msg = (f"Refreshed {removed} cached 3D character preview"
+                       f"{'s' if removed != 1 else ''} and queued {queued} for re-rendering.")
+            elif removed:
+                msg = (f"Cleared {removed} cached 3D character preview"
+                       f"{'s' if removed != 1 else ''} — they will regenerate with your current skins.")
+            else:
+                msg = "3D character preview cache cleared — previews will render with your current skins."
+            self.status_text.set(msg)
+
+        self._submit("Refreshing 3D character previews", work, done)
 
     def _toggle_log(self):
         if self.show_log.get():

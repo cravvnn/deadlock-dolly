@@ -1269,13 +1269,16 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.shortcuts_live = keys_ready;
             if (keys_ready) {
                 const ImGuiID keys_owner = ImGui::GetID("##anim-ae-keys");
-                auto pressed = [&](ImGuiKey key, bool ctrl, bool alt) {
-                    if (io.KeyCtrl != ctrl || io.KeyAlt != alt || io.KeyShift)
+                auto pressed_mod = [&](ImGuiKey key, bool ctrl, bool alt, bool shift) {
+                    if (io.KeyCtrl != ctrl || io.KeyAlt != alt || io.KeyShift != shift)
                         return false;
                     if (!ImGui::IsKeyPressed(key, ImGuiInputFlags_None, keys_owner))
                         return false;
                     ImGui::SetKeyOwner(key, keys_owner, ImGuiInputFlags_LockUntilRelease);
                     return true;
+                };
+                auto pressed = [&](ImGuiKey key, bool ctrl, bool alt) {
+                    return pressed_mod(key, ctrl, alt, false);
                 };
                 // The selection the clipboard sees: multi-selected clips,
                 // poses, moves and FX, or a selected cut strip.
@@ -1452,6 +1455,12 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     CameraPose p{};
                     p[0] = playhead;
                     d.send(EditorAction::SceneAnimClipboard, double(kAnimClipPaste), &p);
+                } else if (pressed_mod(ImGuiKey_V, true, false, true) && chosen &&
+                           chosen->uid != 0) {
+                    CameraPose p{};
+                    p[0] = playhead;
+                    p[1] = double(chosen->uid);
+                    d.send(EditorAction::SceneAnimClipboard, double(kAnimClipPasteToTarget), &p);
                 } else if (pressed(ImGuiKey_D, true, false)) {
                     const auto items = selection();
                     CameraPose p{};
@@ -1460,6 +1469,59 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                                       double(anim::kChainBlendMax));
                     if (stage(items))
                         d.send(EditorAction::SceneAnimClipboard, double(kAnimClipDuplicate), &p);
+                } else if (pressed_mod(ImGuiKey_F9, false, false, false) ||
+                           pressed_mod(ImGuiKey_F9, false, false, true) ||
+                           pressed_mod(ImGuiKey_F9, true, false, true)) {
+                    const anim::Easing want =
+                        io.KeyCtrl ? anim::Easing::Step
+                                   : (io.KeyShift ? anim::Easing::Linear : anim::Easing::Smooth);
+                    std::vector<AnimDock::AnimSelItem> keys_only;
+                    for (const auto& it : selection())
+                        if (it.kind == 2 || it.kind == 3)
+                            keys_only.push_back(it);
+                    if (stage(keys_only)) {
+                        CameraPose p{};
+                        p[0] = double(want);
+                        d.send(EditorAction::SceneAnimClipboard, double(kAnimClipBatchEasing), &p);
+                    }
+                } else if (const bool step_prev = pressed(ImGuiKey_Comma, false, false);
+                           step_prev || pressed(ImGuiKey_Period, false, false)) {
+                    const bool forward = !step_prev;
+                    std::vector<double> stops{0.0, double(duration)};
+                    if (timeline) {
+                        for (const auto& st : timeline->strips) {
+                            stops.push_back(double(st.start));
+                            stops.push_back(double(st.start + st.length));
+                        }
+                        for (const auto& k : timeline->poses)
+                            stops.push_back(double(k.time));
+                        for (const auto& k : timeline->moves)
+                            stops.push_back(double(k.time));
+                    }
+                    for (std::uint32_t i = 0; i < fx_count; ++i)
+                        stops.push_back(double(fx->cues[i].start));
+                    for (const auto& c : cameras.cuts)
+                        stops.push_back(double(c.start));
+                    if (graph)
+                        for (const auto& ck : graph->graph_keys())
+                            stops.push_back(ck.time);
+                    std::sort(stops.begin(), stops.end());
+                    constexpr double kStepEps = 1e-3;
+                    if (forward) {
+                        for (double t : stops) {
+                            if (t > playhead + kStepEps) {
+                                jump(std::clamp(t, 0.0, double(duration)));
+                                break;
+                            }
+                        }
+                    } else {
+                        for (auto it = stops.rbegin(); it != stops.rend(); ++it) {
+                            if (*it < playhead - kStepEps) {
+                                jump(std::clamp(*it, 0.0, double(duration)));
+                                break;
+                            }
+                        }
+                    }
                 } else if (pressed(ImGuiKey_LeftBracket, false, false)) {
                     align(false, false);
                 } else if (pressed(ImGuiKey_RightBracket, false, false)) {
@@ -3316,23 +3378,177 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
                     request_fx_tracks(anim_.fx_lane_menu_uid, cur_tracks + 1);
             }
         } else if (key_menu) {
+            std::vector<AnimDock::AnimSelItem> batch_keys;
+            bool menu_in_multi = false;
+            for (const auto& it : anim_.multi_sel) {
+                if ((it.kind == 2 || it.kind == 3) && item_valid(it.kind, it.index, it.fx_id)) {
+                    batch_keys.push_back(it);
+                    if (it.kind == anim_.menu_kind && it.index == anim_.menu_index)
+                        menu_in_multi = true;
+                }
+            }
+            if (!menu_in_multi || batch_keys.size() < 2) {
+                batch_keys.clear();
+                batch_keys.push_back({anim_.menu_kind, anim_.menu_index, 0, 0.f, 0.f});
+            }
+            const bool multi_keys = batch_keys.size() > 1;
+            auto stage_keys = [&]() {
+                CameraPose begin{};
+                if (!d.send(EditorAction::SceneAnimClipboard, double(kAnimClipBegin), &begin))
+                    return false;
+                for (int kind : {2, 3}) {
+                    std::vector<int> indices;
+                    for (const auto& it : batch_keys)
+                        if (it.kind == kind && it.index >= 0)
+                            indices.push_back(it.index);
+                    std::sort(indices.begin(), indices.end());
+                    indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+                    std::size_t at = 0;
+                    while (at < indices.size()) {
+                        const std::uint32_t base =
+                            std::uint32_t(indices[at]) / kAnimClipChunk * kAnimClipChunk;
+                        std::uint64_t masks[5]{};
+                        while (at < indices.size() &&
+                               std::uint32_t(indices[at]) < base + kAnimClipChunk) {
+                            const std::uint32_t local = std::uint32_t(indices[at]) - base;
+                            masks[local / kAnimClipMaskBits] |=
+                                std::uint64_t(1) << (local % kAnimClipMaskBits);
+                            ++at;
+                        }
+                        CameraPose p{};
+                        p[0] = double(kind);
+                        p[1] = double(base);
+                        for (int j = 0; j < 5; ++j)
+                            p[2 + j] = double(masks[j]);
+                        if (!d.send(EditorAction::SceneAnimClipboard, double(kAnimClipStage), &p))
+                            return false;
+                    }
+                }
+                return true;
+            };
+            if (multi_keys) {
+                char hdr[48];
+                std::snprintf(hdr, sizeof(hdr), "%zu keys selected", batch_keys.size());
+                popup_header(hdr);
+                ImGui::Separator();
+            }
             const anim::Easing current =
                 anim_.menu_kind == 2 ? timeline->poses[std::size_t(anim_.menu_index)].easing
                                      : timeline->moves[std::size_t(anim_.menu_index)].easing;
             static constexpr anim::Easing order[]{anim::Easing::Smooth, anim::Easing::Linear,
                                                   anim::Easing::Step};
-            for (anim::Easing easing : order)
-                if (kara_menu_item(anim::kEasingLabels[std::size_t(easing)], current == easing)) {
+            for (anim::Easing easing : order) {
+                const bool checked = !multi_keys && current == easing;
+                if (kara_menu_item(anim::kEasingLabels[std::size_t(easing)], checked)) {
+                    if (multi_keys) {
+                        if (stage_keys()) {
+                            CameraPose p{};
+                            p[0] = double(easing);
+                            d.send(EditorAction::SceneAnimClipboard, double(kAnimClipBatchEasing),
+                                   &p);
+                        }
+                    } else {
+                        CameraPose p{};
+                        p[0] = 2;
+                        p[1] = double(easing);
+                        d.send(key_action, double(anim_.menu_index), &p);
+                    }
+                }
+            }
+            if (multi_keys) {
+                double t_min = 1e9, t_max = -1e9;
+                bool can_space_even = false;
+                for (const auto& it : batch_keys) {
+                    const double kt =
+                        it.kind == 2 ? double(timeline->poses[std::size_t(it.index)].time)
+                                     : double(timeline->moves[std::size_t(it.index)].time);
+                    t_min = std::min(t_min, kt);
+                    t_max = std::max(t_max, kt);
+                    const std::uint32_t uid =
+                        it.kind == 2 ? timeline->poses[std::size_t(it.index)].uid
+                                     : timeline->moves[std::size_t(it.index)].uid;
+                    int same_track = 0;
+                    for (const auto& other : batch_keys) {
+                        if (other.kind != it.kind)
+                            continue;
+                        const std::uint32_t ouid =
+                            other.kind == 2 ? timeline->poses[std::size_t(other.index)].uid
+                                            : timeline->moves[std::size_t(other.index)].uid;
+                        if (ouid == uid)
+                            ++same_track;
+                    }
+                    if (same_track >= 3)
+                        can_space_even = true;
+                }
+                if (t_max - t_min > 1e-3 && kara_begin_menu("Timing")) {
+                    if (kara_menu_item("Reverse timing")) {
+                        if (stage_keys()) {
+                            CameraPose none{};
+                            d.send(EditorAction::SceneAnimClipboard, double(kAnimClipReverse),
+                                   &none);
+                        }
+                    }
+                    if (kara_menu_item("Space evenly", false, can_space_even)) {
+                        if (stage_keys()) {
+                            CameraPose none{};
+                            d.send(EditorAction::SceneAnimClipboard, double(kAnimClipSpaceEven),
+                                   &none);
+                        }
+                    }
+                    ImGui::Separator();
+                    static constexpr struct {
+                        const char* label;
+                        double factor;
+                    } kScales[] = {
+                        {"Scale 0.5x (faster)", 0.5},
+                        {"Scale 0.75x", 0.75},
+                        {"Scale 1.5x", 1.5},
+                        {"Scale 2.0x (slower)", 2.0},
+                    };
+                    for (const auto& sc : kScales) {
+                        if (kara_menu_item(sc.label)) {
+                            if (stage_keys()) {
+                                CameraPose p{};
+                                p[0] = sc.factor;
+                                d.send(EditorAction::SceneAnimClipboard, double(kAnimClipScale),
+                                       &p);
+                            }
+                        }
+                    }
+                    ImGui::EndMenu();
+                }
+            }
+            ImGui::Separator();
+            char del_label[40];
+            if (multi_keys)
+                std::snprintf(del_label, sizeof(del_label), "Delete %zu keys", batch_keys.size());
+            else
+                std::snprintf(del_label, sizeof(del_label), "Delete");
+            if (kara_menu_item(del_label)) {
+                if (multi_keys) {
+                    std::vector<int> del_poses, del_moves;
+                    for (const auto& it : batch_keys) {
+                        if (it.kind == 2)
+                            del_poses.push_back(it.index);
+                        else if (it.kind == 3)
+                            del_moves.push_back(it.index);
+                    }
+                    auto send_desc_keys = [&](std::vector<int>& idxs, EditorAction act) {
+                        std::sort(idxs.begin(), idxs.end(), std::greater<int>());
+                        idxs.erase(std::unique(idxs.begin(), idxs.end()), idxs.end());
+                        for (int idx : idxs) {
+                            CameraPose p{};
+                            p[0] = 3;
+                            d.send(act, double(idx), &p);
+                        }
+                    };
+                    send_desc_keys(del_poses, EditorAction::SceneAnimPoseKey);
+                    send_desc_keys(del_moves, EditorAction::SceneAnimMoveKey);
+                } else {
                     CameraPose p{};
-                    p[0] = 2;
-                    p[1] = double(easing);
+                    p[0] = 3;
                     d.send(key_action, double(anim_.menu_index), &p);
                 }
-            ImGui::Separator();
-            if (kara_menu_item("Delete")) {
-                CameraPose p{};
-                p[0] = 3;
-                d.send(key_action, double(anim_.menu_index), &p);
                 clear_sel();
             }
         } else if (strip_menu) {
@@ -4070,16 +4286,17 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         const float px_in = std::round(o.x + draw_in_design * s) + .5f;
         const float px_out = std::round(o.x + draw_out_design * s) + .5f;
         const float bar_top = o.y + kRulerY * s;
-        const float bar_bot = o.y + (kRulerY + 4.0f) * s;
+        const float handle_h = std::max(1.0f, std::round(1.0f * s));
         const float foot = o.y + (kRulerY + kRulerH) * s;
         const float bar_l = std::max(o.x + kTrackX * s, px_in);
         const float bar_r = std::min(o.x + track_end * s, px_out);
         const bool bar_hot = loop_hover == 3 || anim_.drag == DragLoopMove;
-        if (bar_r > bar_l) {
-            const ImVec4 bar_col = bar_hot ? t::accent_hover : t::accent_default;
-            dl->AddRectFilled(ImVec2(bar_l, bar_top), ImVec2(bar_r, bar_bot),
-                              t::U32(ImVec4(bar_col.x, bar_col.y, bar_col.z,
-                                            bar_hot ? .75f : .48f)));
+        // Brackets only at rest; reveal a crisp 1 px top drag handle on hover
+        // (or while sliding the range) so the whole [ .. ] window can still move.
+        if (bar_r > bar_l && bar_hot) {
+            dl->AddRectFilled(ImVec2(bar_l, bar_top), ImVec2(bar_r, bar_top + handle_h),
+                              t::U32(ImVec4(t::accent_hover.x, t::accent_hover.y,
+                                            t::accent_hover.z, .85f)));
         }
         // Left [ in-handle
         if (draw_in_design >= kTrackX - 1 && draw_in_design <= track_end + 1) {

@@ -40,8 +40,12 @@ struct Pending {
 ID3D11Device* device = nullptr;
 std::unordered_map<std::string, Entry> loaded;
 std::unordered_map<std::string, Pending> pending;
+std::vector<ID3D11ShaderResourceView*> retired;
 std::uint64_t clock_counter = 0;
 Stats counters;
+std::uint64_t last_refresh_stamp = 0;
+bool refresh_initialized = false;
+double next_refresh_check = 0;
 
 double now_seconds() noexcept {
     return double(GetTickCount64()) / 1000.0;
@@ -71,6 +75,59 @@ std::wstring join(std::string_view cache_dir, std::string_view relpath) {
     base.push_back(L'\\');
     base += relative;
     return base;
+}
+
+void flush_retired() noexcept {
+    for (ID3D11ShaderResourceView* view : retired)
+        if (view)
+            view->Release();
+    retired.clear();
+}
+
+void check_refresh_stamp(std::string_view cache_dir, double now) noexcept {
+    if (now < next_refresh_check || cache_dir.empty())
+        return;
+    next_refresh_check = now + kCheckSeconds;
+    // Any SRVs retired on a previous tick are now guaranteed unused by ImGui's draw list.
+    flush_retired();
+    const std::wstring stamp_path = join(cache_dir, "thumbs\\.thumb_refresh");
+    if (stamp_path.empty())
+        return;
+    std::uint64_t stamp = 0;
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (GetFileAttributesExW(stamp_path.c_str(), GetFileExInfoStandard, &data)) {
+        stamp = (std::uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) |
+                std::uint64_t(data.ftLastWriteTime.dwLowDateTime);
+    }
+    if (!refresh_initialized) {
+        last_refresh_stamp = stamp;
+        refresh_initialized = true;
+        return;
+    }
+    if (stamp == 0 || stamp == last_refresh_stamp)
+        return;
+    last_refresh_stamp = stamp;
+    // Defer releasing evicted 3D model tiles (never light tiles or 2D portraits)
+    // until a later tick so any SRV already recorded into this frame's ImDrawList
+    // stays valid until DX11 finishes presenting it.
+    for (auto it = loaded.begin(); it != loaded.end();) {
+        const std::string& id = it->first;
+        const std::size_t sep = id.find('|');
+        const std::string_view rel =
+            sep != std::string::npos ? std::string_view(id).substr(sep + 1) : std::string_view(id);
+        const bool is_light = rel.find("lights\\") != std::string_view::npos ||
+                              rel.find("lights/") != std::string_view::npos;
+        const bool is_portrait = rel.find("portraits\\") != std::string_view::npos ||
+                                 rel.find("portraits/") != std::string_view::npos;
+        if (!is_light && !is_portrait) {
+            if (it->second.view)
+                retired.push_back(it->second.view);
+            it = loaded.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    pending.clear();
 }
 
 std::string key(std::string_view cache_dir, std::string_view relpath) {
@@ -189,21 +246,26 @@ void release_device_resources() noexcept {
             item.second.view->Release();
     loaded.clear();
     pending.clear();
+    flush_retired();
     device = nullptr;
     clock_counter = 0;
     counters = Stats{};
+    last_refresh_stamp = 0;
+    refresh_initialized = false;
+    next_refresh_check = 0;
 }
 
 ID3D11ShaderResourceView* find(std::string_view cache_dir, std::string_view relpath) noexcept {
     if (!device || cache_dir.empty() || relpath.empty())
         return nullptr;
+    const double now = now_seconds();
+    check_refresh_stamp(cache_dir, now);
     const std::string id = key(cache_dir, relpath);
     const auto known = loaded.find(id);
     if (known != loaded.end()) {
         known->second.used = ++clock_counter;
         return known->second.view;
     }
-    const double now = now_seconds();
     auto slot = pending.find(id);
     if (slot == pending.end()) {
         trim_pending();

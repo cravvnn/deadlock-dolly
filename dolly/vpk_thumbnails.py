@@ -76,6 +76,7 @@ _NUMBER = re.compile(rb"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?")
 # the old model tiles (never thumbs/lights/*.png) before the first new render.
 THUMB_VERSION = "v4-characters-3d-1"
 THUMB_VERSION_NAME = ".thumb_version"
+THUMB_REFRESH_NAME = ".thumb_refresh"
 _VERSION_GUARD = threading.Lock()
 _MAX_NATIVE_PAYLOAD_BYTES = 96 * 1024 * 1024
 _VMAT_PREFIX_BYTES = 32 * 1024
@@ -481,6 +482,75 @@ def ensure_model_thumbnail_version(cache_dir=None) -> Path:
         _atomic_write(stamp, (THUMB_VERSION + "\n").encode("ascii"))
     return stamp
 
+
+
+def refresh_character_thumbnails(cache_dir=None, *, game_path=None, vpk_path=None) -> tuple[int, int]:
+    """Clear cached 3D character previews so swapped VPK skins re-render cleanly.
+
+    Returns ``(removed, queued)``. Never removes light tiles (``thumbs/lights``)
+    or 2D Anim timeline portraits (``thumbs/portraits``). Writes a refresh stamp
+    so a running in-game overlay drops stale DX11 textures and picks up the new
+    renders automatically.
+    """
+    import time
+    from . import vpk_models
+
+    root = Path(cache_dir) if cache_dir is not None else _default_cache_dir()
+    folder = root / THUMBS_DIR
+    clear_texture_caches()
+
+    character_models: set[str] = set()
+    character_rows = []
+    catalog = None
+    try:
+        catalog = vpk_models.read_cache(root)
+    except Exception:
+        catalog = None
+    if catalog is not None:
+        if vpk_path is None and catalog.vpk:
+            vpk_path = catalog.vpk
+        for row in getattr(catalog, "rows", ()):
+            if getattr(row, "category", "") == "Characters" and getattr(row, "model", ""):
+                character_models.add(row.model)
+                character_rows.append(row)
+    if not character_models:
+        for base in getattr(vpk_models, "_CURRENT_HERO_PATHS", ()):
+            character_models.add(f"{base}.vmdl")
+            character_models.add(f"{base}.vmdl_c")
+    if vpk_path is None and game_path:
+        try:
+            vpk_path = vpk_models.resolve_vpk(game_path)
+        except Exception:
+            vpk_path = None
+
+    removed = 0
+    for model in sorted(character_models):
+        tile = thumbnail_path(model, root)
+        try:
+            if tile.is_file():
+                tile.unlink()
+                removed += 1
+        except OSError:
+            pass
+    stamp = folder / THUMB_REFRESH_NAME
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        _atomic_write(stamp, f"{time.time_ns()}\n".encode("ascii"))
+    except OSError:
+        pass
+
+    queued = 0
+    if character_rows and vpk_path is not None:
+        try:
+            if cache_dir is None:
+                queued = request_thumbnails(character_rows, cache_dir=root, vpk_path=vpk_path)
+            else:
+                q = ThumbnailQueue(cache_dir=root, vpk_path=vpk_path)
+                queued = q.request(character_rows)
+                q.close()
+        except Exception:
+            LOG.debug("Could not re-queue character thumbnails", exc_info=True)
+    return removed, queued
 
 
 def thumbnail_path(model: str, cache_dir=None) -> Path:
@@ -1188,6 +1258,7 @@ __all__ = [
     "PNG_SIGNATURE", "THUMB_SIZE", "THUMB_VERSION", "ThumbnailQueue",
     "ensure_light_thumbnail", "ensure_model_thumbnail_version",
     "ensure_thumbnail", "light_thumbnail_path", "model_bounds",
-    "render_light_thumbnail", "render_model_thumbnail", "request_thumbnails",
+    "refresh_character_thumbnails", "render_light_thumbnail",
+    "render_model_thumbnail", "request_thumbnails",
     "shared_queue", "thumbnail_path",
 ]

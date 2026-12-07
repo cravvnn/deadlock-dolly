@@ -845,9 +845,14 @@ void OverlayPanel::draw_curve_workspace(const EditorSnapshot& state, const Edito
                                 ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
                 IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
             curve_ease_key_live_ = dock_hot && !io.WantTextInput && ease_ok;
-            if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyCtrl &&
-                !io.KeyAlt && !io.KeyShift && current != 1)
-                apply_ease(1);
+            if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyAlt) {
+                if (!io.KeyCtrl && !io.KeyShift && current != 1)
+                    apply_ease(1);
+                else if (!io.KeyCtrl && io.KeyShift && current != 0)
+                    apply_ease(0);
+                else if (io.KeyCtrl && io.KeyShift && current != 2)
+                    apply_ease(2);
+            }
         }
         SetCursorPos(ImVec2((win_w - 190) * s, 57 * s));
     } else {
@@ -3948,14 +3953,19 @@ void OverlayPanel::draw_curve_anim_workspace(const EditorSnapshot& state,
     }
     if (!IsMouseDown(ImGuiMouseButton_Right))
         curve_anim_panning_ = false;
-    // F9: Easy Ease on the selected key while the dock is hovered or focused.
+    // F9 Smooth, Shift+F9 Linear, Ctrl+Shift+F9 Step on the selected key.
     const bool dock_hot =
         IsWindowHovered(ImGuiHoveredFlags_ChildWindows | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) ||
         IsWindowFocused(ImGuiFocusedFlags_ChildWindows);
     curve_ease_key_live_ = dock_hot && !io.WantTextInput && editable && curve_anim_key_ >= 0;
-    if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyCtrl && !io.KeyAlt &&
-        !io.KeyShift)
-        send_easing(curve_anim_key_, anim::Easing::Smooth);
+    if (curve_ease_key_live_ && IsKeyPressed(ImGuiKey_F9, false) && !io.KeyAlt) {
+        if (!io.KeyCtrl && !io.KeyShift)
+            send_easing(curve_anim_key_, anim::Easing::Smooth);
+        else if (!io.KeyCtrl && io.KeyShift)
+            send_easing(curve_anim_key_, anim::Easing::Linear);
+        else if (io.KeyCtrl && io.KeyShift)
+            send_easing(curve_anim_key_, anim::Easing::Step);
+    }
 
     const char* reason = locked              ? "Finish recording to edit curves"
                          : !item             ? "Select an object in the Scene drawer"

@@ -916,6 +916,128 @@ def set_key_bezier(timeline, name, index, handles) -> dict:
     return _finish(result)
 
 
+def _unique_key_targets(result, targets) -> list[tuple[str, int]]:
+    """Validate and deduplicate ``(list_name, index)`` pairs for pose/move keys."""
+    seen: set[tuple[str, int]] = set()
+    ordered: list[tuple[str, int]] = []
+    for name, index in targets:
+        if name not in ("poses", "moves"):
+            continue
+        _key_list(result, name, index)
+        pair = (name, int(index))
+        if pair not in seen:
+            seen.add(pair)
+            ordered.append(pair)
+    return ordered
+
+
+def _apply_batch_key_times(result, updates: dict[tuple[str, int], float], *,
+                           grow: bool = False, action_label: str = "Retiming") -> dict:
+    """Atomically apply ``{(name, index): new_time_s}`` with full collision checks."""
+    if not updates:
+        return _finish(result)
+    selected = set(updates.keys())
+    max_t = 0.0
+    for (name, index), new_t in updates.items():
+        if not math.isfinite(new_t) or new_t < 0.0 or new_t > DURATION_MAX:
+            raise ValueError(f"{action_label} would move a key outside 0 .. {DURATION_MAX:g} s")
+        max_t = max(max_t, new_t)
+    # Check against unselected keys and among updated keys per (name, uid) track.
+    tracks: dict[tuple[str, int], list[float]] = {}
+    for name in ("poses", "moves"):
+        keys = result.get(name, [])
+        for idx, key in enumerate(keys):
+            t = updates[(name, idx)] if (name, idx) in selected else float(key["time_s"])
+            tracks.setdefault((name, int(key["uid"])), []).append(t)
+    for times in tracks.values():
+        times.sort()
+        for prev, nxt in zip(times, times[1:]):
+            if abs(nxt - prev) < SAME_TIME:
+                raise ValueError(f"{action_label} would overlap two keys on the same track")
+    for (name, index), new_t in updates.items():
+        result[name][index]["time_s"] = round(float(new_t), 4) + 0.0
+    if grow and max_t > result["duration_s"]:
+        result["duration_s"] = max(DURATION_MIN, min(DURATION_MAX, float(math.ceil(max_t - 1e-4))))
+    return _finish(result)
+
+
+def batch_set_key_easing(timeline, targets, easing) -> dict:
+    """Apply ``easing`` to every valid pose/move key in ``targets`` atomically."""
+    result = _base(timeline)
+    chosen = _unique_key_targets(result, targets)
+    if not chosen:
+        raise ValueError("Select at least one pose or move key first")
+    ease = _easing(easing, "Key")
+    for name, index in chosen:
+        result[name][index]["easing"] = ease
+        result[name][index].pop("bezier", None)
+    return _finish(result)
+
+
+def reverse_keys(timeline, targets) -> dict:
+    """Flip the timestamps of ``targets`` around their combined span midpoint."""
+    result = _base(timeline)
+    chosen = _unique_key_targets(result, targets)
+    if len(chosen) < 2:
+        raise ValueError("Select at least two keys to reverse timing")
+    times = [float(result[name][index]["time_s"]) for name, index in chosen]
+    t_min, t_max = min(times), max(times)
+    if t_max - t_min < SAME_TIME:
+        return _finish(result)
+    updates = {
+        (name, index): round(min(DURATION_MAX, max(0.0, t_min + t_max - float(result[name][index]["time_s"]))), 4) + 0.0
+        for name, index in chosen
+    }
+    return _apply_batch_key_times(result, updates, grow=False, action_label="Reversing keys")
+
+
+def space_keys_evenly(timeline, targets) -> dict:
+    """Distribute 3+ selected keys per track evenly between their first and last key."""
+    result = _base(timeline)
+    chosen = _unique_key_targets(result, targets)
+    groups: dict[tuple[str, int], list[tuple[float, int]]] = {}
+    for name, index in chosen:
+        key = result[name][index]
+        groups.setdefault((name, int(key["uid"])), []).append((float(key["time_s"]), index))
+    updates: dict[tuple[str, int], float] = {}
+    spaced_any = False
+    for (name, _uid), entries in groups.items():
+        if len(entries) < 3:
+            continue
+        entries.sort(key=lambda pair: (pair[0], pair[1]))
+        first_t, last_t = entries[0][0], entries[-1][0]
+        if last_t - first_t < SAME_TIME * (len(entries) - 1):
+            continue
+        spaced_any = True
+        step = (last_t - first_t) / float(len(entries) - 1)
+        for rank, (_old_t, idx) in enumerate(entries):
+            new_t = first_t if rank == 0 else (last_t if rank == len(entries) - 1 else first_t + step * rank)
+            updates[(name, idx)] = round(new_t, 4) + 0.0
+    if not spaced_any:
+        raise ValueError("Select at least three keys on a track to space evenly")
+    return _apply_batch_key_times(result, updates, grow=False, action_label="Spacing keys")
+
+
+def scale_keys(timeline, targets, factor, *, grow: bool = True) -> dict:
+    """Scale the timing of ``targets`` around their earliest key by ``factor``."""
+    factor = _finite(factor, "Scale factor")
+    if not 0.25 <= factor <= 4.0 or abs(factor - 1.0) < 1e-4:
+        raise ValueError("Choose a timing scale between 0.25x and 4.0x")
+    result = _base(timeline)
+    chosen = _unique_key_targets(result, targets)
+    if len(chosen) < 2:
+        raise ValueError("Select at least two keys to scale timing")
+    times = [float(result[name][index]["time_s"]) for name, index in chosen]
+    anchor = min(times)
+    if max(times) - anchor < SAME_TIME:
+        return _finish(result)
+    updates = {
+        (name, index): round(anchor + (float(result[name][index]["time_s"]) - anchor) * factor, 4) + 0.0
+        for name, index in chosen
+    }
+    return _apply_batch_key_times(result, updates, grow=grow, action_label="Scaling keys")
+
+
 # The Curves dock's graph channels (native anim::kMoveCurveChannels /
 # kFaceCurveDetails): a move key's X / Y / Z, Pitch / Yaw / Roll, Scale and a
 # light key's Intensity / Softness; a pose key's face sliders by detail index.

@@ -1,0 +1,933 @@
+"""Pure-UDP Live Link Face (Apple ARKit 52 OSC) receiver and FACS mapper.
+
+Zero third-party dependencies: uses Python's standard library ``socket`` and
+``struct`` to receive Unreal Live Link Face OSC packets (default UDP port
+11111), map Apple's 52 ARKit blendshapes + head/eye rotation onto Deadlock
+Dolly's live ``rig_pose`` channels (and Deadlock's 24 native FACS morph
+controllers), smooth them with a One-Euro adaptive filter, and optionally
+decimate a recorded take into editable Anim timeline keyframes.
+
+Quick CLI test with an iPhone running Unreal Live Link Face (OSC mode):
+    py -3.12 -m dolly.face_capture --port 11111
+
+Self-test without an iPhone (loopback synthetic packet stream):
+    py -3.12 -m dolly.face_capture --self-test
+"""
+from __future__ import annotations
+
+import argparse
+from collections import deque
+from dataclasses import dataclass, field
+import logging
+import math
+import socket
+import struct
+import threading
+import time
+from typing import Callable
+
+from . import anim_timeline, rig_pose
+
+LOG = logging.getLogger("dolly.face_capture")
+
+DEFAULT_OSC_PORT = 11111
+DEFAULT_OSC_HOST = "0.0.0.0"
+MAX_DATAGRAM_BYTES = 16384
+MAX_RECORDED_SAMPLES = 36000
+_MAX_BUNDLE_DEPTH = 4
+
+# Canonical Apple ARKit 52 blendshape names (exact Live Link Face order).
+ARKIT_52: tuple[str, ...] = (
+    "eyeBlinkLeft",
+    "eyeLookDownLeft",
+    "eyeLookInLeft",
+    "eyeLookOutLeft",
+    "eyeLookUpLeft",
+    "eyeSquintLeft",
+    "eyeWideLeft",
+    "eyeBlinkRight",
+    "eyeLookDownRight",
+    "eyeLookInRight",
+    "eyeLookOutRight",
+    "eyeLookUpRight",
+    "eyeSquintRight",
+    "eyeWideRight",
+    "jawForward",
+    "jawLeft",
+    "jawRight",
+    "jawOpen",
+    "mouthClose",
+    "mouthFunnel",
+    "mouthPucker",
+    "mouthLeft",
+    "mouthRight",
+    "mouthSmileLeft",
+    "mouthSmileRight",
+    "mouthFrownLeft",
+    "mouthFrownRight",
+    "mouthDimpleLeft",
+    "mouthDimpleRight",
+    "mouthStretchLeft",
+    "mouthStretchRight",
+    "mouthRollLower",
+    "mouthRollUpper",
+    "mouthShrugLower",
+    "mouthShrugUpper",
+    "mouthPressLeft",
+    "mouthPressRight",
+    "mouthLowerDownLeft",
+    "mouthLowerDownRight",
+    "mouthUpperUpLeft",
+    "mouthUpperUpRight",
+    "browDownLeft",
+    "browDownRight",
+    "browInnerUp",
+    "browOuterUpLeft",
+    "browOuterUpRight",
+    "cheekPuff",
+    "cheekSquintLeft",
+    "cheekSquintRight",
+    "noseSneerLeft",
+    "noseSneerRight",
+    "tongueOut",
+)
+
+ARKIT_HEAD_AND_EYES: tuple[str, ...] = (
+    "headYaw",
+    "headPitch",
+    "headRoll",
+    "leftEyeYaw",
+    "leftEyePitch",
+    "leftEyeRoll",
+    "rightEyeYaw",
+    "rightEyePitch",
+    "rightEyeRoll",
+)
+
+_ARKIT_LOOKUP: dict[str, str] = {name.casefold(): name for name in (*ARKIT_52, *ARKIT_HEAD_AND_EYES)}
+
+# Deadlock's 24 native FACS morph controllers (native/src/dolly_rig_morphs.cpp).
+FACS_24: tuple[tuple[str, bool], ...] = (
+    ("eyeClosedAndLidRaiser", True),
+    ("eyeClosed", True),
+    ("upperLidRaiser", True),
+    ("innerBrowRaiser", True),
+    ("outerBrowRaiser", True),
+    ("browLowerer", True),
+    ("innerBrowLowerer", True),
+    ("squint", True),
+    ("cheekRaiser", True),
+    ("lipCornerPuller", True),
+    ("lipCornerDepressor", True),
+    ("lipStretcher", True),
+    ("chinRaiser", True),
+    ("upperLipRaiser", True),
+    ("noseWrinkler", True),
+    ("nostrilDilator", True),
+    ("lipPuckerer", True),
+    ("upperLipTightener", True),
+    ("lowerLipTightener", True),
+    ("upperLipForward", True),
+    ("lowerLipForward", True),
+    ("lowerLipDepressor", True),
+    ("jawOpen", False),
+    ("jawSuckAndThrust", False),
+)
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    if not math.isfinite(value):
+        return 0.0
+    return max(low, min(high, value))
+
+
+def _clamp01(value: float) -> float:
+    return _clamp(value, 0.0, 1.0)
+
+
+def _pad4(offset: int) -> int:
+    return (offset + 3) & ~3
+
+
+def _read_osc_string(data: bytes, offset: int) -> tuple[str, int]:
+    nul = data.find(b"\x00", offset)
+    if nul < 0:
+        raise ValueError("Unterminated OSC string")
+    text = data[offset:nul].decode("utf-8", errors="replace")
+    next_off = _pad4(nul + 1)
+    if next_off > len(data):
+        raise ValueError("Truncated OSC string padding")
+    return text, next_off
+
+
+def decode_osc_packet(data: bytes, *, _depth: int = 0) -> list[tuple[str, list[object]]]:
+    """Decode an OSC 1.0 message or ``#bundle`` into ``[(address, args), ...]``.
+
+    Raises ``ValueError`` on malformed or truncated payloads.
+    """
+    if _depth > _MAX_BUNDLE_DEPTH:
+        raise ValueError("OSC bundle nesting limit exceeded")
+    if not data or len(data) > MAX_DATAGRAM_BYTES:
+        raise ValueError("OSC packet size out of bounds")
+    if data.startswith(b"#bundle\x00"):
+        if len(data) < 16:
+            raise ValueError("Truncated OSC bundle header")
+        offset = 16  # 8 bytes "#bundle\0" + 8 bytes NTP timetag
+        messages: list[tuple[str, list[object]]] = []
+        while offset < len(data):
+            if offset + 4 > len(data):
+                raise ValueError("Truncated OSC bundle element size")
+            (size,) = struct.unpack_from(">i", data, offset)
+            offset += 4
+            if size <= 0 or offset + size > len(data):
+                raise ValueError("Invalid OSC bundle element size")
+            messages.extend(decode_osc_packet(data[offset:offset + size], _depth=_depth + 1))
+            offset += size
+        return messages
+
+    address, offset = _read_osc_string(data, 0)
+    if not address.startswith("/"):
+        raise ValueError("OSC address must start with '/'")
+    if offset >= len(data):
+        return [(address, [])]
+    tags, offset = _read_osc_string(data, offset)
+    if not tags.startswith(","):
+        raise ValueError("OSC type tag string must start with ','")
+    args: list[object] = []
+    for tag in tags[1:]:
+        if tag == "f":
+            if offset + 4 > len(data):
+                raise ValueError("Truncated OSC float32")
+            (val,) = struct.unpack_from(">f", data, offset)
+            offset += 4
+            args.append(float(val))
+        elif tag == "d":
+            if offset + 8 > len(data):
+                raise ValueError("Truncated OSC float64")
+            (val,) = struct.unpack_from(">d", data, offset)
+            offset += 8
+            args.append(float(val))
+        elif tag == "i":
+            if offset + 4 > len(data):
+                raise ValueError("Truncated OSC int32")
+            (val,) = struct.unpack_from(">i", data, offset)
+            offset += 4
+            args.append(int(val))
+        elif tag == "s":
+            text, offset = _read_osc_string(data, offset)
+            args.append(text)
+        elif tag == "b":
+            if offset + 4 > len(data):
+                raise ValueError("Truncated OSC blob size")
+            (blob_len,) = struct.unpack_from(">i", data, offset)
+            offset += 4
+            if blob_len < 0 or offset + blob_len > len(data):
+                raise ValueError("Invalid OSC blob size")
+            args.append(data[offset:offset + blob_len])
+            offset = _pad4(offset + blob_len)
+        elif tag == "T":
+            args.append(True)
+        elif tag == "F":
+            args.append(False)
+        elif tag in ("N", "I"):
+            args.append(None)
+        else:
+            raise ValueError(f"Unsupported OSC type tag: {tag!r}")
+    return [(address, args)]
+
+
+def encode_osc_message(address: str, *args: object) -> bytes:
+    """Encode an OSC 1.0 message (useful for self-tests and loopback verification)."""
+    if not address.startswith("/"):
+        raise ValueError("OSC address must start with '/'")
+    def _osc_str(text: str) -> bytes:
+        raw = text.encode("utf-8") + b"\x00"
+        pad = (-len(raw)) & 3
+        return raw + (b"\x00" * pad)
+
+    tags = [","]
+    payload = bytearray()
+    for arg in args:
+        if isinstance(arg, bool):
+            tags.append("T" if arg else "F")
+        elif isinstance(arg, int):
+            tags.append("i")
+            payload.extend(struct.pack(">i", arg))
+        elif isinstance(arg, float):
+            tags.append("f")
+            payload.extend(struct.pack(">f", arg))
+        elif isinstance(arg, str):
+            tags.append("s")
+            payload.extend(_osc_str(arg))
+        else:
+            raise TypeError(f"Unsupported OSC argument type: {type(arg).__name__}")
+    return _osc_str(address) + _osc_str("".join(tags)) + bytes(payload)
+
+
+def parse_livelink_osc_messages(
+    messages: list[tuple[str, list[object]]],
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Extract ``(blendshapes, head_and_eyes)`` from decoded Live Link Face OSC messages.
+
+    Supports:
+      * Per-channel OSC paths such as ``/jawOpen``, ``/blendshape/jawOpen``,
+        ``/ARKit/eyeBlinkLeft``, ``/headYaw``, ``/headPitch``, ``/headRoll``.
+      * FaceCap indexed blendshape messages ``/W <index:int> <weight:float>``.
+      * Head rotation vectors ``/HRT <pitch> <yaw> <roll>`` or ``/headRotate``.
+      * Packed 52-float or 61-float payloads on ``/LiveLink``, ``/ARKit``,
+        ``/blendshapes``, or ``/face`` (leading subject-name string optional).
+    """
+    blendshapes: dict[str, float] = {}
+    head_eyes: dict[str, float] = {}
+
+    for address, args in messages:
+        if not args:
+            continue
+        leaf = address.rsplit("/", 1)[-1]
+        leaf_low = leaf.casefold()
+
+        # FaceCap indexed blendshape: /W <idx> <value>
+        if (leaf == "W" and len(args) >= 2
+                and isinstance(args[0], int) and not isinstance(args[0], bool)
+                and isinstance(args[1], (int, float)) and not isinstance(args[1], bool)):
+            idx = int(args[0])
+            val = float(args[1])
+            if 0 <= idx < len(ARKIT_52) and math.isfinite(val):
+                blendshapes[ARKIT_52[idx]] = _clamp01(val)
+            continue
+
+        # Head rotation triplet: /HRT or /headRotate (pitch, yaw, roll in degrees)
+        if leaf_low in ("hrt", "headrotate", "headrotation") and len(args) >= 3:
+            nums = [float(a) for a in args[:3]
+                    if isinstance(a, (int, float)) and not isinstance(a, bool)]
+            if len(nums) == 3 and all(math.isfinite(v) for v in nums):
+                head_eyes["headPitch"] = nums[0]
+                head_eyes["headYaw"] = nums[1]
+                head_eyes["headRoll"] = nums[2]
+                continue
+
+        # Packed 52 or 61 float vector: /LiveLink, /ARKit, /blendshapes, /face
+        # Unreal Live Link Face tail angles are radians; convert explicitly to degrees.
+        if leaf_low in ("livelink", "arkit", "blendshapes", "face"):
+            floats = [float(a) for a in args if isinstance(a, (int, float)) and not isinstance(a, bool)]
+            if len(floats) >= len(ARKIT_52):
+                for name, val in zip(ARKIT_52, floats[:len(ARKIT_52)]):
+                    blendshapes[name] = _clamp01(val)
+                if len(floats) >= len(ARKIT_52) + len(ARKIT_HEAD_AND_EYES):
+                    tail = floats[len(ARKIT_52):len(ARKIT_52) + len(ARKIT_HEAD_AND_EYES)]
+                    for name, val in zip(ARKIT_HEAD_AND_EYES, tail):
+                        if math.isfinite(val):
+                            head_eyes[name] = math.degrees(val)
+                continue
+
+        # Single named channel (e.g. /jawOpen, /blendshape/eyeBlinkLeft, /headYaw in radians)
+        canonical = _ARKIT_LOOKUP.get(leaf_low)
+        if canonical is not None:
+            numeric = next((float(a) for a in args if isinstance(a, (int, float)) and not isinstance(a, bool)), None)
+            if numeric is not None and math.isfinite(numeric):
+                if canonical in ARKIT_HEAD_AND_EYES:
+                    head_eyes[canonical] = math.degrees(numeric)
+                else:
+                    blendshapes[canonical] = _clamp01(numeric)
+
+    return blendshapes, head_eyes
+
+
+class OneEuroFilter:
+    """Adaptive low-pass filter (Casiez et al., 2012) for jitter-free live mocap.
+
+    Low ``min_cutoff`` removes micro-jitter at rest while ``beta`` increases the
+    cutoff frequency during fast blinks and speech so responsiveness stays crisp.
+    """
+
+    def __init__(self, min_cutoff: float = 1.6, beta: float = 0.08, d_cutoff: float = 1.0):
+        self.min_cutoff = max(0.05, float(min_cutoff))
+        self.beta = max(0.0, float(beta))
+        self.d_cutoff = max(0.05, float(d_cutoff))
+        self._x_prev: float | None = None
+        self._dx_prev: float = 0.0
+        self._t_prev: float | None = None
+
+    @staticmethod
+    def _alpha(cutoff: float, dt: float) -> float:
+        tau = 1.0 / (2.0 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / max(dt, 1e-4))
+
+    def reset(self) -> None:
+        self._x_prev = None
+        self._dx_prev = 0.0
+        self._t_prev = None
+
+    def filter(self, value: float, timestamp: float) -> float:
+        if not math.isfinite(value):
+            return self._x_prev if self._x_prev is not None else 0.0
+        if self._x_prev is None or self._t_prev is None:
+            self._x_prev = value
+            self._dx_prev = 0.0
+            self._t_prev = timestamp
+            return value
+        dt = max(1e-4, timestamp - self._t_prev)
+        self._t_prev = timestamp
+        dx = (value - self._x_prev) / dt
+        a_d = self._alpha(self.d_cutoff, dt)
+        dx_hat = a_d * dx + (1.0 - a_d) * self._dx_prev
+        self._dx_prev = dx_hat
+        cutoff = self.min_cutoff + self.beta * abs(dx_hat)
+        a = self._alpha(cutoff, dt)
+        x_hat = a * value + (1.0 - a) * self._x_prev
+        self._x_prev = x_hat
+        return x_hat
+
+
+def arkit_to_facs24(blendshapes: dict[str, float]) -> dict[str, tuple[float, float] | float]:
+    """Map Apple ARKit 52 blendshapes onto Deadlock's 24 native FACS controllers.
+
+    Sided controllers return ``(left, right)`` in ``0.0 .. 1.0``; scalar
+    controllers (``jawOpen``, ``jawSuckAndThrust``) return a single float.
+    """
+    b = lambda name: _clamp01(float(blendshapes.get(name, 0.0)))
+    eye_closed_l, eye_closed_r = b("eyeBlinkLeft"), b("eyeBlinkRight")
+    lid_raise_l, lid_raise_r = b("eyeWideLeft"), b("eyeWideRight")
+    jaw_fwd = b("jawForward")
+    mouth_close = b("mouthClose")
+    return {
+        # Native dolly_rig_morphs.cpp: +1 = lid raiser (wide), -1 = closed.
+        "eyeClosedAndLidRaiser": (
+            _clamp(lid_raise_l - eye_closed_l, -1.0, 1.0),
+            _clamp(lid_raise_r - eye_closed_r, -1.0, 1.0),
+        ),
+        "eyeClosed": (eye_closed_l, eye_closed_r),
+        "upperLidRaiser": (lid_raise_l, lid_raise_r),
+        "innerBrowRaiser": (b("browInnerUp"), b("browInnerUp")),
+        "outerBrowRaiser": (b("browOuterUpLeft"), b("browOuterUpRight")),
+        "browLowerer": (b("browDownLeft"), b("browDownRight")),
+        "innerBrowLowerer": (b("browDownLeft") * 0.75, b("browDownRight") * 0.75),
+        "squint": (b("eyeSquintLeft"), b("eyeSquintRight")),
+        "cheekRaiser": (b("cheekSquintLeft"), b("cheekSquintRight")),
+        "lipCornerPuller": (b("mouthSmileLeft"), b("mouthSmileRight")),
+        "lipCornerDepressor": (b("mouthFrownLeft"), b("mouthFrownRight")),
+        "lipStretcher": (b("mouthStretchLeft"), b("mouthStretchRight")),
+        "chinRaiser": (b("mouthShrugLower"), b("mouthShrugLower")),
+        "upperLipRaiser": (b("mouthUpperUpLeft"), b("mouthUpperUpRight")),
+        "noseWrinkler": (b("noseSneerLeft"), b("noseSneerRight")),
+        "nostrilDilator": (b("noseSneerLeft") * 0.65, b("noseSneerRight") * 0.65),
+        "lipPuckerer": (b("mouthPucker"), b("mouthPucker")),
+        "upperLipTightener": (b("mouthPressLeft"), b("mouthPressRight")),
+        "lowerLipTightener": (b("mouthRollLower"), b("mouthRollLower")),
+        "upperLipForward": (b("mouthFunnel"), b("mouthFunnel")),
+        "lowerLipForward": (b("mouthFunnel") * 0.85, b("mouthFunnel") * 0.85),
+        "lowerLipDepressor": (b("mouthLowerDownLeft"), b("mouthLowerDownRight")),
+        "jawOpen": _clamp01(b("jawOpen") * (1.0 - 0.35 * mouth_close)),
+        "jawSuckAndThrust": _clamp(jaw_fwd - b("mouthRollLower") * 0.4, -1.0, 1.0),
+    }
+
+
+def arkit_to_rig_pose(
+    blendshapes: dict[str, float],
+    head_eyes: dict[str, float] | None = None,
+    *,
+    gain: float = 1.0,
+    head_gain: float = 1.0,
+    eye_gain: float = 1.0,
+    drive_head: bool = True,
+    drive_eyes: bool = True,
+    drive_morphs: bool = True,
+    deadzone: float = 0.02,
+) -> dict[str, dict[str, float | int]]:
+    """Map Apple ARKit 52 + head/eye angles (in degrees) onto a Deadlock Dolly ``rig_pose`` patch.
+
+    The returned dict contains ``controls``, ``face``, and ``face_expr`` sub-dicts
+    clamped strictly to ``rig_pose.CONTROL_RANGES`` and ``rig_pose.DETAIL_RANGES``.
+    """
+    he = head_eyes or {}
+    g = max(0.0, min(2.5, float(gain)))
+    hg = max(0.0, min(2.0, float(head_gain)))
+    eg = max(0.0, min(2.0, float(eye_gain)))
+    dz = max(0.0, min(0.25, float(deadzone)))
+
+    def _b(name: str) -> float:
+        val = _clamp01(float(blendshapes.get(name, 0.0)))
+        if val < dz:
+            return 0.0
+        return _clamp01((val - dz) / max(1e-4, 1.0 - dz))
+
+    def _det(name: str, raw: float) -> int:
+        lo, hi = rig_pose.DETAIL_RANGES[name]
+        return int(round(_clamp(raw, float(lo), float(hi))))
+
+    controls: dict[str, float] = {}
+    face: dict[str, int] = {}
+    face_expr: dict[str, int] = {}
+
+    if drive_head and ("headYaw" in he or "headPitch" in he):
+        yaw_deg = float(he.get("headYaw", 0.0)) * hg
+        pitch_deg = float(he.get("headPitch", 0.0)) * hg
+        lo_y, hi_y = rig_pose.CONTROL_RANGES["head_yaw"]
+        lo_p, hi_p = rig_pose.CONTROL_RANGES["head_pitch"]
+        controls["head_yaw"] = round(_clamp(yaw_deg, lo_y, hi_y), 2)
+        controls["head_pitch"] = round(_clamp(pitch_deg, lo_p, hi_p), 2)
+
+    if drive_eyes:
+        # Combine eye look blendshapes (left/right average) or explicit eye angles (degrees).
+        look_right = 0.5 * (_b("eyeLookInLeft") + _b("eyeLookOutRight"))
+        look_left = 0.5 * (_b("eyeLookOutLeft") + _b("eyeLookInRight"))
+        look_up = 0.5 * (_b("eyeLookUpLeft") + _b("eyeLookUpRight"))
+        look_down = 0.5 * (_b("eyeLookDownLeft") + _b("eyeLookDownRight"))
+        eye_yaw = (look_right - look_left) * 40.0 * eg
+        eye_pitch = (look_up - look_down) * 30.0 * eg
+        if "leftEyeYaw" in he or "rightEyeYaw" in he:
+            ey = 0.5 * (float(he.get("leftEyeYaw", 0.0)) + float(he.get("rightEyeYaw", 0.0)))
+            eye_yaw = ey * eg
+        if "leftEyePitch" in he or "rightEyePitch" in he:
+            ep = 0.5 * (float(he.get("leftEyePitch", 0.0)) + float(he.get("rightEyePitch", 0.0)))
+            eye_pitch = ep * eg
+        face["look_at"] = 0
+        face["eye_yaw"] = _det("eye_yaw", eye_yaw)
+        face["eye_pitch"] = _det("eye_pitch", eye_pitch)
+
+    if drive_morphs:
+        blink = 0.5 * (_b("eyeBlinkLeft") + _b("eyeBlinkRight")) * 100.0 * g
+        smile = (0.5 * (_b("mouthSmileLeft") + _b("mouthSmileRight"))
+                 - 0.5 * (_b("mouthFrownLeft") + _b("mouthFrownRight"))) * 100.0 * g
+        brow_up = max(_b("browInnerUp"), 0.5 * (_b("browOuterUpLeft") + _b("browOuterUpRight")))
+        brow_down = 0.5 * (_b("browDownLeft") + _b("browDownRight"))
+        brows = (brow_up - brow_down) * 100.0 * g
+        jaw = _b("jawOpen") * (1.0 - 0.35 * _b("mouthClose")) * 100.0 * g
+
+        squint = (0.5 * (_b("eyeSquintLeft") + _b("eyeSquintRight"))
+                  - 0.5 * (_b("eyeWideLeft") + _b("eyeWideRight"))) * 100.0 * g
+        sneer = max(_b("noseSneerLeft"), _b("noseSneerRight")) * 100.0 * g
+        pucker = (max(_b("mouthPucker"), _b("mouthFunnel") * 0.85)
+                  - 0.5 * (_b("mouthStretchLeft") + _b("mouthStretchRight"))) * 100.0 * g
+        brow_tilt = (_b("browInnerUp") - 0.5 * (_b("browOuterUpLeft") + _b("browOuterUpRight"))) * 100.0 * g
+        jaw_side = (_b("jawRight") - _b("jawLeft")) * 100.0 * g
+        tongue = _b("tongueOut") * 100.0 * g
+
+        face["blink"] = _det("blink", blink)
+        face["smile"] = _det("smile", smile)
+        face["brows"] = _det("brows", brows)
+        face["jaw"] = _det("jaw", jaw)
+
+        face_expr["squint"] = _det("squint", squint)
+        face_expr["sneer"] = _det("sneer", sneer)
+        face_expr["pucker"] = _det("pucker", pucker)
+        face_expr["brow_tilt"] = _det("brow_tilt", brow_tilt)
+        face_expr["jaw_side"] = _det("jaw_side", jaw_side)
+        face_expr["tongue"] = _det("tongue", tongue)
+
+    return {"controls": controls, "face": face, "face_expr": face_expr}
+
+
+def _pose_patch_vector(patch: dict[str, dict[str, float | int]]) -> tuple[float, ...]:
+    """Flatten a ``rig_pose`` face patch to a numeric vector for RDP decimation."""
+    controls = patch.get("controls") or {}
+    face = patch.get("face") or {}
+    expr = patch.get("face_expr") or {}
+    return (
+        float(controls.get("head_yaw", 0.0)),
+        float(controls.get("head_pitch", 0.0)),
+        float(face.get("eye_yaw", 0.0)),
+        float(face.get("eye_pitch", 0.0)),
+        float(face.get("blink", 0.0)),
+        float(face.get("smile", 0.0)),
+        float(face.get("brows", 0.0)),
+        float(face.get("jaw", 0.0)),
+        float(expr.get("squint", 0.0)),
+        float(expr.get("sneer", 0.0)),
+        float(expr.get("pucker", 0.0)),
+        float(expr.get("brow_tilt", 0.0)),
+        float(expr.get("jaw_side", 0.0)),
+        float(expr.get("tongue", 0.0)),
+    )
+
+
+def decimate_face_frames(
+    samples: list[tuple[float, dict[str, dict[str, float | int]]]],
+    *,
+    epsilon: float = 3.0,
+    min_dt: float = 0.05,
+) -> list[tuple[float, dict[str, dict[str, float | int]]]]:
+    """Simplify dense 60 Hz face samples into editable Anim keyframes via RDP.
+
+    Uses max-channel deviation against linear interpolation between segment
+    endpoints so sharp blinks and phoneme peaks survive while redundant mid-line
+    samples drop out cleanly.
+    """
+    if len(samples) <= 2:
+        return list(samples)
+    ordered = sorted(samples, key=lambda pair: pair[0])
+    vectors = [_pose_patch_vector(patch) for _t, patch in ordered]
+    eps = max(0.1, float(epsilon))
+
+    def _rdp(start: int, end: int, keep: list[int]) -> None:
+        if end <= start + 1:
+            return
+        t0, t1 = ordered[start][0], ordered[end][0]
+        span = max(1e-6, t1 - t0)
+        v0, v1 = vectors[start], vectors[end]
+        best_idx = -1
+        best_err = -1.0
+        for idx in range(start + 1, end):
+            u = (ordered[idx][0] - t0) / span
+            vi = vectors[idx]
+            err = max(abs(vi[c] - (v0[c] + (v1[c] - v0[c]) * u)) for c in range(len(vi)))
+            if err > best_err:
+                best_err = err
+                best_idx = idx
+        if best_err > eps and best_idx > start:
+            _rdp(start, best_idx, keep)
+            keep.append(best_idx)
+            _rdp(best_idx, end, keep)
+
+    keep_indices = [0]
+    _rdp(0, len(ordered) - 1, keep_indices)
+    keep_indices.append(len(ordered) - 1)
+    keep_indices.sort()
+
+    # Enforce minimum spacing so keys stay draggable on the Anim timeline and
+    # never collapse onto an existing key within anim_timeline.SAME_TIME.
+    filtered: list[tuple[float, dict[str, dict[str, float | int]]]] = []
+    for idx in keep_indices:
+        t_s, patch = ordered[idx]
+        if filtered and (t_s - filtered[-1][0]) < max(min_dt, anim_timeline.SAME_TIME * 2.0):
+            if idx == keep_indices[-1] and (t_s - filtered[-1][0]) < anim_timeline.SAME_TIME:
+                filtered[-1] = (t_s, patch)
+            elif idx == keep_indices[-1]:
+                filtered.append((t_s, patch))
+            continue
+        filtered.append((t_s, patch))
+    return filtered
+
+
+def record_face_take_to_timeline(
+    timeline: dict | None,
+    uid: int,
+    samples: list[tuple[float, dict[str, dict[str, float | int]]]],
+    *,
+    base_pose: dict | None = None,
+    start_time_s: float = 0.0,
+    epsilon: float = 3.0,
+    min_dt: float = 0.05,
+    easing: str = anim_timeline.DEFAULT_EASING,
+) -> tuple[dict, int]:
+    """Decimate a recorded facial take and capture Pose keyframes onto ``timeline``.
+
+    Returns ``(updated_timeline, keys_written)``.
+    """
+    decimated = decimate_face_frames(samples, epsilon=epsilon, min_dt=min_dt)
+    if not decimated:
+        return anim_timeline.validate(timeline or {}), 0
+    t_origin = decimated[0][0]
+    updated = timeline or {}
+    before_count = len((updated.get("poses") or []))
+    seen_times: list[float] = []
+    for sample_t, patch in decimated:
+        key_t = round(max(0.0, float(start_time_s) + (sample_t - t_origin)), 4) + 0.0
+        if key_t > anim_timeline.DURATION_MAX:
+            break
+        if seen_times and abs(key_t - seen_times[-1]) < anim_timeline.SAME_TIME:
+            continue
+        seen_times.append(key_t)
+        merged = dict(base_pose or {})
+        for group in ("controls", "face", "face_expr"):
+            if patch.get(group):
+                existing = dict(merged.get(group) or {})
+                if group == "face_expr":
+                    # Avoid stacking a static preset on top of live captured morphs.
+                    existing.pop("preset", None)
+                    existing.pop("strength", None)
+                existing.update(patch[group])
+                merged[group] = existing
+        normalized = rig_pose.validate(merged)
+        updated, _idx = anim_timeline.capture_pose(updated, uid, key_t, normalized, easing=easing)
+    written = max(len(seen_times), len(updated.get("poses", [])) - before_count)
+    return updated, len(seen_times)
+
+
+@dataclass
+class FaceCaptureConfig:
+    host: str = DEFAULT_OSC_HOST
+    port: int = DEFAULT_OSC_PORT
+    smoothing_min_cutoff: float = 1.6
+    smoothing_beta: float = 0.15
+    gain: float = 1.0
+    head_gain: float = 1.0
+    eye_gain: float = 1.0
+    deadzone: float = 0.02
+    drive_head: bool = True
+    drive_eyes: bool = True
+    drive_morphs: bool = True
+
+
+@dataclass
+class FaceCaptureStats:
+    packets_received: int = 0
+    packets_dropped: int = 0
+    last_sender: str = ""
+    last_packet_time: float = 0.0
+    fps: float = 0.0
+    calibrated: bool = False
+
+
+class LiveLinkFaceReceiver:
+    """Threaded pure-UDP OSC receiver for Apple Live Link Face (iPhone TrueDepth)."""
+
+    def __init__(
+        self,
+        config: FaceCaptureConfig | None = None,
+        *,
+        on_frame: Callable[[dict, dict, float], None] | None = None,
+    ):
+        self.config = config or FaceCaptureConfig()
+        self._on_frame = on_frame
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._filters: dict[str, OneEuroFilter] = {}
+        self._neutral_blendshapes: dict[str, float] = {}
+        self._neutral_head_eyes: dict[str, float] = {}
+        self._raw_blendshapes: dict[str, float] = {}
+        self._raw_head_eyes: dict[str, float] = {}
+        self._smoothed_blendshapes: dict[str, float] = {}
+        self._smoothed_head_eyes: dict[str, float] = {}
+        self._latest_pose: dict[str, dict[str, float | int]] = {}
+        self._latest_facs24: dict[str, tuple[float, float] | float] = {}
+        self._stats = FaceCaptureStats()
+        self._recording = False
+        self._recorded_samples: list[tuple[float, dict[str, dict[str, float | int]]]] = []
+        self._fps_times: deque[float] = deque()
+
+    @property
+    def bound_port(self) -> int:
+        sock = self._sock
+        if sock is None:
+            return self.config.port
+        return int(sock.getsockname()[1])
+
+    def start(self) -> int:
+        """Bind the UDP socket and start the background receiver thread. Returns bound port."""
+        if self._thread is not None and self._thread.is_alive():
+            return self.bound_port
+        self._stop.clear()
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.settimeout(0.15)
+        sock.bind((self.config.host, int(self.config.port)))
+        self._sock = sock
+        self._thread = threading.Thread(target=self._run, name="dolly-livelink-osc", daemon=True)
+        self._thread.start()
+        return self.bound_port
+
+    def stop(self) -> None:
+        self._stop.set()
+        sock = self._sock
+        self._sock = None
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=1.0)
+
+    def calibrate_neutral(self) -> None:
+        """Capture the current resting expression & head tilt as the zero baseline."""
+        with self._lock:
+            self._neutral_blendshapes = dict(self._raw_blendshapes)
+            self._neutral_head_eyes = dict(self._raw_head_eyes)
+            self._smoothed_blendshapes.clear()
+            self._smoothed_head_eyes.clear()
+            self._filters.clear()
+            self._stats.calibrated = True
+
+    def clear_calibration(self) -> None:
+        with self._lock:
+            self._neutral_blendshapes.clear()
+            self._neutral_head_eyes.clear()
+            self._smoothed_blendshapes.clear()
+            self._smoothed_head_eyes.clear()
+            self._filters.clear()
+            self._stats.calibrated = False
+
+    def start_recording(self) -> None:
+        with self._lock:
+            self._recorded_samples = []
+            self._recording = True
+
+    def stop_recording(self) -> list[tuple[float, dict[str, dict[str, float | int]]]]:
+        with self._lock:
+            self._recording = False
+            samples = list(self._recorded_samples)
+            self._recorded_samples = []
+            return samples
+
+    def snapshot(self) -> tuple[dict, dict, FaceCaptureStats]:
+        with self._lock:
+            return (
+                dict(self._latest_pose),
+                dict(self._latest_facs24),
+                FaceCaptureStats(**self._stats.__dict__),
+            )
+
+    def process_datagram(self, data: bytes, sender: str = "", now: float | None = None) -> bool:
+        """Decode and process one UDP OSC datagram (also callable directly in tests)."""
+        ts = time.monotonic() if now is None else float(now)
+        try:
+            messages = decode_osc_packet(data)
+            raw_bs, raw_he = parse_livelink_osc_messages(messages)
+        except ValueError:
+            with self._lock:
+                self._stats.packets_dropped += 1
+            return False
+        if not raw_bs and not raw_he:
+            return False
+
+        cb = self._on_frame
+        with self._lock:
+            self._raw_blendshapes.update(raw_bs)
+            self._raw_head_eyes.update(raw_he)
+            # Filter only channels updated in this datagram so unbundled per-channel
+            # streams do not distort One-Euro derivatives on untouched channels.
+            for name, val in raw_bs.items():
+                zeroed = _clamp01(val - self._neutral_blendshapes.get(name, 0.0))
+                flt = self._filters.get(name)
+                if flt is None:
+                    flt = OneEuroFilter(self.config.smoothing_min_cutoff, self.config.smoothing_beta)
+                    self._filters[name] = flt
+                self._smoothed_blendshapes[name] = _clamp01(flt.filter(zeroed, ts))
+            for name, val in raw_he.items():
+                zeroed = val - self._neutral_head_eyes.get(name, 0.0)
+                flt = self._filters.get(name)
+                if flt is None:
+                    flt = OneEuroFilter(self.config.smoothing_min_cutoff, self.config.smoothing_beta)
+                    self._filters[name] = flt
+                self._smoothed_head_eyes[name] = flt.filter(zeroed, ts)
+
+            pose = arkit_to_rig_pose(
+                self._smoothed_blendshapes,
+                self._smoothed_head_eyes,
+                gain=self.config.gain,
+                head_gain=self.config.head_gain,
+                eye_gain=self.config.eye_gain,
+                drive_head=self.config.drive_head,
+                drive_eyes=self.config.drive_eyes,
+                drive_morphs=self.config.drive_morphs,
+                deadzone=self.config.deadzone,
+            )
+            facs24 = arkit_to_facs24(self._smoothed_blendshapes)
+            self._latest_pose = pose
+            self._latest_facs24 = facs24
+            self._stats.packets_received += 1
+            self._stats.last_sender = sender
+            self._stats.last_packet_time = ts
+            self._fps_times.append(ts)
+            cutoff = ts - 1.0
+            while self._fps_times and self._fps_times[0] < cutoff:
+                self._fps_times.popleft()
+            self._stats.fps = float(len(self._fps_times))
+            if self._recording and len(self._recorded_samples) < MAX_RECORDED_SAMPLES:
+                self._recorded_samples.append((ts, pose))
+
+        if cb is not None:
+            try:
+                cb(pose, facs24, ts)
+            except Exception:
+                LOG.debug("LiveLinkFaceReceiver frame callback failed", exc_info=True)
+        return True
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            sock = self._sock
+            if sock is None:
+                return
+            try:
+                data, addr = sock.recvfrom(MAX_DATAGRAM_BYTES)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            sender = f"{addr[0]}:{addr[1]}" if addr else ""
+            self.process_datagram(data, sender=sender)
+
+
+def _format_live_line(pose: dict, stats: FaceCaptureStats) -> str:
+    face = pose.get("face") or {}
+    expr = pose.get("face_expr") or {}
+    ctrl = pose.get("controls") or {}
+    return (
+        f"[{stats.fps:4.1f} Hz | {stats.last_sender or 'waiting'}] "
+        f"jaw={face.get('jaw', 0):3d} smile={face.get('smile', 0):+4d} "
+        f"blink={face.get('blink', 0):3d} brows={face.get('brows', 0):+4d} "
+        f"squint={expr.get('squint', 0):+4d} pucker={expr.get('pucker', 0):+4d} "
+        f"head=({ctrl.get('head_yaw', 0.0):+5.1f}, {ctrl.get('head_pitch', 0.0):+5.1f})"
+    )
+
+
+def _run_self_test() -> int:
+    receiver = LiveLinkFaceReceiver(FaceCaptureConfig(host="127.0.0.1", port=0))
+    port = receiver.start()
+    try:
+        sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            vec = [0.0] * 61
+            vec[ARKIT_52.index("jawOpen")] = 0.72
+            vec[ARKIT_52.index("mouthSmileLeft")] = 0.65
+            vec[ARKIT_52.index("mouthSmileRight")] = 0.65
+            vec[ARKIT_52.index("eyeBlinkLeft")] = 0.40
+            vec[ARKIT_52.index("eyeBlinkRight")] = 0.40
+            vec[52] = 0.25  # headYaw rad (~14.3 deg)
+            vec[53] = -0.15  # headPitch rad (~-8.6 deg)
+            pkt = encode_osc_message("/LiveLink", *vec)
+            for _ in range(5):
+                sender.sendto(pkt, ("127.0.0.1", port))
+                time.sleep(0.02)
+        finally:
+            sender.close()
+        time.sleep(0.08)
+        pose, _facs, stats = receiver.snapshot()
+        print("Self-test OK:", _format_live_line(pose, stats))
+        return 0 if stats.packets_received >= 1 else 1
+    finally:
+        receiver.stop()
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Deadlock Dolly Live Link Face OSC monitor")
+    parser.add_argument("--host", default=DEFAULT_OSC_HOST, help="Bind host (default 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=DEFAULT_OSC_PORT, help="UDP port (default 11111)")
+    parser.add_argument("--self-test", action="store_true", help="Send synthetic loopback packets and exit")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return _run_self_test()
+    receiver = LiveLinkFaceReceiver(FaceCaptureConfig(host=args.host, port=args.port))
+    port = receiver.start()
+    print(f"Listening for Unreal Live Link Face OSC on UDP {args.host}:{port} (Ctrl+C to stop)...")
+    try:
+        while True:
+            time.sleep(0.1)
+            pose, _facs, stats = receiver.snapshot()
+            if stats.packets_received:
+                print("\r" + _format_live_line(pose, stats), end="", flush=True)
+    except KeyboardInterrupt:
+        print()
+    finally:
+        receiver.stop()
+    return 0
+
+
+__all__ = [
+    "ARKIT_52", "ARKIT_HEAD_AND_EYES", "DEFAULT_OSC_HOST", "DEFAULT_OSC_PORT",
+    "FACS_24", "FaceCaptureConfig", "FaceCaptureStats", "LiveLinkFaceReceiver",
+    "OneEuroFilter", "arkit_to_facs24", "arkit_to_rig_pose",
+    "decimate_face_frames", "decode_osc_packet", "encode_osc_message",
+    "parse_livelink_osc_messages", "record_face_take_to_timeline",
+]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

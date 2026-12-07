@@ -2097,7 +2097,9 @@ def _scene_anim_cut(app, event, publish):
 
 
 # -- Anim clipboard (editor_wire.ANIM_CLIPBOARD_ACTIONS) --------------------------
-CLIP_BEGIN, CLIP_STAGE, CLIP_COPY, CLIP_PASTE, CLIP_DUPLICATE = range(5)
+(CLIP_BEGIN, CLIP_STAGE, CLIP_COPY, CLIP_PASTE, CLIP_DUPLICATE,
+ CLIP_BATCH_EASING, CLIP_REVERSE, CLIP_SPACE_EVEN, CLIP_SCALE,
+ CLIP_PASTE_TO_TARGET) = range(10)
 CLIP_KINDS = {1: "clips", 2: "poses", 3: "moves", 5: "fx", 8: "cuts"}
 CLIP_MASK_BITS = 48
 CLIP_CHUNK = 5 * CLIP_MASK_BITS
@@ -2198,18 +2200,20 @@ def _clipboard_paste(app, publish, items, target, *, duplicate=False, stack_fx=F
 
 def _scene_anim_clipboard(app, event, publish):
     """The Anim dock's clipboard (scene_anim_clipboard, 208): stage the
-    selection, copy it, paste it at the playhead or duplicate it."""
+    selection, copy it, paste it at the playhead, duplicate it, or run
+    atomic batch timing/easing operations."""
     from . import anim_timeline
     values = _scene_pose_values(event, 7)
     op = event.get("value")
     if (isinstance(op, bool) or not isinstance(op, (int, float)) or op != int(op)
-            or not CLIP_BEGIN <= op <= CLIP_DUPLICATE):
+            or not CLIP_BEGIN <= op <= CLIP_PASTE_TO_TARGET):
         raise ValueError("The timeline clipboard action is invalid")
     op = int(op)
     if op == CLIP_BEGIN:
         if any(values):
             raise ValueError("The timeline clipboard action is invalid")
         app._anim_clip_staged = []
+        app._anim_clip_staged_indices = []
         return
     if op == CLIP_STAGE:
         kind, first = values[0], values[1]
@@ -2217,6 +2221,7 @@ def _scene_anim_clipboard(app, event, publish):
             raise ValueError("The timeline clipboard selection is invalid")
         name = CLIP_KINDS[int(kind)]
         staged = list(getattr(app, "_anim_clip_staged", None) or [])
+        staged_indices = list(getattr(app, "_anim_clip_staged_indices", None) or [])
         for chunk, mask in enumerate(values[2:7]):
             if mask != int(mask) or not 0 <= mask < 1 << CLIP_MASK_BITS:
                 raise ValueError("The timeline clipboard selection is invalid")
@@ -2225,19 +2230,23 @@ def _scene_anim_clipboard(app, event, publish):
                 if mask >> bit & 1:
                     index = int(first) + chunk * CLIP_MASK_BITS + bit
                     staged.append((name, _clipboard_item(app, name, index)))
+                    staged_indices.append((name, index))
         app._anim_clip_staged = staged
+        app._anim_clip_staged_indices = staged_indices
         return
     staged = list(getattr(app, "_anim_clip_staged", None) or [])
+    staged_indices = list(getattr(app, "_anim_clip_staged_indices", None) or [])
     if op == CLIP_COPY:
         if any(values):
             raise ValueError("The timeline clipboard action is invalid")
         app._anim_clip_staged = []
+        app._anim_clip_staged_indices = []
         if not staged:
             raise ValueError("Select a clip, key, effect or cut to copy")
         app._anim_clipboard = staged
         count = len(staged)
         app.status_text.set(f"Copied {count} timeline item{'s' if count != 1 else ''}. "
-                            "Ctrl+V pastes at the playhead.")
+                            "Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object.")
         publish()
         return
     if op == CLIP_PASTE:
@@ -2245,12 +2254,76 @@ def _scene_anim_clipboard(app, event, publish):
             raise ValueError("The timeline clipboard action is invalid")
         _clipboard_paste(app, publish, list(getattr(app, "_anim_clipboard", None) or []), values[0])
         return
+    if op == CLIP_PASTE_TO_TARGET:
+        if (any(values[2:]) or not 0.0 <= values[0] <= anim_timeline.DURATION_MAX
+                or values[1] != int(values[1]) or not 1 <= int(values[1]) <= 0xffffffff):
+            raise ValueError("The timeline clipboard action is invalid")
+        target_uid = int(values[1])
+        copied = list(getattr(app, "_anim_clipboard", None) or [])
+        if not copied:
+            raise ValueError("Copy keys or clips from a character or prop first")
+        retargetable = [(n, item) for n, item in copied if n in ("clips", "poses", "moves")]
+        if not retargetable:
+            raise ValueError("Copy pose keys, move keys or clips to paste onto another object")
+        source_uids = {int(item.get("uid", 0) or 0) for _n, item in retargetable}
+        if len(source_uids) != 1:
+            raise ValueError("Copy keys from a single character or prop to paste onto another object")
+        objects = getattr(app.project, "objects", None) or ()
+        all_uids = {int(obj.uid) for obj in objects if getattr(obj, "uid", 0)}
+        char_uids = {int(obj.uid) for obj in objects
+                     if getattr(obj, "uid", 0) and getattr(obj, "is_character", False)}
+        if target_uid not in all_uids:
+            raise ValueError("Select a character or prop in the shot first")
+        if any(n in ("clips", "poses") for n, _item in retargetable) and target_uid not in char_uids:
+            raise ValueError("Pose keys and clips can only paste onto a character")
+        retargeted = []
+        for name, item in retargetable:
+            copy_item = copy.deepcopy(item)
+            copy_item["uid"] = target_uid
+            retargeted.append((name, copy_item))
+        _clipboard_paste(app, publish, retargeted, values[0])
+        return
+    if op in (CLIP_BATCH_EASING, CLIP_REVERSE, CLIP_SPACE_EVEN, CLIP_SCALE):
+        app._anim_clip_staged = []
+        app._anim_clip_staged_indices = []
+        key_targets = [(n, idx) for n, idx in staged_indices if n in ("poses", "moves")]
+        if not key_targets:
+            raise ValueError("Select pose or move keys first")
+        timeline = _anim_of(app)
+        if op == CLIP_BATCH_EASING:
+            if any(values[1:]) or values[0] != int(values[0]) or not 0 <= int(values[0]) <= 2:
+                raise ValueError("The timeline easing action is invalid")
+            ease_name = anim_timeline.EASINGS[int(values[0])]
+            updated = anim_timeline.batch_set_key_easing(timeline, key_targets, ease_name)
+            msg = f"Set {len(key_targets)} key{'s' if len(key_targets) != 1 else ''} to {ease_name.title()}."
+        elif op == CLIP_REVERSE:
+            if any(values):
+                raise ValueError("The timeline reverse action is invalid")
+            updated = anim_timeline.reverse_keys(timeline, key_targets)
+            msg = f"Reversed timing of {len(key_targets)} keys."
+        elif op == CLIP_SPACE_EVEN:
+            if any(values):
+                raise ValueError("The timeline spacing action is invalid")
+            updated = anim_timeline.space_keys_evenly(timeline, key_targets)
+            msg = f"Spaced {len(key_targets)} keys evenly."
+        else:
+            factor = float(values[0])
+            if any(values[1:]) or not 0.25 <= factor <= 4.0 or abs(factor - 1.0) < 1e-4:
+                raise ValueError("The timeline scale action is invalid")
+            updated = anim_timeline.scale_keys(timeline, key_targets, factor, grow=True)
+            msg = f"Scaled timing of {len(key_targets)} keys by {factor:g}x."
+        if updated != timeline:
+            _camera_commit(app, publish, replace(app.project, anim_timeline=updated), msg)
+        else:
+            publish()
+        return
     if (any(values[2:]) or not 0.0 <= values[0] <= anim_timeline.DURATION_MAX
             or not 0.0 <= values[1] <= anim_timeline.CHAIN_BLEND_MAX):
         raise ValueError("The timeline clipboard action is invalid")
     playhead = values[0]
     clip_blend = values[1]
     app._anim_clip_staged = []
+    app._anim_clip_staged_indices = []
     if not staged:
         raise ValueError("Select a clip, key, effect or cut to duplicate")
     # FX cues stack on new FX tracks at their own times (a duplicated layer);

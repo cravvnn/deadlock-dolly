@@ -364,7 +364,9 @@ static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
               "Stable camera ease and Anim clipboard action IDs");
 constexpr std::uint32_t kAnimClipBegin = 0, kAnimClipStage = 1, kAnimClipCopy = 2,
-                        kAnimClipPaste = 3, kAnimClipDuplicate = 4;
+                        kAnimClipPaste = 3, kAnimClipDuplicate = 4, kAnimClipBatchEasing = 5,
+                        kAnimClipReverse = 6, kAnimClipSpaceEven = 7, kAnimClipScale = 8,
+                        kAnimClipPasteToTarget = 9;
 constexpr std::uint32_t kAnimClipMaskBits = 48, kAnimClipChunk = 5 * kAnimClipMaskBits;
 static_assert(static_cast<std::uint32_t>(EditorAction::SeekCamera) == 119,
               "Stable selected-camera seek action ID");

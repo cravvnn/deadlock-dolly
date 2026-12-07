@@ -1529,7 +1529,7 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             state.attach_preview || state.renderlock_exporting ||
             editor_recording_locks_cameras(editor_recording_status().state) ||
             !std::isfinite(value) || value != std::floor(value) || value < kAnimClipBegin ||
-            value > kAnimClipDuplicate)
+            value > kAnimClipPasteToTarget)
             return false;
         const auto& p = *pose_override;
         for (unsigned i = 0; i < 7; ++i)
@@ -1557,6 +1557,19 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             used = 2;
             if (p[0] < 0 || p[0] > double(anim::kDurationMax) || p[1] < 0 ||
                 p[1] > double(anim::kChainBlendMax))
+                return false;
+        } else if (op == kAnimClipBatchEasing) {
+            used = 1;
+            if (p[0] != std::floor(p[0]) || p[0] < 0 || p[0] > 2)
+                return false;
+        } else if (op == kAnimClipScale) {
+            used = 1;
+            if (p[0] < 0.25 || p[0] > 4.0 || std::abs(p[0] - 1.0) < 1e-4)
+                return false;
+        } else if (op == kAnimClipPasteToTarget) {
+            used = 2;
+            if (p[0] < 0 || p[0] > double(anim::kDurationMax) || p[1] < 1 ||
+                p[1] > double(0xffffffffu) || p[1] != std::floor(p[1]))
                 return false;
         }
         for (unsigned i = used; i < 7; ++i)

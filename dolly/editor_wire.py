@@ -352,8 +352,13 @@ EXTRA_ACTIONS += CAMERA_EASE_ACTIONS
 #                         pose[0] seconds; 4 duplicate the staged items
 #                         (FX cues at their own times on new FX tracks, strips
 #                         right after the selection end, keys at the playhead
-#                         pose[0] or 0.25 s later). Unused values 0.
-#                         Paste and duplicate are each one Undo step.
+#                         pose[0] or 0.25 s later); 5 batch-set easing pose[0]
+#                         (0..2) on staged keys; 6 reverse staged key times;
+#                         7 space 3+ staged keys evenly per track; 8 scale
+#                         staged key times by pose[0] (0.25..4.0, != 1.0);
+#                         9 paste single-object clipboard onto target uid
+#                         pose[1] at pose[0] seconds. Unused values 0.
+#                         Each mutating op is one Undo step.
 # Exact id: 208 scene_anim_clipboard.
 ANIM_CLIPBOARD_ACTIONS = ("scene_anim_clipboard",)
 EXTRA_ACTIONS += ANIM_CLIPBOARD_ACTIONS
