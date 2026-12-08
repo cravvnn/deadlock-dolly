@@ -4,13 +4,20 @@ on:
   # Keep hosted builds explicitly opt-in; publishing a version tag does not
   # spend GitHub Actions minutes automatically.
   workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign first-party Windows binaries with Azure Artifact Signing
+        type: boolean
+        default: true
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   windows:
     runs-on: windows-2022
+    environment: release-signing
     timeout-minutes: 30
     env:
       # The runner profile exposes %TEMP% through its 8.3 alias (RUNNER~1), and
@@ -37,7 +44,9 @@ jobs:
           cache-dependency-path: native/replay_tracks/go.sum
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: |
+            8.0.x
+            10.0.x
       - name: Install pinned build dependencies
         run: python -m pip install -r requirements-build.txt
       - name: Install TLA+ model checker dependencies
@@ -68,7 +77,63 @@ jobs:
         run: |
           python tools/build_replay_index.py
           python tools/build_replay_tracks.py
-      - name: Test, build and verify Dolly.exe
+      - name: Test, build and stage unsigned binaries for signing
+        if: ${{ inputs.sign }}
+        run: python tools/build_windows.py --stage-unsigned build/signing
+      - name: Azure login (OIDC)
+        if: ${{ inputs.sign }}
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign first-party binaries with Azure Artifact Signing
+        if: ${{ inputs.sign }}
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: https://eus.codesigning.azure.net/
+          signing-account-name: deadlock-dolly-signing
+          certificate-profile-name: dolly-public-trust
+          files-folder: ${{ github.workspace }}\build\signing\sign-input
+          files-folder-filter: exe,dll
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Verify Authenticode signatures on staged binaries
+        if: ${{ inputs.sign }}
+        shell: pwsh
+        run: |
+          $meta = Get-Content -Raw build/signing/stage-meta.json | ConvertFrom-Json
+          if (-not $meta.signable_files -or $meta.signable_files.Count -eq 0) {
+            throw "stage-meta.json listed no signable_files."
+          }
+          foreach ($rel in $meta.signable_files) {
+            $path = Join-Path build/signing/sign-input $rel
+            $sig = Get-AuthenticodeSignature -FilePath $path
+            Write-Host "${rel}: Status=$($sig.Status) Subject=$($sig.SignerCertificate.Subject) TimeStamper=$($sig.TimeStamperCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              throw "Invalid Authenticode signature on ${rel}: $($sig.Status) ($($sig.StatusMessage))"
+            }
+            if (-not $sig.TimeStamperCertificate) {
+              throw "Missing RFC 3161 timestamp on ${rel}"
+            }
+          }
+      - name: Finalize signed release bundle
+        if: ${{ inputs.sign }}
+        run: python tools/build_windows.py --finalize-signed build/signing/sign-input --stage-meta build/signing/stage-meta.json --require-signed
+      - name: Test, build and verify unsigned Dolly.exe
+        if: ${{ !inputs.sign }}
         run: python tools/build_windows.py
       - name: Downloadable release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
