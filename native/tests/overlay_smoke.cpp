@@ -587,24 +587,25 @@ DrawRegions render_regions(IDXGISwapChain* chain, ID3D11Device* device,
     ImGui::SetCurrentContext(screenshot_context);
     const float sx = desc.Width / ImGui::GetIO().DisplaySize.x;
     const float sy = desc.Height / ImGui::GetIO().DisplaySize.y;
-    for (UINT y = 40; y < desc.Height - 140; ++y) {
+    for (UINT y = 0; y < desc.Height; ++y) {
         const auto* row = static_cast<const unsigned char*>(pixels.pData) + y * pixels.RowPitch;
-        for (UINT x = 30; x < desc.Width - 10; ++x) {
+        for (UINT x = 0; x < desc.Width; ++x) {
             const auto* pixel = row + x * 4;
             const bool changed = pixel[0] < 7 || pixel[0] > 13 || pixel[1] < 17 || pixel[1] > 23 ||
                                  pixel[2] < 239 || pixel[2] > 245;
+            if (!changed)
+                continue;
             bool over_ui = false;
             for (const auto* item : screenshot_context->Windows)
-                if (item->Active && x/sx >= item->Pos.x - 20 && x/sx < item->Pos.x + item->Size.x + 20 &&
-                    y/sy >= item->Pos.y - 20 && y/sy < item->Pos.y + item->Size.y + 20)
+                if (item->Active && x / sx >= item->Pos.x - 16 && x / sx < item->Pos.x + item->Size.x + 16 &&
+                    y / sy >= item->Pos.y - 16 && y / sy < item->Pos.y + item->Size.y + 16) {
                     over_ui = true;
-            if (changed) {
-                if (x < 450)
-                    ++result.panel;
-                else if (x > 540 && !over_ui) {
-                    ++result.guides;
+                    break;
                 }
-            }
+            if (over_ui)
+                ++result.panel;
+            else
+                ++result.guides;
         }
     }
     context->Unmap(staging, 0);
@@ -1853,8 +1854,8 @@ int main(int argc, char** argv) {
         }
         const bool rail_hook = argc == 2 && std::strcmp(argv[1], "--rail-hook-check") == 0;
         SetEnvironmentVariableA("DOLLY_UI_LAYOUT_FILE", "none");
-        const unsigned render_width = 1920;
-        const unsigned render_height = 1080;
+        const unsigned render_width = rail_hook ? 1920 : 800;
+        const unsigned render_height = rail_hook ? 1080 : 600;
         {
             // Every function key binds (F1-F24); its chip names it exactly.
             char cap[32]{};
@@ -2090,8 +2091,13 @@ int main(int argc, char** argv) {
         ImGui::SetCurrentContext(screenshot_context);
         const auto* rendered_dock = ImGui::FindWindowByName("##lite-timeline");
         require(rendered_dock != nullptr, "Live Kara transport dock missing");
-        const unsigned sample_x = unsigned(rendered_dock->Pos.x + 12);
-        const unsigned sample_y = unsigned(rendered_dock->Pos.y + 12);
+        const ImVec2 fb_scale = ImGui::GetIO().DisplayFramebufferScale;
+        const float sx = fb_scale.x > 0.f ? fb_scale.x : 1.f;
+        const float sy = fb_scale.y > 0.f ? fb_scale.y : 1.f;
+        const unsigned sample_x =
+            unsigned(std::max(0.f, (rendered_dock->Pos.x + rendered_dock->Size.x * .5f) * sx));
+        const unsigned sample_y =
+            unsigned(std::max(0.f, (rendered_dock->Pos.y + rendered_dock->Size.y * .5f) * sy));
         const auto* sample = static_cast<const unsigned char*>(pixels.pData) +
             std::min(sample_y, texture.Height - 1) * pixels.RowPitch +
             std::min(sample_x, texture.Width - 1) * 4;
