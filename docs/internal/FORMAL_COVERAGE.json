@@ -105,7 +105,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "73a955c7577137689ed8a7de1438ab8da0dfca2ade03a323f5cccc413864cc48",
+      "sha256": "f49112a4ed66719f9579839e6caf4f9a0f59160bc0f76add8324d6be70c66648",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3928,7 +3928,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "515885ed559d925549ebb5297268659a940733247fee4952b8846f8fc98fa899",
+      "sha256": "5bd25f9ffc31eedf170d88ba14b1aa49ad1b25f4b57f4ef0b9405f68edb53154",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -15599,7 +15599,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "515885ed559d925549ebb5297268659a940733247fee4952b8846f8fc98fa899"
+      "owner_utf8_lf_sha256": "5bd25f9ffc31eedf170d88ba14b1aa49ad1b25f4b57f4ef0b9405f68edb53154"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -15810,7 +15810,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "515885ed559d925549ebb5297268659a940733247fee4952b8846f8fc98fa899"
+      "owner_utf8_lf_sha256": "5bd25f9ffc31eedf170d88ba14b1aa49ad1b25f4b57f4ef0b9405f68edb53154"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -15850,7 +15850,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "515885ed559d925549ebb5297268659a940733247fee4952b8846f8fc98fa899"
+      "owner_utf8_lf_sha256": "5bd25f9ffc31eedf170d88ba14b1aa49ad1b25f4b57f4ef0b9405f68edb53154"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -16125,7 +16125,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "515885ed559d925549ebb5297268659a940733247fee4952b8846f8fc98fa899",
+      "owner_utf8_lf_sha256": "5bd25f9ffc31eedf170d88ba14b1aa49ad1b25f4b57f4ef0b9405f68edb53154",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -16248,7 +16248,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "515885ed559d925549ebb5297268659a940733247fee4952b8846f8fc98fa899"
+      "owner_utf8_lf_sha256": "5bd25f9ffc31eedf170d88ba14b1aa49ad1b25f4b57f4ef0b9405f68edb53154"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -17958,6 +17958,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.8.8-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.8.9-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

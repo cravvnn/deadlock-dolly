@@ -294,6 +294,7 @@ class NativeBridge(MediaTransport):
         self._editor_stage_fx_sequence = 0
         self._editor_camera_cuts_sequence = 0
         self._editor_anim_audio_sequence = 0
+        self._editor_anim_wave_sequence = 0
         self._editor_attach_sequence = 0
         self._editor_prop_probe_sequence = 0
         self._shader_loading = False
@@ -344,7 +345,7 @@ class NativeBridge(MediaTransport):
             atomic(ctypes.byref(slot), typ(value))
 
     def _publish_block(self, offset, attr, build):
-        previous = getattr(self, attr)
+        previous = getattr(self, attr, 0)
         odd, even = (previous + 1) & 0xffffffff, (previous + 2) & 0xffffffff
         data = build(odd)
         self._store(offset + 8, odd)

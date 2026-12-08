@@ -669,6 +669,24 @@ class AnimAudioDispatchTests(unittest.TestCase):
             self.assertEqual(unpacked["bin_count"], 2048)
             self.assertEqual(len(unpacked["peaks"]), 2048)
             self.assertEqual(len(unpacked["rms"]), 2048)
+            # End-to-end NativeBridge.configure_anim_audio must publish both DLYAUD01 and DLYWAV01.
+            from dolly import native_bridge
+            buf = bytearray(native_bridge.MAPPING_BYTES)
+            bridge = native_bridge.NativeBridge.create(mapping_factory=lambda _n, _s: buf, start_heartbeat=False)
+            try:
+                seq = bridge.configure_anim_audio({
+                    "track": track, "face_peaks": [], "wave_peaks": peaks, "wave_rms": rms,
+                })
+                self.assertEqual(seq, 2)
+                aud = wire.unpack_anim_audio(buf[wire.ANIM_AUDIO_OFFSET:wire.ANIM_AUDIO_OFFSET + wire.ANIM_AUDIO.size])
+                wav = wire.unpack_anim_wave(buf[wire.ANIM_WAVE_OFFSET:wire.ANIM_WAVE_OFFSET + wire.ANIM_WAVE.size])
+                self.assertEqual(aud["magic"], b"DLYAUD01")
+                self.assertEqual(aud["sequence"], 2)
+                self.assertEqual(wav["magic"], b"DLYWAV01")
+                self.assertEqual(wav["sequence"], 2)
+                self.assertEqual(wav["bin_count"], 2048)
+            finally:
+                bridge.close()
 
     def test_open_face_capture(self):
         app = self.make_app()
