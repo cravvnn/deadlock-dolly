@@ -1,0 +1,92 @@
+[
+  {
+    "name": "room merges ops without checking the sender's role",
+    "replace": [
+      [
+        "/\\ IF CanWrite(p) /\\ (role[p] = \"host\" \\/ ~HeldByOther(p))",
+        "/\\ IF (role[p] = \"host\" \\/ ~HeldByOther(p))"
+      ]
+    ],
+    "expect": "ViewerCannotMutate"
+  },
+  {
+    "name": "room merges a guest's ops on an object another peer has locked",
+    "replace": [
+      [
+        "/\\ IF CanWrite(p) /\\ (role[p] = \"host\" \\/ ~HeldByOther(p))",
+        "/\\ IF CanWrite(p)"
+      ]
+    ],
+    "expect": "LockedEditsBlocked"
+  },
+  {
+    "name": "host override adds a second holder instead of taking the lock",
+    "replace": [
+      [
+        "/\\ holder' = [q \\in Peers |-> q = p]",
+        "/\\ holder' = [holder EXCEPT ![p] = TRUE]"
+      ]
+    ],
+    "expect": "LockExclusivity"
+  },
+  {
+    "name": "kick closes the socket but keeps the peer's locks",
+    "replace": [
+      [
+        "Kick(h, p) == /\\ IsHost(h) /\\ p # h /\\ connected[p] /\\ Depart(p)\n              /\\ holder' = NoLocks({p})",
+        "Kick(h, p) == /\\ IsHost(h) /\\ p # h /\\ connected[p] /\\ Depart(p)\n              /\\ holder' = holder"
+      ]
+    ],
+    "expect": "DisconnectReleasesLocks"
+  },
+  {
+    "name": "demotion to viewer keeps the peer's locks",
+    "replace": [
+      [
+        "/\\ holder' = IF r = \"viewer\" THEN NoLocks({p}) ELSE holder",
+        "/\\ holder' = holder"
+      ]
+    ],
+    "expect": "ViewerHoldsNoLocks"
+  },
+  {
+    "name": "viewer may acquire a soft-lock",
+    "replace": [
+      [
+        "Acquire(p) == /\\ connected[p] /\\ CanWrite(p) /\\ ~holder[p]",
+        "Acquire(p) == /\\ connected[p] /\\ ~holder[p]"
+      ]
+    ],
+    "expect": "ViewerHoldsNoLocks"
+  },
+  {
+    "name": "departing host hands the room to nobody",
+    "replace": [
+      [
+        "/\\ role' = IF role[p] = \"host\" /\\ Live \\ {p} # {}",
+        "/\\ role' = IF FALSE"
+      ]
+    ],
+    "expect": "OneHost"
+  },
+  {
+    "name": "refused op is dropped without restoring the sender's replica",
+    "replace": [
+      [
+        "ELSE /\\ inbox' = [inbox EXCEPT ![p] = Append(@, <<\"revert\", canon>>)]",
+        "ELSE /\\ inbox' = inbox"
+      ]
+    ],
+    "expect": "Convergence"
+  },
+  {
+    "name": "kept op reaches other peers but the sender never confirms it",
+    "replace": [
+      [
+        "/\\ inbox' = Fanout(<<\"op\", op>>)",
+        "/\\ inbox' = [q \\in Peers |-> IF connected[q] /\\ q # p THEN Append(inbox[q], <<\"op\", op>>) ELSE inbox[q]]"
+      ]
+    ],
+    "expect": "Convergence"
+  }
+]

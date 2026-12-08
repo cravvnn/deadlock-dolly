@@ -1,0 +1,17 @@
+name = "dolly-collab-relay"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# Free plan friendly: no paid features, logs off by default.
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "COLLAB_ROOM"
+class_name = "CollabRoom"
+
+# SQLite-backed Durable Objects are the storage backend available on the
+# Workers Free plan. Never change this tag once deployed; add a new
+# migration instead.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CollabRoom"]

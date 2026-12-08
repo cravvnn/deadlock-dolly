@@ -1,0 +1,24 @@
+{
+  "name": "dolly-collab-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stage Mode multi-user collab relay for Deadlock Dolly (Cloudflare Workers + SQLite Durable Objects)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.1"
+  },
+  "allowScripts": {
+    "esbuild": true,
+    "workerd": true
+  }
+}
