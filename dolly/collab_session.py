@@ -20,6 +20,16 @@ namespaced keys (``collab_protocol.ID_NAMESPACES``). This module maps a
   strips;
 * ``stage:meta`` the host's map, map-events switch and replay pre-roll.
 
+The Anim timeline, shot cameras and cuts are *per player* in a room: the
+session stores this user's under ``tl:<peer id>:*`` (``tl:5:strip:x`` is
+``anim_strip:x``; ``collab_protocol.split_timeline_key``), so one person's
+timeline never overwrites another's. Only the scene, weather, sky & fog and
+``stage:meta`` are one shared set. Following a peer with ``mirror_timeline``
+on shows that peer's timeline live ("True Follow"); this user's own is kept
+aside and put back when the follow ends. ``copy_peer_timeline`` copies a
+peer's timeline into this user's own (one Undo step), and the host's
+``push_timeline_to_room`` (``stage:timeline_push``) has every peer do that.
+
 Everything the UI touches happens on the thread that calls :meth:`poll`
 (Tk's). The network thread only posts snapshots and events into a queue:
 
@@ -90,6 +100,10 @@ _COLOR_FIELDS = ("fog_color", "sky_tint")
 ANIM_LISTS = (("clips", "anim_strip"), ("poses", "anim_pose"), ("moves", "anim_move"), ("fx", "anim_fx"))
 _ANIM_NAMESPACES = {ns: name for name, ns in ANIM_LISTS}
 _CAMERA_NAMESPACES = ("cam", "anim_cut")
+# Project fields one player's timeline holds (Anim timeline, shot cameras, cuts).
+TIMELINE_FIELDS = ("anim_timeline", "keyframes", "cameras", "camera_cuts", "active_camera_id")
+TIMELINE_DOMAINS = frozenset({"anim", "cameras"})
+TIMELINE_PUSH_KEY = "stage:timeline_push"
 
 
 # Project <-> Stage state ------------------------------------------------------------
@@ -347,6 +361,10 @@ def _domain_of(key: str) -> str:
         return "anim"
     if key == "stage:meta":
         return "stage"
+    if key == TIMELINE_PUSH_KEY:
+        return "push"
+    if key.startswith(cp.TIMELINE_NAMESPACE + ":"):
+        return "timeline"
     namespace = key.split(":", 1)[0]
     if namespace in ("scene", "rig"):
         return "scene"
@@ -542,6 +560,76 @@ def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None
     return replace(project, **updates) if updates else project
 
 
+# Per-player timelines ---------------------------------------------------------------
+
+def is_shared_key(key: str) -> bool:
+    """A key of the room's one shared set (scene, rigs, weather, sky & fog, stage:meta)."""
+    return cp.is_valid_key(key) and _domain_of(key) in ("scene", "weather", "stage")
+
+
+def shared_flat(flat: Mapping) -> dict:
+    return {key: value for key, value in flat.items() if is_shared_key(key)}
+
+
+def timeline_flat(project) -> dict:
+    """A project's timeline (Anim timeline, shot cameras, cuts) as single-timeline keys."""
+    flat: dict = {}
+    flat.update(_anim_items(getattr(project, "anim_timeline", None)))
+    flat.update(_camera_items(project))
+    return {key: value for key, value in flat.items() if cp.is_valid_key(key)}
+
+
+def owned_timeline(flat: Mapping, owner: int) -> dict:
+    """``tl:<owner>:*`` keys of ``flat`` -> single-timeline keys (``anim_strip:x`` ...)."""
+    out = {}
+    for key, value in flat.items():
+        parsed = cp.split_timeline_key(key)
+        if parsed is not None and parsed[0] == owner:
+            out[parsed[1]] = value
+    return out
+
+
+def timeline_to_owner(flat: Mapping, owner: int) -> dict:
+    """Single-timeline keys -> ``tl:<owner>:*`` keys (anything else is dropped)."""
+    out = {}
+    for key, value in flat.items():
+        room_key = cp.timeline_key(owner, key)
+        if room_key is not None and cp.is_valid_key(room_key):
+            out[room_key] = value
+    return out
+
+
+def timeline_owners(flat: Mapping) -> set[int]:
+    """Every peer id with at least one ``tl:<id>:*`` key in ``flat``."""
+    owners = set()
+    for key in flat:
+        owner = cp.timeline_owner(key)
+        if owner:
+            owners.add(owner)
+    return owners
+
+
+def timeline_snapshot(project) -> dict:
+    """The project's timeline fields (``TIMELINE_FIELDS``), as fresh lists."""
+    out = {}
+    for name in TIMELINE_FIELDS:
+        value = getattr(project, name, None)
+        if name == "anim_timeline":
+            out[name] = copy.deepcopy(value) if isinstance(value, dict) else {}
+        elif name == "active_camera_id":
+            out[name] = int(value or 0)
+        else:
+            out[name] = list(value or ())
+    return out
+
+
+def timeline_fields_from_items(project, items: Mapping) -> dict:
+    """Single-timeline keys -> the project fields they describe (an empty timeline when none)."""
+    fields = {"anim_timeline": _anim_from_items(items)}
+    fields.update(_cameras_from_items(project, items))
+    return fields
+
+
 def _merge(items: dict, changes: Mapping, accept: Callable[[str], bool]) -> None:
     for key, value in changes.items():
         if not accept(key):
@@ -641,8 +729,15 @@ class CollabSession:
                  on_project_changed: Callable[[Any, set], Any] | None = None,
                  map_getter: Callable[[], str] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 client_options: Mapping | None = None, server_options: Mapping | None = None):
+                 client_options: Mapping | None = None, server_options: Mapping | None = None,
+                 native_follow: bool = False, mirror_timeline: bool = True):
+        """``native_follow``: the game drives Follow itself from DLYPER01 (every frame),
+        so the session moves the camera only for Jump, Summon and the one clean
+        sync when a follow stops. Off, the session eases the camera at 5 Hz."""
         self.display_name = display_name or "Player"
+        self.native_follow = bool(native_follow)
+        self.mirror_timeline = bool(mirror_timeline)
+        self.local_playback = {"playing": False, "playhead_s": 0.0, "loop": False, "duration_s": 0.0}
         self.relay_url = relay_url or cp.relay_url()
         self.lan_port = int(lan_port)
         self.lan_host = f"127.0.0.1:{self.lan_port}"
@@ -707,6 +802,14 @@ class CollabSession:
         self._missing_models: list[str] = []
         self._missing_sky = ""
         self._share_url = ""
+        # True Follow: this user's own timeline while a followed peer's is shown.
+        self._own_timeline_backup: dict | None = None
+        self._mirror_peer = 0
+        self._mirror_applied: tuple | None = None
+        self._mirror_snapshots: list[dict] = []
+        self._mirror_suspended = 0
+        self._push_seq_seen: int | None = None
+        self._synced_role: str | None = None
 
     @property
     def connected(self) -> bool:
@@ -722,6 +825,17 @@ class CollabSession:
 
     def can_edit(self) -> bool:
         return self.connected and self.role in cp.WRITE_ROLES
+
+    @property
+    def mirroring_timeline(self) -> bool:
+        """Whether ``app.project`` shows the followed peer's timeline instead of this user's."""
+        return bool(self._mirror_peer)
+
+    def peer_name(self, peer_id: int) -> str:
+        return (self.peer(int(peer_id or 0)) or {}).get("name") or f"Peer {peer_id}"
+
+    def mirror_peer_name(self) -> str:
+        return self.peer_name(self._mirror_peer) if self._mirror_peer else ""
 
     def is_read_only_viewer(self) -> bool:
         return self.connected and self.role == cp.ROLE_VIEWER
@@ -750,6 +864,42 @@ class CollabSession:
             self.lan_port = int(lan_port)
         if passcode is not None:
             self.passcode = passcode
+
+    def set_display_name(self, name: str) -> str:
+        """Rename this user; a connected session tells the room at once (presence ``name``)."""
+        clean = cp.clamp_string(name, cp.MAX_NAME_CHARS)
+        clean = "".join(ch for ch in clean if ch.isprintable()).strip()
+        if not clean:
+            raise ValueError("Enter a display name")
+        self.display_name = clean
+        if self.connected:
+            self._send_presence(self.clock(), force=True)
+        return clean
+
+    def set_passcode(self, passcode: str) -> None:
+        """The passcode the next host / join uses ("" clears it)."""
+        text = str(passcode or "")
+        if len(text) > cp.MAX_PASSCODE_CHARS:
+            raise ValueError(f"A passcode holds at most {cp.MAX_PASSCODE_CHARS} characters")
+        self.passcode = text
+
+    def set_timeline_mirror(self, enabled: bool) -> None:
+        """Turn True Follow's timeline mirroring on or off (it applies at once)."""
+        self.mirror_timeline = bool(enabled)
+        self._mirror_suspended = 0
+        self._update_mirror()
+
+    def set_local_playback(self, *, playing: bool, playhead_s: float, loop: bool = False,
+                           duration_s: float = 0.0) -> None:
+        """This user's live Anim playback (from the game's Anim clock), shared in presence."""
+        def seconds(value):
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return 0.0
+            return min(max(number, 0.0), cp.MAX_TIMELINE_SECONDS) if math.isfinite(number) else 0.0
+        self.local_playback = {"playing": bool(playing), "playhead_s": seconds(playhead_s),
+                               "loop": bool(loop), "duration_s": seconds(duration_s)}
 
     # -- loop thread -------------------------------------------------------------
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
@@ -850,6 +1000,7 @@ class CollabSession:
                serve: tuple[str, int] | None = None) -> concurrent.futures.Future:
         if self.active:
             raise RuntimeError("Leave the current Stage Collab room first")
+        self._restore_own_timeline()
         if self._thread is not None:
             self._stop_loop(self.STOP_TIMEOUT_S)
         with self._lock:
@@ -865,7 +1016,9 @@ class CollabSession:
         self.room_map = map_name
         if project is None and self.app is not None:
             project = self.app.project
-        initial = project_to_flat(project, map_name=map_name) if project is not None else {}
+        # Only the shared set: this user's timeline goes out under ``tl:<peer id>``
+        # once the room has given the peer id (``_sync_own_timeline``).
+        initial = shared_flat(project_to_flat(project, map_name=map_name)) if project is not None else {}
         # The view both sides agree on: what this project holds. The host seeds
         # the room with it; a guest's first room snapshot is diffed against it,
         # which replaces the guest's Stage with the room's.
@@ -992,6 +1145,10 @@ class CollabSession:
                             "dragging_uid": cp.parse_uid(message.get("dragging_uid")),
                             "follow_peer_id": cp.parse_uid(message.get("follow_peer_id")),
                             "activity": cp.clamp_string(message.get("activity"), cp.MAX_ACTIVITY_CHARS),
+                            "playhead_s": cp.clamp_seconds(message.get("playhead_s")) or 0.0,
+                            "duration_s": cp.clamp_seconds(message.get("duration_s")) or 0.0,
+                            "playing": message.get("playing") is True,
+                            "loop": message.get("loop") is True,
                         }
             elif kind in (cp.T_PEERS, cp.T_LOCKS, cp.T_WELCOME):
                 self._room_from_client(client)
@@ -1072,6 +1229,7 @@ class CollabSession:
                 future.add_done_callback(stop)
                 self._loop = self._thread = None
         self._set_uid_lane(None)
+        self._restore_own_timeline()
         was = self.state
         with self._lock:
             self._reset_room()
@@ -1083,10 +1241,27 @@ class CollabSession:
         self.leave(wait=True, timeout=2.0, notice="")
 
     # -- local edits -----------------------------------------------------------------
+    def _own_timeline_project(self, project):
+        """``project`` holding this user's own timeline (the kept one while mirroring)."""
+        if self._mirror_peer and self._own_timeline_backup is not None:
+            return replace(project, **self._own_timeline_backup)
+        return project
+
     def _local_flat(self, project) -> dict:
+        """What the room should hold after this user's edits in ``project``.
+
+        The shared set comes from ``project``; this user's own timeline goes
+        under ``tl:<peer id>``; other peers' timelines and the host's
+        timeline push are carried over unchanged (never this user's to delete).
+        """
         meta = dict(self._last_flat.get("stage:meta") or {})
-        flat = project_to_flat(project, map_name=meta.get("map_name", ""),
-                               map_events_paused=bool(meta.get("map_events_paused", False)))
+        flat = shared_flat(project_to_flat(project, map_name=meta.get("map_name", ""),
+                                           map_events_paused=bool(meta.get("map_events_paused", False))))
+        if self.peer_id:
+            flat.update(timeline_to_owner(timeline_flat(self._own_timeline_project(project)), self.peer_id))
+        for key, value in self._last_flat.items():
+            if key not in flat and not is_shared_key(key) and cp.timeline_owner(key) != self.peer_id:
+                flat[key] = value
         if (self._missing_sky and flat.get("atmo:sky_path") == ""
                 and self._last_flat.get("atmo:sky_path") == self._missing_sky):
             # The room's custom sky is not on this machine: keep the room's
@@ -1112,14 +1287,19 @@ class CollabSession:
             return
         self._last_sync_at = self.clock()
         self._synced_project = project
-        changes = diff_flat(self._last_flat, self._local_flat(project))
+        changes = {key: value for key, value in diff_flat(self._last_flat, self._local_flat(project)).items()
+                   if cp.may_write_key(key, self.peer_id, self.role)}
         if not changes:
             return
         if not self.can_edit():
-            # A Viewer's edit never reaches the room; put the room's values back
-            # (ShotHistory.rebase drops the now-identical Undo step).
+            # A Viewer's Stage edit never reaches the room; put the room's values
+            # back (ShotHistory.rebase drops the now-identical Undo step). Their
+            # own timeline stays theirs and goes out once they may edit.
+            shared = {key: value for key, value in changes.items() if not cp.timeline_owner(key)}
+            if not shared:
+                return
             self.notice = "Read-only: you are a Viewer in this room."
-            revert = {key: self._last_flat.get(key, DELETE) for key in changes}
+            revert = {key: self._last_flat.get(key, DELETE) for key in shared}
             self._apply_to_app(revert, self._last_flat)
             return
         locked = self._locked_keys(changes)
@@ -1132,6 +1312,11 @@ class CollabSession:
             self._apply_to_app(revert, self._last_flat)
             if not changes:
                 return
+        self._send_changes(changes)
+
+    def _send_changes(self, changes: Mapping) -> None:
+        """Record ``changes`` as this user's view of the room and send them (one batch)."""
+        changes = dict(changes)
         self._next_batch += 1
         batch = self._next_batch
         self._local_batches[batch] = set(changes)
@@ -1185,7 +1370,13 @@ class CollabSession:
         for batch in [b for b in self._local_batches if b <= applied]:
             del self._local_batches[batch]
         inflight = set().union(*self._local_batches.values()) if self._local_batches else set()
-        remote = {key: value for key, value in flat.items() if cp.is_valid_key(key)}
+        # Single-timeline keys (anim_*, cam:) from a pre-per-player Dolly are
+        # nobody's timeline here: never applied, never deleted.
+        remote = {key: value for key, value in flat.items()
+                  if cp.is_valid_key(key) and _domain_of(key) not in TIMELINE_DOMAINS}
+        if self._push_seq_seen is None:
+            # A push already in the room when this user joined is not for them.
+            self._push_seq_seen = _push_seq(remote.get(TIMELINE_PUSH_KEY))
         changes = {key: value for key, value in diff_flat(self._last_flat, remote).items() if key not in inflight}
         if not changes:
             return
@@ -1200,21 +1391,43 @@ class CollabSession:
         self._check_models(changes)
         self._apply_to_app(changes, remote)
         self._check_sky(changes)
+        if self._mirror_peer and any(cp.timeline_owner(key) == self._mirror_peer for key in changes):
+            self._apply_mirror()   # the followed peer edited their timeline: show it live
+        if TIMELINE_PUSH_KEY in changes:
+            self._on_timeline_push(changes[TIMELINE_PUSH_KEY])
 
     def _apply_to_app(self, changes: Mapping, context: Mapping) -> None:
+        """Patch room-keyed ``changes`` into ``app.project`` and every Undo state.
+
+        Shared keys always apply; this user's own ``tl:<peer id>:*`` keys apply
+        as the project's timeline (into the kept timeline while mirroring a
+        followed peer); other peers' timelines never touch the project.
+        """
         app = self.app
         if app is None or not changes:
             return
+        shared = {key: value for key, value in changes.items() if is_shared_key(key)}
+        mine = owned_timeline(changes, self.peer_id) if self.peer_id else {}
+        if not shared and not mine:
+            return
+        context = {**shared_flat(context), **(owned_timeline(context, self.peer_id) if self.peer_id else {})}
+        history_changes = {**shared, **mine}
+        changes = shared if self._mirror_peer else history_changes
         self._applying_remote = True
         try:
+            if self._mirror_peer and mine and self._own_timeline_backup is not None:
+                kept = apply_flat_changes(replace(app.project, **self._own_timeline_backup), mine, context)
+                self._own_timeline_backup = timeline_snapshot(kept)
             project = apply_flat_changes(app.project, changes, context)
             domains = changed_domains(changes)
             history = getattr(app, "shot_history", None)
             if history is not None and hasattr(history, "rebase"):
                 # Remote cameras renumber the shot's keys: queued native actions
                 # carrying the old camera-list revision must go stale.
-                history.rebase(lambda state: apply_flat_changes(state, changes, context),
-                               advance_revision="cameras" in domains)
+                history.rebase(lambda state: apply_flat_changes(state, history_changes, context),
+                               advance_revision="cameras" in changed_domains(history_changes))
+            if not changes:
+                return
             app.project = project
             self._synced_project = project
             if hasattr(app, "dirty"):
@@ -1281,8 +1494,11 @@ class CollabSession:
         if callable(self.camera_getter):
             with contextlib.suppress(Exception):
                 self.set_camera_pose(self.camera_getter())
+        playback = self.local_playback
         signature = (tuple(self._camera_pose) if self._camera_pose else None, self.selected_uid,
-                     self.dragging_uid, self.follow_peer_id, self.activity)
+                     self.dragging_uid, self.follow_peer_id, self.activity, self.display_name,
+                     playback["playing"], round(playback["playhead_s"], 3), playback["loop"],
+                     round(playback["duration_s"], 3))
         keepalive = bool(self.dragging_uid) and now - self._last_presence_at >= self.DRAG_KEEPALIVE_S
         if signature == self._last_presence and not force and not keepalive:
             return   # holding still: nothing goes out (a held drag lock is renewed every few seconds)
@@ -1294,7 +1510,9 @@ class CollabSession:
             return
         self._submit(client.presence(pose=self._camera_pose, selected_uid=self.selected_uid,
                                      dragging_uid=self.dragging_uid, follow_peer_id=self.follow_peer_id,
-                                     activity=self.activity))
+                                     activity=self.activity, playhead_s=playback["playhead_s"],
+                                     duration_s=playback["duration_s"], playing=playback["playing"],
+                                     loop=playback["loop"], name=self.display_name))
 
     # -- locks ---------------------------------------------------------------------------
     def _lock_entry(self, uid: int):
@@ -1421,7 +1639,13 @@ class CollabSession:
         return pose
 
     def follow(self, peer_id: int) -> None:
-        """Follow ``peer_id``'s camera (0 stops following)."""
+        """Follow ``peer_id``'s camera (0 stops following).
+
+        With ``native_follow`` the game moves the camera itself every frame
+        and leaves its live manual pose right where the ride ended, so
+        unfollowing needs no teleport round-trip. With ``mirror_timeline`` the
+        followed peer's timeline is shown live until the follow ends.
+        """
         peer_id = int(peer_id or 0)
         if peer_id and peer_id == self.peer_id:
             raise ValueError("You cannot follow yourself")
@@ -1430,8 +1654,13 @@ class CollabSession:
         self.follow_peer_id = peer_id
         self._follow_applied = None
         self._follow_at = -1e9
+        self._mirror_suspended = 0
         name = (self.peer(peer_id) or {}).get("name") if peer_id else ""
-        self.notice = f"Following {name}." if peer_id else "Stopped following."
+        self._update_mirror()
+        if peer_id:
+            self.notice = f"Following {name}" + (" (viewing their timeline)." if self._mirror_peer else ".")
+        else:
+            self.notice = "Stopped following."
 
     def _move_camera(self, pose: list[float], *, force: bool = False) -> None:
         """Move this camera to ``pose``. ``force`` (Jump, Summon, the last Follow step)
@@ -1454,6 +1683,8 @@ class CollabSession:
             self.follow_peer_id = 0
             self.notice = "The collaborator you followed left."
             return
+        if self.native_follow:
+            return   # the game follows from DLYPER01 every frame; no 5 Hz teleports
         target = self.peer_pose(self.follow_peer_id)
         if target is None or now - self._follow_at < self.FOLLOW_INTERVAL_S:
             return
@@ -1472,6 +1703,165 @@ class CollabSession:
         self._follow_at = now
         with contextlib.suppress(Exception):
             self._move_camera(smoothed, force=final)
+
+    # -- per-player timelines ------------------------------------------------------------
+    def _notify_timeline(self, project) -> None:
+        app = self.app
+        app.project = project
+        self._synced_project = project
+        if callable(self.on_project_changed):
+            self._applying_remote = True
+            try:
+                self.on_project_changed(project, {"anim", "cameras"})
+            except Exception:  # noqa: BLE001 - a refresh failure must never take the UI down
+                LOG.exception("collab: could not refresh after a timeline change")
+            finally:
+                self._applying_remote = False
+
+    def _mirror_target(self) -> int:
+        if not (self.connected and self.mirror_timeline and self.follow_peer_id):
+            return 0
+        if self._mirror_suspended == self.follow_peer_id or self.peer(self.follow_peer_id) is None:
+            return 0
+        return self.follow_peer_id
+
+    def _update_mirror(self) -> None:
+        """Start, switch or end True Follow's timeline mirror to match the follow state."""
+        target = self._mirror_target() if self.app is not None else 0
+        if target == self._mirror_peer:
+            if target and self._mirror_applied is not None and self._mirror_fields() != self._mirror_applied:
+                self._apply_mirror()   # Undo or the desktop replaced the shown timeline
+            return
+        if self._mirror_peer:
+            self._restore_own_timeline()
+        if target and getattr(self.app, "project", None) is not None:
+            self._own_timeline_backup = timeline_snapshot(self.app.project)
+            self._mirror_peer = target
+            self._mirror_snapshots = []
+            self._apply_mirror()
+
+    def _mirror_fields(self) -> tuple:
+        project = getattr(self.app, "project", None)
+        return tuple(id(getattr(project, name, None)) for name in TIMELINE_FIELDS[:-1])
+
+    def _apply_mirror(self) -> None:
+        """Show the followed peer's timeline (``tl:<peer>:*``): no Undo step, never synced back."""
+        app = self.app
+        if app is None or not self._mirror_peer:
+            return
+        try:
+            fields = timeline_fields_from_items(app.project, owned_timeline(self._last_flat, self._mirror_peer))
+        except (ValueError, TypeError, KeyError) as exc:
+            LOG.warning("collab: could not show %s's timeline: %s", self.mirror_peer_name(), exc)
+            return
+        project = replace(app.project, **fields)
+        snapshot = timeline_snapshot(project)
+        if snapshot not in self._mirror_snapshots:
+            self._mirror_snapshots = (self._mirror_snapshots + [snapshot])[-32:]
+        self._notify_timeline(project)
+        self._mirror_applied = self._mirror_fields()
+
+    def _restore_own_timeline(self) -> None:
+        """End the mirror: put this user's own timeline back (and into any Undo state
+        recorded while the followed peer's timeline was shown)."""
+        backup, mirrors = self._own_timeline_backup, self._mirror_snapshots
+        self._mirror_peer = 0
+        self._own_timeline_backup = None
+        self._mirror_applied = None
+        self._mirror_snapshots = []
+        app = self.app
+        if backup is None or app is None or getattr(app, "project", None) is None:
+            return
+        history = getattr(app, "shot_history", None)
+        if mirrors and history is not None and hasattr(history, "rebase"):
+            def own(state):
+                return replace(state, **backup) if timeline_snapshot(state) in mirrors else state
+            with contextlib.suppress(Exception):
+                history.rebase(own)
+        self._notify_timeline(replace(app.project, **backup))
+
+    def copy_peer_timeline(self, peer_id: int, *, notice: str | None = None) -> None:
+        """Copy ``peer_id``'s timeline into this user's own, as one Undo step.
+
+        A mirror of that timeline ends (the follow goes on), so the copy can be
+        edited at once.
+        """
+        peer_id = int(peer_id or 0)
+        app = self.app
+        if not self.connected or app is None:
+            raise ConnectionError("Not connected to a Stage Collab room")
+        if not self.can_edit():
+            raise PermissionError("Read-only: Viewers cannot change their timeline in this room")
+        if not peer_id or peer_id == self.peer_id:
+            raise ValueError("Pick another collaborator's timeline to copy")
+        items = owned_timeline(self._last_flat, peer_id)
+        if not items:
+            raise ValueError(f"{self.peer_name(peer_id)} has no timeline to copy yet")
+        if self._mirror_peer:
+            self._mirror_suspended = self.follow_peer_id
+            self._restore_own_timeline()
+        fields = timeline_fields_from_items(app.project, items)
+        project = replace(app.project, **fields)
+        history = getattr(app, "shot_history", None)
+        if history is not None and hasattr(history, "record"):
+            history.record(project)
+        if hasattr(app, "dirty"):
+            app.dirty = True
+        self._notify_timeline(project)
+        self.sync_local_project(project, force=True)
+        self.notice = notice or f"Copied {self.peer_name(peer_id)}'s timeline into yours."
+
+    def push_timeline_to_room(self) -> concurrent.futures.Future | None:
+        """Host: every peer copies the host's timeline into their own (``stage:timeline_push``)."""
+        self._require_host()
+        if self.app is not None and getattr(self.app, "project", None) is not None:
+            self._pending_project = self.app.project
+            self._flush_local()   # the room holds the host's latest timeline first
+        if not owned_timeline(self._last_flat, self.peer_id):
+            raise ValueError("Your timeline is empty; there is nothing to push")
+        seq = max(_push_seq(self._last_flat.get(TIMELINE_PUSH_KEY)), self._push_seq_seen or 0) + 1
+        self._push_seq_seen = seq
+        self._send_changes({TIMELINE_PUSH_KEY: {"from_peer_id": self.peer_id, "seq": seq}})
+        self.notice = "Pushed your timeline to everyone in the room."
+        return None
+
+    def _on_timeline_push(self, value: Any) -> None:
+        seq = _push_seq(value)
+        source = cp.parse_uid(value.get("from_peer_id")) if isinstance(value, dict) else 0
+        if seq <= (self._push_seq_seen or 0):
+            return
+        self._push_seq_seen = seq
+        if not source or source == self.peer_id:
+            return
+        if (self.peer(source) or {}).get("role") != cp.ROLE_HOST:
+            return
+        name = self.peer_name(source)
+        if not self.can_edit():
+            self.notice = f"{name} shared their timeline (follow them to watch it)."
+            return
+        try:
+            self.copy_peer_timeline(source, notice=f"Host shared their timeline: {name}'s is now yours "
+                                                   "(Undo puts yours back).")
+        except (ValueError, PermissionError, ConnectionError) as exc:
+            self.notice = str(exc)
+
+    def _sync_own_timeline(self) -> None:
+        """Send this user's whole timeline under the current peer id (join, reconnect, promotion)."""
+        app = self.app
+        if app is not None and getattr(app, "project", None) is not None and self.connected:
+            self._pending_project = app.project
+            self._flush_local()
+
+    def _has_own_timeline(self) -> bool:
+        project = getattr(self.app, "project", None)
+        if project is None:
+            return False
+        if self._mirror_peer and self._own_timeline_backup is not None:
+            source = self._own_timeline_backup
+            return bool(source["anim_timeline"] or source["keyframes"] or source["cameras"]
+                        or source["camera_cuts"])
+        return bool(getattr(project, "anim_timeline", None) or getattr(project, "keyframes", None)
+                    or getattr(project, "cameras", None) or getattr(project, "camera_cuts", None))
 
     # -- sharing -------------------------------------------------------------------------
     def share_text(self) -> str:
@@ -1495,10 +1885,18 @@ class CollabSession:
                 self._pending_project = current
             if self._pending_project is not None and now - self._last_sync_at >= self.SYNC_INTERVAL_S:
                 self._flush_local()
+            if self.role != self._synced_role:
+                # Promoted to Editor (or joined): the room gets this user's timeline.
+                self._synced_role = self.role
+                if self.can_edit():
+                    self._sync_own_timeline()
             self._apply_remote()
             self._expire_drag(now)
             self._send_presence(now)
             self._follow_tick(now)
+            self._update_mirror()
+        elif self._mirror_peer:
+            self._restore_own_timeline()
         self._publish_block(now)
 
     def _drain_events(self) -> None:
@@ -1511,6 +1909,7 @@ class CollabSession:
                 # New uids and Stage FX cue ids go in this peer's lane (UI thread only).
                 if self.connected and payload:
                     self._set_uid_lane(int(payload))
+                    self._sync_own_timeline()
             elif kind == "summon":
                 pose = payload.get("pose")
                 if pose is not None:
@@ -1536,24 +1935,36 @@ class CollabSession:
         for uid, info in locks.items():
             if isinstance(info, dict) and info.get("peer_id"):
                 lock_by_owner.setdefault(int(info["peer_id"]), int(uid))
+        owners = timeline_owners(self._last_flat)
         for peer in peers_info:
             pid = int(peer.get("peer_id") or 0)
             flags = 0
+            name = peer.get("name", "")
             if pid == self.peer_id:
                 flags |= cw.PEER_IS_SELF
+                name = self.display_name or name
+                playback = self.local_playback
+                has_timeline = self._has_own_timeline()
                 row = {"pose": self._camera_pose, "selected_uid": self.selected_uid,
                        "dragging_uid": self.dragging_uid, "follow_peer_id": self.follow_peer_id,
                        "activity": self.activity}
             else:
                 info = presence.get(pid) or {}
+                playback = info
+                has_timeline = pid in owners
                 row = {"pose": info.get("pose"), "selected_uid": info.get("selected_uid", 0),
                        "dragging_uid": info.get("dragging_uid") or lock_by_owner.get(pid, 0),
                        "follow_peer_id": info.get("follow_peer_id", 0),
                        "activity": info.get("activity") or peer.get("activity", "")}
             if self.peer_id and row["follow_peer_id"] == self.peer_id and pid != self.peer_id:
                 flags |= cw.PEER_FOLLOWING_ME
+            timeline_flags = ((cw.PEER_TL_PLAYING if playback.get("playing") else 0)
+                              | (cw.PEER_TL_LOOP if playback.get("loop") else 0)
+                              | (cw.PEER_TL_HAS_TIMELINE if has_timeline else 0))
             rows.append({**row, "peer_id": pid, "role": peer.get("role"), "flags": flags,
-                         "color": peer.get("color", 0), "name": peer.get("name", "")})
+                         "color": peer.get("color", 0), "name": name,
+                         "playhead_s": playback.get("playhead_s", 0.0),
+                         "duration_s": playback.get("duration_s", 0.0), "timeline_flags": timeline_flags})
         flags = 0
         if self.follow_peer_id:
             flags |= cw.FLAG_FOLLOW_ACTIVE
@@ -1561,6 +1972,10 @@ class CollabSession:
             flags |= cw.FLAG_HAS_PASSCODE
         if self.warning:
             flags |= cw.FLAG_HAS_WARNING
+        if self._mirror_peer:
+            flags |= cw.FLAG_MIRROR_TIMELINE
+        if self.mirror_timeline:
+            flags |= cw.FLAG_MIRROR_PREF
         notice = self.warning or self.notice
         if self.is_read_only_viewer() and not self.warning:
             notice = "Read-only: you are a Viewer"
@@ -1601,6 +2016,11 @@ class CollabSession:
         self._last_block = None
 
 
+def _push_seq(value: Any) -> int:
+    """The ``seq`` of a ``stage:timeline_push`` value (0 when absent or invalid)."""
+    return cp.parse_uid(value.get("seq")) if isinstance(value, dict) else 0
+
+
 def _error_text(exc: BaseException) -> str:
     from .collab_ws import CollabError
     if isinstance(exc, CollabError):
@@ -1631,5 +2051,6 @@ def _room_error_text(payload: Mapping) -> str:
 
 __all__ = [
     "CollabSession", "DELETE", "apply_flat_changes", "apply_stage_state_to_project", "changed_domains",
-    "diff_flat", "project_to_flat", "project_to_stage_state",
+    "diff_flat", "project_to_flat", "project_to_stage_state", "owned_timeline", "shared_flat",
+    "timeline_flat", "timeline_to_owner", "timeline_fields_from_items", "TIMELINE_PUSH_KEY",
 ]

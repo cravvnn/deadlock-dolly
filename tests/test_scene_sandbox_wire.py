@@ -822,6 +822,27 @@ class LightModeTests(DispatchTests):
         with self.assertRaises(ValueError):
             self.dispatch(app, "scene_sandbox_set_flags", 0, [11 | 128, 0, 0, 0, 0, 0, 0])
 
+    def test_outliner_eye_toggles_a_hero_with_the_rig_bit(self):
+        """The Outliner echoes a hero row's flags (rig bit 4 set) with Visible toggled."""
+        from dolly import object_picker as picks
+        app = self.make_app()
+        app.project = picks.place_stock_prop(Project(name="Heroes"), "models/heroes/atlas/atlas.vmdl_c",
+                                             [0.0, 0.0, 0.0])
+        flags = object_wire.scene_row_flags(app.project.objects[0])
+        self.assertTrue(flags & object_wire.SCENE_SANDBOX_ROW_FLAG_RIG)
+        self.assertTrue(flags & object_wire.SCENE_SANDBOX_ROW_FLAG_VISIBLE)
+        self.dispatch(app, "scene_sandbox_set_flags", 0,
+                      [flags & ~object_wire.SCENE_SANDBOX_ROW_FLAG_VISIBLE, 0, 0, 0, 0, 0, 0])
+        self.assertFalse(app.project.objects[0].visible)
+        hidden = object_wire.scene_row_flags(app.project.objects[0])
+        self.assertTrue(hidden & object_wire.SCENE_SANDBOX_ROW_FLAG_RIG)
+        self.dispatch(app, "scene_sandbox_set_flags", 0,
+                      [hidden | object_wire.SCENE_SANDBOX_ROW_FLAG_VISIBLE, 0, 0, 0, 0, 0, 0])
+        self.assertTrue(app.project.objects[0].visible)
+        # Bits outside every known flag are still refused.
+        with self.assertRaises(ValueError):
+            self.dispatch(app, "scene_sandbox_set_flags", 0, [1 | 2048, 0, 0, 0, 0, 0, 0])
+
     def test_soft_reflection_rides_on_set_softness_in_one_step(self):
         from dolly.object_model import SOFT_REFLECTION_INTENSITY_CAP, SOFT_REFLECTION_SOFTNESS
         app = self.make_app(history=True)

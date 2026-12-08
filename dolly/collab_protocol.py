@@ -9,7 +9,8 @@ Client -> room
     hello          {"t","v","name","passcode"?,"create"?,"map"?,"default_role"?,"want_role"?}
     op             {"t","ops":[op...]}
     snapshot_push  {"t","state","replace"?}
-    presence       {"t","pose"?,"selected_uid"?,"dragging_uid"?,"follow_peer_id"?,"activity"?}
+    presence       {"t","pose"?,"selected_uid"?,"dragging_uid"?,"follow_peer_id"?,"activity"?,
+                    "playhead_s"?,"duration_s"?,"playing"?,"loop"?,"name"?}
     lock           {"t","action":"acquire"|"release","uid"}
     role           {"t","target_peer_id","role":"editor"|"viewer"}      host only
     workshop       {"t","default_role","apply_to_existing"?}             host only
@@ -21,7 +22,8 @@ Room -> client
     welcome  {"t","v","room","peer_id","role","color","map","default_role","peers","locks","state"}
     op       {"t","from","ops"}            ops from another peer that won on the room
     snapshot {"t","state"}                 merge into the replica
-    presence {"t","from","pose","selected_uid","dragging_uid","follow_peer_id","activity"}
+    presence {"t","from","pose","selected_uid","dragging_uid","follow_peer_id","activity",
+              "playhead_s"?,"duration_s"?,"playing"?,"loop"?}   (a changed "name" re-sends peers)
     locks    {"t","locks":{uid:{"peer_id","name","color","expires_at"}}}
     peers    {"t","default_role","peers":[{"peer_id","name","role","color","selected_uid",
                                           "dragging_uid","follow_peer_id","activity"}]}
@@ -169,11 +171,22 @@ CLOSE_RATE_LIMITED = 4008
 # stand alone. The room accepts any key (1..256 chars); Dolly only writes these.
 ID_NAMESPACES = ("scene", "rig", "anim_strip", "anim_pose", "anim_move", "anim_fx",
                  "anim_cut", "anim_marker", "cam", "weather", "atmo")
-EXACT_KEYS = ("anim_meta", "stage:meta")
+EXACT_KEYS = ("anim_meta", "stage:meta", "stage:timeline_push")
 WEATHER_FIELDS = ("preset", "quality", "intensity", "wind", "precip", "ground", "lens")
 ATMO_FIELDS = ("fog_color", "fog_opacity", "fog_start", "fog_end", "fog_clear_indoors",
                "sky_kind", "sky_index", "sky_path", "sky_yaw", "sky_exposure", "sky_tint")
 STAGE_META_FIELDS = ("map_name", "map_events_paused", "warmup_seconds")
+# Per-player timelines: ``tl:<owner peer id>:<kind>[:<id>]``. Each kind maps to
+# the single-timeline key it namespaces (``tl:5:strip:x`` <-> ``anim_strip:x``).
+# Only the owner (or the host) may write a ``tl:<owner>:*`` key.
+TIMELINE_NAMESPACE = "tl"
+TIMELINE_KINDS = {"strip": "anim_strip", "pose": "anim_pose", "move": "anim_move", "fx": "anim_fx",
+                  "cam": "cam", "cut": "anim_cut"}
+TIMELINE_META = "meta"
+_TIMELINE_LEGACY = {legacy: kind for kind, legacy in TIMELINE_KINDS.items()}
+_TIMELINE_KEY = re.compile(r"^tl:([1-9][0-9]{0,15}):([a-z]+)(?::(.+))?$", re.S)
+# Playhead / duration range carried in presence (one day).
+MAX_TIMELINE_SECONDS = 86400.0
 # Keys a JavaScript peer could mistake for object machinery; never valid.
 RESERVED_KEYS = frozenset({"__proto__", "constructor", "prototype"})
 # Soft-lockable keys: scene:<uid> or rig:<uid>, optionally with a sub-path.
@@ -304,6 +317,8 @@ def is_valid_key(key: Any) -> bool:
         return False
     if key in EXACT_KEYS:
         return True
+    if key.startswith(TIMELINE_NAMESPACE + ":"):
+        return split_timeline_key(key) is not None
     namespace, sep, ident = key.partition(":")
     if not sep or not ident or namespace not in ID_NAMESPACES:
         return False
@@ -314,6 +329,66 @@ def is_valid_key(key: Any) -> bool:
     if namespace == "atmo":
         return ident in ATMO_FIELDS
     return True
+
+
+def split_timeline_key(key: Any) -> tuple[int, str] | None:
+    """``"tl:5:strip:x"`` -> ``(5, "anim_strip:x")``, ``"tl:5:meta"`` -> ``(5, "anim_meta")``; else None."""
+    if not isinstance(key, str):
+        return None
+    match = _TIMELINE_KEY.match(key)
+    if not match:
+        return None
+    owner = parse_uid(match.group(1))
+    kind, ident = match.group(2), match.group(3)
+    if not owner:
+        return None
+    if kind == TIMELINE_META:
+        return (owner, "anim_meta") if ident is None else None
+    legacy = TIMELINE_KINDS.get(kind)
+    if legacy is None or not ident or any(ord(c) < 0x20 for c in ident):
+        return None
+    return owner, f"{legacy}:{ident}"
+
+
+def timeline_key(owner: int, legacy_key: str) -> str | None:
+    """``(5, "anim_strip:x")`` -> ``"tl:5:strip:x"``; None for a key outside the timeline."""
+    if legacy_key == "anim_meta":
+        return f"{TIMELINE_NAMESPACE}:{int(owner)}:{TIMELINE_META}"
+    namespace, sep, ident = legacy_key.partition(":")
+    kind = _TIMELINE_LEGACY.get(namespace)
+    if not sep or kind is None:
+        return None
+    return f"{TIMELINE_NAMESPACE}:{int(owner)}:{kind}:{ident}"
+
+
+def timeline_owner(key: Any) -> int:
+    """The owner peer id of a ``tl:<owner>:*`` key (any wire key starting ``tl:``); 0 otherwise."""
+    if not isinstance(key, str) or not key.startswith(TIMELINE_NAMESPACE + ":"):
+        return 0
+    return parse_uid(key.split(":", 2)[1])
+
+
+def may_write_key(key: Any, peer_id: int, role: str | None) -> bool:
+    """The room's ownership guard: ``stage:timeline_push`` is host-only and
+    ``tl:<owner>:*`` requires a positive owner matching this peer or the host."""
+    if not isinstance(key, str):
+        return False
+    if key == "stage:timeline_push":
+        return role == ROLE_HOST
+    if key.startswith("tl:"):
+        owner = timeline_owner(key)
+        return bool(owner) and (owner == peer_id or role == ROLE_HOST)
+    return True
+
+
+def clamp_seconds(value: Any) -> float | None:
+    """A presence playhead / duration: a finite JSON number in 0..86400, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number != number or not 0.0 <= number <= MAX_TIMELINE_SECONDS:
+        return None
+    return number
 
 
 def validate_key(key: Any) -> str:

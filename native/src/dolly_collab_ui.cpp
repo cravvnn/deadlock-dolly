@@ -16,7 +16,9 @@
 // Every label is a rail_kit font role and every glyph is ASCII or the
 // middle dot (U+00B7) Kara's fonts carry.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_anim_timeline.hpp"
 #include "dolly_collab_wire.hpp"
+#include "dolly_overlay.hpp"
 #include "dolly_rail_design.hpp"
 #include "dolly_rail_kit.hpp"
 #include "dolly_rail_theme.hpp"
@@ -27,6 +29,7 @@
 #include "dolly_visualization.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -110,9 +113,13 @@ bool kara_button(const char* id, const char* label, ImVec2 at, float w, float h,
     return p.clicked;
 }
 
-// Kara's Dolly / Field without the search glyph (the room code input).
+// Kara's Dolly / Field without the search glyph (the room code input; the
+// settings page passes its own text flags for a name or a passcode).
+constexpr ImGuiInputTextFlags kCodeFieldFlags =
+    ImGuiInputTextFlags_CharsUppercase | ImGuiInputTextFlags_CharsNoBlank;
 bool kara_field(const char* id, char* buf, std::size_t size, const ImRect& r, float s,
-                const char* hint, bool* entered, bool* active) {
+                const char* hint, bool* entered, bool* active,
+                ImGuiInputTextFlags text_flags = kCodeFieldFlags) {
     auto* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(r.Min, r.Max, t::U32(t::bg_field), 4.0f * s);
     const float inset = 10.0f * s;
@@ -135,10 +142,8 @@ bool kara_field(const char* id, char* buf, std::size_t size, const ImRect& r, fl
     ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, t::accent_default);
     ImGui::SetCursorScreenPos(r.Min);
     ImGui::SetNextItemWidth(r.GetWidth());
-    const bool hit = ImGui::InputText(id, buf, size,
-                                      ImGuiInputTextFlags_EnterReturnsTrue |
-                                          ImGuiInputTextFlags_CharsUppercase |
-                                          ImGuiInputTextFlags_CharsNoBlank);
+    const bool hit =
+        ImGui::InputText(id, buf, size, ImGuiInputTextFlags_EnterReturnsTrue | text_flags);
     const bool is_active = ImGui::IsItemActive();
     const bool deactivated = ImGui::IsItemDeactivated();
     ImGui::PopStyleColor(5);
@@ -215,6 +220,64 @@ bool kara_switch(const char* id, const char* label, bool on, ImVec2 at, float h,
                         t::U32(on ? t::text_on_accent : t::text_muted), 20);
     k::PaintText(dl, k::Role::Small, label, ImVec2(t1.x + 8.0f * s, cy - 8.0f * s), 16,
                  t::U32(on || p.hovered ? t::text_primary : t::text_muted));
+    if (p.hovered && tip)
+        k::ShowTooltip(tip);
+    return p.clicked;
+}
+
+// Kara's slider: a field-coloured track with an accent fill to the knob.
+// Click or drag anywhere on it; returns true while the value changed this
+// frame and sets `released` the frame the drag ends.
+bool kara_slider(const char* id, float& value, float lo, float hi, ImVec2 at, float w, float h,
+                 float s, const char* tip, bool* released) {
+    const Press p = press(id, at, ImVec2(w, h));
+    const bool active = ImGui::IsItemActive();
+    if (released)
+        *released = ImGui::IsItemDeactivated();
+    auto* dl = ImGui::GetWindowDrawList();
+    const float cy = at.y + h * .5f;
+    const float x0 = at.x + 8.0f * s, x1 = at.x + w - 8.0f * s;
+    bool changed = false;
+    if (active || p.clicked) {
+        const float mx = ImGui::GetIO().MousePos.x;
+        const float u = std::clamp((mx - x0) / std::max(1.0f, x1 - x0), 0.0f, 1.0f);
+        const float next = lo + (hi - lo) * u;
+        if (std::abs(next - value) > 1e-5f) {
+            value = next;
+            changed = true;
+        }
+    }
+    const float u = std::clamp((value - lo) / std::max(1e-6f, hi - lo), 0.0f, 1.0f);
+    const float kx = x0 + (x1 - x0) * u;
+    dl->AddRectFilled(ImVec2(x0, cy - 2.5f * s), ImVec2(x1, cy + 2.5f * s), t::U32(t::bg_field),
+                      2.5f * s);
+    dl->AddRectFilled(ImVec2(x0, cy - 2.5f * s), ImVec2(kx, cy + 2.5f * s),
+                      t::U32(p.hovered || active ? t::accent_hover : t::accent_default), 2.5f * s);
+    dl->AddCircleFilled(ImVec2(kx, cy), 8.0f * s, IM_COL32(8, 12, 17, 150), 24);
+    dl->AddCircleFilled(ImVec2(kx, cy), 7.0f * s,
+                        t::U32(active ? t::text_primary : t::text_on_accent), 24);
+    dl->AddCircle(ImVec2(kx, cy), 7.0f * s, t::U32(t::accent_default), 24, 1.5f * s);
+    if (p.hovered && tip)
+        k::ShowTooltip(tip);
+    return changed;
+}
+
+// Kara's Back button: a quiet pill with a left chevron and its label.
+bool back_button(const char* id, const char* label, ImVec2 at, float h, float s,
+                 const char* tip) {
+    const float w = (std::ceil(k::TextWidth(label, k::Role::Label)) + 40.0f) * s;
+    const Press p = press(id, at, ImVec2(w, h));
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImVec2 b(at.x + w, at.y + h);
+    if (p.hovered || p.held)
+        dl->AddRectFilled(at, b, t::U32(p.held ? t::button_pressed : t::button_hover), 4.0f * s);
+    const ImU32 ink = t::U32(p.hovered ? t::text_primary : t::text_muted);
+    const float cy = at.y + h * .5f;
+    const ImVec2 chevron[3] = {ImVec2(at.x + 17.0f * s, cy - 5.0f * s),
+                               ImVec2(at.x + 12.0f * s, cy),
+                               ImVec2(at.x + 17.0f * s, cy + 5.0f * s)};
+    dl->AddPolyline(chevron, 3, ink, ImDrawFlags_None, 1.6f * s);
+    k::PaintText(dl, k::Role::Label, label, ImVec2(at.x + 26.0f * s, cy - 9.0f * s), 18, ink);
     if (p.hovered && tip)
         k::ShowTooltip(tip);
     return p.clicked;
@@ -333,6 +396,141 @@ void OverlayPanel::set_studio_collab_query(const char* text) noexcept {
 void OverlayPanel::set_studio_collab_code(const char* text) noexcept {
     std::snprintf(studio_collab_code_, sizeof(studio_collab_code_), "%s", text ? text : "");
 }
+void OverlayPanel::set_studio_collab_name(const char* text) noexcept {
+    std::snprintf(studio_collab_name_, sizeof(studio_collab_name_), "%s", text ? text : "");
+    if (ImGui::GetCurrentContext())
+        ImGui::ClearActiveID();
+}
+void OverlayPanel::set_studio_collab_passcode(const char* text) noexcept {
+    std::snprintf(studio_collab_pass_, sizeof(studio_collab_pass_), "%s", text ? text : "");
+    if (ImGui::GetCurrentContext())
+        ImGui::ClearActiveID();
+}
+
+// ---- Follow smoothness (read by the bridge's view thread) ------------------------------------
+namespace {
+std::atomic<float> gCollabFollowTau{kCollabFollowTauDefault};
+} // namespace
+float collab_follow_tau() noexcept {
+    return gCollabFollowTau.load(std::memory_order_relaxed);
+}
+void set_collab_follow_tau(float seconds) noexcept {
+    if (!std::isfinite(seconds))
+        return;
+    gCollabFollowTau.store(std::clamp(seconds, kCollabFollowTauMin, kCollabFollowTauMax),
+                           std::memory_order_relaxed);
+}
+
+// ---- Anim timeline sync ----------------------------------------------------------------------
+// While this editor leads (connected, not mirroring) it tells the room its
+// Anim playback (kCollabOpSetLocalPlayback) whenever Play or Loop flips, the
+// duration changes, and at about 10 Hz while it plays or the playhead moves.
+// While it follows a peer with the timeline mirror on, the Anim clock rides
+// that peer's playhead: extrapolated at 1x between the network's updates and
+// eased toward each new one, so the timeline plays at the display's own
+// frame rate with no 10 Hz stutter. Stopping hands the clock back where the
+// ride ended.
+void OverlayPanel::update_collab_timeline(const EditorSnapshot& state) {
+    auto& m = collab_tl_;
+    const auto snap = editor_collab_snapshot();
+    const bool connected = snap && snap->connected() && state.stage;
+    const double now = ImGui::GetTime();
+    const CollabPeer* followed =
+        connected && snap->mirroring_timeline() ? snap->find(snap->follow_peer_id) : nullptr;
+    const bool mirror = followed && !followed->self() &&
+                        !state.playing &&
+                        !editor_recording_locks_cameras(editor_recording_status().state);
+    if (!mirror && m.mirroring) {
+        sr::clear_anim_scrub();
+        m.mirroring = false;
+        m.mirror_peer = 0;
+        m.sent = false; // lead again from wherever the ride ended
+    }
+    if (!connected) {
+        m.sent = false;
+        return;
+    }
+    if (mirror) {
+        const double duration = double(followed->duration_s);
+        const bool loop = followed->looping();
+        const bool playing = followed->playing();
+        if (!m.mirroring || m.mirror_peer != followed->peer_id) {
+            // Watching starts: the dock's own Play stops; the clock snaps.
+            sr::set_anim_playing(false);
+            m.mirroring = true;
+            m.mirror_peer = followed->peer_id;
+            m.mirror_time = double(followed->playhead_s);
+            m.net_playhead = followed->playhead_s;
+            m.net_playing = playing;
+            m.net_at = now;
+            m.mirror_last = now;
+        }
+        if (followed->playhead_s != m.net_playhead || playing != m.net_playing) {
+            m.net_playhead = followed->playhead_s;
+            m.net_playing = playing;
+            m.net_at = now;
+        }
+        auto wrap = [&](double time) {
+            if (loop && duration > 0.0) {
+                time = std::fmod(time, duration);
+                return time < 0.0 ? time + duration : time;
+            }
+            return std::clamp(time, 0.0, duration > 0.0 ? duration : std::max(0.0, time));
+        };
+        const double dt = std::clamp(now - m.mirror_last, 0.0, 0.1);
+        m.mirror_last = now;
+        // Where the peer is now: its last playhead, run on at 1x while it
+        // plays (at most a second past a stalled feed).
+        double expected = double(m.net_playhead);
+        if (playing)
+            expected += std::min(now - m.net_at, 1.0);
+        expected = wrap(expected);
+        if (playing)
+            m.mirror_time += dt;
+        double drift = expected - m.mirror_time;
+        if (loop && duration > 0.0)
+            drift = std::remainder(drift, duration);
+        if (std::abs(drift) > 0.75)
+            m.mirror_time = expected; // a seek, a loop jump or a long stall
+        else
+            m.mirror_time += drift * (1.0 - std::exp(-dt / (playing ? 0.3 : 0.06)));
+        m.mirror_time = wrap(m.mirror_time);
+        sr::set_anim_scrub(m.mirror_time);
+        return;
+    }
+    // Leading: publish this editor's own playback.
+    const auto timeline = editor_scene_anim_snapshot();
+    if (!timeline)
+        return;
+    const auto clock = sr::anim_clock();
+    const double limit = double(kCollabTimelineMaxSeconds);
+    const bool playing = clock.playing;
+    const bool loop = timeline->loop;
+    const double time =
+        std::clamp(clock.running ? clock.time : double(timeline->playhead), 0.0, limit);
+    const double duration = std::clamp(double(timeline->duration), 0.0, limit);
+    if (!std::isfinite(time) || !std::isfinite(duration))
+        return;
+    bool send = !m.sent || playing != m.sent_playing || loop != m.sent_loop ||
+                std::abs(duration - m.sent_duration) > 1e-3;
+    if (!send && now - m.sent_at >= 0.1)
+        send = playing || std::abs(time - m.sent_time) > 0.02;
+    if (!send)
+        return;
+    CameraPose p{};
+    p[0] = double(kCollabOpSetLocalPlayback);
+    p[1] = time;
+    p[2] = loop ? 1.0 : 0.0;
+    p[3] = duration;
+    if (editor_enqueue(EditorAction::CollabCommand, playing ? 1.0 : 0.0, &p)) {
+        m.sent = true;
+        m.sent_playing = playing;
+        m.sent_loop = loop;
+        m.sent_time = time;
+        m.sent_duration = duration;
+        m.sent_at = now;
+    }
+}
 
 // ---- local soft lock -------------------------------------------------------------------------
 // Runs once per frame before the viewport's gestures (after its Esc / modal /
@@ -411,9 +609,15 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
 
     // 1. Remote cameras: a colored frustum (apex edges, near plane, up
     //    triangle and a faint filled plane) with the peer's name tag above.
-    for (std::uint32_t i = 0; i < count; ++i) {
+    //    The followed peer's own frustum and tag stay hidden: this view rides
+    //    inside that camera. The Collab settings' presence switches gate the
+    //    frustums (pass 0) and the tags (pass 1).
+    const bool peers_shown = geometry ? collab_show_cameras_ : collab_show_tags_;
+    for (std::uint32_t i = 0; peers_shown && i < count; ++i) {
         const CollabPeer& peer = collab->peers[i];
         if (peer.self() || !peer.camera_valid())
+            continue;
+        if (collab->following() && peer.peer_id == collab->follow_peer_id)
             continue;
         CameraPose pose{};
         for (std::size_t c = 0; c < 7; ++c)
@@ -500,7 +704,7 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
     const float pulse = .5f + .5f * std::sin(float(ImGui::GetTime()) * 4.0f);
     std::shared_ptr<const rig::PoseConfig> held_poses;
     bool held_poses_read = false;
-    for (std::uint32_t i = 0; i < count; ++i) {
+    for (std::uint32_t i = 0; collab_show_locks_ && i < count; ++i) {
         const CollabPeer& peer = collab->peers[i];
         if (peer.self() || !peer.dragging())
             continue;
@@ -549,6 +753,95 @@ void OverlayPanel::draw_collab_presence(const EditorSnapshot& state, int pass) {
     dl->PopClipRect();
 }
 
+// ---- the Anim dock's mirror banner -----------------------------------------------------------
+// A glass pill centred above the Anim dock while its clock mirrors the
+// followed peer: the peer's dot, "Following <Name> . Viewing timeline", then
+// Copy to mine (kCollabOpCopyPeerTimeline) and Stop (Follow off).
+void OverlayPanel::draw_collab_timeline_banner(const ImVec4& dock) {
+    const auto collab = editor_collab_snapshot();
+    const CollabPeer* peer = collab && collab->mirroring_timeline()
+                                 ? collab->find(collab->follow_peer_id)
+                                 : nullptr;
+    if (!peer || !rail_design_)
+        return;
+    auto& d = *rail_design_;
+    const float s = panel_scale;
+    const ImVec2 screen = ImGui::GetIO().DisplaySize;
+    const std::string name = fit_text(peer->name[0] ? peer->name : "Guest", 150.0f,
+                                      k::Role::BodyMedium);
+    const std::string lead = "Following " + name;
+    const std::string tail = std::string(" ") + kDot + " Viewing timeline";
+    const char* copy = "Copy to mine";
+    const char* stop = "Stop";
+    const float copy_w = button_width(copy, false);
+    const float stop_w = button_width(stop, false);
+    const float lead_w = std::ceil(k::TextWidth(lead.c_str(), k::Role::BodyMedium));
+    const float tail_w = std::ceil(k::TextWidth(tail.c_str(), k::Role::Body));
+    const float h = 40.0f * s;
+    const float w = (14.0f + 18.0f + lead_w + tail_w + 16.0f + copy_w + 6.0f + stop_w + 7.0f) * s;
+    // Above the dock, and above the Studio tool strip when it sits on it.
+    float top = dock.y;
+    const ImVec4 strip = studio_rects_[3];
+    if (strip.z > strip.x && strip.w > strip.y && strip.x < dock.z && strip.z > dock.x &&
+        strip.w >= dock.y - 24.0f * s)
+        top = std::min(top, strip.y);
+    ImVec2 a(std::round((dock.x + dock.z) * .5f - w * .5f), std::round(top - 10.0f * s - h));
+    a.x = std::clamp(a.x, 6.0f * s, std::max(6.0f * s, screen.x - w - 6.0f * s));
+    a.y = std::max(6.0f * s, a.y);
+    const ImVec2 b(a.x + w, a.y + h);
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                       ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoFocusOnAppearing |
+                       ImGuiWindowFlags_NoNav;
+    ImGui::SetNextWindowPos(a);
+    ImGui::SetNextWindowSize(ImVec2(w, h));
+    ImGui::Begin("##collab-timeline-banner", nullptr, flags);
+    ImGui::SetWindowFontScale(s / rail_font_dpi_);
+    auto* dl = ImGui::GetWindowDrawList();
+    k::DropShadow(dl, ImRect(a, b), h * .5f, ImVec4(0, 0, 0, .45f), 18.0f * s, 4.0f * s);
+    dl->AddRectFilled(a, b, tint(t::bg_surface, .96f), h * .5f);
+    dl->AddRect(ImVec2(a.x + .5f * s, a.y + .5f * s), ImVec2(b.x - .5f * s, b.y - .5f * s),
+                peer_ink(peer->color_rgba, .85f), h * .5f, 0, 1.25f * s);
+    const float cy = (a.y + b.y) * .5f;
+    float x = a.x + 14.0f * s;
+    // The peer's dot, pulsing softly while its timeline plays.
+    const float pulse = peer->playing() ? .5f + .5f * std::sin(float(ImGui::GetTime()) * 5.0f)
+                                        : 0.0f;
+    dl->AddCircleFilled(ImVec2(x + 5.0f * s, cy), (6.0f + 3.0f * pulse) * s,
+                        peer_ink(peer->color_rgba, .22f * pulse), 20);
+    dl->AddCircleFilled(ImVec2(x + 5.0f * s, cy), 5.0f * s, peer_ink(peer->color_rgba), 20);
+    x += 18.0f * s;
+    k::PaintText(dl, k::Role::BodyMedium, lead.c_str(), ImVec2(x, cy - 9.0f * s), 18,
+                 t::U32(t::text_primary));
+    x += lead_w * s;
+    k::PaintText(dl, k::Role::Body, tail.c_str(), ImVec2(x, cy - 9.0f * s), 18,
+                 t::U32(t::text_muted));
+    x += (tail_w + 16.0f) * s;
+    char tip[96];
+    std::snprintf(tip, sizeof(tip), "Replace your Anim timeline with %s's (one Undo step).",
+                  name.c_str());
+    const bool can_copy = collab->can_edit() && peer->has_timeline();
+    const char* copy_tip = !collab->can_edit()
+                               ? "Viewers cannot change the stage."
+                               : (!peer->has_timeline() ? "This collaborator has no Anim timeline yet."
+                                                        : tip);
+    if (kara_button("##collab-tl-copy", copy, ImVec2(x, cy - 14.0f * s), copy_w * s, 28.0f * s,
+                    s, Btn::Default, copy_tip, nullptr, can_copy)) {
+        CameraPose p{};
+        p[0] = double(kCollabOpCopyPeerTimeline);
+        d.send(EditorAction::CollabCommand, double(peer->peer_id), &p);
+    }
+    x += (copy_w + 6.0f) * s;
+    if (kara_button("##collab-tl-stop", stop, ImVec2(x, cy - 14.0f * s), stop_w * s, 28.0f * s, s,
+                    Btn::Quiet, "Stop following; your own timeline and camera come back.")) {
+        CameraPose p{};
+        p[0] = double(kCollabOpFollowPeer);
+        d.send(EditorAction::CollabCommand, 0.0, &p);
+    }
+    ImGui::End();
+    collab_frame_drawn().timeline_banner = true;
+}
+
 // ---- the Collab modal ------------------------------------------------------------------------
 void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     if (!rail_design_)
@@ -566,6 +859,20 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     const bool host = connected && snap->host();
     const auto scene = editor_scene_sandbox_snapshot();
     const char* query = studio_collab_query_;
+    // The inline settings page (Settings... / Collab settings...): the name
+    // field starts from this peer's published name.
+    auto open_settings = [&] {
+        if (connected) {
+            if (const CollabPeer* me = snap->find(snap->local_peer_id))
+                std::snprintf(studio_collab_name_, sizeof(studio_collab_name_), "%s", me->name);
+        }
+        set_studio_collab_view(1);
+        ImGui::ClearActiveID();
+    };
+    if (studio_collab_view_ == 1) {
+        draw_studio_collab_settings(state);
+        return;
+    }
 
     auto send_op = [&](unsigned op, double value = 0, double a1 = 0) {
         CameraPose p{};
@@ -588,6 +895,8 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
 
     // The list: section headers, peers and the room's actions, all filtered
     // by the one field.
+    // A row that opens the inline settings page instead of sending an op.
+    constexpr unsigned kOpenSettings = 0xFFFFu;
     struct Row {
         int kind = 0; // 0 section, 1 peer, 2 action
         std::string title, sub, chip;
@@ -660,6 +969,9 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
             action(Ico::Focus, "Summon everyone to my view",
                    "Fly every guest's camera to where you are looking", kCollabOpSummonAll, 0, 0,
                    true, "Host");
+            action(Ico::Export, "Push my timeline to everyone",
+                   "Every guest's Anim timeline becomes a copy of yours",
+                   kCollabOpPushTimelineAll, 0, 0, false, "Host");
         } else if (const CollabPeer* lead = snap->host_peer()) {
             const bool following_host = snap->following() && snap->follow_peer_id == lead->peer_id;
             action(Ico::Jump, "Jump to Host", "Fly your camera to the Host's view",
@@ -671,9 +983,8 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         }
         action(Ico::Copy, "Copy room code", "Put the room code on the clipboard to share",
                kCollabOpCopyCode, 0, 0, false, snap->room_code);
-        if (host)
-            action(Ico::Settings, "Desktop Collab settings...",
-                   "Relay URL, display name and room passcode", kCollabOpOpenDesktop, 0, 0, true);
+        action(Ico::Settings, "Collab settings...",
+               "Display name, passcode, presence and Follow", kOpenSettings, 0, 0, false);
         action(Ico::Leave, "Leave room", "Disconnect; the stage stays as it is now",
                kCollabOpLeave, 0, 0, false);
     } else {
@@ -702,8 +1013,8 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
         action(Ico::Look, "Host How-to Workshop (Viewers)",
                "Guests join as Viewers; you present the stage", kCollabOpHost,
                double(studio_collab_mode_), 0, false);
-        action(Ico::Settings, "Desktop Collab settings...",
-               "Relay URL, display name and room passcode", kCollabOpOpenDesktop, 0, 0, true);
+        action(Ico::Settings, "Collab settings...",
+               "Display name, passcode, presence and Follow", kOpenSettings, 0, 0, false);
     }
     if (!actions.empty()) {
         Row head;
@@ -726,6 +1037,8 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
             send_op(kCollabOpJumpPeer, double(peer.peer_id));
         } else if (r.op == kCollabOpJoin) {
             join(r.code.c_str());
+        } else if (r.op == kOpenSettings) {
+            open_settings();
         } else {
             send_op(r.op, r.value, r.a1);
         }
@@ -750,7 +1063,9 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     const float list_room =
         std::max(kRow * s, dh - card_y - (head_h + kFoot + 2 * kListPad + 60.0f) * s);
     const float list_wanted = list_wanted_dp * s;
-    const float list_h = std::min({list_wanted, 10.5f * kRow * s, list_room});
+    // Up to 12 rows before the list scrolls: a Host's full room (three
+    // peers, seven actions, two headers) shows whole at 1080p.
+    const float list_h = std::min({list_wanted, 12.0f * kRow * s, list_room});
     const float card_h = std::round((head_h + 2 * kListPad + kFoot) * s + list_h);
     const ImVec2 ca(std::round((dw - card_w) * .5f), card_y);
     const ImVec2 cb(ca.x + card_w, ca.y + card_h);
@@ -903,10 +1218,8 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
             join(studio_collab_code_);
         if (kara_button("##collab-settings", settings, ImVec2(sx1 - set_w, r2), set_w, 30.0f * s,
                         s, Btn::Quiet,
-                        "Desktop Collab settings: Relay URL, display name and passcode.")) {
-            send_op(kCollabOpOpenDesktop);
-            studio_collab_open_ = false;
-        }
+                        "Collab settings: display name, passcode, presence and Follow."))
+            open_settings();
     }
     float list_top = sy + strip * s;
     if (warn) {
@@ -1039,6 +1352,18 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
                                   "Fly your camera to this peer's view.", 0.0f,
                                   peer.camera_valid())) {
                     send_op(kCollabOpJumpPeer, double(peer.peer_id));
+                }
+                // Copy this peer's Anim timeline over mine (an Editor or the Host).
+                if (peer.has_timeline()) {
+                    char copy_tip[96];
+                    std::snprintf(copy_tip, sizeof(copy_tip),
+                                  "Copy %s's timeline to mine (one Undo step).", peer.name);
+                    if (inline_button("##copy-tl", "Copy TL", Btn::Quiet,
+                                      snap->can_edit() ? copy_tip
+                                                       : "Viewers cannot change the stage.",
+                                      0.0f, snap->can_edit()))
+                        send_op(kCollabOpCopyPeerTimeline, double(peer.peer_id));
+                    ++collab_frame_drawn().copy_timeline_buttons;
                 }
             }
         } else if (!r.chip.empty()) {
@@ -1173,5 +1498,269 @@ void OverlayPanel::draw_studio_collab(const EditorSnapshot& state) {
     drawn.peer_rows = drawn_peers;
     if (run >= 0)
         run_row(rows[std::size_t(run)]);
+}
+
+// ---- the Collab modal's inline settings page -------------------------------------------------
+// Everything a guest tunes without leaving fullscreen Deadlock: the display
+// name (Apply / Use Steam name), the room passcode (Save; empty clears), the
+// viewport presence switches, Follow smoothness and the timeline mirror. The
+// Desktop window keeps the Relay URL and LAN port. Back (or Esc) returns to
+// the list.
+void OverlayPanel::draw_studio_collab_settings(const EditorSnapshot&) {
+    auto& d = *rail_design_;
+    auto& io = ImGui::GetIO();
+    const float s = panel_scale;
+    const float dw = io.DisplaySize.x;
+    const float dh = io.DisplaySize.y;
+    const auto collab = editor_collab_snapshot();
+    const CollabSnapshot* snap = collab.get();
+    const bool connected = snap && snap->connected();
+    auto send = [&](unsigned op, double value, const double* chunks = nullptr) {
+        CameraPose p{};
+        p[0] = double(op);
+        if (chunks)
+            for (std::size_t c = 0; c < kCollabCodeChunks; ++c)
+                p[1 + c] = chunks[c];
+        return d.send(EditorAction::CollabCommand, value, &p);
+    };
+
+    // ---- layout (design px) ----
+    constexpr float kTop = 50.0f, kHead = 26.0f, kField = 30.0f, kGap = 10.0f, kSwitch = 30.0f,
+                    kFoot = 46.0f;
+    const float body_dp = 8.0f + (kHead + kField + kGap) * 2.0f + (kHead + 3.0f * kSwitch + kGap) +
+                          (kHead + 34.0f + kSwitch + kGap);
+    const float card_w = std::round(std::min(620.0f * s, dw - 32.0f * s));
+    const float card_y = std::round(std::min(118.0f * s, dh * .14f));
+    const float card_h = std::round(std::min((kTop + body_dp + kFoot) * s, dh - card_y - 16.0f * s));
+    const ImVec2 ca(std::round((dw - card_w) * .5f), card_y);
+    const ImVec2 cb(ca.x + card_w, ca.y + card_h);
+
+    const auto flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                       ImGuiWindowFlags_NoScrollWithMouse;
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(ImVec2(dw, dh));
+    const bool opening = studio_collab_focus_;
+    if (opening)
+        ImGui::SetNextWindowFocus();
+    studio_collab_focus_ = false;
+    ImGui::Begin("##studio-collab", nullptr, flags);
+    ImGui::SetWindowFontScale(s / rail_font_dpi_);
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
+    auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(dw, dh), tint(t::bg_window, .6f));
+    k::DropShadow(dl, ImRect(ca, cb), 10.0f, ImVec4(0, 0, 0, .55f), 44.0f, 16.0f);
+    glass(dl, rail_background_, ca, cb, s, 10.0f);
+    studio_rects_[5] = ImVec4(ca.x, ca.y, cb.x, cb.y);
+    rail_drawer_rects_[2] = ImVec4(0, 0, dw, dh);
+    if (ImGui::IsMouseClicked(0) && !ImRect(ca, cb).Contains(io.MousePos) && !opening) {
+        studio_collab_open_ = false;
+        set_studio_collab_view(0);
+        ImGui::End();
+        return;
+    }
+    collab_frame_drawn().settings_view = true;
+
+    // Header: Back, the title, the room it applies to and the Esc cap.
+    const float sx0 = ca.x + 16.0f * s, sx1 = cb.x - 16.0f * s;
+    bool back = back_button("##collab-settings-back", "Back", ImVec2(ca.x + 10.0f * s,
+                                                                    ca.y + 11.0f * s),
+                            28.0f * s, s, "Back to the room list (Esc).");
+    {
+        const float tx = ca.x + 10.0f * s +
+                         (std::ceil(k::TextWidth("Back", k::Role::Label)) + 40.0f + 10.0f) * s;
+        dl->AddRectFilled(ImVec2(tx - 6.0f * s, ca.y + 17.0f * s),
+                          ImVec2(tx - 5.0f * s, ca.y + 33.0f * s), t::U32(t::border_default));
+        k::PaintText(dl, k::Role::BodyMedium, "Collab settings",
+                     ImVec2(tx + 6.0f * s, ca.y + 16.0f * s), 18, t::U32(t::text_primary));
+        const float esc_w = keycap_width("Esc") * s;
+        keycap(dl, "Esc", ImVec2(cb.x - 14.0f * s - esc_w, ca.y + 15.0f * s), s);
+        if (connected && snap->room_code[0]) {
+            const float room_w = badge_width(snap->room_code) * s;
+            badge(dl, snap->room_code, ImVec2(cb.x - 24.0f * s - esc_w - room_w, ca.y + 16.0f * s),
+                  s, t::U32(t::button_default), t::U32(t::text_muted));
+        }
+    }
+    hairline(dl, ca.x + s, cb.x - s, ca.y + kTop * s, s);
+
+    float y = ca.y + (kTop + 8.0f) * s;
+    auto section = [&](const char* title, const char* aside = nullptr) {
+        k::PaintText(dl, k::Role::Small, title, ImVec2(sx0, y + 4.0f * s), 16,
+                     t::U32(t::text_dim));
+        if (aside && aside[0]) {
+            const float aw = std::ceil(k::TextWidth(aside, k::Role::Small)) * s;
+            k::PaintText(dl, k::Role::Small, aside, ImVec2(sx1 - aw, y + 4.0f * s), 16,
+                         t::U32(t::text_dim));
+        }
+        y += kHead * s;
+    };
+    bool any_field_active = false;
+
+    // 1. Display name.
+    section("Display name", connected ? "Shown to everyone in the room" : "Used in the next room");
+    {
+        const char* apply = "Apply";
+        const char* steam = "Use Steam name";
+        const float apply_w = (button_width(apply, false) + 8.0f) * s;
+        const float steam_w = button_width(steam, false) * s;
+        const float fx1 = sx1 - steam_w - 8.0f * s - apply_w - 8.0f * s;
+        bool entered = false, active = false;
+        kara_field("##collab-name", studio_collab_name_, sizeof(studio_collab_name_),
+                   ImRect(ImVec2(sx0, y), ImVec2(fx1, y + kField * s)), s,
+                   "Your name in the room (up to 24 characters)", &entered, &active,
+                   ImGuiInputTextFlags_None);
+        any_field_active |= active;
+        double chunks[kCollabCodeChunks]{};
+        const bool ok = encode_collab_code_chunks(studio_collab_name_, chunks);
+        if (kara_button("##collab-name-apply", apply, ImVec2(fx1 + 8.0f * s, y), apply_w,
+                        kField * s, s, Btn::Primary,
+                        ok ? "Use this name in the room." : "Type a name (ASCII, 1-24 characters).",
+                        nullptr, ok) ||
+            (entered && ok))
+            send(kCollabOpSetDisplayName, 0.0, chunks);
+        if (kara_button("##collab-name-steam", steam, ImVec2(sx1 - steam_w, y), steam_w,
+                        kField * s, s, Btn::Default, "Go back to your Steam persona name.")) {
+            send(kCollabOpSetDisplayName, 1.0);
+            studio_collab_name_[0] = '\0';
+        }
+        y += (kField + kGap) * s;
+    }
+
+    // 2. Room passcode.
+    const bool has_pass = snap && (snap->flags & kCollabHasPasscode) != 0;
+    const char* pass_aside = connected
+                                 ? (has_pass ? "Set · applies to next room" : "Applies to next room")
+                                 : (has_pass ? "A passcode is set" : "Optional");
+    section("Room passcode", pass_aside);
+    {
+        const char* save = "Save";
+        const float save_w = (button_width(save, false) + 16.0f) * s;
+        const float fx1 = sx1 - save_w - 8.0f * s;
+        bool entered = false, active = false;
+        kara_field("##collab-pass", studio_collab_pass_, sizeof(studio_collab_pass_),
+                   ImRect(ImVec2(sx0, y), ImVec2(fx1, y + kField * s)), s,
+                   has_pass ? "Leave empty and Save to clear the passcode"
+                            : "Guests type this to join (up to 24 characters)",
+                   &entered, &active, ImGuiInputTextFlags_Password);
+        any_field_active |= active;
+        double chunks[kCollabCodeChunks]{};
+        const bool ok = encode_collab_code_chunks(studio_collab_pass_, chunks, true);
+        if (kara_button("##collab-pass-save", save, ImVec2(sx1 - save_w, y), save_w, kField * s, s,
+                        Btn::Default,
+                        ok ? (studio_collab_pass_[0] ? "Save this room passcode."
+                                                     : "Clear the room passcode.")
+                           : "ASCII only, up to 24 characters.",
+                        nullptr, ok) ||
+            (entered && ok)) {
+            send(kCollabOpSetPasscode, 0.0, chunks);
+            studio_collab_pass_[0] = '\0';
+        }
+        y += (kField + kGap) * s;
+    }
+
+    // 3. Viewport presence (local only, saved with the layout).
+    section("Viewport presence", "Only on this screen");
+    {
+        struct Toggle {
+            const char* id;
+            const char* label;
+            const char* sub;
+            bool* value;
+        } toggles[3] = {
+            {"##collab-show-cameras", "Show peer camera boxes", "Each peer's camera frustum",
+             &collab_show_cameras_},
+            {"##collab-show-tags", "Show peer name tags", "Floating name pills in the viewport",
+             &collab_show_tags_},
+            {"##collab-show-locks", "Show soft-lock badges",
+             "Edited by halos and Outliner chips", &collab_show_locks_},
+        };
+        for (const Toggle& tg : toggles) {
+            if (kara_switch(tg.id, tg.label, *tg.value, ImVec2(sx0, y), kSwitch * s, s, tg.sub)) {
+                *tg.value = !*tg.value;
+                save_layout();
+            }
+            const float sw = std::ceil(k::TextWidth(tg.sub, k::Role::Small)) * s;
+            k::PaintText(dl, k::Role::Small, tg.sub,
+                         ImVec2(sx1 - sw, y + kSwitch * .5f * s - 8.0f * s), 16,
+                         t::U32(t::text_dim));
+            y += kSwitch * s;
+        }
+        y += kGap * s;
+    }
+
+    // 4. Follow mode.
+    section("Follow mode");
+    {
+        const float cy = y + 17.0f * s;
+        const char* label = "Follow smoothness";
+        k::PaintText(dl, k::Role::Small, label, ImVec2(sx0, cy - 8.0f * s), 16,
+                     t::U32(t::text_primary));
+        float x = sx0 + (std::ceil(k::TextWidth(label, k::Role::Small)) + 16.0f) * s;
+        k::PaintText(dl, k::Role::Small, "Snappy", ImVec2(x, cy - 8.0f * s), 16,
+                     t::U32(t::text_dim));
+        x += (std::ceil(k::TextWidth("Snappy", k::Role::Small)) + 8.0f) * s;
+        float tau = std::clamp(collab_follow_tau(), kCollabFollowTauMin, kCollabFollowTauMax);
+        char value[16];
+        std::snprintf(value, sizeof(value), "%.2f s", double(tau));
+        const float value_w = (std::ceil(k::TextWidth("0.00 s", k::Role::BodyMedium)) + 4.0f) * s;
+        const float cine_w = std::ceil(k::TextWidth("Cinematic", k::Role::Small)) * s;
+        const float track_x1 = sx1 - value_w - 14.0f * s - cine_w - 8.0f * s;
+        bool released = false;
+        if (kara_slider("##collab-follow-tau", tau, kCollabFollowTauMin, kCollabFollowTauMax,
+                        ImVec2(x, cy - 12.0f * s), std::max(40.0f * s, track_x1 - x), 24.0f * s, s,
+                        "How softly your camera eases after the peer you follow.", &released))
+            set_collab_follow_tau(tau);
+        if (released)
+            save_layout();
+        k::PaintText(dl, k::Role::Small, "Cinematic",
+                     ImVec2(track_x1 + 8.0f * s, cy - 8.0f * s), 16, t::U32(t::text_dim));
+        std::snprintf(value, sizeof(value), "%.2f s", double(collab_follow_tau()));
+        const float vw = std::ceil(k::TextWidth(value, k::Role::BodyMedium)) * s;
+        k::PaintText(dl, k::Role::BodyMedium, value, ImVec2(sx1 - vw, cy - 9.0f * s), 18,
+                     t::U32(t::text_primary));
+        y += 34.0f * s;
+        const bool mirror =
+            connected ? (snap->flags & kCollabMirrorPref) != 0 : collab_mirror_pref_;
+        const char* sub = "Play their Anim timeline while you follow";
+        if (kara_switch("##collab-mirror", "Mirror followed peer's timeline", mirror,
+                        ImVec2(sx0, y), kSwitch * s, s, sub)) {
+            if (send(kCollabOpSetTimelineMirror, mirror ? 0.0 : 1.0))
+                collab_mirror_pref_ = !mirror;
+        }
+        const float sw = std::ceil(k::TextWidth(sub, k::Role::Small)) * s;
+        k::PaintText(dl, k::Role::Small, sub, ImVec2(sx1 - sw, y + kSwitch * .5f * s - 8.0f * s),
+                     16, t::U32(t::text_dim));
+        y += (kSwitch + kGap) * s;
+    }
+
+    // Footer: the Desktop window (Relay URL, LAN port) and the keys.
+    const float foot_y = cb.y - kFoot * s;
+    hairline(dl, ca.x + s, cb.x - s, foot_y, s);
+    {
+        const char* desk = "Open Desktop window";
+        const Ico desk_glyph = Ico::Export;
+        const float desk_w = button_width(desk, true) * s;
+        if (kara_button("##collab-open-desktop", desk, ImVec2(ca.x + 10.0f * s, foot_y + 9.0f * s),
+                        desk_w, 28.0f * s, s, Btn::Quiet,
+                        "Custom Relay URL and LAN port live in the desktop Collab window.",
+                        &desk_glyph)) {
+            send(kCollabOpOpenDesktop, 0.0);
+            studio_collab_open_ = false;
+            set_studio_collab_view(0);
+        }
+        const float chip_y = foot_y + 13.0f * s;
+        const char* hint = "Back";
+        const float hint_w = std::ceil(k::TextWidth(hint, k::Role::Small)) * s;
+        const float cap_w = keycap_width("Esc") * s;
+        k::PaintText(dl, k::Role::Small, hint, ImVec2(cb.x - 14.0f * s - hint_w, chip_y + 2.0f * s),
+                     16, t::U32(t::text_dim));
+        keycap(dl, "Esc", ImVec2(cb.x - 14.0f * s - hint_w - 6.0f * s - cap_w, chip_y), s);
+    }
+    (void)any_field_active;
+    ImGui::End();
+    if (back) {
+        set_studio_collab_view(0);
+        studio_collab_focus_ = true;
+    }
 }
 } // namespace dolly

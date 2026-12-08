@@ -536,11 +536,25 @@ static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 218, "Last editor
 //   kCollabOpWorkshop     value default role 0 | 1, pose[1] apply to existing 0 | 1
 //   kCollabOpKickPeer     value peer id (Host only)
 //   kCollabOpDragLock     value uid, pose[1] 1 acquire | 0 release
+//   kCollabOpCopyPeerTimeline  value peer id (its Anim timeline replaces mine)
+//   kCollabOpPushTimelineAll   no arguments (Host: my timeline to every peer)
+//   kCollabOpSetDisplayName    value 0 custom | 1 Steam name, pose[1..4]
+//                              encode_collab_code_chunks (custom: 1..24 bytes)
+//   kCollabOpSetPasscode       pose[1..4] encode_collab_code_chunks (empty clears)
+//   kCollabOpSetTimelineMirror value 0 | 1 (mirror the followed peer's timeline)
+//   kCollabOpSetLocalPlayback  value 0 paused | 1 playing, pose[1] playhead s,
+//                              pose[2] loop 0 | 1, pose[3] duration s (0 .. 86400)
+// Every argument slot an op does not use stays 0.
 constexpr unsigned kCollabOpOpenDesktop = 0, kCollabOpHost = 1, kCollabOpJoin = 2,
                    kCollabOpLeave = 3, kCollabOpCopyCode = 4, kCollabOpJumpPeer = 5,
                    kCollabOpFollowPeer = 6, kCollabOpSetRole = 7, kCollabOpWorkshop = 8,
-                   kCollabOpKickPeer = 9, kCollabOpSummonAll = 10, kCollabOpDragLock = 11;
-constexpr unsigned kCollabOpCount = 12;
+                   kCollabOpKickPeer = 9, kCollabOpSummonAll = 10, kCollabOpDragLock = 11,
+                   kCollabOpCopyPeerTimeline = 12, kCollabOpPushTimelineAll = 13,
+                   kCollabOpSetDisplayName = 14, kCollabOpSetPasscode = 15,
+                   kCollabOpSetTimelineMirror = 16, kCollabOpSetLocalPlayback = 17;
+constexpr unsigned kCollabOpLast = kCollabOpSetLocalPlayback;
+constexpr unsigned kCollabOpCount = kCollabOpLast + 1;
+static_assert(kCollabOpLast == 17, "Locked with dolly/editor_wire.py COLLAB_OPS");
 // A CollabCommand the bridge forwards: a known op, an integral 32-bit value
 // and finite, op-shaped arguments.
 inline bool valid_collab_command(double value, const CameraPose& pose) noexcept {
@@ -553,6 +567,14 @@ inline bool valid_collab_command(double value, const CameraPose& pose) noexcept 
     if (op < 0 || op >= double(kCollabOpCount) || op != std::floor(op))
         return false;
     auto flag = [](double v) { return v == 0 || v == 1; };
+    // pose[first..6] all zero.
+    auto zero_from = [&](std::size_t first) {
+        for (std::size_t i = first; i < pose.size(); ++i)
+            if (pose[i] != 0)
+                return false;
+        return true;
+    };
+    auto seconds = [](double v) { return v >= 0 && v <= double(kCollabTimelineMaxSeconds); };
     switch (unsigned(op)) {
     case kCollabOpHost:
         return flag(value) && flag(pose[1]);
@@ -574,6 +596,26 @@ inline bool valid_collab_command(double value, const CameraPose& pose) noexcept 
         return value != 0;
     case kCollabOpDragLock:
         return value != 0 && flag(pose[1]);
+    case kCollabOpCopyPeerTimeline:
+        return value != 0 && zero_from(1);
+    case kCollabOpPushTimelineAll:
+        return value == 0 && zero_from(1);
+    case kCollabOpSetDisplayName:
+    case kCollabOpSetPasscode: {
+        const bool name = unsigned(op) == kCollabOpSetDisplayName;
+        if (name ? !flag(value) : value != 0)
+            return false;
+        char text[kCollabCodeMaxBytes + 1]{};
+        if (!zero_from(5) || !decode_collab_code_chunks(&pose[1], text, sizeof(text)))
+            return false;
+        // A custom name needs text; Use Steam name and a cleared passcode carry none.
+        return !name || (value == 0 ? text[0] != 0 : text[0] == 0);
+    }
+    case kCollabOpSetTimelineMirror:
+        return flag(value) && zero_from(1);
+    case kCollabOpSetLocalPlayback:
+        return flag(value) && seconds(pose[1]) && flag(pose[2]) && seconds(pose[3]) &&
+               zero_from(4);
     default:
         return value == 0;
     }

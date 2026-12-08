@@ -56,6 +56,13 @@ bool overlay_anim_dock_open() noexcept;
 // a plain F9 there is Easy Ease (After Effects), never the F9 binding
 // (Game UI by default). Published per frame, cleared on hide.
 bool overlay_curve_ease_key_live() noexcept;
+// Stage Collab Follow smoothing: the time constant (seconds, 0.02 .. 0.25,
+// default 0.06) the bridge eases the followed peer's camera by on every
+// rendered frame. The Collab settings view sets it; the view thread reads it.
+constexpr float kCollabFollowTauMin = 0.02f, kCollabFollowTauMax = 0.25f,
+                kCollabFollowTauDefault = 0.06f;
+float collab_follow_tau() noexcept;
+void set_collab_follow_tau(float seconds) noexcept;
 // Ask the scene overlay to cancel its active gesture. False when none is
 // active, so Escape keeps its ordinary drawer/flight meaning.
 bool overlay_request_sandbox_cancel() noexcept;

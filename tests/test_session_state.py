@@ -514,6 +514,29 @@ class CaptureShortcutToggle(unittest.TestCase):
         self.assertEqual((len(helpers), app.errors, app.capture_generation), (1, [], 2))
 
 
+class InGameErrorDialog(unittest.TestCase):
+    def app(self, native_editor_active):
+        app = NS(closed=False, root=None, status_text=Var(), native_editor_active=native_editor_active,
+                 logged=[])
+        app._log = app.logged.append
+        return app
+
+    def test_an_in_game_error_never_opens_a_modal_behind_the_game(self):
+        app = self.app(True)
+        with patch.object(gui.dialogs, 'show_error', side_effect=AssertionError('modal behind the game')):
+            DollyApp._error(app, "In-game editor", ValueError("Unknown scene sandbox flags"))
+        self.assertEqual(app.status_text.get(), "Unknown scene sandbox flags")
+        self.assertEqual(app.logged, ["In-game editor: Unknown scene sandbox flags"])
+        self.assertFalse(getattr(app, "_error_dialog_open", False))
+
+    def test_a_desktop_error_still_shows_one_dialog(self):
+        app = self.app(False)
+        with patch.object(gui.dialogs, 'show_error') as show:
+            DollyApp._error(app, "Export", RuntimeError("disk full"))
+        show.assert_called_once_with(None, "Export", "disk full")
+        self.assertFalse(app._error_dialog_open)
+
+
 class ReplayTickRate(unittest.TestCase):
     def app(self, dialog_open):
         app = NS(closed=False, root=None, _error_dialog_open=dialog_open, _tick_rate_prompted=set(),

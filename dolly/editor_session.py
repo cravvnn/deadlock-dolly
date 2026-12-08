@@ -180,7 +180,8 @@ def poll(app):
         previous_batch = getattr(app, "_anim_batch_merge_key", None)
         try:
             for event in events:
-                if app.busy and event.get("action") != "save_shot":
+                if app.busy and event.get("action") not in ("save_shot", "collab_command"):
+                    # Stage Collab room controls never wait for desktop work.
                     break
                 action = event.get("action")
                 if action in _anim_batch_actions and anim_batch_key is not None:
@@ -197,6 +198,9 @@ def poll(app):
                     break
                 except (RuntimeError, ValueError, OSError) as exc:
                     LOG.exception("Native editor action failed: %s", event["action"])
+                    # DollyApp._error shows no modal dialog while the in-game
+                    # editor is up (it would sit behind the fullscreen game and
+                    # freeze Tk); the message goes to the status line instead.
                     app._error("In-game editor", exc)
                     accepted = True  # Do not replay a failed action on every tick.
                 if not accepted:

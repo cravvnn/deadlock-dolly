@@ -1,8 +1,10 @@
 // Layout preferences belong to presentation, never to the camera project or IPC.
 #include "dolly_overlay_panel.hpp"
+#include "dolly_overlay.hpp"
 #include "dolly_ui_storage.hpp"
 #include "imgui_internal.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -27,6 +29,15 @@ void OverlayPanel::read_layout_line(ImGuiContext*, ImGuiSettingsHandler*, void* 
         panel.stage_map_events_paused_ = value != 0;
     if (std::sscanf(line, "CurveCompare=%d", &value) == 1 && (value == 0 || value == 1)) panel.curve_compare_ = value != 0;
     if (std::sscanf(line, "CurveLanes=%d", &value) == 1 && value > 0 && value < 8) panel.curve_lanes_ = unsigned(value);
+    // Stage Collab presence and Follow smoothness (local UI only).
+    if (std::sscanf(line, "CollabCameras=%d", &value) == 1 && (value == 0 || value == 1))
+        panel.collab_show_cameras_ = value != 0;
+    if (std::sscanf(line, "CollabTags=%d", &value) == 1 && (value == 0 || value == 1))
+        panel.collab_show_tags_ = value != 0;
+    if (std::sscanf(line, "CollabLocks=%d", &value) == 1 && (value == 0 || value == 1))
+        panel.collab_show_locks_ = value != 0;
+    if (std::sscanf(line, "CollabFollowMs=%d", &value) == 1 && value >= 20 && value <= 250)
+        set_collab_follow_tau(float(value) / 1000.0f);
     int axes[3]{};
     if (std::sscanf(line, "CurveAxes=%d,%d,%d", &axes[0], &axes[1], &axes[2]) == 3 &&
         axes[0] >= 0 && axes[0] <= 2 && axes[1] >= 3 && axes[1] <= 5 && axes[2] == 6)
@@ -41,6 +52,10 @@ void OverlayPanel::write_layout(ImGuiContext*, ImGuiSettingsHandler* handler, Im
                  panel.curve_group_, int(panel.curve_compare_), panel.curve_lanes_,
                  panel.curve_axes_[0], panel.curve_axes_[1], panel.curve_axes_[2],
                  int(panel.stage_map_events_paused_));
+    out->appendf("[DollyUI][Collab]\nCollabCameras=%d\nCollabTags=%d\nCollabLocks=%d\nCollabFollowMs=%d\n\n",
+                 int(panel.collab_show_cameras_), int(panel.collab_show_tags_),
+                 int(panel.collab_show_locks_),
+                 int(std::lround(double(collab_follow_tau()) * 1000.0)));
 }
 void OverlayPanel::initialize_layout() {
     curve_view_ = false;

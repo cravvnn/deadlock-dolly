@@ -519,6 +519,56 @@ class HardeningTests(LanTestCase):
             await ws.recv()
 
 
+class PerPlayerTimelineTests(LanTestCase):
+    async def test_only_the_owner_or_the_host_writes_a_timeline(self):
+        host = await self.join("Host")
+        guest = await self.join("Guest")
+        await guest.edit(f"tl:{guest.peer_id}:meta", {"duration_s": 4.0, "loop": False})
+        await self.converged(host, guest)
+        # The relay's guard: a guest may not write the host's lane.
+        mark = guest.mark()
+        forged = CrdtOp(f"tl:{host.peer_id}:meta", guest.document.clock.now(), {"duration_s": 9.0, "loop": True})
+        guest.document.apply_ops([forged])
+        await guest.send_ops([forged])
+        err = await self.err_after(guest, mark, cp.E_BAD_REQUEST)
+        self.assertEqual(err["keys"], [f"tl:{host.peer_id}:meta"])
+        await guest.settled()
+        self.assertNotIn(f"tl:{host.peer_id}:meta", self.room().doc)
+        self.assertNotIn(f"tl:{host.peer_id}:meta", guest.document)
+        # The host may write anyone's lane (and a guest's own lane stays theirs).
+        await host.edit(f"tl:{guest.peer_id}:cam:0", {"name": "Cam A", "keyframes": []})
+        await self.converged(host, guest)
+        self.assertEqual(guest.document.get(f"tl:{guest.peer_id}:cam:0"), {"name": "Cam A", "keyframes": []})
+        self.assertEqual(guest.document.get(f"tl:{guest.peer_id}:meta"), {"duration_s": 4.0, "loop": False})
+
+    async def test_presence_carries_playback_and_a_live_rename(self):
+        host = await self.join("Host")
+        guest = await self.join("Guest")
+        mark = host.mark()
+        await guest.presence(pose=None, playhead_s=2.5, duration_s=10.0, playing=True, loop=False,
+                             name="Guest Two")
+        frame = await host.wait_for("presence", since=mark)
+        self.assertEqual((frame["playhead_s"], frame["duration_s"], frame["playing"], frame["loop"]),
+                         (2.5, 10.0, True, False))
+        self.assertNotIn("name", frame)
+        await self.eventually(lambda: [p["name"] for p in host.peers] == ["Host", "Guest Two"],
+                              message="the rename never reached the host")
+        await self.eventually(lambda: [p["name"] for p in guest.peers] == ["Host", "Guest Two"])
+        self.assertEqual(self.room().find(guest.peer_id).name, "Guest Two")
+        # Out-of-range playback and non-boolean flags are dropped, not forwarded.
+        await asyncio.sleep(0.1)
+        mark = host.mark()
+        await guest.send({"t": "presence", "playhead_s": 90000, "duration_s": -1, "playing": "yes", "loop": 1})
+        frame = await host.wait_for("presence", since=mark)
+        self.assertFalse({"playhead_s", "duration_s", "playing", "loop"} & set(frame), frame)
+
+    def test_reconnect_rekeys_only_this_peers_lane(self):
+        from dolly.collab_ws import _rekey_timeline
+        self.assertEqual(_rekey_timeline("tl:2:strip:5@1.0000", 2, 7), "tl:7:strip:5@1.0000")
+        self.assertEqual(_rekey_timeline("tl:3:meta", 2, 7), "tl:3:meta")
+        self.assertEqual(_rekey_timeline("tl:2:meta", 0, 7), "tl:2:meta")
+
+
 class RateLimitTests(LanTestCase):
     server_options = {"rate_capacity": 5, "rate_refill": 0.001, "rate_max_dropped": 10}
 

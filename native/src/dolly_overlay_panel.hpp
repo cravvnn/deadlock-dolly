@@ -180,6 +180,7 @@ public:
     bool studio_collab_open() const noexcept { return studio_collab_open_; }
     void set_studio_collab_open(bool open) noexcept {
         studio_collab_open_ = open;
+        studio_collab_view_ = 0;
         if (open) {
             studio_palette_open_ = studio_settings_open_ = false;
             studio_collab_focus_ = true;
@@ -187,6 +188,27 @@ public:
             studio_collab_query_[0] = '\0';
         }
     }
+    // The modal's page: 0 the searchable list, 1 the inline Collab settings
+    // (display name, passcode, presence, Follow). Esc on the settings page
+    // returns to the list.
+    int studio_collab_view() const noexcept { return studio_collab_view_; }
+    void set_studio_collab_view(int view) noexcept {
+        studio_collab_view_ = view == 1 ? 1 : 0;
+        studio_collab_cursor_ = 0;
+    }
+    void set_studio_collab_name(const char* text) noexcept;
+    void set_studio_collab_passcode(const char* text) noexcept;
+    // Local Collab presence preferences (saved with the UI layout).
+    bool collab_show_cameras() const noexcept { return collab_show_cameras_; }
+    bool collab_show_tags() const noexcept { return collab_show_tags_; }
+    bool collab_show_locks() const noexcept { return collab_show_locks_; }
+    void set_collab_presence_prefs(bool cameras, bool tags, bool locks) noexcept {
+        collab_show_cameras_ = cameras;
+        collab_show_tags_ = tags;
+        collab_show_locks_ = locks;
+    }
+    // True while the Anim clock mirrors the followed peer's timeline.
+    bool collab_timeline_mirroring() const noexcept { return collab_tl_.mirroring; }
     void set_studio_collab_query(const char* text) noexcept;
     void set_studio_collab_code(const char* text) noexcept;
     void set_studio_collab_mode(int mode) noexcept { studio_collab_mode_ = mode == 1 ? 1 : 0; }
@@ -196,6 +218,8 @@ public:
         unsigned frustums = 0, tags = 0, lock_badges = 0, outliner_badges = 0;
         unsigned modal_rows = 0, peer_rows = 0;
         bool strip_pill = false, view_only_badge = false;
+        bool settings_view = false, timeline_banner = false;
+        unsigned copy_timeline_buttons = 0;
     };
     const CollabDrawn& collab_drawn() const noexcept { return collab_drawn_; }
     std::uint32_t collab_drag_lock_uid() const noexcept { return collab_drag_uid_; }
@@ -1289,6 +1313,25 @@ private:
     int studio_collab_cursor_ = 0;
     int studio_collab_mode_ = 0;          // Host / Join transport: 0 Relay, 1 LAN
     bool studio_collab_workshop_ = false; // Host as a How-to workshop (Viewers)
+    int studio_collab_view_ = 0;          // 0 the list, 1 the inline settings
+    char studio_collab_name_[25]{};       // the display name field (24 + NUL)
+    char studio_collab_pass_[25]{};       // the room passcode field (24 + NUL)
+    bool collab_show_cameras_ = true;     // peer camera frustums
+    bool collab_show_tags_ = true;        // peer floating name tags
+    bool collab_show_locks_ = true;       // "Edited by" halos and Outliner chips
+    bool collab_mirror_pref_ = true;      // shown while no room publishes the flag
+    // Anim timeline sync with the room: this editor's playback (op 17) while
+    // it leads, else the followed peer's playhead driven into the Anim clock.
+    struct CollabTimelineSync {
+        bool sent = false, sent_playing = false, sent_loop = false;
+        double sent_time = 0.0, sent_duration = 0.0, sent_at = -1.0;
+        bool mirroring = false;
+        std::uint32_t mirror_peer = 0;
+        double mirror_time = 0.0, mirror_last = 0.0;
+        float net_playhead = -1.0f;
+        bool net_playing = false;
+        double net_at = 0.0;
+    } collab_tl_{};
     std::uint32_t collab_drag_uid_ = 0;   // the soft lock this editor holds (0 none)
     CollabDrawn collab_drawn_{};
     // This frame's draw record (reset on the first touch of a new frame).
@@ -1306,6 +1349,14 @@ private:
     // window, above the gizmo and light helper lines.
     void draw_collab_presence(const EditorSnapshot& state, int pass);
     void update_collab_drag_lock(const EditorSnapshot& state);
+    // Once per frame (draw_rail): publish this editor's Anim playback to the
+    // room, or drive the Anim clock from the followed peer's timeline.
+    void update_collab_timeline(const EditorSnapshot& state);
+    // The Anim dock's "Following <Name> . Viewing timeline" pill, centred
+    // above the dock (`dock`: screen x0, y0, x1, y1); drawn while mirroring.
+    void draw_collab_timeline_banner(const ImVec4& dock);
+    // The modal's inline settings page inside the card ca .. cb.
+    void draw_studio_collab_settings(const EditorSnapshot& state);
     // Drops every live viewport gesture (drop preview, gizmo, rings, IK
     // diamonds, bone modal) without committing (dolly_sandbox_scene_ui.cpp).
     void abandon_sandbox_gestures();

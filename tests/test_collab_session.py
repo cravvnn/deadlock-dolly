@@ -8,16 +8,21 @@ from __future__ import annotations
 
 import contextlib
 import mmap
+import struct
+import tempfile
 import threading
 import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 from dolly import anim_timeline, collab_protocol as cp, collab_wire as cw, editor_dispatch, editor_wire
 from dolly import native_bridge, object_picker as picks, object_wire
+from dolly import settings
 from dolly.collab_session import (DELETE, CollabSession, apply_flat_changes, apply_stage_state_to_project,
-                                  project_to_flat, project_to_stage_state)
+                                  owned_timeline, project_to_flat, project_to_stage_state, shared_flat,
+                                  timeline_fields_from_items, timeline_flat, timeline_to_owner)
 from dolly.path import Keyframe, Project
 from dolly.shot_history import ShotHistory
 from dolly.weather import WEATHER_IDS, preset_settings
@@ -81,11 +86,12 @@ def collab_threads():
 class CollabWireTests(unittest.TestCase):
     def test_block_layout_is_exact(self):
         self.assertEqual(cw.COLLAB_HEADER_STRUCT.size, 160)
-        self.assertEqual(cw.COLLAB_PEER_STRUCT.size, 164)
-        self.assertEqual(cw.COLLAB_BLOCK_BYTES, 1472)
+        self.assertEqual(cw.COLLAB_PEER_STRUCT.size, 184)
+        self.assertEqual(cw.COLLAB_BLOCK_BYTES, 1632)
         self.assertEqual(cw.COLLAB_HEADER_STRUCT.format, "<8s10I16s96s")
-        self.assertEqual(cw.COLLAB_PEER_STRUCT.format, "<7I7d32s48s")
-        self.assertEqual(len(cw.pack_collab_state()), 1472)
+        self.assertEqual(cw.COLLAB_PEER_STRUCT.format, "<7I7d32s48s4fI")
+        self.assertEqual(cw.COLLAB_ABI, 2)
+        self.assertEqual(len(cw.pack_collab_state()), 1632)
         self.assertLessEqual(cw.COLLAB_BLOCK_BYTES, object_wire.SCENE_COLLAB_PAGE_BYTES)
 
     def test_pack_unpack_roundtrip(self):
@@ -102,7 +108,7 @@ class CollabWireTests(unittest.TestCase):
                                      flags=cw.FLAG_FOLLOW_ACTIVE | cw.FLAG_HAS_WARNING, follow_peer_id=2,
                                      room_code="DOLLY-AB3XYZ", notice="Missing custom model: crate",
                                      peers=peers)
-        self.assertEqual(len(block), 1472)
+        self.assertEqual(len(block), 1632)
         state = cw.unpack_collab_state(block)
         self.assertEqual((state["state"], state["mode"], state["local_peer_id"], state["local_role"],
                           state["default_role"], state["follow_peer_id"], state["peer_count"]),
@@ -146,6 +152,48 @@ class CollabWireTests(unittest.TestCase):
             cw.decode_room_code_chunks(-1.0, 0.0, 0.0)
         with self.assertRaises(ValueError):
             cw.decode_room_code_chunks(0.0, 0.0, 0.0, 0.0, 0.0)
+
+    def test_abi2_header_flags_and_peer_playback(self):
+        # Locked with native/include/dolly_collab_wire.hpp (bits 0..2 as in ABI 1).
+        self.assertEqual((cw.FLAG_FOLLOW_ACTIVE, cw.FLAG_HAS_PASSCODE, cw.FLAG_HAS_WARNING,
+                          cw.FLAG_MIRROR_TIMELINE, cw.FLAG_MIRROR_PREF), (1, 2, 4, 8, 16))
+        self.assertEqual((cw.PEER_TL_PLAYING, cw.PEER_TL_LOOP, cw.PEER_TL_HAS_TIMELINE), (1, 2, 4))
+        peers = [
+            {"peer_id": 1, "role": "host", "name": "Host", "playhead_s": 12.25, "duration_s": 30.0,
+             "timeline_flags": cw.PEER_TL_PLAYING | cw.PEER_TL_HAS_TIMELINE},
+            {"peer_id": 2, "role": "editor", "name": "Guest", "playhead_s": float("nan"),
+             "duration_s": 1e9, "timeline_flags": 0xFF},
+            {"peer_id": 3, "name": "Old"},
+        ]
+        block = cw.pack_collab_state(state=cw.STATE_CONNECTED, local_peer_id=2, follow_peer_id=1,
+                                     flags=cw.FLAG_FOLLOW_ACTIVE | cw.FLAG_MIRROR_TIMELINE | cw.FLAG_MIRROR_PREF | 0xE0,
+                                     peers=peers)
+        self.assertEqual(len(block), 1632)
+        self.assertEqual(block[12:16], (2).to_bytes(4, "little"))   # abi
+        state = cw.unpack_collab_state(block)
+        self.assertEqual(state["abi"], 2)
+        self.assertEqual(state["flags"], cw.FLAG_FOLLOW_ACTIVE | cw.FLAG_MIRROR_TIMELINE | cw.FLAG_MIRROR_PREF)
+        self.assertTrue(state["mirror_timeline"] and state["mirror_pref"] and state["follow_active"]
+                        and not state["has_warning"])
+        host, guest, old = state["peers"]
+        self.assertEqual((host["playhead_s"], host["duration_s"]), (12.25, 30.0))
+        self.assertTrue(host["playing"] and host["has_timeline"] and not host["loop"])
+        # Out-of-range playback is clamped (NaN -> 0, > one day -> 86400); unknown bits are dropped.
+        self.assertEqual((guest["playhead_s"], guest["duration_s"], guest["timeline_flags"]), (0.0, 86400.0, 7))
+        self.assertEqual((old["playhead_s"], old["duration_s"], old["timeline_flags"]), (0.0, 0.0, 0))
+        # The trailing <4fI sits at byte 164 of each 184-byte row; reserved floats stay 0.
+        row = block[160:160 + 184]
+        self.assertEqual(struct.unpack_from("<4fI", row, 164), (12.25, 30.0, 0.0, 0.0, 5))
+        self.assertEqual(block[160 + 184 * 3:], bytes(184 * 5))
+        # ABI 1 blocks and unknown header bits are refused.
+        old_abi = bytearray(block)
+        old_abi[12:16] = (1).to_bytes(4, "little")
+        with self.assertRaises(ValueError):
+            cw.unpack_collab_state(bytes(old_abi))
+        bad = bytearray(block)
+        bad[36:40] = (32).to_bytes(4, "little")
+        with self.assertRaises(ValueError):
+            cw.unpack_collab_state(bytes(bad))
 
     def test_peer_colours_are_rrggbbaa(self):
         from dolly import collab_ui
@@ -197,7 +245,10 @@ class CollabWireTests(unittest.TestCase):
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
         self.assertEqual(editor_wire.EXTRA_ACTIONS[-1:], editor_wire.COLLAB_ACTIONS)
-        self.assertEqual(len(editor_wire.COLLAB_OPS), 12)
+        self.assertEqual(len(editor_wire.COLLAB_OPS), 18)
+        self.assertEqual(editor_wire.COLLAB_OPS[11:], (
+            "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name", "set_passcode",
+            "set_timeline_mirror", "set_local_playback"))
 
 
 class StageStateTests(unittest.TestCase):
@@ -320,9 +371,46 @@ class CollabCommandDispatchTests(unittest.TestCase):
         self.assertEqual(self.send(11, uid, 1)[0][:2], ("acquire_lock", (uid, self.app.project.objects[0].name)))
         self.assertEqual(self.send(11, uid, 0)[0][:2], ("release_lock", (uid,)))
         self.assertGreaterEqual(self.published, 12)
-        for bad in ((12,), (5, -1), (5, 1.5), (7, 2, 2)):
+        for bad in ((18,), (5, -1), (5, 1.5), (7, 2, 2)):
             with self.assertRaises(ValueError):
                 self.send(*bad)
+
+    def test_timeline_and_profile_ops(self):
+        self.app.collab_prefs = settings.CollabPrefs(collab_display_name="Before",
+                                                     collab_relay_url="wss://relay.example", collab_lan_port=47830)
+        self.assertEqual(self.send(12, 2)[0][:2], ("copy_peer_timeline", (2,)))
+        self.assertEqual(self.send(13)[0][0], "push_timeline_to_room")
+        with mock.patch.object(settings, "save_collab_prefs") as save, \
+                mock.patch.object(settings, "default_collab_display_name", return_value="SteamPersona"):
+            self.assertEqual(self.send(14, 0, *cw.encode_room_code_chunks("Kara Cam"))[0][:2],
+                             ("set_display_name", ("Kara Cam",)))
+            self.assertEqual(self.send(14, 1)[0][:2], ("set_display_name", ("SteamPersona",)))
+        self.assertEqual([c.args[0].collab_display_name for c in save.call_args_list], ["Kara Cam", "SteamPersona"])
+        self.assertEqual(self.app.collab_prefs.collab_relay_url, "wss://relay.example")
+        self.assertEqual(self.send(15, 0, *cw.encode_room_code_chunks("hunter2"))[0][:2], ("set_passcode", ("hunter2",)))
+        self.assertEqual(self.send(15, 0)[0][:2], ("set_passcode", ("",)))
+        self.assertEqual(self.send(16, 0)[0][:2], ("set_timeline_mirror", (False,)))
+        self.assertEqual(self.send(16, 1)[0][:2], ("set_timeline_mirror", (True,)))
+        published = self.published
+        name, _args, kwargs = self.send(17, 1, 2.5, 1, 8.0)[0]
+        self.assertEqual((name, kwargs), ("set_local_playback",
+                                          {"playing": True, "playhead_s": 2.5, "loop": True, "duration_s": 8.0}))
+        self.assertEqual(self.published, published)   # live clock sync: nothing republished
+        for bad in ((12, 0), (14, 2), (16, 2), (17, 2), (17, 1, -1.0), (17, 1, 0.0, 2), (17, 0, 0.0, 0, 90000.0)):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                self.send(*bad)
+
+    def test_collab_command_is_never_starved_by_busy(self):
+        self.app.busy = True
+        self.app.publish_calls = 0
+        follow = {"action": "collab_command", "value": 0.0, "pose": [6.0, 0, 0, 0, 0, 0, 0]}
+        self.app.collab_session.calls.clear()
+        self.assertTrue(editor_dispatch.dispatch(self.app, follow, None, publish=self.publish))
+        self.assertEqual(self.app.collab_session.calls[0][:2], ("follow", (0,)))
+        # Every other action still waits for desktop work.
+        place = {"action": "scene_sandbox_place_light", "value": 1.0, "pose": [0.0] * 7}
+        self.assertFalse(editor_dispatch.dispatch(self.app, place, None, publish=self.publish))
+        self.app.busy = False
 
     def test_viewer_stage_edits_are_refused(self):
         class Viewer:
@@ -662,7 +750,7 @@ class LeaveTeardownTests(unittest.TestCase):
         self.assertEqual(collab_threads(), baseline)
 
 
-class TwoSessionTests(unittest.TestCase):
+class TwoSessionBase(unittest.TestCase):
     """Two CollabSessions, each with its own network thread, over a real loopback LAN host."""
 
     def setUp(self):
@@ -683,6 +771,10 @@ class TwoSessionTests(unittest.TestCase):
         self.guest.leave(timeout=3.0)
         self.host.leave(timeout=3.0)
         picks.set_uid_lane(None)
+        deadline = time.monotonic() + 3.0
+        while collab_threads() != self.baseline_threads and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(collab_threads(), self.baseline_threads, "a collab thread leaked")
 
     def pump(self, condition, timeout=8.0, message="condition never held"):
         deadline = time.monotonic() + timeout
@@ -712,24 +804,40 @@ class TwoSessionTests(unittest.TestCase):
         self.assertEqual(self.guest.role, cp.ROLE_EDITOR)
 
     def in_sync(self):
-        return (without_meta(project_to_flat(self.guest_app.project))
-                == without_meta(project_to_flat(self.host_app.project)))
+        """The shared set (scene, weather, sky & fog) matches; each timeline stays its owner's."""
+        return (without_meta(shared_flat(project_to_flat(self.guest_app.project)))
+                == without_meta(shared_flat(project_to_flat(self.host_app.project))))
 
     def peer_row(self, blocks, peer_id):
         state = cw.unpack_collab_state(blocks[-1]) if blocks else {"peers": []}
         return next((p for p in state["peers"] if p["peer_id"] == peer_id), None)
 
+    def host_timeline_edit(self, time_s):
+        """The host keys a pose on its own timeline; returns the validated timeline."""
+        project = self.host_app.project
+        timeline, _ = anim_timeline.capture_pose(project.anim_timeline, project.objects[2].uid, time_s,
+                                                 {"controls": {"head_yaw": 10.0 + time_s}})
+        self.host_app.edit(replace(project, anim_timeline=timeline), self.host)
+        return anim_timeline.validate(timeline)
+
+    def view_of(self, session, owner, project):
+        """``owner``'s timeline as ``session`` sees it in the room."""
+        return timeline_fields_from_items(project, owned_timeline(session._last_flat, owner))
+
+
+class TwoSessionTests(TwoSessionBase):
     def test_end_to_end_room(self):
         self.connect()
         host, guest, host_app, guest_app = self.host, self.guest, self.host_app, self.guest_app
 
         # Guest hydrates the host's Stage exactly; its own local marker is gone.
+        # The timeline is per player: the guest keeps its own (empty) one.
         self.pump(self.in_sync, message="guest never hydrated the host's Stage")
         self.assertEqual(guest_app.project.objects, host_app.project.objects)
         self.assertEqual(guest_app.project.weather, host_app.project.weather)
-        self.assertEqual(guest_app.project.keyframes, host_app.project.keyframes)
+        self.assertEqual(guest_app.project.keyframes, [])
         self.assertEqual(guest_app.project.objects[2].rig_pose, {"controls": {"head_yaw": 20.0}})
-        self.assertEqual(guest_app.project.anim_timeline, anim_timeline.validate(host_app.project.anim_timeline))
+        self.assertEqual(guest_app.project.anim_timeline, {})
         self.assertEqual(guest.room_map, "dl_hideout")
         self.assertFalse(host_app.shot_history.can_undo)
 
@@ -888,6 +996,307 @@ class TwoSessionTests(unittest.TestCase):
             events.append(session._events.get_nowait())
         self.assertEqual(events[-1][0], "ended")
         self.assertIn("dropping", events[-1][1].lower())
+
+
+class PerPlayerTimelineTests(TwoSessionBase):
+    def test_timelines_stay_with_their_owner(self):
+        self.connect()
+        host, guest, host_app, guest_app = self.host, self.guest, self.host_app, self.guest_app
+        self.pump(self.in_sync)
+        host_view = lambda: self.view_of(guest, host.peer_id, guest_app.project)
+        self.pump(lambda: host_view()["keyframes"] == host_app.project.keyframes,
+                  message="the host's timeline never reached the room")
+        self.assertEqual((guest_app.project.anim_timeline, guest_app.project.keyframes), ({}, []))
+        # Only per-player keys: no single-timeline key ever reaches the room.
+        room_keys = host._client.document.keys()
+        self.assertFalse([k for k in room_keys if k.startswith(("anim_", "cam:"))], room_keys)
+        self.assertIn(f"tl:{host.peer_id}:cam:0", room_keys)
+
+        # Peer A (host) edits their timeline: Peer B's own timeline is untouched.
+        expected = self.host_timeline_edit(1.5)
+        self.pump(lambda: host_view()["anim_timeline"] == expected)
+        self.settle(0.2)
+        self.assertEqual((guest_app.project.anim_timeline, guest_app.project.keyframes), ({}, []))
+        self.assertFalse(guest_app.shot_history.can_undo)
+
+        # Peer B keys their own camera: the host's keys stay the host's.
+        host_keys = list(host_app.project.keyframes)
+        mine = [Keyframe(0.0, -1.0, -2.0, -3.0, 0.0, 0.0, 0.0), Keyframe(4.0, 5.0, 5.0, 5.0, 0.0, 0.0, 0.0)]
+        guest_app.edit(replace(guest_app.project, keyframes=mine), guest)
+        self.pump(lambda: self.view_of(host, guest.peer_id, host_app.project)["keyframes"] == mine,
+                  message="the guest's timeline never reached the host's view")
+        self.settle(0.2)
+        self.assertEqual(host_app.project.keyframes, host_keys)
+        self.assertEqual(host_app.project.anim_timeline, expected)
+        self.assertEqual(guest_app.project.keyframes, mine)
+
+        # DLYPER01: both rows say they hold a timeline.
+        self.pump(lambda: (self.peer_row(self.guest_blocks, host.peer_id) or {}).get("has_timeline")
+                  and (self.peer_row(self.guest_blocks, guest.peer_id) or {}).get("has_timeline"))
+
+    def test_true_follow_mirrors_live_and_restores(self):
+        self.connect()
+        host, guest, host_app, guest_app = self.host, self.guest, self.host_app, self.guest_app
+        self.pump(self.in_sync)
+        mine = [Keyframe(0.0, -1.0, -2.0, -3.0, 0.0, 0.0, 0.0), Keyframe(4.0, 5.0, 5.0, 5.0, 0.0, 0.0, 0.0)]
+        guest_app.edit(replace(guest_app.project, keyframes=mine), guest)
+        self.pump(lambda: self.view_of(host, guest.peer_id, host_app.project)["keyframes"] == mine)
+        self.pump(lambda: self.view_of(guest, host.peer_id, guest_app.project)["keyframes"]
+                  == host_app.project.keyframes)
+        history_index = guest_app.shot_history._index
+
+        guest.follow(host.peer_id)
+        self.assertTrue(guest.mirroring_timeline)
+        self.assertIn("viewing their timeline", guest.notice)
+        self.assertEqual(guest_app.project.keyframes, host_app.project.keyframes)
+        self.assertEqual(guest_app.project.anim_timeline, anim_timeline.validate(host_app.project.anim_timeline))
+        self.assertEqual(guest_app.shot_history._index, history_index)   # no Undo step for a mirror
+        self.pump(lambda: cw.unpack_collab_state(self.guest_blocks[-1])["mirror_timeline"])
+
+        # The followed peer edits: the mirror follows live.
+        expected = self.host_timeline_edit(2.0)
+        self.pump(lambda: guest_app.project.anim_timeline == expected, message="the mirror never updated")
+
+        # Timeline / camera edits are refused while mirroring; Stage edits are not.
+        guest_app.collab_session = guest
+        event = {"action": "scene_anim_cut", "value": 0.0, "pose": [0.0] * 7}
+        for action in ("scene_anim_cut", "capture", "undo_shot"):
+            with self.assertRaises(ValueError) as raised:
+                editor_dispatch._collab_guard(guest_app, action, {**event, "action": action})
+            self.assertIn("Viewing Host's timeline", str(raised.exception))
+        editor_dispatch._collab_guard(guest_app, "scene_sandbox_transform",
+                                      {"action": "scene_sandbox_transform", "value": 0.0, "pose": [0.0] * 7})
+        moved = picks.set_transform(guest_app.project, 0, position=[1.0, 2.0, 3.0])
+        guest_app.edit(moved, guest)
+        self.pump(lambda: host_app.project.objects[0].position == [1.0, 2.0, 3.0])
+        self.settle(0.2)
+        # The mirror never leaked into the guest's own lane.
+        self.assertEqual(self.view_of(host, guest.peer_id, host_app.project)["keyframes"], mine)
+        self.assertEqual(self.view_of(host, guest.peer_id, host_app.project)["anim_timeline"], {})
+
+        # Unfollow: the guest's own timeline is back; the Stage edit stays.
+        guest.follow(0)
+        self.assertFalse(guest.mirroring_timeline)
+        self.assertEqual((guest_app.project.keyframes, guest_app.project.anim_timeline), (mine, {}))
+        self.assertEqual(guest_app.project.objects[0].position, [1.0, 2.0, 3.0])
+        self.pump(lambda: not cw.unpack_collab_state(self.guest_blocks[-1])["mirror_timeline"])
+        # The Undo state recorded while mirroring holds the guest's own timeline again.
+        self.assertEqual(guest_app.shot_history._states[-1].project.keyframes, mine)
+
+        # Mirroring off: following keeps the guest's own timeline.
+        guest.set_timeline_mirror(False)
+        guest.follow(host.peer_id)
+        self.assertFalse(guest.mirroring_timeline)
+        self.assertEqual(guest_app.project.keyframes, mine)
+        guest.set_timeline_mirror(True)
+        self.assertTrue(guest.mirroring_timeline)
+        # Leaving the room while mirroring restores too.
+        guest.leave(timeout=3.0)
+        self.assertEqual((guest_app.project.keyframes, guest_app.project.anim_timeline), (mine, {}))
+
+    def test_copy_peer_timeline_and_host_push(self):
+        self.connect()
+        host, guest, host_app, guest_app = self.host, self.guest, self.host_app, self.guest_app
+        self.pump(self.in_sync)
+        self.pump(lambda: self.view_of(guest, host.peer_id, guest_app.project)["keyframes"]
+                  == host_app.project.keyframes)
+        guest.follow(host.peer_id)
+        self.assertTrue(guest.mirroring_timeline)
+        history_index = guest_app.shot_history._index
+
+        guest.copy_peer_timeline(host.peer_id)
+        self.assertFalse(guest.mirroring_timeline)      # ends the mirror, the follow goes on
+        self.assertEqual(guest.follow_peer_id, host.peer_id)
+        self.settle(0.1)
+        self.assertFalse(guest.mirroring_timeline)
+        self.assertEqual(guest_app.shot_history._index, history_index + 1)   # one Undo step
+        self.assertEqual(guest_app.project.keyframes, host_app.project.keyframes)
+        self.assertEqual(guest_app.project.anim_timeline, anim_timeline.validate(host_app.project.anim_timeline))
+        self.pump(lambda: self.view_of(host, guest.peer_id, host_app.project)["keyframes"]
+                  == host_app.project.keyframes, message="the copy never reached the guest's lane")
+        undone = guest_app.shot_history.move()
+        self.assertEqual((undone.project.keyframes, undone.project.anim_timeline), ([], {}))
+        guest_app.project = undone.project
+        self.pump(lambda: self.view_of(host, guest.peer_id, host_app.project)["keyframes"] == [])
+        guest.follow(0)
+
+        # Only the host pushes; every guest copies the host's timeline into their own.
+        with self.assertRaises(PermissionError):
+            guest.push_timeline_to_room()
+        expected = self.host_timeline_edit(3.0)
+        host.push_timeline_to_room()
+        self.pump(lambda: guest_app.project.anim_timeline == expected, message="the host push never arrived")
+        self.assertEqual(guest_app.project.keyframes, host_app.project.keyframes)
+        self.assertIn("Host shared their timeline", guest.notice)
+        self.assertEqual(host_app.project.anim_timeline, expected)   # the host's own is unchanged
+        with self.assertRaises(ValueError):
+            guest.copy_peer_timeline(guest.peer_id)
+
+    def test_presence_playback_live_rename_and_native_follow(self):
+        self.guest.native_follow = True
+        self.connect()
+        host, guest = self.host, self.guest
+        guest.set_local_playback(playing=True, playhead_s=2.5, loop=True, duration_s=8.0)
+        self.pump(lambda: (self.peer_row(self.host_blocks, guest.peer_id) or {}).get("playhead_s") == 2.5,
+                  message="the guest's playback never reached the host")
+        row = self.peer_row(self.host_blocks, guest.peer_id)
+        self.assertEqual(row["duration_s"], 8.0)
+        self.assertTrue(row["playing"] and row["loop"])
+
+        guest.set_display_name("Guest Two")
+        self.assertEqual(self.peer_row([guest.collab_block()], guest.peer_id)["name"], "Guest Two")
+        self.pump(lambda: (host.peer(guest.peer_id) or {}).get("name") == "Guest Two",
+                  message="the rename never reached the host")
+        self.pump(lambda: self.peer_row(self.host_blocks, guest.peer_id)["name"] == "Guest Two")
+
+        # Native follow: the game drives the camera itself and keeps manual_pose where the ride ended.
+        pose = [10.0, 20.0, 30.0, 5.0, 45.0, 0.0, 80.0]
+        host.set_camera_pose(pose)
+        self.pump(lambda: guest.peer_pose(host.peer_id) == pose)
+        self.guest_moves.clear()
+        guest.follow(host.peer_id)
+        self.settle(0.6)
+        self.assertEqual(self.guest_moves, [])
+        unpacked = cw.unpack_collab_state(guest.collab_block())
+        self.assertEqual(unpacked["follow_peer_id"], host.peer_id)
+        self.assertTrue(unpacked["mirror_pref"])
+        guest.follow(0)
+        self.assertEqual(self.guest_moves, [])
+        unpacked_after = cw.unpack_collab_state(guest.collab_block())
+        self.assertFalse(unpacked_after["mirror_timeline"])
+        self.assertTrue(unpacked_after["mirror_pref"])
+        guest.set_timeline_mirror(False)
+        self.assertFalse(cw.unpack_collab_state(guest.collab_block())["mirror_pref"])
+
+
+class TimelineKeyTests(unittest.TestCase):
+    def test_timeline_keys_map_both_ways(self):
+        project = stage_project()
+        flat = timeline_flat(project)
+        owned = timeline_to_owner(flat, 7)
+        self.assertTrue(owned and all(k.startswith("tl:7:") and cp.is_valid_key(k) for k in owned))
+        self.assertIn("tl:7:meta", owned)
+        self.assertIn("tl:7:cam:0", owned)
+        self.assertEqual(owned_timeline(owned, 7), flat)
+        self.assertEqual(owned_timeline(owned, 8), {})
+        fields = timeline_fields_from_items(Project(), owned_timeline(owned, 7))
+        self.assertEqual(fields["keyframes"], project.keyframes)
+        self.assertEqual(fields["anim_timeline"], anim_timeline.validate(project.anim_timeline))
+        self.assertEqual(cp.split_timeline_key("tl:7:strip:3@1.0000"), (7, "anim_strip:3@1.0000"))
+        self.assertEqual(cp.timeline_key(7, "anim_cut:1.0000"), "tl:7:cut:1.0000")
+        for bad in ("tl:0:meta", "tl:7:meta:x", "tl:7:bogus:1", "tl:7:strip:", "tl:x:meta", "tl:7"):
+            self.assertFalse(cp.is_valid_key(bad), bad)
+        self.assertTrue(cp.is_valid_key("stage:timeline_push"))
+        self.assertTrue(cp.may_write_key("stage:timeline_push", 1, "host"))
+        self.assertFalse(cp.may_write_key("stage:timeline_push", 2, "editor"))
+        self.assertFalse(cp.may_write_key("tl:0:meta", 1, "host"))
+        self.assertTrue(cp.may_write_key("tl:7:meta", 7, "editor"))
+        self.assertFalse(cp.may_write_key("tl:7:meta", 8, "editor"))
+        self.assertTrue(cp.may_write_key("tl:7:meta", 8, "host"))
+        self.assertTrue(cp.may_write_key("scene:1", 8, "editor"))
+        self.assertEqual(set(shared_flat(project_to_flat(project))),
+                         {k for k in project_to_flat(project) if not k.startswith(("anim_", "cam:"))})
+
+    def test_reconnect_moves_this_users_timeline_to_the_new_id(self):
+        from dolly.collab_ws import _rekey_timeline
+        self.assertEqual(_rekey_timeline("tl:3:cam:0", 3, 9), "tl:9:cam:0")
+        self.assertEqual(_rekey_timeline("tl:4:cam:0", 3, 9), "tl:4:cam:0")
+        self.assertEqual(_rekey_timeline("scene:3", 3, 9), "scene:3")
+        session = CollabSession()
+        project = stage_project()
+        session.state, session._client, session.role = cw.STATE_CONNECTED, object(), cp.ROLE_EDITOR
+        try:
+            session.peer_id = 3
+            session._last_flat = session._local_flat(project)
+            session._last_flat["tl:5:meta"] = {"duration_s": 1.0, "loop": False}
+            session.peer_id = 9
+            flat = session._local_flat(project)
+            self.assertEqual(owned_timeline(flat, 9), owned_timeline(session._last_flat, 3))
+            # Another peer's lane and this user's old lane are never deleted (the room refuses that).
+            self.assertIn("tl:5:meta", flat)
+            self.assertIn("tl:3:meta", flat)
+        finally:
+            session._client, session.state = None, cw.STATE_DISCONNECTED
+
+
+class SteamPersonaTests(unittest.TestCase):
+    VDF = '''"users"
+{
+	"76561197960265729"
+	{
+		"AccountName"		"older_acct"
+		"PersonaName"		"Older"
+		"MostRecent"		"0"
+		"Timestamp"		"1700000000"
+	}
+	"76561198000000000"
+	{
+		"AccountName"		"kara_main"
+		"PersonaName"		"Kara \\"Cam\\" Main"
+		"mostrecent"		"1"
+		"Timestamp"		"1600000000"
+	}
+	"76561198000000001"
+	{
+		"AccountName"		"alt"
+		"PersonaName"		"An Alt With A Very Long Persona Name Indeed"
+		"MostRecent"		"0"
+		"Timestamp"		"1800000000"
+	}
+}
+'''
+
+    def test_vdf_parsing_and_account_choice(self):
+        users = settings.parse_steam_login_users(self.VDF)
+        self.assertEqual([u["accountname"] for u in users], ["older_acct", "kara_main", "alt"])
+        self.assertEqual(users[1]["personaname"], 'Kara "Cam" Main')
+        brace_vdf = '"users"\n{\n\t"76561198000000002"\n\t{\n\t\t"AccountName"\t\t"braces"\n\t\t"PersonaName"\t\t"A}B{C"\n\t\t"MostRecent"\t\t"1"\n\t}\n}\n'
+        self.assertEqual(settings.parse_steam_login_users(brace_vdf)[0]["personaname"], "A}B{C")
+        active = 76561198000000001 - settings.STEAM_ID64_BASE
+        long_name = settings.pick_steam_persona_name(users, active_uid3=active)
+        self.assertEqual(long_name, "An Alt With A Very Long Persona Name Indeed"[:32].strip())
+        self.assertLessEqual(len(long_name), settings.COLLAB_NAME_MAX)
+        self.assertEqual(settings.pick_steam_persona_name(users, auto_login="OLDER_ACCT"), "Older")
+        self.assertEqual(settings.pick_steam_persona_name(users), 'Kara "Cam" Main')       # MostRecent
+        no_recent = [{**u, "mostrecent": "0"} for u in users]
+        self.assertEqual(settings.pick_steam_persona_name(no_recent), long_name)          # newest Timestamp
+        self.assertEqual(settings.pick_steam_persona_name([]), "")
+
+    def test_detection_reads_every_steam_root_and_falls_back(self):
+        with tempfile.TemporaryDirectory() as folder:
+            empty, steam = Path(folder) / "empty", Path(folder) / "steam"
+            (steam / "config").mkdir(parents=True)
+            (steam / "config" / "loginusers.vdf").write_text(self.VDF, encoding="utf-8")
+            self.assertEqual(settings.detect_steam_persona_name([empty, steam], active_uid3=1, auto_login=""),
+                             "Older")
+            self.assertEqual(settings.detect_steam_persona_name([empty], active_uid3=0, auto_login=""), "")
+        with mock.patch.object(settings, "detect_steam_persona_name", return_value="Kara"):
+            self.assertEqual(settings.default_collab_display_name(), "Kara")
+        with mock.patch.object(settings, "detect_steam_persona_name", return_value=""), \
+                mock.patch("getpass.getuser", return_value="andrew"):
+            self.assertEqual(settings.default_collab_display_name(), "andrew")
+        with mock.patch.object(settings, "detect_steam_persona_name", return_value=""), \
+                mock.patch("getpass.getuser", side_effect=OSError("no user")):
+            self.assertEqual(settings.default_collab_display_name(), "Player")
+
+    def test_prefs_keep_custom_names_and_follow_steam_otherwise(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(settings, "detect_steam_persona_name", return_value="Kara"), \
+                mock.patch("getpass.getuser", return_value="andrew"):
+            path = Path(folder) / "library.json"
+            # An older build saved the OS user name: the Steam name takes over.
+            settings._save_library_state({"collab_display_name": "andrew"}, path)
+            self.assertEqual(settings.load_collab_prefs(path).collab_display_name, "Kara")
+            # A custom name is saved and kept.
+            settings.save_collab_prefs(settings.CollabPrefs(collab_display_name="Director",
+                                                            collab_relay_url="wss://relay.example"), path)
+            self.assertEqual(settings.load_collab_prefs(path).collab_display_name, "Director")
+            # Back to the Steam name: nothing is saved, so a later Steam rename carries over.
+            settings.save_collab_prefs(settings.CollabPrefs(collab_display_name="Kara",
+                                                            collab_relay_url="wss://relay.example"), path)
+            self.assertNotIn("collab_display_name", settings._read_library_state(path))
+            self.assertEqual(settings._read_library_state(path)["collab_relay_url"], "wss://relay.example")
+            self.assertEqual(settings.load_collab_prefs(path).collab_display_name, "Kara")
 
 
 if __name__ == "__main__":

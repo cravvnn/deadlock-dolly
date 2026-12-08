@@ -23,7 +23,7 @@ the replay-event page:
 | **Character poses** (`DLYRIG01` ABI 2) | **2,191,360** | **12,288** |
 | **Anim timeline** (`DLYANM01` ABI 4, `DLYCUT01` at +56,640, then `DLYFX001` at +57,344) | **2,203,648** | **65,536** |
 | **Anim waveform** (`DLYWAV01` ABI 1) | **2,269,184** | **8,192** |
-| **Stage Collab presence** (`DLYPER01` ABI 1) | **2,277,376** | **4,096** |
+| **Stage Collab presence** (`DLYPER01` ABI 2) | **2,277,376** | **4,096** |
 | total | | **2,281,472** |
 
 `native_bridge.MAPPING_BYTES` and `object_wire.SCENE_COLLAB_MAPPING_BYTES` are
@@ -680,7 +680,7 @@ preset action, 168 before the stage 3 rig actions).
 | 215 | `set_no_pop_in` | `0` or `1` | no pose; toggles Stage no-pop-in LOD guard |
 | 216 | `set_fog_height` | fog height falloff | no pose |
 | 217 | `set_sky_tint` | `0` | RGB tint in `pose[0..2]` |
-| 218 | `collab_command` | op-specific (`mode` 0=Relay/1=LAN for Host/Join, `peer_id` for Jump/Follow/Role/Kick, `default_role` for Workshop, `object_uid` for DragLock) | `pose[0]` op `0..11` (`0` open desktop dialog, `1` host room, `2` join room with up to 24-byte ASCII room code or `host:port` packed into 4 × 48-bit LE chunks in `pose[1..4]`, `3` leave, `4` copy code, `5` jump to peer, `6` follow peer (`0` stops), `7` set role (`pose[1]` role), `8` workshop mode, `9` kick peer, `10` summon all, `11` drag lock (`pose[1]` 1=acquire / 0=release)) |
+| 218 | `collab_command` | op-specific (`mode` 0=Relay/1=LAN for Host/Join, `peer_id` for Jump/Follow/Role/Kick/CopyTimeline, `default_role` for Workshop, `object_uid` for DragLock, `0`/`1` for MirrorToggle) | `pose[0]` op `0..17` (`0` open desktop dialog, `1` host room, `2` join room with up to 24-byte ASCII room code or `host:port` packed into 4 × 48-bit LE chunks in `pose[1..4]`, `3` leave, `4` copy code, `5` jump to peer, `6` follow peer (`0` stops), `7` set role (`pose[1]` role), `8` workshop mode, `9` kick peer, `10` summon all, `11` drag lock (`pose[1]` 1=acquire / 0=release), `12` copy peer's timeline to mine, `13` host push my timeline to room, `14` set display name (`pose[1..4]` UTF-8 chunks; empty resets to Steam name), `15` set room passcode (`pose[1..4]` ASCII chunks; empty clears), `16` set Follow timeline mirror preference (`value` 0/1), `17` report local Anim playback (`pose[1]` playing 0/1, `pose[2]` playhead s, `pose[3]` loop 0/1, `pose[4]` duration s)) |
 
 Actions 185-187 (the filmmaker pack) are appended strictly after 184:
 
@@ -1294,3 +1294,24 @@ clears it on a wrong magic / ABI or when the session closes. The Anim dock's
 waveform drawer prefers it (linear interpolation when zoomed past one bin per
 pixel, max-pooled peaks and averaged RMS when zoomed out) and falls back to
 `DLYAUD01`'s 256 peaks (with a `0.62 * peak` core) while it is absent.
+
+## Stage Collab presence block (DLYPER01)
+
+`DLYPER01` (1,632 bytes, ABI 2) owns the appended 4 KiB page at
+`kEditorCollabOffset = 2,277,376` (`collab_wire.py`, `dolly_collab_wire.hpp`).
+A block carrying ABI 1 or any other ABI is refused whole.
+
+- **Header (`160` bytes, `<8s10I16s96s`):** magic `DLYPER01`, seqlock
+  `sequence`, `abi = 2`, `state` (`0..3`), `mode` (`0` Relay / `1` LAN),
+  `self_peer_id`, `local_role` (`0` Viewer, `1` Editor, `2` Host),
+  `default_role` (`0..1`), `flags` (`1` Follow active, `2` Has passcode,
+  `4` Has warning, `8` Mirroring followed peer's timeline now, `16` Mirror
+  timeline preference enabled), `follow_peer_id`, `peer_count` (`<= 8`),
+  `room_code[16]`, `notice[96]`.
+- **Peer rows (`8 x 184` bytes, `<7I7d32s48s4fI`):** `peer_id`, `role`,
+  `color_rgba`, `selected_uid`, `dragging_uid`, `follow_peer_id`, `flags`
+  (`1` self, `2` camera valid, `4` following me, `8` active), `camera[7]`
+  (x, y, z, pitch, yaw, roll, fov), `name[32]`, `activity[48]`, `playhead_s`
+  (`0..86400`), `duration_s` (`0..86400`), two reserved floats (`0`), and
+  `timeline_flags` (`1` playing, `2` loop, `4` has timeline). Unknown
+  `timeline_flags` bits or non-finite / out-of-range times reject the block.

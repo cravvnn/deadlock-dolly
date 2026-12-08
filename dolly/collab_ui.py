@@ -2,10 +2,12 @@
 
 Host or join a Stage room over the relay or the local network, copy its code,
 and see who is in it: a coloured dot per collaborator, a Host / Editor /
-Viewer pill, what they are doing, and Jump / Follow buttons. The host also
-gets per-peer Editor / Viewer and Kick, the How-to (workshop) switches and
-Summon to my view. A search box at the top filters the peers and the host
-actions as you type.
+Viewer pill, what they are doing, and Jump / Follow / Copy timeline buttons.
+The host also gets per-peer Editor / Viewer and Kick, the How-to (workshop)
+switches, Summon to my view and Push my timeline to room. The display name
+resets to the Steam name with one click, and "Mirror followed peer's
+timeline" picks whether Follow also shows that peer's timeline. A search box
+at the top filters the peers and the host actions as you type.
 
 Every button calls into ``app.collab_session`` (:mod:`dolly.collab_session`),
 which does its networking on its own thread; this window only reads its state
@@ -29,6 +31,7 @@ WORKSHOP_ACTIONS = (
     ("How-to mode: All Viewer", "how-to workshop viewer read-only lock everyone", "_all_viewer"),
     ("All Editor", "how-to workshop editor unlock everyone edit", "_all_editor"),
     ("Summon to my view", "summon camera bring everyone view", "_summon"),
+    ("Push my timeline to room", "push share timeline anim cameras everyone copy", "_push_timeline"),
 )
 
 
@@ -92,6 +95,7 @@ class StageCollabWindow:
         self.passcode = tk.StringVar(app.root, "")
         self.code = tk.StringVar(app.root, "")
         self.host_role = tk.StringVar(app.root, "editor")
+        self.mirror = tk.BooleanVar(app.root, bool(getattr(self.session, "mirror_timeline", True)))
         self.status = tk.StringVar(app.root, self.session.status_text())
 
         win = self.win = tk.Toplevel(app.root)
@@ -183,6 +187,8 @@ class StageCollabWindow:
             self.tab_buttons[mode] = button
         row = self._name_row = self._row(card, "Display name")
         self._entry(row, self.name).pack(side="left", fill="x", expand=True)
+        self.steam_button = self._button(row, "Steam", self._reset_name_to_steam, small=True)
+        self.steam_button.pack(side="left", padx=(6, 0))
         self.relay_row = self._row(card, "Relay URL")
         self._entry(self.relay_row, self.relay).pack(side="left", fill="x", expand=True)
         self.lan_row = self._row(card, "LAN host")
@@ -218,6 +224,11 @@ class StageCollabWindow:
         self.copy_button.pack(side="right", padx=(0, 6))
         self.notice = self._label(card, "", fg="warn", bg="panel", font="small", wraplength=420, justify="left")
         self.notice.pack(fill="x", pady=(4, 0))
+        self.mirror_check = tk.Checkbutton(card, text="Mirror followed peer's timeline", variable=self.mirror,
+                                           command=lambda: self._run(self._mirror_changed), bg=T["panel"],
+                                           fg=T["text"], selectcolor=T["field"], activebackground=T["panel"],
+                                           activeforeground=T["text"], highlightthickness=0, anchor="w")
+        self.mirror_check.pack(fill="x", pady=(4, 0))
         self.workshop = tk.Frame(card, bg=T["panel"])
         self.workshop.pack(fill="x", pady=(8, 0))
         self.peer_list = tk.Frame(card, bg=T["panel"])
@@ -238,6 +249,8 @@ class StageCollabWindow:
             raise ValueError("The LAN port must be 1..65535")
         self.session.configure(display_name=name, relay_url=self.relay.get(), lan_port=port,
                                passcode=self.passcode.get())
+        if self.session.connected:
+            self.session.set_display_name(name)   # a live rename in the room
         try:
             from .settings import CollabPrefs, save_collab_prefs
             prefs = CollabPrefs(collab_display_name=name, collab_relay_url=self.relay.get().strip(),
@@ -290,6 +303,20 @@ class StageCollabWindow:
     def _summon(self):
         self.session.summon_all()
 
+    def _push_timeline(self):
+        self.session.push_timeline_to_room()
+
+    def _mirror_changed(self):
+        self.session.set_timeline_mirror(bool(self.mirror.get()))
+
+    def _reset_name_to_steam(self):
+        """Back to the Steam PersonaName: saved as "no custom name" and shown live in the room."""
+        from .settings import default_collab_display_name
+        name = default_collab_display_name()
+        self.name.set(name)
+        self._apply_prefs()
+        self.status.set(f"Display name: {name}")
+
     def _mode_changed(self):
         lan = self._mode.get() == "lan"
         (self.relay_row.pack_forget if lan else self.lan_row.pack_forget)()
@@ -307,6 +334,8 @@ class StageCollabWindow:
         with session._lock:
             peers = [dict(p) for p in session.peers]
             presence = {pid: dict(info) for pid, info in session.presence.items()}
+        from .collab_session import timeline_owners
+        timelines = timeline_owners(dict(getattr(session, "_last_flat", {}) or {}))
         for peer in peers:
             pid = peer.get("peer_id")
             info = presence.get(pid, {})
@@ -314,7 +343,8 @@ class StageCollabWindow:
             activity = session.activity if mine else (info.get("activity") or peer.get("activity") or "")
             rows.append({"peer_id": pid, "name": peer.get("name") or f"Peer {pid}", "role": peer.get("role"),
                          "color": peer.get("color", 0), "activity": activity, "self": mine,
-                         "has_camera": bool(info.get("pose")), "following": session.follow_peer_id == pid})
+                         "has_camera": bool(info.get("pose")), "following": session.follow_peer_id == pid,
+                         "has_timeline": pid in timelines})
         return rows
 
     def refresh(self, force=False):
@@ -327,13 +357,15 @@ class StageCollabWindow:
                 if matches(query, row["name"], row["role"] or "", row["activity"])]
         connected = session.connected
         signature = (session.state, session.role, session.notice, session.warning, query,
-                     tuple(tuple(sorted(r.items())) for r in rows), session.follow_peer_id)
+                     tuple(tuple(sorted(r.items())) for r in rows), session.follow_peer_id,
+                     getattr(session, "mirror_timeline", True), getattr(session, "mirroring_timeline", False))
         if signature == self._signature and not force:
             return
         self._signature = signature
         self.status.set(session.status_text())
         notice = session.warning or (session.notice if session.state != 3 else "")
         self.notice.configure(text=notice)
+        self.mirror.set(bool(getattr(session, "mirror_timeline", True)))
         busy = session.active
         for button in (self.host_button, self.join_button):
             button.configure(state="disabled" if busy else "normal")
@@ -384,6 +416,10 @@ class StageCollabWindow:
             self._button(line, role_toggle_label(role), lambda: session.set_peer_role(pid, target),
                          small=True).pack(
                 side="right", padx=(4, 0))
+        if session.can_edit():
+            copy = self._button(line, "Copy timeline", lambda: session.copy_peer_timeline(pid), small=True)
+            copy.configure(state="normal" if row.get("has_timeline") else "disabled")
+            copy.pack(side="right", padx=(4, 0))
         follow_text = "Unfollow" if row["following"] else "Follow"
         self._button(line, follow_text, lambda: session.follow(0 if row["following"] else pid),
                      small=True).pack(side="right", padx=(4, 0))

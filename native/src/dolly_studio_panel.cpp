@@ -294,7 +294,11 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
             return;
         }
         if (studio_collab_open_) {
-            studio_collab_open_ = false;
+            // Esc on the inline settings page returns to the list first.
+            if (studio_collab_view_ == 1)
+                set_studio_collab_view(0);
+            else
+                studio_collab_open_ = false;
             return;
         }
         if (studio_palette_open_) {
@@ -831,7 +835,8 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
             const rig::Pose* pose = poses_ptr ? poses_ptr->find(item.uid) : nullptr;
             // Soft lock: a remote peer dragging this object owns it for now.
             if (const CollabPeer* editing =
-                    collab_rows ? collab_rows->editing(item.uid) : nullptr) {
+                    collab_rows && collab_show_locks_ ? collab_rows->editing(item.uid)
+                                                      : nullptr) {
                 char text[48];
                 std::snprintf(text, sizeof(text), "Editing: %s", editing->name);
                 const float room = std::max(60.0f, (right - x) / s - 70.0f);
@@ -1171,8 +1176,13 @@ void OverlayPanel::draw_studio_overlay(const EditorSnapshot& state) {
         const float close_x = b.x - 12.0f * s - 26.0f * s;
         if (icon_button("##studio-insp-close", Ico::Close, ImVec2(close_x, head_cy - 13.0f * s), s,
                         "Deselect and clear the right edge.")) {
+            // Guard the deselect until the editor publishes it, or the next
+            // DLYSCN01 sync snaps the inspector straight back open.
             sandbox.selected = ~0u;
             sandbox.multi_select_mask = 0;
+            sandbox.select_pending = true;
+            sandbox.select_pending_seq = scene_ptr ? scene_ptr->sequence : 0;
+            sandbox.select_pending_until = ImGui::GetTime() + 1.0;
             d.send(EditorAction::SceneSandboxSelect, -1);
         }
         const char* kind = item_kind_label(item);
@@ -1953,8 +1963,12 @@ void OverlayPanel::draw_studio_palette(const EditorSnapshot& state) {
             } else if (e.arg == 5) {
                 d.send(EditorAction::SaveShot, 0);
             } else if (e.arg == 6) {
+                // As the inspector's X: hold the deselect until it is published.
                 sandbox.selected = ~0u;
                 sandbox.multi_select_mask = 0;
+                sandbox.select_pending = true;
+                sandbox.select_pending_seq = scene_ptr ? scene_ptr->sequence : 0;
+                sandbox.select_pending_until = ImGui::GetTime() + 1.0;
                 d.send(EditorAction::SceneSandboxSelect, -1);
             } else if (e.arg == 7) {
                 set_studio_layout(!studio_layout_active(state));

@@ -5727,6 +5727,11 @@ class DollyApp:
             return
         if getattr(self, "_error_dialog_open", False):
             return
+        if getattr(self, "native_editor_active", False) is True and not offer_unverified_replay:
+            # The in-game editor is up: a modal dialog would open behind the
+            # fullscreen game and block Tk (and with it the in-game UI). The
+            # status line, which the game shows, carries the message instead.
+            return
         self._error_dialog_open = True
         try:
             if offer_unverified_replay:
@@ -7556,7 +7561,9 @@ class DollyApp:
             lan_port=prefs.collab_lan_port, publisher=self._publish_collab_block,
             camera_getter=self._collab_camera_pose, camera_setter=self._collab_move_camera,
             model_checker=self._collab_model_available, on_project_changed=self._collab_project_changed,
-            map_getter=lambda: getattr(self.controller, "_stage_map", None) or "")
+            map_getter=lambda: getattr(self.controller, "_stage_map", None) or "",
+            # The game follows a peer's camera itself every frame from DLYPER01.
+            native_follow=True)
         self.collab_session.app = self
 
     def _poll_collab(self):

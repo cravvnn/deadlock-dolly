@@ -75,6 +75,9 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
     auto& d = *rail_design_;
+    // Stage Collab: the room hears this editor's Anim playback, or the Anim
+    // clock mirrors the followed peer's, before any dock reads the clock.
+    update_collab_timeline(state);
     k::Scope scope(d.kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
                 rail_label_);

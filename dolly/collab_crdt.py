@@ -143,8 +143,9 @@ NAMESPACE_DOMAINS = {
     "anim_strip": "anim_strips", "anim_pose": "anim_poses", "anim_move": "anim_moves",
     "anim_fx": "anim_fx", "anim_cut": "anim_cuts", "anim_marker": "anim_markers",
     "cam": "cameras", "weather": "weather", "atmo": "atmosphere",
+    "tl": "timelines",   # per-player timelines: ident "<owner>:<kind>[:<id>]"
 }
-EXACT_DOMAINS = {"anim_meta": "anim_meta", "stage:meta": "stage"}
+EXACT_DOMAINS = {"anim_meta": "anim_meta", "stage:meta": "stage", "stage:timeline_push": "timeline_push"}
 DOMAINS = tuple(NAMESPACE_DOMAINS.values()) + tuple(EXACT_DOMAINS.values())
 _DOMAIN_NAMESPACE = {domain: ns for ns, domain in NAMESPACE_DOMAINS.items()}
 _DOMAIN_EXACT = {domain: key for key, domain in EXACT_DOMAINS.items()}

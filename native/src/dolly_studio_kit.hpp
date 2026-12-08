@@ -53,8 +53,13 @@ bool icontains(const char* haystack, const char* needle) noexcept {
     return false;
 }
 
+// The SceneSandboxSetFlags word with only visibility flipped. The derived
+// Rig bit (a character row) is never a wire flag: the editor refuses a word
+// carrying it, so a Hero's eye toggle would silently fail (as
+// dolly_rail_drawers.cpp's scene_flag_word, which never sets it).
 double flag_word_for_visibility(const ss::Item& item, bool visible) noexcept {
-    std::uint32_t f = item.flags;
+    std::uint32_t f = item.flags & ss::kRowFlagMask;
+    f &= ~ss::kRowRig;
     if (visible)
         f |= ss::kRowVisible;
     else

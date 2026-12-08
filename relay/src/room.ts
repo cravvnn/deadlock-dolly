@@ -528,9 +528,23 @@ export class RoomLogic {
     const bigKeys: string[] = [];
     const fullKeys: string[] = [];
 
+    const canWriteKey = (key: string): boolean => {
+      if (key === "stage:timeline_push") return a.role === "host";
+      if (key.startsWith("tl:")) {
+        const owner = parseUid(key.split(":")[1]);
+        if (owner <= 0) return false;
+        return owner === a.peer_id || a.role === "host";
+      }
+      return true;
+    };
+
     for (const raw of msg.ops) {
       const op = parseOp(raw);
       if (!op) continue;
+      if (!canWriteKey(op.key)) {
+        badKeys.push(op.key);
+        continue;
+      }
       const uid = lockUidForKey(op.key);
       if (uid && a.role !== "host") {
         const holder = locks.get(uid);
@@ -572,6 +586,9 @@ export class RoomLogic {
     if (badKeys.length > 0) {
       this.error(ws, "bad_request", "Ops must carry the sender's peer id and a current clock", { keys: badKeys });
     }
+    if (badKeys.length > 0) {
+      this.error(ws, "bad_request", "Some keys require host permission or a valid timeline owner", { keys: badKeys });
+    }
     if (bigKeys.length > 0) {
       this.error(ws, "too_large", `A single value may not exceed ${STATE_CHUNK_BYTES} bytes`, { keys: bigKeys });
     }
@@ -599,10 +616,22 @@ export class RoomLogic {
     // A non-host seeding an empty room still has to respect other peers' locks.
     const locks = a.role === "host" ? null : this.lockHolders();
     const lockedUids = new Set<number>();
+    const badKeys: string[] = [];
     const bigKeys: string[] = [];
     const usable = new Map<string, { entry: Entry; size: number }>();
     for (const [key, entry] of incoming) {
       if (entry.hlc[0] > maxTs) continue; // future-stamped: dropped, as on the LAN host
+      if (key === "stage:timeline_push" && a.role !== "host") {
+        badKeys.push(key);
+        continue;
+      }
+      if (key.startsWith("tl:")) {
+        const owner = parseUid(key.split(":")[1]);
+        if (owner <= 0 || (owner !== a.peer_id && a.role !== "host")) {
+          badKeys.push(key);
+          continue;
+        }
+      }
       const size = entryBytes(key, entry);
       if (exceedsChunk(size)) {
         bigKeys.push(key);
@@ -657,6 +686,9 @@ export class RoomLogic {
     if (lockedUids.size > 0) {
       this.error(ws, "locked", "Some entries target objects locked by another peer", { uids: [...lockedUids] });
     }
+    if (badKeys.length > 0) {
+      this.error(ws, "bad_request", "Some keys require host permission or a valid timeline owner", { keys: badKeys });
+    }
     if (bigKeys.length > 0) {
       this.error(ws, "too_large", `A single value may not exceed ${STATE_CHUNK_BYTES} bytes`, { keys: bigKeys });
     }
@@ -682,6 +714,14 @@ export class RoomLogic {
     a.dragging_uid = parseUid(msg.dragging_uid);
     a.follow_peer_id = parseUid(msg.follow_peer_id);
     a.activity = clampString(msg.activity, MAX_ACTIVITY_LENGTH, a.activity);
+    let renamed = false;
+    if (typeof msg.name === "string") {
+      const nextName = clampString(msg.name, MAX_NAME_LENGTH, "");
+      if (nextName && nextName !== a.name) {
+        a.name = nextName;
+        renamed = true;
+      }
+    }
 
     const now = this.now();
     let renewedVisibly = false;
@@ -696,18 +736,26 @@ export class RoomLogic {
     }
     ws.serializeAttachment(a);
 
-    this.broadcast(
-      {
-        t: "presence",
-        from: a.peer_id,
-        pose,
-        selected_uid: a.selected_uid,
-        dragging_uid: a.dragging_uid,
-        follow_peer_id: a.follow_peer_id,
-        activity: a.activity,
-      },
-      ws,
-    );
+    const frame: Frame = {
+      t: "presence",
+      from: a.peer_id,
+      pose,
+      selected_uid: a.selected_uid,
+      dragging_uid: a.dragging_uid,
+      follow_peer_id: a.follow_peer_id,
+      activity: a.activity,
+    };
+    const clampTime = (v: unknown): number | undefined =>
+      typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 86400 ? v : undefined;
+    const playhead = clampTime(msg.playhead_s);
+    if (playhead !== undefined) frame.playhead_s = playhead;
+    const duration = clampTime(msg.duration_s);
+    if (duration !== undefined) frame.duration_s = duration;
+    if (typeof msg.playing === "boolean") frame.playing = msg.playing;
+    if (typeof msg.loop === "boolean") frame.loop = msg.loop;
+
+    this.broadcast(frame, ws);
+    if (renamed) this.broadcast(this.peersFrame());
     if (renewedVisibly) this.broadcast(this.locksFrame());
   }
 

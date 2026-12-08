@@ -12,7 +12,16 @@
 //    to Viewer mid-drag; a guest never grabs an object another peer holds;
 //    a Viewer's gizmo (mouse or modal G) never starts, not even for a frame;
 //  - join codes: a room code, a full 21-byte IPv4 LAN host:port and a
-//    24-byte maximum ride as four exact chunks in pose[1..4].
+//    24-byte maximum ride as four exact chunks in pose[1..4];
+//  - the inspector's X closes it at once and keeps it closed while the
+//    editor's deselect is still in flight;
+//  - the inline Collab settings page: display name Apply / Use Steam name,
+//    passcode Save, the presence switches, the timeline mirror switch, the
+//    Desktop window shortcut and Esc back to the list;
+//  - Follow: the followed peer's own frustum and tag stay hidden; with the
+//    timeline mirror on the Anim clock rides the peer's playhead, the dock
+//    shows "Following Alex . Viewing timeline" with Copy to mine / Stop, and
+//    a leading editor publishes its own playback (op 17).
 static std::shared_ptr<dolly::CollabSnapshot> collab_fixture(std::uint32_t state,
                                                              std::uint32_t local_role) {
     auto c = std::make_shared<dolly::CollabSnapshot>();
@@ -42,6 +51,12 @@ static std::shared_ptr<dolly::CollabSnapshot> collab_fixture(std::uint32_t state
     alex.camera = {60, 90, 140, 0, -56.3, 0, 80};
     std::snprintf(alex.name, sizeof(alex.name), "Alex");
     std::snprintf(alex.activity, sizeof(alex.activity), "Dragging Key Spot");
+    alex.playhead_s = 2.4f;
+    alex.duration_s = 8.0f;
+    alex.timeline_flags =
+        dolly::kPeerTlPlaying | dolly::kPeerTlLoop | dolly::kPeerTlHasTimeline;
+    andrew.duration_s = 8.0f;
+    andrew.timeline_flags = dolly::kPeerTlHasTimeline;
     auto& sam = c->peers[2];
     sam.peer_id = 102;
     sam.role = dolly::kCollabRoleViewer;
@@ -256,8 +271,51 @@ static void collab_ui_regressions(const char* output) {
         }
     };
 
-    // 1. Disconnected: the strip's Host / Join and four searchable actions.
+    // 0. The inspector's X closes it at once and it stays closed while the
+    //    editor's deselect is still in flight (the stub keeps publishing the
+    //    crate, same sequence), then once the editor publishes no selection.
     dolly::editor_set_collab_snapshot_for_test(collab_fixture(dolly::kCollabDisconnected, 0));
+    settle(20);
+    {
+        const ImVec4 insp = panel.studio_rect(2);
+        require(find("##studio-inspector") != nullptr && insp.z > insp.x,
+                "Inspector close: the crate's inspector did not open");
+        const float s = 1.0f;
+        const ImVec2 close(insp.z - 25.0f * s, insp.y + 24.0f * s);
+        io.AddMousePosEvent(close.x, close.y);
+        settle(2);
+        observed_actions.clear();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        frame();
+        bool deselect_sent = false;
+        for (const auto& a : observed_actions)
+            deselect_sent |= a.action == dolly::EditorAction::SceneSandboxSelect && a.value == -1;
+        require(deselect_sent, "Inspector close: X sent no SceneSandboxSelect -1");
+        io.AddMousePosEvent(-100, -100);
+        for (int i = 0; i < 20; ++i) {
+            frame();
+            const ImVec4 r = panel.studio_rect(2);
+            require(find("##studio-inspector") == nullptr && r.z <= r.x,
+                    "Inspector close: a lagging publication snapped the inspector back open");
+        }
+        // The editor publishes the deselect: it stays closed past the guard.
+        sb.selected = ss::kAllSelected;
+        ++sb.sequence;
+        for (int i = 0; i < 90; ++i) {
+            frame();
+            require(find("##studio-inspector") == nullptr,
+                    "Inspector close: the inspector reopened after the deselect published");
+        }
+        sb.selected = 0;
+        ++sb.sequence;
+        settle(10);
+        require(find("##studio-inspector") != nullptr,
+                "Inspector close: a new selection did not reopen the inspector");
+    }
+
+    // 1. Disconnected: the strip's Host / Join and four searchable actions.
     settle(20);
     require(panel.collab_drawn().strip_pill, "Collab: the Stage tool strip has no Collab pill");
     require(panel.collab_drawn().frustums == 0 && panel.collab_drawn().tags == 0,
@@ -325,9 +383,144 @@ static void collab_ui_regressions(const char* output) {
     settle(8);
     modal_on_screen("workshop");
     require(panel.collab_drawn().peer_rows == 3, "Collab: the host modal does not list 3 peers");
-    require(panel.collab_drawn().modal_rows == 3 + 6,
-            "Collab: the host modal does not list its six room actions");
+    require(panel.collab_drawn().modal_rows == 3 + 7,
+            "Collab: the host modal does not list its seven room actions");
+    require(panel.collab_drawn().copy_timeline_buttons == 1,
+            "Collab: Alex's row (the one peer with a timeline) has no Copy TL");
     capture("collab_modal_workshop");
+    // The Host pushes their timeline to everyone (op 13, no arguments).
+    panel.set_studio_collab_query("push my timeline");
+    settle(3);
+    require(panel.collab_drawn().modal_rows == 1, "Collab: no Push my timeline row");
+    observed_actions.clear();
+    key(ImGuiKey_Enter);
+    {
+        const auto pushes = collab_ops(dolly::kCollabOpPushTimelineAll);
+        require(pushes.size() == 1 && pushes[0].value == 0 &&
+                    dolly::valid_collab_command(pushes[0].value, pushes[0].pose),
+                "Collab: Push my timeline sent no valid op 13");
+    }
+    require(panel.studio_collab_open(), "Collab: Push my timeline closed the modal");
+
+    // The inline settings page (Collab settings... row).
+    panel.set_studio_collab_query("collab settings");
+    settle(3);
+    require(panel.collab_drawn().modal_rows == 1, "Collab: no Collab settings row");
+    observed_actions.clear();
+    key(ImGuiKey_Enter);
+    settle(3);
+    require(panel.studio_collab_open() && panel.studio_collab_view() == 1 &&
+                panel.collab_drawn().settings_view,
+            "Collab: Collab settings did not open the inline settings page");
+    require(observed_actions.empty(), "Collab: opening the settings page sent an action");
+    modal_on_screen("settings");
+    {
+        // Design layout at 1080p (scale 1): the name row at card + 84, the
+        // passcode row at + 150, the presence switches at + 216 / 246 / 276
+        // and the mirror switch at + 376.
+        const ImVec4 card = panel.studio_rect(5);
+        const float x0 = card.x + 16.0f, x1 = card.z - 16.0f;
+        auto click = [&](float x, float y) {
+            io.AddMousePosEvent(x, y);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        };
+        // The name field starts from this peer's published name; Enter applies.
+        panel.set_studio_collab_name("Andrew B.");
+        click(x0 + 40.0f, card.y + 99.0f);
+        observed_actions.clear();
+        key(ImGuiKey_Enter);
+        {
+            const auto names = collab_ops(dolly::kCollabOpSetDisplayName);
+            char text[dolly::kCollabCodeMaxBytes + 1]{};
+            require(names.size() == 1 && names[0].value == 0 &&
+                        dolly::decode_collab_code_chunks(&names[0].pose[1], text, sizeof(text)) &&
+                        std::strcmp(text, "Andrew B.") == 0 &&
+                        dolly::valid_collab_command(names[0].value, names[0].pose),
+                    "Collab: the display name did not apply as op 14");
+        }
+        // Use Steam name (the row's right-most button).
+        observed_actions.clear();
+        click(x1 - 12.0f, card.y + 99.0f);
+        {
+            const auto names = collab_ops(dolly::kCollabOpSetDisplayName);
+            require(names.size() == 1 && names[0].value == 1 &&
+                        dolly::valid_collab_command(names[0].value, names[0].pose),
+                    "Collab: Use Steam name did not send op 14 value 1");
+        }
+        // The passcode saves (op 15), then an empty Save clears it.
+        panel.set_studio_collab_passcode("open sesame");
+        click(x0 + 40.0f, card.y + 165.0f);
+        observed_actions.clear();
+        key(ImGuiKey_Enter);
+        {
+            const auto codes = collab_ops(dolly::kCollabOpSetPasscode);
+            char text[dolly::kCollabCodeMaxBytes + 1]{};
+            require(codes.size() == 1 &&
+                        dolly::decode_collab_code_chunks(&codes[0].pose[1], text, sizeof(text)) &&
+                        std::strcmp(text, "open sesame") == 0 &&
+                        dolly::valid_collab_command(codes[0].value, codes[0].pose),
+                    "Collab: the passcode did not save as op 15");
+        }
+        io.AddMousePosEvent(-100, -100);
+        settle(2);
+        observed_actions.clear();
+        click(x1 - 12.0f, card.y + 165.0f);
+        {
+            const auto codes = collab_ops(dolly::kCollabOpSetPasscode);
+            require(codes.size() == 1 && codes[0].pose[1] == 0 && codes[0].pose[4] == 0 &&
+                        dolly::valid_collab_command(codes[0].value, codes[0].pose),
+                    "Collab: an empty Save did not clear the passcode");
+        }
+        // Presence switches are local (no action) and gate the viewport.
+        observed_actions.clear();
+        click(x0 + 15.0f, card.y + 231.0f);
+        click(x0 + 15.0f, card.y + 261.0f);
+        click(x0 + 15.0f, card.y + 291.0f);
+        require(!panel.collab_show_cameras() && !panel.collab_show_tags() &&
+                    !panel.collab_show_locks() && observed_actions.empty(),
+                "Collab: the presence switches did not turn off locally");
+        // The timeline mirror switch (op 16; the room publishes it off here).
+        click(x0 + 15.0f, card.y + 391.0f);
+        {
+            const auto mirrors = collab_ops(dolly::kCollabOpSetTimelineMirror);
+            require(mirrors.size() == 1 && mirrors[0].value == 1 &&
+                        dolly::valid_collab_command(mirrors[0].value, mirrors[0].pose),
+                    "Collab: the mirror switch did not send op 16");
+        }
+        io.AddMousePosEvent(-100, -100);
+        panel.set_studio_collab_name("Andrew");
+        panel.set_studio_collab_passcode("");
+        settle(3);
+    }
+    // Follow smoothness clamps to 0.02 .. 0.25 s.
+    dolly::set_collab_follow_tau(1.0f);
+    require(dolly::collab_follow_tau() == dolly::kCollabFollowTauMax, "Collab: tau above max");
+    dolly::set_collab_follow_tau(0.0f);
+    require(dolly::collab_follow_tau() == dolly::kCollabFollowTauMin, "Collab: tau below min");
+    dolly::set_collab_follow_tau(dolly::kCollabFollowTauDefault);
+    capture("collab_modal_settings_off");
+    panel.set_collab_presence_prefs(true, true, true);
+    {
+        // As the room publishes it: the mirror on and a passcode set.
+        auto mirrored = collab_fixture(dolly::kCollabConnected, dolly::kCollabRoleHost);
+        mirrored->flags = dolly::kCollabMirrorPref | dolly::kCollabHasPasscode;
+        dolly::editor_set_collab_snapshot_for_test(mirrored);
+    }
+    settle(2);
+    capture("collab_modal_settings");
+    dolly::editor_set_collab_snapshot_for_test(
+        collab_fixture(dolly::kCollabConnected, dolly::kCollabRoleHost));
+    // Esc steps back to the list, then closes.
+    panel.escape_rail_drawers();
+    settle(2);
+    require(panel.studio_collab_open() && panel.studio_collab_view() == 0,
+            "Collab: Esc on the settings page did not return to the list");
+    panel.set_studio_collab_query("");
+    settle(2);
     panel.set_studio_collab_query("alex");
     settle(3);
     require(panel.collab_drawn().peer_rows == 1, "Collab: the filter did not narrow to Alex");
@@ -341,7 +534,14 @@ static void collab_ui_regressions(const char* output) {
     require(!panel.studio_collab_open(), "Collab: Jump did not close the modal");
     panel.set_studio_collab_query("");
 
-    // 3. Viewport presence with the modal closed.
+    // 3. Viewport presence with the modal closed (the switches off hide all).
+    panel.set_collab_presence_prefs(false, false, false);
+    settle(4);
+    require(panel.collab_drawn().frustums == 0 && panel.collab_drawn().tags == 0 &&
+                panel.collab_drawn().lock_badges == 0 &&
+                panel.collab_drawn().outliner_badges == 0,
+            "Collab: presence drew with its switches off");
+    panel.set_collab_presence_prefs(true, true, true);
     settle(10);
     {
         const auto& drawn = panel.collab_drawn();
@@ -361,6 +561,107 @@ static void collab_ui_regressions(const char* output) {
             "Collab: presence drew during playback");
     snapshot.playing = false;
     settle(2);
+
+    // 3b. Following Alex with the timeline mirror on: Alex's own frustum and
+    //     tag hide, the Anim clock rides Alex's playhead and the dock shows
+    //     the Viewing timeline banner.
+    {
+        const auto saved_timeline = dolly::anim_timeline_stub;
+        const auto saved_clock = sr::anim_clock_stub;
+        auto timeline = std::make_shared<dolly::anim::Timeline>();
+        timeline->sequence = 3;
+        timeline->duration = 8.0f;
+        timeline->loop = true;
+        dolly::anim_timeline_stub = timeline;
+        sr::anim_clock_stub = {};
+        sr::anim_clock_stub.active = sr::anim_clock_stub.running = true;
+        sr::anim_clock_stub.duration = 8.0f;
+        // Leading: this editor publishes its playback (op 17).
+        observed_actions.clear();
+        settle(3);
+        {
+            const auto plays = collab_ops(dolly::kCollabOpSetLocalPlayback);
+            require(!plays.empty() && plays[0].value == 0 && plays[0].pose[2] == 1 &&
+                        plays[0].pose[3] == 8 &&
+                        dolly::valid_collab_command(plays[0].value, plays[0].pose),
+                    "Collab: a leading editor did not publish its playback");
+        }
+        observed_actions.clear();
+        sr::anim_clock_stub.playing = true;
+        settle(2);
+        require(collab_ops(dolly::kCollabOpSetLocalPlayback).size() == 1 &&
+                    collab_ops(dolly::kCollabOpSetLocalPlayback)[0].value == 1,
+                "Collab: Play did not publish at once");
+        sr::anim_clock_stub.playing = false;
+        settle(2);
+        auto follow = collab_fixture(dolly::kCollabConnected, dolly::kCollabRoleEditor);
+        follow->flags = dolly::kCollabFollowActive | dolly::kCollabMirrorTimeline;
+        follow->follow_peer_id = 101;
+        dolly::editor_set_collab_snapshot_for_test(follow);
+        observed_actions.clear();
+        settle(30);
+        require(panel.collab_timeline_mirroring() && sr::anim_clock_stub.scrubbing,
+                "Collab: the Anim clock does not mirror Alex's timeline");
+        require(sr::anim_clock_stub.time > 2.4 && sr::anim_clock_stub.time < 3.6,
+                "Collab: the mirrored clock is not near Alex's playhead");
+        require(collab_ops(dolly::kCollabOpSetLocalPlayback).empty(),
+                "Collab: a mirroring editor published its own playback");
+        {
+            const auto& drawn = panel.collab_drawn();
+            if (drawn.frustums != 1 || drawn.tags != 1 || !drawn.timeline_banner) {
+                std::fprintf(stderr, "follow: %u frustums, %u tags, banner %d\n", drawn.frustums,
+                             drawn.tags, int(drawn.timeline_banner));
+                require(false, "Collab: Follow kept Alex's frustum or drew no banner");
+            }
+        }
+        // The clock keeps moving smoothly frame to frame at 1x.
+        const double before = sr::anim_clock_stub.time;
+        settle(6);
+        const double moved = sr::anim_clock_stub.time - before;
+        require(moved > 0.05 && moved < 0.2, "Collab: the mirrored clock does not run at 1x");
+        capture("collab_following_timeline");
+        // Copy to mine (op 12) and Stop (Follow off) on the banner.
+        auto* banner = find("##collab-timeline-banner");
+        require(banner != nullptr, "Collab: the banner window is missing");
+        const float by = banner->Pos.y + banner->Size.y * .5f;
+        const float bx = banner->Pos.x + banner->Size.x;
+        auto tap = [&](float x) {
+            io.AddMousePosEvent(x, by);
+            frame();
+            io.AddMouseButtonEvent(0, true);
+            frame();
+            io.AddMouseButtonEvent(0, false);
+            frame();
+        };
+        observed_actions.clear();
+        tap(bx - 90.0f);
+        {
+            const auto copies = collab_ops(dolly::kCollabOpCopyPeerTimeline);
+            require(copies.size() == 1 && copies[0].value == 101 &&
+                        dolly::valid_collab_command(copies[0].value, copies[0].pose),
+                    "Collab: Copy to mine did not send op 12 for Alex");
+        }
+        observed_actions.clear();
+        tap(bx - 18.0f);
+        {
+            const auto stops = collab_ops(dolly::kCollabOpFollowPeer);
+            require(stops.size() == 1 && stops[0].value == 0,
+                    "Collab: Stop did not end Follow");
+        }
+        io.AddMousePosEvent(-100, -100);
+        // The room stops following: the clock is handed back.
+        dolly::editor_set_collab_snapshot_for_test(
+            collab_fixture(dolly::kCollabConnected, dolly::kCollabRoleEditor));
+        settle(3);
+        require(!panel.collab_timeline_mirroring() && !sr::anim_clock_stub.scrubbing &&
+                    !panel.collab_drawn().timeline_banner,
+                "Collab: ending Follow kept mirroring the timeline");
+        dolly::anim_timeline_stub = saved_timeline;
+        sr::anim_clock_stub = saved_clock;
+        dolly::editor_set_collab_snapshot_for_test(
+            collab_fixture(dolly::kCollabConnected, dolly::kCollabRoleHost));
+        settle(4);
+    }
 
     // 4. The local soft lock follows a gizmo drag on the selected crate.
     dolly::VisualizationView vv{};

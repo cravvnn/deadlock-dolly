@@ -1342,3 +1342,106 @@ describe("lock edge cases", () => {
     expect(Object.keys(host.last("snapshot")!.state)).toEqual(["scene:43"]);
   });
 });
+
+describe("per-player timelines, playback presence, and live rename", () => {
+  it("forwards playback presence fields with zero storage writes and clamps invalid times", async () => {
+    const host = await h.create("Cravvnn");
+    const bob = await h.join("Bob");
+    const writesBefore = h.store.writes;
+    bob.clear();
+    await h.send(host, {
+      t: "presence",
+      pose: [1, 2, 3, 0, 90, 0, 90],
+      playhead_s: 4.25,
+      duration_s: 15.0,
+      playing: true,
+      loop: false,
+    });
+    expect(h.store.writes).toBe(writesBefore);
+    expect(bob.last("presence")).toMatchObject({
+      from: 1,
+      playhead_s: 4.25,
+      duration_s: 15.0,
+      playing: true,
+      loop: false,
+    });
+
+    bob.clear();
+    await h.send(host, { t: "presence", playhead_s: -5, duration_s: 999999 });
+    const p = bob.last("presence")!;
+    expect(p.playhead_s).toBeUndefined();
+    expect(p.duration_s).toBeUndefined();
+  });
+
+  it("allows live display-name updates via presence and broadcasts updated peers", async () => {
+    const host = await h.create("Host");
+    const bob = await h.join("DesktopUser");
+    host.clear();
+    await h.send(bob, { t: "presence", name: "SteamBob" });
+    const peers = host.last("peers")!;
+    expect(peers.peers.find((p: { peer_id: number }) => p.peer_id === 2)?.name).toBe("SteamBob");
+  });
+
+  it("isolates per-player timeline keys tl:<peer_id>:* to their owner (or host)", async () => {
+    const host = await h.create("Host");
+    const bob = await h.join("Bob");
+    const cara = await h.join("Cara");
+    await h.send(bob, { t: "op", ops: [{ key: "tl:2:meta", hlc: [10, 0, 2], value: { duration_s: 12 } }] });
+    expect(h.store.entries.get("tl:2:meta")?.value).toEqual({ duration_s: 12 });
+
+    // Cara (peer 3) cannot overwrite Bob's (peer 2) timeline
+    cara.clear();
+    await h.send(cara, { t: "op", ops: [{ key: "tl:2:meta", hlc: [20, 0, 3], value: { duration_s: 99 } }] });
+    expect(cara.last("err")).toMatchObject({ code: "bad_request", keys: ["tl:2:meta"] });
+    expect(h.store.entries.get("tl:2:meta")?.value).toEqual({ duration_s: 12 });
+
+    // Host can still manage timeline keys
+    await h.send(host, { t: "op", ops: [{ key: "tl:2:meta", hlc: [30, 0, 1], value: { duration_s: 8 } }] });
+    expect(h.store.entries.get("tl:2:meta")?.value).toEqual({ duration_s: 8 });
+
+    // Non-host cannot write stage:timeline_push or malformed tl:0:* in op or snapshot_push
+    bob.clear();
+    await h.send(bob, {
+      t: "op",
+      ops: [
+        { key: "stage:timeline_push", hlc: [40, 0, 2], value: { seq: 1, from: 2 } },
+        { key: "tl:0:meta", hlc: [41, 0, 2], value: { duration_s: 1 } },
+      ],
+    });
+    expect(bob.last("err")).toMatchObject({
+      code: "bad_request",
+      keys: ["stage:timeline_push", "tl:0:meta"],
+    });
+    expect(h.store.entries.has("stage:timeline_push")).toBe(false);
+    expect(h.store.entries.has("tl:0:meta")).toBe(false);
+
+    // Host can write stage:timeline_push
+    await h.send(host, {
+      t: "op",
+      ops: [{ key: "stage:timeline_push", hlc: [50, 0, 1], value: { seq: 1, from: 1 } }],
+    });
+    expect(h.store.entries.get("stage:timeline_push")?.value).toEqual({ seq: 1, from: 1 });
+  });
+
+  it("enforces key ownership in snapshot_push for non-hosts seeding an empty room", async () => {
+    const host = await h.create("Host2");
+    const guest = await h.join("Guest2");
+    guest.clear();
+    await h.send(guest, {
+      t: "snapshot_push",
+      state: {
+        "tl:1:meta": { hlc: [10, 0, 2], value: { duration_s: 9 } },
+        "stage:timeline_push": { hlc: [11, 0, 2], value: { seq: 1, from: 2 } },
+        "tl:2:meta": { hlc: [12, 0, 2], value: { duration_s: 5 } },
+      },
+    });
+    expect(guest.last("err")).toMatchObject({
+      code: "bad_request",
+      keys: ["tl:1:meta", "stage:timeline_push"],
+    });
+    expect(h.store.entries.has("tl:1:meta")).toBe(false);
+    expect(h.store.entries.has("stage:timeline_push")).toBe(false);
+    expect(h.store.entries.get("tl:2:meta")?.value).toEqual({ duration_s: 5 });
+    expect(host.last("snapshot")?.state).toHaveProperty("tl:2:meta");
+  });
+});

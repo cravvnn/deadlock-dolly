@@ -1719,14 +1719,17 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if (p[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxSetFlags) {
-            // pose[0] is the row flag word (visible, shadows, players, light,
-            // plume, volumetric fog; retired bits 5..6 are accepted and
-            // dropped by the editor).
+            // pose[0] is the row flag word (bits 0..10 except derived kRowRig;
+            // includes attach_camera=512 and natural_falloff=1024 on lights,
+            // plus retired bits 5..6 accepted and dropped by the editor).
             const double raw = (*pose_override)[0];
-            if (raw < 0 || raw > 511 || raw != std::floor(raw))
+            constexpr unsigned kAllowed =
+                (scene_sandbox::kRowFlagMask & ~scene_sandbox::kRowRig) |
+                scene_sandbox::kRowRetiredLightMode;
+            if (raw < 0 || raw > double(kAllowed) || raw != std::floor(raw))
                 return false;
             const unsigned bits = unsigned(raw);
-            if (bits & 0x10u)
+            if ((bits & ~kAllowed) != 0)
                 return false;
             for (unsigned i = 1; i < 7; ++i)
                 if ((*pose_override)[i] != 0.0)

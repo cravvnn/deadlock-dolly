@@ -1730,13 +1730,79 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
                     !cinema::is_replay_hero_uid(manual_cine.focus_uid)
                 ? manual_cine.focus_uid
                 : 0u);
+        const bool panel_view = manual_mode && !picker_active && !preview_active &&
+                                editor_owner() == EditorOwner::Panel &&
+                                (demo.paused || stage_command);
+        // Stage Collab Follow: the rendered pose rides the followed peer's
+        // published camera, eased every rendered frame (frame-rate
+        // independent exponential damping) so a 10 Hz network feed plays back
+        // at the display's own 60-240+ FPS. It wins over the local Anim
+        // Camera Lock: the user is watching the followed peer's camera. A
+        // stop leaves manual_pose exactly where the ride ended.
+        static bool follow_active = false;
+        static std::uint32_t follow_peer = 0;
+        static std::uint64_t follow_command = 0;
+        static double follow_pose[7]{};
+        static double follow_last_time = 0.0;
+        double follow_fov = 0.0;
+        {
+            const auto collab_snap = panel_view ? editor_collab_snapshot() : nullptr;
+            const CollabPeer* followed =
+                collab_snap && collab_snap->connected() && collab_snap->following()
+                    ? collab_snap->find(collab_snap->follow_peer_id)
+                    : nullptr;
+            if (followed && !followed->self() && followed->camera_valid()) {
+                double target[7]{};
+                for (int i = 0; i < 6; ++i)
+                    target[i] = followed->camera[std::size_t(i)];
+                const double peer_fov = followed->camera[6];
+                target[6] = peer_fov > 1.0 && peer_fov < 179.0
+                                ? std::clamp(peer_fov, 10.0, 160.0)
+                                : 90.0;
+                bool finite = true;
+                for (double v : target)
+                    finite = finite && std::isfinite(v);
+                if (finite) {
+                    const double jump = std::sqrt(
+                        (target[0] - follow_pose[0]) * (target[0] - follow_pose[0]) +
+                        (target[1] - follow_pose[1]) * (target[1] - follow_pose[1]) +
+                        (target[2] - follow_pose[2]) * (target[2] - follow_pose[2]));
+                    const double gap = now - follow_last_time;
+                    if (!follow_active || follow_peer != followed->peer_id ||
+                        follow_command != c.command || gap > 0.5 || jump > 2000.0) {
+                        // First frame on this peer (or a new session / teleport): snap.
+                        for (int i = 0; i < 7; ++i)
+                            follow_pose[i] = target[i];
+                    } else {
+                        const double dt = std::clamp(gap, 0.0, 0.1);
+                        const double tau = std::clamp(double(collab_follow_tau()), 0.02, 0.25);
+                        const double alpha = 1.0 - std::exp(-dt / tau);
+                        for (int i = 0; i < 3; ++i)
+                            follow_pose[i] += (target[i] - follow_pose[i]) * alpha;
+                        for (int i = 3; i < 6; ++i)
+                            follow_pose[i] += std::remainder(target[i] - follow_pose[i], 360.0) * alpha;
+                        follow_pose[6] += (target[6] - follow_pose[6]) * alpha;
+                    }
+                    follow_active = true;
+                    follow_peer = followed->peer_id;
+                    follow_command = c.command;
+                    follow_last_time = now;
+                    for (int i = 0; i < 6; ++i)
+                        manual_pose[std::size_t(i)] = follow_pose[i];
+                    follow_fov = follow_pose[6];
+                }
+            } else {
+                follow_active = false;
+                follow_peer = 0;
+                follow_command = 0;
+            }
+        }
         // Anim dock Camera Lock: the live paused manual pose follows the
         // compiled camera path at the Anim clock while scrubbing or playing
         // the dock (including Look-At, shake and rack focus). Only this
         // rendered pose changes; no camera session, lease, recording or Replay
         // playback state is touched.
-        if (manual_mode && !picker_active && !preview_active && editor_anim_camera_lock() &&
-            editor_owner() == EditorOwner::Panel && (demo.paused || stage_command)) {
+        if (panel_view && follow_fov <= 0.0 && editor_anim_camera_lock()) {
             const auto clock = scene_sandbox_runtime::anim_clock();
             const auto viz = visualization_snapshot();
             // Without a published timeline the clock does not run: the dock's
@@ -1798,7 +1864,18 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
             lens_pinned = true;
         }
         double fov = pinned_fov;
-        if (lock_lens > 0.0) {
+        if (follow_fov > 0.0) {
+            // The followed peer's horizontal FOV, re-fit to this view's
+            // aspect like the pinned lens. Clamp so an untrusted peer FOV can
+            // never trip the aspect fault and release our local camera.
+            constexpr double pi = 3.14159265358979323846;
+            const double raw_fov =
+                (c.flags & kAspect) ? 2 * 180 / pi *
+                                          std::atan(std::tan(follow_fov * pi / 360) *
+                                                    manual_pose[6] / pinned_aspect)
+                                    : follow_fov;
+            fov = std::isfinite(raw_fov) ? std::clamp(raw_fov, 2.0, 178.0) : pinned_fov;
+        } else if (lock_lens > 0.0) {
             constexpr double pi = 3.14159265358979323846;
             fov = (c.flags & kAspect) ? (2 * 180 / pi * std::atan(lock_lens * manual_pose[6]))
                                       : (360 / pi * std::atan(lock_lens));

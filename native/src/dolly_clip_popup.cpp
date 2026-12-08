@@ -537,7 +537,11 @@ void OverlayPanel::escape_rail_drawers() noexcept {
         return;
     }
     if (studio_collab_open_) {
-        studio_collab_open_ = false;
+        // The inline Collab settings page steps back to the list first.
+        if (studio_collab_view_ == 1)
+            set_studio_collab_view(0);
+        else
+            studio_collab_open_ = false;
         escape_handled_frame_ = esc_frame;
         return;
     }

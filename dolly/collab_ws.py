@@ -681,6 +681,7 @@ class CollabWsClient:
             await self.close(cp.CLOSE_GOING_AWAY, "reconnecting")
         rng = secrets.SystemRandom()
         unconfirmed = self.pending_ops
+        old_peer_id = self.peer_id or 0
         last_error: BaseException | None = None
         for attempt in range(max(1, attempts)):
             if attempt:
@@ -704,7 +705,10 @@ class CollabWsClient:
         # so later welcome chunks still merge on top of this.
         self.document.replace_state(welcome.get("state") or {})
         if unconfirmed and self.can_edit:
-            ops = [CrdtOp(op.key, self.document.clock.now(), op.value, op.deleted) for op in unconfirmed]
+            # This peer's own timeline moves with its new id (``tl:<old>:*`` ->
+            # ``tl:<new>:*``): the room only lets a peer write its own lane.
+            ops = [CrdtOp(_rekey_timeline(op.key, old_peer_id, self.peer_id or 0), self.document.clock.now(),
+                          op.value, op.deleted) for op in unconfirmed]
             self.document.apply_ops(ops)
             await self.send_ops(ops)
         return welcome
@@ -976,12 +980,31 @@ class CollabWsClient:
         return len(pieces)
 
     async def presence(self, *, pose: Any = None, selected_uid: int = 0, dragging_uid: int = 0,
-                       follow_peer_id: int = 0, activity: str | None = None) -> None:
-        """Ephemeral state. A held lock on ``dragging_uid`` is renewed by the room."""
+                       follow_peer_id: int = 0, activity: str | None = None,
+                       playhead_s: float | None = None, duration_s: float | None = None,
+                       playing: bool | None = None, loop: bool | None = None,
+                       name: str | None = None) -> None:
+        """Ephemeral state. A held lock on ``dragging_uid`` is renewed by the room.
+
+        The optional live Anim playback (``playhead_s``, ``duration_s``,
+        ``playing``, ``loop``) and a live rename (``name``) go out only when given.
+        """
         message = {"t": cp.T_PRESENCE, "pose": pose, "selected_uid": selected_uid,
                    "dragging_uid": dragging_uid, "follow_peer_id": follow_peer_id}
         if activity is not None:
             message["activity"] = activity
+        for key, seconds in (("playhead_s", playhead_s), ("duration_s", duration_s)):
+            value = cp.clamp_seconds(seconds)
+            if value is not None:
+                message[key] = value
+        if playing is not None:
+            message["playing"] = bool(playing)
+        if loop is not None:
+            message["loop"] = bool(loop)
+        if name is not None:
+            clean = cp.clamp_string(name, cp.MAX_NAME_CHARS)
+            if clean:
+                message["name"] = clean
         await self.send(message)
 
     async def lock(self, target: Any) -> _Request:
@@ -1048,6 +1071,13 @@ class _Peer:
         return {"peer_id": self.peer_id, "name": self.name, "role": self.role, "color": self.color,
                 "selected_uid": self.selected_uid, "dragging_uid": self.dragging_uid,
                 "follow_peer_id": self.follow_peer_id, "activity": self.activity}
+
+
+def _rekey_timeline(key: str, old_peer_id: int, new_peer_id: int) -> str:
+    """``tl:<old>:rest`` -> ``tl:<new>:rest``; every other key as it is."""
+    if old_peer_id and new_peer_id and old_peer_id != new_peer_id and cp.timeline_owner(key) == old_peer_id:
+        return f"{cp.TIMELINE_NAMESPACE}:{new_peer_id}:{key.split(':', 2)[2]}"
+    return key
 
 
 def _op_bytes(op: CrdtOp) -> int:
@@ -1579,6 +1609,9 @@ class CollabLanServer:
                 op = CrdtOp.from_wire(raw)
             except (ProtocolError, ValueError, TypeError):
                 continue  # the relay drops malformed ops silently
+            if not cp.may_write_key(op.key, peer.peer_id, peer.role):
+                bad.append(op.key)   # another peer's timeline (the relay's guard)
+                continue
             uid = self._locked_uid(room, peer, op)
             if uid:
                 locked.add(uid)
@@ -1621,6 +1654,9 @@ class CollabLanServer:
         limit = self.now_ms() + cp.MAX_CLOCK_SKEW_MS
         future = [op.key for op in ops if op.hlc.ts_ms > limit]
         ops = [op for op in ops if op.hlc.ts_ms <= limit]
+        forbidden = [op.key for op in ops if not cp.may_write_key(op.key, peer.peer_id, peer.role)]
+        if forbidden:
+            ops = [op for op in ops if cp.may_write_key(op.key, peer.peer_id, peer.role)]
         # A guest filling an empty room still respects other peers' locks.
         locked = {self._locked_uid(room, peer, op) for op in ops} - {0}
         if locked:
@@ -1647,6 +1683,9 @@ class CollabLanServer:
         if locked:
             self._send(peer, cp.error_message(cp.E_LOCKED, "Some ops target objects locked by another peer",
                                               uids=sorted(locked)))
+        if forbidden:
+            self._send(peer, cp.error_message(cp.E_BAD_REQUEST, "Some keys are not writable by this peer",
+                                              keys=forbidden))
         if future:
             self._send(peer, cp.error_message(cp.E_BAD_REQUEST, "Ops must carry a current clock", keys=future))
         # Only what this piece changed goes out; a multi-piece push never
@@ -1662,6 +1701,11 @@ class CollabLanServer:
         peer.dragging_uid = cp.parse_uid(msg.get("dragging_uid"))
         peer.follow_peer_id = cp.parse_uid(msg.get("follow_peer_id"))
         peer.activity = cp.clamp_string(msg.get("activity"), cp.MAX_ACTIVITY_CHARS, peer.activity)
+        renamed = False
+        if isinstance(msg.get("name"), str):
+            name = cp.clamp_string(msg.get("name"), cp.MAX_NAME_CHARS)
+            if name and name != peer.name:
+                peer.name, renamed = name, True
         renewed = False
         if peer.dragging_uid:
             # entries() expires first, so the lock may be gone by now.
@@ -1677,12 +1721,21 @@ class CollabLanServer:
             "selected_uid": peer.selected_uid, "dragging_uid": peer.dragging_uid,
             "follow_peer_id": peer.follow_peer_id, "activity": peer.activity,
         }
+        for key in ("playhead_s", "duration_s"):
+            seconds = cp.clamp_seconds(msg.get(key))
+            if seconds is not None:
+                peer.presence_pending[key] = seconds
+        for key in ("playing", "loop"):
+            if isinstance(msg.get(key), bool):
+                peer.presence_pending[key] = msg[key]
         if peer.presence_timer is None:
             wait = peer.presence_sent + self.presence_interval - time.monotonic()
             if wait <= 0:
                 self._flush_presence(room, peer)
             else:
                 peer.presence_timer = asyncio.get_running_loop().call_later(wait, self._flush_presence, room, peer)
+        if renamed:
+            self._broadcast(room, room.peers_message())
         if renewed:
             self._broadcast(room, room.locks_message())
 

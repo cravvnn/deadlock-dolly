@@ -713,8 +713,11 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
     const bool loop_range_override =
         anim_.loop_range_custom || eff_loop_out < play_end - 1e-4;
     sr::set_anim_loop_range(transport && loop && loop_range_override, eff_loop_in, eff_loop_out);
+    // Stage Collab: while the Anim clock mirrors the followed peer's timeline
+    // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
                           !state.attach_preview && !state.renderlock_exporting &&
+                          !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     // Camera keys edit the shot itself: the panel must own the paused camera.
     const bool camera_editable =
@@ -761,6 +764,8 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
         now = anim_.scrub_time;
     auto screen = [&](float x, float y) { return ImVec2(o.x + x * s, o.y + y * s); };
     anim_.rects[0] = ImVec4(o.x, o.y, o.x + 1120 * s, o.y + height * s);
+    if (collab_tl_.mirroring)
+        draw_collab_timeline_banner(anim_.rects[0]);
     // A released key drag stays where it was dropped until the publication
     // agrees (the timeline's sequence or the camera list's revision moves),
     // so the key never steps back while the edit travels to the editor.
@@ -2699,13 +2704,15 @@ void OverlayPanel::draw_anim_workspace(const EditorSnapshot& state) {
             anim_.drag = loop_hover == 1 ? DragLoopIn
                          : loop_hover == 2 ? DragLoopOut
                                            : DragLoopMove;
-        } else if (transport && (in_ruler || in_drawer || in_marker_strip)) {
+        } else if (transport && !collab_tl_.mirroring &&
+                   (in_ruler || in_drawer || in_marker_strip)) {
             // The ruler (and the open audio drawer under it) scrubs the
             // playhead everywhere outside the loop handles.
             anim_.drag = DragScrub;
             anim_.scrub_time = scrub_at(mouse.x);
             sr::set_anim_scrub(anim_.scrub_time);
-        } else if (transport && lane_hit && hit_kind == 0 && mouse_x >= kTrackX) {
+        } else if (transport && !collab_tl_.mirroring && lane_hit && hit_kind == 0 &&
+                   mouse_x >= kTrackX) {
             // Empty lane space: dragging draws an After Effects marquee box to
             // multi-select strips & keys; a plain click clears selection and
             // moves the playhead (Camera lane still scrubs directly).
@@ -6959,8 +6966,11 @@ void OverlayPanel::draw_fx_browser(const EditorSnapshot& state) {
         r = ImVec4();
     if (!b.open)
         return;
+    // Stage Collab: while the Anim clock mirrors the followed peer's timeline
+    // the dock only watches (no Play, scrub, key, clip or cue edits of its own).
     const bool editable = state.ready && !state.busy && state.paused && !state.playing &&
                           !state.attach_preview && !state.renderlock_exporting &&
+                          !collab_tl_.mirroring &&
                           !editor_recording_locks_cameras(editor_recording_status().state);
     if (!editable || rail_picker_mode_) {
         b.open = false;

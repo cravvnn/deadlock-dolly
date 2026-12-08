@@ -11,7 +11,9 @@ from dataclasses import dataclass, field, replace
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import sys
 import tempfile
 
 from .bindings import CaptureBinding, DEFAULT_BINDING
@@ -216,15 +218,110 @@ COLLAB_NAME_MAX = 32
 COLLAB_URL_MAX = 512
 
 
-def default_collab_display_name() -> str:
-    """The OS user name (clamped), else "Player"."""
+# Steam's account ids: a SteamID64 is this base plus the SteamID3 account id.
+STEAM_ID64_BASE = 76561197960265728
+_VDF_USER = re.compile(r'"(\d{17})"\s*\{((?:[^"\\}]|"(?:[^"\\]|\\.)*"|\\.)*)\}')
+_VDF_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _clean_collab_name(value) -> str:
+    return "".join(ch for ch in str(value or "") if ch.isprintable()).strip()[:COLLAB_NAME_MAX].strip()
+
+
+def _vdf_unescape(text: str) -> str:
+    return re.sub(r"\\(.)", lambda m: m.group(1), text)
+
+
+def parse_steam_login_users(text: str) -> list[dict]:
+    """``loginusers.vdf`` -> one dict per account (lower-case keys, plus ``steamid``)."""
+    users = []
+    for match in _VDF_USER.finditer(str(text or "")):
+        fields = {_vdf_unescape(key).lower(): _vdf_unescape(value)
+                  for key, value in _VDF_PAIR.findall(match.group(2))}
+        fields["steamid"] = match.group(1)
+        users.append(fields)
+    return users
+
+
+def pick_steam_persona_name(users, active_uid3: int = 0, auto_login: str = "") -> str:
+    """The signed-in account's PersonaName, clamped to ``COLLAB_NAME_MAX`` ("" when none).
+
+    The account Steam reports as running (``ActiveUser``, a SteamID3) wins,
+    then the auto-login account name, then the ``MostRecent`` account, then
+    the newest ``Timestamp``.
+    """
+    users = [u for u in users if isinstance(u, dict) and _clean_collab_name(u.get("personaname"))]
+    if not users:
+        return ""
+    chosen = None
+    if active_uid3 and active_uid3 > 0:
+        chosen = next((u for u in users if int(u["steamid"]) - STEAM_ID64_BASE == active_uid3), None)
+    if chosen is None and auto_login:
+        chosen = next((u for u in users if str(u.get("accountname", "")).lower() == auto_login.lower()), None)
+    if chosen is None:
+        chosen = next((u for u in users if str(u.get("mostrecent", "")).strip() == "1"), None)
+    if chosen is None:
+        def stamp(user):
+            text = str(user.get("timestamp", "")).strip()
+            return int(text) if text.isdigit() else -1
+        chosen = max(users, key=stamp)
+    return _clean_collab_name(chosen.get("personaname"))
+
+
+def _steam_registry_user() -> tuple[int, str]:
+    """(``ActiveProcess\\ActiveUser`` SteamID3, ``AutoLoginUser``) from HKCU; (0, "") off Windows."""
+    if sys.platform != "win32":
+        return 0, ""
+    import winreg
+    active, auto = 0, ""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as handle:
+            active = int(winreg.QueryValueEx(handle, "ActiveUser")[0] or 0)
+    except (OSError, TypeError, ValueError):
+        active = 0
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as handle:
+            auto = str(winreg.QueryValueEx(handle, "AutoLoginUser")[0] or "")
+    except (OSError, TypeError, ValueError):
+        auto = ""
+    return max(active, 0), auto
+
+
+def detect_steam_persona_name(roots=None, *, active_uid3: int | None = None,
+                              auto_login: str | None = None) -> str:
+    """This machine's signed-in Steam PersonaName from ``config/loginusers.vdf``; "" when unknown."""
+    try:
+        if roots is None:
+            from .launcher import _steam_roots
+            roots = _steam_roots()
+        if active_uid3 is None or auto_login is None:
+            registry_uid, registry_auto = _steam_registry_user()
+            active_uid3 = registry_uid if active_uid3 is None else active_uid3
+            auto_login = registry_auto if auto_login is None else auto_login
+        users: list[dict] = []
+        for root in roots or ():
+            path = Path(root) / "config" / "loginusers.vdf"
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            users.extend(parse_steam_login_users(text))
+        return pick_steam_persona_name(users, int(active_uid3 or 0), str(auto_login or ""))
+    except Exception:  # noqa: BLE001 - a missing or odd Steam install is not an error
+        return ""
+
+
+def _os_user_name() -> str:
     try:
         import getpass
-        name = getpass.getuser()
+        return _clean_collab_name(getpass.getuser())
     except Exception:  # noqa: BLE001 - no user name source on this machine
-        name = ""
-    name = "".join(ch for ch in str(name or "") if ch.isprintable()).strip()[:COLLAB_NAME_MAX]
-    return name or "Player"
+        return ""
+
+
+def default_collab_display_name() -> str:
+    """The Steam PersonaName, else the OS user name (clamped), else "Player"."""
+    return detect_steam_persona_name() or _os_user_name() or "Player"
 
 
 def _valid_collab_pref(name: str, value) -> bool:
@@ -256,18 +353,38 @@ class CollabPrefs:
 
 
 def load_collab_prefs(path: str | os.PathLike[str] | None = None) -> CollabPrefs:
-    """Saved Stage Collab display name, relay URL and LAN port; defaults when missing."""
+    """Saved Stage Collab display name, relay URL and LAN port; defaults when missing.
+
+    No saved name means the Steam PersonaName. A saved name equal to the OS
+    user name (what builds before Steam detection saved) gives way to the
+    Steam name too; any other saved name is the user's own and is kept.
+    """
     target = Path(path) if path is not None else library_state_path()
     values = {name: value for name, value in _library_values(_read_library_state(target)).items()
               if name in COLLAB_PREF_FIELDS}
+    saved = _clean_collab_name(values.get("collab_display_name"))
+    if saved and saved == _os_user_name():
+        steam = detect_steam_persona_name()
+        if steam:
+            values["collab_display_name"] = steam
     return CollabPrefs(**values)
 
 
 def save_collab_prefs(prefs: CollabPrefs, path: str | os.PathLike[str] | None = None) -> None:
-    """Atomically save the Stage Collab preferences beside the settings file."""
+    """Atomically save the Stage Collab preferences beside the settings file.
+
+    The display name is saved only when it is a custom one: the Steam name is
+    detected afresh on every start, so a Steam rename carries over.
+    """
     if not isinstance(prefs, CollabPrefs):
         raise ValueError("prefs must be CollabPrefs.")
-    _save_library_state({name: getattr(prefs, name) for name in COLLAB_PREF_FIELDS}, path)
+    values = {name: getattr(prefs, name) for name in COLLAB_PREF_FIELDS}
+    remove = ()
+    steam = detect_steam_persona_name()
+    if steam and values["collab_display_name"] == steam:
+        values.pop("collab_display_name")
+        remove = ("collab_display_name",)
+    _save_library_state(values, path, remove=remove)
 
 
 def load_skip_game_mods(path: str | os.PathLike[str] | None = None) -> bool:
@@ -318,11 +435,14 @@ def save_session_mode(mode: str, stage_map: str, path: str | os.PathLike[str] | 
     _save_library_state({"session_mode": mode, "stage_map": stage_map}, path)
 
 
-def _save_library_state(updates: dict, path: str | os.PathLike[str] | None) -> None:
-    """Merge ``updates`` into library.json's valid preferences and replace it atomically."""
+def _save_library_state(updates: dict, path: str | os.PathLike[str] | None, *, remove=()) -> None:
+    """Merge ``updates`` into library.json's valid preferences (dropping ``remove``) and
+    replace it atomically."""
     target = Path(path) if path is not None else library_state_path()
     target.parent.mkdir(parents=True, exist_ok=True)
     values = {**_library_values(_read_library_state(target)), **updates}
+    for name in remove:
+        values.pop(name, None)
     data = (json.dumps({"version": 1, **values}, indent=2) + "\n").encode("utf-8")
     temporary: Path | None = None
     try:

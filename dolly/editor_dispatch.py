@@ -653,13 +653,17 @@ def _scene_set_flags(app, event, publish):
                               SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF,
                               SCENE_SANDBOX_ROW_FLAG_PLUME,
                               SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE,
+                              SCENE_SANDBOX_ROW_FLAG_RIG,
                               SCENE_SANDBOX_ROW_FLAG_SHADOWS,
                               SCENE_SANDBOX_ROW_FLAG_VISIBLE,
                               SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
     raw = _scene_pose_values(event, 1)[0]
-    # Retired light-mode bits (5..6) and the derived plume bit (7) are
-    # tolerated and ignored; bits 8..10 are light-only flags.
-    allowed = (0b1111 | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE | SCENE_SANDBOX_ROW_FLAG_PLUME
+    # The Outliner echoes a row's published flags back with the bit it toggled:
+    # the derived rig bit (4, every hero / character), the retired light-mode
+    # bits (5..6) and the derived plume bit (7) are tolerated and ignored;
+    # bits 8..10 are light-only flags.
+    allowed = (0b1111 | SCENE_SANDBOX_ROW_FLAG_RIG | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE
+               | SCENE_SANDBOX_ROW_FLAG_PLUME
                | SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG | SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
                | SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF)
     if raw != int(raw) or int(raw) < 0 or int(raw) & ~allowed:
@@ -3243,6 +3247,11 @@ def _collab_guard(app, action, event):
         return
     if session.is_read_only_viewer() is True:
         raise ValueError("Read-only: the host made you a Viewer in this Stage Collab room.")
+    if (getattr(session, "mirroring_timeline", False) is True
+            and (action in _COLLAB_CAMERA_ACTIONS or (shared and action.startswith("scene_anim_")))):
+        name = session.mirror_peer_name() or "the followed collaborator"
+        raise ValueError(f"Viewing {name}'s timeline — click Copy to mine or Stop following "
+                         "to edit your own.")
     if not shared or getattr(session, "is_host", False) is True:
         return
     for uid in _collab_lock_targets(app, action, event):
@@ -3385,7 +3394,60 @@ def _collab_command(app, event, publish):
             session.acquire_lock(uid, name)
         else:
             session.release_lock(uid)
+    elif op == "copy_peer_timeline":
+        session.copy_peer_timeline(_collab_int(value, "peer", 1))
+        app.status_text.set("Copied the collaborator's timeline into yours.")
+    elif op == "push_timeline_all":
+        session.push_timeline_to_room()
+        app.status_text.set("Pushed your timeline to the room.")
+    elif op == "set_display_name":
+        _collab_set_display_name(app, session, _collab_int(value, "name mode", 0, 1) == 1, pose)
+    elif op == "set_passcode":
+        if len(pose) < 2:
+            raise ValueError("Stage Collab passcode is missing.")
+        session.set_passcode(collab_wire.decode_room_code_chunks(pose[1:1 + collab_wire.COLLAB_CODE_CHUNKS]))
+        app.status_text.set("Room passcode set." if session.passcode else "Room passcode cleared.")
+    elif op == "set_timeline_mirror":
+        session.set_timeline_mirror(_collab_int(value, "mirror flag", 0, 1) == 1)
+        app.status_text.set("Following shows the collaborator's timeline." if session.mirror_timeline
+                            else "Following keeps your own timeline.")
+    elif op == "set_local_playback":
+        session.set_local_playback(playing=_collab_int(value, "playing flag", 0, 1) == 1,
+                                   playhead_s=_collab_seconds(arg, "playhead"),
+                                   loop=_collab_int(pose[2] if len(pose) > 2 else 0, "loop flag", 0, 1) == 1,
+                                   duration_s=_collab_seconds(pose[3] if len(pose) > 3 else 0, "duration"))
+        return   # live clock sync, many times a second: nothing to republish
     publish()
+
+
+def _collab_seconds(value, label):
+    if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+            or not 0.0 <= value <= 86400.0):
+        raise ValueError(f"Stage Collab {label} is invalid.")
+    return float(value)
+
+
+def _collab_set_display_name(app, session, use_steam, pose):
+    """Op 14: a custom name (pose[1..4]) or back to the Steam name; saved and shown live."""
+    from . import collab_wire, settings
+    if use_steam:
+        name = settings.default_collab_display_name()
+    else:
+        if len(pose) < 2:
+            raise ValueError("Stage Collab display name is missing.")
+        name = collab_wire.decode_room_code_chunks(pose[1:1 + collab_wire.COLLAB_CODE_CHUNKS])
+    name = session.set_display_name(name) or name
+    prefs = getattr(app, "collab_prefs", None)
+    try:
+        updated = settings.CollabPrefs(
+            collab_display_name=name,
+            collab_relay_url=getattr(prefs, "collab_relay_url", "") or getattr(session, "relay_url", "") or "",
+            collab_lan_port=getattr(prefs, "collab_lan_port", None) or getattr(session, "lan_port", 47830))
+        settings.save_collab_prefs(updated)
+        app.collab_prefs = updated
+    except (OSError, ValueError) as exc:
+        LOG.warning("Stage Collab display name not saved: %s", exc)
+    app.status_text.set(f"Stage Collab name: {name}" + (" (from Steam)" if use_steam else ""))
 
 
 def dispatch(app, event, bridge, *, publish):
@@ -3432,6 +3494,15 @@ def _dispatch(app, event, bridge, *, publish):
         # Live playback sync follows the dock even while desktop work runs;
         # it never touches the shot.
         _scene_anim_audio(app, event, publish)
+        return True
+    if action == "collab_command":
+        # Non-mutating room controls (Stop following, Leave, Settings, playback
+        # sync, ...) never touch the shot, so desktop work must never starve
+        # them. Copy timeline (12) mutates the shot and Jump (5) teleports via
+        # desktop work, so those wait while ``app.busy`` is set.
+        if app.busy and _event_op(event) in (5, 12):
+            return False
+        _collab_command(app, event, publish)
         return True
     if app.busy:
         return False
@@ -3833,8 +3904,6 @@ def _dispatch(app, event, bridge, *, publish):
         _scene_anim_audio(app, event, publish)
     elif action == "scene_open_face_capture":
         _scene_open_face_capture(app, event, publish)
-    elif action == "collab_command":
-        _collab_command(app, event, publish)
     elif action == "framing_grid":
         enabled = not app.app_settings.framing_grid_enabled
         from .cinema import FramingGuide

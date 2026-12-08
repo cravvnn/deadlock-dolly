@@ -439,11 +439,23 @@ EXTRA_ACTIONS += ATMOSPHERE_EXTRA_ACTIONS
 #     9 kick_peer      value peer id
 #     10 summon_all
 #     11 drag_lock     value uid, pose[1] 1 acquire | 0 release
+#     12 copy_peer_timeline   value peer id: copy tl:<peer>:* into this user's
+#                             own timeline (one Undo step)
+#     13 push_timeline_all    value 0, host only: every peer copies the host's
+#                             timeline (stage:timeline_push)
+#     14 set_display_name     value 0: pose[1..4] the name (24 ASCII bytes, the
+#                             room-code chunks); value 1: back to the Steam name
+#     15 set_passcode         value 0, pose[1..4] the passcode (24 ASCII bytes;
+#                             empty clears it) for the next host / join
+#     16 set_timeline_mirror  value 1 on | 0 off (mirror the followed peer's timeline)
+#     17 set_local_playback   value playing 0|1, pose[1] playhead_s, pose[2] loop
+#                             0|1, pose[3] duration_s (broadcast in presence)
 # Exact id: 218 collab_command.
 COLLAB_ACTIONS = ("collab_command",)
 COLLAB_OPS = ("open_desktop_dialog", "host_room", "join_room", "leave_room", "copy_code",
               "jump_to_peer", "follow_peer", "set_role", "workshop_mode", "kick_peer",
-              "summon_all", "drag_lock")
+              "summon_all", "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name",
+              "set_passcode", "set_timeline_mirror", "set_local_playback")
 EXTRA_ACTIONS += COLLAB_ACTIONS
 COLLAB_COMMAND_ACTION_ID = 218
 # The last native action id (dolly_editor.hpp kEditorActionLast);
